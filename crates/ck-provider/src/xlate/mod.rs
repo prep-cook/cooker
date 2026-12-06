@@ -59,10 +59,13 @@ macro_rules! registered {
 }
 
 mod antigravity_chat;
+mod antigravity_chat_response;
 mod antigravity_claude;
 mod antigravity_claude_response;
 mod antigravity_gemini;
+mod antigravity_gemini_contents;
 mod antigravity_interactions;
+mod antigravity_interactions_response;
 mod antigravity_responses;
 mod antigravity_support;
 pub(crate) mod apply_patch;

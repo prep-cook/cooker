@@ -14,14 +14,22 @@ pub(crate) mod openai_claude;
 #[cfg(test)]
 mod tests {
     /// The Antigravity pairs and what they moved here.
-    const SOURCES: [(&str, &str); 13] = [
+    const SOURCES: [(&str, &str); 15] = [
         ("antigravity_chat.rs", include_str!("../antigravity_chat.rs")),
+        (
+            "antigravity_chat_response.rs",
+            include_str!("../antigravity_chat_response.rs"),
+        ),
         ("antigravity_claude.rs", include_str!("../antigravity_claude.rs")),
         (
             "antigravity_claude_response.rs",
             include_str!("../antigravity_claude_response.rs"),
         ),
         ("antigravity_gemini.rs", include_str!("../antigravity_gemini.rs")),
+        (
+            "antigravity_gemini_contents.rs",
+            include_str!("../antigravity_gemini_contents.rs"),
+        ),
         ("antigravity_responses.rs", include_str!("../antigravity_responses.rs")),
         ("claude_responses.rs", include_str!("claude_responses.rs")),
         (
