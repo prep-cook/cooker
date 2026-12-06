@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/terminal.rs
 use super::{Mapped, Operation, codec, identity};
 use codec::{BodyMode, ResponseIngress, event::Direction};
 

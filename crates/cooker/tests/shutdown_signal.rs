@@ -7,18 +7,14 @@ use std::time::Duration;
 
 #[test]
 fn sigterm_logs_the_received_signal_and_exits_cleanly() {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("cooker-sigterm-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
     let mut child = Command::new(env!("CARGO_BIN_EXE_cooker"))
         .args(["--config", "config.yaml"])
-        .current_dir(&root)
+        .current_dir(root)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HOME", &root)
+        .env("HOME", root)
         .env("CK_DEPLOY", "cloud")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -52,5 +48,4 @@ fn sigterm_logs_the_received_signal_and_exits_cleanly() {
         1,
         "{seen:?}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }

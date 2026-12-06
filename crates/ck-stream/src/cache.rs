@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/src/cache.rs
 use std::{
     collections::{BTreeSet, HashMap},
     hash::{BuildHasherDefault, Hasher},
@@ -5,7 +6,7 @@ use std::{
     ops::Bound::{Excluded, Unbounded},
     panic::AssertUnwindSafe,
     sync::{
-        Arc, Condvar, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
+        Arc, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
@@ -22,9 +23,11 @@ use crate::{
 
 mod clock;
 mod evict;
+pub(crate) mod schedule;
 mod stats;
 use clock::checked_add;
 pub use clock::{Clock, ManualClock, MonotonicClock};
+use schedule::{DECAY_INTERVAL, Schedule};
 use stats::{Failures, Maintenance};
 pub use stats::{MaintenanceFailures, StoreStats};
 
@@ -123,7 +126,7 @@ pub(crate) struct Inner {
     /// Runs once between planning victims and invalidating them.
     #[cfg(test)]
     evict_hook: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// Runs once in a tick, after expiry and before decay.
+    /// Runs once in a maintenance round, after any expiry and before any decay.
     #[cfg(test)]
     tick_hook: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Runs once when a reservation asks for a frame, before it takes one.
@@ -135,6 +138,8 @@ pub(crate) struct Retention {
     clock: Arc<dyn Clock>,
     /// The instant at which `clock` reads zero.
     epoch: Instant,
+    real_clock: bool,
+    pub(crate) schedule: Arc<Schedule>,
     fence: RwLock<()>,
     active: AtomicBool,
     pub(crate) failures: Failures,
@@ -198,66 +203,87 @@ impl Drop for RetentionGuard<'_> {
 }
 
 impl Inner {
-    fn tick(&self) -> io::Result<()> {
+    fn expire(&self) -> Option<Duration> {
         let now = self.retention.clock.now();
-        {
-            let _retention = self.retention.retain();
-            let mut cache = self.cache.lock();
-            let mut cursor = None;
-            loop {
-                let next = match cursor {
-                    None => cache.order.first(),
-                    Some(key) => cache.order.range((Excluded(key), Unbounded)).next(),
-                };
-                let Some(&(read, id)) = next else {
-                    break;
-                };
-                if now.saturating_sub(read) <= self.limits.cache_ttl {
-                    break;
-                }
-                let stream = cache.streams[&id].stream.clone();
-                let mut state = stream.state.lock();
-                // An outstanding wait is a read even without publication or another poll.
-                if state.readers > 0 {
-                    stream.touch(now);
-                }
-                let last_read = stream.last_read();
-                if last_read != read {
-                    cache.requeue((read, id), last_read);
-                    continue;
-                }
-                // A held request stays while a dependent is cached, and expires on the first
-                // tick after the last one leaves. A kept stream stays until its owner ends it.
-                if stream.is_held() || stream.is_kept() {
-                    cursor = Some((read, id));
-                    continue;
-                }
-                cache.remove(id);
-                cache.expiries += 1;
-                stream.invalidate_locked(&mut state);
-                cache.retire(&stream);
+        let _retention = self.retention.retain();
+        let mut cache = self.cache.lock();
+        let mut cursor = None;
+        loop {
+            let next = match cursor {
+                None => cache.order.first(),
+                Some(key) => cache.order.range((Excluded(key), Unbounded)).next(),
+            };
+            let &(read, id) = next?;
+            if now.saturating_sub(read) <= self.limits.cache_ttl {
+                return Some(read);
             }
+            let stream = cache.streams[&id].stream.clone();
+            let mut state = stream.state.lock();
+            // An outstanding wait is a read even without publication or another poll.
+            if state.readers > 0 {
+                stream.touch(now);
+            }
+            let last_read = stream.last_read();
+            if last_read != read {
+                cache.requeue((read, id), last_read);
+                continue;
+            }
+            // A held request stays while a dependent is cached, and expires on the first
+            // pass after the last one leaves. A kept stream stays until its owner ends it.
+            if stream.is_held() || stream.is_kept() {
+                cursor = Some((read, id));
+                continue;
+            }
+            cache.remove(id);
+            cache.expiries += 1;
+            stream.invalidate_locked(&mut state);
+            cache.retire(&stream);
         }
+    }
+
+    fn retention_deadline(&self, read: Duration) -> Option<Instant> {
+        if !self.retention.real_clock {
+            return Some(Instant::now() + DECAY_INTERVAL);
+        }
+        // `read` is a lower bound. The check must be after strict equality, even if the
+        // real clock has not advanced since expire sampled it.
+        let elapsed = read
+            .checked_add(self.limits.cache_ttl)?
+            .checked_add(Duration::from_nanos(1))?;
+        self.retention.epoch.checked_add(elapsed)
+    }
+
+    fn run_tick_hook(&self) {
         #[cfg(test)]
         if let Some(hook) = self.tick_hook.lock().take() {
             hook();
         }
+    }
+
+    fn tick(&self) -> io::Result<()> {
+        self.expire();
+        self.run_tick_hook();
         self.pool.decay()
     }
 
-    /// One maintenance round, with a panicking tick contained, counted and reported.
-    ///
-    /// A panic in the fenced expiry section poisons the retention fence, which §6.4 keeps
-    /// poisoning: every later tick and eviction then panics, so maintenance cannot recover.
-    /// Only a broken internal invariant panics there. A panic after that section, in decay,
-    /// is recoverable: pool locks ignore poisoning, and decay moves frames to the cold list
-    /// before any punch, so the next tick expires and decays normally.
-    fn maintain(&self) {
-        match std::panic::catch_unwind(AssertUnwindSafe(|| self.tick())) {
+    /// One scheduled round. A panic in expiry poisons its fence; decay holds no such
+    /// fence and publishes cold ownership before punching, so a later observation can retry.
+    fn maintain(&self, retain: bool, decay: bool) -> (Option<Instant>, bool) {
+        let mut next = None;
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            if retain {
+                next = self.expire().and_then(|read| self.retention_deadline(read));
+            }
+            self.run_tick_hook();
+            if decay { self.pool.decay() } else { Ok(()) }
+        }));
+        let panicked = result.is_err();
+        match result {
             Ok(Ok(())) => {}
             Ok(Err(error)) => self.record_failure(error, false),
             Err(_) => self.record_failure(io::Error::other("stream maintenance tick panicked"), true),
         }
+        (next, panicked)
     }
 
     fn record_failure(&self, error: io::Error, panicked: bool) {
@@ -315,26 +341,26 @@ impl Inner {
     }
 }
 
-/// Runtime owner of retention and the one-second decay thread.
+/// Runtime owner of retention and the maintenance thread.
 /// Dropping readers or writers does not remove cached responses.
 pub struct Store {
     pub(crate) inner: Arc<Inner>,
-    stop: Arc<(Mutex<bool>, Condvar)>,
+    schedule: Arc<Schedule>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Store {
     pub fn open(config: Config) -> io::Result<Self> {
         let epoch = Instant::now();
-        Self::start(config, Arc::new(MonotonicClock(epoch)), epoch)
+        Self::start(config, Arc::new(MonotonicClock(epoch)), epoch, true)
     }
 
     /// [`Writer::now`] then reads `clock` from the time of this call.
     pub fn with_clock(config: Config, clock: Arc<dyn Clock>) -> io::Result<Self> {
-        Self::start(config, clock, Instant::now())
+        Self::start(config, clock, Instant::now(), false)
     }
 
-    fn start(config: Config, clock: Arc<dyn Clock>, epoch: Instant) -> io::Result<Self> {
+    fn start(config: Config, clock: Arc<dyn Clock>, epoch: Instant, real_clock: bool) -> io::Result<Self> {
         let limits = config.resolve()?;
         let pool = Arc::new(Pool::open(
             &config.directory,
@@ -343,6 +369,7 @@ impl Store {
             config.workers,
             limits.startup_reserve_frames,
         )?);
+        let schedule = pool.schedule.clone();
         let inner = Arc::new(Inner {
             pool,
             limits,
@@ -350,6 +377,8 @@ impl Store {
             retention: Arc::new(Retention {
                 clock,
                 epoch,
+                real_clock,
+                schedule: schedule.clone(),
                 fence: RwLock::new(()),
                 active: AtomicBool::new(false),
                 failures: Failures::default(),
@@ -364,31 +393,14 @@ impl Store {
             #[cfg(test)]
             allocate_hook: parking_lot::Mutex::new(None),
         });
-        let stop = Arc::new((Mutex::new(false), Condvar::new()));
-        let weak: Weak<Inner> = Arc::downgrade(&inner);
-        let signal = stop.clone();
+        let weak = Arc::downgrade(&inner);
+        let worker_schedule = schedule.clone();
         let worker = std::thread::Builder::new()
             .name("ck-stream-decay".into())
-            .spawn(move || {
-                let (lock, wake) = &*signal;
-                loop {
-                    let stopped = lock.lock().unwrap();
-                    let (stopped, _) = wake
-                        .wait_timeout_while(stopped, Duration::from_secs(1), |s| !*s)
-                        .unwrap();
-                    if *stopped {
-                        break;
-                    }
-                    drop(stopped);
-                    let Some(inner) = weak.upgrade() else {
-                        break;
-                    };
-                    inner.maintain();
-                }
-            })?;
+            .spawn(move || worker_schedule.run(weak))?;
         Ok(Self {
             inner,
-            stop,
+            schedule,
             worker: Some(worker),
         })
     }
@@ -476,6 +488,7 @@ impl Store {
         // SAFETY: the stream was written into this unshared allocation just above.
         let stream = unsafe { storage.assume_init() };
         cache.insert(stream.clone());
+        self.schedule.admit();
         Ok(Writer::new(self.inner.clone(), stream))
     }
 
@@ -520,8 +533,7 @@ impl Store {
                 cache.retire(&stream);
             }
         }
-        *self.stop.0.lock().unwrap() = true;
-        self.stop.1.notify_all();
+        self.schedule.stop();
         if let Some(worker) = self.worker.take() {
             worker
                 .join()

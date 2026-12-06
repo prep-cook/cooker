@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/response_audio.rs
 //! Streamed Chat audio holds decoded bytes across SSE records and publishes them in shared data
 //! records, keeping its transcript and other blocks in their source order.
 use super::{

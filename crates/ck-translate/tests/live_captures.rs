@@ -1,25 +1,15 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/live_captures.rs
 //! Regressions from real upstream captures (2026-11-15 live tests). Each fixture under
 //! `fixtures/live/` is a recorded response body; the Responses stream drops one trailing blank line.
 
-// Test-only inclusion until the framework owner declares the production modules.
-#[path = "../src/anthropic/mod.rs"]
-pub mod anthropic;
-#[allow(dead_code)]
-#[path = "../src/boundary.rs"]
-pub mod boundary;
 #[path = "live_captures/chat.rs"]
 mod chat;
-#[path = "../src/codec/mod.rs"]
-pub mod codec;
-#[allow(dead_code)]
-#[path = "../src/gemini/boundary.rs"]
-pub mod gemini;
-#[path = "../src/responses/mod.rs"]
-pub mod responses;
 #[allow(dead_code)]
 #[path = "semantic/mod.rs"]
 mod semantic;
 
+use ck_provider::codec;
+use ck_translate::{anthropic, gemini};
 use codec::{
     BodyMode, Operation, ResponseEgress, ResponseIngress,
     event::{Direction, Identity, LocalId},
@@ -78,7 +68,9 @@ fn run_in(
     let (op, limit) = (Operation::Generate, 1 << 20);
     let mut ingress: Feed = match source {
         Source::Anthropic => {
-            let mut i = anthropic::response::Ingress::new(&mut m.writer, identity(), op, upstream, limit).unwrap();
+            let mut i =
+                ck_provider::codec::anthropic::response::Ingress::new(&mut m.writer, identity(), op, upstream, limit)
+                    .unwrap();
             Box::new(move |w, chunk| match chunk {
                 Some(chunk) => i.advance(w, chunk).unwrap(),
                 None => i.finish(w).unwrap(),
@@ -93,7 +85,9 @@ fn run_in(
             })
         }
         Source::Responses => {
-            let mut i = responses::response::Ingress::new(&mut m.writer, identity(), op, upstream, limit).unwrap();
+            let mut i =
+                ck_provider::codec::responses::response::Ingress::new(&mut m.writer, identity(), op, upstream, limit)
+                    .unwrap();
             Box::new(move |w, chunk| match chunk {
                 Some(chunk) => i.advance(w, chunk).unwrap(),
                 None => i.finish(w).unwrap(),
@@ -104,9 +98,9 @@ fn run_in(
         Client::Anthropic => {
             Box::new(anthropic::egress::Egress::new(&mut m.writer, identity(), op, mode, |_| {}).unwrap())
         }
-        Client::Chat => {
-            Box::new(codec::chat::egress::Egress::new(&mut m.writer, identity(), op, mode, true, |_| {}).unwrap())
-        }
+        Client::Chat => Box::new(
+            ck_translate::chat::egress::Egress::new(&mut m.writer, identity(), op, mode, true, |_| {}).unwrap(),
+        ),
         Client::Gemini => Box::new(gemini::egress::Egress::new(&mut m.writer, identity(), op, mode, |_| {}).unwrap()),
     };
     let mut reader = m.store.reader(m.writer.id(), 0).unwrap();

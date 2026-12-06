@@ -1,3 +1,5 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/store/config_store/commit.rs.
+// Unchanged but for paths.
 use super::*;
 
 impl ConfigStore {
@@ -192,7 +194,7 @@ impl ConfigStore {
         );
         let mut history: Vec<_> = shown
             .iter()
-            .map(|change| state::HistoryChange {
+            .map(|change| ck_utils::config_db::HistoryChange {
                 kind: change.kind,
                 id: change.id.clone(),
                 before: change.before.as_ref().map(Json::to_string),

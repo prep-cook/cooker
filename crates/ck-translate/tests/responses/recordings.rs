@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/recordings.rs
 use super::*;
 
 const RECORDING: &str = include_str!("../fixtures/pairs/interactions-openai-response.json");
@@ -134,7 +135,7 @@ fn recorded_streams_without_native_terminal_snapshots_never_succeed() {
 
 fn assert_rejected(input: &[u8], mode: BodyMode, name: &str) {
     let mut m = Mapped::new();
-    let mut ingress = responses::response::Ingress::new(
+    let mut ingress = ck_provider::codec::responses::response::Ingress::new(
         &mut m.writer,
         identity(Direction::Response),
         Operation::Generate,

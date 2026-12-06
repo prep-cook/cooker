@@ -1,10 +1,11 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/video/egress.rs
 //! A video job response back to the client: the stream's one `video.job` operation record as the
 //! client's job object ([`super::encode`]), written once the stream is done.
 
 use ck_stream::{Lease, ScratchLease, Writer};
 
 use super::Dialect;
-use crate::codec::{
+use ck_provider::codec::{
     Error, ResponseEgress, Result,
     document::Document,
     event::{Identity, Kind},

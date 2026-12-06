@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/src/grammar.rs
 use std::ops::Range;
 
 use crate::{Error, Lease, Position};

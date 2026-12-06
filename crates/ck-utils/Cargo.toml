@@ -1,0 +1,27 @@
+[package]
+name = "ck-utils"
+description = "Technical storage adapters: an owned, atomically replaced private JSON file and the config SQLite database."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# Publication faults and barriers for other crates' store tests (546ca49d `installation_effects`).
+testing = []
+
+[dependencies]
+anyhow.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ck-config = { path = "../ck-config" }
+libc.workspace = true
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

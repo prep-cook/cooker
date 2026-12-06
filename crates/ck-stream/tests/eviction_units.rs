@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/tests/eviction_units.rs
 //! A request stream and its dependents are evicted as one unit: never while any member has an
 //! outstanding reader lease, and only once the least-recently-read walk has reached every
 //! member, so a recent read of the request protects the whole unit.

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/anthropic/history.rs
 use crate::codec::event::Direction;
 use crate::{
     Mapped, Operation, RequestIngress, Value, anthropic, assert_invalid_input, codec, identity, json, request,
@@ -82,7 +83,10 @@ fn unlinked_forward_and_wrong_kind_server_results_fail_the_fence() {
             .unwrap();
         assert!(
             input
-                .finish(&mut mapped.writer, &anthropic::request::AnthropicCapability::default())
+                .finish(
+                    &mut mapped.writer,
+                    &ck_provider::codec::anthropic::request::AnthropicCapability::default()
+                )
                 .is_err()
         );
         let raw = mapped.output(&mapped.writer);
@@ -106,7 +110,10 @@ fn assert_rejected(messages: Value) {
     input
         .advance(&mut mapped.writer, &serde_json::to_vec(&body).unwrap())
         .unwrap();
-    let result = input.finish(&mut mapped.writer, &anthropic::request::AnthropicCapability::default());
+    let result = input.finish(
+        &mut mapped.writer,
+        &ck_provider::codec::anthropic::request::AnthropicCapability::default(),
+    );
     assert!(matches!(result, Err(codec::Error::Schema)), "{messages}");
     let raw = mapped.output(&mapped.writer);
     assert_invalid_input(&raw, "client");
@@ -149,7 +156,7 @@ fn duplicate_chat_tool_call_ids_fail_the_anthropic_fence() {
         {"role":"assistant","content":null,"tool_calls":[call("a")]},
     ]});
     let mut mapped = Mapped::new();
-    let mut input = codec::chat::request::Ingress::new(
+    let mut input = ck_translate::chat::request::Ingress::new(
         &mut mapped.writer,
         &mapped.store,
         identity(Direction::Request),
@@ -160,7 +167,10 @@ fn duplicate_chat_tool_call_ids_fail_the_anthropic_fence() {
     input
         .advance(&mut mapped.writer, &serde_json::to_vec(&body).unwrap())
         .unwrap();
-    let result = input.finish(&mut mapped.writer, &anthropic::request::AnthropicCapability::default());
+    let result = input.finish(
+        &mut mapped.writer,
+        &ck_provider::codec::anthropic::request::AnthropicCapability::default(),
+    );
     assert!(matches!(result, Err(codec::Error::Schema)));
     let error: Value = crate::events(&mapped.output(&mapped.writer)).pop().unwrap();
     assert_eq!(error["code"], "stream.invalid_input");

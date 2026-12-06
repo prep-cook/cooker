@@ -2,7 +2,7 @@
 // router registers under /v8/management and /admin/v1. Fails when the registry names a route the server
 // lacks, or the server has a route that is neither in the registry nor allowlisted with a
 // reason in tools/api-allowlist.json. The keyless routes in `publicRoutes` must each appear as a
-// `.route("<path>", get(..))` in crates/ck-server/src/lib.rs; the server's other public routes
+// `.route("<path>", get(..))` in crates/ck-server/src/routes.rs; the server's other public routes
 // (the proxy itself) have no dashboard caller and are not compared.
 //
 // The router is read by evaluating the small subset of Rust that `fn router` is written in:
@@ -16,7 +16,7 @@ import ts from "typescript";
 
 const ui = fileURLToPath(new URL("..", import.meta.url));
 const rustFile = fileURLToPath(new URL("../../crates/ck-server/src/management/api.rs", import.meta.url));
-const libFile = fileURLToPath(new URL("../../crates/ck-server/src/lib.rs", import.meta.url));
+const routesFile = fileURLToPath(new URL("../../crates/ck-server/src/routes.rs", import.meta.url));
 const allowFile = fileURLToPath(new URL("./api-allowlist.json", import.meta.url));
 const PREFIX = "/v8/management";
 const ADMIN_PREFIX = "/admin/v1";
@@ -388,15 +388,15 @@ function serverRoutes() {
     .map((r) => ({ method: r.method, path: r.path.startsWith(`${PREFIX}/`) ? r.path.slice(PREFIX.length) : r.path }));
 }
 
-// Every `.route("<path>", get(` in lib.rs. A keyless dashboard route is a GET; the server's
+// Every `.route("<path>", get(` in routes.rs. A keyless dashboard route is a GET; the server's
 // other routes (the proxy itself) have no dashboard caller and need no registry entry.
 function publicServerRoutes() {
-  const source = readFileSync(libFile, "utf8");
+  const source = readFileSync(routesFile, "utf8");
   const rows = [...source.matchAll(/\.route\(\s*"([^"]+)"\s*,\s*get\(/g)].map((m) => ({
     method: "GET",
     path: m[1],
   }));
-  if (!rows.length) fail("no .route(\"..\", get(..)) calls found in lib.rs");
+  if (!rows.length) fail("no .route(\"..\", get(..)) calls found in routes.rs");
   return rows;
 }
 
@@ -405,7 +405,7 @@ function publicProblems(registry, server) {
   const problems = [];
   for (const r of registry) {
     if ([PREFIX, ADMIN_PREFIX].some((prefix) => r.path.startsWith(prefix))) problems.push(`publicRoutes: ${r.name} is an authenticated route; move it to routes`);
-    else if (!have.has(key(r))) problems.push(`publicRoutes: ${r.name} is ${key(r)}, which lib.rs does not route`);
+    else if (!have.has(key(r))) problems.push(`publicRoutes: ${r.name} is ${key(r)}, which routes.rs does not route`);
   }
   return problems;
 }
@@ -476,7 +476,7 @@ async function main() {
     for (const p of problems) console.error(`check-api: ${p}`);
     return 1;
   }
-  console.log(`check-api: ${server.length} management/admin routes: ${registry.length} in the registry, ${allow.length} allowlisted; ${publicRegistry.length} keyless route(s) found in lib.rs`);
+  console.log(`check-api: ${server.length} management/admin routes: ${registry.length} in the registry, ${allow.length} allowlisted; ${publicRegistry.length} keyless route(s) found in routes.rs`);
   return 0;
 }
 

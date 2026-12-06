@@ -1,3 +1,4 @@
+<!-- Source: prep-cook/cooker 546ca49d bench/stream/README.md -->
 # Production stream storage gate
 
 This standalone benchmark compares the production `ck-stream` public API with benchmark-only heap storage. It implements every G-storage row from `docs/INTERNAL-STREAM.md`, §9.3 and the S1 plan, §7. It does not contain a pool allocator.

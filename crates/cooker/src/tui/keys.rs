@@ -6,7 +6,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use super::client::{Client, ClientKey, Object};
+use super::client::{Client, ClientKey, Object, key_list};
 use super::i18n::{t, tf};
 use super::style::{self as s, Doc, span};
 use super::widgets::{TextInput, Viewport};
@@ -80,11 +80,9 @@ impl KeysTab {
                 Ok(keys) => keys,
                 Err(e) => return Msg::KeysData(Err(e)),
             };
-            let mut providers = Vec::new();
-            for (_, route) in PROVIDERS {
-                providers.push(client.get_key_list(route).await.unwrap_or_default());
-            }
-            let openai = client.get_key_list("openai-compatibility").await.unwrap_or_default();
+            let cfg = client.get_config().await.unwrap_or_default();
+            let providers = PROVIDERS.iter().map(|(_, family)| key_list(&cfg, family)).collect();
+            let openai = key_list(&cfg, "openai-compatibility");
             Msg::KeysData(Ok(Data {
                 api_keys,
                 providers,
@@ -415,5 +413,35 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         tab.locale();
         assert!(tab.vp.text().iter().any(|l| l.contains(t("key_changed"))));
+    }
+}
+
+#[cfg(test)]
+mod fetch_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn keys_panel_fetches_effective_configuration_only_once() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let count = reads.clone();
+        let app = axum::Router::new()
+            .route("/admin/v1/r/client-key", axum::routing::get(|| async {axum::Json(serde_json::json!({"items": []}))}))
+            .route("/admin/v1/effective/config", axum::routing::get(move || {let count = count.clone(); async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                axum::Json(serde_json::json!({"api-keys": {"claude": [{"keys": [{"api-key": "$secret"}]}], "openai-compatibility": [{"name": "fixture"}]}}))
+            }}));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let tab = KeysTab::new(Arc::new(Client::new(&base, "fake-key")));
+        let Msg::KeysData(Ok(data)) = tab.fetch().await else {
+            panic!("keys did not load")
+        };
+        assert_eq!(data.providers[2].len(), 1);
+        assert_eq!(data.openai.len(), 1);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        server.abort();
+        let _ = server.await;
     }
 }

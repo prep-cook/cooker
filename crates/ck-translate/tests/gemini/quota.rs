@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/gemini/quota.rs
 //! Ordinary Gemini requests fit the default metadata quota through ingress, the trusted
 //! reader and Gemini egress.
 use super::*;
@@ -27,9 +28,9 @@ fn fits(input: &str, chunk: usize) -> Result<(), String> {
                 .map_err(|e| format!("advance {e:?}"))?;
         }
         let ready = ingress
-            .finish(&mut writer, &gemini::request::GeminiCapability)
+            .finish(&mut writer, &ck_provider::codec::gemini::request::GeminiCapability)
             .map_err(|e| format!("finish {e:?}"))?;
-        gemini::request::Egress {
+        ck_provider::codec::gemini::request::Egress {
             destination: "gemini",
             upstream_stream: true,
         }

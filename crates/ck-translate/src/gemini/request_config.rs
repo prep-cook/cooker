@@ -1,7 +1,8 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/gemini/request_config.rs
 //! `generationConfig` members with a canonical home: sampling controls, thinking and the
 //! response schema.
 use super::names::{field, json_names, take};
-use crate::codec::{
+use ck_provider::codec::{
     Error, Result,
     document::{Document, Value},
 };

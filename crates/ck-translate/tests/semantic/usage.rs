@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/usage.rs
 use super::{codec, response};
 use serde_json::{Value, json};
 
@@ -205,7 +206,7 @@ fn replaying_canonical_response_does_not_publish_an_accounting_observation() {
     let mut outputs = Vec::new();
     for _ in 0..2 {
         let mut reader = mapped.store.reader(mapped.writer.id(), 0).unwrap();
-        let mut egress = codec::chat::egress::Egress::new(
+        let mut egress = ck_translate::chat::egress::Egress::new(
             &mut mapped.writer,
             id,
             codec::Operation::Generate,

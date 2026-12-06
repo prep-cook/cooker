@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/build.rs
 use std::fmt::Write;
 use std::io::Write as _;
 use std::path::Path;

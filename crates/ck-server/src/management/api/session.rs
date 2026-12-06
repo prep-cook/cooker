@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/session.rs
 //! Dashboard sessions: the management key is exchanged once for an `HttpOnly` cookie, so the
 //! browser keeps no key where page scripts can read it. The TUI and CLI keep sending the key.
 //!
@@ -38,7 +39,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ck_core::config::Config;
+use ck_config::Config;
 use sha2::{Digest, Sha256};
 
 use super::access::{provided_key, version_headers};
@@ -221,7 +222,7 @@ pub(crate) fn refusal(headers: &HeaderMap, uri: &Uri, trusted_proxy: bool) -> Op
 /// HTTPS as the browser sees it: this listener's own TLS, or a trusted proxy's
 /// `X-Forwarded-Proto: https`. An untrusted peer's forwarding headers are ignored.
 fn https(req: &axum::http::request::Parts, trusted_proxy: bool) -> bool {
-    req.extensions.get::<crate::net::listener::Tls>().is_some()
+    req.extensions.get::<crate::net::tls::Tls>().is_some()
         || trusted_proxy
             && forwarded(&req.headers, "X-Forwarded-Proto").is_some_and(|p| p.eq_ignore_ascii_case("https"))
 }
@@ -479,7 +480,7 @@ mod tests {
                 req.headers_mut().insert("x-forwarded-proto", proto.parse().unwrap());
             }
             if tls {
-                req.extensions_mut().insert(crate::net::listener::Tls);
+                req.extensions_mut().insert(crate::net::tls::Tls);
             }
             req.into_parts().0
         };

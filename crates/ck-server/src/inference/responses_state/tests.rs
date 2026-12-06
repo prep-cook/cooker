@@ -1,0 +1,146 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/tests/responses_state.rs
+//! Expiry and scope through the actual router, with an injected retention clock.
+use super::*;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use tower::ServiceExt;
+
+struct Server {
+    rt: Arc<Runtime>,
+    clock: Arc<ck_stream::ManualClock>,
+    sent: Arc<AtomicUsize>,
+    upstream: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl Server {
+    async fn new(headers: u32) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let sent = Arc::<AtomicUsize>::default();
+        let count = sent.clone();
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(move || {
+                let count = count.clone();
+                async move {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    axum::Json(json!({"id":"upstream-private","object":"chat.completion","model":"model-a",
+                        "created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}]}))
+                }
+            }),
+        );
+        let upstream = tokio::spawn(axum::serve(listener, app).into_future());
+        let text = format!(
+            "access: {{api-keys: [legacy]}}\napi-keys:\n  openai-compatibility:\n    - name: upstream\n      base-url: http://{address}/v1\n      keys: [{{api-key: dummy-local}}]\n      models: [{{name: model-a, alias: fast}}]\n"
+        );
+        let mut config = ck_stream::Config::from_environment().unwrap();
+        config.header_slots = headers;
+        let clock = Arc::new(ck_stream::ManualClock::default());
+        let streams = Store::with_clock(config, clock.clone()).unwrap();
+        let rt = crate::testing::runtime_with_streams(&text, streams).await;
+        Self {
+            rt,
+            clock,
+            sent,
+            upstream,
+        }
+    }
+
+    async fn call(&self, method: &str, path: &str, auth: (&str, &str), body: Value) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(auth.0, auth.1)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = crate::router(self.rt.clone()).oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|e| panic!("{status}: {e}: {}", String::from_utf8_lossy(&bytes))),
+        )
+    }
+
+    async fn turn(&self, previous: Option<&str>) -> String {
+        let mut body = json!({"model":"fast","input":"next"});
+        if let Some(previous) = previous {
+            body["previous_response_id"] = json!(previous);
+        }
+        let (status, body) = self.call("POST", "/v1/responses", AUTH, body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["id"].as_str().unwrap().to_owned()
+    }
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.upstream.abort();
+    }
+}
+const AUTH: (&str, &str) = ("authorization", "Bearer legacy");
+
+#[tokio::test]
+async fn an_idle_turn_expires_and_a_legacy_scope_uses_the_original_key_source() {
+    let server = Server::new(16).await;
+    let first = server.turn(None).await;
+    let wrong = server
+        .call(
+            "GET",
+            &format!("/v1/responses/{first}"),
+            ("x-api-key", "legacy"),
+            Value::Null,
+        )
+        .await;
+    let unknown = server.call("GET", "/v1/responses/unknown", AUTH, Value::Null).await;
+    assert_eq!(wrong, unknown);
+    assert_eq!(wrong.0, StatusCode::NOT_FOUND);
+    server.clock.advance(Duration::from_secs(59 * 60));
+    let second = server.turn(Some(&first)).await;
+    server.clock.advance(Duration::from_secs(61 * 60));
+    server.rt.streams.tick().unwrap();
+    let (status, _) = server
+        .call("GET", &format!("/v1/responses/{second}"), AUTH, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, refused) = server
+        .call(
+            "POST",
+            "/v1/responses",
+            AUTH,
+            json!({"model":"fast","input":"again","previous_response_id":second}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["error"]["code"], "previous_response_not_found");
+    assert_eq!(server.sent.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn eviction_keeps_the_new_turn_but_refuses_the_first() {
+    let server = Server::new(4).await;
+    let first = server.turn(None).await;
+    let mut last = first.clone();
+    for _ in 1..10 {
+        last = server.turn(Some(&last)).await;
+    }
+    let (status, _) = server
+        .call("GET", &format!("/v1/responses/{last}"), AUTH, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, refused) = server
+        .call(
+            "POST",
+            "/v1/responses",
+            AUTH,
+            json!({"model":"fast","input":"again","previous_response_id":first}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"]["code"], "previous_response_not_found");
+    assert_eq!(server.sent.load(Ordering::Relaxed), 10);
+}

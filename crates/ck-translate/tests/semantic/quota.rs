@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/quota.rs
 //! Ordinary requests fit the default metadata quota through ingress and the trusted reader.
 use super::{ChatCapability, Ingress, Operation, RequestIngress, codec, identity};
 use codec::event::Direction;

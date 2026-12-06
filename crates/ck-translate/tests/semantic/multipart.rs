@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/multipart.rs
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -5,11 +6,11 @@ use std::{
     time::Duration,
 };
 
-use ck_translate::codec::{
+use ck_provider::codec::{
     Capability, Error, Operation, RequestIngress, RequestView, Result, ValidatedRequest, encode,
     event::{Direction, Identity, LocalId},
-    multipart::{Boundary, Ingress, Limits},
 };
+use ck_translate::multipart::{Boundary, Ingress, Limits};
 use serde_json::{Value, json};
 
 use super::semantic::Mapped;

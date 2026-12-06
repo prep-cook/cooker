@@ -1,6 +1,7 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/gemini/streams.rs
 //! Streamed egress under the default stream limits.
 use super::*;
-use gemini::response::Framing;
+use ck_provider::codec::gemini::response::Framing;
 
 /// Every streamed part leaves the egress once written: a response of many parts stays within
 /// the default metadata quota rather than growing with the stream.
@@ -13,7 +14,7 @@ fn long_streams_keep_egress_metadata_bounded() {
         ck_stream::Store::with_clock(config, std::sync::Arc::new(ck_stream::ManualClock::default())).unwrap();
     let mut writer = store.create().unwrap();
     let mut reader = store.reader(writer.id(), 0).unwrap();
-    let mut ingress = gemini::response::Ingress::with_framing(
+    let mut ingress = ck_provider::codec::gemini::response::Ingress::with_framing(
         &mut writer,
         identity(Direction::Response),
         Operation::Generate,

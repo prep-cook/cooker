@@ -1,7 +1,8 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/gemini/sdk.rs
 //! Request bodies built by the official SDKs (anthropic, openai, google-genai), from the
 //! 2026-11-15 offline SDK check: each must translate as the official API would read it.
 use super::*;
-use crate::anthropic::request::AnthropicCapability;
+use ck_provider::codec::anthropic::request::AnthropicCapability;
 
 #[derive(Clone, Copy)]
 enum P {
@@ -21,7 +22,7 @@ fn translate(from: P, to: P, input: &Value) -> codec::Result<Value> {
             run(&mut m, ingress, input, to)
         }
         P::Chat => {
-            let ingress = codec::chat::request::Ingress::new(&mut m.writer, &m.store, id, op, limit).unwrap();
+            let ingress = ck_translate::chat::request::Ingress::new(&mut m.writer, &m.store, id, op, limit).unwrap();
             run(&mut m, ingress, input, to)
         }
         P::Responses => {
@@ -46,7 +47,7 @@ fn run(m: &mut Mapped, mut ingress: impl RequestIngress, input: &Value, to: P) -
                 ..Default::default()
             };
             let ready = ingress.finish(&mut m.writer, &capability)?;
-            anthropic::request::Egress {
+            ck_provider::codec::anthropic::request::Egress {
                 destination: "anthropic",
                 upstream_stream: false,
                 default_max_tokens: capability.default_max_tokens,
@@ -62,16 +63,19 @@ fn run(m: &mut Mapped, mut ingress: impl RequestIngress, input: &Value, to: P) -
             .encode(&ready, &mut m.writer)
         }
         P::Responses => {
-            let ready = ingress.finish(&mut m.writer, &responses::request::ResponsesCapability)?;
-            responses::request::Egress {
+            let ready = ingress.finish(
+                &mut m.writer,
+                &ck_provider::codec::responses::request::ResponsesCapability,
+            )?;
+            ck_provider::codec::responses::request::Egress {
                 destination: "responses",
                 upstream_stream: false,
             }
             .encode(&ready, &mut m.writer)
         }
         P::Gemini => {
-            let ready = ingress.finish(&mut m.writer, &gemini::request::GeminiCapability)?;
-            gemini::request::Egress {
+            let ready = ingress.finish(&mut m.writer, &ck_provider::codec::gemini::request::GeminiCapability)?;
+            ck_provider::codec::gemini::request::Egress {
                 destination: "gemini",
                 upstream_stream: false,
             }

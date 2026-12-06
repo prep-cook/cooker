@@ -15,21 +15,23 @@
 //! group (plain `{"error": msg}`), realtime call and sideband routes also accept
 //! ephemeral keys, and the rest take configured keys only with OpenAI-style errors.
 //!
-//! Request logs capture the live call and hangup upstream exchanges at Go's
-//! `helps.Record*` call sites. The sockets are GET requests, which Go never logs.
-//!
-//! Each Realtime socket and sideband records its responses' usage ([`session`]); the call
-//! and hangup exchanges record none. ponytail: Go also records a failed downstream write of
-//! the call's answer; the text is the socket's own error, which `TrackedBody` cannot see.
+//! Accepted calls and pinned hangups publish structural HTTP observations. Direct WebSockets and call data
+//! channels account for usage; a call's duplicate sideband does not.
+
+use crate::observability::capture::dispatcher::realtime::OfferRoute;
 
 mod calls;
 #[cfg(test)]
 mod capture_tests;
 #[cfg(feature = "media-relay")]
 mod dialer;
+mod hangup;
 mod http;
+mod lifecycle;
 #[cfg(feature = "media-relay")]
 mod media;
+#[cfg(test)]
+mod quota_tests;
 mod relay;
 mod secrets;
 mod session;
@@ -45,10 +47,18 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use ck_core::config::Config;
-use ck_core::credential::Credential;
+use ck_provider::credential::Credential;
 
-use crate::runtime::state::{AcquireError, Lease, Runtime, Selection};
+use ck_data_control::{
+    KeyRecord, Refused, RequestContext,
+    select::{AcquireError, Candidate, RouteMatch, Routed, SessionKeys},
+};
+use ck_provider::candidate::ProviderCandidate;
+use ck_quota::upstream::Windows;
+use sha2::{Digest, Sha256};
+
+use crate::flow::Lease;
+use crate::runtime::{config_publication::RoutingSnapshot, state::Runtime};
 
 /// Realtime state shared by every route: remembered calls, ephemeral keys, the client socket
 /// settings read at startup and the open sockets per key.
@@ -56,18 +66,18 @@ pub(crate) struct Live {
     calls: Arc<calls::Calls>,
     secrets: secrets::Secrets,
     relays: relay::Relays,
-    settings: ck_core::config::Realtime,
+    settings: ck_config::Realtime,
     sockets: Arc<Sockets>,
 }
 
 impl Default for Live {
     fn default() -> Self {
-        Self::new(ck_core::config::Realtime::default())
+        Self::new(ck_config::Realtime::default())
     }
 }
 
 impl Live {
-    fn new(settings: ck_core::config::Realtime) -> Self {
+    fn new(settings: ck_config::Realtime) -> Self {
         Self {
             calls: calls::Calls::new(),
             secrets: secrets::Secrets::default(),
@@ -134,39 +144,59 @@ pub fn routes(rt: &Arc<Runtime>) -> Router<Arc<Runtime>> {
     #[cfg_attr(not(any(test, feature = "testing")), allow(unused_mut))]
     let mut live = Live::new(rt.config().realtime());
     #[cfg(any(test, feature = "testing"))]
-    if rt.passthrough_media_relay.load(std::sync::atomic::Ordering::Relaxed) {
+    if rt.realtime_fixture.as_ref().is_some_and(|fixture| fixture.passthrough) {
         live.relays.fixed = Some(Arc::new(relay::PassThrough));
     }
     routes_with(rt, Arc::new(live))
 }
 
 fn routes_with(rt: &Arc<Runtime>, live: Arc<Live>) -> Router<Arc<Runtime>> {
-    let auth = |mode| middleware::from_fn_with_state((rt.clone(), live.clone(), mode), authenticate);
+    let auth =
+        |mode, pin_relay| middleware::from_fn_with_state((rt.clone(), live.clone(), mode, pin_relay), authenticate);
+    let live_auth = |mode, pin_relay| {
+        tower::ServiceBuilder::new()
+            .layer(auth(mode, pin_relay))
+            .layer(middleware::from_fn(socket::normalize_upgrade))
+    };
+    let offer = |route, mode| {
+        post(http::call)
+            .layer(axum::Extension(route))
+            .layer(live_auth(mode, true))
+    };
     let ordinary = Router::new()
-        .route("/v1/live", post(http::call))
-        .route("/v1/live/{call_id}", get(socket::live_sideband))
-        .route_layer(middleware::from_fn(socket::normalize_upgrade))
-        .route_layer(auth(Mode::Ordinary));
+        .route("/v1/live", offer(OfferRoute::Live, Mode::Ordinary))
+        .route(
+            "/v1/live/{call_id}",
+            get(socket::live_sideband).layer(live_auth(Mode::Ordinary, false)),
+        );
     let realtime = Router::new()
-        .route("/v1/realtime", get(socket::realtime).post(http::call))
-        .route("/v1/realtime/calls", post(http::call))
-        .route("/v1/realtime/calls/{call_id}", get(socket::calls_sideband))
+        .route(
+            "/v1/realtime",
+            get(socket::realtime)
+                .layer(live_auth(Mode::Realtime, false))
+                .merge(post(http::call).layer(live_auth(Mode::Realtime, true))),
+        )
+        .route("/v1/realtime/calls", offer(OfferRoute::RealtimeCalls, Mode::Realtime))
+        .route(
+            "/v1/realtime/calls/{call_id}",
+            get(socket::calls_sideband).layer(live_auth(Mode::Realtime, false)),
+        )
         .route(
             "/v1/realtime/translations",
-            get(http::translation).post(http::translation),
-        )
-        .route_layer(middleware::from_fn(socket::normalize_upgrade))
-        .route_layer(auth(Mode::Realtime));
+            get(http::translation)
+                .post(http::translation)
+                .layer(live_auth(Mode::Realtime, false)),
+        );
     let standard = Router::new()
         .route("/v1/realtime/client_secrets", post(secrets::create))
         .route("/v1/realtime/sessions", post(secrets::legacy))
         .route("/v1/realtime/transcription_sessions", post(http::transcription))
         .route("/v1/realtime/translations/client_secrets", post(http::translation))
-        .route("/v1/realtime/calls/{call_id}/hangup", post(http::hangup))
+        .route("/v1/realtime/calls/{call_id}/hangup", post(hangup::hangup))
         .route("/v1/realtime/calls/{call_id}/accept", post(http::sip))
         .route("/v1/realtime/calls/{call_id}/reject", post(http::sip))
         .route("/v1/realtime/calls/{call_id}/refer", post(http::sip))
-        .route_layer(auth(Mode::Standard));
+        .route_layer(auth(Mode::Standard, false));
     ordinary.merge(realtime).merge(standard).layer(axum::Extension(live))
 }
 
@@ -182,53 +212,49 @@ enum Mode {
 }
 
 /// Who called (Go `userApiKey` / `accessProvider`, plus the ephemeral key's grant).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Principal {
-    pub key: String,
-    pub provider: String,
-    pub secret: Option<Arc<secrets::Grant>>,
-    /// The downstream peer, as the listener records it.
-    pub peer: Option<std::net::SocketAddr>,
+    /// An owner identity, never the presented client key.
+    key: String,
+    provider: String,
+    secret: Option<Arc<secrets::Grant>>,
+    request: Arc<RequestContext>,
+    routing: RoutingSnapshot,
+}
+
+fn key_fingerprint(key: &str) -> String {
+    if key.is_empty() {
+        String::new()
+    } else {
+        format!("{:x}", Sha256::digest(key.as_bytes()))
+    }
 }
 
 impl Principal {
-    /// Who owns the session stream: the key, and the ephemeral key's call scope.
-    fn owner(&self) -> crate::inference::streams::Owner {
-        crate::inference::streams::Owner {
-            caller: ck_core::exec::Caller {
-                principal: self.key.clone(),
-                source: "authorization",
-                provider: self.provider.clone(),
-            },
-            scope: self.secret.as_ref().map(|grant| grant.principal.clone()),
-        }
-    }
-
-    /// The usage record's request facts for a socket on `endpoint` asking for `model`.
     fn facts(
         &self,
-        cfg: &Config,
         headers: &HeaderMap,
+        method: axum::http::Method,
         endpoint: &str,
         model: &str,
-    ) -> Arc<crate::observability::usage_record::Facts> {
-        let trace = crate::inference::dispatch::Trace::with_request_id(crate::observability::api::current_request_id());
-        let client = crate::observability::usage_record::Client {
-            request_id: trace.request_id(),
+        selection: (&'static str, String),
+    ) -> session::Facts {
+        session::Facts {
+            request: self.request.clone(),
+            caller: ck_provider::exec::Caller {
+                principal: self.key.clone(),
+                provider: self.provider.clone(),
+                source: "authorization",
+            },
+            method,
             endpoint: endpoint.to_owned(),
-            api_key: self.key.clone(),
-            access_provider: self.provider.clone(),
-            ..crate::inference::dispatch::request_client(cfg, headers, self.peer)
-        };
-        Arc::new(crate::observability::usage_record::Facts::new(
-            client,
-            ck_core::format::Format::OpenAI,
-            ck_core::format::Format::OpenAI,
-            model,
-            b"{}",
-            true,
-            &trace,
-        ))
+            model: model.to_owned(),
+            selection,
+            headers: [header::USER_AGENT, header::HeaderName::from_static("x-forwarded-for")]
+                .into_iter()
+                .filter_map(|name| headers.get(&name).cloned().map(|value| (name, value)))
+                .collect(),
+        }
     }
 
     /// `liveSelectionHeaders`: a local ephemeral key never reaches session affinity.
@@ -242,62 +268,117 @@ impl Principal {
     }
 }
 
+#[derive(Clone)]
+struct CallRelay(relay::CurrentRelay);
+
 async fn authenticate(
-    State((rt, live, mode)): State<(Arc<Runtime>, Arc<Live>, Mode)>,
+    State((rt, live, mode, pin_relay)): State<(Arc<Runtime>, Arc<Live>, Mode, bool)>,
     mut req: Request,
     next: Next,
 ) -> Response {
+    let principal = {
+        // Resolve the relay before another config can publish. Once a request waits
+        // for its body, it may use its handle but may not reconfigure the shared limit.
+        let _commit = rt
+            .config_commit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let principal = match admit(&rt, &live, mode, &req) {
+            Ok(principal) => principal,
+            Err(response) => return *response,
+        };
+        if pin_relay {
+            req.extensions_mut()
+                .insert(CallRelay(live.relays.current(principal.routing.view.config())));
+        }
+        principal
+    };
+    req.extensions_mut().insert(principal);
+    next.run(req).await
+}
+
+fn admit(rt: &Runtime, live: &Live, mode: Mode, req: &Request) -> Result<Principal, Box<Response>> {
     let authorization = req
         .headers()
         .get(header::AUTHORIZATION)
         .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
         .unwrap_or_default();
-    let token = ck_exec::codex_live::bearer_token(&authorization);
-    let principal = if matches!(mode, Mode::Realtime) && token.starts_with(secrets::PREFIX) {
-        let Some(grant) = live.secrets.authenticate(token) else {
-            return realtime_error(
-                401,
-                "Realtime client secret is invalid or expired",
-                "invalid_request_error",
-                "invalid_realtime_client_secret",
-            );
-        };
-        Principal {
-            key: Some(&grant.issuer_key)
-                .filter(|k| !k.is_empty())
-                .unwrap_or(&grant.principal)
-                .clone(),
-            provider: Some(&grant.issuer_provider)
-                .filter(|p| !p.is_empty())
-                .cloned()
-                .unwrap_or_else(|| "realtime-client-secret".into()),
-            secret: Some(grant),
-            peer: None,
-        }
-    } else {
-        match crate::net::access::client_caller(&rt, req.headers(), req.uri().query().unwrap_or_default()) {
-            // No client keys: Go sets nothing.
-            Ok(caller) => Principal {
-                key: caller.principal,
-                provider: caller.provider,
-                secret: None,
-                peer: None,
-            },
-            Err(message) if matches!(mode, Mode::Ordinary) => {
-                let body = crate::http::gojson::Obj::new().str("error", message).finish();
-                return crate::http::respond::gin_json(401, body);
-            }
-            Err(message) => {
-                return realtime_error(401, message, "authentication_error", "invalid_api_key");
-            }
-        }
+    let token = ck_provider::codex_live::bearer_token(&authorization);
+    let invalid_secret = || {
+        Box::new(realtime_error(
+            401,
+            "Realtime client secret is invalid or expired",
+            "invalid_request_error",
+            "invalid_realtime_client_secret",
+        ))
     };
-    let peer = req
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|info| info.0);
-    req.extensions_mut().insert(Principal { peer, ..principal });
-    next.run(req).await
+    let routing = rt.routing_snapshot();
+    let view = &routing.view;
+    let (key, provider, record) = if matches!(mode, Mode::Realtime) && token.starts_with(secrets::PREFIX) {
+        let grant = live.secrets.authenticate(token).ok_or_else(&invalid_secret)?;
+        let record = if let Some(reference) = &grant.issuer_control {
+            if !view
+                .config()
+                .control_keys
+                .iter()
+                .any(|key| key.reference == *reference && key_fingerprint(&key.key) == grant.issuer_key)
+            {
+                return Err(invalid_secret());
+            }
+            KeyRecord::Control(reference)
+        } else if grant.issuer_key.is_empty() {
+            KeyRecord::Open
+        } else {
+            KeyRecord::Legacy
+        };
+        let request = admit_record(rt, record)?;
+        let key = if grant.issuer_key.is_empty() {
+            grant.principal.clone()
+        } else {
+            grant.issuer_key.clone()
+        };
+        let provider = if grant.issuer_provider.is_empty() {
+            "realtime-client-secret".into()
+        } else {
+            grant.issuer_provider.clone()
+        };
+        return Ok(Principal {
+            key,
+            provider,
+            secret: Some(grant),
+            request,
+            routing,
+        });
+    } else {
+        let caller = crate::net::access::client_caller(view, req.headers(), req.uri().query().unwrap_or_default())
+            .map_err(|message| {
+                Box::new(if matches!(mode, Mode::Ordinary) {
+                    crate::http::respond::gin_json(401, crate::http::gojson::Obj::new().str("error", message).finish())
+                } else {
+                    realtime_error(401, message, "authentication_error", "invalid_api_key")
+                })
+            })?;
+        let record = view
+            .resolve(caller.principal.as_bytes())
+            .expect("caller matched the same access view");
+        (key_fingerprint(&caller.principal), caller.provider, record)
+    };
+    Ok(Principal {
+        key,
+        provider,
+        secret: None,
+        request: admit_record(rt, record)?,
+        routing,
+    })
+}
+
+fn admit_record(rt: &Runtime, record: KeyRecord<'_>) -> Result<Arc<RequestContext>, Box<Response>> {
+    rt.control.admit(record).map(Arc::new).map_err(|error| {
+        Box::new(match error {
+            Refused::Busy(_) => crate::inference::errors::busy(),
+            Refused::Quota { reason, .. } => crate::inference::errors::quota(reason),
+        })
+    })
 }
 
 /// `writeRealtimeError`: gin.H marshals with sorted keys.
@@ -353,102 +434,134 @@ impl Rejection {
 /// `selectOAuth`: `SelectAuthByKind(codex, "", oauth)`, optionally pinned to one
 /// credential (`PinnedAuthMetadataKey`). Session affinity follows the request's session
 /// identity. The lease records no outcome (Go marks none for live traffic).
-async fn select_oauth(
+fn select_oauth(
     rt: &Arc<Runtime>,
-    cfg: &Config,
+    snapshot: &RoutingSnapshot,
     pinned: Option<&str>,
     headers: &HeaderMap,
     body: &[u8],
     execution_session: Option<&str>,
 ) -> Result<Lease, Rejection> {
-    let policy = rt.policy();
-    let exclude = rt
-        .store()
-        .snapshot()
-        .iter()
-        .filter(|c| c.provider == "codex")
-        .filter(|c| ck_core::registry::dynamic::auth_kind(c) != Some("oauth") || pinned.is_some_and(|id| id != c.id))
-        .map(|c| c.id.clone())
-        .collect();
     let (primary, parent, fork) = session_hierarchy(headers, body, execution_session);
-    let bound = |s: String| (!s.is_empty()).then(|| ck_wire::session::bound_session_identity(&s));
-    let selection = Selection {
-        provider: "codex".into(),
-        session: bound(primary),
-        session_parent: bound(parent),
-        session_fork: fork,
-        exclude,
-        // Go selects with an empty model; an existing call's selection names its
-        // credential and call (sideband.go:381-388, capabilities.go:80-87).
-        ..Selection::default()
-    };
-    rt.acquire(selection, cfg, policy, &rt.registry())
-        .await
-        .map_err(|error| match error {
-            AcquireError::Unavailable { retry_after: None, .. } => Rejection {
-                status: 503,
-                text: "auth_not_found: no auth available".into(),
-                retry_after: None,
-            },
-            AcquireError::Unavailable {
-                retry_after: Some(wait),
-                cause,
-            } => {
-                // `authUnavailableError`: the earliest retry and the last upstream error.
-                let mut text = "auth_unavailable: no auth available".to_owned();
-                if let Some(summary) = cause
-                    .as_deref()
-                    .map(crate::inference::dispatch::upstream_summary)
-                    .filter(|s| !s.is_empty() && !text.contains(s.as_str()))
-                {
-                    text.push_str(&format!(" (last upstream error: {summary})"));
-                }
-                let failure = crate::inference::dispatch::Failure::Unavailable {
-                    code: "auth_unavailable",
-                    providers: vec!["codex".into()],
-                    model: String::new(),
-                    cause: None,
-                    retry_after: Some(wait),
-                };
-                Rejection {
-                    status: 503,
-                    text,
-                    retry_after: failure.retry_after(),
-                }
-            }
-            AcquireError::Cooldown { wait, cause } => {
-                let failure = crate::inference::dispatch::Failure::Cooldown {
-                    model: String::new(),
-                    provider: "codex".into(),
-                    wait,
-                    cause,
-                };
-                Rejection {
-                    status: 429,
-                    text: failure.text(),
-                    retry_after: failure.retry_after(),
-                }
-            }
-            AcquireError::Prepare { error, .. } => Rejection {
-                status: error.status,
-                text: String::from_utf8_lossy(&error.body).into_owned(),
-                retry_after: None,
-            },
+    let bound = |s: String| (!s.is_empty()).then(|| ck_provider::session::bound_session_identity(&s));
+    let routed = Arc::new(Routed {
+        routing: Arc::new(snapshot.view.config().routing().clone()),
+        // Go selects by OAuth kind without constraining the model.
+        route: RouteMatch {
+            providers: vec!["codex".into()],
+            ..RouteMatch::default()
+        },
+        session: SessionKeys {
+            subagent: ck_provider::session::is_subagent_session(&primary, &parent),
+            session: bound(primary),
+            parent: bound(parent),
+            fork,
+        },
+        lcp: None,
+    });
+    let now = std::time::SystemTime::now();
+    let candidates: Vec<_> = snapshot
+        .credentials
+        .iter()
+        .filter(|c| c.provider == "codex" && ck_provider::registry::dynamic::auth_kind(c) == Some("oauth"))
+        .filter(|c| pinned.is_none_or(|id| id == c.id))
+        .map(|c| {
+            let windows = rt
+                .executors
+                .codex
+                .quota()
+                .snapshot(&c.id)
+                .map_or_else(Windows::default, |s| {
+                    ck_provider::quota_signals::observed("codex", &s.signals, s.observed_at, now)
+                });
+            Arc::new(ProviderCandidate::new(
+                c.clone(),
+                &snapshot.rules,
+                "",
+                String::new(),
+                windows,
+            ))
         })
+        .collect();
+    let refs: Vec<&dyn Candidate> = candidates.iter().map(|c| &**c as &dyn Candidate).collect();
+    let picked = rt
+        .control
+        .selector()
+        .pick(routed.selection(&[]), &refs, std::time::Instant::now())
+        .map_err(selection_error)?;
+    let candidate = candidates[picked.index].clone();
+    let lease = Lease::live_hold(rt.control.clone(), rt.store.clone(), routed, candidate, picked);
+    if !rt.store.can_dispatch(lease.credential()) {
+        return Err(Rejection {
+            status: 503,
+            text: "auth_not_found: no auth available".into(),
+            retry_after: None,
+        });
+    }
+    Ok(lease)
+}
+
+fn selection_error(error: AcquireError) -> Rejection {
+    match error {
+        AcquireError::Unavailable { retry_after: None, .. } => Rejection {
+            status: 503,
+            text: "auth_not_found: no auth available".into(),
+            retry_after: None,
+        },
+        AcquireError::Unavailable {
+            retry_after: Some(wait),
+            cause,
+        } => {
+            // `authUnavailableError`: the earliest retry and the last upstream error.
+            let mut text = "auth_unavailable: no auth available".to_owned();
+            if let Some(summary) = cause
+                .as_deref()
+                .map(crate::inference::dispatch::upstream_summary)
+                .filter(|s| !s.is_empty() && !text.contains(s.as_str()))
+            {
+                text.push_str(&format!(" (last upstream error: {summary})"));
+            }
+            let failure = crate::inference::dispatch::Failure::Unavailable {
+                code: "auth_unavailable",
+                providers: vec!["codex".into()],
+                model: String::new(),
+                cause: None,
+                retry_after: Some(wait),
+            };
+            Rejection {
+                status: 503,
+                text,
+                retry_after: failure.retry_after(),
+            }
+        }
+        AcquireError::Cooldown { wait, cause } => {
+            let failure = crate::inference::dispatch::Failure::Cooldown {
+                model: String::new(),
+                provider: "codex".into(),
+                wait,
+                cause,
+            };
+            Rejection {
+                status: 429,
+                text: failure.text(),
+                retry_after: failure.retry_after(),
+            }
+        }
+    }
 }
 
 /// The request's session and its parent (`EnrichContextWithSessionHierarchy`): the
 /// explicit identity when there is one, else the derived one; plus the fork flag.
 fn session_hierarchy(headers: &HeaderMap, body: &[u8], execution_session: Option<&str>) -> (String, String, bool) {
-    let meta = ck_wire::session::Meta {
+    let meta = ck_provider::session::Meta {
         execution_session,
         derived: None,
     };
-    let (primary, parent, fork) = ck_wire::session::explicit_session_ids(headers, body, &meta);
+    let (primary, parent, fork) = ck_provider::session::explicit_session_ids(headers, body, &meta);
     if !primary.is_empty() {
         return (primary, parent, fork);
     }
-    let (primary, parent) = ck_wire::session::session_ids(headers, body, &meta);
+    let (primary, parent) = ck_provider::session::session_ids(headers, body, &meta);
     (primary, parent, fork)
 }
 
@@ -460,21 +573,26 @@ fn session_id(headers: &HeaderMap, body: &[u8]) -> String {
 /// `$CPA-SESSION-ID` for custom headers: the call's stored session, else the request's.
 fn header_session(headers: &HeaderMap, body: &[u8], execution_session: Option<&str>, stored: &str) -> Option<String> {
     if !stored.is_empty() {
-        return ck_wire::session::cpa_session_id(Some(stored));
+        return ck_provider::session::cpa_session_id(Some(stored));
     }
-    let meta = ck_wire::session::Meta {
+    let meta = ck_provider::session::Meta {
         execution_session,
         derived: None,
     };
-    ck_wire::session::cpa_session_id(Some(&ck_wire::session::extract_session_id(headers, body, &meta)))
+    ck_provider::session::cpa_session_id(Some(&ck_provider::session::extract_session_id(headers, body, &meta)))
 }
 
 /// Go's `X-Ck-Trace-Id`, stamped when the credential is selected
 /// (`logging.SetGinCPATraceID`): the time, the auth index and the request ID.
 fn trace(credential: &Credential) -> Option<HeaderValue> {
-    let trace = crate::inference::dispatch::Trace::with_request_id(crate::observability::api::current_request_id());
-    trace.selected(credential);
-    trace.id().and_then(|id| HeaderValue::from_str(&id).ok())
+    let index = ck_provider::credentials::auth_index(credential);
+    if index.is_empty() {
+        return None;
+    }
+    let request = crate::observability::api::current_request_id()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..8].to_owned());
+    let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
+    HeaderValue::from_str(&format!("{stamp}-{index}-{request}")).ok()
 }
 
 /// Adds the trace header to a response sent after the selection.

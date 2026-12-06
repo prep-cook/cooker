@@ -1,4 +1,6 @@
-use crate::codec::{
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/anthropic/request.rs (client side; the
+// upstream side and the grammar both sides share stay in `ck_provider::codec::anthropic::request`)
+use ck_provider::codec::{
     self, Capability, Error, Operation, RequestFence, RequestView, Result, ValidatedRequest,
     document::{Document, Name, Value, pending::Pending},
     encode,
@@ -6,7 +8,7 @@ use crate::codec::{
     json,
     media::{self, Registry},
 };
-use ck_stream::{ScratchLease, Writer};
+use ck_stream::Writer;
 
 #[path = "request_stream.rs"]
 mod stream;
@@ -26,11 +28,12 @@ pub struct Ingress {
     reader: ck_stream::Reader,
     closed: bool,
 }
+
 impl Ingress {
     /// Hands over the document and media [`RequestIngress::finish`] closed, and drops the
     /// parser state, so only the request the attempts read stays in memory.
-    pub fn into_request(self) -> Result<crate::codec::OwnedRequest> {
-        Ok(crate::codec::OwnedRequest {
+    pub fn into_request(self) -> Result<ck_provider::codec::OwnedRequest> {
+        Ok(ck_provider::codec::OwnedRequest {
             document: self.document.filter(|_| self.closed).ok_or(Error::Closed)?,
             media: self.media,
             operation: self.operation,
@@ -109,13 +112,14 @@ impl Ingress {
         Ok(())
     }
 }
+
 impl codec::RequestIngress for Ingress {
     fn flush_deadline(&self) -> Option<std::time::Instant> {
         self.pending_deadline()
     }
 
     fn advance(&mut self, owner: &mut Writer, bytes: &[u8]) -> Result<()> {
-        crate::boundary::enter(self.owner, owner, self.closed)?;
+        ck_provider::boundary::enter(self.owner, owner, self.closed)?;
         let result = (|| {
             if bytes.is_empty() {
                 self.flush_pending(owner)?;
@@ -127,13 +131,13 @@ impl codec::RequestIngress for Ingress {
             Ok(())
         })();
         self.closed = result.is_err();
-        crate::boundary::reported(result, &mut self.emitter, owner, true)
+        ck_provider::boundary::reported(result, &mut self.emitter, owner, true)
     }
     fn finish<'a>(&'a mut self, owner: &mut Writer, destination: &impl Capability) -> Result<ValidatedRequest<'a>> {
-        crate::boundary::enter(self.owner, owner, self.closed)?;
+        ck_provider::boundary::enter(self.owner, owner, self.closed)?;
         self.closed = true;
         let prepared = self.prepare(owner);
-        crate::boundary::reported(prepared, &mut self.emitter, owner, true)?;
+        ck_provider::boundary::reported(prepared, &mut self.emitter, owner, true)?;
         let view = RequestView {
             document: self.document.as_ref().ok_or(Error::Schema)?,
             media: &self.media,
@@ -142,100 +146,7 @@ impl codec::RequestIngress for Ingress {
         crate::boundary::end_request(&mut self.fence, view, destination, &mut self.emitter, owner)
     }
 }
-#[derive(Clone, Copy, Default)]
-pub struct AnthropicCapability {
-    /// `max_tokens` for a generation request without one: the per-model setting, else the
-    /// model's output maximum (owner ruling 2026-11-15). `None` refuses such a request with
-    /// [`Error::MaxTokensRequired`].
-    pub default_max_tokens: Option<u64>,
-    /// What the model accepts as `thinking.budget_tokens`, from the registry `thinking` data.
-    pub budget: Budget,
-}
-/// A model's manual thinking budget (`thinking.type: enabled`).
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub enum Budget {
-    /// No registry data: the official minimum of 1024 applies.
-    #[default]
-    Unknown,
-    /// Manual thinking with a budget of at least `min`.
-    Manual { min: u64 },
-    /// Adaptive thinking only: the API refuses `type: enabled` and any budget.
-    Adaptive,
-}
-impl Capability for AnthropicCapability {
-    fn destination(&self) -> &'static str {
-        "anthropic"
-    }
-    fn validate(&self, view: RequestView<'_>) -> Result<()> {
-        super::request_schema::validate(view, self.default_max_tokens)?;
-        self.budget(view)
-    }
-}
-impl AnthropicCapability {
-    /// Refuses a thinking budget below the minimum or sent to an adaptive-only model; nothing
-    /// is adjusted. A budget of at least `max_tokens` passes: interleaved thinking, a header
-    /// the fence does not see, allows it, so the official API judges.
-    fn budget(&self, view: RequestView<'_>) -> Result<()> {
-        let (doc, root) = (view.document, view.document.root());
-        let Some(thinking) = doc.member(doc.required(root, "x_ck")?, "thinking")? else {
-            return Ok(());
-        };
-        let enabled = doc.member(thinking, "enabled")?.map(|n| doc.node(n)).transpose()?;
-        let enabled = enabled.is_some_and(|n| matches!(n.value, Value::Bool(true)));
-        let Some(budget) = doc.member(thinking, "budget_tokens")?.filter(|_| enabled) else {
-            return Ok(());
-        };
-        let budget = doc.unsigned(budget)?;
-        let min = match self.budget {
-            Budget::Unknown => 1024,
-            Budget::Manual { min } => min.max(1024),
-            Budget::Adaptive => return Err(Error::Unsupported),
-        };
-        if budget < min {
-            return Err(Error::Schema);
-        }
-        Ok(())
-    }
-}
-pub struct Egress {
-    pub destination: &'static str,
-    pub upstream_stream: bool,
-    /// The limit for a request without one; `None` leaves `max_tokens` out for the executor's
-    /// payload rules to set (the fence admitted the request).
-    pub default_max_tokens: Option<u64>,
-}
-impl Egress {
-    /// Writes `,"max_tokens":` when a generation or compaction request has none: its
-    /// `max_completion_tokens`, else the default, else nothing.
-    pub(super) fn fill_max_tokens(&self, view: RequestView<'_>, e: &mut encode::Encoder<'_, '_>) -> Result<()> {
-        let (doc, root) = (view.document, view.document.root());
-        if view.operation == Operation::CountTokens || doc.member(root, "max_tokens")?.is_some() {
-            return Ok(());
-        }
-        match (doc.member(root, "max_completion_tokens")?, self.default_max_tokens) {
-            (Some(limit), _) => {
-                e.bytes(b",\"max_tokens\":")?;
-                doc.write(limit, e)
-            }
-            (None, Some(limit)) => {
-                e.bytes(b",\"max_tokens\":")?;
-                e.unsigned(limit)
-            }
-            (None, None) => Ok(()),
-        }
-    }
-}
-impl codec::RequestEgress for Egress {
-    fn encode(&self, request: &ValidatedRequest<'_>, owner: &mut Writer) -> Result<ScratchLease> {
-        let view = request.for_destination(self.destination)?;
-        view.document.check_owner(owner)?;
-        // Messages answers a compaction in one JSON body only.
-        if view.operation != Operation::Generate && self.upstream_stream {
-            return Err(Error::Unsupported);
-        }
-        encode::scratch(owner, |e| super::request_encode::write(view, self, e))
-    }
-}
+
 fn normalize(owner: &mut Writer, doc: &mut Document, operation: Operation) -> Result<()> {
     let root = doc.root();
     let (x, original) = envelope(owner, doc, operation)?;
@@ -303,8 +214,7 @@ fn normalize(owner: &mut Writer, doc: &mut Document, operation: Operation) -> Re
     }
     Ok(())
 }
-/// Replaces `x_ck` with the canonical envelope, keeping a client `x_ck` as original data;
-/// returns the envelope and its `original` array.
+
 fn envelope(owner: &mut Writer, doc: &mut Document, operation: Operation) -> Result<(usize, usize)> {
     let root = doc.root();
     let collision = doc.remove(root, "x_ck")?;
@@ -328,8 +238,7 @@ fn envelope(owner: &mut Writer, doc: &mut Document, operation: Operation) -> Res
     }
     Ok((x, original))
 }
-/// Renames `stop_sequences` and moves thinking, output and Anthropic-only controls into
-/// `x_ck`; returns the `provider_parameters` object and its `anthropic` member.
+
 fn controls(doc: &mut Document, root: usize, x: usize) -> Result<(usize, usize)> {
     if let Some(stop) = doc.member(root, "stop_sequences")? {
         doc.rename(stop, "stop")?;
@@ -390,7 +299,7 @@ fn controls(doc: &mut Document, root: usize, x: usize) -> Result<(usize, usize)>
     }
     Ok((provider, native))
 }
-/// Prepends `system` as a system message and normalizes every message.
+
 fn messages(owner: &mut Writer, doc: &mut Document, root: usize) -> Result<()> {
     let messages = doc.required(root, "messages")?;
     if !matches!(doc.node(messages)?.value, Value::Array) {
@@ -432,7 +341,7 @@ fn messages(owner: &mut Writer, doc: &mut Document, root: usize) -> Result<()> {
     }
     Ok(())
 }
-/// Keeps server tools as opaque declarations and maps custom tools to Chat functions.
+
 fn tools(owner: &mut Writer, doc: &mut Document, root: usize, x: usize, original: usize) -> Result<()> {
     let Some(tools) = doc.member(root, "tools")? else {
         return Ok(());
@@ -475,6 +384,7 @@ fn tools(owner: &mut Writer, doc: &mut Document, root: usize, x: usize, original
     }
     Ok(())
 }
+
 fn tool_choice(owner: &mut Writer, doc: &mut Document, root: usize, original: usize) -> Result<()> {
     let Some(choice) = doc.member(root, "tool_choice")? else {
         return Ok(());
@@ -507,6 +417,7 @@ fn tool_choice(owner: &mut Writer, doc: &mut Document, root: usize, original: us
     }
     Ok(())
 }
+
 pub(super) fn capture(
     owner: &mut Writer,
     doc: &mut Document,
@@ -529,6 +440,7 @@ pub(super) fn capture(
     }
     Ok(())
 }
+
 pub(super) fn preserve(
     owner: &mut Writer,
     doc: &mut Document,
@@ -560,11 +472,13 @@ pub(super) fn preserve(
     doc.append(entry, field)?;
     doc.bind_origin(entry, parent, carrier)
 }
+
 #[derive(Clone, Copy)]
 enum Component {
     Name(Name),
     Index(u64),
 }
+
 fn fields(
     doc: &mut Document,
     registry: &Registry,

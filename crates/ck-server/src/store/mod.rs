@@ -1,6 +1,7 @@
-//! Configuration, credential and cooldown persistence.
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/store/mod.rs. Changed: `config_diff`
+// is ck-config's (lane L2); the cooldown records and their writer are ck-utils' `cooldown`
+// (lane L2f).
+//! Configuration and credential persistence.
 
-pub(crate) mod config_diff;
 pub mod config_store;
-pub mod cooldown_store;
 pub mod credential_store;

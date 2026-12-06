@@ -1,11 +1,13 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/auth_index.rs
 //! Each `api-keys` entry with its credential's live `auth_index` (Go v8.0.35
 //! `injectV8APIKeyAuthIndexesLocked`, `0fb50a18`), for config reads. Writes drop the
-//! field again ([`crate::store::config_store::resources::strip_read_annotations_at`]).
+//! field again ([`ck_config::resources::strip_read_annotations_at`]).
 
 use std::collections::{BTreeMap, HashMap};
 
-use ck_core::config::{Config, credentials};
-use ck_core::credential::Credential;
+use ck_config::Config;
+use ck_provider::credential::Credential;
+use ck_provider::credentials;
 use serde_json::{Map, Value};
 
 /// Adds `auth_index` to every v8 `api-keys` entry that a credential synthesized from

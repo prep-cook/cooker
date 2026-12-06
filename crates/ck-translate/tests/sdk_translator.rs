@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/sdk_translator.rs
 //! Port of Go's sdk/translator suite (registry_test.go, registry_summary_test.go,
 //! registry_bytes_test.go) against Go-generated vectors in tests/fixtures/sdk_registry.json
 //! (tests/reference/sdk.go).
@@ -6,8 +7,8 @@
 //! outputs and apply_patch nil results are byte goldens in tests/golden.rs (the generator
 //! calls sdk.TranslateRequest, TranslateRequestEnvelope, TranslateNonStream,
 //! TranslateStream and TranslateTokenCount).
-use ck_core::format::Format;
-use ck_translate::{RequestCtx, pair, token_count, translate_request, translate_token_count};
+use ck_provider::format::Format;
+use ck_provider::xlate::{RequestCtx, pair, token_count, translate_request, translate_token_count};
 use serde_json::Value;
 
 fn load() -> Value {

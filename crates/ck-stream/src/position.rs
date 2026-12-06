@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/src/position.rs
 use crate::FRAME_BYTES;
 
 /// A logical frame coordinate, scoped to one stream generation.
@@ -39,6 +40,14 @@ pub struct Record {
 }
 
 impl Record {
+    pub(crate) fn last_frame(self) -> u64 {
+        if self.end.offset == 0 {
+            self.end.frame - 1
+        } else {
+            self.end.frame
+        }
+    }
+
     pub fn len(self) -> u64 {
         (self.end.frame - self.start.frame) * FRAME_BYTES as u64 + u64::from(self.end.offset)
             - u64::from(self.start.offset)

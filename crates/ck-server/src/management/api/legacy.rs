@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/legacy.rs
 //! The v0 routes that remain: the `*-auth-url` sign-in starts and the Vertex import,
 //! both over their v8 handlers.
 use std::sync::Arc;

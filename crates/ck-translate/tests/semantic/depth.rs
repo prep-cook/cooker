@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/depth.rs
 use super::{Direction, Mapped, Operation, bytes, codec, identity};
 use codec::{BodyMode, RequestEgress, RequestIngress, ResponseEgress, ResponseIngress};
 use std::task::Poll;
@@ -9,7 +10,8 @@ fn nest(depth: usize) -> String {
 }
 
 fn request(body: &str) -> codec::Result<Vec<u8>> {
-    use codec::chat::request::{ChatCapability, Egress, Ingress};
+    use ck_translate::chat::request::Ingress;
+    use codec::chat::request::{ChatCapability, Egress};
     let mut mapped = Mapped::new();
     let mut ingress = Ingress::new(
         &mut mapped.writer,
@@ -41,7 +43,7 @@ fn response(wire: &str, upstream: BodyMode, downstream: BodyMode) -> codec::Resu
         1024 * 1024,
     )?;
     let mut reader = mapped.store.reader(mapped.writer.id(), 0)?;
-    let mut egress = codec::chat::egress::Egress::new(
+    let mut egress = ck_translate::chat::egress::Egress::new(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Generate,

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/rereview.rs
 //! Re-review of the final codec review: closing reconciliation, opaque parts, failures and the
 //! lifecycle a streaming client sees.
 use super::cross::client_events;
@@ -110,7 +111,7 @@ fn opaque_summary_parts_raise_no_text_events() {
 /// ends the response.
 fn failing(input: &[u8], mode: BodyMode, downstream: BodyMode) -> (Vec<u8>, Vec<Value>) {
     let mut m = Mapped::new();
-    let mut ingress = responses::response::Ingress::new(
+    let mut ingress = ck_provider::codec::responses::response::Ingress::new(
         &mut m.writer,
         identity(Direction::Response),
         Operation::Generate,

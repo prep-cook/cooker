@@ -12,8 +12,8 @@ use axum::body::Body;
 use axum::http::{HeaderValue, header};
 use axum::response::Response;
 use base64::Engine;
-use ck_exec::codex_live::{self as live, SessionError};
-use ck_wire::json::GoValue;
+use ck_provider::codex_live::{self as live, SessionError};
+use ck_provider::json::GoValue;
 
 use super::{Live, Principal, realtime_error};
 
@@ -26,12 +26,12 @@ const MAX_ENTRIES: usize = 1024;
 const MAX_PER_ISSUER: usize = 64;
 
 /// What an ephemeral key grants (`ClientSecretAuthorization`).
-#[derive(Debug)]
 pub(crate) struct Grant {
     /// `sess_...`: the call-scope identity of every call made with the key.
     pub principal: String,
     pub issuer_key: String,
     pub issuer_provider: String,
+    pub issuer_control: Option<String>,
     /// The upstream (Codex model) session config.
     pub session: Vec<u8>,
 }
@@ -49,12 +49,20 @@ struct Created {
 
 impl Secrets {
     /// `clientSecretStore.create`: `None` when the store or the issuer is at capacity.
-    fn create(&self, session: Vec<u8>, lifetime: Duration, issuer_key: &str, issuer_provider: &str) -> Option<Created> {
+    fn create(
+        &self,
+        session: Vec<u8>,
+        lifetime: Duration,
+        issuer_key: &str,
+        issuer_provider: &str,
+        issuer_control: Option<&str>,
+    ) -> Option<Created> {
         let token = random_id(PREFIX, 32);
         let grant = Arc::new(Grant {
             principal: random_id("sess_", 18),
             issuer_key: issuer_key.trim().to_owned(),
             issuer_provider: issuer_provider.trim().to_owned(),
+            issuer_control: issuer_control.map(str::to_owned),
             session,
         });
         let now = Instant::now();
@@ -186,10 +194,13 @@ fn issue(
         }
         Err(SessionError::Invalid(e)) => return realtime_error(400, &e, "invalid_request_error", "invalid_session"),
     };
-    let Some(created) = live
-        .secrets
-        .create(upstream, lifetime, &principal.key, &principal.provider)
-    else {
+    let Some(created) = live.secrets.create(
+        upstream,
+        lifetime,
+        &principal.key,
+        &principal.provider,
+        principal.request.record(),
+    ) else {
         let mut response = realtime_error(
             429,
             "Realtime client secret capacity exhausted",
@@ -221,7 +232,7 @@ fn issue(
     } else {
         // `clientSecretCreateResponse`: struct field order.
         let mut out = b"{\"value\":".to_vec();
-        ck_wire::json::marshal_str(&mut out, created.token.as_bytes(), true);
+        ck_provider::json::marshal_str(&mut out, created.token.as_bytes(), true);
         out.extend_from_slice(format!(",\"expires_at\":{},\"session\":", created.expires_at).as_bytes());
         out.extend_from_slice(&GoValue::Object(session).marshal());
         out.push(b'}');
@@ -242,7 +253,7 @@ mod tests {
     fn keys_expire_and_capacity_is_bounded() {
         let secrets = Secrets::default();
         let created = secrets
-            .create(b"{}".to_vec(), Duration::from_secs(60), "issuer", "config-inline")
+            .create(b"{}".to_vec(), Duration::from_secs(60), "issuer", "config-inline", None)
             .unwrap();
         assert!(created.token.starts_with("ek_") && created.token.len() == 3 + 43);
         assert!(created.grant.principal.starts_with("sess_") && created.grant.principal.len() == 5 + 24);
@@ -255,29 +266,41 @@ mod tests {
         // Expiry on its own token: a slow runner can never see this one still valid,
         // nor the long-lived one above already expired.
         let short = secrets
-            .create(b"{}".to_vec(), Duration::from_millis(1), "issuer", "config-inline")
+            .create(
+                b"{}".to_vec(),
+                Duration::from_millis(1),
+                "issuer",
+                "config-inline",
+                None,
+            )
             .unwrap();
         std::thread::sleep(Duration::from_millis(20));
         assert!(secrets.authenticate(&short.token).is_none(), "expired");
 
         for _ in 0..MAX_PER_ISSUER {
-            assert!(secrets.create(vec![], Duration::from_secs(60), "busy", "p").is_some());
+            assert!(
+                secrets
+                    .create(vec![], Duration::from_secs(60), "busy", "p", None)
+                    .is_some()
+            );
         }
         assert!(
-            secrets.create(vec![], Duration::from_secs(60), "busy", "p").is_none(),
+            secrets
+                .create(vec![], Duration::from_secs(60), "busy", "p", None)
+                .is_none(),
             "per issuer"
         );
         assert!(
             secrets
-                .create(vec![], Duration::from_secs(60), "busy", "other")
+                .create(vec![], Duration::from_secs(60), "busy", "other", None)
                 .is_some(),
             "issuer is key and provider"
         );
         assert!(
-            secrets.create(vec![], Duration::from_secs(60), "", "").is_some(),
+            secrets.create(vec![], Duration::from_secs(60), "", "", None).is_some(),
             "no issuer, no per-issuer limit"
         );
-        while secrets.create(vec![], Duration::from_secs(60), "", "").is_some() {}
+        while secrets.create(vec![], Duration::from_secs(60), "", "", None).is_some() {}
         assert_eq!(secrets.entries.lock().unwrap().len(), MAX_ENTRIES, "store-wide cap");
     }
 }

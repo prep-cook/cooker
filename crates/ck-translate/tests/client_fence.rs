@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/client_fence.rs
 //! Contract §4, G8: the client fence closes against `ClientCapability`, which no request egress
 //! encodes for, so a request reaches an upstream only after a re-fence for the attempt's own
 //! destination.
@@ -5,7 +6,7 @@
 #[path = "semantic/mod.rs"]
 mod semantic;
 
-use ck_translate::codec::{
+use ck_provider::codec::{
     CLIENT, Capability, ClientCapability, Error, Operation, RequestEgress, RequestFence, RequestIngress,
     chat::request as chat,
     event::{Direction, Identity, LocalId},
@@ -29,21 +30,21 @@ fn chat_egress(destination: &'static str) -> chat::Egress {
         upstream_stream: false,
     }
 }
-fn responses_egress(destination: &'static str) -> responses::request::Egress {
-    responses::request::Egress {
+fn responses_egress(destination: &'static str) -> ck_provider::codec::responses::request::Egress {
+    ck_provider::codec::responses::request::Egress {
         destination,
         upstream_stream: false,
     }
 }
-fn anthropic_egress(destination: &'static str) -> anthropic::request::Egress {
-    anthropic::request::Egress {
+fn anthropic_egress(destination: &'static str) -> ck_provider::codec::anthropic::request::Egress {
+    ck_provider::codec::anthropic::request::Egress {
         destination,
         upstream_stream: false,
         default_max_tokens: Some(16),
     }
 }
-fn gemini_egress(destination: &'static str) -> gemini::request::Egress {
-    gemini::request::Egress {
+fn gemini_egress(destination: &'static str) -> ck_provider::codec::gemini::request::Egress {
+    ck_provider::codec::gemini::request::Egress {
         destination,
         upstream_stream: false,
     }
@@ -90,26 +91,27 @@ fn fence_then_refence(
 fn no_request_egress_encodes_a_client_fenced_request() {
     let generate = Operation::Generate;
     let mut m = Mapped::new();
-    let ingress = chat::Ingress::new(&mut m.writer, &m.store, identity(), generate, 1 << 20).unwrap();
+    let ingress =
+        ck_translate::chat::request::Ingress::new(&mut m.writer, &m.store, identity(), generate, 1 << 20).unwrap();
     let body = json!({"model":"m","messages":[{"role":"user","content":"hi"}]});
     fence_then_refence(&mut m, ingress, &body, &chat::ChatCapability, &chat_egress("chat"));
 
     let mut m = Mapped::new();
     let ingress = responses::request::Ingress::new(&mut m.writer, &m.store, identity(), generate, 1 << 20).unwrap();
     let body = json!({"model":"m","input":"hi"});
-    let capability = responses::request::ResponsesCapability;
+    let capability = ck_provider::codec::responses::request::ResponsesCapability;
     fence_then_refence(&mut m, ingress, &body, &capability, &responses_egress("responses"));
 
     let mut m = Mapped::new();
     let ingress = anthropic::request::Ingress::new(&mut m.writer, &m.store, identity(), generate, 1 << 20).unwrap();
     let body = json!({"model":"m","max_tokens":16,"messages":[{"role":"user","content":"hi"}]});
-    let capability = anthropic::request::AnthropicCapability::default();
+    let capability = ck_provider::codec::anthropic::request::AnthropicCapability::default();
     fence_then_refence(&mut m, ingress, &body, &capability, &anthropic_egress("anthropic"));
 
     let mut m = Mapped::new();
     let ingress = gemini::request::Ingress::new(&mut m.writer, &m.store, identity(), generate, "m", 1 << 20).unwrap();
     let body = json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]});
-    let capability = gemini::request::GeminiCapability;
+    let capability = ck_provider::codec::gemini::request::GeminiCapability;
     fence_then_refence(&mut m, ingress, &body, &capability, &gemini_egress("gemini"));
 }
 
@@ -138,10 +140,19 @@ fn reusable_prompts_preserve_model_omission_and_overrides() {
         assert_eq!(result.is_ok(), accepted, "{body}");
         if let Ok(client) = result {
             for (capability, accepted) in [
-                (&responses::request::ResponsesCapability as &dyn Capability, true),
-                (&responses::request::CodexCapability, true),
-                (&gemini::request::GeminiCapability, body.get("model").is_some()),
-                (&responses::request::AntigravityCapability, body.get("model").is_some()),
+                (
+                    &ck_provider::codec::responses::request::ResponsesCapability as &dyn Capability,
+                    true,
+                ),
+                (&ck_provider::codec::responses::request::CodexCapability, true),
+                (
+                    &ck_provider::codec::gemini::request::GeminiCapability,
+                    body.get("model").is_some(),
+                ),
+                (
+                    &ck_provider::codec::responses::request::AntigravityCapability,
+                    body.get("model").is_some(),
+                ),
             ] {
                 assert_eq!(
                     capability.validate(client.view()).is_ok(),
@@ -151,7 +162,7 @@ fn reusable_prompts_preserve_model_omission_and_overrides() {
                 );
             }
             let attempt = RequestFence::default()
-                .end(client.view(), &responses::request::CodexCapability)
+                .end(client.view(), &ck_provider::codec::responses::request::CodexCapability)
                 .unwrap();
             let upload = responses_egress("codex").encode(&attempt, &mut m.writer).unwrap();
             let mut bytes = Vec::new();

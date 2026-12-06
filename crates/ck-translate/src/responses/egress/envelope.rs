@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/responses/egress/envelope.rs
 use super::*;
 
 impl<F: FnMut(&'static str, u64)> Egress<F> {
@@ -64,7 +65,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
     /// A Responses source's own values replace these by merge.
     /// Call it before the first record: `Closed` once any output was written.
     pub fn echo(&mut self, owner: &mut Writer, request: codec::RequestView<'_>) -> Result<()> {
-        crate::boundary::enter(self.owner, owner, self.terminal || self.owed || self.sequence > 0)?;
+        ck_provider::boundary::enter(self.owner, owner, self.terminal || self.owed || self.sequence > 0)?;
         let echoed = super::super::mapped(owner, |e| super::super::request::write_echo(request.document, e))?;
         let doc = &mut self.document;
         let node = doc.absorb(echoed)?;

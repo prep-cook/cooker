@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/finish.rs
 use super::*;
 
 /// The finish_reason of the Chat chunk that closes choice 0.

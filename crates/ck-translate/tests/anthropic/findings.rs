@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/anthropic/findings.rs
 //! Regression tests for the Anthropic codec review findings.
 use crate::{
     BodyMode, Direction, Mapped, Operation, RequestEgress, RequestIngress, ResponseEgress, ResponseIngress, Value,
@@ -227,7 +228,7 @@ fn non_object_tool_input_never_completes() {
         (BodyMode::Streaming, crate::sse(&streamed)),
     ] {
         let mut mapped = Mapped::new();
-        let mut ingress = anthropic::response::Ingress::new(
+        let mut ingress = ck_provider::codec::anthropic::response::Ingress::new(
             &mut mapped.writer,
             identity(Direction::Response),
             Operation::Generate,
@@ -308,7 +309,7 @@ fn partial_cache_creation_update_keeps_omitted_buckets() {
 #[test]
 fn chat_data_uri_image_encodes_a_plain_base64_source() {
     let mut mapped = Mapped::new();
-    let mut ingress = codec::chat::request::Ingress::new(
+    let mut ingress = ck_translate::chat::request::Ingress::new(
         &mut mapped.writer,
         &mapped.store,
         identity(Direction::Request),
@@ -323,9 +324,12 @@ fn chat_data_uri_image_encodes_a_plain_base64_source() {
         .advance(&mut mapped.writer, &serde_json::to_vec(&body).unwrap())
         .unwrap();
     let ready = ingress
-        .finish(&mut mapped.writer, &anthropic::request::AnthropicCapability::default())
+        .finish(
+            &mut mapped.writer,
+            &ck_provider::codec::anthropic::request::AnthropicCapability::default(),
+        )
         .unwrap();
-    let wire = anthropic::request::Egress {
+    let wire = ck_provider::codec::anthropic::request::Egress {
         destination: "anthropic",
         upstream_stream: false,
         default_max_tokens: None,

@@ -1,0 +1,147 @@
+use super::*;
+use std::time::Duration;
+
+/// Signals the test only when the post-admission handler polls the request body.
+fn suspended_body() -> (
+    Body,
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (polled, waiting) = tokio::sync::oneshot::channel();
+    let (resume, released) = tokio::sync::oneshot::channel();
+    let body = Body::from_stream(futures_util::stream::once(async move {
+        polled.send(()).unwrap();
+        released.await.unwrap();
+        Ok::<_, std::io::Error>(Bytes::from_static(b"v=0\r\no=client-offer\r\n"))
+    }));
+    (body, waiting, resume)
+}
+
+fn post_suspended(rt: &Arc<Runtime>, live: Arc<Live>, uri: &str, body: Body) -> tokio::task::JoinHandle<Response> {
+    use tower::ServiceExt;
+    let app = super::super::super::routes_with(rt, live).with_state(rt.clone());
+    let request = axum::http::Request::post(uri)
+        .header(header::AUTHORIZATION, "Bearer original")
+        .header(header::CONTENT_TYPE, "application/sdp")
+        .body(body)
+        .unwrap();
+    tokio::spawn(async move { app.oneshot(request).await.unwrap() })
+}
+
+#[tokio::test]
+async fn realtime_call_keeps_admitted_relay_config_during_body() {
+    let (proxy, live, seen, rt) = start_runtime(None, 201, None, "access: {api-keys: [original]}").await;
+    let (body, waiting, resume) = suspended_body();
+    let call = post_suspended(&rt, live, "/v1/live?model=gpt-realtime", body);
+    tokio::time::timeout(Duration::from_secs(2), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut changed = ck_config::Config::parse(concat!(
+        "access: {api-keys: [replacement]}\n",
+        "oauth: {providers: {codex: {live-media-relay: {enabled: true, allow-private-remote-ips: true, disable-private-remote-ips: true}}}}\n",
+    )).unwrap();
+    changed.auth_dir = rt.config().auth_dir.clone();
+    assert!(super::super::super::relay::RelayConfig::from_config(&changed).is_err());
+    assert!(rt.publish_config(changed));
+    resume.send(()).unwrap();
+    assert_eq!(
+        call.await.unwrap().status().as_u16(),
+        501,
+        "old relay config was disabled"
+    );
+    let response = wreq::Client::new()
+        .post(format!("{proxy}/v1/live?model=gpt-realtime"))
+        .bearer_auth("replacement")
+        .header("content-type", "application/sdp")
+        .body("v=0\r\no=second-offer\r\n")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status().as_u16(),
+        503,
+        "a new request sees the invalid relay config"
+    );
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn realtime_hangup_rechecks_pinned_credential_after_body() {
+    let (_, live, seen, rt) = start_runtime(None, 200, None, "access: {api-keys: [original]}").await;
+    let mut credential = (**rt.store().snapshot().first().unwrap()).clone();
+    credential.id = "runtime-codex".into();
+    credential.source = ck_provider::credential::Source::Runtime;
+    assert!(rt.store().add_runtime(credential));
+    let pinned = live
+        .calls
+        .put(
+            "call-fence",
+            super::super::super::calls::Call {
+                auth_id: "runtime-codex".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let (body, waiting, resume) = suspended_body();
+    let hangup = post_suspended(&rt, live, "/v1/realtime/calls/call-fence/hangup", body);
+    tokio::time::timeout(Duration::from_secs(2), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    rt.store().remove_runtime(&pinned.auth_id);
+    assert!(rt.store().get(&pinned.auth_id).is_none());
+    resume.send(()).unwrap();
+    assert_eq!(hangup.await.unwrap().status().as_u16(), 503);
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "revoked credentials must not reach upstream"
+    );
+}
+
+#[cfg(feature = "media-relay")]
+#[tokio::test]
+async fn realtime_older_offer_cannot_raise_published_relay_limit() {
+    fn limit(n: u8) -> String {
+        format!(
+            "access: {{api-keys: [original]}}\noauth: {{providers: {{codex: {{live-media-relay: {{enabled: true, max-sessions: {n}}}}}}}}}"
+        )
+    }
+    let (proxy, live, seen, rt) = start_runtime(None, 201, None, &limit(2)).await;
+    assert!(live.relays.current(&rt.config()).unwrap().is_some());
+    let occupied = live.relays.take_test_slot().unwrap();
+    let (body, waiting, resume) = suspended_body();
+    let old = post_suspended(&rt, live.clone(), "/v1/live?model=gpt-realtime", body);
+    tokio::time::timeout(Duration::from_secs(2), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut lowered = ck_config::Config::parse(&limit(1)).unwrap();
+    lowered.auth_dir = rt.config().auth_dir.clone();
+    assert!(rt.publish_config(lowered));
+
+    let new = wreq::Client::new()
+        .post(format!("{proxy}/v1/live?model=gpt-realtime"))
+        .bearer_auth("original")
+        .header("content-type", "application/sdp")
+        .body("v=0\r\no=new-offer\r\n")
+        .send()
+        .await
+        .unwrap();
+    assert!(new.text().await.unwrap().contains("capacity exhausted"));
+    assert!(live.relays.take_test_slot().is_none());
+    resume.send(()).unwrap();
+    let old = old.await.unwrap();
+    assert!(
+        live.relays.take_test_slot().is_none(),
+        "old request must not raise the occupied current limit"
+    );
+    let body = axum::body::to_bytes(old.into_body(), 4096).await.unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("capacity exhausted"));
+    assert!(seen.lock().unwrap().is_empty());
+    drop(occupied);
+    assert!(
+        live.relays.take_test_slot().is_some(),
+        "occupied slot releases normally"
+    );
+}

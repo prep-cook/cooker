@@ -1,18 +1,22 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/gemini/egress.rs
 //! Gemini response egress. Each open part keeps its own small document, so a streamed response
 //! holds only its open parts; a buffered response also keeps the body it returns at `done`.
 
 mod candidate;
+mod imagen;
 mod part;
+mod render;
 
 use super::{Table, mapped, response::Framing};
-use crate::codec::{
+use ck_provider::codec::{
     self, BodyMode, Error, Operation, Result,
-    document::{Document, Name, Value},
+    document::{Document, Value},
     encode::{self, Encoder},
     event::{Identity, Kind, LocalId},
     internal,
 };
 use ck_stream::{Lease, ScratchLease, Writer};
+use render::{candidate, fields, identity_fields, merged};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Diagnostic {
@@ -47,10 +51,14 @@ pub struct Egress {
     /// The canonical stream this egress reads; it checks each record's `seq`, and the identity
     /// given to [`Self::new`].
     binding: internal::Binding,
+    /// The force-mapped alias the client sees in place of the upstream model ([`Self::show_model`]).
+    alias: Option<String>,
+    imagen: Option<Box<imagen::Body>>,
     diagnostic: fn(Diagnostic),
 }
 struct Choice {
     index: u64,
+    index_reported: bool,
     /// The candidate object in the buffered body.
     node: Option<usize>,
     finished: bool,
@@ -69,18 +77,29 @@ impl Egress {
         mode: BodyMode,
         diagnostic: fn(Diagnostic),
     ) -> Result<Self> {
-        let mut egress = Self::with_framing(
-            owner,
-            operation,
-            if mode == BodyMode::Buffered {
-                Framing::Json
-            } else {
-                Framing::Sse
-            },
-            diagnostic,
-        )?;
+        let framing = if mode == BodyMode::Buffered {
+            Framing::Json
+        } else {
+            Framing::Sse
+        };
+        Self::for_response(owner, identity, operation, framing, diagnostic)
+    }
+
+    pub fn for_response(
+        owner: &mut Writer,
+        identity: Identity,
+        operation: Operation,
+        framing: Framing,
+        diagnostic: fn(Diagnostic),
+    ) -> Result<Self> {
+        let mut egress = Self::with_framing(owner, operation, framing, diagnostic)?;
         egress.binding = internal::Binding::new(owner, Some(identity));
         Ok(egress)
+    }
+    /// Shows `model`, a force-mapped alias, in every model member the client body has
+    /// ([`crate::alias`]).
+    pub fn show_model(&mut self, model: &str) {
+        self.alias = Some(model.to_owned());
     }
     pub fn with_framing(
         owner: &mut Writer,
@@ -111,6 +130,8 @@ impl Egress {
             array_started: false,
             open_event: false,
             binding: internal::Binding::new(owner, None),
+            alias: None,
+            imagen: None,
             diagnostic,
         })
     }
@@ -137,6 +158,21 @@ impl Egress {
                 }
                 (self.diagnostic)(Diagnostic::UnsupportedEvent(kind));
                 return Ok(());
+            }
+        }
+        if kind == Kind::MediaStart && imagen::is_start(&event)? {
+            if self.operation != Operation::Generate || self.imagen.is_some() || !self.choices.is_empty() {
+                return Err(Error::Schema);
+            }
+            self.imagen = Some(Box::new(imagen::Body::new(owner)?));
+            return Ok(());
+        }
+        if let Some(body) = &mut self.imagen {
+            match kind {
+                Kind::Data => return body.advance(owner, &event),
+                Kind::MediaEnd => return body.finish(&event),
+                Kind::Usage => return Ok(()), // Already present in the native entity.
+                _ => (),
             }
         }
         match kind {
@@ -268,13 +304,15 @@ impl Egress {
         write: impl Fn(&mut bool, &mut Encoder<'_, '_>) -> Result<()>,
     ) -> Result<()> {
         let identity = self.identity.take().ok_or(Error::Schema)?;
+        let alias = self.alias.take();
         let result = self.emit(owner, output, |e| {
             e.bytes(b"{")?;
             let mut first = true;
             write(&mut first, e)?;
-            fields(&identity, identity.root(), &[], &mut first, e)?;
+            identity_fields(&identity, alias.as_deref(), &mut first, e)?;
             e.bytes(b"}")
         });
+        self.alias = alias;
         self.identity = Some(identity);
         result
     }
@@ -301,15 +339,24 @@ impl Egress {
         self.open_event = false;
         Ok(())
     }
-    fn choice(&mut self, index: u64) -> Result<usize> {
+    fn choice(&mut self, index: u64, index_reported: bool) -> Result<usize> {
         if let Some(slot) = self.choices.iter().position(|c| c.index == index) {
+            let choice = &mut self.choices[slot];
+            if index_reported && !choice.index_reported {
+                if let (Some(body), Some(node)) = (&mut self.body, choice.node) {
+                    body.set(node, "index", Value::Unsigned(index))?;
+                }
+                choice.index_reported = true;
+            }
             return Ok(slot);
         }
         let node = match &mut self.body {
             Some(body) => {
                 let node = body.add(None, Value::Object)?;
                 body.append(body.required(body.root(), "candidates")?, node)?;
-                body.set(node, "index", Value::Unsigned(index))?;
+                if index_reported {
+                    body.set(node, "index", Value::Unsigned(index))?;
+                }
                 let content = body.set(node, "content", Value::Object)?;
                 body.set(content, "role", Value::Text("model"))?;
                 body.set(content, "parts", Value::Array)?;
@@ -319,6 +366,7 @@ impl Egress {
         };
         self.choices.push(Choice {
             index,
+            index_reported,
             node,
             finished: false,
             part: None,
@@ -327,8 +375,8 @@ impl Egress {
         })
     }
     /// The open choice of a record's `choice_index`.
-    fn open_choice(&mut self, index: u64) -> Result<usize> {
-        let slot = self.choice(index)?;
+    fn open_choice(&mut self, index: u64, index_reported: bool) -> Result<usize> {
+        let slot = self.choice(index, index_reported)?;
         if self.choices[slot].finished {
             return Err(Error::Schema);
         }
@@ -339,6 +387,15 @@ impl Egress {
             || (self.operation == Operation::Generate && self.choices.iter().any(|c| !c.finished))
         {
             return Err(Error::Truncated);
+        }
+        if let Some(body) = self.imagen.take() {
+            let alias = self.alias.take();
+            self.emit(owner, output, |e| body.write(alias.as_deref(), e))?;
+            if self.framing == Framing::JsonArray {
+                output(encode::scratch(owner, |e| e.bytes(b"]"))?)?;
+            }
+            self.terminal = true;
+            return Ok(());
         }
         match self.framing {
             Framing::Json => {
@@ -373,7 +430,8 @@ impl Egress {
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
         let choice = &mut self.choices[slot];
-        let (index, part) = (choice.index, choice.part.take());
+        let index = choice.index_reported.then_some(choice.index);
+        let part = choice.part.take();
         let members = if fields { choice.fields.take() } else { None };
         self.record(owner, output, |first, e| {
             *first = false;
@@ -398,7 +456,12 @@ impl Egress {
                 } else {
                     b","
                 })?;
-                candidate(e, c.index, c.part.as_ref(), c.fields.as_ref())?;
+                candidate(
+                    e,
+                    c.index_reported.then_some(c.index),
+                    c.part.as_ref(),
+                    c.fields.as_ref(),
+                )?;
             }
             if !*first {
                 e.bytes(b"]")?;
@@ -454,132 +517,6 @@ impl codec::ResponseEgress for Egress {
 }
 /// Writes the members of `parent` not named in `skip`, separated by commas; `first` tells
 /// whether the enclosing object has no member yet.
-fn fields(doc: &Document, parent: usize, skip: &[&str], first: &mut bool, e: &mut Encoder<'_, '_>) -> Result<()> {
-    for node in doc.children(parent)? {
-        let name = doc.node(node)?.name.ok_or(Error::Schema)?;
-        if skip
-            .iter()
-            .try_fold(false, |found, key| Ok::<_, Error>(found || doc.name_is(name, key)?))?
-        {
-            continue;
-        }
-        if !std::mem::replace(first, false) {
-            e.bytes(b",")?;
-        }
-        doc.write_name(name, e)?;
-        e.bytes(b":")?;
-        doc.write(node, e)?;
-    }
-    Ok(())
-}
-/// Writes a streamed candidate: its held part and its members.
-fn candidate(e: &mut Encoder<'_, '_>, index: u64, part: Option<&Document>, members: Option<&Document>) -> Result<()> {
-    e.bytes(b"{\"index\":")?;
-    e.unsigned(index)?;
-    let content = members.map(|m| m.member(m.root(), "content")).transpose()?.flatten();
-    if part.is_some() || content.is_some() {
-        e.bytes(b",\"content\":{\"role\":\"model\"")?;
-        if let Some(part) = part {
-            e.bytes(b",\"parts\":[")?;
-            part.write(part.root(), e)?;
-            e.bytes(b"]")?;
-        }
-        if let (Some(members), Some(content)) = (members, content) {
-            fields(members, content, &[], &mut false, e)?;
-        }
-        e.bytes(b"}")?;
-    }
-    if let Some(members) = members {
-        fields(members, members.root(), &["content"], &mut false, e)?;
-    }
-    e.bytes(b"}")
-}
-/// A copy of object `old` with the members of `parent` in `doc` not named in `skip`; they
-/// replace same-named members. Rebuilding keeps a repeatedly updated object bounded.
-fn merged(
-    owner: &mut Writer,
-    old: Option<&Document>,
-    doc: &Document,
-    parent: usize,
-    skip: &[&str],
-) -> Result<Document> {
-    mapped(owner, |e| {
-        e.bytes(b"{")?;
-        merge(old.map(|old| (old, old.root())), doc, parent, skip, true, e)?;
-        e.bytes(b"}")
-    })
-}
-/// Writes the members of `old` that `parent` does not replace, then those of `parent` not named
-/// in `skip`. With `nested`, a candidate `content` object in both merges its members the same way.
-fn merge(
-    old: Option<(&Document, usize)>,
-    doc: &Document,
-    parent: usize,
-    skip: &[&str],
-    nested: bool,
-    e: &mut Encoder<'_, '_>,
-) -> Result<()> {
-    let skipped = |name| {
-        skip.iter()
-            .try_fold(false, |found, key| Ok::<_, Error>(found || doc.name_is(name, key)?))
-    };
-    let mut first = true;
-    let mut content = None;
-    for node in old.map(|(o, n)| o.children(n)).transpose()?.into_iter().flatten() {
-        let (old, _) = old.ok_or(Error::Schema)?;
-        let name = old.node(node)?.name.ok_or(Error::Schema)?;
-        let mut replaced = false;
-        for other in doc.children(parent)? {
-            let other = doc.node(other)?.name.ok_or(Error::Schema)?;
-            replaced = replaced || (!skipped(other)? && same_name(old, name, doc, other)?);
-        }
-        if replaced && nested && old.name_is(name, "content")? && matches!(old.node(node)?.value, Value::Object) {
-            content = Some((old, node));
-        } else if !replaced {
-            comma(&mut first, e)?;
-            old.write_name(name, e)?;
-            e.bytes(b":")?;
-            old.write(node, e)?;
-        }
-    }
-    for node in doc.children(parent)? {
-        let name = doc.node(node)?.name.ok_or(Error::Schema)?;
-        if skipped(name)? {
-            continue;
-        }
-        comma(&mut first, e)?;
-        doc.write_name(name, e)?;
-        e.bytes(b":")?;
-        match content {
-            Some(old) if doc.name_is(name, "content")? && matches!(doc.node(node)?.value, Value::Object) => {
-                e.bytes(b"{")?;
-                merge(Some(old), doc, node, &[], false, e)?;
-                e.bytes(b"}")?;
-            }
-            _ => doc.write(node, e)?,
-        }
-    }
-    Ok(())
-}
-fn comma(first: &mut bool, e: &mut Encoder<'_, '_>) -> Result<()> {
-    if std::mem::replace(first, false) {
-        Ok(())
-    } else {
-        e.bytes(b",")
-    }
-}
-fn same_name(a: &Document, x: Name, b: &Document, y: Name) -> Result<bool> {
-    let (mut left, mut right) = (a.name_chars(x)?, b.name_chars(y)?);
-    loop {
-        let c = left.next_scalar()?;
-        if c != right.next_scalar()? {
-            return Ok(false);
-        }
-        if c.is_none() {
-            return Ok(true);
-        }
-    }
-}
 fn local(doc: &Document, node: usize) -> Result<LocalId> {
     let mut buffer = [0; 64];
     let mut len = 0;

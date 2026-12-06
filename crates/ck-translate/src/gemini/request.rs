@@ -1,20 +1,25 @@
-use crate::codec::{
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/gemini/request.rs (client side; the
+// upstream side and the grammar both sides share stay in `ck_provider::codec::gemini::request`)
+pub(crate) use ck_provider::codec::gemini::request::*;
+use ck_provider::codec::{
     self, Capability, Error, Operation, RequestFence, RequestView, Result, ValidatedRequest,
     document::{Document, Name, Value, pending::Pending},
-    encode::{self, Encoder},
+    encode::{self},
     event::{Emitter, Identity, Scope},
     json,
     media::{self, Registry},
 };
-use ck_stream::{ScratchLease, Writer};
+use ck_stream::Writer;
+use names::{field, json_names, take};
 
 #[path = "request_config.rs"]
 mod config;
+
 #[path = "request_names.rs"]
 pub(super) mod names;
+
 #[path = "request_stream.rs"]
 mod stream;
-use names::{field, json_names, take};
 
 pub struct Ingress {
     owner: u64,
@@ -31,11 +36,12 @@ pub struct Ingress {
     reader: ck_stream::Reader,
     closed: bool,
 }
+
 impl Ingress {
     /// Hands over the document and media [`RequestIngress::finish`] closed, and drops the
     /// parser state, so only the request the attempts read stays in memory.
-    pub fn into_request(self) -> Result<crate::codec::OwnedRequest> {
-        Ok(crate::codec::OwnedRequest {
+    pub fn into_request(self) -> Result<ck_provider::codec::OwnedRequest> {
+        Ok(ck_provider::codec::OwnedRequest {
             document: self.document.filter(|_| self.closed).ok_or(Error::Closed)?,
             media: self.media,
             operation: self.operation,
@@ -108,12 +114,13 @@ impl Ingress {
         Ok(())
     }
 }
+
 impl codec::RequestIngress for Ingress {
     fn flush_deadline(&self) -> Option<std::time::Instant> {
         self.pending_deadline()
     }
     fn advance(&mut self, owner: &mut Writer, bytes: &[u8]) -> Result<()> {
-        crate::boundary::enter(self.owner, owner, self.closed)?;
+        ck_provider::boundary::enter(self.owner, owner, self.closed)?;
         let result = (|| {
             if bytes.is_empty() {
                 self.flush_pending(owner)?;
@@ -125,13 +132,13 @@ impl codec::RequestIngress for Ingress {
             Ok(())
         })();
         self.closed = result.is_err();
-        crate::boundary::reported(result, &mut self.emitter, owner, true)
+        ck_provider::boundary::reported(result, &mut self.emitter, owner, true)
     }
     fn finish<'a>(&'a mut self, owner: &mut Writer, destination: &impl Capability) -> Result<ValidatedRequest<'a>> {
-        crate::boundary::enter(self.owner, owner, self.closed)?;
+        ck_provider::boundary::enter(self.owner, owner, self.closed)?;
         self.closed = true;
         let prepared = self.prepare(owner);
-        crate::boundary::reported(prepared, &mut self.emitter, owner, true)?;
+        ck_provider::boundary::reported(prepared, &mut self.emitter, owner, true)?;
         let view = RequestView {
             document: self.document.as_ref().ok_or(Error::Schema)?,
             media: &self.media,
@@ -140,41 +147,7 @@ impl codec::RequestIngress for Ingress {
         crate::boundary::end_request(&mut self.fence, view, destination, &mut self.emitter, owner)
     }
 }
-pub struct GeminiCapability;
-impl Capability for GeminiCapability {
-    fn destination(&self) -> &'static str {
-        "gemini"
-    }
-    fn validate(&self, request: RequestView<'_>) -> Result<()> {
-        super::request_schema::validate(request)
-    }
-}
-pub struct Egress {
-    pub destination: &'static str,
-    pub upstream_stream: bool,
-}
-impl codec::RequestEgress for Egress {
-    fn encode(&self, request: &ValidatedRequest<'_>, owner: &mut Writer) -> Result<ScratchLease> {
-        let view = request.for_destination(self.destination)?;
-        view.document.check_owner(owner)?;
-        if view.operation == Operation::Compact || (view.operation == Operation::CountTokens && self.upstream_stream) {
-            return Err(Error::Unsupported);
-        }
-        encode::scratch(owner, |e| super::request_encode::write(view, e))
-    }
-}
-const CONFIG: &[(&str, &str)] = &[
-    ("temperature", "temperature"),
-    ("topP", "top_p"),
-    ("maxOutputTokens", "max_tokens"),
-    ("stopSequences", "stop"),
-    ("candidateCount", "n"),
-    ("seed", "seed"),
-    ("responseModalities", "modalities"),
-];
-pub(super) fn config() -> &'static [(&'static str, &'static str)] {
-    CONFIG
-}
+
 fn normalize(owner: &mut Writer, doc: &mut Document, operation: Operation, model: &Document) -> Result<()> {
     let x = envelope(owner, doc, operation, model)?;
     let root = doc.root();
@@ -210,8 +183,7 @@ fn normalize(owner: &mut Writer, doc: &mut Document, operation: Operation, model
     }
     Ok(())
 }
-/// Starts `x_ck`, unwraps a count request's `generateContentRequest`, preserves unknown root
-/// members and sets the URL model. Returns the `x_ck` node.
+
 fn envelope(owner: &mut Writer, doc: &mut Document, operation: Operation, model: &Document) -> Result<usize> {
     let root = doc.root();
     super::object(doc, root)?;
@@ -253,7 +225,7 @@ fn envelope(owner: &mut Writer, doc: &mut Document, operation: Operation, model:
     doc.append(root, value)?;
     Ok(x)
 }
-/// Root members with a canonical home; the rest stay as provenance.
+
 const ROOT_KNOWN: &[&str] = &[
     "x_ck",
     "model",
@@ -266,8 +238,7 @@ const ROOT_KNOWN: &[&str] = &[
     "safetySettings",
     "labels",
 ];
-/// Maps `toolConfig.functionCallingConfig` to `tool_choice`: AUTO, ANY and NONE, and ANY with
-/// `allowedFunctionNames` as Chat's `allowed_tools`. Any other config stays native.
+
 fn function_calling(doc: &mut Document, native: usize) -> Result<()> {
     let object = |doc: &Document, n: Option<usize>| match n {
         Some(n) if matches!(doc.node(n)?.value, Value::Object) => Ok(Some(n)),
@@ -329,7 +300,7 @@ fn function_calling(doc: &mut Document, native: usize) -> Result<()> {
     }
     Ok(())
 }
-/// Turns `systemInstruction` and `contents` into canonical messages, system first.
+
 fn messages(owner: &mut Writer, doc: &mut Document) -> Result<()> {
     let root = doc.root();
     let contents = doc.remove(root, "contents")?.ok_or(Error::Schema)?;
@@ -363,7 +334,7 @@ fn messages(owner: &mut Writer, doc: &mut Document) -> Result<()> {
     }
     Ok(())
 }
-/// Function declarations become Chat tools; other native tool groups stay in `x_ck.tools`.
+
 fn normalize_tools(doc: &mut Document, tools: usize, x: usize) -> Result<()> {
     super::array(doc, tools)?;
     let root = doc.root();
@@ -389,6 +360,7 @@ fn normalize_tools(doc: &mut Document, tools: usize, x: usize) -> Result<()> {
     }
     Ok(())
 }
+
 pub(super) fn capture(
     owner: &mut Writer,
     doc: &mut Document,
@@ -411,6 +383,7 @@ pub(super) fn capture(
     }
     Ok(())
 }
+
 pub(super) fn preserve(
     owner: &mut Writer,
     doc: &mut Document,
@@ -443,42 +416,13 @@ pub(super) fn preserve(
     doc.append(entry, field)?;
     doc.bind_origin(entry, parent, carrier)
 }
-pub(super) fn originals(doc: &Document, parent: usize, carrier: Option<&str>, e: &mut Encoder<'_, '_>) -> Result<()> {
-    for entry in doc.origins(parent)? {
-        let (_, origin_carrier) = doc.origin(entry)?.ok_or(Error::Schema)?;
-        // Another protocol's originals are its own fields, not Gemini's.
-        if origin_carrier != carrier || !super::is(doc, entry, "protocol", "gemini")? {
-            continue;
-        }
-        let pointer = doc.required(entry, "pointer")?;
-        let Value::String(text) = doc.node(pointer)?.value else {
-            return Err(Error::Schema);
-        };
-        let name = doc.pointer_name(text)?;
-        let mut shadowed = false;
-        for child in doc.children(parent)? {
-            if let Some(current) = doc.node(child)?.name {
-                if parent == doc.root() && doc.name_is(current, "x_ck")? {
-                    continue;
-                }
-                shadowed |= doc.names_equal(name, current)?;
-            }
-        }
-        if shadowed {
-            continue;
-        }
-        e.bytes(b",")?;
-        doc.write_name(name, e)?;
-        e.bytes(b":")?;
-        doc.write(doc.required(entry, "value")?, e)?;
-    }
-    Ok(())
-}
+
 #[derive(Clone, Copy)]
 enum Component {
     Name(Name),
     Index(u64),
 }
+
 fn fields(
     doc: &mut Document,
     registry: &Registry,

@@ -1,16 +1,12 @@
-//! Response plumbing shared by the inference routes: JSON bodies, SSE headers and the
-//! stream forwarder (sdk/api/handlers/stream_forwarder.go).
-
-use std::collections::VecDeque;
-use std::time::Duration;
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/http/respond.rs, without the old
+// execution arm's stream forwarder (`Writer`, `stream`, `resume`, `ensure_frame` and their two
+// tests; design §3 "2026-11-20：去掉旧执行臂"). Contract-arm response framing is in Flow.
+//! Response plumbing shared by the inference routes.
 
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bytes::Bytes;
-use ck_core::config::Config;
-use ck_core::exec::{ExecError, ExecStream};
-use futures_util::StreamExt;
+use ck_config::Config;
 
 /// A JSON response with an explicit Content-Type.
 pub fn json(status: u16, content_type: &'static str, body: impl Into<Body>) -> Response {
@@ -37,17 +33,6 @@ pub fn error_detail(status: u16, message: &str, kind: &str) -> Response {
         .raw("code", "null")
         .finish();
     gin_json(status, crate::http::gojson::Obj::new().raw("error", &detail).finish())
-}
-
-/// The headers every Go SSE handler sets before the first event.
-pub fn sse(body: Body) -> Response {
-    let mut res = body.into_response();
-    let h = res.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    h.insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
-    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
-    res
 }
 
 /// `requests.passthrough-headers` (Go `PassthroughHeadersEnabled`): upstream response
@@ -122,216 +107,10 @@ pub fn filter_upstream_headers(src: &axum::http::HeaderMap) -> axum::http::Heade
     out
 }
 
-/// Go `WriteUpstreamHeaders`: adds each upstream header the response does not set yet.
-pub fn write_upstream_headers(dst: &mut axum::http::HeaderMap, src: &axum::http::HeaderMap) {
-    for name in src.keys() {
-        if dst.contains_key(name) {
-            continue;
-        }
-        for value in src.get_all(name) {
-            dst.append(name.clone(), value.clone());
-        }
-    }
-}
-
-/// Go `WriteErrorResponse` with passthrough on: the error's addon headers replace the
-/// response's, reserved names excepted. Content-Type stays the response's: Go sets
-/// `application/json` after copying the addon.
-// ponytail: Go copies these unfiltered, so an upstream Content-Length (or other
-// framing header) can declare the wrong length for CPA's error body; framing and
-// hop-by-hop headers are dropped here to keep the response valid.
-pub fn write_error_headers(dst: &mut axum::http::HeaderMap, src: &axum::http::HeaderMap) {
-    for name in src.keys() {
-        if reserved_response_header(name.as_str())
-            || hop_by_hop(name.as_str())
-            || name == axum::http::header::CONTENT_TYPE
-            || (name == "request-id" && dst.contains_key(name))
-        {
-            continue;
-        }
-        dst.remove(name);
-        for value in src.get_all(name) {
-            dst.append(name.clone(), value.clone());
-        }
-    }
-}
-
-/// How one route frames a stream.
-pub trait Writer: Send + 'static {
-    /// One upstream event in, the bytes to write out.
-    fn chunk(&mut self, event: Bytes) -> Vec<Bytes>;
-    /// Set after a chunk carried a terminal error: stop forwarding.
-    fn stopped(&self) -> bool {
-        false
-    }
-    /// Bytes for a terminal error after the stream committed.
-    fn error(&mut self, error: &ExecError) -> Vec<Bytes>;
-    /// Bytes for a clean end of stream.
-    fn end(&mut self) -> Vec<Bytes>;
-    /// A heartbeat while idle.
-    fn heartbeat(&mut self) -> Bytes {
-        Bytes::from_static(b": keep-alive\n\n")
-    }
-}
-
-/// Forwards `first` and `rest` through `writer` as a response body.
-pub fn stream<W: Writer>(first: Option<Bytes>, rest: ExecStream, mut writer: W, keepalive: Option<Duration>) -> Body {
-    let (ready, finished) = match first {
-        Some(event) => {
-            let ready = writer.chunk(event);
-            (ready, writer.stopped())
-        }
-        None => (writer.end(), true),
-    };
-    resume(ready, finished, rest, writer, keepalive)
-}
-
-/// Continues a stream whose first bytes the writer already produced.
-pub fn resume<W: Writer>(
-    ready: Vec<Bytes>,
-    finished: bool,
-    rest: ExecStream,
-    writer: W,
-    keepalive: Option<Duration>,
-) -> Body {
-    let ready: VecDeque<Bytes> = ready.into();
-    struct State<W> {
-        rest: ExecStream,
-        writer: W,
-        ready: VecDeque<Bytes>,
-        finished: bool,
-        ticker: Option<tokio::time::Interval>,
-    }
-    let ticker = keepalive.map(|period| {
-        let mut t = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-        t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        t
-    });
-    let state = State {
-        rest,
-        writer,
-        ready,
-        finished,
-        ticker,
-    };
-    let body = futures_util::stream::unfold(state, |mut s| async move {
-        loop {
-            if let Some(bytes) = s.ready.pop_front() {
-                return Some((Ok::<_, std::convert::Infallible>(bytes), s));
-            }
-            if s.finished {
-                return None;
-            }
-            let next = match s.ticker.as_mut() {
-                Some(ticker) => tokio::select! {
-                    item = s.rest.next() => Some(item),
-                    _ = ticker.tick() => None,
-                },
-                None => Some(s.rest.next().await),
-            };
-            match next {
-                None => {
-                    let beat = s.writer.heartbeat();
-                    s.ready.push_back(beat);
-                }
-                Some(Some(Ok(event))) => {
-                    s.ready.extend(s.writer.chunk(event));
-                    s.finished = s.writer.stopped();
-                }
-                Some(Some(Err(error))) => {
-                    s.ready.extend(s.writer.error(&error));
-                    s.finished = true;
-                }
-                Some(None) => {
-                    s.ready.extend(s.writer.end());
-                    s.finished = true;
-                }
-            }
-        }
-    });
-    Body::from_stream(body)
-}
-
-/// Normalizes an executor event to SSE payload lines: `data: x` frames pass through,
-/// bare JSON becomes `data: x\n\n`.
-pub fn ensure_frame(event: Bytes) -> Bytes {
-    let trimmed = event.trim_ascii_start();
-    if trimmed.starts_with(b"data:") || trimmed.starts_with(b"event:") || trimmed.starts_with(b":") {
-        if event.ends_with(b"\n\n") {
-            event
-        } else {
-            let mut out = event.to_vec();
-            out.extend_from_slice(if event.ends_with(b"\n") { b"\n" } else { b"\n\n" });
-            Bytes::from(out)
-        }
-    } else {
-        Bytes::from([b"data: ".as_slice(), &event, b"\n\n"].concat())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    struct Plain;
-    impl Writer for Plain {
-        fn chunk(&mut self, event: Bytes) -> Vec<Bytes> {
-            vec![event]
-        }
-        fn error(&mut self, _: &ExecError) -> Vec<Bytes> {
-            vec![Bytes::from_static(b"ERR")]
-        }
-        fn end(&mut self) -> Vec<Bytes> {
-            vec![Bytes::from_static(b"END")]
-        }
-    }
-
-    async fn collect(body: Body) -> String {
-        String::from_utf8(axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec()).unwrap()
-    }
-
-    #[tokio::test]
-    async fn forwards_then_ends_or_errors_and_beats_while_idle() {
-        let rest = futures_util::stream::iter([Ok(Bytes::from_static(b"b"))]).boxed();
-        assert_eq!(
-            collect(stream(Some(Bytes::from_static(b"a")), rest, Plain, None)).await,
-            "abEND"
-        );
-        let err = ck_core::exec::ExecError::local(502, ck_core::exec::FailureScope::Transport, "x");
-        let rest = futures_util::stream::iter([Err(err)])
-            .chain(futures_util::stream::pending())
-            .boxed();
-        assert_eq!(
-            collect(stream(Some(Bytes::from_static(b"a")), rest, Plain, None)).await,
-            "aERR"
-        );
-        assert_eq!(
-            collect(stream(None, futures_util::stream::pending().boxed(), Plain, None)).await,
-            "END"
-        );
-        tokio::time::pause();
-        let slow = futures_util::stream::once(async {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            Ok(Bytes::from_static(b"z"))
-        })
-        .boxed();
-        let body = stream(
-            Some(Bytes::from_static(b"a")),
-            slow,
-            Plain,
-            Some(Duration::from_millis(100)),
-        );
-        assert_eq!(collect(body).await, "a: keep-alive\n\n: keep-alive\n\nzEND");
-    }
-
-    #[test]
-    fn frames() {
-        assert_eq!(ensure_frame(Bytes::from_static(b"{}")), "data: {}\n\n");
-        assert_eq!(ensure_frame(Bytes::from_static(b"data: {}\n")), "data: {}\n\n");
-    }
-
-    /// Go `handlers.FilterUpstreamHeaders` (tests/reference/server/main.go
-    /// `upstreamHeaderFilters`).
     #[test]
     fn upstream_header_filter_matches_go() {
         use std::collections::BTreeMap;
@@ -371,40 +150,5 @@ mod tests {
             }
             assert_eq!(got_map, as_map(&case["out"]));
         }
-    }
-
-    /// Go `WriteUpstreamHeaders` never overwrites what the handler set;
-    /// `WriteErrorResponse` replaces with the error's headers but keeps reserved ones.
-    #[test]
-    fn upstream_and_error_header_writes_follow_go() {
-        let headers = |pairs: &[(&'static str, &'static str)]| {
-            let mut h = axum::http::HeaderMap::new();
-            for (k, v) in pairs {
-                h.append(*k, HeaderValue::from_static(v));
-            }
-            h
-        };
-        let mut dst = headers(&[("content-type", "application/json")]);
-        write_upstream_headers(
-            &mut dst,
-            &headers(&[("content-type", "text/plain"), ("x-a", "1"), ("x-a", "2")]),
-        );
-        assert_eq!(dst["content-type"], "application/json");
-        assert_eq!(dst.get_all("x-a").iter().collect::<Vec<_>>(), ["1", "2"]);
-
-        let mut dst = headers(&[("content-type", "application/json"), ("x-ck-trace-id", "t")]);
-        write_error_headers(
-            &mut dst,
-            &headers(&[
-                ("content-type", "text/html"),
-                ("x-ck-trace-id", "upstream"),
-                ("content-length", "999"),
-                ("x-b", "1"),
-            ]),
-        );
-        assert_eq!(dst["content-type"], "application/json");
-        assert_eq!(dst["x-ck-trace-id"], "t");
-        assert!(dst.get("content-length").is_none());
-        assert_eq!(dst["x-b"], "1");
     }
 }

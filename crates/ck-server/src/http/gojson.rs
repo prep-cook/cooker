@@ -1,12 +1,14 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/http/gojson.rs. Changed: ck-wire's Go JSON
+// encoder is ck-provider's `json` module here.
 //! Server-side helpers for the bodies CLIProxyAPI builds itself (error envelopes, model
 //! lists): Go struct-ordered objects ([`Obj`]), status texts and durations. Go's JSON
-//! encoding itself comes from `ck_wire::json`.
+//! encoding itself comes from `ck_provider::json`.
 
 use serde_json::Value;
 
 /// A Go JSON string literal (`json.Marshal(string)`).
 pub fn string(s: &str) -> String {
-    String::from_utf8(ck_wire::json::quote(s)).expect("valid UTF-8 in, valid UTF-8 out")
+    String::from_utf8(ck_provider::json::quote(s)).expect("valid UTF-8 in, valid UTF-8 out")
 }
 
 /// sjson's string encoding: plain quoting unless a byte needs escaping, then
@@ -24,12 +26,12 @@ pub fn sjson_string(s: &str) -> String {
 /// `json.Marshal` of a value decoded into `map[string]any`: object keys sorted, and a
 /// float written as Go writes a float64 (`1`, `-0`, `100000000000000000000`, `1e+21`).
 pub fn sorted(v: &Value) -> String {
-    use ck_wire::json::GoValue;
+    use ck_provider::json::GoValue;
     fn go(v: &Value) -> GoValue {
         match v {
             Value::Number(n) if n.is_f64() => GoValue::Number(
                 n.as_f64()
-                    .and_then(ck_wire::json::json_float)
+                    .and_then(ck_provider::json::json_float)
                     .unwrap_or_else(|| n.to_string()),
             ),
             Value::Array(items) => GoValue::Array(items.iter().map(go).collect()),

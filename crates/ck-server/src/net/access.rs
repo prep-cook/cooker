@@ -1,3 +1,10 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/net/access.rs (`require_client_key`,
+// `CONFIG_PROVIDER`, `client_caller`, `authenticate`, `bearer`, `query_get`, `unescape` and
+// their tests). Changed: `authenticate` asks data control whether a value is a configured key
+// (`access.api-keys` or `access.control-keys`, which `DataControl::resolve` maps to its
+// record) instead of scanning the config's key list. Authentication and routing use the
+// same request snapshot; the candidate order, sources, texts and Go's query parsing
+// are unchanged.
 //! Client-key auth, matching CLIProxyAPI's config access provider
 //! (internal/access/config_access/provider.go, sdk/access/manager.go).
 //!
@@ -12,18 +19,20 @@ use axum::extract::{Request, State};
 use axum::http::HeaderMap;
 use axum::middleware::Next;
 use axum::response::Response;
-use ck_core::exec::Caller;
+use ck_provider::exec::Caller;
 
 use crate::runtime::state::Runtime;
 
 /// Go `AuthMiddleware` over the config access provider: open without client keys, else
 /// one of them must match. A matched caller carries the provider name Go records.
 pub async fn require_client_key(State(rt): State<Arc<Runtime>>, mut req: Request, next: Next) -> Response {
-    let caller = match client_caller(&rt, req.headers(), req.uri().query().unwrap_or_default()) {
+    let snapshot = rt.routing_snapshot();
+    let caller = match client_caller(&snapshot.view, req.headers(), req.uri().query().unwrap_or_default()) {
         Ok(caller) => caller,
         Err(message) => return crate::http::errors::local(&req, 401, message),
     };
     req.extensions_mut().insert(caller);
+    req.extensions_mut().insert(snapshot);
     next.run(req).await
 }
 
@@ -32,10 +41,15 @@ pub(crate) const CONFIG_PROVIDER: &str = "config-inline";
 
 /// The caller the configured client keys admit: an anonymous one without keys, else
 /// the matching key with [`CONFIG_PROVIDER`]; the 401 message otherwise.
-pub(crate) fn client_caller(rt: &Runtime, headers: &HeaderMap, query: &str) -> Result<Caller, &'static str> {
-    let config = rt.config();
-    let caller = authenticate(&config.api_keys, headers, query)?;
-    Ok(if config.api_keys.is_empty() {
+pub(crate) fn client_caller(
+    view: &ck_data_control::View,
+    headers: &HeaderMap,
+    query: &str,
+) -> Result<Caller, &'static str> {
+    let known = |value: &[u8]| view.resolve(value).is_some();
+    let keys: Option<KeyCheck<'_>> = view.requires_key().then_some(&known);
+    let caller = authenticate(keys, headers, query)?;
+    Ok(if keys.is_none() {
         caller
     } else {
         Caller {
@@ -45,14 +59,23 @@ pub(crate) fn client_caller(rt: &Runtime, headers: &HeaderMap, query: &str) -> R
     })
 }
 
-pub(crate) fn authenticate(keys: &[String], headers: &HeaderMap, query: &str) -> Result<Caller, &'static str> {
-    if keys.is_empty() {
+/// Whether a presented value is one of the configured client keys.
+pub(crate) type KeyCheck<'a> = &'a dyn Fn(&[u8]) -> bool;
+
+/// `keys` is `None` when no client key is configured (access is open), else whether a
+/// presented value is one of them.
+pub(crate) fn authenticate(
+    keys: Option<KeyCheck<'_>>,
+    headers: &HeaderMap,
+    query: &str,
+) -> Result<Caller, &'static str> {
+    let Some(known) = keys else {
         return Ok(Caller {
             principal: String::new(),
             source: "",
             provider: String::new(),
         });
-    }
+    };
     let header = |name: &str| headers.get(name).map(|v| v.as_bytes()).unwrap_or_default();
     let authorization = header("authorization");
     let query_key = query_get(query, "key").unwrap_or_default();
@@ -73,8 +96,9 @@ pub(crate) fn authenticate(keys: &[String], headers: &HeaderMap, query: &str) ->
         .into_iter()
         .filter(|(value, _)| !value.is_empty())
         .find_map(|(value, source)| {
-            keys.iter().find(|k| k.as_bytes() == value).map(|k| Caller {
-                principal: k.clone(),
+            let principal = std::str::from_utf8(value).ok().filter(|_| known(value))?;
+            Some(Caller {
+                principal: principal.to_owned(),
                 source,
                 provider: String::new(),
             })
@@ -101,6 +125,16 @@ pub(crate) fn query_get(query: &str, name: &str) -> Option<Vec<u8>> {
             let (k, v) = (unescape(k)?, unescape(v)?);
             (k == name.as_bytes()).then_some(v)
         })
+}
+
+/// Check alt key presence even for explicit empty and SSE values, and reject
+/// malformed queries even if `query_get` skips their invalid pairs.
+pub(crate) fn query_without_alt(query: Option<&str>) -> bool {
+    query.is_none_or(|query| {
+        query_error(query.as_bytes()).is_none()
+            && query_get(query, "alt").is_none()
+            && query_get(query, "$alt").is_none()
+    })
 }
 
 /// The error `url.ParseQuery(query)` returns, if any: a `;` in any pair outranks the
@@ -131,7 +165,7 @@ fn escape_error(s: &[u8]) -> Option<String> {
     let hex = |i: usize| s.get(i + 1..i + 3).is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit));
     let i = (0..s.len()).find(|&i| s[i] == b'%' && !hex(i))?;
     let end = s.len().min(i + 3);
-    Some(format!("invalid URL escape {}", ck_wire::gostr::quote(&s[i..end])))
+    Some(format!("invalid URL escape {}", ck_provider::gostr::quote(&s[i..end])))
 }
 
 /// Go's QueryUnescape: `+` is a space, `%XX` must be two hex digits, any bytes allowed.
@@ -170,8 +204,9 @@ mod tests {
         for (k, v) in headers {
             map.insert(*k, v.parse().unwrap());
         }
-        let keys: Vec<String> = keys.iter().map(|k| (*k).to_owned()).collect();
-        authenticate(&keys, &map, query)
+        let known = |value: &[u8]| keys.iter().any(|k| k.as_bytes() == value);
+        let keys: Option<KeyCheck<'_>> = (!keys.is_empty()).then_some(&known);
+        authenticate(keys, &map, query)
     }
 
     fn auth(query: &str, headers: &[(&'static str, &str)]) -> Result<Caller, &'static str> {
@@ -183,22 +218,9 @@ mod tests {
     #[tokio::test]
     async fn client_keys_record_the_config_provider_and_refuse_with_401() {
         use tower::ServiceExt as _;
-        let call = |keys: &[&str], key: Option<&str>| {
-            let cfg = ck_core::config::Config {
-                api_keys: keys.iter().map(|k| (*k).to_owned()).collect(),
-                ..Default::default()
-            };
-            let rt = Arc::new(crate::testing::runtime(
-                cfg,
-                Vec::new(),
-                ck_exec::Executors {
-                    claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
-                    codex: Default::default(),
-                    devices: Default::default(),
-                    openai: Default::default(),
-                    google: Default::default(),
-                },
-            ));
+        let entry = "api-keys: {openai-compatibility: [{base-url: http://127.0.0.1:1, keys: [{api-key: k}], models: [{name: m}]}]}\n";
+        let call = |keys: &'static str, key: Option<&'static str>| async move {
+            let rt = crate::testing::runtime(&format!("{keys}{entry}")).await;
             let app = axum::Router::new()
                 .route(
                     "/",
@@ -211,19 +233,20 @@ mod tests {
             if let Some(key) = key {
                 request = request.header("authorization", format!("Bearer {key}"));
             }
-            async move {
-                let response = app
-                    .oneshot(request.body(axum::body::Body::empty()).unwrap())
-                    .await
-                    .unwrap();
-                let status = response.status().as_u16();
-                let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-                (status, String::from_utf8_lossy(&body).into_owned())
-            }
+            let response = app
+                .oneshot(request.body(axum::body::Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, String::from_utf8_lossy(&body).into_owned())
         };
-        assert_eq!(call(&[], None).await, (200, String::new()));
-        assert_eq!(call(&["good"], Some("good")).await, (200, CONFIG_PROVIDER.to_owned()));
-        let (status, body) = call(&["good"], Some("bad")).await;
+        assert_eq!(call("", None).await, (200, String::new()));
+        assert_eq!(
+            call("access: {api-keys: [good]}\n", Some("good")).await,
+            (200, CONFIG_PROVIDER.to_owned())
+        );
+        let (status, body) = call("access: {api-keys: [good]}\n", Some("bad")).await;
         assert_eq!((status, body.contains("Invalid API key")), (401, true), "{body}");
     }
 
@@ -266,6 +289,21 @@ mod tests {
         let caller = auth("", &[("x-api-key", "nope"), ("x-goog-api-key", "good")]).unwrap();
         assert_eq!((caller.principal.as_str(), caller.source), ("good", "x-goog-api-key"));
         assert_eq!(auth_with(&[], "", &[]).unwrap().principal, "", "no keys means open");
+    }
+
+    /// New in slice 1: two known keys in different candidates select the earlier candidate's
+    /// record (Authorization, x-goog-api-key, x-api-key, then the query).
+    #[test]
+    fn the_earlier_candidate_wins() {
+        let keys = ["a", "b", "c", "d"];
+        let order = |headers: &[(&'static str, &str)], query| auth_with(&keys, query, headers).unwrap().principal;
+        assert_eq!(
+            order(&[("authorization", "Bearer d"), ("x-api-key", "a")], "key=b"),
+            "d"
+        );
+        assert_eq!(order(&[("x-api-key", "c"), ("x-goog-api-key", "b")], "key=a"), "b");
+        assert_eq!(order(&[("x-api-key", "c")], "key=a"), "c");
+        assert_eq!(order(&[], "auth_token=b&key=a"), "a");
     }
 
     #[test]

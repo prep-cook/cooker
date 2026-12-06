@@ -1,14 +1,15 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/quota_probe.rs
 //! The declarative quota probe (plugin_quota.go `executeQuotaProbe`): a credential's
 //! `quota_probe` metadata names an HTTP request whose JSON answer is read as a
 //! normalized quota, directly or through a gjson path mapping. `quota/fetch` runs it.
 
-use ck_core::gostr::GoStr;
+use ck_config::gostr::GoStr;
 use std::time::SystemTime;
 
 use axum::body::Bytes;
-use ck_core::credential::Credential;
-use ck_exec::proxy::{self, GoHeaders, Route};
-use ck_wire::json::{self as gjson, Kind, Res};
+use ck_provider::credential::Credential;
+use ck_provider::json::{self as gjson, Kind, Res};
+use ck_provider::proxy::{self, GoHeaders, Route};
 use futures_util::StreamExt;
 use serde_json::{Map, Value};
 
@@ -64,7 +65,7 @@ pub(super) async fn execute(
         && method
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
-    let parsed = ck_exec::xai_url::parse(&url).ok().filter(|_| valid_method)?;
+    let parsed = ck_provider::xai_url::parse(&url).ok().filter(|_| valid_method)?;
     let Ok(wire_method) = axum::http::Method::from_bytes(method.as_bytes()) else {
         return None;
     };

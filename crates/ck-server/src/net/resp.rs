@@ -1,9 +1,10 @@
+//! Source: crates/ck-server/src/net/resp.rs@546ca49d.
 //! Go's Redis protocol on the main listener (internal/api/redis_queue_protocol.go):
 //! management clients `AUTH` with the management key, then `LPOP`/`RPOP` queued usage
 //! records or `SUBSCRIBE` to the `usage` and `errors` channels. The listener routes a
 //! connection here when its first byte is a RESP type prefix.
 
-use ck_core::gostr::GoStr;
+use ck_config::gostr::GoStr;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -333,7 +334,8 @@ async fn stream<R, W>(
     W: AsyncWrite + Unpin,
 {
     let (tx, mut commands) = tokio::sync::mpsc::channel::<Result<Vec<String>, String>>(1);
-    let read_task = tokio::spawn(async move {
+    // Scope both halves to this connection so listener shutdown drops the reader too.
+    let read_commands = async move {
         loop {
             match read_command(&mut reader).await {
                 Ok(args) => {
@@ -349,54 +351,60 @@ async fn stream<R, W>(
                 }
             }
         }
-    });
-    let mut reply = Reply(Vec::new());
-    loop {
-        tokio::select! {
-            message = subscription.messages.recv() => {
-                let Some(payload) = message else { break };
-                reply.pubsub("message", channel, PubSub::Payload(&payload));
-                if !flush(&mut writer, &mut reply).await {
-                    break;
-                }
-            }
-            command = commands.recv() => {
-                let Some(command) = command else { break };
-                let keep_open = match command {
-                    Err(message) => {
-                        reply.error(&format!("ERR {message}"));
-                        false
+    };
+    let write_replies = async move {
+        let mut reply = Reply(Vec::new());
+        loop {
+            tokio::select! {
+                message = subscription.messages.recv() => {
+                    let Some(payload) = message else { break };
+                    reply.pubsub("message", channel, PubSub::Payload(&payload));
+                    if !flush(&mut writer, &mut reply).await {
+                        break;
                     }
-                    Ok(args) => match args.first().map(|c| c.trim().go_upper()) {
-                        None => {
-                            reply.error("ERR empty command");
-                            true
-                        }
-                        Some(cmd) if cmd == "PING" => {
-                            reply.array(2);
-                            reply.bulk(Some(b"pong"));
-                            reply.bulk(args.get(1).map(String::as_bytes));
-                            true
-                        }
-                        Some(cmd) if cmd == "UNSUBSCRIBE" => {
-                            reply.pubsub("unsubscribe", channel, PubSub::Count(0));
+                }
+                command = commands.recv() => {
+                    let Some(command) = command else { break };
+                    let keep_open = match command {
+                        Err(message) => {
+                            reply.error(&format!("ERR {message}"));
                             false
                         }
-                        Some(cmd) if cmd == "QUIT" => {
-                            reply.simple("OK");
-                            false
-                        }
-                        Some(cmd) => {
-                            reply.error(&format!("ERR unknown command '{}'", cmd.go_lower()));
-                            true
-                        }
-                    },
-                };
-                if !flush(&mut writer, &mut reply).await || !keep_open {
-                    break;
+                        Ok(args) => match args.first().map(|c| c.trim().go_upper()) {
+                            None => {
+                                reply.error("ERR empty command");
+                                true
+                            }
+                            Some(cmd) if cmd == "PING" => {
+                                reply.array(2);
+                                reply.bulk(Some(b"pong"));
+                                reply.bulk(args.get(1).map(String::as_bytes));
+                                true
+                            }
+                            Some(cmd) if cmd == "UNSUBSCRIBE" => {
+                                reply.pubsub("unsubscribe", channel, PubSub::Count(0));
+                                false
+                            }
+                            Some(cmd) if cmd == "QUIT" => {
+                                reply.simple("OK");
+                                false
+                            }
+                            Some(cmd) => {
+                                reply.error(&format!("ERR unknown command '{}'", cmd.go_lower()));
+                                true
+                            }
+                        },
+                    };
+                    if !flush(&mut writer, &mut reply).await || !keep_open {
+                        break;
+                    }
                 }
             }
         }
+    };
+    tokio::pin!(write_replies);
+    tokio::select! {
+        () = read_commands => write_replies.await,
+        () = &mut write_replies => {},
     }
-    read_task.abort();
 }

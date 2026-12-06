@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/golden.rs
 use super::*;
 
 const GROUPS: &[(&str, &str)] = &[
@@ -48,8 +49,11 @@ fn go_responses_requests_preserve_sampling_roles_and_unknowns() {
             )
             .unwrap();
             let result = ingress.advance(&mut m.writer, raw.as_bytes()).and_then(|()| {
-                let ready = ingress.finish(&mut m.writer, &responses::request::ResponsesCapability)?;
-                responses::request::Egress {
+                let ready = ingress.finish(
+                    &mut m.writer,
+                    &ck_provider::codec::responses::request::ResponsesCapability,
+                )?;
+                ck_provider::codec::responses::request::Egress {
                     destination: "responses",
                     upstream_stream: false,
                 }

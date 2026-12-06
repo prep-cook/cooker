@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/http/errors.rs, unchanged.
 //! HTTP-only error envelopes. Streaming errors keep their protocol's event shape.
 use axum::{extract::Request, http::HeaderMap, response::Response};
 use serde_json::{Value, json};

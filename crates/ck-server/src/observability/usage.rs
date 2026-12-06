@@ -1,3 +1,5 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/observability/usage.rs (whole file with
+// its tests; bodies unchanged, paths only: ck-config's `Config`).
 //! Go `internal/redisqueue`: the in-memory usage queue that management's
 //! `GET /observability/usage/queue` drains. The request path enqueues one JSON record
 //! per upstream request (Go `queuedUsageDetail`); records older than the retention
@@ -12,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ck_core::config::Config;
+use ck_config::Config;
 
 const DEFAULT_RETENTION_SECONDS: i64 = 60;
 const MAX_RETENTION_SECONDS: i64 = 3600;

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/sdk.rs
 use super::*;
 
 /// Runs Responses upstream `input` through Responses ingress into `client`'s egress, as the
@@ -5,7 +6,7 @@ use super::*;
 /// still reach the egress.
 pub(super) fn to_client(input: &[u8], client: &str, downstream: BodyMode) -> Vec<u8> {
     let mut m = Mapped::new();
-    let mut ingress = responses::response::Ingress::new(
+    let mut ingress = ck_provider::codec::responses::response::Ingress::new(
         &mut m.writer,
         identity(Direction::Response),
         Operation::Generate,
@@ -34,7 +35,7 @@ pub(super) fn to_client(input: &[u8], client: &str, downstream: BodyMode) -> Vec
         records.push(record);
     }
     if client == "chat" {
-        let mut egress = codec::chat::egress::Egress::new(
+        let mut egress = ck_translate::chat::egress::Egress::new(
             &mut m.writer,
             identity(Direction::Response),
             Operation::Generate,
@@ -365,7 +366,7 @@ fn input_after_an_upstream_error_is_ignored_at_every_split() {
     input.push(0xff);
     for split in 0..=input.len() {
         let mut m = Mapped::new();
-        let mut ingress = responses::response::Ingress::new(
+        let mut ingress = ck_provider::codec::responses::response::Ingress::new(
             &mut m.writer,
             identity(Direction::Response),
             Operation::Generate,
@@ -396,7 +397,7 @@ fn a_classified_failure_takes_the_executors_status() {
     let failed = b"event: response.failed\ndata: {\"response\":{\"usage\":{\"input_tokens\":7,\"output_tokens\":2,\"total_tokens\":9},\"error\":{\"code\":\"server_error\",\"message\":\"https://vendor.invalid/x\"},\"status\":\"failed\",\"id\":\"resp_up\"},\"type\":\"response.failed\"}\n\n";
     for (executor, status) in [(Some(429), 429), (None, 502)] {
         let mut m = Mapped::new();
-        let mut ingress = responses::response::Ingress::new(
+        let mut ingress = ck_provider::codec::responses::response::Ingress::new(
             &mut m.writer,
             identity(Direction::Response),
             Operation::Generate,

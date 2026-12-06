@@ -1,0 +1,26 @@
+# Configuration for the slice-1 manual run (openspec/changes/reorganize-dataflow-architecture/
+# slice-1-plan.md §4 and §6). Copy it to /var/tmp/cooker-slice1/config.yaml and start
+# tools/mock-openai.py on port 18081 first. The keys below are demonstration values only.
+server:
+  host: 127.0.0.1
+  port: 9100
+  max-request-body-bytes: 67108864
+access:
+  # Old form: no quota, original admission.
+  api-keys: [legacy-key]
+  # Quota-limited keys: the balance is filed under `ref`; the key value may change.
+  control-keys:
+    - ref: demo
+      key: demo-key
+quota:
+  # Required when control-keys is set; there is no default directory.
+  directory: /var/tmp/cooker-slice1/data
+api-keys:
+  openai-compatibility:
+    - name: mock
+      base-url: http://127.0.0.1:18081/v1
+      keys:
+        - api-key: sk-mock-upstream
+      models:
+        - name: up-model
+          alias: fast

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/store/config_store/tests/operation_resources.rs.
 //! Operation-lifetime checks through real commands and private filesystem effects.
 //! Linux supplies the descriptor oracle; other Unix targets still run the privacy test.
 #[cfg(unix)]
@@ -7,7 +8,7 @@ use super::*;
 mod linux {
     use super::*;
     use crate::store::credential_store::CredentialDb;
-    use crate::testing::installation_effects::{self, Stage};
+    use ck_utils::config_db::installation::{self as installation_effects, Stage};
 
     // Inspect only this fixture. Read existing descriptors with pread, not by
     // opening/closing another file on a SQLite inode (which can release locks).
@@ -253,7 +254,7 @@ mod linux {
 #[cfg(unix)]
 #[test]
 fn images_and_workspace_remain_private_before_and_after_installation() {
-    use crate::testing::installation_effects::{self, Stage};
+    use ck_utils::config_db::installation::{self as installation_effects, Stage};
     use std::os::unix::fs::PermissionsExt as _;
 
     fn private_tree(path: &Path) {

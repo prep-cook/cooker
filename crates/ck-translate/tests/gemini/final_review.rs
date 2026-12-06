@@ -1,6 +1,7 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/gemini/final_review.rs
 //! Regressions from the final review of the Gemini codec, one input per finding.
 use super::*;
-use gemini::response::Framing;
+use ck_provider::codec::gemini::response::Framing;
 
 /// Streamed egress writes the finish, its message and the usage with the last part, so every
 /// record carries content (the SDK keeps the turn in chat history) and the output re-enters
@@ -66,7 +67,7 @@ fn chat_tool_results_become_function_responses() {
 pub(super) fn gemini_to_chat(body: &Value) -> codec::Result<Value> {
     let mut mapped = Mapped::new();
     let mut reader = mapped.store.reader(mapped.writer.id(), 0).unwrap();
-    let mut ingress = gemini::response::Ingress::with_framing(
+    let mut ingress = ck_provider::codec::gemini::response::Ingress::with_framing(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Generate,
@@ -78,7 +79,7 @@ pub(super) fn gemini_to_chat(body: &Value) -> codec::Result<Value> {
         .advance(&mut mapped.writer, &serde_json::to_vec(body).unwrap())
         .unwrap();
     ingress.finish(&mut mapped.writer).unwrap();
-    let mut egress = codec::chat::egress::Egress::new(
+    let mut egress = ck_translate::chat::egress::Egress::new(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Generate,
@@ -139,7 +140,7 @@ fn usage_updates_keep_one_snapshot() {
         ck_stream::Store::with_clock(config, std::sync::Arc::new(ck_stream::ManualClock::default())).unwrap();
     let mut writer = store.create().unwrap();
     let mut reader = store.reader(writer.id(), 0).unwrap();
-    let mut ingress = gemini::response::Ingress::with_framing(
+    let mut ingress = ck_provider::codec::gemini::response::Ingress::with_framing(
         &mut writer,
         identity(Direction::Response),
         Operation::Generate,

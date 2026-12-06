@@ -1,3 +1,12 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/observability/api.rs (all but
+// `hide_key` and `current_clock`, whose callers are request capture and the dispatch `Trace`,
+// lane L3b). Changed: paths only (the trusted
+// proxies from ck-config, `percent_decode` from `crate::http`, Go quoting from ck-config's
+// `gostr`, the masked query from ck-provider's `redact`); the tests build their runtime with
+// `crate::testing::runtime`, the identity check reads the task-local request ID directly (the
+// dispatch `Trace` comes with request capture), and
+// `real_dispatch_header_access_and_usage_share_identity` moves with the trace header, request
+// capture and the usage queue (lane L3b).
 //! HTTP access logging, following internal/logging/gin_logger.go (v8.0.35).
 
 use std::net::SocketAddr;
@@ -10,7 +19,7 @@ use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
-use ck_core::config::TrustedProxies;
+use ck_config::TrustedProxies;
 
 use crate::Runtime;
 
@@ -20,6 +29,7 @@ pub struct RequestId(pub String);
 
 tokio::task_local! {
     static REQUEST_ID: String;
+    pub(crate) static CHAT_OBSERVATION: Option<Arc<super::capture::dispatcher::Exchange>>;
     static CLOCK: Arc<Clock>;
 }
 
@@ -68,11 +78,6 @@ impl Clock {
     pub fn response_started(&self) -> Option<Instant> {
         self.response.get().copied()
     }
-}
-
-/// The clock of the HTTP request being handled, or a new one outside such a request.
-pub(crate) fn current_clock() -> Arc<Clock> {
-    CLOCK.try_with(Arc::clone).unwrap_or_default()
 }
 
 /// An inference request's body, counted as it is read; its end goes to the [`Clock`].
@@ -124,6 +129,7 @@ impl HttpBody for Received {
 
 #[derive(Clone)]
 struct Access {
+    rt: Arc<Runtime>,
     proxies: TrustedProxies,
 }
 
@@ -132,6 +138,7 @@ struct Access {
 pub fn router(rt: &Arc<Runtime>, app: axum::Router) -> axum::Router {
     app.layer(axum::middleware::from_fn_with_state(
         Access {
+            rt: rt.clone(),
             proxies: TrustedProxies::new(&rt.config().trusted_proxies),
         },
         access_log,
@@ -146,7 +153,7 @@ pub(crate) fn is_ai_path(path: &str) -> bool {
 
 async fn access_log(State(state): State<Access>, mut request: Request, next: Next) -> Response {
     let start = Instant::now();
-    let path = crate::management::api::percent_decode(request.uri().path());
+    let path = crate::http::percent_decode(request.uri().path());
     let query = logged_query(&path, request.uri().query().unwrap_or_default());
     let method = request.method().to_string();
     let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|p| p.0);
@@ -161,6 +168,9 @@ async fn access_log(State(state): State<Access>, mut request: Request, next: Nex
     } else {
         "--------".to_owned()
     };
+    if inference {
+        super::capture::dispatcher::Snapshot::insert(&state.rt, &id, &mut request);
+    }
     let context_id = if id == "--------" { String::new() } else { id.clone() };
     let health = path == "/healthz" && matches!(method.as_str(), "GET" | "HEAD");
     let path = if query.is_empty() {
@@ -183,7 +193,7 @@ async fn access_log(State(state): State<Access>, mut request: Request, next: Nex
             ..Clock::default()
         })
     });
-    let response = match &clock {
+    let mut response = match &clock {
         Some(clock) => {
             let request = request.map(|body| {
                 Body::new(Received {
@@ -206,8 +216,17 @@ async fn access_log(State(state): State<Access>, mut request: Request, next: Nex
     if let Some(line) = &mut log.0 {
         line.status = status;
     }
+    let observation = super::capture::dispatcher::Exchange::take_response(&mut response);
     let (parts, body) = response.into_parts();
-    Response::from_parts(parts, Body::new(AccessBody { body, log, clock }))
+    Response::from_parts(
+        parts,
+        Body::new(AccessBody {
+            body,
+            log,
+            clock,
+            observation,
+        }),
+    )
 }
 
 struct AccessLine {
@@ -267,11 +286,12 @@ fn access_line(status: u16, latency: Duration, client: &str, method: &str, path:
     };
     // Go v8.0.35 (`4337f1f0`) quotes the path with `%q`, so a decoded line break cannot
     // forge a second entry.
-    let path = ck_wire::gostr::quote(path);
+    let path = ck_config::gostr::quote(path);
     format!("{status:3} | {latency:>13} | {client:>15} | {method:<7} {path}")
 }
 
 struct AccessBody {
+    observation: Option<Arc<super::capture::dispatcher::Exchange>>,
     body: Body,
     log: AccessGuard,
     /// An inference request's clock, until its first response bytes go out.
@@ -294,6 +314,14 @@ impl Drop for AccessGuard {
     }
 }
 
+impl Drop for AccessBody {
+    fn drop(&mut self) {
+        if let Some(obs) = self.observation.take() {
+            obs.delivery(super::capture::projection::Delivery::Drop);
+        }
+    }
+}
+
 impl HttpBody for AccessBody {
     type Data = bytes::Bytes;
     type Error = axum::Error;
@@ -308,6 +336,20 @@ impl HttpBody for AccessBody {
             && let Some(clock) = self.clock.take()
         {
             let _ = clock.response.set(Instant::now());
+        }
+        let eof = matches!(result, Poll::Ready(None))
+            || (matches!(result, Poll::Ready(Some(Ok(_))))
+                && self
+                    .observation
+                    .as_ref()
+                    .is_some_and(|obs| obs.recognizes_final_http_frame())
+                && self.body.is_end_stream());
+        let error = matches!(result, Poll::Ready(Some(Err(_))));
+        if (eof || error)
+            && let Some(obs) = self.observation.take()
+        {
+            use super::capture::projection::Delivery;
+            obs.delivery(if error { Delivery::Error } else { Delivery::Eof });
         }
         if matches!(result, Poll::Ready(None | Some(Err(_)))) {
             self.log.finish();
@@ -324,314 +366,15 @@ impl HttpBody for AccessBody {
     }
 }
 
-/// Go util.HideAPIKey operates on bytes, not Unicode code points.
-///
-/// Deliberate difference: Go returns keys of one or two bytes unchanged, which
-/// writes a short client key to the log verbatim. Those become `...` here.
-pub(crate) fn hide_key(value: &[u8]) -> Vec<u8> {
-    let keep = match value.len() {
-        9.. => 4,
-        5.. => 2,
-        3.. => 1,
-        0 => return Vec::new(),
-        _ => return b"...".to_vec(),
-    };
-    [&value[..keep], b"...", &value[value.len() - keep..]].concat()
-}
-
-/// The query an access line shows: every value masked ([`ck_wire::redact::query`], owner
+/// The query an access line shows: every value masked ([`ck_provider::redact::query`], owner
 /// ruling Q18), where Go masks only sensitive names. Go v8.0.35 `d50a1995`: a v8 OAuth
 /// query carries the callback state, code and issued client ID, so none of it is logged.
 fn logged_query(path: &str, raw: &str) -> String {
     if path.starts_with("/v8/management/oauth/") {
         return String::new();
     }
-    ck_wire::redact::query(raw)
+    ck_provider::redact::query(raw)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::http::StatusCode;
-    use axum::response::IntoResponse;
-    use tower_service::Service;
-    use tracing::instrument::WithSubscriber;
-
-    #[derive(Clone, Default)]
-    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Capture {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    fn subscriber(capture: &Capture) -> impl tracing::Subscriber + Send + Sync + use<> {
-        let capture = capture.clone();
-        tracing_subscriber::fmt()
-            .without_time()
-            .with_ansi(false)
-            .with_writer(move || capture.clone())
-            .finish()
-    }
-
-    fn runtime() -> Arc<Runtime> {
-        Arc::new(crate::testing::runtime(
-            ck_core::config::Config::parse("server: {trusted-proxies: [127.0.0.1]}\n").unwrap(),
-            Vec::new(),
-            ck_exec::Executors {
-                claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
-                codex: Default::default(),
-                devices: Default::default(),
-                openai: Default::default(),
-                google: Default::default(),
-            },
-        ))
-    }
-
-    #[tokio::test]
-    async fn health_status_levels_and_stream_completion_follow_go() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/observe_go.json")).unwrap();
-        let rt = runtime();
-        for case in fixture["health"].as_array().unwrap() {
-            let status = StatusCode::from_u16(case["status"].as_u64().unwrap() as u16).unwrap();
-            let app = axum::Router::new().fallback(move || async move { status });
-            let mut app = router(&rt, app);
-            let request = Request::builder()
-                .method(case["method"].as_str().unwrap())
-                .uri("/healthz")
-                .body(Body::empty())
-                .unwrap();
-            let capture = Capture::default();
-            async {
-                let response = app.call(request).await.unwrap();
-                assert_eq!(response.status(), status);
-                drop(response);
-            }
-            .with_subscriber(subscriber(&capture))
-            .await;
-            let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-            let level = case["level"].as_str().unwrap();
-            if level.is_empty() {
-                assert!(text.is_empty(), "{text}");
-            } else {
-                assert!(
-                    text.contains(match level {
-                        "warning" => "WARN",
-                        "error" => "ERROR",
-                        _ => "INFO",
-                    }),
-                    "{text}"
-                );
-            }
-        }
-        let capture = Capture::default();
-        async {
-            let app = axum::Router::new().fallback(|axum::Extension(id): axum::Extension<RequestId>| async move {
-                let trace = crate::inference::dispatch::Trace::with_request_id(current_request_id());
-                assert_eq!(id.0, trace.request_id());
-                // Pending forever: dropping the downstream stream must emit once.
-                Body::from_stream(futures_util::stream::pending::<Result<bytes::Bytes, std::io::Error>>())
-                    .into_response()
-            });
-            let mut app = router(&rt, app);
-            let mut request = Request::builder()
-                .uri("/backend-api/codex/responses?key=abcdefghijk")
-                .header("x-forwarded-for", "203.0.113.8")
-                .body(Body::empty())
-                .unwrap();
-            request
-                .extensions_mut()
-                .insert(ConnectInfo("127.0.0.1:1".parse::<SocketAddr>().unwrap()));
-            let response = app.call(request).await.unwrap();
-            assert!(capture.0.lock().unwrap().is_empty(), "stream has not completed");
-            drop(response);
-        }
-        .with_subscriber(subscriber(&capture))
-        .await;
-        let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-        assert_eq!(text.lines().count(), 1, "{text}");
-        assert!(text.contains("203.0.113.8"), "{text}");
-        assert!(text.contains("key=***") && !text.contains("abcdefghijk"), "{text}");
-    }
-
-    #[tokio::test]
-    async fn cancellation_before_headers_and_body_end_log_exactly_once() {
-        let rt = runtime();
-        let health_capture = Capture::default();
-        async {
-            let app = axum::Router::new().fallback(std::future::pending::<StatusCode>);
-            let mut app = router(&rt, app);
-            let request = Request::builder().uri("/healthz").body(Body::empty()).unwrap();
-            let mut pending = Box::pin(app.call(request));
-            assert!(futures_util::poll!(&mut pending).is_pending());
-            drop(pending);
-        }
-        .with_subscriber(subscriber(&health_capture))
-        .await;
-        assert!(health_capture.0.lock().unwrap().is_empty());
-        let capture = Capture::default();
-        async {
-            let app = axum::Router::new().fallback(std::future::pending::<StatusCode>);
-            let mut app = router(&rt, app);
-            let request = Request::builder().uri("/v1/responses").body(Body::empty()).unwrap();
-            let mut pending = Box::pin(app.call(request));
-            assert!(futures_util::poll!(&mut pending).is_pending());
-            assert!(capture.0.lock().unwrap().is_empty());
-            drop(pending);
-        }
-        .with_subscriber(subscriber(&capture))
-        .await;
-        let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-        assert_eq!(text.lines().count(), 1, "{text}");
-        assert!(text.contains("200 |") && text.contains("request_id="), "{text}");
-
-        for fail in [false, true] {
-            let capture = Capture::default();
-            async {
-                let app = axum::Router::new().fallback(move || async move {
-                    let result = if fail {
-                        Err(std::io::Error::other("fixture"))
-                    } else {
-                        Ok(bytes::Bytes::from_static(b"ok"))
-                    };
-                    Body::from_stream(futures_util::stream::iter([result]))
-                });
-                let mut app = router(&rt, app);
-                let response = app
-                    .call(Request::builder().uri("/v1/responses").body(Body::empty()).unwrap())
-                    .await
-                    .unwrap();
-                assert!(capture.0.lock().unwrap().is_empty());
-                let result = axum::body::to_bytes(response.into_body(), usize::MAX).await;
-                assert_eq!(result.is_err(), fail);
-            }
-            .with_subscriber(subscriber(&capture))
-            .await;
-            assert_eq!(
-                String::from_utf8(capture.0.lock().unwrap().clone())
-                    .unwrap()
-                    .lines()
-                    .count(),
-                1
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn real_dispatch_header_access_and_usage_share_identity() {
-        let config = ck_core::config::Config::parse("api-keys:\n  claude:\n  - name: claude-1\n    base-url: http://127.0.0.1:9\n    models: [{name: claude-sonnet-4-6}]\n    keys:\n      - api-key: fake-observe-key\nobservability: {usage: {usage-statistics-enabled: true}}\n").unwrap();
-        let credentials = ck_core::config::credentials::from_config(&config);
-        let executors = ck_exec::Executors {
-            claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
-            codex: Default::default(),
-            devices: Default::default(),
-            openai: Default::default(),
-            google: Default::default(),
-        };
-        let rt = Arc::new(crate::testing::runtime(config, credentials, executors));
-        rt.usage_queue().configure(true, &rt.config());
-        let capture = Capture::default();
-        let id = async {
-            let mut app = router(&rt, crate::router(rt.clone()));
-            let request = Request::builder()
-                .method("POST")
-                .uri("/v1/messages")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"model":"claude-sonnet-4-6","max_tokens":1,"messages":[]}"#,
-                ))
-                .unwrap();
-            let response = app.call(request).await.unwrap();
-            let trace = response
-                .headers()
-                .get("x-ck-trace-id")
-                .expect("selected credential trace")
-                .to_str()
-                .unwrap()
-                .to_owned();
-            let id = trace.splitn(3, '-').nth(2).unwrap().to_owned();
-            assert_eq!(id.as_bytes()[14], b'7');
-            let _ = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-            id
-        }
-        .with_subscriber(subscriber(&capture))
-        .await;
-        let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-        assert!(text.contains(&id), "{text}");
-        let records = rt.usage_queue().pop_oldest(10);
-        assert!(!records.is_empty());
-        for record in records {
-            let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
-            assert_eq!(record["request_id"], id);
-            assert_eq!(record["trace_id"], id);
-        }
-    }
-
-    #[test]
-    fn go_access_and_redaction_goldens() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/observe_go.json")).unwrap();
-        // The query goldens hold cooker's all-values masking (Q18), not Go's output.
-        for case in fixture["query"].as_array().unwrap() {
-            assert_eq!(logged_query("/v1", case["in"].as_str().unwrap()), case["out"]);
-        }
-        // Go v8.0.35 `TestMaskSensitiveQueryMasksValue`; every value is masked here.
-        assert_eq!(
-            logged_query("/v1", "value=sk-secret-client-key&index=3"),
-            "value=***&index=***"
-        );
-        // Go v8.0.35 `TestGinLogrusLoggerRedactsV8OAuthQueries`: no v8 OAuth query, so
-        // no `?` either; other paths, the v0 callback included, keep the masked query.
-        let oauth = "state=secret-state&code=secret-code&client_id=issued-secret&error=secret-error";
-        for path in [
-            "/v8/management/oauth/callback",
-            "/v8/management/oauth/status",
-            "/v8/management/oauth/session",
-        ] {
-            assert_eq!(logged_query(path, oauth), "");
-        }
-        assert_eq!(logged_query("/v0/management/oauth-callback", "state=s"), "state=***");
-        assert_eq!(logged_query("/v8/management/oauthx", "state=s"), "state=***");
-        for case in fixture["lines"].as_array().unwrap() {
-            assert_eq!(
-                access_line(
-                    case["status"].as_u64().unwrap() as u16,
-                    Duration::from_nanos(case["nanos"].as_u64().unwrap()),
-                    case["client"].as_str().unwrap(),
-                    case["method"].as_str().unwrap(),
-                    case["path"].as_str().unwrap()
-                ),
-                case["out"]
-            );
-        }
-        // Go v8.0.35 `TestGinLogrusLoggerEscapesEncodedNewlineInPath`.
-        assert!(
-            access_line(404, Duration::ZERO, "127.0.0.1", "GET", "/x\n200 forged")
-                .ends_with(r#"GET     "/x\n200 forged""#)
-        );
-        // Go v8.0.35 `TestGinLogrusLoggerKeepsMaskedQueryReadable`: the masked query is
-        // quoted with the path, its `***` and `&` left readable.
-        let query = logged_query("/v1/models", "key=sk-0123456789cdef&limit=5");
-        assert!(
-            access_line(200, Duration::ZERO, "127.0.0.1", "GET", &format!("/v1/models?{query}"))
-                .ends_with(r#"GET     "/v1/models?key=***&limit=***""#)
-        );
-        for path in [
-            "/v1",
-            "/v1/images/edits",
-            "/openai/v1/videos",
-            "/backend-api/codex/responses",
-        ] {
-            assert!(is_ai_path(path));
-        }
-        for path in ["/v10", "/openai/v10", "/backend-api/codex-status", "/healthz"] {
-            assert!(!is_ai_path(path));
-        }
-    }
-}
+mod tests;

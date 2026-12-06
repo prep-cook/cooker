@@ -1,16 +1,13 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/canonical_reader.rs
 //! The canonical reader: the one-pass contiguous JSON reader must build exactly the tree the
 //! scanner builds or decline, records that straddle a frame boundary decode like any other,
 //! and an egress binding checks identity once and `seq` on every record.
 
-#[allow(dead_code)]
-#[path = "../src/boundary.rs"]
-pub mod boundary;
-#[path = "../src/codec/mod.rs"]
-pub mod codec;
 #[allow(dead_code, reason = "these tests use only the mapped store and writer")]
 #[path = "semantic/mod.rs"]
 mod semantic;
 
+use ck_provider::codec;
 use codec::{
     Error,
     document::Document,

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/anthropic/egress/envelope.rs
 use super::*;
 
 impl Egress {
@@ -234,10 +235,29 @@ impl Egress {
     ) -> Result<()> {
         let kind = super::super::error_type(record, record.member(record.root(), "type")?)?;
         let kind = kind.map_or("api_error", |(kind, _)| kind);
+        use ck_provider::codec::gemini::response::{MALFORMED_FUNCTION_CALL, MALFORMED_FUNCTION_CALL_MESSAGE};
+        let malformed = match record.member(record.root(), "code")? {
+            Some(n) => record.string_is(n, MALFORMED_FUNCTION_CALL)?,
+            None => false,
+        };
+        let message = if malformed {
+            MALFORMED_FUNCTION_CALL_MESSAGE
+        } else {
+            "Response failed"
+        };
+        if malformed && self.mode == BodyMode::Streaming {
+            for index in 0..self.blocks.len() {
+                if self.blocks[index].open {
+                    self.close_block(owner, index, None, output)?;
+                }
+            }
+        }
         let error = |e: &mut Encoder<'_, '_>| {
             e.bytes(b"\"error\":{\"type\":")?;
             e.string(kind)?;
-            e.bytes(b",\"message\":\"Response failed\"}")
+            e.bytes(b",\"message\":")?;
+            e.string(message)?;
+            e.bytes(b"}")
         };
         if self.mode == BodyMode::Streaming {
             output(event(owner, "error", |e| {
@@ -258,7 +278,12 @@ impl Egress {
         e.bytes(b"{")?;
         // message_delta repeats members such as `container`; its later value wins.
         let finish = self.finish.as_ref().ok_or(Error::Schema)?;
-        write_base(self.base.as_ref().ok_or(Error::Schema)?, Some(finish), e)?;
+        write_base(
+            self.base.as_ref().ok_or(Error::Schema)?,
+            Some(finish),
+            self.alias.as_deref(),
+            e,
+        )?;
         if let Some(origin) = &self.start_origin {
             let x = origin.required(origin.root(), "x_ck")?;
             original_members_with_separator(origin, x, "/message", true, Some(finish), e)?;

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/src/limits.rs
 use std::{ffi::CString, io, os::unix::ffi::OsStrExt, path::PathBuf, time::Duration};
 
 use crate::{

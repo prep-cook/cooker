@@ -1,7 +1,8 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/responses/history/splice.rs
 //! Writes a reduced response as canonical input messages and replay entries, imports them into
 //! the request document in one piece, and binds every entry to the node it describes.
 use super::{Block, Call, Entry, Part, Reduction, Slot};
-use crate::codec::{
+use ck_provider::codec::{
     Error, Result,
     document::{Document, Value},
     encode::{self, Encoder},

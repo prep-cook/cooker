@@ -1,10 +1,14 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/inference/errors.rs. Changed: the failure
+// scope comes from ck-provider; the quota and request-ID refusals (owner decisions 2026-11-18
+// and 2026-11-19, design.md §3) are new. `compact_json` and `openai_stream_body` come back with
+// their caller, the legacy SSE writers of the client-side handlers (lane L4).
 //! Protocol-specific errors before HTTP commitment and within legacy SSE writers.
 
 use axum::http::header;
 use axum::response::Response;
 use serde_json::Value;
 
-use ck_core::exec::FailureScope;
+use ck_provider::exec::FailureScope;
 
 use crate::http::gojson::{self, Obj};
 use crate::inference::dispatch::Failure;
@@ -17,30 +21,6 @@ fn text_for(status: u16, text: &str) -> String {
     } else {
         v.to_owned()
     }
-}
-
-/// Go `json.Compact` of valid JSON: the white space between tokens dropped, strings
-/// untouched (no HTML escaping), so an upstream error fits on one SSE `data:` line.
-pub(crate) fn compact_json(json: &str) -> String {
-    let mut out = Vec::with_capacity(json.len());
-    let (mut in_string, mut escaped) = (false, false);
-    for &b in json.as_bytes() {
-        if in_string {
-            out.push(b);
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-        } else if !matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
-            in_string = b == b'"';
-            out.push(b);
-        }
-    }
-    // Only ASCII white space was removed, outside strings.
-    String::from_utf8(out).expect("compacting valid UTF-8 JSON keeps it UTF-8")
 }
 
 /// OpenAI errors always have an object envelope with `message`, `type` and nullable
@@ -88,34 +68,6 @@ pub fn openai_body(status: u16, text: &str) -> String {
     Obj::new().raw("error", &out.finish()).finish()
 }
 
-/// Legacy stream errors keep Go's payload shape; HTTP nullable fields do not apply.
-pub(crate) fn openai_stream_body(status: u16, text: &str) -> String {
-    let status = if status == 0 { 500 } else { status };
-    let text = if gojson::trim(text).is_empty() {
-        gojson::status_text(status)
-    } else {
-        text
-    };
-    let trimmed = gojson::trim(text);
-    if serde_json::from_str::<Value>(trimmed).is_ok() {
-        return compact_json(trimmed);
-    }
-    let (kind, code) = match status {
-        401 => ("authentication_error", "invalid_api_key"),
-        403 => ("permission_error", "insufficient_quota"),
-        429 => ("rate_limit_error", "rate_limit_exceeded"),
-        404 => ("invalid_request_error", "model_not_found"),
-        408 => ("server_error", "request_timeout"),
-        500.. => ("server_error", "internal_server_error"),
-        _ => ("invalid_request_error", ""),
-    };
-    let mut detail = Obj::new().str("message", text).str("type", kind);
-    if !code.is_empty() {
-        detail = detail.str("code", code);
-    }
-    Obj::new().raw("error", &detail.finish()).finish()
-}
-
 /// Go `claudeErrorTypeFromStatus`.
 fn claude_type(status: u16) -> &'static str {
     match status {
@@ -141,7 +93,7 @@ pub fn claude_body(status: u16, text: &str) -> String {
 
 fn claude_envelope(status: u16, text: &str, normalize_type: bool, redact_message: bool) -> String {
     let mut message = text_for(status, text);
-    let thread_not_found = crate::scheduling::classify::is_claude_thread_not_found(status, &message);
+    let thread_not_found = ck_provider::classify::is_claude_thread_not_found(status, &message);
     let mut kind = claude_type(status).to_owned();
     let mut code = None;
     if let Ok(Value::Object(payload)) = serde_json::from_str::<Value>(&message) {
@@ -271,9 +223,83 @@ pub fn gemini(failure: &Failure) -> Response {
     write(failure, crate::http::errors::gemini)
 }
 
+/// A local refusal with its own `type` and `code` (cooker-next; the envelope is
+/// `openai_body`'s).
+fn coded(status: u16, kind: &str, code: &str, message: &str) -> Response {
+    let detail = Obj::new()
+        .str("message", message)
+        .str("type", kind)
+        .str("code", code)
+        .finish();
+    crate::http::respond::gin_json(status, openai_body(status, &Obj::new().raw("error", &detail).finish()))
+}
+
+/// Quota admission's refusal, before any body byte was read (owner decisions 2026-11-18,
+/// design.md §3: 429 `insufficient_quota`, 503 `quota_storage_unavailable`, 403
+/// `quota_not_initialized`).
+pub fn quota(reason: ck_quota::Refusal) -> Response {
+    match reason {
+        ck_quota::Refusal::Exhausted => coded(
+            429,
+            "insufficient_quota",
+            "insufficient_quota",
+            "The control key's token quota is exhausted.",
+        ),
+        ck_quota::Refusal::StorageUnavailable => coded(
+            503,
+            "server_error",
+            "quota_storage_unavailable",
+            "Quota storage is unavailable; requests on quota-limited keys resume once it is saved again.",
+        ),
+        ck_quota::Refusal::NotInitialized => coded(
+            403,
+            "permission_error",
+            "quota_not_initialized",
+            "The control key's quota record is not initialized (cooker quota init).",
+        ),
+    }
+}
+
+/// No request ID is free (data control's live set is full): 503 `server_busy`, distinct
+/// from the quota refusals (owner decision 2026-11-19, design.md §3).
+pub fn busy() -> Response {
+    coded(
+        503,
+        "server_error",
+        "server_busy",
+        "Too many requests are in flight; retry later.",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // cooker-next (migration-map X10): error text is written by Go's encoder, which
+    // HTML-escapes `<`, `>` and `&`, as the 546ca49d service answers.
+    #[test]
+    fn openai_errors_html_escape_like_go() {
+        assert_eq!(
+            openai_body(400, "a <b> & c"),
+            r#"{"error":{"message":"a \u003cb\u003e \u0026 c","type":"invalid_request_error","param":null,"code":null}}"#
+        );
+    }
+
+    // cooker-next: the 546ca49d cooldown body, byte for byte as that service answered it
+    // (verification.md "2 切片 汇合" M4).
+    #[test]
+    fn a_cooldown_body_matches_the_old_service() {
+        let failure = Failure::Cooldown {
+            model: "fast".into(),
+            provider: String::new(),
+            wait: std::time::Duration::from_millis(900),
+            cause: Some(r#"{"error":{"message":"slow down","type":"rate_limit_error"}}"#.into()),
+        };
+        assert_eq!(
+            openai_body(429, &failure.text()),
+            r#"{"error":{"message":"All credentials for model fast are cooling down (last error: rate_limit_error: slow down)","type":"rate_limit_error","param":null,"code":"model_cooldown","reset_seconds":1,"last_upstream_error":"rate_limit_error: slow down","reset_time":"1s","model":"fast"}}"#
+        );
+    }
 
     #[test]
     fn openai_envelope_preserves_official_fields() {
@@ -327,7 +353,7 @@ mod tests {
 
     #[test]
     fn claude_route_hides_local_executor_text_but_not_upstream_or_client_correctable_text() {
-        use ck_core::exec::ExecError;
+        use ck_provider::exec::ExecError;
         let local = ExecError::local(401, FailureScope::Credential, "missing refresh token");
         // An upstream answer need not carry headers (Meta, Antigravity, AI Studio).
         let upstream = ExecError::local(429, FailureScope::Model, "quota exhausted").from_upstream();
@@ -401,8 +427,8 @@ mod tests {
             ),
         ];
         for (status, body, kind, message, code) in rows {
-            let error =
-                ck_core::exec::ExecError::local(status, ck_core::exec::FailureScope::Request, body).from_upstream();
+            let error = ck_provider::exec::ExecError::local(status, ck_provider::exec::FailureScope::Request, body)
+                .from_upstream();
             let response = claude(&Failure::Exec(error));
             let bytes = tokio::runtime::Builder::new_current_thread()
                 .build()
@@ -470,7 +496,8 @@ mod tests {
         // A direct (fast-mode) answer is rewritten on Claude routes only
         // (TestWriteClaudeDirectErrorMarksMissingThreadForClientReplay).
         let direct = |body: &str| {
-            let mut error = ck_core::exec::ExecError::local(404, ck_core::exec::FailureScope::Request, body.to_owned());
+            let mut error =
+                ck_provider::exec::ExecError::local(404, ck_provider::exec::FailureScope::Request, body.to_owned());
             error.direct = true;
             Failure::Exec(error)
         };

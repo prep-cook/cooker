@@ -212,7 +212,7 @@ fn spec_errors_match_go() {
     let f = fixture("discovery");
     let cases = f["spec_errors"].as_array().unwrap();
     for case in &cases[..2] {
-        let cfg = ck_core::config::Config::parse(&s(&case["in"])).unwrap();
+        let cfg = ck_config::Config::parse(&s(&case["in"])).unwrap();
         let d = DiscoveryConfig::from_document(&cfg.document);
         assert!(d.enabled);
         let got = build_service_spec(&d, "", 8317, false, || "8F3B".into(), iface::filter).unwrap_err();
@@ -238,7 +238,7 @@ fn lan(addrs: &[&str]) -> impl FnOnce(&[String], &[String]) -> Result<Vec<Iface>
 
 #[test]
 fn service_spec_follows_config_bind_host_and_tls() {
-    let cfg = ck_core::config::Config::parse(
+    let cfg = ck_config::Config::parse(
         "server:\n  discovery:\n    enabled: true\n    service-name: office\n    subtypes: [responses, bad.one, _messages]\n    auth-required: false\n    advertise-management: true\n",
     )
     .unwrap();
@@ -278,8 +278,7 @@ fn service_spec_follows_config_bind_host_and_tls() {
     );
     assert_eq!(err("192.0.2.9"), "discovery: no interface owns bind host \"192.0.2.9\"");
     // Defaults fill service type and subtypes.
-    let parsed =
-        ck_core::config::Config::parse("server:\n  discovery:\n    enabled: true\n    service-type: ''\n").unwrap();
+    let parsed = ck_config::Config::parse("server:\n  discovery:\n    enabled: true\n    service-type: ''\n").unwrap();
     let d = DiscoveryConfig::from_document(&parsed.document);
     assert!(d.enabled && d.auth_required.is_none());
     assert_eq!((d.service_type.as_str(), d.subtypes.len()), (DEFAULT_SERVICE_TYPE, 5));
@@ -287,7 +286,8 @@ fn service_spec_follows_config_bind_host_and_tls() {
 
 #[test]
 fn instance_id_persists_and_reuses_a_valid_file() {
-    let dir = std::env::temp_dir().join(format!("cooker-discovery-id-{}", std::process::id()));
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
     let fresh = dir.join("fresh");
     let id = instance_id(Some(&fresh));
     assert!(id.len() == 4 && id.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase()));
@@ -307,10 +307,6 @@ fn instance_id_persists_and_reuses_a_valid_file() {
     assert_eq!(instance_id(Some(&given)), "AB12");
     std::fs::write(given.join("instance_id"), "zzzz").unwrap();
     assert_eq!(instance_id(Some(&given)), "AB12", "cached per directory");
-    let _ = std::fs::rename(
-        &dir,
-        std::env::temp_dir().join(format!("cooker-trash-{}", std::process::id())),
-    );
 }
 
 fn gw(v: Value) -> DiscoveredService {
@@ -403,8 +399,8 @@ fn terminal_sanitizing_and_filters_match_go() {
     for case in f["interface_lists"].as_array().unwrap() {
         assert_eq!(cli::parse_interface_list(&list(&case["in"])), list(&case["out"]));
     }
-    let dir = std::env::temp_dir().join(format!("cooker-discover-filters-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
     let path = dir.join("config.yaml");
     for case in f["config_filters"].as_array().unwrap() {
         std::fs::write(&path, under_server(&s(&case["yaml"]))).unwrap();
@@ -449,10 +445,6 @@ fn terminal_sanitizing_and_filters_match_go() {
     .unwrap();
     let refused = cli::load_scan_filters(path.to_str().unwrap()).unwrap_err();
     assert!(refused.contains("anchor name is defined more than once"), "{refused}");
-    let _ = std::fs::rename(
-        &dir,
-        std::env::temp_dir().join(format!("cooker-trash-f-{}", std::process::id())),
-    );
     let cli_filters = (vec!["docker0".to_owned()], vec![]);
     let cfg_filters = (vec!["en0".to_owned()], vec!["awdl0".to_owned()]);
     assert_eq!(

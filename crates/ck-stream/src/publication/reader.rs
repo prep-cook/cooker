@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/src/publication/reader.rs
 use std::{
     sync::{Arc, atomic::Ordering},
     task::Poll,

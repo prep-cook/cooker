@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/gemini/incremental.rs
 //! Unfinished request strings reach the stream before the request ends.
 use super::*;
 use base64::Engine;
@@ -21,7 +22,7 @@ fn decoded(canonical: &[Value]) -> Vec<u8> {
         .collect()
 }
 fn encode(ready: &codec::ValidatedRequest<'_>, mapped: &mut Mapped) -> Value {
-    let output = gemini::request::Egress {
+    let output = ck_provider::codec::gemini::request::Egress {
         destination: "gemini",
         upstream_stream: true,
     }
@@ -53,7 +54,10 @@ fn unfinished_text_publishes_decoded_data_and_flushes_without_request_end() {
     assert!(!raw.contains("event: x_ck.request.end"));
     ingress.advance(&mut mapped.writer, br#"\uD83D\uDE00"}]}]}"#).unwrap();
     let ready = ingress
-        .finish(&mut mapped.writer, &gemini::request::GeminiCapability)
+        .finish(
+            &mut mapped.writer,
+            &ck_provider::codec::gemini::request::GeminiCapability,
+        )
         .unwrap();
     let output = encode(&ready, &mut mapped);
     assert_eq!(output["contents"][0]["parts"][0]["text"], format!("{text}xx\u{1f600}"));
@@ -96,7 +100,10 @@ fn inline_data_streams_once_its_mime_type_is_known() {
     assert!(!decoded(&early).is_empty(), "inline bytes publish before the body ends");
     ingress.advance(&mut mapped.writer, tail.as_bytes()).unwrap();
     let ready = ingress
-        .finish(&mut mapped.writer, &gemini::request::GeminiCapability)
+        .finish(
+            &mut mapped.writer,
+            &ck_provider::codec::gemini::request::GeminiCapability,
+        )
         .unwrap();
     let output = encode(&ready, &mut mapped);
     assert_eq!(
@@ -122,7 +129,10 @@ fn inline_data_before_its_mime_type_waits_for_the_kind() {
     assert!(decoded(&events(&mapped.output(&mapped.writer))).is_empty());
     ingress.advance(&mut mapped.writer, tail.as_bytes()).unwrap();
     ingress
-        .finish(&mut mapped.writer, &gemini::request::GeminiCapability)
+        .finish(
+            &mut mapped.writer,
+            &ck_provider::codec::gemini::request::GeminiCapability,
+        )
         .unwrap();
     let canonical = events(&mapped.output(&mapped.writer));
     assert!(
@@ -151,7 +161,10 @@ fn malformed_suffix_after_publication_cannot_open_request_fence() {
     );
     assert!(
         ingress
-            .finish(&mut mapped.writer, &gemini::request::GeminiCapability)
+            .finish(
+                &mut mapped.writer,
+                &ck_provider::codec::gemini::request::GeminiCapability
+            )
             .is_err()
     );
     let raw = String::from_utf8(mapped.output(&mapped.writer)).unwrap();

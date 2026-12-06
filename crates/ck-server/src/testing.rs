@@ -1,30 +1,18 @@
-//! Test support: keeps a test runtime off the network beyond loopback.
-//!
-//! Tests must never reach a provider, even when a test credential has no local base URL
-//! and its provider gains an executor later. A runtime built by [`runtime`] hands each
-//! executor call (execute, session turns, prepare and refresh) a [`guarded`] copy of the
-//! credential: one that is not local is routed to a dead loopback proxy through the
-//! production rule every executor follows (`Proxy::effective`, where the credential's
-//! own `proxy_url` wins), so it fails with a connection error instead of leaving the
-//! machine. A credential is local when its base URL or its own proxy is loopback, or
-//! the test marked it [`local`] because the test built its executor against a mock.
-//! A non-loopback proxy (including `direct`) does not count: it could reach a
-//! provider. Stored credentials never change, so management listings, reconciliation and
-//! features that pick their own proxy (management `api-call`, `latest-version`) behave
-//! as configured. Such a runtime also starts no remote model catalog refresh
-//! (models.json, the Codex client list, Devin, the Antigravity version); the embedded
-//! catalogs stay in use.
-// ponytail: the realtime routes dial through the Codex executor's live endpoints
-// directly, outside these executor calls; their tests build those endpoints on mocks.
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/testing.rs (`runtime`, `SchedulerClock`). Changed: the
+// runtime is built from configuration text over data control, a quota store that never
+// saves and a stream store in the test directory, because the module handles replaced the old
+// runtime's executors and credential list (migration-map §8 `Runtime`). The config store
+// fixtures (`config_store`..`seed_credentials`, lane L2f) are 546ca49d's (its unused `seed_database` is not copied); this module is built
+// for unit tests only, so their `#[cfg(test)]` markers are gone.
+//! Test fixtures shared by the unit tests.
 
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+pub(crate) mod installation_effects;
 
-use ck_core::config::Config;
-use ck_core::credential::Credential;
-use ck_exec::Executors;
-
-use crate::Runtime;
+/// One-shot synchronization between a selected lease and its provider dispatch.
+pub(crate) struct DispatchGate {
+    pub ready: tokio::sync::oneshot::Sender<()>,
+    pub release: tokio::sync::oneshot::Receiver<()>,
+}
 
 /// Per-runtime scheduler time, including the wall-clock conversion used by SQLite.
 /// HTTP and storage tasks keep running while cooldown time changes only explicitly.
@@ -45,6 +33,10 @@ impl Default for SchedulerClock {
 }
 
 impl SchedulerClock {
+    #[expect(
+        dead_code,
+        reason = "used by the quota_trust integration test, which moves with the provider executors (migration-map §8 V18)"
+    )]
     pub fn advance(&self, duration: std::time::Duration) {
         self.elapsed.advance(duration);
     }
@@ -58,25 +50,270 @@ impl SchedulerClock {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod installation_effects;
+use std::sync::Arc;
 
-/// The deny-all proxy: the discard port on loopback, where nothing listens.
-pub const DENY_PROXY: &str = "http://127.0.0.1:9";
+use ck_config::Config;
+use ck_data_control::{DataControl, RequestIds};
+use ck_quota::{Snapshot, Store, TokioClock};
 
-/// Attribute set by [`local`].
-const LOCAL: &str = "cpa_test_local";
+use crate::Runtime;
+
+/// No `quota.directory`: nothing to load, and a save fails.
+struct NoQuota;
+
+impl Store for NoQuota {
+    fn load(&self) -> std::io::Result<Option<Snapshot>> {
+        Ok(None)
+    }
+
+    fn save(&self, _: &Snapshot) -> std::io::Result<()> {
+        Err(std::io::Error::other("no quota.directory is configured"))
+    }
+}
+
+/// A runtime serving the configuration `text`, over a fresh credential database in its own
+/// directory under the temporary directory.
+pub(crate) async fn runtime(text: &str) -> Arc<Runtime> {
+    let streams = ck_stream::Store::open(ck_stream::Config::from_environment().unwrap()).unwrap();
+    runtime_with_streams(text, streams).await
+}
+
+pub(crate) async fn runtime_with_streams(text: &str, streams: ck_stream::Store) -> Arc<Runtime> {
+    let dir = std::env::temp_dir().join(format!("ck-runtime-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Arc::new(config_store(&dir.join("cooker.db")).unwrap());
+    let db = crate::store::credential_store::CredentialDb::initialize(store).unwrap();
+    let mut config = Config::parse(text).unwrap();
+    config.auth_dir = db.auth_dir();
+    let config = Arc::new(config);
+    let credentials = ck_provider::credentials::from_config(&config);
+    let control = control(config).await;
+    Runtime::new(control, streams, credentials, db).unwrap()
+}
+
+/// Data control over `config` with no quota directory (nothing restored, every save fails).
+pub(crate) async fn control(config: Arc<Config>) -> Arc<DataControl> {
+    let (quota, _writer) = ck_quota::start(Arc::new(NoQuota), Arc::new(TokioClock)).await.unwrap();
+    Arc::new(DataControl::new(config, quota, RequestIds::new(16)))
+}
+
+/// [`control`] for synchronous code: built on a thread of its own, so synchronous and Tokio
+/// tests can both call it. The quota writer's runtime ends with that thread; no test using
+/// this settles quota.
+pub(crate) fn control_blocking(config: Config) -> Arc<DataControl> {
+    std::thread::spawn(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(control(Arc::new(config)))
+    })
+    .join()
+    .unwrap()
+}
+
+/// Old `Runtime::new(config, credentials, executors, db)` for tests: data control over
+/// `config` and a stream store (executors are not part of this runtime).
+pub(crate) fn runtime_new(
+    config: Config,
+    credentials: Vec<ck_provider::credential::Credential>,
+    db: Arc<crate::store::credential_store::CredentialDb>,
+) -> Arc<Runtime> {
+    let streams = ck_stream::Store::open(ck_stream::Config::from_environment().unwrap()).unwrap();
+    Runtime::new(control_blocking(config), streams, credentials, db).unwrap()
+}
+
+/// Old `runtime_with_db` (546ca49d testing.rs:355-390): a runtime over a test's existing
+/// private credential database that has noted the documents it was loaded from.
+pub(crate) fn runtime_with_db(
+    config: Config,
+    credentials: Vec<ck_provider::credential::Credential>,
+    db: Arc<crate::store::credential_store::CredentialDb>,
+) -> Arc<Runtime> {
+    use sha2::Digest;
+    let read = db
+        .documents()
+        .expect("test source documents")
+        .into_iter()
+        .map(|(path, bytes)| (path, sha2::Sha256::digest(bytes).into()))
+        .collect();
+    let rt = runtime_new(config, credentials, db);
+    rt.store().note_loaded(&read);
+    rt
+}
+
+// Source: 546ca49d crates/ck-server/src/testing.rs:318–391.
+pub(crate) fn management_runtime(
+    mut config: Config,
+    mut credentials: Vec<ck_provider::credential::Credential>,
+    executors: ck_provider::executors::Executors,
+) -> Arc<Runtime> {
+    let dir = std::path::Path::new("/var/tmp").join(format!("cooker-runtime-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).expect("private runtime directory");
+    let store = Arc::new(config_store(&dir.join("test.db")).expect("test database"));
+    let original = config.auth_dir.clone();
+    let db = crate::store::credential_store::CredentialDb::initialize(store).expect("test credentials");
+    seed_credentials(&db, &original);
+    for credential in &mut credentials {
+        if let ck_provider::credential::Source::File(path) = &mut credential.source {
+            let source = path.clone();
+            if let Ok(relative) = source.strip_prefix(&original) {
+                *path = db.auth_dir().join(relative);
+                for key in ["path", "source"] {
+                    if credential
+                        .attributes
+                        .get(key)
+                        .is_some_and(|value| value == source.to_string_lossy().as_ref())
+                    {
+                        credential.attributes.insert(key.into(), path.display().to_string());
+                    }
+                }
+            }
+            if db.read(path).expect("test credential read").is_none()
+                && let Ok(bytes) = std::fs::read(&source)
+            {
+                db.save(path, &bytes).expect("test credential seed");
+            }
+        }
+    }
+    config.auth_dir = db.auth_dir();
+    management_runtime_with_db(config, credentials, executors, db)
+}
+
+pub(crate) fn management_runtime_with_db(
+    config: Config,
+    credentials: Vec<ck_provider::credential::Credential>,
+    executors: ck_provider::executors::Executors,
+    db: Arc<crate::store::credential_store::CredentialDb>,
+) -> Arc<Runtime> {
+    let mut rt = runtime_with_db(config, credentials, db);
+    Arc::get_mut(&mut rt).unwrap().executors = executors;
+    rt
+}
+/// Old `CredentialStore::select(Selection { provider, model, exclude })`: the flow's pick
+/// (`Selector::pick` over the store's snapshot, flow.rs `attempts`) at the store's clock.
+pub(crate) fn select(
+    control: &Arc<DataControl>,
+    store: &Arc<crate::runtime::credential_store::CredentialStore>,
+    provider: &str,
+    model: &str,
+    exclude: &[&str],
+) -> Option<Lease> {
+    use ck_data_control::select::{Candidate, RouteMatch, Selection, SessionKeys};
+    use ck_provider::candidate::ProviderCandidate;
+    let rules = store.rules();
+    let candidates: Vec<Arc<ProviderCandidate>> = store
+        .snapshot()
+        .into_iter()
+        .filter(|c| c.provider == provider)
+        .map(|c| {
+            Arc::new(ProviderCandidate::new(
+                c,
+                &rules,
+                model,
+                model.into(),
+                Default::default(),
+            ))
+        })
+        .collect();
+    let refs: Vec<&dyn Candidate> = candidates.iter().map(|c| &**c as &dyn Candidate).collect();
+    let route = RouteMatch {
+        model: model.into(),
+        providers: vec![provider.into()],
+        load_balancer: None,
+        retry_round: 0,
+    };
+    let exclude: Vec<String> = exclude.iter().map(|e| (*e).to_owned()).collect();
+    let session = SessionKeys::default();
+    let config = control.config();
+    let selection = Selection {
+        routing: config.routing(),
+        route: &route,
+        session: &session,
+        lcp: None,
+        exclude: &exclude,
+    };
+    let picked = control.selector().pick(selection, &refs, store_now(store)).ok()?;
+    Some(Lease {
+        control: control.clone(),
+        store: store.clone(),
+        candidate: candidates[picked.index].clone(),
+        picked,
+        config,
+        route,
+        reported: false,
+    })
+}
+
+fn store_now(store: &crate::runtime::credential_store::CredentialStore) -> std::time::Instant {
+    store
+        .clock
+        .get()
+        .map_or_else(std::time::Instant::now, |clock| clock.now())
+}
+
+/// Old store-bound `Lease`: one pick's result goes through
+/// [`CredentialStore::record_result`](crate::runtime::credential_store::CredentialStore::record_result)
+/// and the `Selector`, as flow.rs `Lease::note` does; a lease dropped unreported reports
+/// `Cancelled`.
+pub(crate) struct Lease {
+    control: Arc<DataControl>,
+    store: Arc<crate::runtime::credential_store::CredentialStore>,
+    candidate: Arc<ck_provider::candidate::ProviderCandidate>,
+    picked: ck_data_control::select::Picked,
+    /// The configuration the pick was made under; its result is recorded under it too.
+    config: Arc<ck_config::Config>,
+    route: ck_data_control::select::RouteMatch,
+    reported: bool,
+}
+
+impl Lease {
+    pub(crate) fn credential(&self) -> &Arc<ck_provider::credential::Credential> {
+        &self.candidate.credential
+    }
+
+    pub(crate) fn complete(mut self, outcome: ck_data_control::select::Outcome) {
+        self.report(outcome);
+    }
+
+    /// Old `complete(Outcome::Failure(error))`: the failure classified as the flow does.
+    pub(crate) fn fail(self, error: ck_provider::exec::ExecError) {
+        let failure = ck_provider::candidate::classify(&error, &self.candidate.credential, &self.store.rules());
+        self.complete(ck_data_control::select::Outcome::Failure(failure));
+    }
+
+    fn report(&mut self, outcome: ck_data_control::select::Outcome) {
+        if std::mem::replace(&mut self.reported, true) {
+            return;
+        }
+        let now = store_now(&self.store);
+        let session = ck_data_control::select::SessionKeys::default();
+        let selection = ck_data_control::select::Selection {
+            routing: self.config.routing(),
+            route: &self.route,
+            session: &session,
+            lcp: None,
+            exclude: &[],
+        };
+        self.store.record_result(&self.candidate.credential, &outcome, || {
+            self.control
+                .selector()
+                .record(selection, &self.picked, &*self.candidate, &outcome, now);
+        });
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.report(ck_data_control::select::Outcome::Cancelled);
+    }
+}
 
 /// Opens a fixture database with a private working/coordinator namespace beside
 /// its snapshot. This must be used even by integration tests, where cfg(test)
 /// does not apply to this library. Never changes process-global TMPDIR.
 pub fn config_store(path: &std::path::Path) -> anyhow::Result<crate::store::config_store::ConfigStore> {
     config_store_mode(path, true)
-}
-
-/// Observes the owner workspace without depending on its directory layout.
-pub fn working_directory(store: &crate::store::config_store::ConfigStore) -> Option<std::path::PathBuf> {
-    store.working_directory().map(std::path::Path::to_owned)
 }
 
 /// The same fixture namespace, opening only an existing database (offline reads).
@@ -110,13 +347,11 @@ pub fn database_connection(store: &crate::store::config_store::ConfigStore) -> r
     rusqlite::Connection::open(path).expect("test database connection")
 }
 
-#[cfg(test)]
 pub(crate) struct BlockedPublication {
     path: std::path::PathBuf,
     permissions: std::fs::Permissions,
 }
 
-#[cfg(test)]
 impl Drop for BlockedPublication {
     fn drop(&mut self) {
         std::fs::set_permissions(&self.path, self.permissions.clone()).expect("restore publication permissions");
@@ -125,7 +360,6 @@ impl Drop for BlockedPublication {
 
 /// Keep the snapshot readable but make its atomic replacement fail, after a writer
 /// has installed its recovery checkpoint.
-#[cfg(test)]
 pub(crate) fn block_publication(path: &std::path::Path) -> BlockedPublication {
     #[cfg(unix)]
     let path = path.parent().expect("snapshot parent");
@@ -145,7 +379,6 @@ pub(crate) fn block_publication(path: &std::path::Path) -> BlockedPublication {
     }
 }
 
-#[cfg(test)]
 pub(crate) mod publication_effects {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -276,18 +509,7 @@ pub fn seed_credentials(db: &crate::store::credential_store::CredentialDb, dir: 
     }
 }
 
-/// Creates the database at `database` and saves every `.json` file under `dir` to it,
-/// for a test that starts the binary on that database afterwards.
-pub fn seed_database(database: &std::path::Path, dir: &std::path::Path) {
-    let store = Arc::new(config_store(database).expect("test database"));
-    let db = crate::store::credential_store::CredentialDb::initialize(store).expect("test credentials");
-    seed_credentials(&db, dir);
-}
-
-/// `yaml` without the `oauth.auth-dir` line of a Go recording: the setting is gone, so a
-/// recorded config can no longer be imported as it stands. An `oauth:` block left empty
-/// goes with it. The harness hands the directory to the fixture as `Config::auth_dir`
-/// and seeds it with [`seed_credentials`].
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/testing.rs.
 pub fn without_auth_dir(yaml: &str) -> String {
     let lines: Vec<&str> = yaml.split_inclusive('\n').collect();
     let mut out: Vec<&str> = Vec::with_capacity(lines.len());
@@ -305,287 +527,4 @@ pub fn without_auth_dir(yaml: &str) -> String {
         out.push(line);
     }
     out.concat()
-}
-
-/// Makes the routes built from `rt` afterwards run WebRTC calls through a media relay that
-/// hands the client's offer upstream and the upstream's answer back unchanged and has no data
-/// channel, so a test stores calls without a WebRTC stack.
-pub fn passthrough_media_relay(rt: &Runtime) {
-    rt.passthrough_media_relay
-        .store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// A local runtime with a private SQLite database whose executors cannot leave the
-/// machine. The `.json` files a test staged in `config.auth_dir` and the files of
-/// `credentials` are saved to the database first.
-pub fn runtime(mut config: Config, mut credentials: Vec<Credential>, executors: Executors) -> Runtime {
-    let dir = std::env::temp_dir().join(format!("cooker-runtime-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&dir).expect("private runtime directory");
-    let store = Arc::new(config_store(&dir.join("test.db")).expect("test database"));
-    let original = config.auth_dir.clone();
-    let db = crate::store::credential_store::CredentialDb::initialize(store).expect("test credentials");
-    seed_credentials(&db, &original);
-    for credential in &mut credentials {
-        if let ck_core::credential::Source::File(path) = &mut credential.source {
-            let source = path.clone();
-            if let Ok(relative) = source.strip_prefix(&original) {
-                *path = db.auth_dir().join(relative);
-                for key in ["path", "source"] {
-                    if credential
-                        .attributes
-                        .get(key)
-                        .is_some_and(|value| value == source.to_string_lossy().as_ref())
-                    {
-                        credential.attributes.insert(key.into(), path.display().to_string());
-                    }
-                }
-            }
-            if db.read(path).expect("test credential read").is_none()
-                && let Ok(bytes) = std::fs::read(&source)
-            {
-                db.save(path, &bytes).expect("test credential seed");
-            }
-        }
-    }
-    config.auth_dir = db.auth_dir();
-    runtime_with_db(config, credentials, executors, db)
-}
-
-/// A guarded local runtime using a test's existing private credential database.
-pub fn runtime_with_db(
-    config: Config,
-    credentials: Vec<Credential>,
-    executors: Executors,
-    db: Arc<crate::store::credential_store::CredentialDb>,
-) -> Runtime {
-    runtime_with_db_clock(config, credentials, executors, db, None)
-}
-
-/// Installs a manual scheduler clock before startup restores persisted cooldowns.
-pub fn runtime_with_db_clock(
-    config: Config,
-    credentials: Vec<Credential>,
-    executors: Executors,
-    db: Arc<crate::store::credential_store::CredentialDb>,
-    clock: Option<Arc<SchedulerClock>>,
-) -> Runtime {
-    use sha2::Digest;
-    let read = db
-        .documents()
-        .expect("test source documents")
-        .into_iter()
-        .map(|(path, bytes)| (path, sha2::Sha256::digest(bytes).into()))
-        .collect();
-    let rt = Runtime::build(config, credentials, executors, db.clone(), db, clock);
-    // Like the database, the stream pool is private to the runtime: it never depends on, or
-    // shares, the host's `$XDG_RUNTIME_DIR`. The store opens there at first use.
-    let pool = std::env::temp_dir().join(format!("cooker-pool-{}", uuid::Uuid::new_v4()));
-    rt.streams()
-        .directory
-        .set(pool)
-        .expect("a new runtime has no pool directory");
-    rt.store().note_loaded(&read);
-    rt.deny_external.store(true, Ordering::Relaxed);
-    rt
-}
-
-/// Marks a credential whose executor the test pointed at a local mock (for example
-/// `ClaudeExecutor::new(mock_url)`), so executor calls use it as stored.
-pub fn local(mut credential: Credential) -> Credential {
-    credential.attributes.insert(LOCAL.into(), "true".into());
-    credential
-}
-
-/// `credential` itself when it is local, otherwise a copy whose `proxy_url` is
-/// [`DENY_PROXY`]. A loopback base URL behind a proxy that is not loopback (its own or
-/// `requests.proxy-url`) gets a `direct` copy, so the mock is reached without the
-/// request ever going to that proxy. Only the credential's own loopback proxy exempts
-/// it: a loopback `requests.proxy-url` may be a real local proxy that forwards out.
-pub fn guarded(credential: &Arc<Credential>, cfg: &Config) -> Arc<Credential> {
-    let text = |key: &str| {
-        credential
-            .attributes
-            .get(key)
-            .map(String::as_str)
-            .or_else(|| credential.str(key))
-            .unwrap_or_default()
-            .trim()
-    };
-    if credential.attributes.contains_key(LOCAL) || is_loopback(text("proxy_url")) {
-        return credential.clone();
-    }
-    let replacement = if is_loopback(text("base_url")) {
-        let proxy = ck_exec::proxy::Proxy::effective_url(credential, cfg);
-        if is_loopback(&proxy) || ck_exec::proxy::Proxy::parse(&proxy) == ck_exec::proxy::Proxy::Direct {
-            return credential.clone();
-        }
-        "direct"
-    } else {
-        DENY_PROXY
-    };
-    let mut copy = Credential::clone(credential);
-    copy.attributes.insert("proxy_url".into(), replacement.into());
-    Arc::new(copy)
-}
-
-fn is_loopback(raw: &str) -> bool {
-    let Ok(uri) = raw.parse::<axum::http::Uri>() else {
-        return false;
-    };
-    let Some(host) = uri.host() else {
-        return false;
-    };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ck_exec::proxy::Proxy;
-
-    fn credential(attrs: &[(&str, &str)], meta: serde_json::Value) -> Arc<Credential> {
-        let mut metadata = meta.as_object().unwrap().clone();
-        metadata.insert("type".into(), "claude".into());
-        let mut c = Credential::from_file(
-            std::path::Path::new("/fake"),
-            std::path::Path::new("/fake/a.json"),
-            metadata,
-        )
-        .unwrap();
-        for (k, v) in attrs {
-            c.attributes.insert((*k).into(), (*v).into());
-        }
-        Arc::new(c)
-    }
-
-    #[test]
-    fn only_local_credentials_dial_out() {
-        let cfg = Config::parse("requests:\n  proxy-url: http://127.0.0.1:7\n").unwrap();
-        let creds = [
-            credential(&[], serde_json::json!({})),
-            credential(&[("base_url", "http://127.0.0.1:4100")], serde_json::json!({})),
-            credential(&[], serde_json::json!({"base_url": "http://localhost:1/v1"})),
-            credential(&[("base_url", "http://[::1]:2")], serde_json::json!({})),
-            credential(&[("base_url", "https://api.x.ai")], serde_json::json!({})),
-            credential(&[("base_url", "http://127.0.0.1.example.com")], serde_json::json!({})),
-            credential(&[("proxy_url", "direct")], serde_json::json!({})),
-            credential(&[("proxy_url", "http://127.0.0.1:3128")], serde_json::json!({})),
-            Arc::new(local(Credential::clone(&credential(&[], serde_json::json!({}))))),
-        ];
-        let deny = Proxy::Url(DENY_PROXY.into());
-        let global = Proxy::Url("http://127.0.0.1:7".into());
-        let got: Vec<Proxy> = creds
-            .iter()
-            .map(|c| Proxy::effective(&guarded(c, &cfg), &cfg))
-            .collect();
-        assert_eq!(
-            got,
-            [
-                deny.clone(),
-                global.clone(),
-                global.clone(),
-                global.clone(),
-                deny.clone(),
-                deny.clone(),
-                deny,
-                Proxy::Url("http://127.0.0.1:3128".into()),
-                global,
-            ]
-        );
-        // The stored credential is untouched.
-        assert!(!creds[0].attributes.contains_key("proxy_url"));
-
-        // A loopback mock behind a proxy that is not loopback is reached directly.
-        let outside = Config::parse("requests:\n  proxy-url: http://proxy.example:3128\n").unwrap();
-        let mock = credential(&[("base_url", "http://127.0.0.1:4100")], serde_json::json!({}));
-        assert_eq!(Proxy::effective(&guarded(&mock, &outside), &outside), Proxy::Direct);
-        let own = credential(
-            &[
-                ("base_url", "http://127.0.0.1:4100"),
-                ("proxy_url", "http://proxy.example:1"),
-            ],
-            serde_json::json!({}),
-        );
-        assert_eq!(Proxy::effective(&guarded(&own, &cfg), &cfg), Proxy::Direct);
-        let elsewhere = credential(&[("base_url", "https://api.x.ai")], serde_json::json!({}));
-        assert_eq!(Proxy::effective(&guarded(&elsewhere, &outside), &outside), deny_proxy());
-    }
-
-    fn deny_proxy() -> Proxy {
-        Proxy::Url(DENY_PROXY.into())
-    }
-
-    /// A guarded credential fails with a connection error at the dead proxy; it never
-    /// reaches its provider.
-    #[tokio::test]
-    async fn guarded_credential_never_leaves_the_machine() {
-        let cfg = Config::parse("{}\n").unwrap();
-        let guarded = guarded(&credential(&[], serde_json::json!({})), &cfg);
-        let client = ck_exec::proxy::GoClients::new(Default::default()).get(&Proxy::effective(&guarded, &cfg));
-        let err = client
-            .get("https://provider.invalid/v1/models")
-            .send()
-            .await
-            .unwrap_err();
-        // Refused at the proxy, not a name lookup of the target.
-        assert!(format!("{err:?}").contains("Connection refused"), "{err:?}");
-    }
-
-    /// Only a runtime built by [`runtime`] guards executor calls.
-    #[test]
-    fn only_test_runtimes_guard() {
-        let executors = || Executors {
-            claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
-            codex: Default::default(),
-            devices: Default::default(),
-            openai: Default::default(),
-            google: Default::default(),
-        };
-        let c = credential(&[], serde_json::json!({}));
-        let dir = std::env::temp_dir().join(format!("cooker-plain-runtime-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
-        let store = Arc::new(config_store(&dir.join("test.db")).unwrap());
-        let db = crate::store::credential_store::CredentialDb::initialize(store).unwrap();
-        let plain = Runtime::new(Config::default(), Vec::new(), executors(), db);
-        assert!(Arc::ptr_eq(&plain.for_executor(&c), &c));
-        let test = runtime(Config::default(), Vec::new(), executors());
-        assert_eq!(test.for_executor(&c).attributes["proxy_url"], DENY_PROXY);
-        drop(plain);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-}
-
-/// A point an attempt's finalizer passes only while it is open, so a test can hold one step of
-/// it: the index publication or the usage reader ([`crate::inference::streams::Registry`]).
-pub struct Hold(tokio::sync::watch::Sender<bool>);
-
-impl Default for Hold {
-    fn default() -> Self {
-        Self(tokio::sync::watch::Sender::new(true))
-    }
-}
-
-impl Hold {
-    /// Finalizers stop here until [`Hold::open`].
-    pub fn close(&self) {
-        self.0.send_replace(false);
-    }
-
-    pub fn open(&self) {
-        self.0.send_replace(true);
-    }
-
-    pub(crate) async fn pass(&self) {
-        let _ = self.0.subscribe().wait_for(|open| *open).await;
-    }
-}
-
-/// The finalizer steps a test can hold.
-#[derive(Default)]
-pub struct Holds {
-    /// Before the finalizer reports the response stream's end to the index publication.
-    pub publication: Hold,
-    /// Before the usage reader drains the response stream.
-    pub usage: Hold,
 }

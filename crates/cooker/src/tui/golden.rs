@@ -52,116 +52,11 @@ fn render(case: &Map<String, Value>) -> Vec<String> {
     let client = Arc::new(Client::new("http://127.0.0.1:8317", ""));
     let width = case["width"].as_u64().unwrap() as usize;
     let input = case["input"].as_object().unwrap();
-    let has = |k: &str| input.contains_key(k);
     match case["tab"].as_str().unwrap() {
-        "dashboard" => {
-            let mut tab = dashboard::Dashboard::new(client);
-            tab.fit_cards = false;
-            tab.set_size(width, 1000);
-            tab.data(dashboard::Data {
-                config: Some(serde_json::json!({
-                    "observability": {"logs": {"debug": input["config"]["debug"], "logging-to-file": input["config"]["logging-to-file"]}, "usage": {"usage-statistics-enabled": input["config"]["usage-statistics-enabled"]}},
-                    "routing": {"strategy": input["config"]["routing"]["strategy"], "retry": {"request-retry": input["config"]["request-retry"]}},
-                    "requests": {"proxy-url": input["config"]["proxy-url"]}
-                }).as_object().unwrap().clone()),
-                auth_files: objects(&input["files"]),
-                api_keys: strings(&input["keys"]).into_iter().map(|id| super::client::ClientKey { id, rev: 1 }).collect(),
-                // What cooker answers for an unset strategy; a configured one is
-                // shown as configured, as in Go.
-                strategy: Some("soonest-reset".into()),
-                err: None,
-            });
-            if let Some(e) = input.get("error").and_then(Value::as_str) {
-                tab.data(dashboard::Data {
-                    config: None,
-                    auth_files: Vec::new(),
-                    api_keys: Vec::new(),
-                    strategy: None,
-                    err: Some(e.into()),
-                });
-            }
-            tab.vp.text()
-        }
-        "auth" => {
-            let mut tab = auth::AuthTab::new(client);
-            tab.set_size(width, 1000);
-            tab.files(Ok(objects(&input["files"])));
-            for _ in 0..presses(input.get("down")) {
-                tab.key("down");
-            }
-            if has("expand") {
-                tab.key("enter");
-            }
-            if has("confirm") {
-                tab.key("d");
-            }
-            if let Some(v) = input.get("action").and_then(Value::as_str) {
-                tab.action(Ok(v.into()));
-            }
-            if let Some(v) = input.get("edit").and_then(Value::as_str) {
-                tab.key(v);
-            }
-            tab.vp.text()
-        }
-        "keys" => {
-            let mut tab = keys::KeysTab::new(client);
-            tab.set_size(width, 1000);
-            let providers = keys::PROVIDERS
-                .iter()
-                .map(|(_, family)| objects(&input.get(&format!("{family}-api-key")).cloned().unwrap_or_default()))
-                .collect();
-            tab.data(Ok(keys::Data {
-                api_keys: strings(&input["keys"])
-                    .into_iter()
-                    .map(|id| super::client::ClientKey { id, rev: 1 })
-                    .collect(),
-                providers,
-                openai: objects(&input.get("openai-compatibility").cloned().unwrap_or_default()),
-            }));
-            for _ in 0..presses(input.get("down")) {
-                tab.key("down");
-            }
-            if has("confirm") {
-                tab.key("d");
-            }
-            if has("add") {
-                tab.key("a");
-            }
-            if let Some(e) = input.get("error").and_then(Value::as_str) {
-                tab.action(Err(e.into()));
-            }
-            tab.vp.text()
-        }
-        "oauth" => {
-            let mut tab = oauth::OAuthTab::new(None);
-            tab.set_size(width, 1000);
-            for _ in 0..presses(input.get("down")) {
-                tab.key("down");
-            }
-            if let Some(start) = input.get("start").and_then(Value::as_object) {
-                tab.generation = 1;
-                tab.start(oauth::Start {
-                    url: start["url"].as_str().unwrap().into(),
-                    state: "st".into(),
-                    provider: start["provider"].as_str().unwrap().into(),
-                    user_code: start["user_code"].as_str().unwrap().into(),
-                    device: start["device"].as_bool().unwrap(),
-                    expires_in: start["expires_in"].as_i64().unwrap(),
-                    generation: 1,
-                    err: None,
-                });
-            }
-            if let Some(e) = input.get("poll_error").and_then(Value::as_str) {
-                tab.polled(oauth::Poll {
-                    state: "st".into(),
-                    generation: 1,
-                    done: false,
-                    message: String::new(),
-                    err: Some(e.into()),
-                });
-            }
-            tab.vp.text()
-        }
+        "dashboard" => render_dashboard(client, width, input),
+        "auth" => render_auth(client, width, input),
+        "keys" => render_keys(client, width, input),
+        "oauth" => render_oauth(width, input),
         "logs" => {
             let mut tab = logs::LogsTab::new(client, None);
             tab.set_size(width, 1000);
@@ -169,7 +64,7 @@ fn render(case: &Map<String, Value>) -> Vec<String> {
             if let Some(v) = input.get("filter").and_then(Value::as_str) {
                 tab.key(v);
             }
-            if has("pause") {
+            if input.contains_key("pause") {
                 tab.key("a");
             }
             tab.vp.text()
@@ -194,6 +89,122 @@ fn render(case: &Map<String, Value>) -> Vec<String> {
         }
         other => panic!("unknown tab {other}"),
     }
+}
+
+fn render_dashboard(client: Arc<Client>, width: usize, input: &Object) -> Vec<String> {
+    let mut tab = dashboard::Dashboard::new(client);
+    tab.fit_cards = false;
+    tab.set_size(width, 1000);
+    tab.data(dashboard::Data {
+        config: Some(serde_json::json!({
+            "observability": {"logs": {"debug": input["config"]["debug"], "logging-to-file": input["config"]["logging-to-file"]}, "usage": {"usage-statistics-enabled": input["config"]["usage-statistics-enabled"]}},
+            "routing": {"strategy": input["config"]["routing"]["strategy"], "retry": {"request-retry": input["config"]["request-retry"]}},
+            "requests": {"proxy-url": input["config"]["proxy-url"]}
+        }).as_object().unwrap().clone()),
+        auth_files: objects(&input["files"]),
+        api_keys: strings(&input["keys"]).into_iter().map(|id| super::client::ClientKey { id, rev: 1 }).collect(),
+        // What cooker answers for an unset strategy; a configured one is
+        // shown as configured, as in Go.
+        strategy: Some("soonest-reset".into()),
+        err: None,
+    });
+    if let Some(e) = input.get("error").and_then(Value::as_str) {
+        tab.data(dashboard::Data {
+            config: None,
+            auth_files: Vec::new(),
+            api_keys: Vec::new(),
+            strategy: None,
+            err: Some(e.into()),
+        });
+    }
+    tab.vp.text()
+}
+
+fn render_auth(client: Arc<Client>, width: usize, input: &Object) -> Vec<String> {
+    let mut tab = auth::AuthTab::new(client);
+    tab.set_size(width, 1000);
+    let mut files = objects(&input["files"]);
+    for row in &mut files {
+        row.insert("delete_version".into(), "fixture-hash".into());
+    }
+    tab.files(Ok(files));
+    for _ in 0..presses(input.get("down")) {
+        tab.key("down");
+    }
+    if input.contains_key("expand") {
+        tab.key("enter");
+    }
+    if input.contains_key("confirm") {
+        tab.key("d");
+    }
+    if let Some(v) = input.get("action").and_then(Value::as_str) {
+        tab.action(Ok(v.into()));
+    }
+    if let Some(v) = input.get("edit").and_then(Value::as_str) {
+        tab.key(v);
+    }
+    tab.vp.text()
+}
+
+fn render_keys(client: Arc<Client>, width: usize, input: &Object) -> Vec<String> {
+    let mut tab = keys::KeysTab::new(client);
+    tab.set_size(width, 1000);
+    let providers = keys::PROVIDERS
+        .iter()
+        .map(|(_, family)| objects(&input.get(&format!("{family}-api-key")).cloned().unwrap_or_default()))
+        .collect();
+    tab.data(Ok(keys::Data {
+        api_keys: strings(&input["keys"])
+            .into_iter()
+            .map(|id| super::client::ClientKey { id, rev: 1 })
+            .collect(),
+        providers,
+        openai: objects(&input.get("openai-compatibility").cloned().unwrap_or_default()),
+    }));
+    for _ in 0..presses(input.get("down")) {
+        tab.key("down");
+    }
+    if input.contains_key("confirm") {
+        tab.key("d");
+    }
+    if input.contains_key("add") {
+        tab.key("a");
+    }
+    if let Some(e) = input.get("error").and_then(Value::as_str) {
+        tab.action(Err(e.into()));
+    }
+    tab.vp.text()
+}
+
+fn render_oauth(width: usize, input: &Object) -> Vec<String> {
+    let mut tab = oauth::OAuthTab::new(None);
+    tab.set_size(width, 1000);
+    for _ in 0..presses(input.get("down")) {
+        tab.key("down");
+    }
+    if let Some(start) = input.get("start").and_then(Value::as_object) {
+        tab.generation = 1;
+        tab.start(oauth::Start {
+            url: start["url"].as_str().unwrap().into(),
+            state: "st".into(),
+            provider: start["provider"].as_str().unwrap().into(),
+            user_code: start["user_code"].as_str().unwrap().into(),
+            device: start["device"].as_bool().unwrap(),
+            expires_in: start["expires_in"].as_i64().unwrap(),
+            generation: 1,
+            err: None,
+        });
+    }
+    if let Some(e) = input.get("poll_error").and_then(Value::as_str) {
+        tab.polled(oauth::Poll {
+            state: "st".into(),
+            generation: 1,
+            done: false,
+            message: String::new(),
+            err: Some(e.into()),
+        });
+    }
+    tab.vp.text()
 }
 
 #[test]

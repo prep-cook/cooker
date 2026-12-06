@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/tests/dependent_admission.rs
 //! Eviction takes a request stream and all its dependents as one unit, a dependent's admission
 //! charges its link before it may evict another stream for a header slot, and a request from
 //! another store takes no dependent.

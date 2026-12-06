@@ -1,9 +1,10 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/responses/count.rs
 //! The canonical `count_tokens` result back to the Responses `response.input_tokens` object,
 //! written as one body once the stream is `done`.
 
 use ck_stream::{Lease, ScratchLease, Writer};
 
-use crate::codec::{
+use ck_provider::codec::{
     Error, ResponseEgress, Result,
     document::Document,
     encode,

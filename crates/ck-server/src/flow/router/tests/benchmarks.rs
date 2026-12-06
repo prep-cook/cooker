@@ -1,0 +1,149 @@
+use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
+
+use tokio::sync::Notify;
+use tokio::time::timeout;
+
+use super::*;
+
+const DEADLINE: Duration = Duration::from_secs(10);
+
+struct CacheDir(PathBuf);
+
+impl CacheDir {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("model-router-aa-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for CacheDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn models(cheap: u32, mid: u32, top: u32) -> serde_json::Value {
+    serde_json::json!([
+        row("Cheap One", cheap, 1),
+        row("Mid One", mid, 2),
+        row("Top One", top, 3)
+    ])
+}
+
+fn row(name: &str, index: u32, cost: u32) -> serde_json::Value {
+    serde_json::json!({
+        "name": name,
+        "evaluations": {"artificial_analysis_intelligence_index": index},
+        "artificial_analysis_intelligence_index_cost": {"cost_per_task": {"total_cost": cost}}
+    })
+}
+
+fn config(
+    answer: &stream_upstream::StreamUpstream,
+    aa: &stream_upstream::StreamUpstream,
+    cache: &CacheDir,
+    key: &str,
+) -> String {
+    format!(
+        "artificial-analysis: {{url: '{}/aa', api-key: '{key}', cache-file: '{}'}}
+api-keys:
+  openai-compatibility:
+    - name: answer
+      base-url: '{}/v1'
+      keys: [{{api-key: synthetic-answer}}]
+      models:
+        - {{name: up-cheap, alias: cheap, display-name: Cheap One}}
+        - {{name: up-mid, alias: mid, display-name: Mid One}}
+        - {{name: up-top, alias: top, display-name: Top One}}
+        - {{name: up-judge, alias: judge}}
+model-routers:
+  - {{name: smart, judge: judge, models: [cheap, mid, top], fallback-models: 1}}
+routing:
+  retry: {{max-retry-credentials: 1}}
+",
+        aa.url(),
+        cache.0.join("benchmarks.json").display(),
+        answer.url(),
+    )
+}
+
+#[tokio::test]
+async fn model_router_aa_keeps_the_ranking_pinned_across_refresh_and_fallback() {
+    let aa_release = Arc::new(Notify::new());
+    let grade_release = Arc::new(Notify::new());
+    let aa = stream_upstream::StreamUpstream::start([stream_upstream::Reply::json(
+        serde_json::json!({"data": models(70, 50, 30)}).to_string(),
+    )
+    .pause_reply(aa_release.clone())])
+    .await;
+    let grade = REPLY.replace("\"content\":\"hi\"", "\"content\":\"4\"");
+    let answer = stream_upstream::StreamUpstream::start([
+        stream_upstream::Reply::json(grade.clone()).pause_reply(grade_release.clone()),
+        stream_upstream::Reply::status(500, "application/json", BOOM),
+        stream_upstream::Reply::json(REPLY),
+        stream_upstream::Reply::json(grade),
+        stream_upstream::Reply::json(REPLY),
+    ])
+    .await;
+    let cache = CacheDir::new();
+    let cache_file = cache.0.join("benchmarks.json");
+    std::fs::write(
+        &cache_file,
+        serde_json::json!({"fetchedAt": 0, "data": models(30, 50, 70)}).to_string(),
+    )
+    .unwrap();
+    let key = uuid::Uuid::new_v4().simple().to_string();
+    let (rt, addr, server) = serving(&config(&answer, &aa, &cache, &key)).await;
+    let mut plans = rt.aa_benchmarks.planned();
+    rt.start_aa_benchmarks();
+    timeout(DEADLINE, aa.received(0)).await.unwrap();
+    assert!(aa.captured()[0].header("x-api-key") == Some(key.as_str()));
+    plans.borrow_and_update();
+    let mut earlier = send_chat(addr, CHAT, "x-session-id: before-refresh\r\n").await;
+    timeout(DEADLINE, answer.received(0)).await.unwrap();
+    aa_release.notify_one();
+    timeout(DEADLINE, plans.changed()).await.unwrap().unwrap();
+    assert_eq!(
+        rt.aa_benchmarks.snapshot().unwrap().variants("Cheap One")[0].index,
+        70.0
+    );
+    grade_release.notify_one();
+    let earlier = response_text(&mut earlier).await;
+    assert!(earlier.starts_with("HTTP/1.1 200 "));
+    assert!(earlier.contains("x-ck-routed-model: mid"));
+    let mut later = send_chat(addr, CHAT, "x-session-id: after-refresh\r\n").await;
+    let later = response_text(&mut later).await;
+    assert!(later.starts_with("HTTP/1.1 200 "));
+    assert!(later.contains("x-ck-routed-model: cheap"));
+    assert_eq!(
+        answer.captured().iter().map(wire_model).collect::<Vec<_>>(),
+        ["up-judge", "up-top", "up-mid", "up-judge", "up-cheap"]
+    );
+    assert_eq!(aa.requests(), 1);
+    finish(rt, server).await;
+}
+
+#[tokio::test]
+async fn model_router_aa_cold_cache_without_a_key_uses_first_model_without_judging_or_fetching() {
+    let aa = stream_upstream::StreamUpstream::start([]).await;
+    let answer = stream_upstream::StreamUpstream::start([stream_upstream::Reply::json(REPLY)]).await;
+    let cache = CacheDir::new();
+    let (rt, addr, server) = serving(&config(&answer, &aa, &cache, "")).await;
+    let mut plans = rt.aa_benchmarks.planned();
+    rt.start_aa_benchmarks();
+    timeout(DEADLINE, plans.changed()).await.unwrap().unwrap();
+    assert!(plans.borrow().is_none());
+    let mut client = send_chat(addr, CHAT, "").await;
+    let response = response_text(&mut client).await;
+    assert!(response.starts_with("HTTP/1.1 200 "));
+    assert!(response.contains("x-ck-routed-model: cheap"));
+    assert_eq!(
+        answer.captured().iter().map(wire_model).collect::<Vec<_>>(),
+        ["up-cheap"]
+    );
+    finish(rt, server).await;
+    assert_eq!(aa.requests(), 0);
+    assert_eq!(cache.0.read_dir().unwrap().count(), 0);
+}

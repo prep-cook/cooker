@@ -1,687 +1,227 @@
-//! Config commands and help must not start the runtime or depend on a YAML mirror.
+//! Subprocess verification of configuration commands and independent quota state.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cooker-config-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("tmp")).unwrap();
-    dir
-}
+use ck_server::store::config_store::ConfigStore;
+use serde_json::Value;
 
-fn cli_command(dir: &Path, args: &[&str]) -> Command {
+#[path = "config_cli/online.rs"]
+mod online;
+
+fn cooker(home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cooker"));
     command
-        .current_dir(dir)
-        .env_clear()
-        .env("TMPDIR", dir.join("tmp"))
-        .env("TMP", dir.join("tmp"))
-        .env("TEMP", dir.join("tmp"))
-        .args(args);
+        .current_dir(home)
+        .env("HOME", home)
+        .env_remove("CK_DB")
+        .env_remove("CK_MANAGEMENT_KEY")
+        .env_remove("CK_MANAGEMENT_PASSWORD")
+        .env_remove("HTTP_PROXY")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("ALL_PROXY")
+        .env_remove("http_proxy")
+        .env_remove("https_proxy")
+        .env_remove("all_proxy");
     command
 }
 
-fn cli(dir: &Path, args: &[&str]) -> Output {
-    cli_command(dir, args).output().unwrap()
+fn config(home: &Path, args: &[&str]) -> Output {
+    cooker(home).arg("config").args(args).output().unwrap()
 }
 
-async fn cli_one_worker(dir: PathBuf, args: Vec<String>) -> Output {
-    tokio::task::spawn_blocking(move || {
-        let args: Vec<_> = args.iter().map(String::as_str).collect();
-        cli_command(&dir, &args)
-            .env("TOKIO_WORKER_THREADS", "1")
-            .output()
-            .unwrap()
-    })
-    .await
-    .unwrap()
+fn success(result: Output) -> Vec<u8> {
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    result.stdout
 }
 
-fn success(output: Output) -> String {
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    String::from_utf8(output.stdout).unwrap()
+fn refuses(result: Output, reason: &str) {
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains(reason), "{stderr}");
 }
 
 #[test]
-fn help_never_creates_a_database_and_bad_databases_never_fall_back_to_yaml() {
-    let dir = scratch("help");
-    for args in [
-        vec!["--help"],
-        vec!["--db", "nested/chosen.db", "--help"],
-        vec!["config", "--help"],
-        vec!["config", "validate", "--help", "--db", "nested/chosen.db"],
-    ] {
-        success(cli(&dir, &args));
-        assert!(!dir.join("cooker.db").exists());
-        assert!(!dir.join("nested").exists());
-    }
-    std::fs::write(dir.join("bad.db"), "not SQLite").unwrap();
-    std::fs::write(dir.join("config.yaml"), "server:\n  host: 127.0.0.1\n  port: 0\n").unwrap();
-    let output = cli(&dir, &["--db", "bad.db", "--config", "config.yaml", "--local-model"]);
-    assert!(!output.status.success());
-    assert_eq!(std::fs::read_to_string(dir.join("bad.db")).unwrap(), "not SQLite");
-    std::fs::remove_dir_all(dir).unwrap();
+fn config_import_and_listener_use_the_existing_database() {
+    let dir = tempfile::tempdir_in("/var/tmp").unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("import.yaml"), "server: {host: 127.0.0.1, port: 8317}\n").unwrap();
+    success(config(root, &["import", "import.yaml"]));
+    assert_eq!(success(config(root, &["listener"])), b"127.0.0.1\n8317\nfalse\n");
+    assert!(root.join("cooker.db").is_file());
 }
 
 #[test]
-fn import_validate_export_and_backup_share_the_selected_database() {
-    let dir = scratch("roundtrip");
-    std::fs::write(
-        dir.join("source.yaml"),
-        "server:\n  port: 8345\naccess:\n  api-keys: [fake-client-secret]\n",
-    )
-    .unwrap();
-    success(cli(&dir, &["--db", "chosen.db", "config", "import", "source.yaml"]));
-    assert!(!dir.join("cooker.db").exists());
-    std::fs::write(dir.join("source.yaml"), "server:\n  port: wrong\n").unwrap();
-    success(cli(&dir, &["config", "validate", "--db", "chosen.db"]));
-    let invalid = cli(&dir, &["--db", "chosen.db", "config", "import", "source.yaml"]);
-    assert!(!invalid.status.success());
-    let redacted = success(cli(&dir, &["config", "export", "--db", "chosen.db"]));
-    assert!(!redacted.contains("fake-client-secret"));
-    let full = success(cli(&dir, &["--db", "chosen.db", "config", "export", "--secrets"]));
-    assert!(full.contains("8345"));
-    assert!(full.contains("fake-client-secret"));
-    let exported: serde_json::Value = serde_json::from_str(&full).unwrap();
-    assert_eq!(exported["format"], "cooker-config");
-    std::fs::write(dir.join("export.json"), &full).unwrap();
-    success(cli(&dir, &["--db", "chosen.db", "config", "validate", "export.json"]));
-    success(cli(&dir, &["--db", "restored.db", "config", "import", "export.json"]));
-    let restored = success(cli(&dir, &["--db", "restored.db", "config", "export", "--secrets"]));
-    assert_eq!(full, restored);
-    success(cli(&dir, &["--db", "chosen.db", "config", "backup", "backup.db"]));
-    let backup = success(cli(&dir, &["--db", "backup.db", "config", "export", "--secrets"]));
-    assert_eq!(full, backup);
-    let overwrite = cli(
-        &dir,
-        &["--db", "chosen.db", "config", "export", "--output", "chosen.db"],
-    );
-    assert!(!overwrite.status.success());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-struct OnlineOwner {
-    store: std::sync::Arc<ck_server::store::config_store::ConfigStore>,
-    runtime: std::sync::Arc<ck_server::Runtime>,
-    base: String,
-    server: tokio::task::JoinHandle<()>,
-    batch_requests: std::sync::Arc<tokio::sync::Notify>,
-}
-
-const MANAGEMENT_KEY: &str = "fake-config-cli-management-key";
-
-impl OnlineOwner {
-    async fn start(dir: &Path, database: &Path) -> Self {
-        let store = std::sync::Arc::new(ck_server::testing::config_store(database).unwrap());
-        let mut cfg = store.load().unwrap().config;
-        let db = ck_server::store::credential_store::CredentialDb::initialize(store.clone()).unwrap();
-        cfg.auth_dir = db.auth_dir();
-        let runtime = std::sync::Arc::new(ck_server::testing::runtime_with_db(
-            cfg,
-            Vec::new(),
-            ck_exec::Executors {
-                claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
-                codex: Default::default(),
-                devices: Default::default(),
-                openai: Default::default(),
-                google: Default::default(),
-            },
-            db,
-        ));
-        let management = ck_server::management::api::Management::with_options(
-            runtime.clone(),
-            store.clone(),
-            ck_server::management::api::Options {
-                management_password: Some(MANAGEMENT_KEY.into()),
-                log_dir: Some(dir.join("logs")),
-                ..Default::default()
-            },
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let batch_requests = std::sync::Arc::new(tokio::sync::Notify::new());
-        let observed = batch_requests.clone();
-        let app = ck_server::management::api::router(management).layer(axum::middleware::from_fn(
-            move |request: axum::extract::Request, next: axum::middleware::Next| {
-                let observed = observed.clone();
-                async move {
-                    if request.uri().path() == "/admin/v1/credentials/batch" {
-                        observed.notify_one();
-                    }
-                    next.run(request).await
-                }
-            },
-        ));
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-            )
-            .await
-            .unwrap();
-        });
-        Self {
-            store,
-            runtime,
-            base,
-            server,
-            batch_requests,
-        }
-    }
-
-    async fn stop(self) {
-        self.server.abort();
-        let _ = self.server.await;
-    }
-}
-
-#[tokio::test]
-async fn online_vertex_import_stages_privately_and_never_falls_back_on_one_worker() {
-    let dir = scratch("online-vertex");
-    std::fs::write(dir.join("source.yaml"), "server:\n  port: 0\n").unwrap();
-    success(cli(&dir, &["--db", "service.db", "config", "import", "source.yaml"]));
-    std::fs::copy(dir.join("service.db"), dir.join("local.db")).unwrap();
-    let local_before = std::fs::read(dir.join("local.db")).unwrap();
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../../ck-exec/tests/fixtures/vertex_go.json")).unwrap();
-    let case = fixture["import"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["name"] == "basic")
-        .unwrap();
-    std::fs::write(dir.join("account.json"), case["input"].as_str().unwrap()).unwrap();
-    let (name, expected) = case["files"].as_object().unwrap().iter().next().unwrap();
-    let expected = expected.as_str().unwrap().as_bytes();
-    let owner = OnlineOwner::start(&dir, &dir.join("service.db")).await;
-    let args = |url: &str, password: &str| {
-        [
+fn globals_preserve_explicit_environment_and_beside_config_database_precedence() {
+    let dir = tempfile::tempdir_in("/var/tmp").unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("settings")).unwrap();
+    let mut child = cooker(root)
+        .args([
             "--db",
-            "local.db",
+            "selected.db",
+            "config",
+            "import",
+            "-",
             "--config",
-            "source.yaml",
-            "--management-base-url",
-            url,
-            "--password",
-            password,
-            "--vertex-import",
-            "account.json",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<Vec<_>>()
-    };
-    let output = success(cli_one_worker(dir.clone(), args(&owner.base, MANAGEMENT_KEY)).await);
-    assert!(output.contains("Vertex credentials imported:"));
-    assert!(!output.contains(MANAGEMENT_KEY));
-    assert_eq!(
-        std::fs::read(dir.join("local.db")).unwrap(),
-        local_before,
-        "an explicit online command must not initialize or write even a writable local database"
-    );
-    assert!(!dir.join("local.db.credentials").exists());
-    let db = owner.runtime.store().credential_backend();
-    let target = db.auth_dir().join(name);
-    assert_eq!(db.read(&target).unwrap().unwrap(), expected);
-    assert_eq!(std::fs::read(&target).unwrap(), expected);
-    std::fs::write(dir.join("invalid.yaml"), "broken: [").unwrap();
-    let mut same_owner = args(&owner.base, MANAGEMENT_KEY);
-    same_owner[1] = "service.db".into();
-    same_owner[3] = "invalid.yaml".into();
-    success(cli_one_worker(dir.clone(), same_owner).await);
-    assert_eq!(std::fs::read(dir.join("local.db")).unwrap(), local_before);
-    assert_eq!(db.read(&target).unwrap().unwrap(), expected);
-
-    let copy = dir.join("portable.db");
-    std::fs::copy(owner.store.path().unwrap(), &copy).unwrap();
-    let cold = std::sync::Arc::new(ck_server::testing::config_store(&copy).unwrap());
-    let restored = ck_server::store::credential_store::CredentialDb::initialize(cold.clone()).unwrap();
-    assert_eq!(
-        restored.read(&restored.auth_dir().join(name)).unwrap().unwrap(),
-        expected
-    );
-    drop((restored, cold));
-
-    owner.batch_requests.notified().await;
-    let mut changed: serde_json::Value = serde_json::from_str(case["input"].as_str().unwrap()).unwrap();
-    changed["client_email"] = "changed@fixture.invalid".into();
-    std::fs::write(dir.join("account.json"), serde_json::to_vec(&changed).unwrap()).unwrap();
-    let before = std::fs::read(owner.store.path().unwrap()).unwrap();
-    let protocol_lock = ck_exec::codex_siwc_bind::lock_file(&target).unwrap();
-    let submitting = tokio::spawn(cli_one_worker(dir.clone(), args(&owner.base, MANAGEMENT_KEY)));
-    tokio::time::timeout(std::time::Duration::from_secs(15), owner.batch_requests.notified())
-        .await
-        .expect("the real CLI never submitted its rendered batch");
-    assert_eq!(
-        std::fs::read(&target).unwrap(),
-        expected,
-        "the client must not modify server caches before its API command is admitted"
-    );
-    assert_eq!(std::fs::read(owner.store.path().unwrap()).unwrap(), before);
-    let response = wreq::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .get(format!("{}/admin/v1/revisions?limit=1", owner.base))
-        .bearer_auth(MANAGEMENT_KEY)
-        .send()
-        .await
+            "settings/unused.yaml",
+        ])
+        .env("CK_DB", "environment.db")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    assert_eq!(
-        response.status(),
-        200,
-        "a protocol-lock wait must leave the single async worker free"
-    );
-    drop(protocol_lock);
-    success(submitting.await.unwrap());
-    let committed = db.read(&target).unwrap().unwrap();
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&committed).unwrap()["email"],
-        "changed@fixture.invalid"
-    );
-
-    changed["client_email"] = "must-not-save@fixture.invalid".into();
-    std::fs::write(dir.join("account.json"), serde_json::to_vec(&changed).unwrap()).unwrap();
-    let before = std::fs::read(owner.store.path().unwrap()).unwrap();
-    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead = format!("http://{}", unused.local_addr().unwrap());
-    drop(unused);
-    let tls = owner.base.replacen("http://", "https://", 1);
-    for (url, password) in [
-        (owner.base.as_str(), "wrong-key"),
-        (dead.as_str(), MANAGEMENT_KEY),
-        (tls.as_str(), MANAGEMENT_KEY),
-    ] {
-        let output = cli_one_worker(dir.clone(), args(url, password)).await;
-        assert!(!output.status.success());
-        assert!(!String::from_utf8_lossy(&output.stdout).contains("Vertex credentials imported:"));
-        assert!(!String::from_utf8_lossy(&output.stderr).contains(MANAGEMENT_KEY));
-        assert_eq!(std::fs::read(dir.join("local.db")).unwrap(), local_before);
-        assert_eq!(std::fs::read(owner.store.path().unwrap()).unwrap(), before);
-        assert_eq!(std::fs::read(&target).unwrap(), committed);
-    }
-    let blocked = ck_server::testing::block_checkpoint_install(&owner.store);
-    let output = cli_one_worker(dir.clone(), args(&owner.base, MANAGEMENT_KEY)).await;
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("HTTP 500"));
-    assert!(!String::from_utf8_lossy(&output.stdout).contains("Vertex credentials imported:"));
-    assert_eq!(std::fs::read(&target).unwrap(), committed);
-    assert_eq!(std::fs::read(dir.join("local.db")).unwrap(), local_before);
-    assert_eq!(std::fs::read(owner.store.path().unwrap()).unwrap(), before);
-    drop(blocked);
-    success(cli_one_worker(dir.clone(), args(&owner.base, MANAGEMENT_KEY)).await);
-    assert!(!dir.join("local.db.credentials").exists());
-    assert!(
-        !std::fs::read_dir(dir.join("tmp")).unwrap().any(|entry| {
-            entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("cooker-login-")
-        }),
-        "private client staging must be removed on success and failure"
-    );
-    drop(db);
-    owner.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn online_import_uses_the_owner_without_local_fallback() {
-    let dir = scratch("online-owner");
-    let source = |port| format!("server:\n  port: {port}\n");
-    std::fs::write(dir.join("source.yaml"), source(8450)).unwrap();
-    success(cli(&dir, &["--db", "service.db", "config", "import", "source.yaml"]));
-    std::fs::copy(dir.join("service.db"), dir.join("local.db")).unwrap();
-    let local_before = std::fs::read(dir.join("local.db")).unwrap();
-    let owner = OnlineOwner::start(&dir, &dir.join("service.db")).await;
-    let offline = cli(&dir, &["--db", "service.db", "config", "import", "source.yaml"]);
-    assert!(
-        !offline.status.success(),
-        "offline writes cannot bypass an active owner"
-    );
-    assert!(String::from_utf8_lossy(&offline.stderr).contains("already owned"));
-    std::fs::write(dir.join("source.yaml"), source(8451)).unwrap();
-    let online = |url: &str, password: &str| {
-        cli(
-            &dir,
-            &[
-                "--db",
-                "local.db",
-                "--management-base-url",
-                url,
-                "--password",
-                password,
-                "config",
-                "import",
-                "source.yaml",
-            ],
-        )
-    };
-    let output = success(online(&owner.base, MANAGEMENT_KEY));
-    assert!(!output.contains(MANAGEMENT_KEY));
-    assert_eq!(owner.store.load().unwrap().config.port, 8451);
-    assert_eq!(owner.runtime.config().port, 8451, "success follows runtime publication");
-    assert_eq!(std::fs::read(dir.join("local.db")).unwrap(), local_before);
-
-    // The key can come from the environment instead of the command line; without
-    // either, a non-interactive command sends none and the owner refuses it.
-    let keyless = |key: Option<&str>| {
-        let mut command = cli_command(
-            &dir,
-            &[
-                "--db",
-                "local.db",
-                "--management-base-url",
-                &owner.base,
-                "config",
-                "import",
-                "source.yaml",
-            ],
-        );
-        match key {
-            Some(key) => command.env("CK_MANAGEMENT_KEY", key),
-            None => command.env_remove("CK_MANAGEMENT_KEY"),
-        };
-        command.stdin(std::process::Stdio::null()).output().unwrap()
-    };
-    std::fs::write(dir.join("source.yaml"), source(8453)).unwrap();
-    let refused = keyless(None);
-    assert!(!refused.status.success(), "no key must not authorize an online import");
-    assert_eq!(owner.runtime.config().port, 8451);
-    success(keyless(Some(MANAGEMENT_KEY)));
-    assert_eq!(
-        owner.runtime.config().port,
-        8453,
-        "the environment key authorizes the import"
-    );
-    assert_eq!(std::fs::read(dir.join("local.db")).unwrap(), local_before);
-    // Ambient selectors (CK_DB, a config.yaml and .env in the working directory)
-    // do not change what an online import computes or where it commits.
-    std::fs::write(dir.join("config.yaml"), source(8499)).unwrap();
-    std::fs::write(dir.join(".env"), "CK_DB=dotenv.db\n").unwrap();
-    std::fs::write(dir.join("source.yaml"), source(8454)).unwrap();
-    let ambient = cli_command(
-        &dir,
-        &["--management-base-url", &owner.base, "config", "import", "source.yaml"],
-    )
-    .env("CK_DB", dir.join("ambient.db"))
-    .env("CK_MANAGEMENT_KEY", MANAGEMENT_KEY)
-    .stdin(std::process::Stdio::null())
-    .output()
-    .unwrap();
-    success(ambient);
-    assert_eq!(owner.runtime.config().port, 8454);
-    assert!(!dir.join("ambient.db").exists() && !dir.join("dotenv.db").exists());
-    std::fs::remove_file(dir.join(".env")).unwrap();
-    std::fs::remove_file(dir.join("config.yaml")).unwrap();
-    std::fs::write(dir.join("source.yaml"), source(8451)).unwrap();
-    success(online(&owner.base, MANAGEMENT_KEY));
-    let remote_before = std::fs::read(dir.join("service.db")).unwrap();
-    std::fs::write(dir.join("source.yaml"), source(8452)).unwrap();
-    let unavailable = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead_url = format!("http://{}", unavailable.local_addr().unwrap());
-    drop(unavailable);
-    let tls_url = owner.base.replacen("http://", "https://", 1);
-    for (url, password) in [
-        (owner.base.as_str(), "wrong-key"),
-        (dead_url.as_str(), MANAGEMENT_KEY),
-        (tls_url.as_str(), MANAGEMENT_KEY),
-    ] {
-        let output = online(url, password);
-        assert!(
-            !output.status.success(),
-            "authentication/transport failure must be an error"
-        );
-        assert!(!String::from_utf8_lossy(&output.stderr).contains(MANAGEMENT_KEY));
-        assert_eq!(std::fs::read(dir.join("local.db")).unwrap(), local_before);
-        assert_eq!(std::fs::read(dir.join("service.db")).unwrap(), remote_before);
-        assert_eq!(owner.runtime.config().port, 8451);
-    }
-    let blocked = ck_server::testing::block_checkpoint_install(&owner.store);
-    let output = online(&owner.base, MANAGEMENT_KEY);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("HTTP 500"));
-    assert_eq!(std::fs::read(dir.join("local.db")).unwrap(), local_before);
-    assert_eq!(std::fs::read(dir.join("service.db")).unwrap(), remote_before);
-    assert_eq!(owner.runtime.config().port, 8451);
-    drop(blocked);
-    success(online(&owner.base, MANAGEMENT_KEY));
-    assert_eq!(
-        owner.runtime.config().port,
-        8452,
-        "the owner accepts work after storage is repaired"
-    );
-    assert_eq!(std::fs::read(dir.join("local.db")).unwrap(), local_before);
-    owner.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[tokio::test]
-async fn a_live_owner_allows_snapshot_reads_and_refuses_offline_logins() {
-    let dir = scratch("owned-reads");
-    let source = "server:\n  port: 8460\naccess:\n  api-keys: [fake-owned-client-secret]\n";
-    std::fs::write(dir.join("source.yaml"), source).unwrap();
-    success(cli(&dir, &["--db", "service.db", "config", "import", "source.yaml"]));
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../../ck-exec/tests/fixtures/vertex_go.json")).unwrap();
-    let case = fixture["import"]
-        .as_array()
+    child
+        .stdin
+        .take()
         .unwrap()
-        .iter()
-        .find(|case| case["name"] == "basic")
+        .write_all(b"{server: {host: localhost, port: 8319, tls: {enable: true, cert: cert.pem, key: key.pem}}}")
         .unwrap();
-    std::fs::write(dir.join("account.json"), case["input"].as_str().unwrap()).unwrap();
-    let (name, expected) = case["files"].as_object().unwrap().iter().next().unwrap();
-
-    // An owner without any reachable management API still excludes offline writers.
-    let silent = ck_server::testing::config_store(&dir.join("service.db")).unwrap();
-    let unowned = std::fs::read(dir.join("service.db")).unwrap();
-    for args in [
-        vec!["--db", "service.db", "--vertex-import", "account.json"],
-        vec!["--db", "service.db", "config", "import", "source.yaml"],
-    ] {
-        let offline = cli(&dir, &args);
-        assert!(
-            !offline.status.success(),
-            "{args:?} bypassed an owner whose API is unreachable"
-        );
-        assert!(String::from_utf8_lossy(&offline.stderr).contains("already owned"));
-    }
-    success(cli(&dir, &["--db", "service.db", "config", "export"]));
-    assert_eq!(std::fs::read(dir.join("service.db")).unwrap(), unowned);
-    drop(silent);
-
-    let owner = OnlineOwner::start(&dir, &dir.join("service.db")).await;
-    let published = std::fs::read(dir.join("service.db")).unwrap();
-
-    // Reading the published single-file snapshot is not a competing mutation.
-    let redacted = success(cli(&dir, &["--db", "service.db", "config", "export"]));
-    assert!(redacted.contains("8460"));
-    assert!(!redacted.contains("fake-owned-client-secret"));
-    let full = success(cli(&dir, &["--db", "service.db", "config", "export", "--secrets"]));
-    assert!(full.contains("fake-owned-client-secret"));
-    success(cli(&dir, &["--db", "service.db", "config", "validate"]));
-    success(cli(&dir, &["--db", "service.db", "config", "validate", "source.yaml"]));
-    success(cli(
-        &dir,
-        &["--db", "service.db", "config", "backup", "owned-backup.db"],
+    success(child.wait_with_output().unwrap());
+    assert_eq!(
+        success(config(root, &["listener", "--db", "selected.db"])),
+        b"localhost\n8319\ntrue\n"
+    );
+    assert!(!root.join("environment.db").exists());
+    assert!(!root.join("settings/cooker.db").exists());
+    std::fs::write(root.join("source.yaml"), "server: {port: 8321}").unwrap();
+    success(
+        cooker(root)
+            .env("CK_DB", "environment.db")
+            .args(["config", "import", "source.yaml", "--config", "settings/unused.yaml"])
+            .output()
+            .unwrap(),
+    );
+    assert!(root.join("environment.db").is_file());
+    assert!(!root.join("settings/cooker.db").exists());
+    success(config(
+        root,
+        &["import", "source.yaml", "--config", "settings/unused.yaml"],
     ));
-    assert_eq!(std::fs::read(dir.join("service.db")).unwrap(), published);
-
-    // Offline writes, including a local login/import, still require ownership.
-    let offline = cli(&dir, &["--db", "service.db", "--vertex-import", "account.json"]);
-    assert!(
-        !offline.status.success(),
-        "an offline login cannot bypass the live owner"
-    );
-    assert!(String::from_utf8_lossy(&offline.stderr).contains("already owned"));
-    let offline = cli(&dir, &["--db", "service.db", "config", "import", "source.yaml"]);
-    assert!(!offline.status.success());
-    assert_eq!(std::fs::read(dir.join("service.db")).unwrap(), published);
-    let db = owner.runtime.store().credential_backend();
-    assert!(db.read(&db.auth_dir().join(name)).unwrap().is_none());
-    drop(db);
-    owner.stop().await;
-
-    // The backup taken under the live owner restores alone.
-    assert_eq!(
-        success(cli(&dir, &["--db", "owned-backup.db", "config", "export", "--secrets"])),
-        full
-    );
-    // Once the owner has stopped, the same offline login acquires ownership.
-    let output = success(cli(&dir, &["--db", "service.db", "--vertex-import", "account.json"]));
-    assert!(output.contains("Vertex credentials imported:"));
-    let store = std::sync::Arc::new(ck_server::testing::config_store(&dir.join("service.db")).unwrap());
-    let restored = ck_server::store::credential_store::CredentialDb::initialize(store.clone()).unwrap();
-    assert_eq!(
-        restored.read(&restored.auth_dir().join(name)).unwrap().unwrap(),
-        expected.as_str().unwrap().as_bytes()
-    );
-    drop((restored, store));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn concurrent_cli_writers_publish_one_complete_latest_snapshot() {
-    let dir = scratch("process-race");
-    std::fs::write(dir.join("initial.yaml"), "server:\n  port: 8500\n").unwrap();
-    success(cli(&dir, &["--db", "shared.db", "config", "import", "initial.yaml"]));
-    let owner = OnlineOwner::start(&dir, &dir.join("shared.db")).await;
-    let children: Vec<_> = (1..=4)
-        .map(|writer| {
-            let source = format!("writer-{writer}.yaml");
-            std::fs::write(dir.join(&source), format!("server:\n  port: {}\n", 8500 + writer)).unwrap();
-            Command::new(env!("CARGO_BIN_EXE_cooker"))
-                .current_dir(&dir)
-                .env_clear()
-                .env("TMPDIR", dir.join("tmp"))
-                .env("TMP", dir.join("tmp"))
-                .env("TEMP", dir.join("tmp"))
-                .args([
-                    "--db",
-                    "shared.db",
-                    "--management-base-url",
-                    &owner.base,
-                    "--password",
-                    MANAGEMENT_KEY,
-                    "config",
-                    "import",
-                    &source,
-                ])
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .unwrap()
-        })
-        .collect();
-    std::fs::copy(dir.join("shared.db"), dir.join("copy.db")).unwrap();
-    success(cli(&dir, &["--db", "copy.db", "config", "validate"]));
-    let mut accepted = 0;
-    for child in children {
-        let output = child.wait_with_output().unwrap();
-        if output.status.success() {
-            accepted += 1;
-        } else {
-            assert!(
-                String::from_utf8_lossy(&output.stderr).contains("HTTP 412"),
-                "only an explicit stale-revision conflict may refuse an import: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-    }
-    assert!(accepted > 0);
-    assert_eq!(owner.store.snapshot().unwrap().0, 1 + accepted);
-    assert!((8501..=8504).contains(&owner.runtime.config().port));
-    owner.stop().await;
-    let exported = success(cli(&dir, &["--db", "shared.db", "config", "export"]));
-    let exported: serde_json::Value = serde_json::from_str(&exported).unwrap();
-    assert_eq!(exported["revision"], 1 + accepted);
-    assert_eq!(&std::fs::read(dir.join("shared.db")).unwrap()[18..20], &[1, 1]);
-    let temporary = dir.join("tmp/cooker");
-    assert!(!temporary.join("coordination.db").exists());
-    assert!(
-        !std::fs::read_dir(&temporary)
-            .unwrap()
-            .any(|entry| entry.unwrap().file_type().unwrap().is_dir())
-    );
-    std::fs::remove_dir_all(dir).unwrap();
+    assert!(root.join("settings/cooker.db").is_file());
+    assert!(!root.join("cooker.db").exists());
 }
 
 #[test]
-fn database_flag_overrides_environment_and_environment_overrides_default() {
-    let dir = scratch("environment");
-    std::fs::write(dir.join("source.yaml"), "server:\n  port: 8345\n").unwrap();
-    for args in [
-        vec!["config", "import", "source.yaml"],
-        vec!["--db", "flag.db", "config", "import", "source.yaml"],
-    ] {
-        success(
-            Command::new(env!("CARGO_BIN_EXE_cooker"))
-                .current_dir(&dir)
-                .env_clear()
-                .env("TMPDIR", dir.join("tmp"))
-                .env("TMP", dir.join("tmp"))
-                .env("TEMP", dir.join("tmp"))
-                .env("CK_DB", "environment.db")
-                .args(args)
-                .output()
-                .unwrap(),
-        );
+fn offline_roundtrip_keeps_secret_exports_private_and_never_changes_quota() {
+    let dir = tempfile::tempdir_in("/var/tmp").unwrap();
+    let root = dir.path();
+    let source = "server: {host: 127.0.0.1, port: 8317}\naccess:\n  control-keys: [{ref: demo, key: fixture-secret-cli}]\nquota: {directory: quota}\nupstream:\n  codex: {disable-codex-cloaking: true}\noauth:\n  providers:\n    codex: {chatgpt-keep-alive: true}\n";
+    std::fs::write(root.join("source.yaml"), source).unwrap();
+    success(config(root, &["import", "source.yaml"]));
+    success(
+        cooker(root)
+            .args(["quota", "init", "--ref", "demo", "--tokens", "41"])
+            .output()
+            .unwrap(),
+    );
+    let quota_path = root.join("quota/quota.json");
+    let original_quota = std::fs::read(&quota_path).unwrap();
+    let quota_owner = ck_utils::JsonFile::open(&root.join("quota"), "quota.json").unwrap();
+    let masked = success(config(root, &["export", "-o", "masked.json"]));
+    assert!(masked.is_empty());
+    let masked = std::fs::read(root.join("masked.json")).unwrap();
+    assert!(!String::from_utf8_lossy(&masked).contains("fixture-secret-cli"));
+    let explicit = success(config(root, &["export", "--secrets"]));
+    assert!(String::from_utf8_lossy(&explicit).contains("fixture-secret-cli"));
+    let document: Value = serde_json::from_slice(&explicit).unwrap();
+    assert_eq!(document["format"], "cooker-config");
+    assert_eq!(document["version"], 1);
+    assert_eq!(
+        explicit,
+        format!("{}\n", serde_json::to_string_pretty(&document).unwrap()).as_bytes()
+    );
+    success(config(root, &["export", "--secrets", "-o", "explicit.json"]));
+    assert_eq!(std::fs::read(root.join("explicit.json")).unwrap(), explicit);
+    refuses(config(root, &["export", "--secrets", "-o", "masked.json"]), "exists");
+    assert_eq!(std::fs::read(root.join("masked.json")).unwrap(), masked);
+    refuses(
+        config(root, &["export", "-o", "cooker.db", "--db", "cooker.db"]),
+        "must not overwrite",
+    );
+    refuses(
+        config(root, &["import", "masked.json", "--db", "missing.db"]),
+        "masked value",
+    );
+    assert!(!root.join("missing.db").exists());
+    success(config(root, &["validate", "explicit.json"]));
+    success(config(root, &["import", "explicit.json", "--db", "restored.db"]));
+    let owner = ConfigStore::open_existing(&root.join("cooker.db")).unwrap();
+    let expected = owner.load().unwrap().config;
+    let restored = ConfigStore::open_existing(&root.join("restored.db")).unwrap();
+    let actual = restored.load().unwrap().config;
+    assert_eq!(actual.oauth_only, expected.oauth_only);
+    assert_eq!(actual.for_api_key().document, expected.for_api_key().document);
+    let old_rev = owner.snapshot().unwrap().0;
+    owner
+        .import_yaml(&source.replace("8317", "8318"), "test", "test config backup")
+        .unwrap();
+    let newer_rev = owner.snapshot().unwrap().0;
+    assert!(newer_rev > old_rev);
+    assert_eq!(success(config(root, &["listener"])), b"127.0.0.1\n8318\nfalse\n");
+    success(config(root, &["validate"]));
+    let after_publish = success(config(root, &["export", "--secrets"]));
+    let after_publish: Value = serde_json::from_slice(&after_publish).unwrap();
+    assert_eq!(after_publish["revision"], newer_rev);
+    success(config(root, &["backup", "backup.db"]));
+    assert_eq!(
+        success(config(root, &["listener", "--db", "backup.db"])),
+        b"127.0.0.1\n8318\nfalse\n"
+    );
+    let backup = std::fs::read(root.join("backup.db")).unwrap();
+    refuses(config(root, &["backup", "backup.db"]), "exists");
+    assert_eq!(std::fs::read(root.join("backup.db")).unwrap(), backup);
+    let backup_store = ConfigStore::open_existing(&root.join("backup.db")).unwrap();
+    assert_eq!(backup_store.snapshot().unwrap().0, newer_rev);
+    for revision in [old_rev, newer_rev] {
+        assert!(backup_store.revision(revision).unwrap().is_some());
     }
-    assert!(dir.join("environment.db").is_file());
-    assert!(dir.join("flag.db").is_file());
-    assert!(!dir.join("cooker.db").exists());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn listener_reports_committed_defaults_and_tls_without_secrets_or_yaml_reads() {
-    let dir = scratch("listener");
-    for (source, expected) in [
-        ("{}\n", "\n0\nfalse\n"),
-        (
-            "server:\n  host: '::1'\n  port: 8443\n  tls: {enable: true, cert: fake-cert.pem, key: fake-private-key.pem}\naccess:\n  api-keys: [fake-client-secret]\n",
-            "::1\n8443\ntrue\n",
-        ),
-    ] {
-        std::fs::write(dir.join("source.yaml"), source).unwrap();
-        success(cli(&dir, &["--db", "chosen.db", "config", "import", "source.yaml"]));
-        std::fs::remove_file(dir.join("source.yaml")).unwrap();
+    let backup_export = success(config(root, &["export", "--secrets", "--db", "backup.db"]));
+    assert_eq!(serde_json::from_slice::<Value>(&backup_export).unwrap(), after_publish);
+    refuses(config(root, &["import", "source.yaml"]), "already owned");
+    assert_eq!(owner.snapshot().unwrap().0, newer_rev);
+    for file in ["masked.json", "explicit.json", "backup.db"] {
         assert_eq!(
-            success(cli(&dir, &["--db", "chosen.db", "config", "listener"])),
-            expected
+            std::fs::metadata(root.join(file)).unwrap().permissions().mode() & 0o777,
+            0o600
         );
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(std::fs::read(&quota_path).unwrap(), original_quota);
+    drop(quota_owner);
 }
 
 #[test]
-fn read_commands_refuse_other_schema_versions_and_leave_them_unchanged() {
-    let dir = scratch("other-schema");
-    std::fs::write(dir.join("source.yaml"), "server:\n  host: 127.0.0.1\n  port: 8345\n").unwrap();
-    success(cli(&dir, &["--db", "chosen.db", "config", "import", "source.yaml"]));
-    let path = dir.join("chosen.db");
-    let mut database = std::fs::read(&path).unwrap();
-    for version in [1u32, 3, u32::MAX] {
-        // SQLite's user_version is a big-endian u32 in the database header.
-        database[60..64].copy_from_slice(&version.to_be_bytes());
-        std::fs::write(&path, &database).unwrap();
-        for args in [
-            vec!["config", "listener"],
-            vec!["config", "export"],
-            vec!["config", "validate"],
-            vec!["config", "backup", "backup.db"],
-        ] {
-            let mut command = vec!["--db", "chosen.db"];
-            command.extend(&args);
-            let output = cli(&dir, &command);
-            assert!(!output.status.success(), "{version} {args:?}");
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(stderr.contains("not supported"), "{version} {args:?}: {stderr}");
-            assert_eq!(std::fs::read(&path).unwrap(), database, "{version} {args:?}");
-        }
-    }
-    assert!(!dir.join("backup.db").exists());
-    std::fs::remove_dir_all(dir).unwrap();
+fn validation_and_invalid_import_do_not_create_or_replace_a_database() {
+    let dir = tempfile::tempdir_in("/var/tmp").unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("invalid.yaml"), "server: {port: wrong}").unwrap();
+    std::fs::write(root.join("valid.yaml"), "server: {port: 8317}").unwrap();
+    refuses(config(root, &["import", "invalid.yaml"]), "port");
+    refuses(config(root, &["validate", "invalid.yaml"]), "port");
+    refuses(config(root, &["validate"]), "does not exist");
+    refuses(config(root, &["backup", "backup.db"]), "does not exist");
+    assert!(!root.join("backup.db").exists());
+    success(config(root, &["validate", "valid.yaml"]));
+    assert!(!root.join("cooker.db").exists());
+    success(config(root, &["import", "valid.yaml"]));
+    let before = success(config(root, &["export"]));
+    std::fs::write(root.join("valid.yaml"), "server: {port: 8318}").unwrap();
+    success(config(root, &["validate", "valid.yaml"]));
+    assert!(
+        success(config(root, &["export"])) == before,
+        "validate committed a revision"
+    );
+    let before = std::fs::read(root.join("cooker.db")).unwrap();
+    refuses(config(root, &["import", "invalid.yaml"]), "port");
+    refuses(
+        config(
+            root,
+            &["import", "valid.yaml", "--management-base-url", "http://127.0.0.1:9"],
+        ),
+        "management revisions request failed",
+    );
+    assert_eq!(std::fs::read(root.join("cooker.db")).unwrap(), before);
 }

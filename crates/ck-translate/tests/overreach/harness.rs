@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/overreach/harness.rs
 //! Request translation driver and fixtures shared by the request fidelity targets.
 use crate::semantic::Mapped;
 use crate::{anthropic, codec, gemini, responses};
@@ -44,12 +45,12 @@ pub(crate) fn drive(
     }
     let output = match to {
         P::Anthropic => {
-            let capability = anthropic::request::AnthropicCapability {
+            let capability = ck_provider::codec::anthropic::request::AnthropicCapability {
                 default_max_tokens: Some(4096),
                 ..Default::default()
             };
             let ready = ingress.finish(&mut m.writer, &capability)?;
-            anthropic::request::Egress {
+            ck_provider::codec::anthropic::request::Egress {
                 destination: "anthropic",
                 upstream_stream: false,
                 default_max_tokens: Some(4096),
@@ -67,8 +68,11 @@ pub(crate) fn drive(
             .expect("a request the fence passed encodes")
         }
         P::Responses => {
-            let ready = ingress.finish(&mut m.writer, &responses::request::ResponsesCapability)?;
-            responses::request::Egress {
+            let ready = ingress.finish(
+                &mut m.writer,
+                &ck_provider::codec::responses::request::ResponsesCapability,
+            )?;
+            ck_provider::codec::responses::request::Egress {
                 destination: "responses",
                 upstream_stream: false,
             }
@@ -76,8 +80,8 @@ pub(crate) fn drive(
             .expect("a request the fence passed encodes")
         }
         P::Gemini => {
-            let ready = ingress.finish(&mut m.writer, &gemini::request::GeminiCapability)?;
-            gemini::request::Egress {
+            let ready = ingress.finish(&mut m.writer, &ck_provider::codec::gemini::request::GeminiCapability)?;
+            ck_provider::codec::gemini::request::Egress {
                 destination: "gemini",
                 upstream_stream: false,
             }
@@ -96,7 +100,7 @@ pub(crate) fn once(from: P, to: P, chunks: &mut dyn Iterator<Item = &[u8]>) -> R
             drive(&mut m, ingress, to, chunks)
         }
         P::Chat => {
-            let ingress = codec::chat::request::Ingress::new(w, s, id, op, limit).unwrap();
+            let ingress = ck_translate::chat::request::Ingress::new(w, s, id, op, limit).unwrap();
             drive(&mut m, ingress, to, chunks)
         }
         P::Responses => {

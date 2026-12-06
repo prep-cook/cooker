@@ -1,35 +1,18 @@
-//! `POST /v1/audio/speech` and `POST /v1/tts`: OpenAI text-to-speech requests served by
-//! xAI's unary `/tts` (sdk/api/handlers/openai/openai_speech_handlers.go). The handler
-//! rewrites the request into xAI's shape; the raw audio comes back as is.
+//! Source: prep-cook/cooker 546ca49d crates/ck-server/src/inference/speech.rs.
+//! Normalizes OpenAI speech aliases and native xAI speech options at the client boundary.
 
-use std::sync::Arc;
-
-use axum::Extension;
-use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{MatchedPath, OriginalUri, State};
-use axum::http::HeaderMap;
-use axum::response::Response;
-use ck_core::exec::{Caller, ExecError, FailureScope, Operation};
-use ck_core::format::Format;
-use ck_wire::gostr::{GoStr, trim_space};
-use ck_wire::json::{self as gj, Kind};
+use ck_provider::gostr::{GoStr, trim_space};
+use ck_provider::json::{self as gj, Kind};
 
 use crate::http::gojson::trim;
-use crate::inference::claude::read_failed;
-use ck_translate::audio;
-
-use crate::http::egress::{self, Framing, Protocol};
-use crate::inference::dispatch::{self, Call, Failure, Media, MediaKind};
-use crate::inference::images::{bad_request, text};
-use crate::inference::media::Decoded;
-use crate::{Runtime, inference::errors};
 
 const DEFAULT_MODEL: &str = "grok-tts";
 const VOICE_MODEL: &str = "grok-voice-tts-1.0";
 const DEFAULT_VOICE: &str = "eve";
 const MAX_RUNES: usize = 60_000;
 const MAX_BODY: usize = 1 << 20;
+// As in 546ca49d, normalization can expand one invalid byte to `\ufffd` plus defaults.
+pub(crate) const DECODED_LIMIT: u64 = 8 * MAX_BODY as u64;
 const DEFAULT_SAMPLE_RATE: i64 = 24_000;
 
 /// `openAISpeechVoices`: OpenAI voice names on Grok voices. Other names pass through, so
@@ -48,105 +31,16 @@ const VOICES: [(&str, &str); 11] = [
     ("verse", "lumen"),
 ];
 
-/// `handleXAISpeech`, for both routes. The request is checked and normalized as Go's handler
-/// does, decoded by the speech codec into the exchange, and served on the execution contract:
-/// the audio streams to the client from its first byte, resumable on `/v1/streams`.
-#[allow(clippy::too_many_arguments)]
-pub async fn speech(
-    State(rt): State<Arc<Runtime>>,
-    Extension(caller): Extension<Caller>,
-    peer: dispatch::Peer,
-    matched: Option<MatchedPath>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    limit: crate::http::body_limit::Limit,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let body = match body {
-        Ok(body) => body,
-        Err(rejection) => return read_failed(&rejection),
-    };
-    let body = match crate::inference::openai::read_body(&headers, body, limit.0) {
-        Ok(body) => body,
-        Err(response) => return *response,
-    };
+/// The baseline validation order is body size, model alias, then speech options.
+pub(crate) fn request(body: &[u8]) -> Result<(&'static str, Vec<u8>), String> {
     if body.len() > MAX_BODY {
-        return bad_request("request body is larger than 1MB");
+        return Err("request body is larger than 1MB".into());
     }
-    let requested = trim(&text(&body, "model")).to_owned();
-    let Some(model) = routing_model(&requested) else {
-        return bad_request(&format!(
-            "Model {requested} is not supported on /v1/audio/speech. Use {DEFAULT_MODEL}."
-        ));
-    };
-    let request = match normalize(&body, model) {
-        Ok(built) => built,
-        Err(message) => return bad_request(&message),
-    };
-    let output = egress::Output {
-        protocol: Protocol::Speech,
-        operation: OPERATION,
-        framing: Framing::Raw,
-    };
-    let decode = |writer: &mut ck_stream::Writer, _: &ck_stream::Store| {
-        let mut decoder = audio::Decoder::new(writer, DECODED_LIMIT).map_err(refused)?;
-        decoder.advance(writer, &request).map_err(refused)?;
-        decoder.finish(writer).map_err(refused)
-    };
-    let decoded = match Decoded::new(&rt, &caller, output, decode, |error| refused(error.into())) {
-        Ok(decoded) => decoded,
-        Err(failure) => return errors::openai(&failure),
-    };
-    let call = Call {
-        entry: Format::OpenAI,
-        response: Format::OpenAI,
-        operation: Operation::Generate,
-        model: model.to_owned(),
-        body: Bytes::from(request),
-        stream: false,
-        alt: None,
-        headers,
-        caller,
-        forced_provider: None,
-        selection_model: None,
-        execution_session: None,
-        request_path: dispatch::route_path(matched.as_ref(), &uri),
-        peer: dispatch::peer(peer),
-        socket: None,
-        media: Some(Arc::new(Media {
-            kind: MediaKind::Speech,
-            pinned: None,
-            disallow_free: false,
-        })),
-    };
-    decoded
-        .serve(&rt, call, move |result| async move {
-            match result {
-                Err(failure) => errors::openai(&failure),
-                Ok(_) => unreachable!("speech is served on the execution contract"),
-            }
-        })
-        .await
-}
-
-const OPERATION: ck_translate::codec::Operation =
-    ck_translate::codec::Operation::Media(ck_translate::codec::Media::Speech);
-
-/// The normalized request is at most six bytes per body byte (an invalid byte becomes
-/// `\ufffd`), plus the defaults.
-const DECODED_LIMIT: u64 = 8 * MAX_BODY as u64;
-
-/// What the speech codec refused of a normalized request: storage is a resource failure,
-/// anything else a gateway defect, since normalization already produced a valid request.
-fn refused(failure: audio::RequestFailure) -> Failure {
-    let error = match failure.error {
-        ck_translate::codec::Error::Storage(error) => dispatch::stored(&error),
-        error => {
-            tracing::error!(target: "ck_dispatch", %error, "speech request ingress defect");
-            ExecError::local(500, FailureScope::Request, "stream.producer_lost")
-        }
-    };
-    Failure::Exec(error)
+    let requested = gj::get(body, "model").str();
+    let requested = trim(&requested);
+    let model = routing_model(requested)
+        .ok_or_else(|| format!("Model {requested} is not supported on /v1/audio/speech. Use {DEFAULT_MODEL}."))?;
+    Ok((model, normalize(body, model)?))
 }
 
 /// `speechRoutingModel`: the OpenAI TTS models and Grok TTS route to `grok-tts`; the
@@ -260,7 +154,7 @@ fn map_voice(voice: &[u8]) -> String {
 type Output = Option<(&'static str, i64)>;
 
 fn output_format(raw: &[u8]) -> Result<Output, String> {
-    let response_format = trim(&text(raw, "response_format")).go_lower();
+    let response_format = trim(&gj::get(raw, "response_format").str()).go_lower();
     if !response_format.is_empty() {
         return codec_format(&response_format, DEFAULT_SAMPLE_RATE);
     }

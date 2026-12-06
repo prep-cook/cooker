@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/anthropic/golden.rs
 #[path = "streams.rs"]
 mod streams;
 
@@ -79,10 +80,13 @@ fn recorded_request_inputs_preserve_semantics_or_fail_the_source_schema() {
                 let error = match ingress.advance(&mut mapped.writer, &raw) {
                     Err(error) => error,
                     Ok(()) => {
-                        match ingress.finish(&mut mapped.writer, &anthropic::request::AnthropicCapability::default()) {
+                        match ingress.finish(
+                            &mut mapped.writer,
+                            &ck_provider::codec::anthropic::request::AnthropicCapability::default(),
+                        ) {
                             Err(error) => error,
                             Ok(ready) => {
-                                let output = anthropic::request::Egress {
+                                let output = ck_provider::codec::anthropic::request::Egress {
                                     destination: "anthropic",
                                     upstream_stream: true,
                                     default_max_tokens: None,
@@ -168,7 +172,7 @@ fn recorded_complete_native_messages_preserve_blocks_and_usage() {
 
 fn reject_response(raw: &[u8], operation: Operation, id: &str) {
     let mut mapped = Mapped::new();
-    let mut ingress = anthropic::response::Ingress::new(
+    let mut ingress = ck_provider::codec::anthropic::response::Ingress::new(
         &mut mapped.writer,
         identity(Direction::Response),
         operation,

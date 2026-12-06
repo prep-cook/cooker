@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d bench/stream/src/tests.rs
 use super::*;
 
 #[test]

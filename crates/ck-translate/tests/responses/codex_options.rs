@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/codex_options.rs
 use super::*;
 
 const INPUT: &[u8] = br#"{"model":"m","input":"hi","prompt_cache_options":{"ttl":"24h"},"stream_options":{"reasoning_summary_delivery":"sequential_cutoff","include_obfuscation":false}}"#;
@@ -16,7 +17,10 @@ fn codex_options_do_not_reach_public_responses() {
     ingress.advance(&mut m.writer, INPUT).unwrap();
     assert!(
         matches!(
-            ingress.finish(&mut m.writer, &responses::request::ResponsesCapability),
+            ingress.finish(
+                &mut m.writer,
+                &ck_provider::codec::responses::request::ResponsesCapability
+            ),
             Err(codec::Error::Unsupported)
         ),
         "Codex-only controls must not authorize public Responses upload"
@@ -88,9 +92,9 @@ fn codex_restores_its_options_without_losing_public_stream_options() {
     .unwrap();
     ingress.advance(&mut m.writer, INPUT).unwrap();
     let ready = ingress
-        .finish(&mut m.writer, &responses::request::CodexCapability)
+        .finish(&mut m.writer, &ck_provider::codec::responses::request::CodexCapability)
         .unwrap();
-    let output = responses::request::Egress {
+    let output = ck_provider::codec::responses::request::Egress {
         destination: "codex",
         upstream_stream: true,
     }
@@ -140,12 +144,18 @@ fn reasoning_reaches_only_a_destination_that_can_read_it() {
             .unwrap();
             ingress.advance(&mut m.writer, input.to_string().as_bytes()).unwrap();
             let ready = match destination {
-                "responses" => ingress.finish(&mut m.writer, &responses::request::ResponsesCapability),
-                "codex" => ingress.finish(&mut m.writer, &responses::request::CodexCapability),
-                _ => ingress.finish(&mut m.writer, &responses::request::AntigravityCapability),
+                "responses" => ingress.finish(
+                    &mut m.writer,
+                    &ck_provider::codec::responses::request::ResponsesCapability,
+                ),
+                "codex" => ingress.finish(&mut m.writer, &ck_provider::codec::responses::request::CodexCapability),
+                _ => ingress.finish(
+                    &mut m.writer,
+                    &ck_provider::codec::responses::request::AntigravityCapability,
+                ),
             }
             .unwrap();
-            let output = responses::request::Egress {
+            let output = ck_provider::codec::responses::request::Egress {
                 destination,
                 upstream_stream: true,
             }

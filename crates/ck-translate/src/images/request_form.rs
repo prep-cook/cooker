@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/images/request_form.rs
 //! The E1 multipart document of an image edit, read into the canonical request of `request`.
 //! Image parts become data URLs inside the mapped canonical document, so every destination
 //! encodes from one shape; field order between text and file parts is not kept.
@@ -5,7 +6,7 @@
 use ck_stream::Writer;
 
 use super::request::{CONTROLS, Control, PROTOCOL, RequestFailure};
-use crate::{
+use ck_provider::{
     boundary,
     codec::{Error, Media, Operation, RequestView, Result, document::Document, encode::Encoder},
 };
@@ -23,14 +24,19 @@ pub fn from_form(owner: &mut Writer, view: RequestView<'_>) -> Result<Document, 
     if view.operation != Operation::Media(Media::ImageEdit) {
         return Err(Error::Unsupported.into());
     }
+    view.document.check_owner(owner)?;
+    Ok(map_form(owner, view)?)
+}
+
+/// Normalize a validated form into the destination request stream.
+pub(super) fn map_form(owner: &mut Writer, view: RequestView<'_>) -> Result<Document> {
     let doc = view.document;
-    doc.check_owner(owner)?;
     let x = doc.required(doc.root(), "x_ck")?;
     let transport = doc.required(x, "transport")?;
     let parts = doc.required(transport, "parts")?;
     let form = Form { view, parts };
     form.validate()?;
-    Ok(boundary::mapped(owner, |e| form.write(e))?)
+    boundary::mapped(owner, |e| form.write(e))
 }
 
 struct Form<'a> {

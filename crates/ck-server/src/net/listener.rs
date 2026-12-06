@@ -1,9 +1,5 @@
-//! The API listener (Go internal/api/server.go `Start`): plain HTTP, or HTTPS when
-//! `server.tls.enable` is set, with `server.tls.cert` and `server.tls.key` loaded once at
-//! startup.
-//!
-//! On shutdown Go closes the server at once (`Server.Stop` calls `http.Server.Close`,
-//! documented "without graceful draining"), so the caller simply drops the future.
+//! Source: crates/ck-server/src/net/listener.rs@546ca49d.
+//! Single HTTP/TLS and RESP listener with graceful HTTP drain.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -11,9 +7,13 @@ use std::sync::Arc;
 
 use axum::Router;
 use btls::ssl::{AlpnError, Ssl, SslAcceptor, SslFiletype, SslMethod, select_next_proto};
-use ck_core::config::Config;
+use ck_config::Config;
 use socket2::{Domain, Socket, Type};
 use tokio::net::{TcpListener, TcpStream};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+
+use super::{resp, tls::Tls};
+use crate::management::api::Management;
 
 /// Binds like Go's `net.Listen("tcp", host:port)`. An empty host is one dual-stack socket
 /// on `[::]` with `IPV6_V6ONLY` cleared, falling back to `0.0.0.0` only when the host has
@@ -118,133 +118,98 @@ pub fn tls_acceptor(cfg: &Config) -> anyhow::Result<Option<Arc<SslAcceptor>>> {
     Ok(Some(Arc::new(builder.build())))
 }
 
-/// Listener lifetime propagated explicitly through HTTP and upgraded sessions.
-#[derive(Clone)]
-pub(crate) struct ConnectionWork {
-    stop: tokio_util::sync::CancellationToken,
-    pub(crate) work: tokio_util::task::TaskTracker,
-}
-
-pub(crate) fn websocket<F, Fut>(
-    ws: axum::extract::ws::WebSocketUpgrade,
-    owner: Option<axum::Extension<ConnectionWork>>,
-    run: F,
-) -> axum::response::Response
-where
-    F: FnOnce(axum::extract::ws::WebSocket) -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = ()> + Send + 'static,
-{
-    let Some(axum::Extension(owner)) = owner else {
-        return ws.on_upgrade(run);
-    };
-    let operation = owner.work.token();
-    ws.on_upgrade(move |socket| async move {
-        let _operation = operation;
-        owner.stop.run_until_cancelled(run(socket)).await;
-    })
-}
-
-/// Serves `app` with peer connect info, over TLS when configured. Dropping the
-/// future stops accepted transports; managed upgrade routes share that lifetime.
-/// RESP connections close without a Management owner; see [`serve_with_resp`].
-pub async fn serve(listener: TcpListener, app: Router, tls: Option<Arc<SslAcceptor>>) -> std::io::Result<()> {
-    serve_with_resp(listener, app, tls, None).await
-}
-
-/// [`serve`] with Go's protocol routing (protocol_multiplexer.go `routeMuxConnection`):
-/// a TLS connection that negotiated `h2` goes to the HTTP/2 server and one that
-/// negotiated `http/1.1` to the HTTP/1.1 server. Any other connection, plain or TLS
-/// without ALPN, is sniffed: a RESP type prefix goes to the Redis protocol
-/// (`management`'s usage queue, closed without it), anything else to HTTP/1.1, which
-/// never speaks h2c. A connection must finish its handshake and send its first byte
-/// within Go's 10 s sniff deadline.
-pub async fn serve_with_resp(
+/// Serve HTTP and management RESP on the same socket. On shutdown, stop accepting,
+/// cancel protocol detection and RESP, and gracefully drain accepted HTTP exchanges.
+pub async fn serve(
     listener: TcpListener,
     app: Router,
     tls: Option<Arc<SslAcceptor>>,
-    management: Option<Arc<crate::management::api::Management>>,
-) -> std::io::Result<()> {
-    let work = management.as_ref().map(|state| state.work.clone()).unwrap_or_default();
-    let transport_stop = management
-        .as_ref()
-        .map(|state| state.transport_stop.clone())
-        .unwrap_or_default();
-    let _producer = work.token();
-    let stopping = tokio_util::sync::CancellationToken::new();
-    let _close_connections = stopping.clone().drop_guard();
+    management: Arc<Management>,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> io::Result<()> {
+    let work = TaskTracker::new();
+    let stop = CancellationToken::new();
+    let _stop_on_drop = stop.clone().drop_guard();
+    tokio::pin!(shutdown);
     loop {
-        let accepted = tokio::select! {
+        tokio::select! {
             biased;
-            () = transport_stop.cancelled() => return Ok(()),
-            accepted = listener.accept() => accepted,
-        };
-        let (stream, peer) = match accepted {
-            Ok(conn) => conn,
-            // As axum's serve loop: connection errors are the peer's problem; anything
-            // else (EMFILE) backs off.
-            Err(e) if is_connection_error(&e) => continue,
-            Err(e) => {
-                tracing::error!("accept error: {e}");
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                continue;
-            }
-        };
-        go_socket_defaults(&stream);
-        let (app, management, tls) = (
-            app.clone().layer(axum::Extension(ConnectionWork {
-                stop: stopping.clone(),
-                work: work.clone(),
-            })),
-            management.clone(),
-            tls.clone(),
-        );
-        let deadline = tokio::time::Instant::now() + HANDSHAKE_DEADLINE;
-        let closed = stopping.clone();
-        work.spawn(async move {
-            tokio::select! {
-                biased;
-                () = closed.cancelled() => {},
-                () = async move {
-            let Some(acceptor) = tls else {
-                let mut first = [0u8; 1];
-                match tokio::time::timeout_at(deadline, stream.peek(&mut first)).await {
-                    Ok(Ok(n)) if n > 0 => {}
-                    _ => return,
+            () = &mut shutdown => break,
+            () = management.transport_stop.cancelled() => break,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, peer)) => {
+                    go_socket_defaults(&stream);
+                    work.spawn(route(stream, peer, app.clone(), tls.clone(), management.clone(), stop.clone()));
                 }
-                if crate::net::resp::is_resp_prefix(first[0]) {
-                    if let Some(management) = management {
-                        crate::net::resp::serve(stream, peer, management).await;
+                Err(error) if is_connection_error(&error) => {},
+                Err(error) => {
+                    tracing::error!(%error, "accept error");
+                    tokio::select! {
+                        () = &mut shutdown => break,
+                        () = management.transport_stop.cancelled() => break,
+                        () = tokio::time::sleep(std::time::Duration::from_secs(1)) => {},
                     }
-                    return;
                 }
-                return serve_connection(stream, peer, app, false, false).await;
-            };
-            let Some(mut tls) = handshake(&acceptor, stream, peer, deadline).await else {
-                return;
-            };
-            match tls.ssl().selected_alpn_protocol() {
-                Some(b"h2") => return serve_connection(tls, peer, app, true, true).await,
-                Some(b"http/1.1") => return serve_connection(tls, peer, app, false, true).await,
-                _ => {}
             }
-            let first = match tokio::time::timeout_at(deadline, tokio::io::AsyncReadExt::read_u8(&mut tls)).await {
-                Ok(Ok(byte)) => byte,
-                _ => return,
-            };
-            let io = Prefixed {
-                first: Some(first),
-                inner: tls,
-            };
-            if crate::net::resp::is_resp_prefix(first) {
-                if let Some(management) = management {
-                    crate::net::resp::serve(io, peer, management).await;
-                }
-                return;
-            }
-            serve_connection(io, peer, app, false, true).await;
-                } => {},
-            }
-        });
+        }
+    }
+    drop(listener);
+    stop.cancel();
+    work.close();
+    work.wait().await;
+    Ok(())
+}
+
+async fn route(
+    stream: TcpStream,
+    peer: SocketAddr,
+    app: Router,
+    tls: Option<Arc<SslAcceptor>>,
+    management: Arc<Management>,
+    stop: CancellationToken,
+) {
+    let deadline = tokio::time::Instant::now() + HANDSHAKE_DEADLINE;
+    let Some(acceptor) = tls else {
+        let mut first = [0];
+        if !matches!(stop.run_until_cancelled(tokio::time::timeout_at(deadline, stream.peek(&mut first))).await, Some(Ok(Ok(n))) if n != 0)
+        {
+            return;
+        }
+        if resp::is_resp_prefix(first[0]) {
+            stop.run_until_cancelled(resp::serve(stream, peer, management)).await;
+        } else {
+            serve_connection(stream, peer, app, false, false, stop).await;
+        }
+        return;
+    };
+    let Some(Some(mut tls)) = stop
+        .run_until_cancelled(handshake(&acceptor, stream, peer, deadline))
+        .await
+    else {
+        return;
+    };
+    match tls.ssl().selected_alpn_protocol() {
+        Some(b"h2") => return serve_connection(tls, peer, app, true, true, stop).await,
+        Some(b"http/1.1") => return serve_connection(tls, peer, app, false, true, stop).await,
+        _ => {}
+    }
+    let Some(Ok(Ok(first))) = stop
+        .run_until_cancelled(tokio::time::timeout_at(
+            deadline,
+            tokio::io::AsyncReadExt::read_u8(&mut tls),
+        ))
+        .await
+    else {
+        return;
+    };
+    let io = Prefixed {
+        first: Some(first),
+        inner: tls,
+    };
+    if resp::is_resp_prefix(first) {
+        stop.run_until_cancelled(resp::serve(io, peer, management)).await;
+    } else {
+        serve_connection(io, peer, app, false, true, stop).await;
     }
 }
 
@@ -333,17 +298,13 @@ async fn handshake(
     }
 }
 
-/// Marks a request that arrived over this listener's own TLS.
-#[derive(Clone, Copy)]
-pub(crate) struct Tls;
-
 /// Serves one connection as HTTP/2 or HTTP/1.1 (with upgrades, for WebSockets). The
 /// HTTP/2 server keeps Go's defaults where they are visible to clients: 250 concurrent
 /// streams and no extended CONNECT (x/net http2 `defaultMaxStreams`,
 /// `disableExtendedConnectProtocol`).
 // ponytail: other HTTP/2 settings (window sizes, frame and header-list limits) are
 // hyper's defaults, not Go's.
-async fn serve_connection<I>(io: I, peer: SocketAddr, app: Router, h2: bool, tls: bool)
+async fn serve_connection<I>(io: I, peer: SocketAddr, app: Router, h2: bool, tls: bool, stop: CancellationToken)
 where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -353,19 +314,36 @@ where
             req.extensions_mut().insert(Tls);
         }
         let mut app = app.clone();
-        tower_service::Service::call(&mut app, req.map(axum::body::Body::new))
+        tower::Service::call(&mut app, req.map(axum::body::Body::new))
     });
     let io = hyper_util::rt::TokioIo::new(io);
+    // Finish already accepted HTTP exchanges, but stop idle/keep-alive HTTP traffic.
+    // Hyper owns the framing and HTTP/2 GOAWAY; do not abort an active body here.
+    macro_rules! drain {
+        ($connection:expr) => {{
+            let connection = $connection;
+            tokio::pin!(connection);
+            tokio::select! {
+                result = &mut connection => result,
+                () = stop.cancelled() => {
+                    connection.as_mut().graceful_shutdown();
+                    connection.await
+                }
+            }
+        }};
+    }
     let result = if h2 {
-        hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
-            .max_concurrent_streams(250)
-            .serve_connection(io, service)
-            .await
+        drain!(
+            hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+                .max_concurrent_streams(250)
+                .serve_connection(io, service)
+        )
     } else {
-        hyper::server::conn::http1::Builder::new()
-            .serve_connection(io, service)
-            .with_upgrades()
-            .await
+        drain!(
+            hyper::server::conn::http1::Builder::new()
+                .serve_connection(io, service)
+                .with_upgrades()
+        )
     };
     if let Err(e) = result {
         tracing::trace!(%peer, "connection error: {e}");
@@ -373,342 +351,5 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use btls::asn1::Asn1Time;
-    use btls::bn::BigNum;
-    use btls::ec::{EcGroup, EcKey};
-    use btls::hash::MessageDigest;
-    use btls::nid::Nid;
-    use btls::pkey::PKey;
-    use btls::ssl::{SslConnector, SslVerifyMode};
-    use btls::x509::extension::SubjectAlternativeName;
-    use btls::x509::{X509, X509NameBuilder};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    fn cfg(yaml: &str) -> Config {
-        Config::parse(yaml).unwrap()
-    }
-
-    fn error(yaml: &str) -> String {
-        match tls_acceptor(&cfg(yaml)) {
-            Ok(_) => panic!("expected an error for {yaml}"),
-            Err(e) => e.to_string(),
-        }
-    }
-
-    /// A throwaway self-signed P-256 certificate for 127.0.0.1, written as PEM files.
-    fn self_signed(dir: &std::path::Path) -> (String, String) {
-        let key =
-            PKey::from_ec_key(EcKey::generate(&EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap()).unwrap())
-                .unwrap();
-        let mut name = X509NameBuilder::new().unwrap();
-        name.append_entry_by_nid(Nid::COMMONNAME, "127.0.0.1").unwrap();
-        let name = name.build();
-        let mut x509 = X509::builder().unwrap();
-        x509.set_version(2).unwrap();
-        x509.set_serial_number(&BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap())
-            .unwrap();
-        x509.set_subject_name(&name).unwrap();
-        x509.set_issuer_name(&name).unwrap();
-        x509.set_pubkey(&key).unwrap();
-        x509.set_not_before(&Asn1Time::days_from_now(0).unwrap()).unwrap();
-        x509.set_not_after(&Asn1Time::days_from_now(1).unwrap()).unwrap();
-        let san = SubjectAlternativeName::new()
-            .ip("127.0.0.1")
-            .build(&x509.x509v3_context(None, None))
-            .unwrap();
-        x509.append_extension(&san).unwrap();
-        x509.sign(&key, MessageDigest::sha256()).unwrap();
-        let (cert, key_path) = (dir.join("cert.pem"), dir.join("key.pem"));
-        std::fs::write(&cert, x509.build().to_pem().unwrap()).unwrap();
-        std::fs::write(&key_path, key.private_key_to_pem_pkcs8().unwrap()).unwrap();
-        (cert.display().to_string(), key_path.display().to_string())
-    }
-
-    #[test]
-    fn tls_settings_follow_go_start() {
-        assert!(tls_acceptor(&cfg("{}\n")).unwrap().is_none());
-        assert!(
-            tls_acceptor(&cfg("server: {tls: {enable: false, cert: x, key: y}}\n"))
-                .unwrap()
-                .is_none()
-        );
-        let err = error("server: {tls: {enable: true, cert: ' ', key: k.pem}}\n");
-        assert_eq!(err, "failed to start HTTPS server: tls.cert or tls.key is empty");
-        // Legacy top-level `tls` maps to server.tls.
-        let err = error("server:\n  tls: {enable: true, cert: /nonexistent/c.pem, key: /nonexistent/k.pem}\n");
-        assert!(
-            err.starts_with("failed to start HTTPS server: open /nonexistent/c.pem"),
-            "{err}"
-        );
-        let dir = std::env::temp_dir().join(format!("cooker-tls-mismatch-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (cert, _) = self_signed(&dir);
-        let other = dir.join("other");
-        std::fs::create_dir_all(&other).unwrap();
-        let (_, key) = self_signed(&other);
-        let err = error(&format!(
-            "server: {{tls: {{enable: true, cert: {cert}, key: {key}}}}}\n"
-        ));
-        assert!(err.starts_with("failed to start HTTPS server: "), "{err}");
-    }
-
-    /// The route every listener test serves: the protocol version the server saw, the
-    /// peer address from connect info, and ` tls` when the listener marked the request.
-    fn app() -> Router {
-        Router::new().route(
-            "/peer",
-            axum::routing::get(
-                |axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
-                 req: axum::extract::Request| async move {
-                    let tls = if req.extensions().get::<Tls>().is_some() {
-                        " tls"
-                    } else {
-                        ""
-                    };
-                    format!("{:?} {}{tls}", req.version(), peer.ip())
-                },
-            ),
-        )
-    }
-
-    /// Sends the HTTP/2 client preface and returns what came back before the connection
-    /// closed or went quiet.
-    async fn h2_preface<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(mut io: S) -> Vec<u8> {
-        io.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").await.unwrap();
-        let mut buf = Vec::new();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), io.read_to_end(&mut buf)).await;
-        buf
-    }
-
-    /// An HTTP/2 SETTINGS frame header (type 4) starts the server's h2 preface.
-    fn is_h2_settings(reply: &[u8]) -> bool {
-        reply.len() >= 9 && reply[3] == 4
-    }
-
-    /// HTTPS end to end with a locally generated certificate, against Go's
-    /// `NextProtos: {"h2", "http/1.1"}` and `negotiateALPN`: the server's preference
-    /// wins, `h2` is served as HTTP/2, `http/1.1` and no ALPN as HTTP/1.1, a client
-    /// without a common protocol fails the handshake, and handlers see the peer address.
-    #[tokio::test]
-    async fn serves_https_h2_and_http1_by_alpn() {
-        let dir = std::env::temp_dir().join(format!("cooker-tls-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (cert, key) = self_signed(&dir);
-        let acceptor = tls_acceptor(&cfg(&format!(
-            "server: {{tls: {{enable: true, cert: {cert}, key: {key}}}}}\n"
-        )))
-        .unwrap()
-        .unwrap();
-        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = tcp.local_addr().unwrap();
-        tokio::spawn(serve(tcp, app(), Some(acceptor)));
-
-        let handshake = |alpn: Option<&'static [u8]>| async move {
-            let mut connector = SslConnector::builder(SslMethod::tls()).unwrap();
-            connector.set_verify(SslVerifyMode::NONE);
-            if let Some(alpn) = alpn {
-                connector.set_alpn_protos(alpn).unwrap();
-            }
-            let ssl = connector.build().configure().unwrap().into_ssl("127.0.0.1").unwrap();
-            let tcp = TcpStream::connect(addr).await.unwrap();
-            let mut tls = tokio_btls::SslStream::new(ssl, tcp).unwrap();
-            std::pin::Pin::new(&mut tls).connect().await.map(|()| tls)
-        };
-        let selected = |tls: &tokio_btls::SslStream<TcpStream>| tls.ssl().selected_alpn_protocol().map(<[u8]>::to_vec);
-        // Server preference, whatever the client's order.
-        let both = handshake(Some(b"\x08http/1.1\x02h2")).await.unwrap();
-        assert_eq!(selected(&both), Some(b"h2".to_vec()));
-        // No common protocol: Go sends no_application_protocol and fails the handshake.
-        assert!(handshake(Some(b"\x06spdy/3")).await.is_err());
-
-        // A real HTTP/2 request.
-        let client = wreq::Client::builder()
-            .tls_cert_verification(false)
-            .http2_only()
-            .build()
-            .unwrap();
-        let res = client.get(format!("https://{addr}/peer")).send().await.unwrap();
-        assert_eq!(res.version(), wreq::Version::HTTP_2);
-        assert_eq!(res.text().await.unwrap(), "HTTP/2.0 127.0.0.1 tls");
-
-        // http/1.1, and no ALPN at all, are served as HTTP/1.1.
-        for alpn in [Some(&b"\x08http/1.1"[..]), None] {
-            let mut http1 = handshake(alpn).await.unwrap();
-            let want = alpn.map(|_| b"http/1.1".to_vec());
-            assert_eq!(selected(&http1), want);
-            http1
-                .write_all(b"GET /peer HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-                .await
-                .unwrap();
-            let mut reply = String::new();
-            http1.read_to_string(&mut reply).await.unwrap();
-            assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
-            assert!(reply.ends_with("HTTP/1.1 127.0.0.1 tls"), "{reply}");
-        }
-        // Without ALPN, Go hands the connection to the HTTP/1.1 server: no HTTP/2.
-        let reply = h2_preface(handshake(None).await.unwrap()).await;
-        assert!(!is_h2_settings(&reply), "{reply:?}");
-
-        // Plain HTTP on the TLS port fails the handshake and is never served.
-        let mut plain = TcpStream::connect(addr).await.unwrap();
-        plain.write_all(b"GET /peer HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
-        let mut buf = Vec::new();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), plain.read_to_end(&mut buf)).await;
-        assert!(!String::from_utf8_lossy(&buf).contains("200 OK"));
-    }
-
-    /// Plain HTTP is HTTP/1.1 only, as Go's server without `UnencryptedHTTP2`: no h2c by
-    /// prior knowledge.
-    #[tokio::test]
-    async fn plain_http_is_http1_only() {
-        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = tcp.local_addr().unwrap();
-        tokio::spawn(serve(tcp, app(), None));
-        let res = wreq::Client::new()
-            .get(format!("http://{addr}/peer"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(res.version(), wreq::Version::HTTP_11);
-        assert_eq!(res.text().await.unwrap(), "HTTP/1.1 127.0.0.1");
-        let reply = h2_preface(TcpStream::connect(addr).await.unwrap()).await;
-        assert!(!is_h2_settings(&reply), "{reply:?}");
-    }
-
-    /// Go net `newTCPConn` on accepted connections: no delay, keep-alive 15 s / 15 s / 9.
-    #[tokio::test]
-    async fn accepted_sockets_get_go_defaults() {
-        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let _client = TcpStream::connect(tcp.local_addr().unwrap()).await.unwrap();
-        let (accepted, _) = tcp.accept().await.unwrap();
-        go_socket_defaults(&accepted);
-        assert!(accepted.nodelay().unwrap());
-        let socket = socket2::SockRef::from(&accepted);
-        assert!(socket.keepalive().unwrap());
-        // Windows cannot read keep-alive timings back.
-        #[cfg(target_os = "linux")]
-        {
-            assert_eq!(socket.tcp_keepalive_time().unwrap(), std::time::Duration::from_secs(15));
-            assert_eq!(
-                socket.tcp_keepalive_interval().unwrap(),
-                std::time::Duration::from_secs(15)
-            );
-            assert_eq!(socket.tcp_keepalive_retries().unwrap(), 9);
-        }
-    }
-
-    /// WebSocket upgrades (the Responses and realtime sockets) work through the listener
-    /// over plain HTTP and over TLS with http/1.1.
-    #[tokio::test]
-    async fn websocket_upgrades_over_http1() {
-        let echo = Router::new().route(
-            "/v1/responses",
-            axum::routing::get(
-                |ws: axum::extract::ws::WebSocketUpgrade,
-                 owner: Option<axum::Extension<ConnectionWork>>,
-                 log: Option<axum::Extension<crate::observability::request_logging::RequestLog>>| async move {
-                    let timeline = log.and_then(|axum::Extension(log)| log.detach_websocket());
-                    websocket(ws, owner, move |mut socket| async move {
-                        let _timeline = timeline;
-                        while let Some(Ok(message)) = socket.recv().await {
-                            if socket.send(message).await.is_err() {
-                                break;
-                            }
-                        }
-                    })
-                },
-            ),
-        );
-        let dir = std::env::temp_dir().join(format!("cooker-tls-ws-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (cert, key) = self_signed(&dir);
-        let acceptor = tls_acceptor(&cfg(&format!(
-            "server: {{tls: {{enable: true, cert: {cert}, key: {key}}}}}\n"
-        )))
-        .unwrap()
-        .unwrap();
-        for (scheme, tls) in [("ws", None), ("wss", Some(acceptor))] {
-            let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = tcp.local_addr().unwrap();
-            let store = Arc::new(crate::testing::config_store(&dir.join(format!("{scheme}.db"))).unwrap());
-            store
-                .import_yaml(
-                    "observability: {logs: {request-log: true}}\n",
-                    "test",
-                    "owned websocket",
-                )
-                .unwrap();
-            let db = crate::store::credential_store::CredentialDb::initialize(store.clone()).unwrap();
-            let mut config = store.load().unwrap().config;
-            config.auth_dir = db.auth_dir();
-            let rt = Arc::new(crate::testing::runtime_with_db(
-                config,
-                Vec::new(),
-                ck_exec::Executors {
-                    claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
-                    codex: Default::default(),
-                    devices: Default::default(),
-                    openai: Default::default(),
-                    google: Default::default(),
-                },
-                db,
-            ));
-            let logs = dir.join(format!("{scheme}-logs"));
-            let workspace = store.working_directory().unwrap().to_owned();
-            let management = crate::management::api::Management::with_options(
-                rt,
-                store,
-                crate::management::api::Options {
-                    log_dir: Some(logs.clone()),
-                    update_check_disabled: Some(true),
-                    ..Default::default()
-                },
-            );
-            let app = crate::observability::request_logging::router(&management, echo.clone());
-            let server = tokio::spawn(serve_with_resp(tcp, app, tls, Some(management.clone())));
-            let client = wreq::Client::builder()
-                .tls_cert_verification(false)
-                .http1_only()
-                .build()
-                .unwrap();
-            let mut socket = client
-                .websocket(format!("{scheme}://{addr}/v1/responses"))
-                .send()
-                .await
-                .unwrap()
-                .into_websocket()
-                .await
-                .unwrap();
-            socket.send(wreq::ws::message::Message::text("ping")).await.unwrap();
-            let reply = socket.recv().await.unwrap().unwrap().into_text().unwrap();
-            assert_eq!(reply.as_str(), "ping", "{scheme}");
-            server.abort();
-            assert!(server.await.unwrap_err().is_cancelled());
-            tokio::time::timeout(std::time::Duration::from_secs(5), management.shutdown())
-                .await
-                .expect("upgraded session or log writer outlived shutdown");
-            let closed = tokio::time::timeout(std::time::Duration::from_secs(5), socket.recv())
-                .await
-                .expect("listener stop left an upgraded WebSocket alive");
-            assert!(match closed {
-                None | Some(Err(_)) => true,
-                Some(Ok(message)) => matches!(message, wreq::ws::message::Message::Close(_)),
-            });
-            let files = std::fs::read_dir(logs)
-                .unwrap()
-                .map(|entry| entry.unwrap().path())
-                .filter(|path| path.extension().is_some_and(|extension| extension == "log"))
-                .collect::<Vec<_>>();
-            assert_eq!(files.len(), 1);
-            assert!(std::fs::read_to_string(&files[0]).unwrap().contains("Status: 101\n"));
-            drop(management);
-            assert!(
-                !workspace.exists(),
-                "websocket/log work retained the configuration workspace"
-            );
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-}
+#[path = "listener_tests.rs"]
+mod tests;

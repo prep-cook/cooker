@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/store/config_store/tests/database.rs.
 use super::*;
 
 fn database_path(name: &str) -> (PathBuf, PathBuf) {

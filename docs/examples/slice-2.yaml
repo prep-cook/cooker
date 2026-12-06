@@ -1,0 +1,48 @@
+# Configuration for the slice-2 manual run (openspec/changes/reorganize-dataflow-architecture/
+# slice-2-plan.md §4 and §7). Copy it to /var/tmp/cooker-slice2/config.yaml and start two
+# tools/mock-openai.py instances first:
+#   python3 tools/mock-openai.py 18081 --model model-a &
+#   python3 tools/mock-openai.py 18082 --model model-b &
+# The keys below are demonstration values only.
+server:
+  host: 127.0.0.1
+  port: 9100
+access:
+  # Old form: no quota, original admission.
+  api-keys: [legacy-key]
+  # Quota-limited keys: the balance is filed under `ref`; the key value may change.
+  control-keys:
+    - ref: demo
+      key: demo-key
+quota:
+  # Required when control-keys is set; there is no default directory.
+  directory: /var/tmp/cooker-slice2/data
+# `routing.strategy` and `routing.session-affinity` are left unset on purpose: unset means a
+# random pick within the tier and sticky sessions (slice-2-plan.md §4.1). Explicit values keep
+# the old behaviour, for example:
+# routing:
+#   strategy: round-robin
+#   session-affinity: false
+#   providers:
+#     order: [up-a, up-b]          # tiers from left to right; the global fallback
+# Explicit per-route priority (slice-2-plan.md §4.2): each target is one tier, left to right;
+# accounts within a tier are picked at random and stay sticky.
+# load-balancers:
+#   - name: fast
+#     targets: [up-b/fast, up-a/*]
+api-keys:
+  openai-compatibility:
+    - name: up-a
+      base-url: http://127.0.0.1:18081/v1
+      keys:
+        - api-key: sk-mock-a
+      models:
+        - name: model-a            # the upstream's own model name
+          alias: fast              # the public route name (the path)
+    - name: up-b
+      base-url: http://127.0.0.1:18082/v1
+      keys:
+        - api-key: sk-mock-b
+      models:
+        - name: model-b            # the same public name, a different upstream model
+          alias: fast

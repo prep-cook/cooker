@@ -1,21 +1,13 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/request_field_binding.rs
 //! Request ingress binds each node to the pointer and value its `request.field` record holds,
 //! from the coordinates it wrote. These requests check, for every protocol and every split of
 //! the input, that member names needing JSON escapes or RFC 6901 `~0`/`~1`, string versus
 //! number scalars, null members and late duplicate keys keep their meaning.
-#[path = "../src/anthropic/mod.rs"]
-pub mod anthropic;
-#[allow(dead_code)]
-#[path = "../src/boundary.rs"]
-pub mod boundary;
-#[path = "../src/codec/mod.rs"]
-pub mod codec;
-#[path = "../src/gemini/boundary.rs"]
-pub mod gemini;
-#[path = "../src/responses/mod.rs"]
-pub mod responses;
 #[path = "semantic/mod.rs"]
 mod semantic;
 
+use ck_provider::codec;
+use ck_translate::{anthropic, gemini, responses};
 use codec::{
     Operation, RequestEgress, RequestIngress,
     event::{Direction, Identity, LocalId},
@@ -104,7 +96,8 @@ fn translate(protocol: Protocol, parts: &[&[u8]]) -> (codec::Result<Vec<u8>>, Ve
     let (writer, store, operation, limit) = (&mut mapped.writer, &mapped.store, Operation::Generate, 1 << 20);
     let output = match protocol {
         Protocol::Chat => {
-            let ingress = codec::chat::request::Ingress::new(writer, store, identity(), operation, limit).unwrap();
+            let ingress =
+                ck_translate::chat::request::Ingress::new(writer, store, identity(), operation, limit).unwrap();
             let egress = codec::chat::request::Egress {
                 destination: "chat",
                 upstream_stream: false,
@@ -119,30 +112,36 @@ fn translate(protocol: Protocol, parts: &[&[u8]]) -> (codec::Result<Vec<u8>>, Ve
         }
         Protocol::Anthropic => {
             let ingress = anthropic::request::Ingress::new(writer, store, identity(), operation, limit).unwrap();
-            let egress = anthropic::request::Egress {
+            let egress = ck_provider::codec::anthropic::request::Egress {
                 destination: "anthropic",
                 upstream_stream: false,
                 default_max_tokens: None,
             };
-            let capability = anthropic::request::AnthropicCapability::default();
+            let capability = ck_provider::codec::anthropic::request::AnthropicCapability::default();
             same_protocol(&mut mapped, ingress, parts, &capability, &egress)
         }
         Protocol::Responses => {
             let ingress = responses::request::Ingress::new(writer, store, identity(), operation, limit).unwrap();
-            let egress = responses::request::Egress {
+            let egress = ck_provider::codec::responses::request::Egress {
                 destination: "responses",
                 upstream_stream: false,
             };
-            let capability = responses::request::ResponsesCapability;
+            let capability = ck_provider::codec::responses::request::ResponsesCapability;
             same_protocol(&mut mapped, ingress, parts, &capability, &egress)
         }
         Protocol::Gemini => {
             let ingress = gemini::request::Ingress::new(writer, store, identity(), operation, "m", limit).unwrap();
-            let egress = gemini::request::Egress {
+            let egress = ck_provider::codec::gemini::request::Egress {
                 destination: "gemini",
                 upstream_stream: false,
             };
-            same_protocol(&mut mapped, ingress, parts, &gemini::request::GeminiCapability, &egress)
+            same_protocol(
+                &mut mapped,
+                ingress,
+                parts,
+                &ck_provider::codec::gemini::request::GeminiCapability,
+                &egress,
+            )
         }
     };
     let canonical = mapped.output(&mapped.writer);

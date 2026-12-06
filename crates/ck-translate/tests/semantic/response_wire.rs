@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/response_wire.rs
 //! Chat response ingress and client egress: independent choices, tools, usage, buffered
 //! projection and provider identity.
 use super::*;

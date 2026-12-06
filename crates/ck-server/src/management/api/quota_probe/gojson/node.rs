@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/quota_probe/gojson/node.rs
 //! A parsed JSON document as Go's decoder walks it: every object member in order
 //! (duplicates included), numbers as their literal text, strings unquoted the way
 //! `encoding/json` does (invalid UTF-8 bytes and lone surrogates become U+FFFD).
@@ -216,7 +217,7 @@ impl Parser<'_> {
                     self.i += 1;
                 }
                 _ => {
-                    let (rune, size) = ck_wire::json::decode_rune(&self.s[self.i..]);
+                    let (rune, size) = ck_provider::json::decode_rune(&self.s[self.i..]);
                     out.push(rune.unwrap_or('\u{FFFD}'));
                     self.i += size.max(1);
                 }

@@ -1,4 +1,6 @@
-use crate::codec::{
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/anthropic/content.rs (client side; the
+// upstream side and the grammar both sides share stay in `ck_provider::codec::anthropic::content`)
+use ck_provider::codec::{
     Error, Result,
     document::{Document, Name, Value},
     media::{self, Encoding, Registry},
@@ -50,8 +52,7 @@ pub(super) fn normalize(owner: &mut Writer, doc: &mut Document, message: usize, 
     cache(owner, doc, message)?;
     super::request::capture(owner, doc, message, &["role", "content", "tool_calls"], original)
 }
-/// Moves a `tool_use`, `server_tool_use` or `mcp_tool_use` block from the content into
-/// `tool_calls`, recording its native type and position in `x_ck.anthropic_order`.
+
 fn tool_use(
     owner: &mut Writer,
     doc: &mut Document,
@@ -111,6 +112,7 @@ fn tool_use(
     )?;
     Ok(())
 }
+
 fn normalize_part(
     owner: &mut Writer,
     doc: &mut Document,
@@ -173,7 +175,7 @@ fn normalize_part(
         original,
     )
 }
-/// Fields of a block kind that map to canonical fields; `None` for an opaque block.
+
 fn known_fields(doc: &Document, part: usize, kind: usize) -> Result<Option<&'static [&'static str]>> {
     Ok(if doc.string_is(kind, "text")? {
         Some(&["type", "text"])
@@ -189,6 +191,7 @@ fn known_fields(doc: &Document, part: usize, kind: usize) -> Result<Option<&'sta
         None
     })
 }
+
 fn media_part(owner: &mut Writer, doc: &mut Document, part: usize, original: usize) -> Result<()> {
     let source = doc.required(part, "source")?;
     let source_kind = doc.required(source, "type")?;
@@ -235,7 +238,7 @@ fn media_part(owner: &mut Writer, doc: &mut Document, part: usize, original: usi
     )?;
     Ok(())
 }
-/// Maps a `tool_result` or server tool result block, recording its native type and position.
+
 fn result_part(
     owner: &mut Writer,
     doc: &mut Document,
@@ -293,6 +296,7 @@ fn result_part(
     }
     Ok(())
 }
+
 fn replay(doc: &mut Document, part: usize, message_index: u64, block_index: u64, kind: &'static str) -> Result<usize> {
     let x = doc.required(doc.root(), "x_ck")?;
     let list = doc.required(x, "replay")?;
@@ -307,18 +311,20 @@ fn replay(doc: &mut Document, part: usize, message_index: u64, block_index: u64,
     doc.bind_origin(entry, part, None)?;
     Ok(entry)
 }
+
 pub(super) fn cache(owner: &mut Writer, doc: &mut Document, parent: usize) -> Result<()> {
     let Some(cache) = doc.remove(parent, "cache_control")? else {
         return Ok(());
     };
-    let list = crate::codec::provenance::isolated_list(doc, "anthropic", "cache_control")?;
+    let list = ck_provider::codec::provenance::isolated_list(doc, "anthropic", "cache_control")?;
     super::request::preserve(owner, doc, list, parent, cache, None)
 }
+
 pub(super) fn register_media(
     doc: &mut Document,
     registry: &mut Registry,
     owner: &mut Writer,
-    emitter: &mut crate::codec::event::Emitter,
+    emitter: &mut ck_provider::codec::event::Emitter,
     reader: &mut ck_stream::Reader,
     published: &mut usize,
 ) -> Result<()> {
@@ -340,7 +346,7 @@ pub(super) fn register_media(
     }
     Ok(())
 }
-/// Registers inline media in a content array, following tool result content.
+
 fn walk(doc: &mut Document, pending: &mut MediaRegistration<'_>, node: usize) -> Result<()> {
     if matches!(doc.node(node)?.value, Value::Object)
         && (super::is(doc, node, "type", "image")? || super::is(doc, node, "type", "document")?)
@@ -364,7 +370,7 @@ fn walk(doc: &mut Document, pending: &mut MediaRegistration<'_>, node: usize) ->
     }
     Ok(())
 }
-/// Registers and publishes the inline data of an image or document source.
+
 fn register_source(doc: &mut Document, pending: &mut MediaRegistration<'_>, node: usize, source: usize) -> Result<()> {
     let data = doc.required(source, "ref")?;
     let mime = doc.member(node, "mime")?;
@@ -403,20 +409,7 @@ fn register_source(doc: &mut Document, pending: &mut MediaRegistration<'_>, node
 struct MediaRegistration<'a> {
     registry: &'a mut Registry,
     owner: &'a mut Writer,
-    emitter: &'a mut crate::codec::event::Emitter,
+    emitter: &'a mut ck_provider::codec::event::Emitter,
     reader: &'a mut ck_stream::Reader,
     published: &'a mut usize,
-}
-
-pub(super) fn history(doc: &Document, node: usize) -> Result<Option<usize>> {
-    let x = doc.required(doc.root(), "x_ck")?;
-    let Some(order) = doc.member(x, "anthropic_order")? else {
-        return Ok(None);
-    };
-    for entry in doc.origins(node)? {
-        if doc.node(entry)?.parent == Some(order) {
-            return Ok(Some(entry));
-        }
-    }
-    Ok(None)
 }

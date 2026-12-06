@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/realtime/project.rs
 //! The records of the metadata projection. Every value written here is a captured id,
 //! enum-like string or count; no media or text payload. Usage, including its native form,
 //! is written from the documented numeric fields alone.
@@ -8,12 +9,13 @@ use super::{
     Counts,
     envelope::{At, Count, Envelope, N, T, Text},
 };
-use crate::codec::{
+use ck_provider::codec::{
     Error, Result,
     encode::Encoder,
     event::{Emitter, Kind, Scope},
-    live::Sender,
+    live::{Route, Sender},
 };
+use ck_provider::usage_snapshot::CanonicalUsage;
 
 /// The server event carrying an input audio transcription's own usage (owner ruling E10a-3).
 const TRANSCRIPTION_COMPLETED: &str = "conversation.item.input_audio_transcription.completed";
@@ -28,16 +30,8 @@ const IDS: [(&str, T, Option<T>); 6] = [
     ("session_id", T::SessionId, None),
 ];
 
-/// Canonical usage fields (`docs/INTERNAL-STREAM.md` §3.5) and details, from
-/// `response.usage` or a transcription's root `usage`.
-const USAGE: [(&str, N); 6] = [
-    ("input_tokens", N::Input),
-    ("output_tokens", N::Output),
-    ("total_tokens", N::Total),
-    ("cache_read_tokens", N::Cached),
-    ("input_audio_tokens", N::InAudio),
-    ("output_audio_tokens", N::OutAudio),
-];
+/// Usage details from `response.usage` or a transcription's root `usage`.
+const AUDIO: [(&str, N); 2] = [("input_audio_tokens", N::InAudio), ("output_audio_tokens", N::OutAudio)];
 const DETAILS: [(&str, N); 3] = [
     ("input_text_tokens", N::InText),
     ("output_text_tokens", N::OutText),
@@ -131,16 +125,21 @@ pub(super) struct Record<'a> {
 }
 
 impl Record<'_> {
-    pub(super) fn publish(&self, emitter: &mut Emitter, owner: &mut Writer) -> Result<()> {
+    pub(super) fn publish(&self, emitter: &mut Emitter, route: &mut impl Route) -> Result<()> {
         let source = |e: &mut Encoder<'_, '_>| self.source(e);
         if let Some(scope) = self.usage_scope() {
-            emitter.emit(
-                owner,
+            let (snapshot, derived) = self.snapshot()?;
+            let published = emitter.emit(
+                route.session(),
                 Kind::Usage,
                 Scope::default(),
-                |e| self.usage(e, scope.as_deref()),
+                |e| self.usage(e, scope.as_deref(), &snapshot, derived),
                 source,
-            )?;
+            );
+            if matches!(published, Err(Error::Storage(ck_stream::Error::StorageExhausted))) {
+                route.unpublished_usage(scope, snapshot);
+            }
+            published?;
         }
         let action = self.control();
         let rates = action.is_none() && self.sender == Sender::Upstream && self.event == "rate_limits.updated";
@@ -154,7 +153,7 @@ impl Record<'_> {
             None if rates => self.rates(e),
             None => self.opaque(e),
         };
-        emitter.emit(owner, kind, Scope::default(), payload, source)?;
+        emitter.emit(route.session(), kind, Scope::default(), payload, source)?;
         Ok(())
     }
 
@@ -316,7 +315,37 @@ impl Record<'_> {
         e.bytes(b"}")
     }
 
-    fn usage(&self, e: &mut Encoder<'_, '_>, scope: Option<&str>) -> Result<()> {
+    fn snapshot(&self) -> Result<(CanonicalUsage, bool)> {
+        let envelope = self.envelope;
+        let input_tokens = envelope.count(N::Input).known();
+        let output_tokens = envelope.count(N::Output).known();
+        let total = envelope.count(N::Total);
+        let parts = input_tokens.zip(output_tokens).filter(|_| total == Count::Absent);
+        let total_tokens = if let Some((input, output)) = parts {
+            Some(input.checked_add(output).ok_or(Error::Limit)?)
+        } else {
+            total.known()
+        };
+        Ok((
+            CanonicalUsage {
+                input_tokens,
+                output_tokens,
+                total_tokens,
+                cache_read_tokens: envelope.count(N::Cached).known(),
+                final_snapshot: true,
+                ..CanonicalUsage::default()
+            },
+            parts.is_some(),
+        ))
+    }
+
+    fn usage(
+        &self,
+        e: &mut Encoder<'_, '_>,
+        scope: Option<&str>,
+        snapshot: &CanonicalUsage,
+        derived: bool,
+    ) -> Result<()> {
         if let Some(scope) = scope {
             e.bytes(b",\"scope\":")?;
             e.string(scope)?;
@@ -325,23 +354,20 @@ impl Record<'_> {
         native(e, self.envelope, NATIVE)?;
         e.bytes(b"},\"final\":true")?;
         let envelope = self.envelope;
-        for (name, slot) in USAGE {
-            if let Some(value) = envelope.count(slot).known() {
+        for (name, value) in [
+            ("input_tokens", snapshot.input_tokens),
+            ("output_tokens", snapshot.output_tokens),
+            ("total_tokens", snapshot.total_tokens.filter(|_| !derived)),
+            ("cache_read_tokens", snapshot.cache_read_tokens),
+        ]
+        .into_iter()
+        .chain(AUDIO.map(|(name, slot)| (name, envelope.count(slot).known())))
+        .chain([("total_tokens", snapshot.total_tokens.filter(|_| derived))])
+        {
+            if let Some(value) = value {
                 e.bytes(b",")?;
                 member_unsigned(e, name, value)?;
             }
-        }
-        let derived = match (
-            envelope.count(N::Total),
-            envelope.count(N::Input),
-            envelope.count(N::Output),
-        ) {
-            (Count::Absent, input, output) => input.known().zip(output.known()),
-            _ => None,
-        };
-        if let Some((input, output)) = derived {
-            e.bytes(b",")?;
-            member_unsigned(e, "total_tokens", input.checked_add(output).ok_or(Error::Limit)?)?;
         }
         let mut first = true;
         for (name, slot) in DETAILS {
@@ -357,7 +383,7 @@ impl Record<'_> {
         if !first {
             e.bytes(b"}")?;
         }
-        if derived.is_some() {
+        if derived {
             e.bytes(b",\"derived\":[\"total_tokens\"]")?;
         }
         e.bytes(b"}")

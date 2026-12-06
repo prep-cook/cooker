@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/realtime/mod.rs
 //! OpenAI Realtime: the read-only projector and checker of a live session
 //! (`codec::live::Projector`; S1 live standard §2.2 and §6.7, E10a).
 //!
@@ -47,7 +48,7 @@ mod schema;
 
 use ck_stream::Writer;
 
-use crate::{
+use ck_provider::{
     boundary,
     codec::{
         Error, Result,
@@ -322,7 +323,7 @@ impl Projector for Session {
             ordinal,
             output_audio,
         };
-        record.publish(&mut self.emitter, route.session())?;
+        record.publish(&mut self.emitter, route)?;
         // The response lifecycle, from the fields that carry it. A `response.created` names no
         // client request, so no request is recorded and every Realtime response starts as the
         // upstream's own.

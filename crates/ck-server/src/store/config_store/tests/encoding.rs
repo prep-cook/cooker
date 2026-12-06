@@ -1,8 +1,9 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/store/config_store/tests/encoding.rs.
 //! Portable-file acceptance tests: only public store/credential commands, fixture
 //! seeding and the supported SQLite artifact are used, never the private State layout.
 use super::*;
-use crate::store::cooldown_store::{Backend, Record};
 use crate::store::credential_store::CredentialDb;
+use ck_utils::cooldown::{Backend, Record};
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 

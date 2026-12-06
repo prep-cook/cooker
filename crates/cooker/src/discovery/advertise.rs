@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ck_core::config::Config;
+use ck_config::Config;
 use tokio::sync::oneshot;
 
 use super::mdns::Responder;
@@ -13,7 +13,6 @@ use super::{DiscoveryConfig, ServiceSpec, build_service_spec};
 
 const REFRESH: Duration = Duration::from_secs(15);
 
-#[cfg(unix)]
 fn hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
@@ -22,11 +21,6 @@ fn hostname() -> String {
     }
     let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
     String::from_utf8_lossy(&buf[..end]).into_owned()
-}
-
-#[cfg(not(unix))]
-fn hostname() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_default()
 }
 
 /// Go `extractCleanHost`: the host name without a `.local` suffix.
@@ -162,7 +156,7 @@ impl Advertiser {
     /// Starts advertising for the subscribed configuration and each later
     /// publication, in order; `tls` says whether the listener serves TLS (Go passes
     /// `cfg.TLS.Enable`, which its listener honours).
-    pub fn spawn(mut published: ck_server::runtime::state::ConfigChanges, tls: bool) -> Self {
+    pub fn spawn(mut published: ck_server::runtime::config_publication::ConfigChanges, tls: bool) -> Self {
         let (stop, mut stopped) = oneshot::channel();
         let task = tokio::spawn(async move {
             let mut state = State {

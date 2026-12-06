@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/src/publication/final_room.rs
 use std::sync::atomic::Ordering;
 
 use super::{Frame, Index, State, Stream, Writer};

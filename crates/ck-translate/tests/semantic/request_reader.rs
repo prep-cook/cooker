@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/request_reader.rs
 //! Trusted request records rebuilt into a Document with registered media: unchanged payloads
 //! reach request egress, edits to the current MIME win, and replaced payloads are registered.
 use super::{ChatCapability, Egress, Mapped, RequestEgress, bytes, codec, request_with_frames};

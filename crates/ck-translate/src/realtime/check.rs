@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/realtime/check.rs
 //! Per-container state of the client schema check ([`super::schema`]), driven by the scan.
 //!
 //! A fault inside `session`, `item` or `response` is kept for that subtree and refuses the

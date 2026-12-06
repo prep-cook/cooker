@@ -1,5 +1,6 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/responses/egress.rs
 use super::{Table, is, response::append_fragment};
-use crate::codec::{
+use ck_provider::codec::{
     self, BodyMode, Error, Operation, Result,
     document::{Document, Value},
     encode::{self, Encoder},
@@ -259,7 +260,7 @@ impl<F: FnMut(&'static str, u64)> codec::ResponseEgress for Egress<F> {
         input: ck_stream::Lease,
         mut output: impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
-        crate::boundary::enter(self.owner, owner, self.terminal)?;
+        ck_provider::boundary::enter(self.owner, owner, self.terminal)?;
         let (kind, doc) = self.binding.decode(owner, input)?;
         internal::refuse_uri_media(kind, &doc)?;
         self.process(owner, kind, doc, &mut output)

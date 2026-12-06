@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/observability/logging_url_tests.rs (unchanged).
 //! Log lines drop URL credentials whatever field carries them (owner ruling Settled 60).
 
 use super::GoFormat;

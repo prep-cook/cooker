@@ -16,21 +16,24 @@
 //!   without `response.done` usage records none. A call's sideband records no usage: the
 //!   call's own data channel session records it (R-15).
 
+mod accounting;
+
+use accounting::{Counts, settle};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{self, WebSocket};
+use axum::http::{HeaderMap, Method};
 use bytes::Bytes;
-use ck_core::config::Realtime;
-use ck_core::credential::Credential;
-use ck_core::exec::{ExecError, FailureScope};
-use ck_exec::codex_live::LiveSocket;
-use ck_exec::session::{Close, Frame, FrameSink, LiveUpstream};
-use ck_stream::{Read, Terminal};
-use ck_translate::codec::document::{Document, Value};
-use ck_translate::codec::event::{Direction, Identity, Kind, LocalId};
-use ck_translate::codec::internal;
-use ck_translate::codec::live::Refusal;
+use ck_config::Realtime;
+use ck_data_control::RequestContext;
+use ck_provider::codec::event::{Direction, Identity, LocalId};
+use ck_provider::codec::live::Refusal;
+use ck_provider::codex_live::LiveSocket;
+use ck_provider::credential::Credential;
+use ck_provider::exec::{Caller, ExecError, FailureScope};
+use ck_provider::exec_session::{Close, Frame, FrameSink, LiveUpstream};
+use ck_stream::Terminal;
 use ck_translate::realtime::{self, Admission, Events, Start};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -38,18 +41,14 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use super::lifecycle::{self as sessions, ClientRead, ClientWrite, End, Ended};
 use super::relay::{Events as CallEvents, MediaSession, Rtp};
-use crate::inference::sessions::{self, ClientRead, ClientWrite, End, Ended};
-use crate::inference::streams::Owner;
-use crate::observability::usage_record::{Facts, Tracker};
-use crate::observability::usage_snapshot::{self, ResponseFacts, Usage};
 use crate::runtime::state::Runtime;
 
 /// Everything a session needs besides its sockets.
 pub(super) struct Opened {
     pub rt: Arc<Runtime>,
     pub settings: Realtime,
-    pub owner: Owner,
     pub events: Events,
     /// The model the client asked for: `session.update` may not name another. `None` for a
     /// sideband, whose call fixed its model.
@@ -58,9 +57,19 @@ pub(super) struct Opened {
     pub upstream_model: String,
     pub credential: Arc<Credential>,
     pub call_id: Option<String>,
-    pub facts: Arc<Facts>,
+    pub facts: Facts,
     /// The call's end (hangup, expiry, replacement); a direct session never sees it.
     pub hangup: CancellationToken,
+}
+
+pub(super) struct Facts {
+    pub request: Arc<RequestContext>,
+    pub caller: Caller,
+    pub method: Method,
+    pub endpoint: String,
+    pub model: String,
+    pub selection: (&'static str, String),
+    pub headers: HeaderMap,
 }
 
 /// Why the client side stopped, when the gateway or a hangup stopped it.
@@ -253,7 +262,7 @@ pub(super) async fn run(opened: Opened, downstream: WebSocket, upstream: LiveSoc
     close_client(&sink, &ended.end).await;
     let liveness = *lock(&live);
     let transport = Transport::Socket(liveness, settings);
-    settle_and_log(opened, started, &session_id, &ended, held, liveness.stop, transport).await;
+    settle_and_log(opened, started, &session_id, ended, held, liveness.stop, transport).await;
 }
 
 /// Runs a relayed WebRTC call's `oai-events` data channel as a live session, then logs its end
@@ -282,7 +291,7 @@ pub(super) async fn run_call(opened: Opened, events: CallEvents, media: &dyn Med
     let (session_id, ended, held) = drive(&opened, upstream, read, Channel(to_client)).await;
     let stop = *stop.lock().unwrap_or_else(PoisonError::into_inner);
     let transport = Transport::Call(media.rtp());
-    settle_and_log(opened, started, &session_id, &ended, held, stop, transport).await
+    settle_and_log(opened, started, &session_id, ended, held, stop, transport).await
 }
 
 /// The client side of a WebRTC call: its data channel's messages until a hangup.
@@ -344,13 +353,12 @@ where
     R: ClientRead + 'static,
     W: ClientWrite + 'static,
 {
-    let request_id = &opened.facts.client.request_id;
+    let request_id = opened.facts.request.id().to_string();
     let session_id = format!("rt_{}", uuid::Uuid::new_v4().simple());
     let session = open(
         &opened.rt,
-        opened.owner.clone(),
         &session_id,
-        request_id,
+        &request_id,
         opened.events,
         opened.model.as_deref(),
     );
@@ -381,7 +389,7 @@ async fn settle_and_log(
     opened: Opened,
     started: Instant,
     session_id: &str,
-    ended: &Ended,
+    ended: Ended,
     held: Option<sessions::Held>,
     stop: Option<Stop>,
     transport: Transport,
@@ -396,9 +404,9 @@ async fn settle_and_log(
         ..
     } = opened;
     let (cause, initiator) = cause(&ended.end, stop);
-    let record = (events != Events::Sideband).then_some((&facts, &*credential, upstream_model.as_str()));
+    let record = (events != Events::Sideband).then_some((&facts, &*credential, upstream_model.as_str(), started));
     let counts = match held {
-        Some(held) => settle(&rt, record, held).await,
+        Some(held) => settle(&rt, record, held, ended.buffered_usage).await,
         None => Counts::default(),
     };
     let close = match &ended.end {
@@ -413,12 +421,13 @@ async fn settle_and_log(
     macro_rules! end_log {
         ($level:ident) => {
             tracing::$level!(
-                request_id = %facts.client.request_id,
+                request_id = %facts.request.id(),
                 session_id = %session_id,
                 call_id = call_id.as_deref(),
                 auth_id = %credential.id,
                 cause,
                 initiator,
+                buffered_projection_failure = ?ended.buffered_projection_failure,
                 close_code = close.as_ref().map(|c| u64::from(c.code)),
                 duration_ms = ms(started.elapsed()),
                 idle_ms = match stop { Some(Stop::ReadTimeout { idle }) => Some(ms(idle)), _ => None },
@@ -458,6 +467,8 @@ async fn settle_and_log(
 fn failed(terminal: Terminal) -> Ended {
     Ended {
         end: End::Failed(terminal),
+        buffered_projection_failure: None,
+        buffered_usage: None,
         counters: Ok(()),
     }
 }
@@ -465,14 +476,11 @@ fn failed(terminal: Terminal) -> Ended {
 /// The session runtime over a fresh session stream, pinned to the credential already dialled.
 fn open(
     rt: &Runtime,
-    owner: Owner,
     session_id: &str,
     request_id: &str,
     events: Events,
     model: Option<&str>,
-) -> Result<sessions::Session<realtime::Session>, ck_translate::codec::Error> {
-    let store = rt.streams().store()?;
-    let mut stream = store.create()?;
+) -> Result<sessions::Session<realtime::Session>, ck_provider::codec::Error> {
     let identity = Identity {
         request_id: LocalId::new(request_id).or_else(|_| LocalId::new(session_id))?,
         stream_id: LocalId::new(session_id)?,
@@ -491,8 +499,15 @@ fn open(
         events,
         model: model.and_then(|model| LocalId::new(model).ok()),
     };
-    let projector = realtime::Session::new(&mut stream, identity, &start, admission)?;
-    Ok(sessions::Session::new(owner, stream, projector, ())?)
+    let mut stream = rt.streams().create()?;
+    let projector = match realtime::Session::new(&mut stream, identity, &start, admission) {
+        Ok(projector) => projector,
+        Err(error) => {
+            stream.finish(Terminal::Gone);
+            return Err(error);
+        }
+    };
+    Ok(sessions::Session::new(stream, projector)?)
 }
 
 /// Closes the client socket once the session ended: a close the peer did not already
@@ -545,67 +560,5 @@ fn level(cause: &str) -> tracing::Level {
     }
 }
 
-/// Messages, wire bytes and decoded media bytes per sender, from the final counters.
-#[derive(Default)]
-struct Counts {
-    client: [u64; 3],
-    upstream: [u64; 3],
-}
-
-/// Reads the ended session's stream once: every usage snapshot by scope, recorded as the
-/// session's usage records when `record` names whom to record them for, and the final
-/// counters for the end log. Drops `held` after.
-async fn settle(rt: &Arc<Runtime>, record: Option<(&Arc<Facts>, &Credential, &str)>, held: sessions::Held) -> Counts {
-    let mut stream = held.stream();
-    let mut usage = Usage::default();
-    let mut counts = Counts::default();
-    let mut response = ResponseFacts::default();
-    match rt.streams().store().and_then(|store| store.reader(stream.id(), 0)) {
-        Ok(mut reader) => {
-            while let Some(Read::Record(lease)) = reader.next().await {
-                let read = internal::decode(&mut stream, lease).and_then(|(kind, doc)| match kind {
-                    Kind::Usage => usage_snapshot::observe(&doc, &mut usage),
-                    Kind::Operation => read_counters(&doc, &mut counts),
-                    _ => Ok(()),
-                });
-                if let Err(error) = read {
-                    tracing::warn!(%error, "live session usage reader stopped before the stream's terminal");
-                    break;
-                }
-            }
-        }
-        Err(error) => tracing::warn!(%error, "live session stream unreadable for usage"),
-    }
-    drop(held);
-    let Some((facts, credential, upstream_model)) = record else {
-        return counts;
-    };
-    if !upstream_model.is_empty() {
-        response.model = Some(upstream_model.to_owned());
-    }
-    let mut tracker = Tracker::start(rt, facts, credential, upstream_model);
-    tracker.usage(&usage, &response);
-    tracker.succeed();
-    counts
-}
-
-/// The `realtime.counters` operation's per-sender counts; other operations are skipped.
-fn read_counters(doc: &Document, counts: &mut Counts) -> ck_translate::codec::Result<()> {
-    let root = doc.root();
-    let Some(kind) = doc.member(root, "kind")? else {
-        return Ok(());
-    };
-    if !matches!(doc.node(kind)?.value, Value::String(_) | Value::Text(_))
-        || !doc.string_is(kind, "realtime.counters")?
-    {
-        return Ok(());
-    }
-    let value = doc.required(root, "value")?;
-    for (name, slot) in [("client", &mut counts.client), ("upstream", &mut counts.upstream)] {
-        let sender = doc.required(value, name)?;
-        for (index, field) in ["messages", "bytes", "decoded_bytes"].into_iter().enumerate() {
-            slot[index] = doc.unsigned(doc.required(sender, field)?)?;
-        }
-    }
-    Ok(())
-}
+#[cfg(test)]
+mod tests;

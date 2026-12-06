@@ -1,22 +1,13 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/egress_binding.rs
 //! Every response egress reads its canonical stream through a binding: the first record must
 //! carry the identity the egress was built with, and every record the next `seq`.
 
-// Test-only inclusion until the framework owner declares the production modules.
-#[path = "../src/anthropic/mod.rs"]
-pub mod anthropic;
-#[allow(dead_code)]
-#[path = "../src/boundary.rs"]
-pub mod boundary;
-#[path = "../src/codec/mod.rs"]
-pub mod codec;
-#[path = "../src/gemini/boundary.rs"]
-pub mod gemini;
-#[path = "../src/responses/mod.rs"]
-pub mod responses;
 #[allow(dead_code, reason = "these tests use only the mapped store and writer")]
 #[path = "semantic/mod.rs"]
 mod semantic;
 
+use ck_provider::codec;
+use ck_translate::{anthropic, gemini, responses};
 use codec::{
     BodyMode, Error, Operation, ResponseEgress, ResponseIngress,
     event::{Direction, Identity, Kind, LocalId},
@@ -96,7 +87,7 @@ fn feed(m: &mut Mapped, client: Client, identity: Identity, leases: Vec<ck_strea
     let (w, mode, op) = (&mut m.writer, BodyMode::Streaming, Operation::Generate);
     match client {
         Client::Chat => run(
-            &mut codec::chat::egress::Egress::new(w, identity, op, mode, true, |_| {}).unwrap(),
+            &mut ck_translate::chat::egress::Egress::new(w, identity, op, mode, true, |_| {}).unwrap(),
             w,
             leases,
         ),

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d bench/stream/src/heap.rs
 //! Benchmark-only heap comparator in the S0 shape: uninitialised `FRAME_BYTES`
 //! frames from the global allocator, lock-free copies of committed bytes and a
 //! run-length record index. Locks cover only the frame-table growth, index

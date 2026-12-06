@@ -1,124 +1,9 @@
-//! Lossless accepted state. SQLite is a bootstrap decoder and fresh image
-//! encoder, never a source for online business queries or candidates.
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/store/config_store/state.rs.
+// (:124-483: `Pending`, `Writer` and the owner gate; the accepted `State` and its decoder are
+// ck-utils' `config_db::state`, lane L2). `sha256` is the runtime credential store's.
 use super::*;
 use std::collections::BTreeMap;
 use std::sync::{Arc, MutexGuard};
-
-#[derive(Clone)]
-pub(crate) struct Document {
-    pub bytes: Arc<Vec<u8>>,
-    pub rev: i64,
-}
-
-#[derive(Clone)]
-pub(super) struct HistoryChange {
-    pub kind: Kind,
-    pub id: String,
-    pub before: Option<String>,
-    pub after: Option<String>,
-}
-
-#[derive(Clone)]
-pub(crate) struct State {
-    pub resources: Arc<Vec<Resource>>,
-    pub(super) revisions: BTreeMap<u64, Arc<Revision>>,
-    pub(super) changes: BTreeMap<u64, Arc<Vec<HistoryChange>>>,
-    pub documents: BTreeMap<String, Document>,
-    pub metadata: BTreeMap<String, String>,
-    pub cooldowns: BTreeMap<String, String>,
-}
-
-impl State {
-    /// Called only while bootstrapping (or explicitly seeding a test fixture).
-    pub(super) fn decode(conn: &Connection) -> anyhow::Result<Self> {
-        let resources = Arc::new(all(conn)?);
-        let mut query = conn.prepare("SELECT rev, at, actor, message, digest FROM revision ORDER BY rev")?;
-        let revisions = query
-            .query_map([], |r| {
-                let rev = r.get::<_, i64>(0)? as u64;
-                Ok((
-                    rev,
-                    Arc::new(Revision {
-                        rev,
-                        at: r.get(1)?,
-                        actor: r.get(2)?,
-                        message: r.get(3)?,
-                        digest: r.get(4)?,
-                    }),
-                ))
-            })?
-            .collect::<Result<BTreeMap<_, _>, _>>()?;
-        let mut changes: BTreeMap<u64, Arc<Vec<HistoryChange>>> = BTreeMap::new();
-        let mut query = conn.prepare("SELECT rev, kind, id, before, after FROM change ORDER BY rev, kind, id")?;
-        for row in query.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)? as u64,
-                HistoryChange {
-                    kind: stored_kind(&r.get::<_, String>(1)?)?,
-                    id: r.get(2)?,
-                    before: r.get(3)?,
-                    after: r.get(4)?,
-                },
-            ))
-        })? {
-            let (rev, change) = row?;
-            Arc::make_mut(changes.entry(rev).or_default()).push(change);
-        }
-        let mut query = conn.prepare("SELECT name, bytes, rev FROM credential_document ORDER BY name")?;
-        let documents = query
-            .query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    Document {
-                        bytes: Arc::new(r.get(1)?),
-                        rev: r.get(2)?,
-                    },
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
-        let mut query = conn.prepare("SELECT name, value FROM credential_meta ORDER BY name")?;
-        let metadata = query
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        let mut query = conn.prepare("SELECT id, record FROM credential_cooldown ORDER BY id")?;
-        let cooldowns = query
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            resources,
-            revisions,
-            changes,
-            documents,
-            metadata,
-            cooldowns,
-        })
-    }
-
-    pub fn rev(&self) -> u64 {
-        self.revisions.last_key_value().map_or(0, |(rev, _)| *rev)
-    }
-
-    pub fn put_document(&mut self, name: String, bytes: Option<Vec<u8>>) {
-        match bytes {
-            Some(bytes) => {
-                if self.documents.get(&name).is_some_and(|held| *held.bytes == bytes) {
-                    return;
-                }
-                let rev = self.documents.get(&name).map_or(1, |held| held.rev + 1);
-                self.documents.insert(
-                    name,
-                    Document {
-                        bytes: Arc::new(bytes),
-                        rev,
-                    },
-                );
-            }
-            None => {
-                self.documents.remove(&name);
-            }
-        }
-    }
-}
 
 /// A durable candidate retains its original configuration event even after the
 /// canonical pointer advances. Required projection retry is not a new commit.
@@ -153,12 +38,12 @@ impl Drop for Writer<'_> {
 }
 
 impl ConfigStore {
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(test)]
     pub(crate) fn fixture_execute(&self, sql: &str) -> anyhow::Result<()> {
         let mut pending = self.writer()?;
         // Seed fixture SQL from accepted state, never a stale/bypassed checkpoint.
         let mut conn = Connection::open_in_memory()?;
-        db::initialize(&mut conn, false, true)?;
+        ck_utils::config_db::initialize(&mut conn, false, true)?;
         self.current().write_rows(&mut conn)?;
         conn.execute_batch(sql)?;
         let state = State::decode(&conn)?;
@@ -233,9 +118,9 @@ impl ConfigStore {
             .unwrap_or_else(PoisonError::into_inner);
         for (name, hash) in destinations {
             if let Some(document) = current.documents.get(name)
-                && crate::runtime::state::sha256(&document.bytes) == *hash
-                && !ck_core::config::credentials::scan_documents(
-                    &ck_core::config::Config::default(),
+                && crate::runtime::credential_store::sha256(&document.bytes) == *hash
+                && !ck_provider::credentials::scan_documents(
+                    &ck_config::Config::default(),
                     vec![(std::path::PathBuf::from(name), document.bytes.as_ref().clone())],
                 )
                 .credentials
@@ -458,7 +343,7 @@ impl ConfigStore {
                     .state
                     .documents
                     .get(name)
-                    .is_some_and(|document| crate::runtime::state::sha256(&document.bytes) == *hash)
+                    .is_some_and(|document| crate::runtime::credential_store::sha256(&document.bytes) == *hash)
             });
         {
             let mut sources = self.grant_sources.write().unwrap_or_else(PoisonError::into_inner);

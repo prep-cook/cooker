@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d bench/stream/src/backend.rs
 //! Dispatches each benchmark operation to the pool store or the heap comparator.
 
 use crate::{WORKERS, heap};

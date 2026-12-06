@@ -1,13 +1,15 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/chat_numeric_memory.rs
 //! Chat request bounds are checked over the mapped number with bounded working memory: a long
 //! spelling of a valid value is accepted without a heap copy sized by the request.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use ck_translate::codec::{
+use ck_provider::codec::{
     Operation, RequestIngress,
-    chat::request::{ChatCapability, Ingress},
+    chat::request::ChatCapability,
     event::{Direction, Identity, LocalId},
 };
+use ck_translate::chat::request::Ingress;
 
 #[path = "semantic/mod.rs"]
 mod semantic;

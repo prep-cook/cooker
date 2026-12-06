@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/src/pool/tests.rs
 use super::*;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::os::fd::AsRawFd;
@@ -35,6 +36,12 @@ fn blocks(file: &os::Backing) -> u64 {
     assert_eq!(unsafe { libc::fstat(file.fd(), stat.as_mut_ptr()) }, 0);
     // SAFETY: fstat succeeded, initializing st_blocks.
     unsafe { stat.assume_init().st_blocks as u64 }
+}
+
+impl Pool {
+    pub(crate) fn backing_blocks(&self) -> u64 {
+        blocks(&self.file)
+    }
 }
 
 #[test]

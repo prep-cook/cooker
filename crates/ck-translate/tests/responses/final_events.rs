@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/final_events.rs
 //! Final codec review, continued: event classification, terminal snapshots and native schemas.
 use super::cross::client_events;
 use super::final_review::{try_raw, try_streamed};
@@ -201,7 +202,7 @@ fn failure_and_annotation_events_follow_the_native_schemas() {
             failed.clone(),
         ];
         let mut m = Mapped::new();
-        let mut ingress = responses::response::Ingress::new(
+        let mut ingress = ck_provider::codec::responses::response::Ingress::new(
             &mut m.writer,
             identity(Direction::Response),
             Operation::Generate,
@@ -244,6 +245,10 @@ fn failure_and_annotation_events_follow_the_native_schemas() {
         }
         assert!(!String::from_utf8_lossy(&out).contains("private"), "{mode:?}");
     }
+    assert_annotation_events();
+}
+
+fn assert_annotation_events() {
     let citation = |i: u64| json!({"type":"url_citation","url":format!("https://e/{i}"),"title":"t","start_index":0,"end_index":1});
     let text = json!({"id":"r","status":"completed","output":[{"id":"i","type":"message","role":"assistant",
         "content":[{"type":"output_text","text":"hi","annotations":[citation(0),citation(1)]}]}]});

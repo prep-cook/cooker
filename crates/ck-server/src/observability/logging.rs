@@ -1,3 +1,6 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/observability/logging.rs (whole file
+// with its tests; bodies unchanged, paths only: ck-config's `Config` and `gostr`, ck-provider's
+// `redact`).
 //! The process log (Go internal/logging/global_logger.go, log_dir_cleaner.go and
 //! `util.SetLogLevel`): Go's line format, stdout or a rotating `main.log`, the
 //! log-directory size cleaner and the `debug` level switch. The binary's `--log-file`
@@ -7,7 +10,7 @@
 //! [`init`] installs the subscriber once; [`configure`] applies a config snapshot
 //! and acts only on the settings that changed, as Go's reload does.
 
-use ck_core::gostr::GoStr;
+use ck_config::gostr::GoStr;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -16,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use ck_core::config::Config;
+use ck_config::Config;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::filter::LevelFilter;
@@ -841,7 +844,7 @@ fn format_line(now: chrono::NaiveDateTime, level: &Level, caller: Option<(&str, 
         }
     }
     line.push('\n');
-    if let std::borrow::Cow::Owned(body) = ck_wire::redact::urls_in(&line[prefix..]) {
+    if let std::borrow::Cow::Owned(body) = ck_provider::redact::urls_in(&line[prefix..]) {
         line.truncate(prefix);
         line.push_str(&body);
     }

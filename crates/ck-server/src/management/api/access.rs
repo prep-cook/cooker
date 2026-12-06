@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/access.rs
 //! Management access control, ported from Go's `Handler.Middleware` and
 //! `AuthenticateManagementKey` (internal/api/handlers/management/handler.go), the
 //! availability gate (internal/api/server_management.go, server_reload.go) and the
@@ -23,7 +24,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use ck_core::config::{Config, TrustedProxies, go_trim_space};
+use ck_config::{Config, TrustedProxies, go_trim_space};
 use subtle::ConstantTimeEq;
 
 use super::{Management, json_error};
@@ -487,18 +488,18 @@ mod tests {
         let db = crate::store::credential_store::CredentialDb::initialize(config.clone()).unwrap();
         let mut cfg = config.load().unwrap().config;
         cfg.auth_dir = db.auth_dir();
-        let rt = std::sync::Arc::new(crate::testing::runtime_with_db(
+        let rt = crate::testing::management_runtime_with_db(
             cfg,
             Vec::new(),
-            ck_exec::Executors {
-                claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
+            ck_provider::executors::Executors {
+                claude: ck_provider::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
                 codex: Default::default(),
                 devices: Default::default(),
                 openai: Default::default(),
                 google: Default::default(),
             },
             db.clone(),
-        ));
+        );
         let state = Management::new(rt, config);
         // The purge task holds the only extra weak reference that ends with it.
         let running = std::sync::Arc::weak_count(&state);
@@ -524,18 +525,18 @@ mod tests {
         let db = crate::store::credential_store::CredentialDb::initialize(config.clone()).unwrap();
         let mut cfg = config.load().unwrap().config;
         cfg.auth_dir = db.auth_dir();
-        let rt = std::sync::Arc::new(crate::testing::runtime_with_db(
+        let rt = crate::testing::management_runtime_with_db(
             cfg,
             Vec::new(),
-            ck_exec::Executors {
-                claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
+            ck_provider::executors::Executors {
+                claude: ck_provider::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
                 codex: Default::default(),
                 devices: Default::default(),
                 openai: Default::default(),
                 google: Default::default(),
             },
             db.clone(),
-        ));
+        );
         let call = |state: &std::sync::Arc<Management>, method: &str, uri: &str, key: Option<&str>| {
             let mut request = axum::http::Request::builder().method(method).uri(uri);
             if let Some(key) = key {

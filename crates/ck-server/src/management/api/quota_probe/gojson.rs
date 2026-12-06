@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/quota_probe/gojson.rs
 //! Go `encoding/json` for the quota probe's normalized quota and the `quota/fetch`
 //! request body.
 //!
@@ -140,7 +141,7 @@ impl<'a> ObjWriter<'a> {
             self.out.push(b',');
         }
         self.first = false;
-        ck_wire::json::marshal_str(self.out, name.as_bytes(), true);
+        ck_provider::json::marshal_str(self.out, name.as_bytes(), true);
         self.out.push(b':');
     }
 
@@ -277,7 +278,7 @@ pub(crate) fn decode_field_value<T: GoJson>(
 impl GoJson for String {
     const GO_TYPE: &'static str = "string";
     fn encode(&self, out: &mut Vec<u8>) {
-        ck_wire::json::marshal_str(out, self.as_bytes(), true);
+        ck_provider::json::marshal_str(out, self.as_bytes(), true);
     }
     fn decode_value(v: &Node) -> Result<Self, DecodeError> {
         match v {
@@ -340,7 +341,7 @@ impl GoJson for f64 {
     fn encode(&self, out: &mut Vec<u8>) {
         // json.Marshal rejects NaN and Inf; the host never produces them.
         out.extend_from_slice(
-            ck_wire::json::json_float(*self)
+            ck_provider::json::json_float(*self)
                 .unwrap_or_else(|| "0".into())
                 .as_bytes(),
         );

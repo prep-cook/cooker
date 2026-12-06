@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/anthropic_codec.rs
 #[path = "anthropic/history.rs"]
 mod history;
 
@@ -22,175 +23,26 @@ mod policy;
 #[path = "anthropic/compaction.rs"]
 mod compaction;
 
-// Test-only inclusion until the framework owner declares the production module.
-#[path = "../src/anthropic/mod.rs"]
-pub mod anthropic;
-// Shared by every boundary codec; this protocol uses a subset.
-#[allow(dead_code)]
-#[path = "../src/boundary.rs"]
-pub mod boundary;
-#[path = "../src/codec/mod.rs"]
-pub mod codec;
+#[path = "anthropic_codec/harness.rs"]
+mod harness;
+
 #[path = "semantic/mod.rs"]
 mod semantic;
 
+use ck_provider::codec;
+use ck_translate::anthropic;
 use codec::{
     BodyMode, Operation, RequestEgress, RequestIngress, ResponseEgress, ResponseIngress,
     event::{Direction, Identity, LocalId},
+};
+use harness::{
+    assert_invalid_input, bytes, events, identity, request, request_fragmented, response, response_with_diagnostic,
+    sse, stream,
 };
 use semantic::Mapped;
 use serde_json::{Value, json};
 use std::task::Poll;
 
-fn identity(direction: Direction) -> Identity {
-    Identity {
-        request_id: LocalId::new("request").unwrap(),
-        stream_id: LocalId::new("stream").unwrap(),
-        attempt: 1,
-        direction,
-    }
-}
-fn bytes(lease: &ck_stream::ScratchLease) -> Vec<u8> {
-    let mut out = Vec::new();
-    while out.len() < lease.len() {
-        out.extend_from_slice(lease.chunk(out.len()).unwrap());
-    }
-    out
-}
-fn events(raw: &[u8]) -> Vec<Value> {
-    std::str::from_utf8(raw)
-        .unwrap()
-        .lines()
-        .filter_map(|line| line.strip_prefix("data: "))
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect()
-}
-/// Asserts that the last event is the boundary error the Chat codec also emits.
-fn assert_invalid_input(raw: &[u8], scope: &str) {
-    let error = events(raw).pop().unwrap();
-    assert_eq!(error["code"], "stream.invalid_input");
-    assert_eq!(error["status"], if scope == "client" { 400 } else { 502 });
-    assert_eq!(error["message"], "Invalid boundary input");
-    assert_eq!(error["scope"], scope);
-}
-fn request(input: &[u8], operation: Operation) -> (Value, Vec<Value>) {
-    let whole = request_fragmented(input, operation, input.len());
-    let fragmented = request_fragmented(input, operation, 7);
-    assert_eq!(whole.0, fragmented.0);
-    fragmented
-}
-fn request_fragmented(input: &[u8], operation: Operation, fragment: usize) -> (Value, Vec<Value>) {
-    let mut mapped = Mapped::new();
-    let mut ingress = anthropic::request::Ingress::new(
-        &mut mapped.writer,
-        &mapped.store,
-        identity(Direction::Request),
-        operation,
-        1024 * 1024,
-    )
-    .unwrap();
-    for chunk in input.chunks(fragment) {
-        ingress.advance(&mut mapped.writer, chunk).unwrap();
-    }
-    let ready = ingress
-        .finish(&mut mapped.writer, &anthropic::request::AnthropicCapability::default())
-        .unwrap();
-    let output = anthropic::request::Egress {
-        destination: "anthropic",
-        upstream_stream: operation == Operation::Generate,
-        default_max_tokens: None,
-    }
-    .encode(&ready, &mut mapped.writer)
-    .unwrap();
-    (
-        serde_json::from_slice(&bytes(&output)).unwrap(),
-        events(&mapped.output(&mapped.writer)),
-    )
-}
-fn response(
-    input: &[u8],
-    upstream: BodyMode,
-    downstream: BodyMode,
-    operation: Operation,
-    fragment: usize,
-) -> (Vec<u8>, Vec<Value>) {
-    response_with_diagnostic(input, upstream, downstream, operation, fragment, |_| {})
-}
-fn response_with_diagnostic(
-    input: &[u8],
-    upstream: BodyMode,
-    downstream: BodyMode,
-    operation: Operation,
-    fragment: usize,
-    diagnostic: fn(anthropic::egress::Diagnostic),
-) -> (Vec<u8>, Vec<Value>) {
-    let mut mapped = Mapped::new();
-    let mut reader = mapped.store.reader(mapped.writer.id(), 0).unwrap();
-    let mut ingress = anthropic::response::Ingress::new(
-        &mut mapped.writer,
-        identity(Direction::Response),
-        operation,
-        upstream,
-        1024 * 1024,
-    )
-    .unwrap();
-    let mut egress = anthropic::egress::Egress::new(
-        &mut mapped.writer,
-        identity(Direction::Response),
-        operation,
-        downstream,
-        diagnostic,
-    )
-    .unwrap();
-    let mut output = Vec::new();
-    for chunk in input.chunks(fragment) {
-        ingress.advance(&mut mapped.writer, chunk).unwrap();
-        while let Poll::Ready(Some(ck_stream::Read::Record(lease))) = reader.try_next() {
-            egress
-                .advance(&mut mapped.writer, lease, |part| {
-                    output.extend_from_slice(&bytes(&part));
-                    Ok(())
-                })
-                .unwrap();
-        }
-    }
-    ingress.finish(&mut mapped.writer).unwrap();
-    while let Poll::Ready(Some(ck_stream::Read::Record(lease))) = reader.try_next() {
-        egress
-            .advance(&mut mapped.writer, lease, |part| {
-                output.extend_from_slice(&bytes(&part));
-                Ok(())
-            })
-            .unwrap();
-    }
-    egress.finish().unwrap();
-    (output, events(&mapped.output(&mapped.writer)))
-}
-fn sse(rows: &[Value]) -> Vec<u8> {
-    let mut out = String::new();
-    for row in rows {
-        out.push_str(&format!("event: {}\ndata: {}\n\n", row["type"].as_str().unwrap(), row));
-    }
-    out.into_bytes()
-}
-fn stream() -> Vec<Value> {
-    vec![
-        json!({"type":"message_start","message":{"id":"msg_a","model":"claude","role":"assistant","content":[],"usage":{"input_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":7,"output_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":4,"ephemeral_1h_input_tokens":3}}}}),
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"consider"}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"signed/"}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"\nopaque=="}}),
-        json!({"type":"content_block_stop","index":0}),
-        json!({"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"redacted=="}}),
-        json!({"type":"content_block_stop","index":1}),
-        json!({"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"call-A","name":"lookup","input":{}}}),
-        json!({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"q\":"}}),
-        json!({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"\"值\"}"}}),
-        json!({"type":"content_block_stop","index":2}),
-        json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":9}}),
-        json!({"type":"message_stop"}),
-    ]
-}
 #[test]
 fn signed_history_tools_sampling_cache_and_unknowns_roundtrip() {
     let input = json!({"model":"m","max_tokens":100,"temperature":0.1,"top_p":0.9,"top_k":42,"system":[{"type":"text","text":"system","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"reason","signature":"a\n/=="},{"type":"tool_use","id":"c","name":"f","input":{"nested":[null,0]}},{"type":"text","text":"after"},{"type":"redacted_thinking","data":"secret=="}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":"ok","is_error":false}]}],"tools":[{"name":"f","input_schema":{"type":"object","extra":[null,0]}}],"vendor":{"nested":[null,0]},"x_ck":{"attempt":999}});
@@ -240,7 +92,7 @@ fn response_signatures_tools_and_ttl_survive_every_delivery_mode() {
 #[test]
 fn tool_arguments_publish_before_block_stop() {
     let mut mapped = Mapped::new();
-    let mut ingress = anthropic::response::Ingress::new(
+    let mut ingress = ck_provider::codec::anthropic::response::Ingress::new(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Generate,
@@ -298,7 +150,7 @@ fn count_tokens_is_not_generation_usage_and_compact_is_unsupported() {
         Err(codec::Error::Unsupported)
     ));
     assert!(matches!(
-        anthropic::response::Ingress::new(
+        ck_provider::codec::anthropic::response::Ingress::new(
             &mut mapped.writer,
             identity(Direction::Response),
             Operation::CountTokens,
@@ -349,7 +201,7 @@ fn malformed_truncated_and_post_terminal_responses_never_gain_success() {
         b"data: \xff\n\n".to_vec(),
     ] {
         let mut mapped = Mapped::new();
-        let mut ingress = anthropic::response::Ingress::new(
+        let mut ingress = ck_provider::codec::anthropic::response::Ingress::new(
             &mut mapped.writer,
             identity(Direction::Response),
             Operation::Generate,
@@ -385,7 +237,10 @@ fn invalid_late_request_and_foreign_replay_cannot_cross_fence() {
         assert!(
             result.is_err()
                 || ingress
-                    .finish(&mut mapped.writer, &anthropic::request::AnthropicCapability::default())
+                    .finish(
+                        &mut mapped.writer,
+                        &ck_provider::codec::anthropic::request::AnthropicCapability::default()
+                    )
                     .is_err()
         );
         let raw = mapped.output(&mapped.writer);
@@ -587,5 +442,135 @@ fn native_stop_sequences_survive_every_delivery_mode() {
                 assert_eq!(finish.get("stop_sequence"), Some(&sequence));
             }
         }
+    }
+}
+/// The last canonical usage snapshot of `rows` streamed through the ingress.
+fn final_usage(rows: &[Value]) -> Value {
+    let (_, canonical) = response(
+        &sse(rows),
+        BodyMode::Streaming,
+        BodyMode::Buffered,
+        Operation::Generate,
+        7,
+    );
+    canonical.iter().rev().find_map(|v| v.get("usage")).unwrap().clone()
+}
+#[test]
+fn a_later_zero_never_erases_a_count_reported_earlier() {
+    // 546ca49d `observe_merged`: per count, a later 0 keeps an earlier positive value.
+    let mut rows = stream();
+    rows[0]["message"]["usage"] = json!({"input_tokens":5,"output_tokens":1,"cache_read_input_tokens":3,
+        "cache_creation_input_tokens":2,"cache_creation":{"ephemeral_5m_input_tokens":2},
+        "output_tokens_details":{"thinking_tokens":4}});
+    rows[12]["usage"] = json!({"input_tokens":0,"output_tokens":7,"cache_read_input_tokens":0,
+        "cache_creation_input_tokens":0,"output_tokens_details":{"thinking_tokens":0}});
+    let usage = final_usage(&rows);
+    assert_eq!(usage["input_uncached_tokens"], 5);
+    assert_eq!(usage["cache_read_tokens"], 3);
+    assert_eq!(usage["cache_write_tokens"], 2);
+    assert_eq!(usage["input_tokens"], 10);
+    assert_eq!(usage["output_tokens"], 7);
+    assert_eq!(usage["reasoning_tokens"], 4);
+    assert_eq!(usage["total_tokens"], 17);
+    // The TTL split the update leaves out stays; the native usage is what the upstream sent.
+    assert_eq!(usage["cache_write_by_ttl"], json!({"300": 2}));
+    assert_eq!(usage["native"]["value"]["input_tokens"], 0);
+    // A TTL split the update states, even 0, is taken as stated (`cache_creation_5m.or(..)`).
+    rows[12]["usage"]["cache_creation"] = json!({"ephemeral_5m_input_tokens":0});
+    assert_eq!(final_usage(&rows)["cache_write_by_ttl"], json!({"300": 0}));
+    // A later positive count still replaces the earlier one.
+    rows[12]["usage"]["input_tokens"] = json!(6);
+    assert_eq!(final_usage(&rows)["input_uncached_tokens"], 6);
+}
+#[test]
+fn first_party_streams_report_the_same_counts_under_the_merge() {
+    // Anthropic's own streams repeat cumulative counts, so keeping earlier positives changes
+    // nothing: the final snapshot is the last `message_delta`'s counts.
+    for capture in [
+        include_str!("fixtures/live/a1b_chat_stream.sse"),
+        include_str!("fixtures/live/a2_tools_t1_stream.sse"),
+        include_str!("fixtures/live/b3_think_stream.sse"),
+    ] {
+        let (_, canonical) = response(
+            capture.as_bytes(),
+            BodyMode::Streaming,
+            BodyMode::Buffered,
+            Operation::Generate,
+            11,
+        );
+        let usage = canonical.iter().rev().find_map(|v| v.get("usage")).unwrap();
+        let last: Value = capture
+            .lines()
+            .rev()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str::<Value>(data).unwrap())
+            .find(|row| row["type"] == "message_delta")
+            .unwrap()["usage"]
+            .clone();
+        let count = |key: &str| last[key].as_u64().unwrap();
+        let input = count("input_tokens") + count("cache_read_input_tokens") + count("cache_creation_input_tokens");
+        assert_eq!(usage["input_tokens"], input);
+        assert_eq!(usage["output_tokens"], count("output_tokens"));
+        assert_eq!(usage["total_tokens"], input + count("output_tokens"));
+    }
+}
+#[test]
+fn message_stop_without_a_stop_reason_completes_the_message() {
+    // The old route relayed such a stream as complete; no usage is made up for it.
+    let mut rows = stream();
+    rows.remove(12);
+    rows[0]["message"].as_object_mut().unwrap().remove("usage");
+    let (output, canonical) = response(
+        &sse(&rows),
+        BodyMode::Streaming,
+        BodyMode::Buffered,
+        Operation::Generate,
+        5,
+    );
+    let body: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(body["stop_reason"], "end_turn");
+    assert_eq!(body["content"].as_array().unwrap().len(), 3);
+    assert!(canonical.iter().all(|v| v.get("usage").is_none()));
+    let finish = canonical
+        .iter()
+        .find(|v| v["choices"][0]["finish_reason"].is_string())
+        .unwrap();
+    assert_eq!(finish["choices"][0]["finish_reason"], "stop");
+    assert!(finish["x_ck"].get("native_finish_reason").is_none());
+    // A `message_delta` without a stop reason changes nothing; an open block still cuts it.
+    let mut late = rows.clone();
+    late.insert(
+        12,
+        json!({"type":"message_delta","delta":{},"usage":{"output_tokens":3}}),
+    );
+    let (output, _) = response(
+        &sse(&late),
+        BodyMode::Streaming,
+        BodyMode::Buffered,
+        Operation::Generate,
+        5,
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output).unwrap()["stop_reason"],
+        "end_turn"
+    );
+    let mut open = rows.clone();
+    open.remove(11);
+    // Without a `message_start` (only a heartbeat before it) there is no message to complete.
+    let unstarted = vec![json!({"type":"ping"}), json!({"type":"message_stop"})];
+    for cut in [open, unstarted] {
+        let mut mapped = Mapped::new();
+        let mut ingress = ck_provider::codec::anthropic::response::Ingress::new(
+            &mut mapped.writer,
+            identity(Direction::Response),
+            Operation::Generate,
+            BodyMode::Streaming,
+            1024 * 1024,
+        )
+        .unwrap();
+        let result = ingress
+            .advance(&mut mapped.writer, &sse(&cut))
+            .and_then(|()| ingress.finish(&mut mapped.writer));
+        assert!(matches!(result, Err(codec::Error::Truncated)), "{result:?}");
     }
 }

@@ -1,8 +1,9 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/responses/opaque.rs
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ck_stream::{ScratchLease, Writer};
 
-use crate::codec::{
+use ck_provider::codec::{
     Error, Result,
     document::{Document, Name, Value},
     encode::{self, Encoder},

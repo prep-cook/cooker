@@ -1,9 +1,10 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/quota_probe/http.rs
 //! The errors Go's `http.Client.Do` reports for a probe request: refused before
 //! dialing, failed in transport, or failed while reading the body.
 
-use ck_exec::proxy::SendError;
-use ck_exec::xai_url::{self as go_url, GoUrl};
-use ck_wire::gostr::quote;
+use ck_provider::gostr::quote;
+use ck_provider::proxy::SendError;
+use ck_provider::xai_url::{self as go_url, GoUrl};
 
 use super::gojson::Header;
 
@@ -29,15 +30,15 @@ pub(super) fn go_preflight(url: &str, parsed: &GoUrl, headers: &Header) -> Resul
 }
 
 /// The `*url.Error` text for a request Go's client refused: `Get "url": cause`. The
-/// URL is redacted ([`ck_wire::redact::url`]) where Go masks only a password: a probe
+/// URL is redacted ([`ck_provider::redact::url`]) where Go masks only a password: a probe
 /// URL carries the credential's token after `$TOKEN$` substitution. A URL in the cause
 /// (wreq's `for uri (...)`) is redacted too.
 pub(super) fn go_url_error_text(method: &str, url: &str, cause: &str) -> String {
     format!(
         "{} {}: {}",
         url_error_op(method),
-        quote(ck_wire::redact::url(url)),
-        ck_wire::redact::urls_in(cause)
+        quote(ck_provider::redact::url(url)),
+        ck_provider::redact::urls_in(cause)
     )
 }
 

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/responses/egress/reasoning.rs
 //! Reasoning items split out of the message items of sources without native items.
 use super::*;
 

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/metadata.rs
 use super::*;
 
 /// A request carrying `rounds` tool rounds, each a reasoning item, a function call and its
@@ -37,9 +38,12 @@ pub(super) fn fits(rounds: usize, budget: usize) -> bool {
     .unwrap();
     let passed = ingress.advance(&mut writer, &body).is_ok()
         && ingress
-            .finish(&mut writer, &responses::request::ResponsesCapability)
+            .finish(
+                &mut writer,
+                &ck_provider::codec::responses::request::ResponsesCapability,
+            )
             .and_then(|ready| {
-                let egress = responses::request::Egress {
+                let egress = ck_provider::codec::responses::request::Egress {
                     destination: "responses",
                     upstream_stream: false,
                 };

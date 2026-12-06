@@ -1,7 +1,8 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/gemini/request_names.rs
 //! Gemini's REST API reads each proto field under its JSON name (`thinkingBudget`) or its proto
 //! name (`thinking_budget`), and google-genai sends both. Ingress gives every member it maps the
 //! JSON name, so later stages and the other protocols' encoders read one spelling.
-use crate::codec::{
+use ck_provider::codec::{
     Error, Result,
     document::{Document, Name, Value},
 };

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/request_wire.rs
 //! Chat request ingress and upstream egress: native semantics, legacy spelling, image
 //! extensions, terminals and incremental publication.
 use super::*;

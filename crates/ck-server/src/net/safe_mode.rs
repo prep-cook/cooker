@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/net/safe_mode.rs.
 //! Template-key startup guard (Go cmd/server/main.go and server_middleware.go).
 use std::sync::Arc;
 
@@ -60,7 +61,7 @@ async fn guard(State(rt): State<Arc<Runtime>>, request: Request, next: Next) -> 
     if keys.is_empty() {
         return next.run(request).await;
     }
-    let path = crate::management::api::percent_decode(request.uri().path());
+    let path = crate::http::percent_decode(request.uri().path());
     if path == "/management.html"
         && crate::net::access::query_get(request.uri().query().unwrap_or_default(), "safe-mode").as_deref()
             == Some(b"configure")
@@ -120,26 +121,20 @@ mod tests {
         for startup in [false, true] {
             let config = |enabled| {
                 let key = if enabled { "your-api-key-2" } else { "not-a-template" };
-                ck_core::config::Config::parse(&format!("access:\n  api-keys: [{key}]\n")).unwrap()
+                format!("access:\n  api-keys: [{key}]\n")
             };
-            let rt = Arc::new(crate::testing::runtime(
-                config(startup),
-                Vec::new(),
-                ck_exec::Executors {
-                    claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
-                    codex: Default::default(),
-                    devices: Default::default(),
-                    openai: Default::default(),
-                    google: Default::default(),
-                },
-            ));
+            let streams = ck_stream::Store::open(ck_stream::Config::new(dir.join(startup.to_string()))).unwrap();
+            let rt = crate::testing::runtime_with_streams(&config(startup), streams).await;
             let app = axum::Router::new().fallback(|| async { "normal" });
             let mut app = router(&rt, app).layer(axum::middleware::from_fn(crate::management::api::cors));
             for active in [true, false, true] {
-                rt.publish_config(config(active));
+                let mut cfg = ck_config::Config::parse(&config(active)).unwrap();
+                cfg.auth_dir = rt.config().auth_dir.clone();
+                assert!(rt.publish_config(cfg));
                 for (method, path, blocked, html) in [
                     ("POST", "/v1", true, false),
                     ("GET", "/v1/models", true, false),
+                    ("GET", "/%761/models", true, false),
                     ("DELETE", "/v1beta/models", true, false),
                     ("PUT", "/openai/v1/test", true, false),
                     ("GET", "/backend-api/codex", true, false),
@@ -180,6 +175,10 @@ mod tests {
                         response.headers().get("cache-control").map(|v| v.to_str().unwrap()),
                         (enabled && html).then_some("no-store")
                     );
+                    if enabled && html && method == "HEAD" {
+                        // Axum strips a HEAD body after setting its Content-Length.
+                        assert_eq!(response.headers().get(header::CONTENT_LENGTH).unwrap(), "0");
+                    }
                     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
                     if enabled && html && method != "HEAD" {
                         assert_eq!(bytes, warning(&["your-api-key-2"]));
@@ -189,6 +188,8 @@ mod tests {
                     }
                 }
             }
+            drop(app);
+            rt.finish_shutdown().await.unwrap();
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

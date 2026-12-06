@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/logs.rs
 //! `/observability/logs*` (Go internal/api/handlers/management/logs.go): the
 //! application log (`main.log` and its rotations) with Go's incremental cursor, and
 //! the request and error request logs.
@@ -779,7 +780,7 @@ pub(crate) async fn error_logs(State(state): State<Arc<Management>>) -> Response
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with("error-") || !name.ends_with(".log") {
+        if !name.starts_with("error-") || name.starts_with("error-obs1-") || !name.ends_with(".log") {
             continue;
         }
         match entry.metadata() {
@@ -951,7 +952,7 @@ pub(crate) async fn download_error_log(
     if name.is_empty() || name.contains(['/', '\\']) {
         return fail(StatusCode::BAD_REQUEST, "invalid log file name");
     }
-    if !name.starts_with("error-") || !name.ends_with(".log") {
+    if !name.starts_with("error-") || name.starts_with("error-obs1-") || !name.ends_with(".log") {
         return fail(StatusCode::NOT_FOUND, "log file not found");
     }
     serve_log(&state.log_dir, &name)
@@ -1031,6 +1032,26 @@ pub(crate) async fn request_log(State(state): State<Arc<Management>>, UrlPath(id
     if id.contains(['/', '\\']) {
         return fail(StatusCode::BAD_REQUEST, "invalid request ID");
     }
+    match state.rt.observation.get().map(|owner| owner.read(&id)) {
+        Some(Ok(Some((name, data)))) => {
+            let mut response = (StatusCode::OK, data).into_response();
+            response
+                .headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-ndjson"));
+            response.headers_mut().insert(
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")).unwrap(),
+            );
+            return response;
+        }
+        None | Some(Err(_)) => {
+            return fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "request observation retention unavailable",
+            );
+        }
+        Some(Ok(None)) => (),
+    }
     let entries = match std::fs::read_dir(&state.log_dir) {
         Ok(e) => e,
         Err(e) if not_found(&e) => return fail(StatusCode::NOT_FOUND, "log directory not found"),
@@ -1056,7 +1077,7 @@ pub(crate) async fn request_log(State(state): State<Arc<Management>>, UrlPath(id
                 e.metadata().ok().map(|m| mod_nanos(&m)),
             )
         })
-        .filter(|(n, _)| n.ends_with(&suffix))
+        .filter(|(n, _)| !n.starts_with("obs1-") && !n.starts_with("error-obs1-") && n.ends_with(&suffix))
         .collect();
     names.sort_by(|a, b| a.0.cmp(&b.0));
     let mut matched: Option<(String, i64)> = None;

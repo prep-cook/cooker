@@ -1,13 +1,14 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/anthropic/policy.rs
 //! Request policy between Chat and Anthropic: owner rulings of 2026-11-15 and the B1/B4 fixes.
-use crate::anthropic::request::AnthropicCapability;
 use crate::codec::event::Direction;
 use crate::{Mapped, Operation, RequestEgress, RequestIngress, Value, anthropic, bytes, codec, identity, json};
+use ck_provider::codec::anthropic::request::AnthropicCapability;
 
 /// Encodes a Chat request for a Chat upstream, or for an Anthropic one with `anthropic`'s
 /// capability; returns the fence error.
 fn from_chat(input: &Value, anthropic: Option<AnthropicCapability>) -> codec::Result<Value> {
     let mut mapped = Mapped::new();
-    let mut ingress = codec::chat::request::Ingress::new(
+    let mut ingress = ck_translate::chat::request::Ingress::new(
         &mut mapped.writer,
         &mapped.store,
         identity(Direction::Request),
@@ -29,7 +30,7 @@ fn from_chat(input: &Value, anthropic: Option<AnthropicCapability>) -> codec::Re
         }
         Some(capability) => {
             let ready = ingress.finish(&mut mapped.writer, &capability)?;
-            anthropic::request::Egress {
+            ck_provider::codec::anthropic::request::Egress {
                 destination: "anthropic",
                 upstream_stream: false,
                 default_max_tokens: capability.default_max_tokens,
@@ -288,7 +289,7 @@ fn anthropic_to_anthropic(input: &Value) -> codec::Result<Value> {
         .advance(&mut mapped.writer, &serde_json::to_vec(input).unwrap())
         .unwrap();
     let ready = ingress.finish(&mut mapped.writer, &AnthropicCapability::default())?;
-    let output = anthropic::request::Egress {
+    let output = ck_provider::codec::anthropic::request::Egress {
         destination: "anthropic",
         upstream_stream: false,
         default_max_tokens: None,

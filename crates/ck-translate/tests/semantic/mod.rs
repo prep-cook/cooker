@@ -1,7 +1,8 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/mod.rs
 use std::task::Poll;
 
+use ck_provider::codec::{Result, source::Source};
 use ck_stream::{Config, Read, Store, Writer};
-use ck_translate::codec::{Result, source::Source};
 
 /// Real mapped inputs for every protocol's semantic tests. Payload copies belong
 /// only in assertions; production codecs receive the same lease-backed Source.

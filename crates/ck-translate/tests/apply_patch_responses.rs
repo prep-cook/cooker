@@ -1,9 +1,10 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/apply_patch_responses.rs
 //! Replays Go-generated apply_patch Responses bridge vectors
 //! (tests/fixtures/apply_patch_responses.json, from tests/reference/apply_patch.go):
 //! every op's payloads and error text must match Go byte for byte.
-use ck_core::format::Format;
-use ck_translate::apply_patch_responses::{Bridge, State, normalize_executor_request, normalize_request};
-use ck_translate::{ResponseCtx, codex_responses_non_stream_with_bridge, pair};
+use ck_provider::format::Format;
+use ck_provider::xlate::apply_patch_responses::{Bridge, State, normalize_executor_request, normalize_request};
+use ck_provider::xlate::{ResponseCtx, codex_responses_non_stream_with_bridge, pair};
 use serde_json::Value;
 
 /// The generator stores each byte as one rune.
@@ -89,47 +90,50 @@ fn run(s: &Value) -> (Vec<Got>, Option<String>) {
             }
             (results, None)
         }
-        "codex_stream" | "codex_non_stream" => {
-            let (original, translated) = (bytes(&s["original"]), bytes(&s["declarations"]));
-            let ctx = ResponseCtx {
-                model: s["model"].as_str().unwrap(),
-                original_request: &original,
-                translated_request: &translated,
-                tool_search: false,
-            };
-            let bridged = s["bridged"].as_bool().unwrap_or(false);
-            let codex = pair(Format::OpenAIResponse, Format::Codex).unwrap();
-            if kind == "codex_stream" {
-                let mut go = ck_translate::codex_responses_go_stream_with_bridge(
-                    &ctx,
-                    bridged.then(|| Bridge::new(&bytes(&s["request"]))),
-                );
-                for op in ops {
-                    results.push((go.line(&bytes(&op["in"])).unwrap(), None));
-                }
-                let failed = go.tool_input_failed();
-                return (results, failed.then(|| "<failed>".to_owned()));
-            }
-            let mut bridge = Bridge::new(&bytes(&s["request"]));
-            for op in ops {
-                let body = bytes(&op["in"]);
-                let out = if bridged {
-                    codex_responses_non_stream_with_bridge(&ctx, &body, &mut bridge)
-                } else {
-                    (codex.non_stream)(&ctx, &body)
-                };
-                results.push(match out {
-                    Ok(out) => (vec![out], None),
-                    Err(e) => {
-                        assert_eq!(e.0, ck_translate::APPLY_PATCH_UPSTREAM_ERROR);
-                        (vec![], None)
-                    }
-                });
-            }
-            (results, bridge.tool_input_error().map(str::to_owned))
-        }
+        "codex_stream" | "codex_non_stream" => run_codex(s, ops, kind == "codex_stream"),
         other => panic!("kind {other}"),
     }
+}
+
+fn run_codex(s: &Value, ops: &[Value], streaming: bool) -> (Vec<Got>, Option<String>) {
+    let mut results = vec![];
+    let (original, translated) = (bytes(&s["original"]), bytes(&s["declarations"]));
+    let ctx = ResponseCtx {
+        model: s["model"].as_str().unwrap(),
+        original_request: &original,
+        translated_request: &translated,
+        tool_search: false,
+    };
+    let bridged = s["bridged"].as_bool().unwrap_or(false);
+    let codex = pair(Format::OpenAIResponse, Format::Codex).unwrap();
+    if streaming {
+        let mut go = ck_provider::xlate::codex_responses_go_stream_with_bridge(
+            &ctx,
+            bridged.then(|| Bridge::new(&bytes(&s["request"]))),
+        );
+        for op in ops {
+            results.push((go.line(&bytes(&op["in"])).unwrap(), None));
+        }
+        let failed = go.tool_input_failed();
+        return (results, failed.then(|| "<failed>".to_owned()));
+    }
+    let mut bridge = Bridge::new(&bytes(&s["request"]));
+    for op in ops {
+        let body = bytes(&op["in"]);
+        let out = if bridged {
+            codex_responses_non_stream_with_bridge(&ctx, &body, &mut bridge)
+        } else {
+            (codex.non_stream)(&ctx, &body)
+        };
+        results.push(match out {
+            Ok(out) => (vec![out], None),
+            Err(e) => {
+                assert_eq!(e.0, ck_provider::xlate::APPLY_PATCH_UPSTREAM_ERROR);
+                (vec![], None)
+            }
+        });
+    }
+    (results, bridge.tool_input_error().map(str::to_owned))
 }
 
 #[test]

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/oauth.rs
 //! Management-started logins (Go auth_files_provider_oauth.go, oauth_sessions.go,
 //! oauth_callback.go, auth_files_oauth_callback.go, auth_files_v8.go):
 //! `GET /oauth/auth-url`, `GET /oauth/status`, `DELETE /oauth/session`,
@@ -7,7 +8,7 @@
 //! files in auth-dir; cooker keeps the callback with the pending session in
 //! memory, so nothing extra appears in the watched directory.
 
-use ck_core::gostr::GoStr;
+use ck_config::gostr::GoStr;
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -17,9 +18,9 @@ use std::time::{Duration, Instant, SystemTime};
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use ck_core::exec::ExecError;
-use ck_exec::login_store::{LoginSave, save_login};
-use ck_exec::proxy::Proxy;
+use ck_provider::exec::ExecError;
+use ck_provider::login_store::{LoginSave, save_login};
+use ck_provider::proxy::Proxy;
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 
@@ -457,11 +458,11 @@ pub(crate) async fn auth_url(State(state): State<Arc<Management>>, RawQuery(raw)
                 .into_iter()
                 .map(str::trim)
                 .find(|v| !v.is_empty())
-                .unwrap_or(ck_exec::kimi_auth::DOMAIN_COM)
+                .unwrap_or(ck_provider::kimi_auth::DOMAIN_COM)
                 .to_owned();
             start_kimi(state, domain).await
         }
-        "kimi-ai" => start_kimi(state, ck_exec::kimi_auth::DOMAIN_AI.to_owned()).await,
+        "kimi-ai" => start_kimi(state, ck_provider::kimi_auth::DOMAIN_AI.to_owned()).await,
         "meta" => start_meta(state).await,
         "xai" => start_xai(state).await,
         "devin" => start_devin(state).await,
@@ -493,7 +494,7 @@ async fn import_vertex(
     read: crate::http::body_limit::Read,
 ) -> Response {
     use super::multipart::Failed;
-    use ck_exec::vertex_auth::{UploadError, import_upload};
+    use ck_provider::vertex_auth::{UploadError, import_upload};
     let content_type = headers
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -803,7 +804,7 @@ async fn save_if_pending<T: Clone + Send + Sync + 'static>(
                 _ = state.stopping.cancelled() => break,
                 lock = state.rt.lock_codex_file(&busy) => {
                     let lock = lock.map_err(anyhow::Error::msg)?;
-                    ck_exec::codex_siwc_bind::unlock(&lock).map_err(anyhow::Error::msg)?;
+                    ck_provider::codex_siwc_bind::unlock(&lock).map_err(anyhow::Error::msg)?;
                 }
             }
         }
@@ -920,7 +921,7 @@ fn started(url: String, sid: String) -> Response {
 
 /// Go `RequestAnthropicToken`.
 async fn start_claude(state: Arc<Management>, webui: bool) -> Response {
-    use ck_exec::claude_login::ManagedLogin;
+    use ck_provider::claude_login::ManagedLogin;
     let login = match ManagedLogin::start() {
         Ok(l) => l,
         Err(_) => return fail(StatusCode::INTERNAL_SERVER_ERROR, "failed to generate PKCE codes"),
@@ -944,7 +945,7 @@ async fn start_claude(state: Arc<Management>, webui: bool) -> Response {
             }
             let exchanged = match &worker.login_base {
                 Some(base) => {
-                    let oauth = ck_exec::oauth::OAuth::with_endpoints(
+                    let oauth = ck_provider::oauth::OAuth::with_endpoints(
                         login_client(&worker),
                         &format!("{base}/v1/oauth/token"),
                         &format!("{base}/api/oauth/profile"),
@@ -979,8 +980,8 @@ async fn start_claude(state: Arc<Management>, webui: bool) -> Response {
 
 /// Go `RequestCodexToken`.
 async fn start_codex(state: Arc<Management>, webui: bool) -> Response {
-    use ck_exec::codex_oauth::{CodexOAuth, authorize_url, redirect_uri, write_login};
-    let Ok((verifier, challenge)) = ck_exec::oauth::pkce() else {
+    use ck_provider::codex_oauth::{CodexOAuth, authorize_url, redirect_uri, write_login};
+    let Ok((verifier, challenge)) = ck_provider::oauth::pkce() else {
         return fail(StatusCode::INTERNAL_SERVER_ERROR, "failed to generate PKCE codes");
     };
     let Some(sid) = random_state() else {
@@ -1046,7 +1047,9 @@ async fn start_codex(state: Arc<Management>, webui: bool) -> Response {
 /// Go `RequestAntigravityToken`: reuse the CLI exchange and storage, but unlike
 /// `CompleteAntigravityOAuth`, a project discovery failure does not fail the login.
 async fn start_antigravity(state: Arc<Management>, webui: bool) -> Response {
-    use ck_exec::antigravity_auth::{DEFAULT_CALLBACK_PORT, OAuth, auth_url, build_auth, redirect_uri, write_login};
+    use ck_provider::antigravity_auth::{
+        DEFAULT_CALLBACK_PORT, OAuth, auth_url, build_auth, redirect_uri, write_login,
+    };
     let Some(sid) = random_state() else {
         return fail(StatusCode::INTERNAL_SERVER_ERROR, "failed to generate state parameter");
     };
@@ -1177,7 +1180,7 @@ async fn wait_for_callback(state: &Management, sid: &str, provider: &str, bad_re
 /// Go `RequestDevinToken`: PKCE login whose callback reaches the main listener's
 /// `/callback` (Devin only accepts `http://127.0.0.1:<port>/callback`).
 async fn start_devin(state: Arc<Management>) -> Response {
-    use ck_exec::devin_auth::{DevinAuth, generate_pkce, save_record};
+    use ck_provider::devin_auth::{DevinAuth, generate_pkce, save_record};
     let port = state.rt.config().port;
     if port == 0 {
         return fail(StatusCode::INTERNAL_SERVER_ERROR, "callback server unavailable");
@@ -1241,7 +1244,7 @@ async fn start_devin(state: Arc<Management>) -> Response {
         let Some(record) = created else {
             return fail("Failed to create Devin authentication record");
         };
-        let write = |dir: PathBuf, record: ck_exec::devin_auth::AuthRecord, save: LoginSave| {
+        let write = |dir: PathBuf, record: ck_provider::devin_auth::AuthRecord, save: LoginSave| {
             let path = dir.join(&record.file_name);
             save_login(Some(&save), &[path], || save_record(&dir, &record))
         };
@@ -1288,7 +1291,7 @@ fn device_started(url: String, sid: String, user_code: &str, expires_in: Option<
 
 /// Go `requestKimiTokenWithDomain`.
 async fn start_kimi(state: Arc<Management>, domain: String) -> Response {
-    use ck_exec::kimi_auth::{DeviceFlow, is_ai_domain, login_record, write_login};
+    use ck_provider::kimi_auth::{DeviceFlow, is_ai_domain, login_record, write_login};
     let (provider, prefix) = if is_ai_domain(&domain) {
         ("kimi-ai", "kmi-ai")
     } else {
@@ -1334,7 +1337,7 @@ async fn start_kimi(state: Arc<Management>, domain: String) -> Response {
                 );
                 // Go records the requested domain as given.
                 record.metadata.insert("domain".into(), domain.clone().into());
-                let write = |dir: PathBuf, record: ck_exec::kimi_auth::LoginRecord, save: LoginSave| {
+                let write = |dir: PathBuf, record: ck_provider::kimi_auth::LoginRecord, save: LoginSave| {
                     let path = dir.join(&record.file_name);
                     save_login(Some(&save), &[path], || {
                         write_login(&dir, &record).map_err(|e| exec_text(&e))
@@ -1360,7 +1363,7 @@ async fn start_kimi(state: Arc<Management>, domain: String) -> Response {
 
 /// Go `RequestMetaToken`.
 async fn start_meta(state: Arc<Management>) -> Response {
-    use ck_exec::meta_auth::{MetaAuth, create_token_storage, save_login};
+    use ck_provider::meta_auth::{MetaAuth, create_token_storage, save_login};
     const MAX_POLL_SECONDS: i64 = 15 * 60;
     let sid = format!("meta-{}", unix_nanos());
     let mut auth = MetaAuth::new(login_client(&state));
@@ -1413,15 +1416,15 @@ async fn start_meta(state: Arc<Management>) -> Response {
     response
 }
 
-fn save_xai_login(dir: &std::path::Path, record: ck_exec::xai_auth::LoginRecord) -> Result<PathBuf, String> {
+fn save_xai_login(dir: &std::path::Path, record: ck_provider::xai_auth::LoginRecord) -> Result<PathBuf, String> {
     let path = dir.join(&record.file_name);
     let existing = match std::fs::read(&path) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.to_string()),
     };
-    let document = ck_exec::xai_auth::saved_document(record.metadata, existing.as_deref())?;
-    let text = ck_wire::json::GoValue::Object(document).encode_indented();
+    let document = ck_provider::xai_auth::saved_document(record.metadata, existing.as_deref())?;
+    let text = ck_provider::json::GoValue::Object(document).encode_indented();
     std::fs::create_dir_all(dir)
         .and_then(|()| super::auth_files::write_file(&path, &text))
         .map_err(|e| e.to_string())?;
@@ -1430,7 +1433,7 @@ fn save_xai_login(dir: &std::path::Path, record: ck_exec::xai_auth::LoginRecord)
 
 /// Go `RequestXAIToken`: device flow; the poller saves the credential file.
 async fn start_xai(state: Arc<Management>) -> Response {
-    use ck_exec::xai_auth::{LoginRecord, MAX_POLL_DURATION, XaiAuth, login_record};
+    use ck_provider::xai_auth::{LoginRecord, MAX_POLL_DURATION, XaiAuth, login_record};
     let sid = format!("xai-{}", unix_nanos());
     let mut auth = XaiAuth::new(login_client(&state));
     if let Some(base) = &state.login_base {
@@ -1811,7 +1814,7 @@ fn handle_callback(state: &Management, req: CallbackRequest) -> Response {
 
 /// `url.Parse(raw).RawQuery`, or `None` where Go's parser fails.
 fn redirect_query(raw: &str) -> Option<String> {
-    ck_core::config::go_url::parse(raw)?;
+    ck_config::go_url::parse(raw)?;
     let without_fragment = raw.split('#').next().unwrap_or_default();
     Some(
         without_fragment
@@ -1838,18 +1841,18 @@ mod tests {
         let db = crate::store::credential_store::CredentialDb::initialize(config.clone()).unwrap();
         let mut cfg = config.load().unwrap().config;
         cfg.auth_dir = db.auth_dir();
-        let rt = Arc::new(crate::testing::runtime_with_db(
+        let rt = crate::testing::management_runtime_with_db(
             cfg,
             Vec::new(),
-            ck_exec::Executors {
-                claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
+            ck_provider::executors::Executors {
+                claude: ck_provider::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
                 codex: Default::default(),
                 devices: Default::default(),
                 openai: Default::default(),
                 google: Default::default(),
             },
             db.clone(),
-        ));
+        );
         (root, Management::new(rt, config), db)
     }
 
@@ -1916,7 +1919,9 @@ mod tests {
             expected
         );
         assert!(state.oauth.get("shutdown-owned").unwrap().2);
-        state.rt.shutdown_codex_refreshes().await;
+        state.rt.begin_credential_shutdown();
+        state.rt.codex_refreshes.tasks.close();
+        state.rt.codex_refreshes.tasks.wait().await;
         drop(state);
         drop(db);
         assert!(!workspace.exists());
@@ -1937,6 +1942,7 @@ mod tests {
         assert!(
             state
                 .rt
+                .clone()
                 .finish_shutdown()
                 .await
                 .unwrap_err()
@@ -1981,7 +1987,7 @@ mod tests {
         let (root, state, db) = sqlite_state("provider-rollback");
         let fixture: Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../ck-exec/tests/fixtures/vertex_go.json"
+            "/../ck-provider/tests/fixtures/vertex_go.json"
         )))
         .unwrap();
         let key = fixture["import"][0]["input"].as_str().unwrap();
@@ -1989,7 +1995,7 @@ mod tests {
         let original = br#"{ "type":"vertex", "prefix":"team", "disabled":true }"#;
         db.save(&path, original).unwrap();
         std::fs::write(&path, br#"{"type":"vertex","prefix":"cache-edit","disabled":false}"#).unwrap();
-        let upload = ck_exec::vertex_auth::import_upload(&db.auth_dir(), key.as_bytes(), "").unwrap();
+        let upload = ck_provider::vertex_auth::import_upload(&db.auth_dir(), key.as_bytes(), "").unwrap();
         state.oauth.register("active", "vertex");
         let outcome = save_if_pending(
             &state,
@@ -2017,7 +2023,7 @@ mod tests {
 
         state.oauth.register("cancelled", "vertex");
         assert!(state.oauth.cancel("cancelled"));
-        let upload = ck_exec::vertex_auth::import_upload(&db.auth_dir(), key.as_bytes(), "").unwrap();
+        let upload = ck_provider::vertex_auth::import_upload(&db.auth_dir(), key.as_bytes(), "").unwrap();
         let outcome = save_if_pending(
             &state,
             "cancelled",
@@ -2048,7 +2054,7 @@ mod tests {
         db.save(&path, original).unwrap();
         state.publish((*state.rt.config()).clone(), None);
         state.oauth.register("missing-account", "anthropic");
-        let mut patch = ck_core::credential::MetadataPatch::default();
+        let mut patch = ck_provider::credential::MetadataPatch::default();
         patch.set.insert("access_token".into(), "discarded-login".into());
         patch.set.insert("email".into(), "".into());
         let outcome = save_if_pending(
@@ -2057,7 +2063,8 @@ mod tests {
             "anthropic",
             patch,
             |dir, patch, save| {
-                ck_exec::claude_login::ManagedLogin::save(&dir, patch, Some(&save)).map_err(|error| exec_text(&error))
+                ck_provider::claude_login::ManagedLogin::save(&dir, patch, Some(&save))
+                    .map_err(|error| exec_text(&error))
             },
             "Failed to save authentication tokens",
         )
@@ -2104,11 +2111,11 @@ mod tests {
         state.publish((*state.rt.config()).clone(), None);
         assert!(state.rt.store().get("xai-w.json").is_none());
         state.oauth.register("invalid-weight", "xai");
-        let record = ck_exec::xai_auth::LoginRecord {
+        let record = ck_provider::xai_auth::LoginRecord {
             file_name: "xai-w.json".into(),
             metadata: [
-                ("type".into(), ck_wire::json::GoValue::String("xai".into())),
-                ("access_token".into(), ck_wire::json::GoValue::String("R2".into())),
+                ("type".into(), ck_provider::json::GoValue::String("xai".into())),
+                ("access_token".into(), ck_provider::json::GoValue::String("R2".into())),
             ]
             .into(),
             label: "private test".into(),
@@ -2161,12 +2168,12 @@ mod tests {
         let unaffected = state.rt.store().get("xai-other.json").unwrap();
         assert!(!state.rt.store().tokens_rejected(&old));
         state.oauth.register("invalid-new-weight", "xai");
-        let record = ck_exec::xai_auth::LoginRecord {
+        let record = ck_provider::xai_auth::LoginRecord {
             file_name: "xai-w.json".into(),
             metadata: [
-                ("type".into(), ck_wire::json::GoValue::String("xai".into())),
-                ("access_token".into(), ck_wire::json::GoValue::String("R2".into())),
-                ("weight".into(), ck_wire::json::GoValue::Number("1000001".into())),
+                ("type".into(), ck_provider::json::GoValue::String("xai".into())),
+                ("access_token".into(), ck_provider::json::GoValue::String("R2".into())),
+                ("weight".into(), ck_provider::json::GoValue::Number("1000001".into())),
             ]
             .into(),
             label: "private test".into(),
@@ -2302,29 +2309,20 @@ mod tests {
             "D1 dispatch admission is not withheld by disposed D0"
         );
         let cfg = state.rt.config();
-        let lease = state
-            .rt
-            .lease_credential(
-                "codex.json",
-                crate::runtime::state::Selection::new("codex", "gpt-5"),
-                &cfg,
-                |credential| {
-                    let mut local = credential.clone();
-                    // Executor endpoints are attributes, not source metadata.
-                    local.attributes.insert("base_url".into(), base.clone());
-                    local.attributes.insert("proxy_url".into(), "direct".into());
-                    local
-                },
-            )
-            .await
+        let lease = crate::testing::select(&state.rt.control, state.rt.store(), "codex", "gpt-5", &[])
             .expect("D1 receives a real dispatch lease");
-        assert_eq!(lease.credential.attributes.get("base_url"), Some(&base));
+        assert_eq!(lease.credential().id, "codex.json");
+        assert_eq!(lease.credential().str("access_token"), Some("D1"));
+        let mut local = (**lease.credential()).clone();
+        // Executor endpoints are attributes, not source metadata.
+        local.attributes.insert("base_url".into(), base.clone());
+        local.attributes.insert("proxy_url".into(), "direct".into());
         assert!(base.starts_with("http://127.0.0.1:"));
         let body = bytes::Bytes::from_static(br#"{"model":"gpt-5","input":"private local mock"}"#);
-        let request = ck_core::exec::ExecRequest {
-            operation: ck_core::exec::Operation::Generate,
-            source_format: ck_core::format::Format::OpenAIResponse,
-            response_format: ck_core::format::Format::OpenAIResponse,
+        let request = ck_provider::exec::ExecRequest {
+            operation: ck_provider::exec::Operation::Generate,
+            source_format: ck_provider::format::Format::OpenAIResponse,
+            response_format: ck_provider::format::Format::OpenAIResponse,
             requested_model: "gpt-5".into(),
             model: "gpt-5".into(),
             original_body: body.clone(),
@@ -2338,18 +2336,13 @@ mod tests {
             resolved_model: None,
             usage: Default::default(),
             request_path: String::new(),
-            caller: ck_core::exec::Caller {
+            caller: ck_provider::exec::Caller {
                 principal: String::new(),
                 source: "authorization",
                 provider: String::new(),
             },
         };
-        let dispatch = state
-            .rt
-            .executors
-            .codex
-            .execute(&crate::testing::guarded(&lease.credential, &cfg), request, &cfg)
-            .await;
+        let dispatch = state.rt.executors.codex.execute(&local, request, &cfg).await;
         match dispatch {
             Err(error) => assert_eq!(
                 error.status,
@@ -2378,7 +2371,9 @@ mod tests {
         assert!(!session.2);
         assert!(!session.1.is_empty());
         // Dropping a dispatch lease can schedule owned cooldown persistence.
-        state.rt.shutdown_codex_refreshes().await;
+        state.rt.begin_credential_shutdown();
+        state.rt.codex_refreshes.tasks.close();
+        state.rt.codex_refreshes.tasks.wait().await;
         drop((state, db));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -2582,7 +2577,7 @@ mod tests {
         let other = db.auth_dir().join("other.json");
         let before = br#"{"type":"claude","access_token":"unrelated-fixture"}"#;
         db.save(&other, before).unwrap();
-        let document = ck_exec::codex_siwc_bind::lock_file(&other).unwrap();
+        let document = ck_provider::codex_siwc_bind::lock_file(&other).unwrap();
         let (first, busy) = busy_signal(&other);
         state.oauth.register("unrelated-lock", "vertex");
         let saving = tokio::spawn({
@@ -2635,7 +2630,12 @@ mod tests {
         // The repair probes documents in name order, so each wait meets the next lock.
         let held: Vec<_> = documents
             .iter()
-            .map(|(path, _)| (ck_exec::codex_siwc_bind::lock_file(path).unwrap(), busy_signal(path)))
+            .map(|(path, _)| {
+                (
+                    ck_provider::codex_siwc_bind::lock_file(path).unwrap(),
+                    busy_signal(path),
+                )
+            })
             .collect();
         state.oauth.register("busy-handoff", "vertex");
         let saving = tokio::spawn({
@@ -2670,7 +2670,7 @@ mod tests {
         let other = db.auth_dir().join("other.json");
         db.save(&other, br#"{"type":"claude","access_token":"shutdown-fixture"}"#)
             .unwrap();
-        let document = ck_exec::codex_siwc_bind::lock_file(&other).unwrap();
+        let document = ck_provider::codex_siwc_bind::lock_file(&other).unwrap();
         let (_busy, busy) = busy_signal(&other);
         state.oauth.register("shutdown-busy", "vertex");
         let worker = state.clone();
@@ -2694,7 +2694,9 @@ mod tests {
             "the stored login reported success"
         );
         drop(document);
-        state.rt.shutdown_codex_refreshes().await;
+        state.rt.begin_credential_shutdown();
+        state.rt.codex_refreshes.tasks.close();
+        state.rt.codex_refreshes.tasks.wait().await;
         drop(state);
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
@@ -2783,7 +2785,7 @@ mod tests {
         let (root, state, db) = sqlite_state("provider-lock-order");
         let path = db.auth_dir().join("vertex.json");
         db.save(&path, br#"{"type":"vertex","prefix":"before"}"#).unwrap();
-        let document = ck_exec::codex_siwc_bind::lock_file(&path).unwrap();
+        let document = ck_provider::codex_siwc_bind::lock_file(&path).unwrap();
         state.oauth.register("lock-order", "vertex");
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let started_tx = Arc::new(Mutex::new(Some(started_tx)));

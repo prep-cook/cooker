@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/realtime/schema.rs
 //! The documented control fields of Realtime client events, checked by the scan before a
 //! message is forwarded. Source: the client-events reference
 //! (<https://developers.openai.com/api/reference/resources/realtime/client-events>).

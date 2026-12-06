@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api.rs
 //! Management API: the `/admin/v1` config resources ([`admin`]) and the v8 routes for
 //! credentials, sign-ins and logs (plus the few v0 spellings the dashboard
 //! predates).
@@ -15,13 +16,12 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any, get};
 use axum::{Router, middleware};
-use ck_core::config::{Config, ConfigDocument, credentials};
-use ck_core::credential::{Credential, Source};
-use ck_wire::gostr::GoStr;
+use ck_config::{Config, ConfigDocument};
+use ck_provider::credential::{Credential, Source};
+use ck_provider::credentials;
 use serde_json::{Value, json};
 
 use crate::Runtime;
-use crate::scheduling::scheduler::{ErrorRule, Policy};
 use crate::store::config_store::{CommitError, Committed, ConfigStore};
 
 mod access;
@@ -44,7 +44,6 @@ mod session;
 mod siwc;
 mod streams_stats;
 pub use access::cors;
-pub(crate) use access::{Cors, cors_headers};
 
 pub struct Management {
     pub(crate) rt: Arc<Runtime>,
@@ -69,7 +68,7 @@ pub struct Management {
     /// `CreatedAt`/`UpdatedAt` for them; the store keeps no timestamps).
     pub(crate) runtime_seen: Mutex<std::collections::HashMap<String, auth_files::RuntimeSeen>>,
     /// Go net/http clients by proxy for `api-call`.
-    pub(crate) clients: ck_exec::proxy::GoClients,
+    pub(crate) clients: ck_provider::proxy::GoClients,
     pub(crate) latest_release_url: std::borrow::Cow<'static, str>,
     pub(crate) update_check_disabled: bool,
     // No task or expiry timer: allocated only after a successful, explicit check.
@@ -144,12 +143,11 @@ impl Management {
         self.work.wait().await;
     }
 
-    /// Go `managementRoutesEnabled`, for the RESP protocol on the main listener.
+    /// Source: crates/ck-server/src/management/api.rs@546ca49d (RESP access).
     pub(crate) fn routes_enabled(&self) -> bool {
         self.access.available()
     }
 
-    /// Go `AuthenticateManagementKey` for callers outside HTTP (the RESP protocol).
     pub(crate) async fn authenticate_key(
         &self,
         ip: &str,
@@ -170,10 +168,9 @@ impl Management {
     }
 
     /// Captures startup-only settings (trusted proxies, environment secret) and
-    /// publishes the scheduler policy derived from the current config.
+    /// installs the published configuration.
     pub fn with_options(rt: Arc<Runtime>, config: Arc<ConfigStore>, options: Options) -> Arc<Self> {
         let cfg = rt.config();
-        rt.publish_policy(policy(&cfg));
         let latest_release_url = options
             .latest_release_url
             .clone()
@@ -187,6 +184,8 @@ impl Management {
             .log_dir
             .clone()
             .unwrap_or_else(|| crate::observability::logging::resolve_log_dir(&cfg));
+        rt.observation
+            .get_or_init(|| crate::observability::capture::dispatcher::Dispatcher::new(&cfg));
         let mut options = options;
         let login_settled = options.login_settled.take();
         let login_panic = options.login_panic;
@@ -215,7 +214,7 @@ impl Management {
             fallbacks: Mutex::default(),
             disabled_via_api: Mutex::default(),
             runtime_seen: Mutex::default(),
-            clients: ck_exec::proxy::GoClients::new(ck_exec::proxy::Hooks::default()),
+            clients: ck_provider::proxy::GoClients::new(ck_provider::proxy::Hooks::default()),
             latest_release_url,
             update_check_disabled,
             latest_release: tokio::sync::Mutex::new(None),
@@ -349,7 +348,7 @@ impl Management {
                     failed = Some(e);
                     return Err(crate::store::config_store::CommitError::invalid("edit refused"));
                 }
-                *json = serde_json::to_value(ck_core::config::AsJson(doc.value())).map_err(|e| invalid(&e))?;
+                *json = serde_json::to_value(ck_config::AsJson(doc.value())).map_err(|e| invalid(&e))?;
                 Ok(())
             })
         });
@@ -366,21 +365,22 @@ impl Management {
         let mut cfg = (*view.config).clone();
         self.lock_auth_dir(&mut cfg);
         if cfg != *previous {
-            crate::store::config_diff::log(&previous, &cfg);
+            ck_config::config_diff::log(&previous, &cfg);
             self.access.config_published(&cfg);
             crate::observability::logging::configure(&cfg);
             self.rt.usage_queue().configure(self.access.available(), &cfg);
         }
-        // Repeat incomplete derived effects even if Runtime.config already advanced.
-        // Comparing the original transition input above also preserves unchanged
-        // initial binding's existing access/logging/usage behavior.
-        let policy = policy(&cfg);
+        let committed = view.change == crate::store::config_store::ConfigurationChange::Committed;
+        let reconcile = |config: Arc<Config>, rules| self.reconcile(&config, None, Some((config.clone(), rules)));
+        // Retry the required adapter even if the full request view already advanced
+        // but a later installation effect was interrupted.
         assert!(
-            self.rt.install_service_configuration(cfg, policy, previous),
+            self.rt
+                .install_service_configuration(cfg, committed.then_some(reconcile)),
             "validated service configuration must install before acknowledgement"
         );
-        if view.change == crate::store::config_store::ConfigurationChange::Committed {
-            self.publish((*self.rt.config()).clone(), None);
+        if committed {
+            self.rt.usage_queue().notify_usage_refresh();
         }
         *self.published.lock().unwrap_or_else(PoisonError::into_inner) = (view.revision, view.digest.clone());
     }
@@ -410,22 +410,31 @@ impl Management {
         Ok((*self.rt.config()).clone())
     }
 
-    /// Reconciles credential documents and config-derived credentials using the
-    /// accepted runtime config. This compatibility adapter cannot publish config.
-    /// `files` replaces a scan; its hashes prevent stale credential replacement.
-    /// Management callers hold `disk`; the service's required projection adapter
-    /// invokes it under its own admission gate, without acquiring `disk`.
+    /// Reconciles documents against the installed config without publishing a new policy.
     pub(crate) fn publish(&self, cfg: Config, files: Option<credentials::AuthScan>) {
-        // Nothing below is applied for a config the runtime would refuse to publish.
         if !Runtime::accepts_config(&cfg) {
             return;
         }
-        // Only the service's configuration adapter may change runtime config.
-        // Legacy callers pass a scan-time config; use the accepted runtime view.
-        let mut cfg = (*self.rt.config()).clone();
-        self.lock_auth_dir(&mut cfg);
+        // A credential-only reload cannot republish entries synthesized from a config
+        // that a concurrent management install has just replaced.
+        let _commit = self.rt.config_commit.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut accepted = (*self.rt.config()).clone();
+        self.lock_auth_dir(&mut accepted);
+        // File scans depend only on the auth directory locked to this owner. Keep the
+        // supplied scan's freshness hashes, but synthesize API keys from the accepted policy.
+        self.reconcile(&accepted, files, None);
+        self.rt.usage_queue().notify_usage_refresh();
+    }
+
+    /// Preparation under the writer gate, not the request's publication fence.
+    fn reconcile(
+        &self,
+        cfg: &Config,
+        files: Option<credentials::AuthScan>,
+        config: Option<(Arc<Config>, Arc<ck_provider::candidate::Rules>)>,
+    ) {
         use sha2::{Digest, Sha256};
-        let scan = files.unwrap_or_else(|| self.scan_credentials(&cfg));
+        let scan = files.unwrap_or_else(|| self.scan_credentials(cfg));
         let mut all = scan.credentials;
         let mut read = scan.read;
         // Uploads record absolute paths; a relative auth-dir scans relative ones.
@@ -476,11 +485,11 @@ impl Management {
                 hook();
             }
         }
-        all.extend(credentials::from_config(&cfg));
+        all.extend(credentials::from_config(cfg));
         let before: std::collections::HashMap<String, u64> = (self.rt.store().snapshot().iter())
             .map(|c| (c.id.clone(), c.revision))
             .collect();
-        let rejected = self.rt.store().reconcile_scanned(all, &read);
+        let rejected = self.rt.store().reconcile_publication(all, &read, config);
         // A document of a type no executor serves stays stored and is listed as an
         // error; warn once when it appears or changes.
         for c in self.rt.store().snapshot().iter() {
@@ -509,8 +518,6 @@ impl Management {
                 .unwrap_or_else(PoisonError::into_inner)
                 .extend(kept);
         }
-        // Go's watcher calls redisqueue.NotifyUsageRefresh after every client reload.
-        self.rt.usage_queue().notify_usage_refresh();
     }
 
     /// Reads canonical documents; a failed scan keeps loaded file credentials while
@@ -534,57 +541,6 @@ impl Management {
     }
 }
 
-/// `Policy::from(routing)` plus the provider-level rules Go reads from config:
-/// `oauth.request-scoped-errors`, sanitized like `SanitizeOAuthRequestScopedErrors`, and
-/// cooker `routing.providers`.
-pub fn policy(cfg: &Config) -> Policy {
-    let mut policy = Policy::from(&cfg.routing);
-    policy.providers = std::sync::Arc::new(crate::scheduling::provider_policy::Providers::global(cfg));
-    let rules = cfg
-        .document
-        .get("oauth")
-        .and_then(|o| o.get("request-scoped-errors"))
-        .and_then(serde_yaml_ng::Value::as_mapping);
-    for (channel, list) in rules.into_iter().flatten() {
-        let channel = channel.as_str().unwrap_or_default().trim().go_lower();
-        let clean: Vec<ErrorRule> = list
-            .as_sequence()
-            .into_iter()
-            .flatten()
-            .filter_map(|r| {
-                let words = |k: &str| -> Vec<String> {
-                    r.get(k)
-                        .and_then(serde_yaml_ng::Value::as_sequence)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|v| v.as_str().map(|s| s.trim().to_owned()))
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                };
-                let rule = ErrorRule {
-                    status: r.get("status").and_then(serde_yaml_ng::Value::as_i64).unwrap_or(0),
-                    r#match: words("match"),
-                    match_regex: words("match-regexr"),
-                    action: r
-                        .get("action")
-                        .and_then(serde_yaml_ng::Value::as_str)
-                        .unwrap_or_default()
-                        .trim()
-                        .go_lower(),
-                };
-                (rule.status > 0
-                    && !(rule.r#match.is_empty() && rule.match_regex.is_empty())
-                    && !rule.action.is_empty())
-                .then_some(rule)
-            })
-            .collect();
-        if !channel.is_empty() && !clean.is_empty() {
-            policy.oauth_request_scoped_errors.insert(channel, clean);
-        }
-    }
-    policy
-}
-
 /// gin `c.JSON` of a `gin.H` map: Go's `json.Marshal` (sorted keys; `<`, `>`, `&`,
 /// U+2028 and U+2029 escaped) with the charset parameter.
 pub(crate) fn json(status: StatusCode, value: &Value) -> Response {
@@ -605,7 +561,7 @@ fn write_ordered(value: &Value, out: &mut Vec<u8>) {
         Value::Null => out.extend_from_slice(b"null"),
         Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
         Value::Number(n) => out.extend_from_slice(n.to_string().as_bytes()),
-        Value::String(s) => out.extend(ck_wire::json::quote(s)),
+        Value::String(s) => out.extend(ck_provider::json::quote(s)),
         Value::Array(items) => {
             out.push(b'[');
             for (i, item) in items.iter().enumerate() {
@@ -622,7 +578,7 @@ fn write_ordered(value: &Value, out: &mut Vec<u8>) {
                 if i > 0 {
                     out.push(b',');
                 }
-                out.extend(ck_wire::json::quote(key));
+                out.extend(ck_provider::json::quote(key));
                 out.push(b':');
                 write_ordered(item, out);
             }
@@ -707,7 +663,7 @@ fn methods() -> MethodRouter<Arc<Management>> {
 async fn no_route(State(state): State<Arc<Management>>, req: axum::extract::Request) -> Response {
     use tower::ServiceExt as _;
     // gin matches NoRoute prefixes on the decoded path.
-    let path = percent_decode(req.uri().path());
+    let path = crate::http::percent_decode(req.uri().path());
     if path != "/v0/management" && !path.starts_with("/v0/management/") {
         return access::not_found();
     }
@@ -922,28 +878,6 @@ pub fn router(state: Arc<Management>) -> Router {
         .layer(middleware::from_fn_with_state(state.clone(), access::owned))
         .layer(middleware::from_fn(cors))
         .with_state(state)
-}
-
-pub(crate) fn percent_decode(path: &str) -> String {
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = bytes
-            .get(i + 1..i + 3)
-            .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
-        match (bytes[i], hex) {
-            (b'%', Some(b)) => {
-                out.push(b);
-                i += 3;
-            }
-            (b, _) => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Test hook run once by the next [`Management::publish`] for the auth folder it names,

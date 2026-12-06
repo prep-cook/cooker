@@ -1,20 +1,57 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/inference/models.rs
 //! Model listing routes: unified `GET /v1/models` and the Gemini catalog
 //! (internal/api/server_routes.go, internal/registry/model_registry.go).
 
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use ck_wire::gostr::GoStr;
+use ck_config::gostr::GoStr;
 use serde_json::{Map, Value, json};
 
-use crate::scheduling::registry::Spec;
 use crate::{
     Runtime,
     http::{gojson, respond},
     inference::errors,
+    runtime::config_publication::RoutingSnapshot,
 };
+use ck_config::Config;
+use ck_model_catalog::listing::openai_list;
+use ck_provider::credential::Credential;
+use ck_provider::registry::dynamic::{self, Registry, Spec};
+
+/// A listing's config and credential membership come from one request view.
+pub(super) struct Catalog {
+    pub config: Arc<Config>,
+    pub registry: Arc<Registry>,
+    pub credentials: Arc<Vec<Arc<Credential>>>,
+}
+
+impl Catalog {
+    fn from_snapshot(rt: &Runtime, snapshot: RoutingSnapshot) -> Self {
+        let config = snapshot.view.config().clone();
+        let registry = rt.registry_for(&config, snapshot.epoch, &snapshot.credentials);
+        Self {
+            config,
+            registry,
+            credentials: snapshot.credentials,
+        }
+    }
+
+    pub fn available<'a>(&'a self, rt: &'a Runtime) -> impl Iterator<Item = &'a Spec> {
+        let aliases = dynamic::global_aliases(&self.config);
+        let credentials: std::collections::HashMap<_, _> =
+            self.credentials.iter().map(|c| (c.id.as_str(), c)).collect();
+        self.registry.available_with(move |id, model| {
+            let Some(credential) = credentials.get(id) else {
+                return dynamic::Suspension::None;
+            };
+            rt.model_suspension(id, &dynamic::selection_model(&aliases, credential, model))
+        })
+    }
+}
 
 const CLAUDE_MAX_INPUT: i64 = 200_000;
 const CLAUDE_MAX_OUTPUT: i64 = 64_000;
@@ -23,11 +60,22 @@ const CLAUDE_MAX_OUTPUT: i64 = 64_000;
 /// clients (any `client_version` query key) the Codex client catalog, Anthropic clients
 /// (an `Anthropic-Version` header or a `claude-cli` User-Agent) the Anthropic catalog, and
 /// everyone else the OpenAI one.
-pub async fn unified(State(rt): State<Arc<Runtime>>, uri: OriginalUri, headers: HeaderMap) -> Response {
-    list(rt, uri, headers, None).await
+pub(crate) async fn unified(
+    State(rt): State<Arc<Runtime>>,
+    Extension(snapshot): Extension<RoutingSnapshot>,
+    uri: OriginalUri,
+    headers: HeaderMap,
+) -> Response {
+    list(rt, snapshot, uri, headers, None).await
 }
 
-async fn list(rt: Arc<Runtime>, OriginalUri(uri): OriginalUri, headers: HeaderMap, detail: Option<&str>) -> Response {
+async fn list(
+    rt: Arc<Runtime>,
+    snapshot: RoutingSnapshot,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    detail: Option<&str>,
+) -> Response {
     let header = |name: &str| {
         headers
             .get(name)
@@ -35,8 +83,10 @@ async fn list(rt: Arc<Runtime>, OriginalUri(uri): OriginalUri, headers: HeaderMa
     };
     let anthropic = header("anthropic-version").is_some_and(|v| !v.is_empty())
         || header("user-agent").is_some_and(|ua| ua.starts_with("claude-cli"));
+    let catalog = Catalog::from_snapshot(&rt, snapshot);
     let disable_cloaking = || {
-        rt.config()
+        catalog
+            .config
             .document
             .get("upstream")
             .and_then(|u| u.get("claude"))
@@ -45,33 +95,35 @@ async fn list(rt: Arc<Runtime>, OriginalUri(uri): OriginalUri, headers: HeaderMa
             .unwrap_or(false)
     };
     if header("user-agent").is_some_and(|ua| ua.go_lower().contains("grok-shell")) {
-        let registry = rt.registry();
-        let list = grok_list(registry.available_with(|c, m| rt.suspension(c, m)));
+        let list = grok_list(catalog.available(&rt));
         return answer(respond::gin_json(200, list), detail).await;
     }
     if let Some(version) = query_value(&uri, "client_version") {
-        return answer(crate::inference::codex_models::response(&rt, &version), detail).await;
+        rt.wake_codex_catalog();
+        return answer(
+            crate::inference::codex_models::response(&rt, &catalog, &version),
+            detail,
+        )
+        .await;
     }
+    let routers = super::model_router::settings(&catalog.config);
+    let models = catalog.available(&rt).chain(routers.listed.iter());
     if anthropic {
         // Detail lookups see the full catalog; a cursor would hide the requested model.
         let page = match detail.is_none().then(|| ClaudePage::parse(&uri)).transpose() {
             Ok(page) => page,
             Err(message) => return respond::gin_json(400, errors::claude_body(400, &message)),
         };
-        let registry = rt.registry();
-        // Model routers (cooker only) list after the registry's models.
-        let routers = crate::inference::model_router::listed(&rt.config());
-        let models = registry.available_with(|c, m| rt.suspension(c, m)).chain(&routers);
         match claude_list(models, disable_cloaking(), page.as_ref()) {
             Ok(body) => answer(respond::gin_json(200, body), detail).await,
             Err(message) => respond::gin_json(400, errors::claude_body(400, &message)),
         }
     } else {
-        let registry = rt.registry();
-        // Model routers (cooker only) list after the registry's models.
-        let routers = crate::inference::model_router::listed(&rt.config());
-        let models = registry.available_with(|c, m| rt.suspension(c, m)).chain(&routers);
-        answer(respond::gin_json(200, openai_list(models)), detail).await
+        answer(
+            respond::gin_json(200, gojson::sorted(&openai_list(models, Some(&catalog.config)))),
+            detail,
+        )
+        .await
     }
 }
 
@@ -153,21 +205,22 @@ fn model_detail(body: bytes::Bytes, id: &str) -> (u16, bytes::Bytes) {
 
 /// `GET /v1/models/*model`: the entry for `model` from the catalog `GET /v1/models` would
 /// answer this client (Go `ModelDetailIDContextKey`).
-pub async fn detail(
+pub(crate) async fn detail(
     State(rt): State<Arc<Runtime>>,
+    Extension(snapshot): Extension<RoutingSnapshot>,
     model: Option<Path<String>>,
     uri: OriginalUri,
     headers: HeaderMap,
 ) -> Response {
     let id = model.map(|Path(model)| model).unwrap_or_default();
-    list(rt, uri, headers, Some(&id)).await
+    list(rt, snapshot, uri, headers, Some(&id)).await
 }
 
 /// Go `WriteModelListResponse` with a detail ID: the first entry of `data`, then
 /// `models`, whose `id` (or `slug` when the ID is empty) equals `id`, as its raw bytes.
 /// `Err` when the catalog does not decode as Go's `{data, models []json.RawMessage}`.
 pub(crate) fn select_detail<'a>(body: &'a [u8], id: &str) -> Result<Option<&'a [u8]>, ()> {
-    use ck_wire::json::{self, Kind};
+    use ck_provider::json::{self, Kind};
     // encoding/json: a key matches a field case-insensitively, each match is decoded in
     // document order (so the last one wins), and one mismatched type fails the decode.
     fn fields<'a>(object: &'a [u8], names: [&str; 2], mut f: impl FnMut(usize, &'a [u8])) {
@@ -240,23 +293,6 @@ fn cursor_positions(
         (Some(None), _) => Err(missing("before_id", before_id.as_deref().unwrap_or_default())),
         (before, after) => Ok((before.flatten(), after.flatten())),
     }
-}
-
-/// Go `OpenAIModels`: id, object, created and owned_by only.
-pub fn openai_list<'a>(models: impl Iterator<Item = &'a Spec>) -> String {
-    let data: Vec<Value> = models
-        .map(|m| {
-            let mut entry = Map::new();
-            entry.insert("id".into(), m.id.clone().into());
-            entry.insert("object".into(), "model".into());
-            entry.insert("owned_by".into(), m.owned_by.clone().into());
-            if m.created > 0 {
-                entry.insert("created".into(), m.created.into());
-            }
-            Value::Object(entry)
-        })
-        .collect();
-    gojson::sorted(&json!({ "object": "list", "data": data }))
 }
 
 /// Go `grokbuild.BuildResponse` over `GetAvailableModelInfos` (sorted by trimmed ID),
@@ -450,10 +486,13 @@ fn gemini_entry(m: &Spec) -> Map<String, Value> {
 }
 
 /// `GET /v1beta/models` (Go `GeminiModels`).
-pub async fn gemini_list(State(rt): State<Arc<Runtime>>) -> Response {
-    let registry = rt.registry();
-    let models: Vec<Value> = registry
-        .available_with(|c, m| rt.suspension(c, m))
+pub(crate) async fn gemini_list(
+    State(rt): State<Arc<Runtime>>,
+    Extension(snapshot): Extension<RoutingSnapshot>,
+) -> Response {
+    let catalog = Catalog::from_snapshot(&rt, snapshot);
+    let models: Vec<Value> = catalog
+        .available(&rt)
         .map(|m| {
             let mut entry = gemini_entry(m);
             if let Some(name) = entry.get("name").and_then(Value::as_str).map(str::to_owned)
@@ -478,16 +517,17 @@ pub async fn gemini_list(State(rt): State<Arc<Runtime>>) -> Response {
 }
 
 /// `GET /v1beta/models/*action` (Go `GeminiGetHandler`).
-pub async fn gemini_get(State(rt): State<Arc<Runtime>>, Path(action): Path<String>) -> Response {
+pub(crate) async fn gemini_get(
+    State(rt): State<Arc<Runtime>>,
+    Extension(snapshot): Extension<RoutingSnapshot>,
+    Path(action): Path<String>,
+) -> Response {
     let action = action.trim_start_matches('/');
-    let registry = rt.registry();
-    let found = registry
-        .available_with(|c, m| rt.suspension(c, m))
-        .map(gemini_entry)
-        .find(|entry| {
-            let name = entry.get("name").and_then(Value::as_str).unwrap_or_default();
-            name == action || name == format!("models/{action}")
-        });
+    let catalog = Catalog::from_snapshot(&rt, snapshot);
+    let found = catalog.available(&rt).map(gemini_entry).find(|entry| {
+        let name = entry.get("name").and_then(Value::as_str).unwrap_or_default();
+        name == action || name == format!("models/{action}")
+    });
     match found {
         Some(mut entry) => {
             if let Some(name) = entry.get("name").and_then(Value::as_str).map(str::to_owned)
@@ -503,205 +543,5 @@ pub async fn gemini_get(State(rt): State<Arc<Runtime>>, Path(action): Path<Strin
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rfc3339_matches_go() {
-        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
-        assert_eq!(rfc3339(1_759_276_800), "2025-10-01T00:00:00Z");
-        assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
-        assert_eq!(rfc3339(1_709_210_096), "2024-02-29T12:34:56Z");
-    }
-
-    #[test]
-    fn list_shapes_follow_go_marshal() {
-        let spec = Spec {
-            id: "gpt-x".into(),
-            owned_by: "openai".into(),
-            created: 5,
-            display_name: "B".into(),
-            ..Spec::default()
-        };
-        let claude = Spec {
-            id: "claude-a".into(),
-            owned_by: "anthropic".into(),
-            display_name: "A".into(),
-            context_length: 10,
-            ..Spec::default()
-        };
-        assert_eq!(
-            openai_list([&spec].into_iter()),
-            r#"{"data":[{"created":5,"id":"gpt-x","object":"model","owned_by":"openai"}],"object":"list"}"#
-        );
-        assert_eq!(
-            claude_list([&spec, &claude].into_iter(), false, None),
-            Ok(r#"{"data":[{"created_at":"1970-01-01T00:00:00Z","display_name":"A","id":"claude-a","max_input_tokens":10,"max_tokens":64000,"object":"model","owned_by":"anthropic","type":"model"},{"created_at":"1970-01-01T00:00:05Z","display_name":"B","id":"claude-fable-5-dd-x-tpg","max_input_tokens":200000,"max_tokens":64000,"object":"model","owned_by":"openai","type":"model"}],"first_id":"claude-a","has_more":false,"last_id":"claude-fable-5-dd-x-tpg"}"#.to_owned())
-        );
-    }
-
-    /// `GET /v1/models` in the Anthropic dialect pages the ordered catalog with
-    /// `after_id`/`before_id`/`limit`, reports `has_more` in the page direction, and
-    /// rejects an unknown cursor or an out-of-range limit.
-    #[test]
-    fn anthropic_pages_follow_the_catalog_order() {
-        let specs: Vec<Spec> = ["a", "b", "c"]
-            .into_iter()
-            .map(|n| Spec {
-                id: format!("m-{n}"),
-                display_name: n.to_ascii_uppercase(),
-                ..Spec::default()
-            })
-            .collect();
-        let ids = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-        for (query, want) in [
-            // Default limit 20 covers the whole catalog.
-            ("", Ok((ids(&["m-a", "m-b", "m-c"]), Some("m-a"), Some("m-c"), false))),
-            (
-                "limit=1000",
-                Ok((ids(&["m-a", "m-b", "m-c"]), Some("m-a"), Some("m-c"), false)),
-            ),
-            (
-                "limit=3",
-                Ok((ids(&["m-a", "m-b", "m-c"]), Some("m-a"), Some("m-c"), false)),
-            ),
-            ("limit=2", Ok((ids(&["m-a", "m-b"]), Some("m-a"), Some("m-b"), true))),
-            ("limit=1", Ok((ids(&["m-a"]), Some("m-a"), Some("m-a"), true))),
-            // Forward pages start just after `after_id`.
-            (
-                "after_id=m-a&limit=1",
-                Ok((ids(&["m-b"]), Some("m-b"), Some("m-b"), true)),
-            ),
-            ("after_id=m-c&limit=1", Ok((ids(&[]), None, None, false))),
-            // Backward pages end just before `before_id`.
-            (
-                "before_id=m-c&limit=1",
-                Ok((ids(&["m-b"]), Some("m-b"), Some("m-b"), true)),
-            ),
-            ("before_id=m-a&limit=1", Ok((ids(&[]), None, None, false))),
-            ("before_id=m-a&limit=2", Ok((ids(&[]), None, None, false))),
-            // Both cursors bound one page: only what lies between them, whatever the limit.
-            (
-                "after_id=m-a&before_id=m-c&limit=1",
-                Ok((ids(&["m-b"]), Some("m-b"), Some("m-b"), false)),
-            ),
-            (
-                "after_id=m-a&before_id=m-c&limit=10",
-                Ok((ids(&["m-b"]), Some("m-b"), Some("m-b"), false)),
-            ),
-            ("after_id=m-c&before_id=m-a&limit=10", Ok((ids(&[]), None, None, false))),
-            // An unknown cursor or limit is an invalid_request_error message.
-            (
-                "after_id=m-x",
-                Err("after_id: Value not found for `after_id`: m-x. Input was 'm-x'."),
-            ),
-            (
-                "before_id=m-x",
-                Err("before_id: Value not found for `before_id`: m-x. Input was 'm-x'."),
-            ),
-            (
-                "before_id=m-c&after_id=m-x&limit=2",
-                Err("after_id: Value not found for `after_id`: m-x. Input was 'm-x'."),
-            ),
-            (
-                "after_id=m-x&before_id=m-y",
-                Err("after_id: Value not found for `after_id`: m-x. Input was 'm-x'."),
-            ),
-            (
-                "limit=0",
-                Err("limit: Input should be between 1 and 1000, e.g. `20`. Input was '0'."),
-            ),
-            (
-                "limit=1001",
-                Err("limit: Input should be between 1 and 1000, e.g. `20`. Input was '1001'."),
-            ),
-            (
-                "limit=abc",
-                Err("limit: Input should be a valid integer, e.g. `20`. Input was 'abc'."),
-            ),
-        ] {
-            let uri: axum::http::Uri = format!("http://local/v1/models?{query}").parse().unwrap();
-            let got = ClaudePage::parse(&uri).and_then(|page| {
-                claude_list(specs.iter(), true, Some(&page)).map(|body| {
-                    let v: Value = serde_json::from_str(&body).unwrap();
-                    (
-                        v["data"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .map(|e| e["id"].as_str().unwrap().to_owned())
-                            .collect::<Vec<_>>(),
-                        v["first_id"].as_str().map(str::to_owned),
-                        v["last_id"].as_str().map(str::to_owned),
-                        v["has_more"].as_bool().unwrap(),
-                    )
-                })
-            });
-            let want =
-                want.map(|(ids, first, last, more)| (ids, first.map(str::to_owned), last.map(str::to_owned), more));
-            assert_eq!(got, want.map_err(str::to_owned), "{query}");
-        }
-    }
-
-    /// A detail lookup answers the entry, a 404 for a missing model and a 502 for a
-    /// catalog Go cannot decode; a failed list passes through untouched.
-    #[tokio::test]
-    async fn detail_answers_follow_the_final_catalog() {
-        let respond = |status: u16, body: &'static str, detail: Option<&'static str>| async move {
-            let response = Response::builder()
-                .status(status)
-                .header(axum::http::header::CONTENT_LENGTH, body.len())
-                .body(axum::body::Body::from(body))
-                .unwrap();
-            let response = answer(response, detail).await;
-            let status = response.status().as_u16();
-            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-            (status, String::from_utf8(body.to_vec()).unwrap())
-        };
-        let catalog = r#"{"data":[{"id":"a","n":1}]}"#;
-        assert_eq!(
-            respond(200, catalog, Some("a")).await,
-            (200, r#"{"id":"a","n":1}"#.into())
-        );
-        let (status, body) = respond(200, catalog, Some("b")).await;
-        assert_eq!((status, body.contains("model_not_found")), (404, true), "{body}");
-        let (status, body) = respond(200, r#"{"data":"x"}"#, Some("a")).await;
-        assert_eq!((status, body.contains("Invalid model catalog")), (502, true), "{body}");
-        assert_eq!(respond(500, "down", Some("a")).await, (500, "down".into()));
-        assert_eq!(respond(200, catalog, None).await, (200, catalog.into()));
-    }
-
-    /// Go `WriteModelListResponse`'s detail selection, recorded with encoding/json (Go
-    /// 1.26): keys fold, the last match wins, a mistyped field fails its whole decode.
-    #[test]
-    fn detail_selection_decodes_the_catalog_like_go() {
-        for (body, id, want) in [
-            (
-                r#"{"Data":[{"id":"a" , "n":1.50}]}"#,
-                "a",
-                Ok(Some(r#"{"id":"a" , "n":1.50}"#)),
-            ),
-            (r#"{"data":[{"id":"a"}],"DATA":null}"#, "a", Ok(None)),
-            (r#"{"data":"x","models":[{"id":"a"}]}"#, "a", Err(())),
-            (
-                r#"{"data":[{"id":1},{"ID":"a","id":null}]}"#,
-                "a",
-                Ok(Some(r#"{"ID":"a","id":null}"#)),
-            ),
-            (
-                r#"{"models":[{"id":"","slug":"s"}],"data":[{"slug":"s","id":"t"}]}"#,
-                "s",
-                Ok(Some(r#"{"id":"","slug":"s"}"#)),
-            ),
-            (r#"{"data":[{"id":"a","slug":7}]}"#, "a", Ok(None)),
-            ("[]", "a", Err(())),
-            ("null", "a", Ok(None)),
-            (r#"{"data":[{"id":"\u0061"}]}"#, "a", Ok(Some(r#"{"id":"\u0061"}"#))),
-            (r#"{"data":[{"id":"k"}]}"#, "\u{212a}", Ok(None)),
-            (r#"{"dat\u0061":[{"id":"a"}]}"#, "a", Ok(Some(r#"{"id":"a"}"#))),
-        ] {
-            let got = select_detail(body.as_bytes(), id).map(|e| e.map(|e| std::str::from_utf8(e).unwrap()));
-            assert_eq!(got, want, "{body}");
-        }
-    }
-}
+#[path = "models_tests.rs"]
+mod tests;

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/tests/lifecycle.rs
 use ck_stream::{Clock, Config, Error, FRAME_BYTES, ManualClock, Read, Store, Terminal};
 use std::{
     future::poll_fn,

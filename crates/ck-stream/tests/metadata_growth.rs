@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/tests/metadata_growth.rs
 //! Canonical table growth charges the exchange's metadata quota before it allocates, and keeps
 //! the charge equal to the capacity it retains when an allocation fails. A test-only global
 //! allocator pauses or fails one allocation of a given size on the thread that armed it.

@@ -17,7 +17,7 @@ use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use ck_exec::codex_live::{self as live, DialError, LiveSocket, LiveTarget, Sideband};
+use ck_provider::codex_live::{self as live, DialError, LiveSocket, LiveTarget, Sideband};
 use ck_translate::realtime::Events;
 use tokio_util::sync::CancellationToken;
 use wreq::ws::message as up;
@@ -99,7 +99,6 @@ fn bad_handshake() -> Response {
 /// Everything a WebSocket route receives.
 pub(super) struct Inbound {
     rt: Arc<Runtime>,
-    owner: Option<Extension<crate::net::listener::ConnectionWork>>,
     live: Arc<Live>,
     principal: Principal,
     headers: HeaderMap,
@@ -109,7 +108,6 @@ pub(super) struct Inbound {
 /// `GET /v1/live/{call_id}`.
 pub(super) async fn live_sideband(
     State(rt): State<Arc<Runtime>>,
-    owner: Option<Extension<crate::net::listener::ConnectionWork>>,
     Extension(live): Extension<Arc<Live>>,
     Extension(principal): Extension<Principal>,
     path: Result<Path<String>, PathRejection>,
@@ -122,7 +120,6 @@ pub(super) async fn live_sideband(
         principal,
         headers,
         ws,
-        owner,
     };
     sideband(inbound, false, Sideband::Frameless, path_param(path)).await
 }
@@ -130,7 +127,6 @@ pub(super) async fn live_sideband(
 /// `GET /v1/realtime/calls/{call_id}`.
 pub(super) async fn calls_sideband(
     State(rt): State<Arc<Runtime>>,
-    owner: Option<Extension<crate::net::listener::ConnectionWork>>,
     Extension(live): Extension<Arc<Live>>,
     Extension(principal): Extension<Principal>,
     path: Result<Path<String>, PathRejection>,
@@ -143,7 +139,6 @@ pub(super) async fn calls_sideband(
         principal,
         headers,
         ws,
-        owner,
     };
     sideband(inbound, true, Sideband::Calls, path_param(path)).await
 }
@@ -152,7 +147,6 @@ pub(super) async fn calls_sideband(
 /// else a standard Realtime session.
 pub(super) async fn realtime(
     State(rt): State<Arc<Runtime>>,
-    owner: Option<Extension<crate::net::listener::ConnectionWork>>,
     Extension(live): Extension<Arc<Live>>,
     Extension(principal): Extension<Principal>,
     OriginalUri(uri): OriginalUri,
@@ -170,7 +164,6 @@ pub(super) async fn realtime(
         principal,
         headers,
         ws,
-        owner,
     };
     let call_id = query("call_id");
     if !call_id.is_empty() {
@@ -191,7 +184,6 @@ async fn sideband(inbound: Inbound, realtime: bool, style: Sideband, call_id: St
         principal,
         headers,
         ws,
-        owner,
     } = inbound;
     let fail = |status, message: &str| live_error(realtime, status, message);
     if !is_upgrade(&headers) {
@@ -206,41 +198,32 @@ async fn sideband(inbound: Inbound, realtime: bool, style: Sideband, call_id: St
         Claim::Missing => return fail(404, "Codex live session not found"),
     };
     let call = guard.call.clone();
-    if let Some(secret) = &principal.secret {
-        if call.secret_principal.is_empty() || secret.principal != call.secret_principal {
-            return realtime_error(
-                403,
-                "Realtime client secret is not valid for this call",
-                "invalid_request_error",
-                "realtime_client_secret_scope_mismatch",
-            );
-        }
-    } else if !call.owner_key.is_empty()
-        && (principal.key != call.owner_key || principal.provider != call.owner_provider)
-    {
-        return realtime_error(
-            403,
-            "Realtime call belongs to another API principal",
-            "invalid_request_error",
-            "realtime_call_scope_mismatch",
-        );
+    if let Some(rejection) = sideband_scope(&principal, &call) {
+        return rejection;
     }
     let Some(slot) = live.sockets.take(&principal.key) else {
         return socket_limit(&live, Some(&call_id));
     };
-    let cfg = rt.config();
+    let cfg = principal.routing.view.config();
     let selection_headers = principal.selection_headers(&headers);
     // Go: a pick pinned to the call's credential that lasts as long as this relay.
-    let lease = match select_oauth(&rt, &cfg, Some(&call.auth_id), &selection_headers, &[], Some(&call_id)).await {
+    let lease = match select_oauth(
+        &rt,
+        &principal.routing,
+        Some(&call.auth_id),
+        &selection_headers,
+        &[],
+        Some(&call_id),
+    ) {
         Ok(lease) => lease,
         Err(rejection) => return rejection.render(realtime),
     };
-    let credential = lease.credential.clone();
+    let credential = lease.credential().clone();
     let trace = trace(&credential);
     let target = LiveTarget {
         credential: &credential,
-        cfg: &cfg,
-        client: &headers,
+        cfg,
+        client: &selection_headers,
         session: header_session(&selection_headers, &[], Some(&call_id), &call.session_id),
         capture: Default::default(),
     };
@@ -264,27 +247,60 @@ async fn sideband(inbound: Inbound, realtime: bool, style: Sideband, call_id: St
     let opened = Opened {
         rt: rt.clone(),
         settings: live.settings,
-        owner: principal.owner(),
         events: Events::Sideband,
         model: None,
         upstream_model: String::new(),
         credential: credential.clone(),
         call_id: Some(call_id.clone()),
-        facts: principal.facts(&cfg, &headers, "GET /v1/realtime", ""),
+        facts: socket_facts(&principal, &headers, "", &lease),
         hangup: call.ended.clone(),
     };
-    upgrade(ws, upstream, owner, opened, move || {
-        let mut guard = guard;
-        guard.consume = true;
-        drop(slot);
-        // Ending the call closes its media; the pick ends once that close finished.
-        let media = guard.call.media.clone();
-        drop(guard);
-        match media {
-            Some(media) => media.after_close(Box::new(move || drop(lease))),
-            None => drop(lease),
+    upgrade(ws, upstream, opened, move || end_sideband(guard, slot, lease))
+}
+
+fn sideband_scope(principal: &Principal, call: &super::calls::Call) -> Option<Response> {
+    if let Some(secret) = &principal.secret {
+        if call.secret_principal.is_empty() || secret.principal != call.secret_principal {
+            return Some(realtime_error(
+                403,
+                "Realtime client secret is not valid for this call",
+                "invalid_request_error",
+                "realtime_client_secret_scope_mismatch",
+            ));
         }
-    })
+    } else if !call.owner_key.is_empty()
+        && (principal.key != call.owner_key || principal.provider != call.owner_provider)
+    {
+        return Some(realtime_error(
+            403,
+            "Realtime call belongs to another API principal",
+            "invalid_request_error",
+            "realtime_call_scope_mismatch",
+        ));
+    }
+    None
+}
+
+fn end_sideband(mut guard: ClaimGuard, slot: super::Slot, lease: crate::flow::Lease) {
+    guard.consume = true;
+    drop(slot);
+    // Ending the call closes its media; the pick ends once that close finished.
+    let media = guard.call.media.clone();
+    drop(guard);
+    match media {
+        Some(media) => media.after_close(Box::new(move || drop(lease))),
+        None => drop(lease),
+    }
+}
+
+fn socket_facts(principal: &Principal, headers: &HeaderMap, model: &str, lease: &crate::flow::Lease) -> session::Facts {
+    principal.facts(
+        headers,
+        axum::http::Method::GET,
+        "/v1/realtime",
+        model,
+        lease.selection_description(),
+    )
 }
 
 /// Refuses a socket past `realtime.max-sockets-per-key` and logs its end.
@@ -313,7 +329,6 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         principal,
         headers,
         ws,
-        owner,
     } = inbound;
     if !is_upgrade(&headers) {
         return upgrade_required(realtime_error(
@@ -323,11 +338,7 @@ async fn direct(inbound: Inbound, model: String) -> Response {
             "websocket_upgrade_required",
         ));
     }
-    let requested = if model.is_empty() {
-        live::DEFAULT_STANDARD_MODEL.to_owned()
-    } else {
-        model
-    };
+    let requested = requested_model(model);
     let selection_model = live::codex_model(&requested);
     let secret_session = principal.secret.as_ref().map(|g| g.session.clone()).unwrap_or_default();
     if !secret_session.is_empty() && live::codex_model(&live::model_from_json(&secret_session)) != selection_model {
@@ -341,19 +352,19 @@ async fn direct(inbound: Inbound, model: String) -> Response {
     let Some(slot) = live.sockets.take(&principal.key) else {
         return socket_limit(&live, None);
     };
-    let cfg = rt.config();
+    let cfg = principal.routing.view.config();
     let selection_headers = principal.selection_headers(&headers);
-    let lease = match select_oauth(&rt, &cfg, None, &selection_headers, &[], None).await {
+    let lease = match select_oauth(&rt, &principal.routing, None, &selection_headers, &[], None) {
         Ok(lease) => lease,
         Err(rejection) => return rejection.render(true),
     };
-    let credential = lease.credential.clone();
+    let credential = lease.credential().clone();
     let trace = trace(&credential);
     let traced = |response| with_trace(response, &trace);
     let target = LiveTarget {
         credential: &credential,
-        cfg: &cfg,
-        client: &headers,
+        cfg,
+        client: &selection_headers,
         session: header_session(&selection_headers, &[], None, ""),
         capture: Default::default(),
     };
@@ -364,53 +375,10 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         .live_websocket(&target, &url, live::direct_headers(&headers), subprotocols(&headers));
     let mut upstream = match dial.await {
         Ok(upstream) => upstream,
-        Err(error) => {
-            return traced(dial_failed(error, |status| {
-                let (status, message, kind, code) = match status {
-                    404 | 501 => (
-                        501,
-                        "Direct Realtime WebSocket is not supported by the Codex OAuth upstream",
-                        "not_supported_error",
-                        "realtime_capability_not_supported",
-                    ),
-                    401 => (
-                        401,
-                        "Codex Realtime WebSocket upstream unavailable",
-                        "authentication_error",
-                        "realtime_upstream_unauthorized",
-                    ),
-                    _ => (
-                        status,
-                        "Codex Realtime WebSocket upstream unavailable",
-                        "api_error",
-                        "realtime_websocket_upstream_unavailable",
-                    ),
-                };
-                realtime_error(status, message, kind, code)
-            }));
-        }
+        Err(error) => return traced(dial_failed(error, direct_dial_failure)),
     };
-    if !secret_session.is_empty() {
-        let Ok(session) = live::session_update(&secret_session) else {
-            return traced(realtime_error(
-                500,
-                "Failed to apply Realtime client secret session",
-                "server_error",
-                "realtime_session_failed",
-            ));
-        };
-        let mut update = br#"{"type":"session.update","session":"#.to_vec();
-        update.extend_from_slice(&ck_wire::json::compact(&session, true));
-        update.push(b'}');
-        let update = String::from_utf8_lossy(&update).into_owned();
-        if upstream.socket.send(up::Message::text(update)).await.is_err() {
-            return traced(realtime_error(
-                502,
-                "Failed to apply Realtime client secret session",
-                "api_error",
-                "realtime_upstream_unavailable",
-            ));
-        }
+    if let Err(error) = apply_secret_session(&mut upstream, &secret_session).await {
+        return traced(*error);
     }
     let Some(ws) = ws.ok().filter(|_| acceptable_handshake(&headers)) else {
         return traced(bad_handshake());
@@ -418,27 +386,84 @@ async fn direct(inbound: Inbound, model: String) -> Response {
     let opened = Opened {
         rt: rt.clone(),
         settings: live.settings,
-        owner: principal.owner(),
         events: Events::Realtime,
         model: Some(requested.clone()),
         upstream_model: selection_model.clone(),
         credential: credential.clone(),
         call_id: None,
-        facts: principal.facts(&cfg, &headers, "GET /v1/realtime", &requested),
+        facts: socket_facts(&principal, &headers, &requested, &lease),
         hangup: CancellationToken::new(),
     };
     // Go `selection.Retain()` until the session closes.
-    upgrade(ws, upstream, owner, opened, move || {
+    upgrade(ws, upstream, opened, move || {
         drop(slot);
         drop(lease);
     })
+}
+
+fn requested_model(model: String) -> String {
+    if model.is_empty() {
+        live::DEFAULT_STANDARD_MODEL.to_owned()
+    } else {
+        model
+    }
+}
+
+fn direct_dial_failure(status: u16) -> Response {
+    let (status, message, kind, code) = match status {
+        404 | 501 => (
+            501,
+            "Direct Realtime WebSocket is not supported by the Codex OAuth upstream",
+            "not_supported_error",
+            "realtime_capability_not_supported",
+        ),
+        401 => (
+            401,
+            "Codex Realtime WebSocket upstream unavailable",
+            "authentication_error",
+            "realtime_upstream_unauthorized",
+        ),
+        _ => (
+            status,
+            "Codex Realtime WebSocket upstream unavailable",
+            "api_error",
+            "realtime_websocket_upstream_unavailable",
+        ),
+    };
+    realtime_error(status, message, kind, code)
+}
+
+async fn apply_secret_session(upstream: &mut LiveSocket, secret_session: &[u8]) -> Result<(), Box<Response>> {
+    if !secret_session.is_empty() {
+        let Ok(session) = live::session_update(secret_session) else {
+            return Err(Box::new(realtime_error(
+                500,
+                "Failed to apply Realtime client secret session",
+                "server_error",
+                "realtime_session_failed",
+            )));
+        };
+        let mut update = br#"{"type":"session.update","session":"#.to_vec();
+        update.extend_from_slice(&ck_provider::json::compact(&session, true));
+        update.push(b'}');
+        let update = String::from_utf8_lossy(&update).into_owned();
+        if upstream.socket.send(up::Message::text(update)).await.is_err() {
+            return Err(Box::new(realtime_error(
+                502,
+                "Failed to apply Realtime client secret session",
+                "api_error",
+                "realtime_upstream_unavailable",
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A rejected or failed upstream dial (`handleSidebandDialError` and its direct twin): the
 /// upstream's own 401 passes through with its body; anything else becomes `other(status)`.
 fn dial_failed(error: DialError, other: impl FnOnce(u16) -> Response) -> Response {
     let Some(handshake) = error.response else {
-        tracing::debug!(error = %error.message, "codex live upstream dial failed");
+        tracing::debug!(status = error.status, "codex live upstream dial failed");
         // Go `HTTPStatusFromErrorOr(errDial, 502)`: a local refusal keeps its status.
         return other(error.status.unwrap_or(502));
     };
@@ -460,7 +485,6 @@ fn dial_failed(error: DialError, other: impl FnOnce(u16) -> Response) -> Respons
 fn upgrade(
     ws: WebSocketUpgrade,
     upstream: LiveSocket,
-    owner: Option<Extension<crate::net::listener::ConnectionWork>>,
     opened: Opened,
     ended: impl FnOnce() + Send + 'static,
 ) -> Response {
@@ -470,7 +494,9 @@ fn upgrade(
     if let Some(protocol) = upstream.protocol.as_deref().and_then(|p| HeaderValue::from_str(p).ok()) {
         ws.set_selected_protocol(protocol);
     }
-    crate::net::listener::websocket(ws, owner, move |downstream| async move {
+    let tracked = opened.rt.tasks.token();
+    ws.on_upgrade(move |downstream| async move {
+        let _tracked = tracked;
         session::run(opened, downstream, upstream).await;
         ended();
     })

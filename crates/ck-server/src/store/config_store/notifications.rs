@@ -1,3 +1,5 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/store/config_store/notifications.rs.
+// Unchanged but for paths.
 //! Configuration-domain notifications owned by the same gate as persistence.
 //! Credential grants and cooldown checkpoints do not enter this subscription.
 use super::*;

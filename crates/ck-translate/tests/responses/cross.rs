@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/cross.rs
 use super::*;
 
 /// Runs Chat `input` through Chat ingress and Responses egress; returns the client bytes.
@@ -37,7 +38,10 @@ pub(super) fn chat_to_responses_with_request(
             .advance(&mut source.writer, &serde_json::to_vec(request).unwrap())
             .unwrap();
         let ready = request_ingress
-            .finish(&mut source.writer, &responses::request::ResponsesCapability)
+            .finish(
+                &mut source.writer,
+                &ck_provider::codec::responses::request::ResponsesCapability,
+            )
             .unwrap();
         egress
             .echo(&mut m.writer, ready.for_destination("responses").unwrap())

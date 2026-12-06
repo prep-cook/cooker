@@ -1,6 +1,7 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/gemini/regressions.rs
 //! Regressions salvaged from the unfinished tail branch and found while finishing the codec.
 use super::*;
-use gemini::response::Framing;
+use ck_provider::codec::gemini::response::Framing;
 
 pub(super) fn result_ids(canonical: &[Value], message: usize) -> Vec<Value> {
     let prefix = format!("/messages/{message}/content/");
@@ -65,7 +66,7 @@ fn prompt_block_is_a_native_terminal_without_candidates() {
 #[test]
 fn native_error_does_not_expose_payload_or_emit_success() {
     let mut mapped = Mapped::new();
-    let mut ingress = gemini::response::Ingress::new(
+    let mut ingress = ck_provider::codec::gemini::response::Ingress::new(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Generate,
@@ -141,7 +142,7 @@ fn null_generation_config_is_unset() {
 /// Encodes a Chat request for Gemini.
 pub(super) fn chat_to_gemini(input: &[u8]) -> Value {
     let mut mapped = Mapped::new();
-    let mut ingress = codec::chat::request::Ingress::new(
+    let mut ingress = ck_translate::chat::request::Ingress::new(
         &mut mapped.writer,
         &mapped.store,
         identity(Direction::Request),
@@ -153,9 +154,12 @@ pub(super) fn chat_to_gemini(input: &[u8]) -> Value {
         ingress.advance(&mut mapped.writer, chunk).unwrap();
     }
     let ready = ingress
-        .finish(&mut mapped.writer, &gemini::request::GeminiCapability)
+        .finish(
+            &mut mapped.writer,
+            &ck_provider::codec::gemini::request::GeminiCapability,
+        )
         .unwrap();
-    let output = gemini::request::Egress {
+    let output = ck_provider::codec::gemini::request::Egress {
         destination: "gemini",
         upstream_stream: true,
     }
@@ -190,7 +194,7 @@ pub(super) fn validate(input: &Value) -> codec::Result<()> {
         operation: Operation::Generate,
     };
     codec::RequestFence::default()
-        .end(view, &gemini::request::GeminiCapability)
+        .end(view, &ck_provider::codec::gemini::request::GeminiCapability)
         .map(|_| ())
 }
 
@@ -248,7 +252,10 @@ fn system_role_in_contents_is_refused() {
         )
         .and_then(|()| {
             ingress
-                .finish(&mut mapped.writer, &gemini::request::GeminiCapability)
+                .finish(
+                    &mut mapped.writer,
+                    &ck_provider::codec::gemini::request::GeminiCapability,
+                )
                 .map(|_| ())
         });
     assert!(result.is_err());
@@ -270,8 +277,11 @@ fn anthropic_to_gemini(input: &Value) -> codec::Result<Value> {
     ingress
         .advance(&mut mapped.writer, &serde_json::to_vec(input).unwrap())
         .unwrap();
-    let ready = ingress.finish(&mut mapped.writer, &gemini::request::GeminiCapability)?;
-    let output = gemini::request::Egress {
+    let ready = ingress.finish(
+        &mut mapped.writer,
+        &ck_provider::codec::gemini::request::GeminiCapability,
+    )?;
+    let output = ck_provider::codec::gemini::request::Egress {
         destination: "gemini",
         upstream_stream: true,
     }

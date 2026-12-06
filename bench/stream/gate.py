@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Source: prep-cook/cooker 546ca49d bench/stream/gate.py
 """Run every production storage row; preserve failures and reject missing evidence."""
 import argparse
 import hashlib

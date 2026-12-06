@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/tests/quota_seam.rs
 use ck_stream::{Config, Error, FRAME_BYTES, Read, Reader, ScratchLease, Store, Terminal, Writer};
 use std::task::Poll;
 

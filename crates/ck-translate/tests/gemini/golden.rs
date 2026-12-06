@@ -1,7 +1,8 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/gemini/golden.rs
 //! Recorded Go fixtures: native Gemini bodies through the codec and back to Gemini.
 use super::*;
 use base64::Engine;
-use gemini::response::Framing;
+use ck_provider::codec::gemini::response::Framing;
 
 /// Files whose `non_stream` and `token_count` inputs are native Gemini response bodies.
 const RESPONSE_FILES: &[(&str, &str)] = &[
@@ -117,7 +118,7 @@ fn buffered_native_recordings_keep_parts_signatures_usage_and_unknowns() {
         let native = serde_json::from_str::<Value>(input).ok();
         let mut mapped = Mapped::new();
         let mut reader = mapped.store.reader(mapped.writer.id(), 0).unwrap();
-        let mut ingress = gemini::response::Ingress::new(
+        let mut ingress = ck_provider::codec::gemini::response::Ingress::new(
             &mut mapped.writer,
             identity(Direction::Response),
             Operation::Generate,
@@ -280,7 +281,10 @@ fn recorded_text_requests_keep_native_controls_and_unknown_fields() {
             .advance(&mut mapped.writer, raw.as_bytes())
             .unwrap_or_else(|e| panic!("{id}: {e}"));
         let invalid = fence_refuses(&input);
-        let ready = ingress.finish(&mut mapped.writer, &gemini::request::GeminiCapability);
+        let ready = ingress.finish(
+            &mut mapped.writer,
+            &ck_provider::codec::gemini::request::GeminiCapability,
+        );
         if invalid {
             assert!(ready.is_err(), "{id}");
             let raw = String::from_utf8(mapped.output(&mapped.writer)).unwrap();
@@ -288,7 +292,7 @@ fn recorded_text_requests_keep_native_controls_and_unknown_fields() {
             continue;
         }
         let ready = ready.unwrap_or_else(|e| panic!("{id}: {e}"));
-        let output = gemini::request::Egress {
+        let output = ck_provider::codec::gemini::request::Egress {
             destination: "gemini",
             upstream_stream: true,
         }

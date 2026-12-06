@@ -5,10 +5,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ck_exec::Executors;
-use ck_exec::claude::ClaudeExecutor;
+use ck_server::Runtime;
 use ck_server::management::api::{self as management, Management, Options};
 use ck_server::store::config_store::ConfigStore;
+use ck_server::store::credential_store::CredentialDb;
 
 use super::app::{self, App};
 use super::{Cmd, i18n};
@@ -19,46 +19,46 @@ const LOCAL_PASSWORD: &str = "fake-local-password";
 const SECRET_HASH: &str = "$2a$04$ZwmGqAwK/vcnBgQOZtSBE.RoTJoA.tmp0hCnv0bzqXssaSXsf63E6";
 
 /// Starts the management router on 127.0.0.1 with the TUI's local password.
-async fn serve(dir: &std::path::Path) -> (String, Arc<Management>) {
-    let auth_dir = dir.join("auth");
-    std::fs::create_dir_all(&auth_dir).unwrap();
-    std::fs::write(
-        auth_dir.join("claude-fake.json"),
-        r#"{"type":"claude","email":"user@example.invalid","access_token":"fake-token"}"#,
+async fn serve(
+    dir: &std::path::Path,
+) -> (
+    String,
+    Arc<Management>,
+    Arc<Runtime>,
+    cooker::Assembly,
+    tempfile::TempDir,
+    tokio::task::JoinHandle<()>,
+) {
+    let store = Arc::new(ConfigStore::open(&dir.join("cooker.db")).unwrap());
+    store.import_yaml(&format!(
+        "config-version: 8\nmanagement:\n  secret-key: '{SECRET_HASH}'\naccess:\n  api-keys: [fake-key-a]\nobservability:\n  logs:\n    logging-to-file: false\n",
+    ), "test", "TUI e2e").unwrap();
+    let mut config = store.load().unwrap().config;
+    let db = CredentialDb::initialize(store.clone()).unwrap();
+    config.auth_dir = db.auth_dir();
+    db.save(
+        &config.auth_dir.join("claude-fake.json"),
+        br#"{"type":"claude","email":"user@example.invalid","access_token":"fake-token"}"#,
     )
     .unwrap();
-    let store = Arc::new(ConfigStore::memory_with(&format!(
-        "config-version: 8\nmanagement:\n  secret-key: '{SECRET_HASH}'\naccess:\n  api-keys: [fake-key-a]\nobservability:\n  logs:\n    logging-to-file: false\n",
-    )));
-    let mut config = store.load().unwrap().config;
-    config.auth_dir = auth_dir.clone();
-    let credentials = ck_core::config::credentials::load(&config);
-    let rt = Arc::new(ck_server::testing::runtime(
-        config,
-        credentials,
-        Executors {
-            claude: ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
-            codex: Default::default(),
-            devices: Default::default(),
-            openai: Default::default(),
-            google: Default::default(),
-        },
-    ));
+    let credentials = db.scan(&config).unwrap().credentials;
+    let (rt, assembly, streams) = crate::operator_test::runtime_with_db(config, credentials, db).await;
     let state = Management::with_options(
-        rt,
+        rt.clone(),
         store,
         Options {
             local_password: LOCAL_PASSWORD.into(),
             management_password: Some(String::new()),
             log_dir: Some(dir.join("logs")),
+            update_check_disabled: Some(true),
             ..Options::default()
         },
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = management::router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (base, state)
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, state, rt, assembly, streams, server)
 }
 
 /// Runs commands and feeds their messages back, as the TUI loop does. A command that
@@ -109,27 +109,39 @@ fn tui_drives_the_management_api() {
 }
 
 async fn drive() {
-    let dir = std::env::temp_dir().join(format!("cooker-tui-e2e-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let (base, management) = serve(&dir).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (base, management, rt, assembly, _streams, server) = serve(dir.path()).await;
     let mut app = App::new(&base, "", None);
     app.resize(100, 40);
     assert!(app.init().is_empty(), "the gate fetches nothing");
 
+    drive_password_gate(&mut app, &base).await;
+    drive_config_tab(&mut app, &management).await;
+    drive_api_keys_tab(&mut app, &management).await;
+    drive_auth_and_oauth_tabs(&mut app).await;
+    server.abort();
+    let _ = server.await;
+    management.shutdown().await;
+    drop(management);
+    rt.finish_shutdown().await.unwrap();
+    assembly.shutdown().await.unwrap();
+}
+
+async fn drive_password_gate(app: &mut App, base: &str) {
     // Go's gate: an empty password, then a wrong one, then the right one.
-    keys(&mut app, &["enter"]).await;
+    keys(app, &["enter"]).await;
     assert_eq!(app.auth_error, "password is required");
-    type_text(&mut app, "wrong").await;
-    keys(&mut app, &["enter"]).await;
+    type_text(app, "wrong").await;
+    keys(app, &["enter"]).await;
     assert!(
         app.auth_error.starts_with("Connection failed: HTTP 401: "),
         "{}",
         app.auth_error
     );
     assert!(!app.authenticated);
-    keys(&mut app, &["ctrl+u"]).await;
-    type_text(&mut app, LOCAL_PASSWORD).await;
-    keys(&mut app, &["enter"]).await;
+    keys(app, &["ctrl+u"]).await;
+    type_text(app, LOCAL_PASSWORD).await;
+    keys(app, &["enter"]).await;
     assert!(app.authenticated, "{}", app.auth_error);
     // logging-to-file is off: no logs tab, and only the dashboard has loaded.
     assert_eq!(app.tabs.len(), 5);
@@ -140,9 +152,11 @@ async fn drive() {
         dashboard.contains("🔑 1") && dashboard.contains("Auth Files (1 active)"),
         "{dashboard}"
     );
+}
 
+async fn drive_config_tab(app: &mut App, management: &Management) {
     // Config loads on first visit; Enter on Debug applies the setting.
-    keys(&mut app, &["tab"]).await;
+    keys(app, &["tab"]).await;
     assert_eq!(app.active, app::CONFIG);
     let debug = app
         .config
@@ -152,9 +166,9 @@ async fn drive() {
         .unwrap();
     assert_eq!(app.config.fields[debug].value, "false");
     for _ in 0..debug {
-        keys(&mut app, &["down"]).await;
+        keys(app, &["down"]).await;
     }
-    keys(&mut app, &["enter"]).await;
+    keys(app, &["enter"]).await;
     assert_eq!(app.config.fields[debug].value, "true");
     assert!(joined(&app.config.vp.text()).contains("✓ Updated successfully"));
     // Turning logging-to-file on brings the logs tab back.
@@ -165,9 +179,9 @@ async fn drive() {
         .position(|f| f.path == "observability/logs/logging-to-file")
         .unwrap();
     for _ in debug..logging {
-        keys(&mut app, &["down"]).await;
+        keys(app, &["down"]).await;
     }
-    keys(&mut app, &["enter"]).await;
+    keys(app, &["enter"]).await;
     assert!(app.logs_enabled);
     assert_eq!(app.tabs.len(), 6);
     let saved = management.config_store().load().unwrap().config;
@@ -176,44 +190,48 @@ async fn drive() {
         saved.document["observability"]["logs"]["logging-to-file"].as_bool(),
         Some(true)
     );
+}
 
+async fn drive_api_keys_tab(app: &mut App, management: &Management) {
     // API keys: add, then delete the first.
-    keys(&mut app, &["tab", "tab"]).await;
+    keys(app, &["tab", "tab"]).await;
     assert_eq!(app.active, app::API_KEYS);
     assert_eq!(app.keys.keys.len(), 1);
     let original = app.keys.keys[0].clone();
     assert!(!joined(&app.keys.vp.text()).contains("fake-key"));
     // `q`, `L` and Tab are text while the field has focus.
-    keys(&mut app, &["a"]).await;
-    type_text(&mut app, "fake-key-qL").await;
-    keys(&mut app, &["tab", "enter"]).await;
+    keys(app, &["a"]).await;
+    type_text(app, "fake-key-qL").await;
+    keys(app, &["tab", "enter"]).await;
     assert_eq!(app.keys.keys.len(), 2);
     let added = app.keys.keys[1].clone();
     assert_eq!(app.active, app::API_KEYS);
     // Editing starts empty, targets the resource identity, and advances its revision.
-    keys(&mut app, &["e"]).await;
+    keys(app, &["e"]).await;
     assert_eq!(app.keys.input.value(), "");
-    type_text(&mut app, "fake-key-edited").await;
-    keys(&mut app, &["enter"]).await;
+    type_text(app, "fake-key-edited").await;
+    keys(app, &["enter"]).await;
     assert_eq!(app.keys.keys[0].id, original.id);
     assert!(app.keys.keys[0].rev > original.rev);
     assert_eq!(
         management.config_store().load().unwrap().config.api_keys,
         ["fake-key-edited", "fake-key-qL"]
     );
-    keys(&mut app, &["d", "y"]).await;
+    keys(app, &["d", "y"]).await;
     assert_eq!(app.keys.keys, [added]);
     assert_eq!(
         management.config_store().load().unwrap().config.api_keys,
         ["fake-key-qL"]
     );
     assert!(!joined(&app.keys.vp.text()).contains("fake-key"));
+}
 
+async fn drive_auth_and_oauth_tabs(app: &mut App) {
     // Auth files: disable the file through PATCH /auth-files/status.
-    keys(&mut app, &["shift+tab"]).await;
+    keys(app, &["shift+tab"]).await;
     assert_eq!(app.active, app::AUTH_FILES);
     assert_eq!(app.auth.files.len(), 1);
-    keys(&mut app, &["e"]).await;
+    keys(app, &["e"]).await;
     assert_eq!(app.auth.files[0].get("disabled"), Some(&serde_json::Value::Bool(true)));
     // As in Go, the refreshed list clears the "✓ Disabled ..." line at once.
     let auth = joined(&app.auth.vp.text());
@@ -223,18 +241,225 @@ async fn drive() {
     );
 
     // OAuth: every provider, Antigravity included, is offered as in Go.
-    keys(&mut app, &["tab", "tab"]).await;
+    keys(app, &["tab", "tab"]).await;
     assert_eq!(app.active, app::OAUTH);
     let oauth = joined(&app.oauth.vp.text());
     assert!(oauth.contains(" 🟪 Antigravity \n"), "{oauth}");
     assert!(oauth.contains(" Codex (OpenAI) \n"), "{oauth}");
-    keys(&mut app, &["shift+tab", "shift+tab"]).await;
+    keys(app, &["shift+tab", "shift+tab"]).await;
 
     // `L` switches every tab to Chinese; `q` quits outside the logs tab.
-    keys(&mut app, &["L"]).await;
+    keys(app, &["L"]).await;
     assert_eq!(app.tabs[0], "仪表盘");
     assert!(joined(&app.auth.vp.text()).contains("认证文件"));
     i18n::set_chinese(false);
     assert!(app.key("q").quit);
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn stale_config_editor_cannot_overwrite_a_newer_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, management, rt, assembly, _streams, server) = serve(dir.path()).await;
+    let mut a = App::new(&base, LOCAL_PASSWORD, None);
+    let mut b = App::new(&base, LOCAL_PASSWORD, None);
+    for app in [&mut a, &mut b] {
+        keys(app, &["enter", "tab"]).await;
+        app.config.cursor = app
+            .config
+            .fields
+            .iter()
+            .position(|f| f.path == "routing/retry/request-retry")
+            .unwrap();
+        keys(app, &["enter", "ctrl+u"]).await;
+    }
+    type_text(&mut a, "7").await;
+    keys(&mut a, &["enter"]).await;
+    type_text(&mut b, "9").await;
+    keys(&mut b, &["enter"]).await;
+    let value = management
+        .config_store()
+        .load()
+        .unwrap()
+        .config
+        .routing
+        .retry
+        .request_retry;
+    assert_eq!(value, 7, "stale setting overwrote the first editor");
+    assert_eq!(
+        b.config.fields[b.config.cursor].value, "7",
+        "the stale editor must reload"
+    );
+    assert!(!b.config.editing);
+    keys(&mut b, &["enter", "ctrl+u"]).await;
+    type_text(&mut b, "11").await;
+    keys(&mut b, &["enter"]).await;
+    assert_eq!(
+        management
+            .config_store()
+            .load()
+            .unwrap()
+            .config
+            .routing
+            .retry
+            .request_retry,
+        11
+    );
+
+    server.abort();
+    let _ = server.await;
+    management.shutdown().await;
+    drop(management);
+    rt.finish_shutdown().await.unwrap();
+    assembly.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn auth_confirmation_cannot_delete_a_replacement_after_preparation() {
+    assert_stale_auth_row_does_not_delete_replacement(true).await;
+}
+
+#[tokio::test]
+async fn auth_confirmation_cannot_delete_a_replacement_before_preparation() {
+    assert_stale_auth_row_does_not_delete_replacement(false).await;
+}
+
+async fn assert_stale_auth_row_does_not_delete_replacement(prepare_before_replacement: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, management, rt, assembly, _streams, server) = serve(dir.path()).await;
+    let mut app = App::new(&base, LOCAL_PASSWORD, None);
+    keys(&mut app, &["enter", "tab", "tab"]).await;
+    assert_eq!(app.auth.files[0]["email"], "user@example.invalid");
+    if prepare_before_replacement {
+        keys(&mut app, &["d"]).await;
+    }
+    let backend = rt.store().credential_backend();
+    let file = backend.auth_dir().join("claude-fake.json");
+    let replacement = br#"{"type":"claude","email":"replacement@example.invalid","access_token":"fake-replacement"}"#;
+    let other = super::Client::new(&base, LOCAL_PASSWORD);
+    other
+        .save_credentials(&[("claude-fake.json".into(), replacement.to_vec())], None)
+        .await
+        .unwrap();
+    assert_eq!(
+        app.auth.files[0]["email"], "user@example.invalid",
+        "the operator still sees the original row"
+    );
+    if !prepare_before_replacement {
+        keys(&mut app, &["d"]).await;
+    }
+    keys(&mut app, &["y"]).await;
+    assert!(
+        backend
+            .read(&file)
+            .unwrap()
+            .as_deref()
+            .is_some_and(|bytes| bytes == replacement),
+        "confirmation of the displayed row deleted or changed its replacement"
+    );
+    // A fresh listing and confirmation authorize deletion of the replacement.
+    keys(&mut app, &["r"]).await;
+    assert_eq!(app.auth.files[0]["email"], "replacement@example.invalid");
+    keys(&mut app, &["d", "y"]).await;
+    assert!(backend.read(&file).unwrap().is_none());
+    server.abort();
+    let _ = server.await;
+    management.shutdown().await;
+    drop(management);
+    rt.finish_shutdown().await.unwrap();
+    assembly.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn auth_list_delete_version_is_opt_in_and_only_for_managed_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, management, rt, assembly, _streams, server) = serve(dir.path()).await;
+    let backend = rt.store().credential_backend();
+    let external = dir.path().join("claude-fake.json");
+    let external_document = br#"{"type":"claude","email":"external@example.invalid","access_token":"fake-external"}"#;
+    backend.save(&external, external_document).unwrap();
+    let scan = backend.scan(&rt.config()).unwrap();
+    assert!(rt.store().reconcile_scanned(scan.credentials, &scan.read).is_empty());
+    let client = super::Client::new(&base, LOCAL_PASSWORD);
+    assert!(
+        client
+            .get_auth_files(false)
+            .await
+            .unwrap()
+            .iter()
+            .all(|row| !row.contains_key("delete_version"))
+    );
+    let mut app = App::new(&base, LOCAL_PASSWORD, None);
+    keys(&mut app, &["enter", "tab", "tab"]).await;
+    let rows = &app.auth.files;
+    let external_index = rows
+        .iter()
+        .position(|row| row["email"] == "external@example.invalid")
+        .unwrap();
+    assert!(rows[external_index].get("delete_version").is_none());
+    let managed = rows.iter().find(|row| row["email"] == "user@example.invalid").unwrap();
+    let digest = managed["delete_version"]
+        .as_str()
+        .expect("managed row has a delete version");
+    assert_eq!(digest.len(), 64);
+    assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert!(!serde_json::to_string(rows).unwrap().contains("fake-external"));
+    app.auth.cursor = external_index;
+    keys(&mut app, &["d", "y"]).await;
+    assert_eq!(
+        backend.read(&external).unwrap().as_deref(),
+        Some(external_document.as_slice())
+    );
+    assert!(
+        backend
+            .read(&backend.auth_dir().join("claude-fake.json"))
+            .unwrap()
+            .is_some()
+    );
+    server.abort();
+    let _ = server.await;
+    management.shutdown().await;
+    drop(management);
+    rt.finish_shutdown().await.unwrap();
+    assembly.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn edited_external_auth_row_stays_external() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, management, rt, assembly, _streams, server) = serve(dir.path()).await;
+    let backend = rt.store().credential_backend();
+    let external = dir.path().join("claude-external.json");
+    backend
+        .save(&external, br#"{"type":"claude","email":"external@example.invalid"}"#)
+        .unwrap();
+    let scan = backend.scan(&rt.config()).unwrap();
+    assert!(rt.store().reconcile_scanned(scan.credentials, &scan.read).is_empty());
+
+    let client = super::Client::new(&base, LOCAL_PASSWORD);
+    let external_id = external.to_str().unwrap();
+    client
+        .patch_auth_file_fields(
+            external_id,
+            vec![("note", "edited outside the managed directory".into())],
+        )
+        .await
+        .unwrap();
+    let rows = client.get_auth_files(true).await.unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row["email"] == "external@example.invalid")
+        .unwrap();
+    assert!(
+        !row.contains_key("delete_version"),
+        "external source acquired a managed delete version"
+    );
+    assert_eq!(row["path"].as_str(), Some(external_id));
+    assert_eq!(row["note"], "edited outside the managed directory");
+
+    server.abort();
+    let _ = server.await;
+    management.shutdown().await;
+    drop(management);
+    rt.finish_shutdown().await.unwrap();
+    assembly.shutdown().await.unwrap();
 }

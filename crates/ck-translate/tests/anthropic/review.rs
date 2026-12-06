@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/anthropic/review.rs
 use crate::{
     BodyMode, Direction, Mapped, Operation, RequestEgress, RequestIngress, ResponseEgress, ResponseIngress, Value,
     anthropic, bytes, codec, events, identity, json, response,
@@ -92,7 +93,7 @@ fn chat_stop_is_an_array_and_foreign_native_thinking_cannot_cross_fence() {
         let mut body = json!({"model":"m","max_tokens":16,"messages":[{"role":"user","content":"x"}]});
         body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let mut mapped = Mapped::new();
-        let mut ingress = codec::chat::request::Ingress::new(
+        let mut ingress = ck_translate::chat::request::Ingress::new(
             &mut mapped.writer,
             &mapped.store,
             identity(Direction::Request),
@@ -103,10 +104,13 @@ fn chat_stop_is_an_array_and_foreign_native_thinking_cannot_cross_fence() {
         ingress
             .advance(&mut mapped.writer, &serde_json::to_vec(&body).unwrap())
             .unwrap();
-        let result = ingress.finish(&mut mapped.writer, &anthropic::request::AnthropicCapability::default());
+        let result = ingress.finish(
+            &mut mapped.writer,
+            &ck_provider::codec::anthropic::request::AnthropicCapability::default(),
+        );
         if accepted {
             let ready = result.unwrap();
-            let wire = anthropic::request::Egress {
+            let wire = ck_provider::codec::anthropic::request::Egress {
                 destination: "anthropic",
                 upstream_stream: false,
                 default_max_tokens: None,
@@ -394,7 +398,7 @@ fn unknown_event_names_stay_opaque_and_known_names_must_match_the_type() {
     let mut raw = crate::sse(&rows[..1]);
     raw.extend_from_slice(b"event: message_stop\ndata: {\"type\":\"message_delta\",\"delta\":{}}\n\n");
     let mut mapped = Mapped::new();
-    let mut ingress = anthropic::response::Ingress::new(
+    let mut ingress = ck_provider::codec::anthropic::response::Ingress::new(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Generate,
@@ -438,7 +442,10 @@ fn undeclared_tool_choice_and_streamed_count_fail_the_request_schema() {
             .unwrap();
         assert!(
             ingress
-                .finish(&mut mapped.writer, &anthropic::request::AnthropicCapability::default())
+                .finish(
+                    &mut mapped.writer,
+                    &ck_provider::codec::anthropic::request::AnthropicCapability::default()
+                )
                 .is_err(),
             "{body}"
         );

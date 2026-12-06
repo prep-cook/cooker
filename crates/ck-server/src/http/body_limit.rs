@@ -1,15 +1,19 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/http/body_limit.rs (`MESSAGE`,
+// `TooLarge`, `Limit`, `is_too_large`, `too_large`, `layer`, `limit`, `Capped` and the unit
+// test; bodies unchanged). `Read`, `FirstJson`, `Tee` and the Go JSON scanner go with their
+// callers, the management API and request capture (lanes L10 and L3b).
 //! `server.max-request-body-bytes`, Go v8.0.35 `maxRequestBodyBytesMiddleware`
 //! (dd7b4334). Off by default. When set, a declared `Content-Length` over the limit is
 //! refused before anything is read, and every other body ends in [`TooLarge`] as soon
 //! as it passes the limit, so whoever reads it (request capture, handlers)
 //! answers Go's 413 for its route.
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{FromRequest, FromRequestParts, Request, State};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, ready};
 
 use axum::body::{Body, Bytes, HttpBody};
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{FromRequest, FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::Response;
@@ -156,6 +160,7 @@ impl HttpBody for Capped {
     }
 }
 
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/http/body_limit.rs (Read, FirstJson).
 /// A body read the way Go handlers read it under the limit: the bytes, or the read error
 /// together with the bytes that arrived before it, which Go's JSON and multipart decoders
 /// scan before they report the error.

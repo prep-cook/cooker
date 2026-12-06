@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/execution.rs
 use super::*;
 
 #[test]
@@ -88,7 +89,7 @@ fn streamed_code_reconciles_done_and_terminal_snapshots_without_replay() {
         json!({"type":"response.code_interpreter_call_code.delta","output_index":0,"item_id":"ci","delta":"late"}),
     );
     let mut mapped = Mapped::new();
-    let mut ingress = responses::response::Ingress::new(
+    let mut ingress = ck_provider::codec::responses::response::Ingress::new(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Generate,

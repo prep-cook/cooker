@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/live_captures/chat.rs
 //! Chat client regressions from the live captures; `run` and the fixtures are the parent's.
 
 use super::*;

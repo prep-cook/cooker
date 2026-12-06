@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/tests/scratch_packing.rs
 use ck_stream::{Config, Error, FRAME_BYTES, ScratchLease, Store, Writer};
 
 const METADATA: usize = 2 * 1024 * 1024;

@@ -1,18 +1,18 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/search_codec.rs
 #[allow(dead_code, reason = "these tests use only the mapped store and writer")]
 mod semantic;
 
-use ck_stream::Read;
-use ck_translate::{
-    codec::{
-        Error, ResponseEgress, ResponseIngress,
-        document::{Document, Value},
-        encode,
-        event::{Direction, Identity, LocalId},
-        provenance,
-        source::Source,
-    },
-    search::{self, Decoder, Phase},
+use ck_provider::codec::search::{Decoder, Phase};
+use ck_provider::codec::{
+    Error, ResponseEgress, ResponseIngress,
+    document::{Document, Value},
+    encode,
+    event::{Direction, Identity, LocalId},
+    provenance,
+    source::Source,
 };
+use ck_stream::Read;
+use ck_translate::search::ResultEgress;
 use semantic::Mapped;
 use serde_json::json;
 
@@ -45,12 +45,13 @@ fn identity() -> Identity {
 /// client got and how the egress ended.
 fn through_stream(body: &[u8], chunk: usize) -> (Vec<u8>, Result<(), Error>) {
     let mut mapped = Mapped::new();
-    let mut ingress = search::Ingress::new(&mut mapped.writer, identity(), body.len().max(1) as u64).unwrap();
+    let mut ingress =
+        ck_provider::codec::search::Ingress::new(&mut mapped.writer, identity(), body.len().max(1) as u64).unwrap();
     let _ = body
         .chunks(chunk)
         .try_for_each(|bytes| ingress.advance(&mut mapped.writer, bytes))
         .and_then(|()| ingress.finish(&mut mapped.writer));
-    let mut egress = search::ResultEgress::new(&mapped.writer, Some(identity()));
+    let mut egress = ResultEgress::new(&mapped.writer, Some(identity()));
     let mut reader = mapped.store.reader(mapped.writer.id(), 0).unwrap();
     let mut client = Vec::new();
     let mut result = Ok(());
@@ -90,7 +91,7 @@ fn search_round_trip_preserves_native_fields_through_canonical_storage() {
             let len = source.len();
             let mut restored = Document::parse(&mut mapped.writer, source, len).unwrap();
             provenance::restore_bindings(&mut restored).unwrap();
-            let output = bytes(&search::encode(&mut mapped.writer, &restored).unwrap());
+            let output = bytes(&ck_provider::codec::search::encode(&mut mapped.writer, &restored).unwrap());
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&output).unwrap(),
                 fixture["wire"]
@@ -182,7 +183,7 @@ fn search_edits_use_current_values_and_keep_extras_with_their_result() {
                 operation.set(remaining, "title", Value::Text("after")).unwrap();
             }
         }
-        let output = bytes(&search::encode(&mut mapped.writer, &operation).unwrap());
+        let output = bytes(&ck_provider::codec::search::encode(&mut mapped.writer, &operation).unwrap());
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&output).unwrap(), expected);
     }
 }
@@ -195,11 +196,11 @@ fn search_body_limit_refuses_extra_bytes_without_recovery() {
         decoder.advance(&mut mapped.writer, b"{").unwrap();
         assert!(matches!(
             decoder.advance(&mut mapped.writer, b"}"),
-            Err(ck_translate::codec::Error::EventTooLarge)
+            Err(ck_provider::codec::Error::EventTooLarge)
         ));
         assert!(matches!(
             decoder.advance(&mut mapped.writer, b""),
-            Err(ck_translate::codec::Error::Closed)
+            Err(ck_provider::codec::Error::Closed)
         ));
         assert!(decoder.finish(&mut mapped.writer).is_err());
     }

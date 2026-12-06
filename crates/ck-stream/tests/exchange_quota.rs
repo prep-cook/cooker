@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/tests/exchange_quota.rs
 //! One exchange quota (INTERNAL-STREAM.md §6.4): a request stream and the response streams that
 //! depend on it charge frames and metadata together, a reservation is charged whole before its
 //! frames are allocated, an allocation that fails after the terminal leaves the terminal, and

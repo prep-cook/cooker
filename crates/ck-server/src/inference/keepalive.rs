@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/inference/keepalive.rs, unchanged.
 //! Go's optional `GET /keep-alive` (sdk/api `WithKeepAliveEndpoint`,
 //! internal/api/server_keepalive.go). Embedders mount it; the Go binary never does, so
 //! the binary here does not either. Each request is a heartbeat; when none arrives for

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/schema.rs
 //! What the native schema and its official client require of egress: every `output_text` part
 //! carries `annotations`, and a response keeps one gateway-generated id when its source has none.
 use super::cross::client_events;

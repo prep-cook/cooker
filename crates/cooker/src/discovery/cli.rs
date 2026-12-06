@@ -59,12 +59,12 @@ pub fn load_scan_filters(path: &str) -> Result<(Vec<String>, Vec<String>), Strin
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Ok(Default::default());
     };
-    if ck_core::config::parse_yaml(&text).is_err() {
+    if ck_config::parse_yaml(&text).is_err() {
         return Ok(Default::default());
     }
     let refused = |e: anyhow::Error| format!("discovery interface filters in {}: {e}", path.display());
-    let mut doc = ck_core::config::config_value(&text).map_err(refused)?;
-    ck_core::config::expand_merges(&mut doc).map_err(refused)?;
+    let mut doc = ck_config::config_value(&text).map_err(refused)?;
+    ck_config::expand_merges(&mut doc).map_err(refused)?;
     // yaml.v3 decodes null into zero values and fails on a wrong-kind node anywhere
     // on the path, which drops both lists.
     let mapping = |v: Option<&Yaml>| -> Option<Option<Yaml>> {
@@ -154,7 +154,7 @@ pub fn sanitize_terminal(s: &str) -> String {
     s.chars()
         .filter_map(|c| match c {
             '\t' => Some(' '),
-            c if ck_wire::gostr::is_print(c)
+            c if ck_config::gostr::is_print(c)
                 && !bidi(c)
                 && !matches!(
                     c,

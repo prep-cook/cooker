@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/incremental.rs
 use super::*;
 use base64::Engine;
 
@@ -30,33 +31,18 @@ fn unfinished_text_retires_raw_frames_and_preserves_late_unicode() {
         for chunk in vec![b'a'; 180_003].chunks(7) {
             ingress.advance(&mut mapped.writer, chunk).unwrap();
         }
-        let prefix = events(&mapped);
-        assert!(
-            prefix
-                .iter()
-                .any(|event| event["pointer"] == "/model" && event["value"] == "m")
-        );
-        assert!(prefix.iter().any(|event| event.get("bytes").is_some()));
-        let raw = String::from_utf8(mapped.output(&mapped.writer)).unwrap();
-        assert!(!raw.contains("event: x_ck.request.end\n"));
-        assert!(!raw.contains("event: x_ck.media.end\n"));
-        // Beyond the committed records: the first frame's native names, the scratch of one held
-        // data chunk and the unconsumed tail; the raw payload itself is retired.
-        let held = ck_translate::codec::DATA_CHUNK_BYTES.div_ceil(ck_stream::FRAME_BYTES) as u64 + 3;
-        assert!(
-            u64::from(mapped.store.used_frames()) <= mapped.writer.committed().frame + held,
-            "raw payload remains charged: {} frames used, committed end {:?}",
-            mapped.store.used_frames(),
-            mapped.writer.committed()
-        );
+        assert_unfinished_text_retires_raw_frames(&mapped);
         for tail in [br#"\uD83D"#.as_slice(), br#"\uDE80"#, b"\xc3", b"\xa9", br#"\n"#] {
             ingress.advance(&mut mapped.writer, tail).unwrap();
         }
         ingress.advance(&mut mapped.writer, closing.as_bytes()).unwrap();
         let ready = ingress
-            .finish(&mut mapped.writer, &responses::request::ResponsesCapability)
+            .finish(
+                &mut mapped.writer,
+                &ck_provider::codec::responses::request::ResponsesCapability,
+            )
             .unwrap();
-        let output = responses::request::Egress {
+        let output = ck_provider::codec::responses::request::Egress {
             destination: "responses",
             upstream_stream: false,
         }
@@ -81,6 +67,28 @@ fn unfinished_text_retires_raw_frames_and_preserves_late_unicode() {
             }
         }
     }
+}
+
+fn assert_unfinished_text_retires_raw_frames(mapped: &Mapped) {
+    let prefix = events(mapped);
+    assert!(
+        prefix
+            .iter()
+            .any(|event| event["pointer"] == "/model" && event["value"] == "m")
+    );
+    assert!(prefix.iter().any(|event| event.get("bytes").is_some()));
+    let raw = String::from_utf8(mapped.output(&mapped.writer)).unwrap();
+    assert!(!raw.contains("event: x_ck.request.end\n"));
+    assert!(!raw.contains("event: x_ck.media.end\n"));
+    // Beyond the committed records: the first frame's native names, the scratch of one held
+    // data chunk and the unconsumed tail; the raw payload itself is retired.
+    let held = ck_provider::codec::DATA_CHUNK_BYTES.div_ceil(ck_stream::FRAME_BYTES) as u64 + 3;
+    assert!(
+        u64::from(mapped.store.used_frames()) <= mapped.writer.committed().frame + held,
+        "raw payload remains charged: {} frames used, committed end {:?}",
+        mapped.store.used_frames(),
+        mapped.writer.committed()
+    );
 }
 
 #[test]
@@ -134,9 +142,12 @@ fn unfinished_native_image_has_one_lifetime_and_exact_decoded_bytes() {
         .advance(&mut mapped.writer, br#"","detail":"high"}]}]}"#)
         .unwrap();
     let ready = ingress
-        .finish(&mut mapped.writer, &responses::request::ResponsesCapability)
+        .finish(
+            &mut mapped.writer,
+            &ck_provider::codec::responses::request::ResponsesCapability,
+        )
         .unwrap();
-    let output = responses::request::Egress {
+    let output = ck_provider::codec::responses::request::Egress {
         destination: "responses",
         upstream_stream: false,
     }

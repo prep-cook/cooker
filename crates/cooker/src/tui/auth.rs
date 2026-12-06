@@ -28,6 +28,12 @@ fn any_string(f: &Object, key: &str) -> String {
     }
 }
 
+fn delete_target(file: &Object) -> Option<(&str, &str)> {
+    let name = file.get("name")?.as_str()?;
+    let version = file.get("delete_version")?.as_str()?;
+    Some((name, version))
+}
+
 pub struct AuthTab {
     client: Arc<Client>,
     pub vp: Viewport,
@@ -36,8 +42,8 @@ pub struct AuthTab {
     width: usize,
     pub cursor: usize,
     pub expanded: Option<usize>,
-    /// The file awaiting delete confirmation, by name: a refresh can reorder the list.
-    pub confirm: Option<String>,
+    /// Exact name and document version that the operator is being asked to delete.
+    confirm: Option<(String, String)>,
     status: Option<(String, Style)>,
     pub editing: bool,
     edit_field: usize,
@@ -66,7 +72,7 @@ impl AuthTab {
 
     pub fn fetch(&self) -> Cmd {
         let client = self.client.clone();
-        cmd(async move { Msg::AuthFiles(client.get_auth_files().await) })
+        cmd(async move { Msg::AuthFiles(client.get_auth_files(true).await) })
     }
 
     pub fn set_size(&mut self, width: usize, height: usize) {
@@ -89,15 +95,15 @@ impl AuthTab {
             Ok(files) => {
                 self.err = None;
                 self.files = files;
-                if let Some(name) = &self.confirm
-                    && !self.files.iter().any(|f| s::get_string(f, "name") == *name)
-                {
+                if self.confirm.is_some() && !self.files.iter().any(|file| self.is_confirmed(file)) {
                     self.confirm = None;
                 }
                 if self.cursor >= self.files.len() {
                     self.cursor = self.files.len().saturating_sub(1);
                 }
-                self.status = None;
+                if self.status.as_ref().is_some_and(|(_, style)| *style == s::success()) {
+                    self.status = None;
+                }
             }
             Err(e) => self.err = Some(e),
         }
@@ -131,24 +137,7 @@ impl AuthTab {
             return self.edit_key(key);
         }
         if self.confirm.is_some() {
-            return match key {
-                "y" | "Y" => {
-                    let Some(name) = self.confirm.take() else {
-                        return Vec::new();
-                    };
-                    let client = self.client.clone();
-                    self.act(async move {
-                        client.delete_auth_file(&name).await?;
-                        Ok(tf("deleted", &name))
-                    })
-                }
-                "n" | "N" | "esc" => {
-                    self.confirm = None;
-                    self.refresh();
-                    Vec::new()
-                }
-                _ => Vec::new(),
-            };
+            return self.confirm_key(key);
         }
         let count = self.files.len();
         match key {
@@ -173,8 +162,13 @@ impl AuthTab {
                 self.refresh();
             }
             "d" | "D" => {
-                if self.cursor < count {
-                    self.confirm = Some(self.name(self.cursor));
+                if let Some(file) = self.files.get(self.cursor) {
+                    self.status = None;
+                    if let Some((name, version)) = delete_target(file) {
+                        self.confirm = Some((name.to_owned(), version.to_owned()));
+                    } else {
+                        self.status = Some(("✗ selected credential has no managed delete version".into(), s::error()));
+                    }
                     self.refresh();
                 }
             }
@@ -206,6 +200,33 @@ impl AuthTab {
             _ => self.vp.key(key),
         }
         Vec::new()
+    }
+
+    fn confirm_key(&mut self, key: &str) -> Vec<Cmd> {
+        match key {
+            "y" | "Y" => {
+                let Some((name, version)) = self.confirm.take() else {
+                    return Vec::new();
+                };
+                let client = self.client.clone();
+                self.act(async move {
+                    client.delete_auth_file(&name, &version).await?;
+                    Ok(tf("deleted", &name))
+                })
+            }
+            "n" | "N" | "esc" => {
+                self.confirm = None;
+                self.refresh();
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn is_confirmed(&self, file: &Object) -> bool {
+        self.confirm
+            .as_ref()
+            .is_some_and(|(name, version)| delete_target(file) == Some((name.as_str(), version.as_str())))
     }
 
     /// Go `startEdit`.
@@ -310,7 +331,7 @@ impl AuthTab {
                 icon.patch_style(row_style),
                 span(rest, row_style),
             ]);
-            if self.confirm.as_deref() == Some(name.as_str()) {
+            if self.is_confirmed(f) {
                 doc.text(format!("    {}", tf("confirm_delete", &name)), s::warning());
             }
             if self.editing && i == self.cursor {
@@ -397,10 +418,15 @@ fn updated_field(field: &str, name: &str) -> String {
 mod tests {
     use super::*;
 
-    fn files(names: &[&str]) -> Result<Vec<Object>, String> {
+    fn files(names: &[&str], version: &str) -> Result<Vec<Object>, String> {
         Ok(names
             .iter()
-            .map(|n| serde_json::json!({ "name": n }).as_object().cloned().unwrap())
+            .map(|n| {
+                serde_json::json!({ "name": n, "delete_version": version })
+                    .as_object()
+                    .cloned()
+                    .unwrap()
+            })
             .collect())
     }
 
@@ -408,14 +434,24 @@ mod tests {
     #[test]
     fn delete_targets_the_file_chosen_before_a_refresh() {
         let mut tab = AuthTab::new(Arc::new(Client::new("http://127.0.0.1:1", "")));
-        tab.files(files(&["a.json", "b.json", "c.json"]));
+        tab.files(files(&["a.json", "b.json", "c.json"], "fixture-hash"));
         tab.key("down");
-        tab.key("d");
-        tab.files(files(&["c.json", "b.json"]));
-        assert_eq!(tab.confirm.as_deref(), Some("b.json"));
-        tab.files(files(&["b.json", "a.json"]));
-        assert_eq!(tab.confirm.as_deref(), Some("b.json"));
-        tab.files(files(&["a.json", "c.json"]));
+        assert!(tab.key("d").is_empty(), "delete preparation must not fetch documents");
+        tab.files(files(&["c.json", "b.json"], "fixture-hash"));
+        assert_eq!(
+            tab.confirm
+                .as_ref()
+                .map(|(name, version)| (name.as_str(), version.as_str())),
+            Some(("b.json", "fixture-hash"))
+        );
+        tab.files(files(&["b.json", "a.json"], "fixture-hash"));
+        assert_eq!(
+            tab.confirm
+                .as_ref()
+                .map(|(name, version)| (name.as_str(), version.as_str())),
+            Some(("b.json", "fixture-hash"))
+        );
+        tab.files(files(&["a.json", "b.json"], "replacement-hash"));
         assert_eq!(tab.confirm, None);
         assert!(tab.key("y").is_empty());
     }

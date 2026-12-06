@@ -1,6 +1,7 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/gemini/finish.rs
 //! Finish reasons in both directions: Chat values, the exact native reason and its message.
 use super::*;
-use gemini::response::Framing;
+use ck_provider::codec::gemini::response::Framing;
 
 fn finished(parts: Value, reason: &str) -> (Value, Value) {
     let body = json!({"candidates":[{"index":0,"content":{"role":"model","parts":parts},"finishReason":reason}]});

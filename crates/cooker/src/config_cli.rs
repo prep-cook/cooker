@@ -1,45 +1,16 @@
-//! Explicit online imports use the management API; offline commands require sole ownership.
+//! Source: crates/cooker/src/config_cli.rs@546ca49d.
+//! Explicit online imports require the remote owner; offline writes require sole database ownership.
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
-use ck_server::store::config_store::{ConfigStore, resources};
-use clap::{Parser, Subcommand};
+use ck_config::resources;
+use ck_server::store::config_store::{AlreadyOwned, ConfigStore};
+use clap::Subcommand;
 
-#[derive(Parser)]
-#[command(name = "cooker")]
-pub struct Cli {
-    /// Config database; defaults to CK_DB or cooker.db beside --config.
-    #[arg(long, global = true, default_value = "")]
-    db: String,
-    #[arg(long, global = true, default_value = "config.yaml")]
-    config: PathBuf,
-    #[arg(long, global = true)]
-    working_dir: Option<PathBuf>,
-    #[arg(long, global = true)]
-    log_file: Option<PathBuf>,
-    /// Explicit management API destination; no local fallback on request failure.
-    #[arg(long, global = true, default_value = "")]
-    management_base_url: String,
-    /// Management password for the selected service.
-    #[arg(long, global = true, hide = true, default_value = "")]
-    password: String,
-    #[command(subcommand)]
-    command: Top,
-}
-
-#[derive(Subcommand)]
-enum Top {
-    /// Import, export, validate or back up the SQLite config.
-    Config {
-        #[command(subcommand)]
-        command: Command,
-    },
-}
-
-#[derive(Subcommand)]
-enum Command {
+#[derive(Clone, Subcommand)]
+pub(crate) enum Command {
     /// Atomically replace config from YAML or a versioned JSON export (- for stdin).
     Import { file: PathBuf },
     /// Export versioned JSON; secrets are redacted unless --secrets is given.
@@ -55,31 +26,6 @@ enum Command {
     Backup { file: PathBuf },
     /// Print committed host, port and TLS-enabled boolean on three separate lines.
     Listener,
-}
-
-/// Detect the first operand using the binary's built-in value flags.
-pub fn is_command(args: &[String]) -> bool {
-    use clap::CommandFactory as _;
-    let cmd = crate::Args::command();
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        if !arg.starts_with('-') || arg == "-" {
-            return arg == "config";
-        }
-        if arg == "--" {
-            return false;
-        }
-        let flag = arg.trim_start_matches('-');
-        if !flag.contains('=') {
-            let Some(flag) = cmd.get_arguments().find(|f| f.get_long() == Some(flag)) else {
-                return false;
-            };
-            if flag.get_action().takes_values() {
-                args.next();
-            }
-        }
-    }
-    false
 }
 
 fn read_config(file: &Path) -> anyhow::Result<String> {
@@ -114,34 +60,24 @@ fn existing(db: &Path) -> anyhow::Result<ConfigStore> {
     match ConfigStore::open_existing(db) {
         // A running owner keeps publishing complete single-file snapshots: reading one
         // is not a competing mutation.
-        Err(error) if error.is::<ck_server::store::config_store::AlreadyOwned>() => ConfigStore::open_published(db),
+        Err(error) if error.is::<AlreadyOwned>() => ConfigStore::open_published(db),
         result => result,
     }
 }
 
 fn export(store: &ConfigStore, secrets: bool) -> anyhow::Result<String> {
     let (revision, all) = store.snapshot()?;
-    Ok(serde_json::to_string_pretty(&resources::export_json(revision, &all, secrets))? + "\n")
+    Ok(format!("{:#}\n", resources::export_json(revision, &all, secrets)))
 }
 
-pub fn execute(args: Vec<String>) -> anyhow::Result<()> {
-    let cli = Cli::parse_from(args);
-    if let Some(dir) = &cli.working_dir {
-        std::env::set_current_dir(dir).with_context(|| format!("change to working directory {}", dir.display()))?;
-    }
-    crate::dotenv::load_from_working_dir();
-    if let Some(path) = &cli.log_file {
-        ck_server::observability::logging::set_log_file(path.clone()).context("open process log")?;
-    }
-    run(cli)
-}
-
-fn run(cli: Cli) -> anyhow::Result<()> {
-    let db = crate::db_path(&cli.db, &cli.config);
-    let Top::Config { command } = cli.command;
-    let online = !cli.management_base_url.trim().is_empty();
+pub(crate) fn run(
+    db: &Path,
+    command: Command,
+    management_base_url: Option<&str>,
+    password: &str,
+) -> anyhow::Result<()> {
     anyhow::ensure!(
-        !online || matches!(&command, Command::Import { .. }),
+        management_base_url.is_none() || matches!(&command, Command::Import { .. }),
         "online config commands currently support import only"
     );
     match command {
@@ -149,23 +85,30 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             let text = read_config(&file)?;
             // Parse and validate before creating a database; replace commits atomically.
             let resources = import_config(&text)?;
-            if online {
-                let client = crate::tui::Client::new(&cli.management_base_url, &crate::management_key(&cli.password)?);
-                let document = serde_json::to_string(&resources::export_json(0, &resources, true))?;
+            if let Some(management_base_url) = management_base_url {
+                anyhow::ensure!(!management_base_url.trim().is_empty(), "invalid management URL");
+                let key = crate::management_key::resolve(password)?;
+                let document = resources::export_json(0, &resources, true).to_string();
                 let revision = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?
-                    .block_on(client.import_config(document))
-                    .map_err(anyhow::Error::msg)?;
+                    .block_on(
+                        crate::management_client::Client::new(management_base_url, &key).import_config(document),
+                    )?;
                 println!("Imported revision {revision} through the management API");
                 return Ok(());
             }
-            let store = ConfigStore::open(&db)?;
-            let done = store.replace(resources, "cli", &format!("import {}", file.display()), false)?;
+            let message = format!("import {}", file.display());
+            if !db.exists() {
+                // Resource parsing does not resolve redacted secrets or validate the full config.
+                ConfigStore::memory().replace(resources.clone(), "cli", &message, true)?;
+            }
+            let store = ConfigStore::open(db)?;
+            let done = store.replace(resources, "cli", &message, false)?;
             println!("Imported revision {} into {}", done.rev, db.display());
         }
         Command::Export { output, secrets } => {
-            let text = export(&existing(&db)?, secrets)?;
+            let text = export(&existing(db)?, secrets)?;
             match output {
                 Some(file) => {
                     anyhow::ensure!(file != db, "export must not overwrite the config database");
@@ -189,21 +132,21 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 Some(file) => {
                     let parsed = import_config(&read_config(&file)?)?;
                     let store = if db.is_file() {
-                        existing(&db)?
+                        existing(db)?
                     } else {
                         ConfigStore::memory()
                     };
                     store.replace(parsed, "cli", "validate", true)?;
                 }
                 None => {
-                    existing(&db)?.load().map_err(|e| anyhow::anyhow!("{e}"))?;
+                    existing(db)?.load().map_err(|e| anyhow::anyhow!("{e}"))?;
                 }
             }
             println!("Configuration is valid");
         }
-        Command::Backup { file } => existing(&db)?.backup(&file)?,
+        Command::Backup { file } => existing(db)?.backup(&file)?,
         Command::Listener => {
-            let config = existing(&db)?.load().map_err(|e| anyhow::anyhow!("{e}"))?.config;
+            let config = existing(db)?.load().map_err(|e| anyhow::anyhow!("{e}"))?.config;
             anyhow::ensure!(
                 !config.host.contains(['\r', '\n']),
                 "configured listener host contains line breaks"
@@ -213,7 +156,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 .get("server")
                 .and_then(|server| server.get("tls"))
                 .and_then(|tls| tls.get("enable"))
-                .and_then(serde_yaml_ng::Value::as_bool)
+                .and_then(|enable| enable.as_bool())
                 .unwrap_or(false);
             println!("{}\n{}\n{tls}", config.host, config.port);
         }
@@ -224,6 +167,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Args;
+    use clap::Parser as _;
 
     #[test]
     fn config_commands_parse_global_database_before_or_after_command() {
@@ -231,11 +176,21 @@ mod tests {
             vec!["cooker", "--db", "selected.db", "config", "validate"],
             vec!["cooker", "config", "validate", "--db", "selected.db"],
         ] {
-            let cli = Cli::try_parse_from(&args).unwrap();
+            let cli = crate::parse_args(&args).unwrap();
             assert_eq!(cli.db, "selected.db");
-            assert!(is_command(&args[1..].iter().map(|s| s.to_string()).collect::<Vec<_>>()));
+            assert!(matches!(
+                cli.command,
+                Some(crate::Command::Config {
+                    command: Command::Validate { file: None }
+                })
+            ));
         }
-        assert!(!is_command(&["--config".into(), "config".into()]));
+        assert!(
+            Args::try_parse_from(["cooker", "--config", "config"])
+                .unwrap()
+                .command
+                .is_none()
+        );
     }
 
     #[test]
@@ -243,12 +198,12 @@ mod tests {
         let store = ConfigStore::memory_with("access:\n  api-keys: [fake-client-secret]\nserver:\n  port: 8317\n");
         assert!(!export(&store, false).unwrap().contains("fake-client-secret"));
         assert!(export(&store, true).unwrap().contains("fake-client-secret"));
-        let dir = std::env::temp_dir().join(format!("cooker-config-cli-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let db = dir.join("invalid.db");
         let yaml = dir.join("invalid.yaml");
         std::fs::write(&yaml, "server:\n  port: wrong\n").unwrap();
-        let cli = Cli::try_parse_from([
+        let cli = Args::try_parse_from([
             "cooker",
             "--db",
             db.to_str().unwrap(),
@@ -257,11 +212,13 @@ mod tests {
             yaml.to_str().unwrap(),
         ])
         .unwrap();
-        assert!(run(cli).is_err());
+        let Some(crate::Command::Config { command }) = cli.command else {
+            panic!("expected config command")
+        };
+        assert!(run(&db, command, None, "").is_err());
         assert!(!db.exists());
         assert!(existing(&dir.join("missing.db")).is_err());
         assert!(!dir.join("missing.db").exists());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

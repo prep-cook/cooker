@@ -1,8 +1,9 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/api_call.rs
 //! `POST /requests/api-call` (Go api_tools.go `APICall`): one HTTP request made on the
 //! management caller's behalf, optionally with a credential's token substituted for
 //! `$TOKEN$` and through that credential's proxy.
 
-use ck_core::gostr::GoStr;
+use ck_config::gostr::GoStr;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,9 +12,10 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
-use ck_core::config::{credentials, go_url};
-use ck_core::credential::Credential;
-use ck_exec::proxy::{self, GoHeaders, Proxy, Route};
+use ck_config::go_url;
+use ck_provider::credential::Credential;
+use ck_provider::credentials;
+use ck_provider::proxy::{self, GoHeaders, Proxy, Route};
 use serde_json::{Map, Value, json};
 
 use super::Management;
@@ -305,7 +307,7 @@ pub(crate) async fn api_call(
         let valid_json = serde_json::from_str::<serde::de::IgnoredAny>(&req.data).is_ok();
         let replacement = if valid_json && token.contains(['"', '\\', '\r', '\n', '\t']) {
             let mut quoted = Vec::new();
-            ck_wire::json::marshal_str(&mut quoted, token.as_bytes(), true);
+            ck_provider::json::marshal_str(&mut quoted, token.as_bytes(), true);
             String::from_utf8_lossy(&quoted[1..quoted.len() - 1]).into_owned()
         } else {
             token.clone()

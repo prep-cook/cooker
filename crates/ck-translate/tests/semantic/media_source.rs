@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/media_source.rs
 //! Trusted edits that replace a response media part's embedded data with a URI or file source,
 //! with or without changing its image or document kind.
 use super::codec;

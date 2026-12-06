@@ -1,20 +1,9 @@
-// Test-only inclusion until the framework owner declares the production module.
-#[path = "../src/anthropic/mod.rs"]
-pub mod anthropic;
-// The Gemini codec leaves some shared helpers unused.
-#[allow(dead_code)]
-#[path = "../src/boundary.rs"]
-pub mod boundary;
-#[path = "../src/codec/mod.rs"]
-pub mod codec;
 #[path = "gemini/final_review.rs"]
 mod final_review;
 #[path = "gemini/finish.rs"]
 mod finish;
 #[path = "gemini/foreign.rs"]
 mod foreign;
-#[path = "../src/gemini/boundary.rs"]
-pub mod gemini;
 #[path = "gemini/golden.rs"]
 mod golden;
 #[path = "gemini/incremental.rs"]
@@ -27,8 +16,6 @@ mod quota;
 mod regressions;
 #[path = "gemini/rereview.rs"]
 mod rereview;
-#[path = "../src/responses/mod.rs"]
-pub mod responses;
 #[path = "gemini/roundtrip.rs"]
 mod roundtrip;
 #[path = "gemini/sdk.rs"]
@@ -40,6 +27,8 @@ mod streams;
 #[path = "gemini/usage.rs"]
 mod usage;
 
+use ck_provider::codec;
+use ck_translate::{anthropic, gemini, responses};
 use codec::{
     BodyMode, Operation, RequestEgress, RequestIngress, ResponseEgress, ResponseIngress,
     event::{Direction, Identity, LocalId},
@@ -86,9 +75,12 @@ fn request(input: &Value, operation: Operation) -> (Value, Vec<Value>) {
         ingress.advance(&mut mapped.writer, chunk).unwrap();
     }
     let ready = ingress
-        .finish(&mut mapped.writer, &gemini::request::GeminiCapability)
+        .finish(
+            &mut mapped.writer,
+            &ck_provider::codec::gemini::request::GeminiCapability,
+        )
         .unwrap();
-    let output = gemini::request::Egress {
+    let output = ck_provider::codec::gemini::request::Egress {
         destination: "gemini",
         upstream_stream: operation == Operation::Generate,
     }
@@ -101,13 +93,13 @@ fn request(input: &Value, operation: Operation) -> (Value, Vec<Value>) {
 }
 fn response(
     input: &[u8],
-    upstream: gemini::response::Framing,
-    downstream: gemini::response::Framing,
+    upstream: ck_provider::codec::gemini::response::Framing,
+    downstream: ck_provider::codec::gemini::response::Framing,
     operation: Operation,
 ) -> (Vec<u8>, Vec<Value>) {
     let mut mapped = Mapped::new();
     let mut reader = mapped.store.reader(mapped.writer.id(), 0).unwrap();
-    let mut ingress = gemini::response::Ingress::with_framing(
+    let mut ingress = ck_provider::codec::gemini::response::Ingress::with_framing(
         &mut mapped.writer,
         identity(Direction::Response),
         operation,
@@ -160,8 +152,53 @@ fn history_signatures_tools_sampling_modalities_and_unknowns() {
     );
 }
 #[test]
+fn ordinary_native_gemini_keeps_its_canonical_candidate_index() {
+    use ck_provider::codec::gemini::response::Framing::*;
+
+    for explicit in [false, true] {
+        let mut candidate = json!({"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"});
+        if explicit {
+            candidate["index"] = 0.into();
+        }
+        let body = json!({"candidates":[candidate]});
+        for downstream in [Json, Sse, JsonArray] {
+            let (output, canonical) = response(
+                &serde_json::to_vec(&body).unwrap(),
+                Json,
+                downstream,
+                Operation::Generate,
+            );
+            let rows = match downstream {
+                Json => vec![serde_json::from_slice::<Value>(&output).unwrap()],
+                Sse => events(&output),
+                JsonArray => serde_json::from_slice::<Vec<Value>>(&output).unwrap(),
+            };
+            let actual: Vec<_> = rows
+                .iter()
+                .flat_map(|v| v["candidates"].as_array().into_iter().flatten())
+                .collect();
+            let mut expected = candidate.clone();
+            expected["index"] = 0.into();
+            assert_eq!(actual, vec![&expected], "explicit={explicit}");
+            let chunk = canonical
+                .iter()
+                .find(|v| v["choices"][0]["finish_reason"] == "stop")
+                .unwrap();
+            assert_eq!(chunk["choices"][0]["index"], 0);
+            let start = canonical.first().unwrap();
+            assert!(
+                start["x_ck"]["synthetic"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("created"))
+            );
+        }
+    }
+}
+
+#[test]
 fn every_part_signature_choice_and_finish_survives_all_encodings() {
-    use gemini::response::Framing::*;
+    use ck_provider::codec::gemini::response::Framing::*;
     let body = json!({"responseId":"r","modelVersion":"gemini","createTime":"2026-11-14T00:00:00.123Z","candidates":[{"index":7,"content":{"role":"model","parts":[{"text":"first"},{"text":"second"},{"text":"think","thought":true,"thoughtSignature":"sig\n/=="},{"thoughtSignature":"only=="},{"functionCall":{"id":"call","name":"f","args":{"a":[1,null]}}},{"executableCode":{"language":"PYTHON","code":"print(1)"}},{"codeExecutionResult":{"outcome":"OUTCOME_OK","output":"1"}}]},"groundingMetadata":{"chunks":[{"x":1}]},"urlContextMetadata":{"urls":["x"]},"safetyRatings":[],"finishReason":"STOP"},{"index":0,"content":{"role":"model","parts":[{"text":"zero"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":4,"thoughtsTokenCount":2,"totalTokenCount":6,"cachedContentTokenCount":null,"future":{"ttl":{"300":4}}},"unknown":{"x_ck":true}});
     for upstream in [Json, Sse, JsonArray] {
         for downstream in [Json, Sse, JsonArray] {
@@ -224,8 +261,8 @@ fn count_is_not_usage_and_compact_is_explicitly_unsupported() {
     let body = json!({"totalTokens":12,"cachedContentTokenCount":0,"promptTokensDetails":[{"modality":"AUDIO","tokenCount":5}]});
     let (out, canonical) = response(
         &serde_json::to_vec(&body).unwrap(),
-        gemini::response::Framing::Json,
-        gemini::response::Framing::Json,
+        ck_provider::codec::gemini::response::Framing::Json,
+        ck_provider::codec::gemini::response::Framing::Json,
         Operation::CountTokens,
     );
     assert_eq!(serde_json::from_slice::<Value>(&out).unwrap(), body);
@@ -237,7 +274,7 @@ fn count_is_not_usage_and_compact_is_explicitly_unsupported() {
     );
     let mut mapped = Mapped::new();
     assert!(matches!(
-        gemini::response::Ingress::new(
+        ck_provider::codec::gemini::response::Ingress::new(
             &mut mapped.writer,
             identity(Direction::Response),
             Operation::Compact,
@@ -256,7 +293,7 @@ fn truncated_or_invalid_response_never_succeeds() {
         b"data: {}",
     ] {
         let mut mapped = Mapped::new();
-        let mut ingress = gemini::response::Ingress::new(
+        let mut ingress = ck_provider::codec::gemini::response::Ingress::new(
             &mut mapped.writer,
             identity(Direction::Response),
             Operation::Generate,

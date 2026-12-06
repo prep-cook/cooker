@@ -1,6 +1,7 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/gemini/rereview.rs
 //! Regressions from the second and third reviews of the Gemini codec, one input per finding.
 use super::*;
-use gemini::response::Framing;
+use ck_provider::codec::gemini::response::Framing;
 
 /// Candidate metadata that repeats without a new part travels with the held part, so the
 /// last streamed record still carries content (the SDK keeps the turn in chat history).
@@ -175,7 +176,7 @@ fn gemini_to<E: ResponseEgress>(
 ) -> codec::Result<Vec<u8>> {
     let mut mapped = Mapped::new();
     let mut reader = mapped.store.reader(mapped.writer.id(), 0).unwrap();
-    let mut ingress = gemini::response::Ingress::with_framing(
+    let mut ingress = ck_provider::codec::gemini::response::Ingress::with_framing(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Generate,
@@ -216,7 +217,7 @@ fn response_file_data_fails_where_it_cannot_be_written() {
     let unsupported = |result: codec::Result<Vec<u8>>| matches!(result, Err(codec::Error::Unsupported));
     for mode in [BodyMode::Buffered, BodyMode::Streaming] {
         assert!(unsupported(gemini_to(&body, |w| {
-            codec::chat::egress::Egress::new(w, response, Operation::Generate, mode, true, |_| {}).unwrap()
+            ck_translate::chat::egress::Egress::new(w, response, Operation::Generate, mode, true, |_| {}).unwrap()
         })));
         assert!(unsupported(gemini_to(&body, |w| {
             anthropic::egress::Egress::new(w, response, Operation::Generate, mode, |_| {}).unwrap()
@@ -246,7 +247,7 @@ fn chat_allowed_tools_choice_is_refused_at_the_gemini_fence() {
         "tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}],
         "tool_choice":{"type":"allowed_tools","allowed_tools":{"mode":"auto","tools":[{"type":"function","function":{"name":"f"}}]}}});
     let mut m = Mapped::new();
-    let mut ingress = codec::chat::request::Ingress::new(
+    let mut ingress = ck_translate::chat::request::Ingress::new(
         &mut m.writer,
         &m.store,
         identity(Direction::Request),
@@ -257,7 +258,7 @@ fn chat_allowed_tools_choice_is_refused_at_the_gemini_fence() {
     ingress
         .advance(&mut m.writer, &serde_json::to_vec(&input).unwrap())
         .unwrap();
-    let result = ingress.finish(&mut m.writer, &gemini::request::GeminiCapability);
+    let result = ingress.finish(&mut m.writer, &ck_provider::codec::gemini::request::GeminiCapability);
     assert!(matches!(result, Err(codec::Error::Unsupported)));
 }
 

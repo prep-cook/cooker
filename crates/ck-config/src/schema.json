@@ -1,0 +1,1647 @@
+{
+  "fields": {
+    "models": {
+      "fields": {
+        "catalog": "string",
+        "codex-catalog": "string",
+        "devin-catalog": "string"
+      }
+    },
+    "quota-exceeded": {
+      "fields": {
+        "switch-project": "bool",
+        "switch-preview-model": "bool"
+      }
+    },
+    "routing": {
+      "fields": {
+        "strategy": "string",
+        "session-affinity": "bool",
+        "session-affinity-ttl": "string",
+        "session-affinity-subagents": {
+          "optional": "bool"
+        },
+        "session-affinity-rebind-on": "string",
+        "force-model-prefix": "bool",
+        "retry": {
+          "fields": {
+            "request-retry": "int",
+            "max-retry-credentials": "int",
+            "max-retry-interval": "int"
+          }
+        },
+        "cooldown": {
+          "fields": {
+            "disable-cooling": "bool",
+            "save-cooldown-status": "bool",
+            "transient-error-cooldown-seconds": "int",
+            "max-trusted-cooldown": "string"
+          }
+        },
+        "providers": {
+          "fields": {
+            "exclude": {
+              "list": "string"
+            },
+            "order": {
+              "list": "opaque"
+            }
+          }
+        }
+      }
+    },
+    "client": {
+      "fields": {
+        "codex": {
+          "fields": {
+            "optimize-multi-agent-v2": "bool",
+            "enable-apply-patch": "bool",
+            "web-search-result-cache": {
+              "fields": {
+                "enabled": "bool",
+                "ttl": "string",
+                "limit": "int"
+              }
+            }
+          }
+        }
+      }
+    },
+    "server": {
+      "fields": {
+        "host": "string",
+        "port": "int",
+        "max-request-body-bytes": "int",
+        "trusted-proxies": {
+          "list": "string"
+        },
+        "github-token": "string",
+        "tls": {
+          "fields": {
+            "enable": "bool",
+            "cert": "string",
+            "key": "string"
+          }
+        },
+        "commercial-mode": "bool",
+        "discovery": {
+          "fields": {
+            "enabled": "bool",
+            "service-name": "string",
+            "service-type": "string",
+            "subtypes": {
+              "list": "string"
+            },
+            "interfaces": {
+              "fields": {
+                "include": {
+                  "list": "string"
+                },
+                "exclude": {
+                  "list": "string"
+                }
+              }
+            },
+            "auth-required": {
+              "optional": "bool"
+            },
+            "advertise-management": "bool"
+          }
+        }
+      }
+    },
+    "management": {
+      "fields": {
+        "allow-remote": "bool",
+        "secret-key": "string",
+        "disable-control-panel": "bool",
+        "disable-auto-update-panel": "bool",
+        "panel-github-repository": "string",
+        "base-url": "string"
+      }
+    },
+    "access": {
+      "fields": {
+        "api-keys": {
+          "list": "string"
+        },
+        "control-keys": {
+          "list": {
+            "fields": {
+              "ref": "string",
+              "key": "string"
+            }
+          }
+        }
+      }
+    },
+    "requests": {
+      "fields": {
+        "proxy-url": "string",
+        "tls-handshake-timeout-seconds": "int",
+        "passthrough-headers": "bool",
+        "streaming": {
+          "fields": {
+            "keepalive-seconds": "int",
+            "send-keepalive-before-ft": "bool"
+          }
+        },
+        "payload": {
+          "fields": {
+            "default": {
+              "list": {
+                "fields": {
+                  "models": {
+                    "list": {
+                      "fields": {
+                        "name": "string",
+                        "protocol": "string",
+                        "headers": {
+                          "map": "string"
+                        },
+                        "from-protocol": "string",
+                        "match": {
+                          "list": {
+                            "map": "opaque"
+                          }
+                        },
+                        "not-match": {
+                          "list": {
+                            "map": "opaque"
+                          }
+                        },
+                        "exist": {
+                          "list": "string"
+                        },
+                        "not-exist": {
+                          "list": "string"
+                        }
+                      }
+                    }
+                  },
+                  "params": {
+                    "map": "opaque"
+                  }
+                }
+              }
+            },
+            "default-raw": {
+              "list": {
+                "fields": {
+                  "models": {
+                    "list": {
+                      "fields": {
+                        "name": "string",
+                        "protocol": "string",
+                        "headers": {
+                          "map": "string"
+                        },
+                        "from-protocol": "string",
+                        "match": {
+                          "list": {
+                            "map": "opaque"
+                          }
+                        },
+                        "not-match": {
+                          "list": {
+                            "map": "opaque"
+                          }
+                        },
+                        "exist": {
+                          "list": "string"
+                        },
+                        "not-exist": {
+                          "list": "string"
+                        }
+                      }
+                    }
+                  },
+                  "params": {
+                    "map": "opaque"
+                  }
+                }
+              }
+            },
+            "override": {
+              "list": {
+                "fields": {
+                  "models": {
+                    "list": {
+                      "fields": {
+                        "name": "string",
+                        "protocol": "string",
+                        "headers": {
+                          "map": "string"
+                        },
+                        "from-protocol": "string",
+                        "match": {
+                          "list": {
+                            "map": "opaque"
+                          }
+                        },
+                        "not-match": {
+                          "list": {
+                            "map": "opaque"
+                          }
+                        },
+                        "exist": {
+                          "list": "string"
+                        },
+                        "not-exist": {
+                          "list": "string"
+                        }
+                      }
+                    }
+                  },
+                  "params": {
+                    "map": "opaque"
+                  }
+                }
+              }
+            },
+            "override-raw": {
+              "list": {
+                "fields": {
+                  "models": {
+                    "list": {
+                      "fields": {
+                        "name": "string",
+                        "protocol": "string",
+                        "headers": {
+                          "map": "string"
+                        },
+                        "from-protocol": "string",
+                        "match": {
+                          "list": {
+                            "map": "opaque"
+                          }
+                        },
+                        "not-match": {
+                          "list": {
+                            "map": "opaque"
+                          }
+                        },
+                        "exist": {
+                          "list": "string"
+                        },
+                        "not-exist": {
+                          "list": "string"
+                        }
+                      }
+                    }
+                  },
+                  "params": {
+                    "map": "opaque"
+                  }
+                }
+              }
+            },
+            "filter": {
+              "list": {
+                "fields": {
+                  "models": {
+                    "list": {
+                      "fields": {
+                        "name": "string",
+                        "protocol": "string",
+                        "headers": {
+                          "map": "string"
+                        },
+                        "from-protocol": "string",
+                        "match": {
+                          "list": {
+                            "map": "opaque"
+                          }
+                        },
+                        "not-match": {
+                          "list": {
+                            "map": "opaque"
+                          }
+                        },
+                        "exist": {
+                          "list": "string"
+                        },
+                        "not-exist": {
+                          "list": "string"
+                        }
+                      }
+                    }
+                  },
+                  "params": {
+                    "list": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "upstream-timeouts": {
+          "fields": {
+            "header-seconds": "int",
+            "idle-seconds": "int",
+            "total-seconds": "int"
+          }
+        }
+      }
+    },
+    "oauth": {
+      "fields": {
+        "auth-auto-refresh-workers": "int",
+        "model-alias": {
+          "map": {
+            "list": {
+              "fields": {
+                "name": "string",
+                "alias": "string",
+                "fork": "bool",
+                "display-name": "string",
+                "force-mapping": "bool"
+              }
+            }
+          }
+        },
+        "excluded-models": {
+          "map": {
+            "list": "string"
+          }
+        },
+        "request-scoped-errors": {
+          "map": {
+            "list": {
+              "fields": {
+                "status": "int",
+                "match": {
+                  "list": "string"
+                },
+                "match-regexr": {
+                  "list": "string"
+                },
+                "action": "string"
+              }
+            }
+          }
+        },
+        "settings": {
+          "map": {
+            "list": {
+              "fields": {
+                "name": "string",
+                "alias": "string",
+                "max-context-length": "int"
+              }
+            }
+          }
+        },
+        "providers": {
+          "fields": {
+            "aistudio": {
+              "fields": {
+                "relay-keys": {
+                  "list": "string"
+                }
+              }
+            },
+            "codex": {
+              "fields": {
+                "live-media-relay": {
+                  "fields": {
+                    "enabled": "bool",
+                    "max-sessions": "int",
+                    "disable-private-remote-ips": "bool",
+                    "public-ip": "string",
+                    "udp-port-min": "port",
+                    "udp-port-max": "port",
+                    "ice-servers": {
+                      "list": {
+                        "fields": {
+                          "urls": {
+                            "list": "string"
+                          },
+                          "username": "string",
+                          "credential": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "signin-with-chatgpt-identifier": "string",
+                "header-defaults": {
+                  "fields": {
+                    "user-agent": "string",
+                    "beta-features": "string"
+                  }
+                },
+                "chatgpt-keep-alive": "bool"
+              }
+            },
+            "antigravity": {
+              "fields": {
+                "sensitive-words": {
+                  "list": "string"
+                },
+                "connection-pool": {
+                  "fields": {
+                    "enabled": {
+                      "optional": "bool"
+                    },
+                    "idle-conn-timeout": "string",
+                    "max-idle-conns-per-host": {
+                      "optional": "int"
+                    }
+                  }
+                },
+                "signature-cache-enabled": {
+                  "optional": "bool"
+                },
+                "signature-bypass-strict": {
+                  "optional": "bool"
+                },
+                "antigravity-credits": "bool"
+              }
+            },
+            "devin": {
+              "fields": {
+                "sensitive-words": {
+                  "list": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "upstream": {
+      "fields": {
+        "codex": {
+          "fields": {
+            "disable-codex-cloaking": "bool",
+            "stream-bootstrap-buffering": "bool",
+            "stream-bootstrap-timeout": "string",
+            "orphan-delegation-compatibility": "bool",
+            "model-level-cooling": "bool",
+            "response-steering": "bool"
+          }
+        },
+        "claude": {
+          "fields": {
+            "model-level-cooling": "bool",
+            "tool-search": "bool",
+            "session-date-pin-days": {
+              "optional": "int"
+            },
+            "disable-cloaking-model-list": "bool",
+            "disable-claude-cloak-mode": "bool",
+            "header-defaults": {
+              "fields": {
+                "user-agent": "string",
+                "package-version": "string",
+                "runtime-version": "string",
+                "os": "string",
+                "arch": "string",
+                "timeout": "string",
+                "timezone": "string",
+                "stabilize-device-profile": {
+                  "optional": "bool"
+                },
+                "anthropic-beta-strip": {
+                  "list": "string"
+                },
+                "anthropic-beta-append": {
+                  "list": "string"
+                },
+                "inject-diagnostics": {
+                  "optional": "bool"
+                },
+                "client-request-id": "string"
+              }
+            }
+          }
+        },
+        "xai": {
+          "fields": {
+            "inject-x-search": "bool"
+          }
+        }
+      }
+    },
+    "multimedia": {
+      "fields": {
+        "disable-image-generation": "image-mode",
+        "gpt-image-2-base-model": "string",
+        "video-result-auth-cache-ttl": "string"
+      }
+    },
+    "observability": {
+      "fields": {
+        "logs": {
+          "fields": {
+            "debug": "bool",
+            "logging-to-file": "bool",
+            "logs-max-total-size-mb": "int",
+            "request-log": "bool",
+            "error-logs-max-files": "int"
+          }
+        },
+        "usage": {
+          "fields": {
+            "usage-statistics-enabled": "bool",
+            "redis-usage-queue-retention-seconds": "int",
+            "claude-cache-telemetry": "bool"
+          }
+        },
+        "pprof": {
+          "fields": {
+            "enable": "bool",
+            "addr": "string"
+          }
+        }
+      }
+    },
+    "api-keys": {
+      "fields": {
+        "gemini": {
+          "list": {
+            "fields": {
+              "name": "string",
+              "base-url": "string",
+              "priority": "int",
+              "prefix": "string",
+              "proxy-url": "string",
+              "headers": {
+                "map": "string"
+              },
+              "models": {
+                "list": {
+                  "fields": {
+                    "name": "string",
+                    "alias": "string",
+                    "display-name": "string",
+                    "max-context-length": "int",
+                    "force-mapping": "bool",
+                    "is-compat": "bool",
+                    "thinking": {
+                      "optional": {
+                        "fields": {
+                          "min": "int",
+                          "max": "int",
+                          "zero-allowed": "bool",
+                          "dynamic-allowed": "bool",
+                          "disable-type": "string",
+                          "levels": {
+                            "list": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "excluded-models": {
+                "list": "string"
+              },
+              "disable-cooling": {
+                "optional": "bool"
+              },
+              "request-retry": {
+                "optional": "int"
+              },
+              "request-scoped-errors": {
+                "list": {
+                  "fields": {
+                    "status": "int",
+                    "match": {
+                      "list": "string"
+                    },
+                    "match-regexr": {
+                      "list": "string"
+                    },
+                    "action": "string"
+                  }
+                }
+              },
+              "keys": {
+                "list": {
+                  "fields": {
+                    "api-key": "string",
+                    "priority": "int",
+                    "weight": {
+                      "optional": "int"
+                    },
+                    "prefix": "string",
+                    "proxy-url": "string",
+                    "models": {
+                      "list": {
+                        "fields": {
+                          "name": "string",
+                          "alias": "string",
+                          "display-name": "string",
+                          "max-context-length": "int",
+                          "force-mapping": "bool",
+                          "is-compat": "bool",
+                          "thinking": {
+                            "optional": {
+                              "fields": {
+                                "min": "int",
+                                "max": "int",
+                                "zero-allowed": "bool",
+                                "dynamic-allowed": "bool",
+                                "disable-type": "string",
+                                "levels": {
+                                  "list": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "headers": {
+                      "map": "string"
+                    },
+                    "excluded-models": {
+                      "list": "string"
+                    },
+                    "disable-cooling": {
+                      "optional": "bool"
+                    },
+                    "request-retry": {
+                      "optional": "int"
+                    },
+                    "request-scoped-errors": {
+                      "list": {
+                        "fields": {
+                          "status": "int",
+                          "match": {
+                            "list": "string"
+                          },
+                          "match-regexr": {
+                            "list": "string"
+                          },
+                          "action": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "interactions": {
+          "list": {
+            "fields": {
+              "name": "string",
+              "base-url": "string",
+              "priority": "int",
+              "prefix": "string",
+              "proxy-url": "string",
+              "headers": {
+                "map": "string"
+              },
+              "models": {
+                "list": {
+                  "fields": {
+                    "name": "string",
+                    "alias": "string",
+                    "display-name": "string",
+                    "max-context-length": "int",
+                    "force-mapping": "bool",
+                    "is-compat": "bool",
+                    "thinking": {
+                      "optional": {
+                        "fields": {
+                          "min": "int",
+                          "max": "int",
+                          "zero-allowed": "bool",
+                          "dynamic-allowed": "bool",
+                          "disable-type": "string",
+                          "levels": {
+                            "list": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "excluded-models": {
+                "list": "string"
+              },
+              "disable-cooling": {
+                "optional": "bool"
+              },
+              "request-retry": {
+                "optional": "int"
+              },
+              "request-scoped-errors": {
+                "list": {
+                  "fields": {
+                    "status": "int",
+                    "match": {
+                      "list": "string"
+                    },
+                    "match-regexr": {
+                      "list": "string"
+                    },
+                    "action": "string"
+                  }
+                }
+              },
+              "keys": {
+                "list": {
+                  "fields": {
+                    "api-key": "string",
+                    "priority": "int",
+                    "weight": {
+                      "optional": "int"
+                    },
+                    "prefix": "string",
+                    "proxy-url": "string",
+                    "models": {
+                      "list": {
+                        "fields": {
+                          "name": "string",
+                          "alias": "string",
+                          "display-name": "string",
+                          "max-context-length": "int",
+                          "force-mapping": "bool",
+                          "is-compat": "bool",
+                          "thinking": {
+                            "optional": {
+                              "fields": {
+                                "min": "int",
+                                "max": "int",
+                                "zero-allowed": "bool",
+                                "dynamic-allowed": "bool",
+                                "disable-type": "string",
+                                "levels": {
+                                  "list": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "headers": {
+                      "map": "string"
+                    },
+                    "excluded-models": {
+                      "list": "string"
+                    },
+                    "disable-cooling": {
+                      "optional": "bool"
+                    },
+                    "request-retry": {
+                      "optional": "int"
+                    },
+                    "request-scoped-errors": {
+                      "list": {
+                        "fields": {
+                          "status": "int",
+                          "match": {
+                            "list": "string"
+                          },
+                          "match-regexr": {
+                            "list": "string"
+                          },
+                          "action": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "vertex": {
+          "list": {
+            "fields": {
+              "name": "string",
+              "base-url": "string",
+              "priority": "int",
+              "prefix": "string",
+              "proxy-url": "string",
+              "headers": {
+                "map": "string"
+              },
+              "models": {
+                "list": {
+                  "fields": {
+                    "name": "string",
+                    "alias": "string",
+                    "display-name": "string",
+                    "force-mapping": "bool",
+                    "thinking": {
+                      "optional": {
+                        "fields": {
+                          "min": "int",
+                          "max": "int",
+                          "zero-allowed": "bool",
+                          "dynamic-allowed": "bool",
+                          "disable-type": "string",
+                          "levels": {
+                            "list": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "excluded-models": {
+                "list": "string"
+              },
+              "disable-cooling": {
+                "optional": "bool"
+              },
+              "request-retry": {
+                "optional": "int"
+              },
+              "keys": {
+                "list": {
+                  "fields": {
+                    "api-key": "string",
+                    "priority": "int",
+                    "weight": {
+                      "optional": "int"
+                    },
+                    "prefix": "string",
+                    "proxy-url": "string",
+                    "headers": {
+                      "map": "string"
+                    },
+                    "models": {
+                      "list": {
+                        "fields": {
+                          "name": "string",
+                          "alias": "string",
+                          "display-name": "string",
+                          "force-mapping": "bool",
+                          "thinking": {
+                            "optional": {
+                              "fields": {
+                                "min": "int",
+                                "max": "int",
+                                "zero-allowed": "bool",
+                                "dynamic-allowed": "bool",
+                                "disable-type": "string",
+                                "levels": {
+                                  "list": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "excluded-models": {
+                      "list": "string"
+                    },
+                    "disable-cooling": {
+                      "optional": "bool"
+                    },
+                    "request-retry": {
+                      "optional": "int"
+                    },
+                    "interactions": {
+                      "optional": "bool"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "codex": {
+          "list": {
+            "fields": {
+              "name": "string",
+              "base-url": "string",
+              "priority": "int",
+              "prefix": "string",
+              "proxy-url": "string",
+              "headers": {
+                "map": "string"
+              },
+              "models": {
+                "list": {
+                  "fields": {
+                    "name": "string",
+                    "alias": "string",
+                    "display-name": "string",
+                    "max-context-length": "int",
+                    "force-mapping": "bool",
+                    "is-compat": "bool",
+                    "support-configuration-update": "bool",
+                    "thinking": {
+                      "optional": {
+                        "fields": {
+                          "min": "int",
+                          "max": "int",
+                          "zero-allowed": "bool",
+                          "dynamic-allowed": "bool",
+                          "disable-type": "string",
+                          "levels": {
+                            "list": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "excluded-models": {
+                "list": "string"
+              },
+              "disable-cooling": {
+                "optional": "bool"
+              },
+              "request-retry": {
+                "optional": "int"
+              },
+              "request-scoped-errors": {
+                "list": {
+                  "fields": {
+                    "status": "int",
+                    "match": {
+                      "list": "string"
+                    },
+                    "match-regexr": {
+                      "list": "string"
+                    },
+                    "action": "string"
+                  }
+                }
+              },
+              "keys": {
+                "list": {
+                  "fields": {
+                    "api-key": "string",
+                    "priority": "int",
+                    "weight": {
+                      "optional": "int"
+                    },
+                    "prefix": "string",
+                    "websockets": "bool",
+                    "alpha-search": "bool",
+                    "proxy-url": "string",
+                    "models": {
+                      "list": {
+                        "fields": {
+                          "name": "string",
+                          "alias": "string",
+                          "display-name": "string",
+                          "max-context-length": "int",
+                          "force-mapping": "bool",
+                          "is-compat": "bool",
+                          "support-configuration-update": "bool",
+                          "thinking": {
+                            "optional": {
+                              "fields": {
+                                "min": "int",
+                                "max": "int",
+                                "zero-allowed": "bool",
+                                "dynamic-allowed": "bool",
+                                "disable-type": "string",
+                                "levels": {
+                                  "list": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "headers": {
+                      "map": "string"
+                    },
+                    "excluded-models": {
+                      "list": "string"
+                    },
+                    "disable-cooling": {
+                      "optional": "bool"
+                    },
+                    "disable-codex-cloaking": {
+                      "optional": "bool"
+                    },
+                    "request-retry": {
+                      "optional": "int"
+                    },
+                    "request-scoped-errors": {
+                      "list": {
+                        "fields": {
+                          "status": "int",
+                          "match": {
+                            "list": "string"
+                          },
+                          "match-regexr": {
+                            "list": "string"
+                          },
+                          "action": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "claude": {
+          "list": {
+            "fields": {
+              "name": "string",
+              "base-url": "string",
+              "priority": "int",
+              "prefix": "string",
+              "proxy-url": "string",
+              "headers": {
+                "map": "string"
+              },
+              "models": {
+                "list": {
+                  "fields": {
+                    "name": "string",
+                    "alias": "string",
+                    "display-name": "string",
+                    "max-context-length": "int",
+                    "force-mapping": "bool",
+                    "is-compat": "bool",
+                    "thinking": {
+                      "optional": {
+                        "fields": {
+                          "min": "int",
+                          "max": "int",
+                          "zero-allowed": "bool",
+                          "dynamic-allowed": "bool",
+                          "disable-type": "string",
+                          "levels": {
+                            "list": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "excluded-models": {
+                "list": "string"
+              },
+              "disable-cooling": {
+                "optional": "bool"
+              },
+              "request-retry": {
+                "optional": "int"
+              },
+              "request-scoped-errors": {
+                "list": {
+                  "fields": {
+                    "status": "int",
+                    "match": {
+                      "list": "string"
+                    },
+                    "match-regexr": {
+                      "list": "string"
+                    },
+                    "action": "string"
+                  }
+                }
+              },
+              "keys": {
+                "list": {
+                  "fields": {
+                    "api-key": "string",
+                    "priority": "int",
+                    "weight": {
+                      "optional": "int"
+                    },
+                    "prefix": "string",
+                    "proxy-url": "string",
+                    "models": {
+                      "list": {
+                        "fields": {
+                          "name": "string",
+                          "alias": "string",
+                          "display-name": "string",
+                          "max-context-length": "int",
+                          "force-mapping": "bool",
+                          "is-compat": "bool",
+                          "thinking": {
+                            "optional": {
+                              "fields": {
+                                "min": "int",
+                                "max": "int",
+                                "zero-allowed": "bool",
+                                "dynamic-allowed": "bool",
+                                "disable-type": "string",
+                                "levels": {
+                                  "list": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "headers": {
+                      "map": "string"
+                    },
+                    "excluded-models": {
+                      "list": "string"
+                    },
+                    "rebuild-mid-system-message": "bool",
+                    "native-tool-search": "bool",
+                    "disable-cooling": {
+                      "optional": "bool"
+                    },
+                    "request-retry": {
+                      "optional": "int"
+                    },
+                    "request-scoped-errors": {
+                      "list": {
+                        "fields": {
+                          "status": "int",
+                          "match": {
+                            "list": "string"
+                          },
+                          "match-regexr": {
+                            "list": "string"
+                          },
+                          "action": "string"
+                        }
+                      }
+                    },
+                    "cloak": {
+                      "optional": {
+                        "fields": {
+                          "mode": "string",
+                          "strict-mode": "bool",
+                          "sensitive-words": {
+                            "list": "string"
+                          },
+                          "cache-user-id": {
+                            "optional": "bool"
+                          }
+                        }
+                      }
+                    },
+                    "fingerprint-profile": "string",
+                    "experimental-cch-signing": "bool"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "xai": {
+          "list": {
+            "fields": {
+              "name": "string",
+              "base-url": "string",
+              "priority": "int",
+              "prefix": "string",
+              "proxy-url": "string",
+              "headers": {
+                "map": "string"
+              },
+              "models": {
+                "list": {
+                  "fields": {
+                    "name": "string",
+                    "alias": "string",
+                    "display-name": "string",
+                    "max-context-length": "int",
+                    "force-mapping": "bool",
+                    "is-compat": "bool",
+                    "support-configuration-update": "bool",
+                    "thinking": {
+                      "optional": {
+                        "fields": {
+                          "min": "int",
+                          "max": "int",
+                          "zero-allowed": "bool",
+                          "dynamic-allowed": "bool",
+                          "disable-type": "string",
+                          "levels": {
+                            "list": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "excluded-models": {
+                "list": "string"
+              },
+              "disable-cooling": {
+                "optional": "bool"
+              },
+              "request-retry": {
+                "optional": "int"
+              },
+              "request-scoped-errors": {
+                "list": {
+                  "fields": {
+                    "status": "int",
+                    "match": {
+                      "list": "string"
+                    },
+                    "match-regexr": {
+                      "list": "string"
+                    },
+                    "action": "string"
+                  }
+                }
+              },
+              "keys": {
+                "list": {
+                  "fields": {
+                    "api-key": "string",
+                    "priority": "int",
+                    "weight": {
+                      "optional": "int"
+                    },
+                    "prefix": "string",
+                    "websockets": "bool",
+                    "alpha-search": "bool",
+                    "proxy-url": "string",
+                    "models": {
+                      "list": {
+                        "fields": {
+                          "name": "string",
+                          "alias": "string",
+                          "display-name": "string",
+                          "max-context-length": "int",
+                          "force-mapping": "bool",
+                          "is-compat": "bool",
+                          "support-configuration-update": "bool",
+                          "thinking": {
+                            "optional": {
+                              "fields": {
+                                "min": "int",
+                                "max": "int",
+                                "zero-allowed": "bool",
+                                "dynamic-allowed": "bool",
+                                "disable-type": "string",
+                                "levels": {
+                                  "list": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "headers": {
+                      "map": "string"
+                    },
+                    "excluded-models": {
+                      "list": "string"
+                    },
+                    "disable-cooling": {
+                      "optional": "bool"
+                    },
+                    "disable-codex-cloaking": {
+                      "optional": "bool"
+                    },
+                    "request-retry": {
+                      "optional": "int"
+                    },
+                    "request-scoped-errors": {
+                      "list": {
+                        "fields": {
+                          "status": "int",
+                          "match": {
+                            "list": "string"
+                          },
+                          "match-regexr": {
+                            "list": "string"
+                          },
+                          "action": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "native-continuation": "bool"
+            }
+          }
+        },
+        "meta": {
+          "list": {
+            "fields": {
+              "name": "string",
+              "base-url": "string",
+              "priority": "int",
+              "prefix": "string",
+              "proxy-url": "string",
+              "headers": {
+                "map": "string"
+              },
+              "models": {
+                "list": {
+                  "fields": {
+                    "name": "string",
+                    "alias": "string",
+                    "display-name": "string",
+                    "max-context-length": "int",
+                    "force-mapping": "bool",
+                    "is-compat": "bool",
+                    "support-configuration-update": "bool",
+                    "thinking": {
+                      "optional": {
+                        "fields": {
+                          "min": "int",
+                          "max": "int",
+                          "zero-allowed": "bool",
+                          "dynamic-allowed": "bool",
+                          "disable-type": "string",
+                          "levels": {
+                            "list": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "excluded-models": {
+                "list": "string"
+              },
+              "disable-cooling": {
+                "optional": "bool"
+              },
+              "request-retry": {
+                "optional": "int"
+              },
+              "request-scoped-errors": {
+                "list": {
+                  "fields": {
+                    "status": "int",
+                    "match": {
+                      "list": "string"
+                    },
+                    "match-regexr": {
+                      "list": "string"
+                    },
+                    "action": "string"
+                  }
+                }
+              },
+              "keys": {
+                "list": {
+                  "fields": {
+                    "api-key": "string",
+                    "priority": "int",
+                    "weight": {
+                      "optional": "int"
+                    },
+                    "prefix": "string",
+                    "websockets": "bool",
+                    "alpha-search": "bool",
+                    "proxy-url": "string",
+                    "models": {
+                      "list": {
+                        "fields": {
+                          "name": "string",
+                          "alias": "string",
+                          "display-name": "string",
+                          "max-context-length": "int",
+                          "force-mapping": "bool",
+                          "is-compat": "bool",
+                          "support-configuration-update": "bool",
+                          "thinking": {
+                            "optional": {
+                              "fields": {
+                                "min": "int",
+                                "max": "int",
+                                "zero-allowed": "bool",
+                                "dynamic-allowed": "bool",
+                                "disable-type": "string",
+                                "levels": {
+                                  "list": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "headers": {
+                      "map": "string"
+                    },
+                    "excluded-models": {
+                      "list": "string"
+                    },
+                    "disable-cooling": {
+                      "optional": "bool"
+                    },
+                    "disable-codex-cloaking": {
+                      "optional": "bool"
+                    },
+                    "request-retry": {
+                      "optional": "int"
+                    },
+                    "request-scoped-errors": {
+                      "list": {
+                        "fields": {
+                          "status": "int",
+                          "match": {
+                            "list": "string"
+                          },
+                          "match-regexr": {
+                            "list": "string"
+                          },
+                          "action": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "openai-compatibility": {
+          "list": {
+            "fields": {
+              "name": "string",
+              "priority": "int",
+              "disabled": "bool",
+              "prefix": "string",
+              "base-url": "string",
+              "models": {
+                "list": {
+                  "fields": {
+                    "name": "string",
+                    "alias": "string",
+                    "display-name": "string",
+                    "max-context-length": "int",
+                    "force-mapping": "bool",
+                    "image": "bool",
+                    "input-modalities": {
+                      "list": "string"
+                    },
+                    "output-modalities": {
+                      "list": "string"
+                    },
+                    "is-compat": "bool",
+                    "use-max-completion-tokens": "bool",
+                    "thinking": {
+                      "optional": {
+                        "fields": {
+                          "min": "int",
+                          "max": "int",
+                          "zero-allowed": "bool",
+                          "dynamic-allowed": "bool",
+                          "disable-type": "string",
+                          "levels": {
+                            "list": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "headers": {
+                "map": "string"
+              },
+              "support-prompt-cache-key": "bool",
+              "disable-cooling": {
+                "optional": "bool"
+              },
+              "request-retry": {
+                "optional": "int"
+              },
+              "request-scoped-errors": {
+                "list": {
+                  "fields": {
+                    "status": "int",
+                    "match": {
+                      "list": "string"
+                    },
+                    "match-regexr": {
+                      "list": "string"
+                    },
+                    "action": "string"
+                  }
+                }
+              },
+              "keys": {
+                "list": {
+                  "fields": {
+                    "api-key": "string",
+                    "weight": {
+                      "optional": "int"
+                    },
+                    "proxy-url": "string"
+                  }
+                }
+              },
+              "native-continuation": "bool"
+            }
+          }
+        }
+      }
+    },
+    "config-version": "version",
+    "worker-threads": "int",
+    "artificial-analysis": {
+      "fields": {
+        "api-key": "string",
+        "url": "string",
+        "cache-file": "string"
+      }
+    },
+    "model-catalog": {
+      "list": {
+        "fields": {
+          "match": "string",
+          "overrides": {
+            "fields": {
+              "default-max-tokens": {
+                "optional": "int"
+              }
+            }
+          }
+        }
+      }
+    },
+    "model-routers": {
+      "list": {
+        "fields": {
+          "name": "string",
+          "tier": "string",
+          "judge": "opaque",
+          "models": {
+            "list": "opaque"
+          },
+          "fallback-models": "int",
+          "providers": {
+            "fields": {
+              "exclude": {
+                "list": "string"
+              },
+              "order": {
+                "list": "opaque"
+              }
+            }
+          }
+        }
+      }
+    },
+    "realtime": {
+      "fields": {
+        "ping-interval-seconds": "int",
+        "read-timeout-seconds": "int",
+        "write-timeout-seconds": "int",
+        "max-sockets-per-key": "int"
+      }
+    },
+    "quota": {
+      "fields": {
+        "directory": "string"
+      }
+    },
+    "load-balancers": {
+      "list": {
+        "fields": {
+          "name": "string",
+          "targets": {
+            "list": "string"
+          }
+        }
+      }
+    },
+    "responses": {
+      "fields": {
+        "native-continuation-exclude": {
+          "list": "opaque"
+        }
+      }
+    },
+    "metadata": {
+      "fields": {
+        "chain": {
+          "list": "string"
+        },
+        "models": {
+          "list": {
+            "fields": {
+              "match": "string",
+              "chain": {
+                "list": "string"
+              },
+              "overrides": "opaque"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,3 +1,4 @@
+# Source: prep-cook/cooker 546ca49d bench/stream/Cargo.toml
 [package]
 name = "ck-stream-bench"
 version = "0.1.0"

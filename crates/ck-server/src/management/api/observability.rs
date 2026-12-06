@@ -1,7 +1,8 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/observability.rs
 //! `GET /server/latest-version`, `GET /observability/usage/api-keys` and
 //! `GET /observability/usage/queue` (Go config_basic.go, api_key_usage.go, usage.go).
 
-use ck_core::gostr::GoStr;
+use ck_config::gostr::GoStr;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -9,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use ck_exec::proxy::Proxy;
+use ck_provider::proxy::Proxy;
 use serde_json::{Map, Value, json};
 
 use super::auth_files::{Query, auth_kind, fail, recent_requests, reply};
@@ -104,7 +105,7 @@ pub(crate) async fn api_key_usage(State(state): State<Arc<Management>>) -> Respo
         if auth_kind(c) != Some("apikey") {
             continue;
         }
-        let key = ck_core::config::credentials::auth_index(c);
+        let key = ck_provider::credentials::auth_index(c);
         let provider = c
             .attributes
             .get("compat_name")
@@ -194,22 +195,22 @@ mod tests {
     async fn release_cache_expires_after_twelve_hours() {
         let dir = std::env::temp_dir().join(format!("release-cache-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("auth")).unwrap();
-        let config = ck_core::config::Config::parse("config-version: 8\n").unwrap();
-        let rt = Arc::new(crate::testing::runtime(
+        let config = ck_config::Config::parse("config-version: 8\n").unwrap();
+        let rt = crate::testing::management_runtime(
             config,
             vec![],
-            ck_exec::Executors {
-                claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
+            ck_provider::executors::Executors {
+                claude: ck_provider::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
                 codex: Default::default(),
                 devices: Default::default(),
                 openai: Default::default(),
                 google: Default::default(),
             },
-        ));
+        );
         let state = Management::with_options(
             rt.clone(),
             Arc::new(crate::store::config_store::ConfigStore::memory_with(
-                &ck_core::config::yaml_string(&rt.config().document).unwrap(),
+                &ck_config::yaml_string(&rt.config().document).unwrap(),
             )),
             super::super::Options {
                 latest_release_url: Some("http://127.0.0.1:0/latest".into()),

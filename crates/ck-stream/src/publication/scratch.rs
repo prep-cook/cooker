@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/src/publication/scratch.rs
 use super::{Error, FRAME_BYTES, Ordering, Stream, Writer};
 use std::sync::Arc;
 

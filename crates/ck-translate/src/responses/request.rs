@@ -1,25 +1,24 @@
-use crate::codec::{
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/responses/request.rs (client side; the
+// upstream side and the grammar both sides share stay in `ck_provider::codec::responses::request`)
+pub(crate) use ck_provider::codec::responses::request::*;
+use ck_provider::codec::{
     self, Capability, Error, Operation, RequestFence, RequestView, Result, ValidatedRequest,
     document::{Document, Name, Value},
     encode,
     event::{Emitter, Identity, Scope},
     media::Registry,
 };
-use ck_stream::{ScratchLease, Writer};
+use ck_stream::Writer;
+pub(super) use fields::write_echo;
+use normalize::normalize;
+
+mod fields;
 
 mod input;
-mod meta;
-pub use meta::validate as validate_meta;
-mod native;
-mod normalize;
-mod reasoning;
-mod validate;
-mod write;
 
-use normalize::normalize;
-use validate::validate;
-pub(super) use write::write_echo;
-use write::write_request;
+mod normalize;
+
+mod validate;
 
 pub struct Ingress {
     owner: u64,
@@ -33,6 +32,7 @@ pub struct Ingress {
     operation: Operation,
     closed: bool,
 }
+
 impl Ingress {
     /// Hands over the document and media [`codec::RequestIngress::finish`] closed, and drops
     /// the parser state, so only the request the attempts read stays in memory.
@@ -116,13 +116,14 @@ impl Ingress {
         document.retire_scratch()
     }
 }
+
 impl codec::RequestIngress for Ingress {
     fn flush_deadline(&self) -> Option<std::time::Instant> {
         self.input.as_ref()?.deadline()
     }
 
     fn advance(&mut self, owner: &mut Writer, bytes: &[u8]) -> Result<()> {
-        crate::boundary::enter(self.owner, owner, self.closed)?;
+        ck_provider::boundary::enter(self.owner, owner, self.closed)?;
         let result = (|| {
             for chunk in bytes.chunks(8192) {
                 self.input
@@ -138,13 +139,13 @@ impl codec::RequestIngress for Ingress {
             Ok(())
         })();
         self.closed = result.is_err();
-        crate::boundary::reported(result, &mut self.emitter, owner, true)
+        ck_provider::boundary::reported(result, &mut self.emitter, owner, true)
     }
     fn finish<'a>(&'a mut self, owner: &mut Writer, destination: &impl Capability) -> Result<ValidatedRequest<'a>> {
-        crate::boundary::enter(self.owner, owner, self.closed)?;
+        ck_provider::boundary::enter(self.owner, owner, self.closed)?;
         self.closed = true;
         let prepared = self.prepare(owner);
-        crate::boundary::reported(prepared, &mut self.emitter, owner, true)?;
+        ck_provider::boundary::reported(prepared, &mut self.emitter, owner, true)?;
         let view = RequestView {
             document: self.document.as_ref().ok_or(Error::Closed)?,
             media: &self.media,
@@ -154,10 +155,6 @@ impl codec::RequestIngress for Ingress {
     }
 }
 
-/// Serializes the trusted binding of every bound `x_ck` list entry, as
-/// `codec::provenance::bindings` does, so the trusted record reader restores it (§4). All
-/// pointers share one imported array: each import holds storage until the document retires its
-/// scratch, so one import per entry exhausted the pool on requests with many original fields.
 fn bindings(doc: &mut Document, owner: &mut Writer) -> Result<()> {
     let x = doc.required(doc.root(), "x_ck")?;
     let lease = encode::scratch(owner, |e| {
@@ -196,134 +193,12 @@ fn bindings(doc: &mut Document, owner: &mut Writer) -> Result<()> {
     Ok(())
 }
 
-pub struct ResponsesCapability;
-impl Capability for ResponsesCapability {
-    fn destination(&self) -> &'static str {
-        "responses"
-    }
-    fn validate(&self, request: RequestView<'_>) -> Result<()> {
-        validate(request, "responses")
-    }
-}
-
-/// Responses semantics for the Antigravity steps, the only destination that reads Antigravity's
-/// encrypted reasoning (Settled 62).
-pub struct AntigravityCapability;
-impl Capability for AntigravityCapability {
-    fn destination(&self) -> &'static str {
-        ANTIGRAVITY
-    }
-    fn validate(&self, request: RequestView<'_>) -> Result<()> {
-        validate(request, ANTIGRAVITY)
-    }
-}
-
-/// [`AntigravityCapability`]'s destination key.
-pub(crate) const ANTIGRAVITY: &str = "antigravity";
-
-/// The member the Antigravity egress sets on a reasoning item a producer tag proves this
-/// account's own: stored history `codec::provenance::admit` admitted (Settled 73). The egress
-/// never writes a client's own member of this name.
-pub(crate) const PROVEN: &str = "_ck_proven";
-
-/// Canonical, snake_case and camelCase names refused by the xAI Responses transport.
-/// Shared with the legacy executor so translation cannot silently discard a constraint.
-pub const XAI_REFUSED_CONTROLS: &[(&str, &str, &str)] = &[
-    ("n", "candidate_count", "candidateCount"),
-    ("seed", "seed", "seed"),
-    ("stop", "stop_sequences", "stopSequences"),
-    ("presence_penalty", "presence_penalty", "presencePenalty"),
-    ("frequency_penalty", "frequency_penalty", "frequencyPenalty"),
-    ("logit_bias", "logit_bias", "logitBias"),
-    ("logprobs", "response_logprobs", "responseLogprobs"),
-    ("response_format", "response_format", "responseFormat"),
-    ("web_search_options", "web_search_options", "webSearchOptions"),
-];
-
-fn xai_control(doc: &Document, field: &str, node: usize) -> Result<()> {
-    if matches!(doc.node(node)?.value, Value::Null) {
-        return Ok(());
-    }
-    let refused = match field {
-        "n" => doc.unsigned(node)? != 1,
-        "logprobs" => !matches!(doc.node(node)?.value, Value::Bool(false)),
-        "response_format" => super::is(doc, node, "type", "json_object")?,
-        _ => true,
-    };
-    if refused { Err(Error::Unsupported) } else { Ok(()) }
-}
-
-/// xAI uses Responses for every generation; Chat-only constraints must fail the fence.
-pub fn validate_xai(view: RequestView<'_>) -> Result<()> {
-    let doc = view.document;
-    for &(canonical, snake, camel) in XAI_REFUSED_CONTROLS {
-        for field in [canonical, snake, camel] {
-            if let Some(node) = doc.member(doc.root(), field)? {
-                xai_control(doc, canonical, node)?;
-            }
-        }
-    }
-    if let Some(x) = doc.member(doc.root(), "x_ck")?
-        && let Some(original) = doc.member(x, "original")?
-    {
-        for entry in doc.children(original)? {
-            if doc.origin(entry)? != Some((doc.root(), None)) {
-                continue;
-            }
-            let Value::String(pointer) = doc.node(doc.required(entry, "pointer")?)?.value else {
-                return Err(Error::Schema);
-            };
-            let name = doc.pointer_name(pointer)?;
-            for &(canonical, snake, camel) in XAI_REFUSED_CONTROLS {
-                if doc.name_is(name, canonical)? || doc.name_is(name, snake)? || doc.name_is(name, camel)? {
-                    xai_control(doc, canonical, doc.required(entry, "value")?)?;
-                }
-            }
-        }
-    }
-    validate(view, "xai")
-}
-
-/// Responses semantics with the isolated Codex request controls enabled.
-pub struct CodexCapability;
-impl Capability for CodexCapability {
-    fn destination(&self) -> &'static str {
-        "codex"
-    }
-    fn validate(&self, request: RequestView<'_>) -> Result<()> {
-        validate(request, "codex")
-    }
-}
-
-pub struct Egress {
-    pub destination: &'static str,
-    pub upstream_stream: bool,
-}
-impl codec::RequestEgress for Egress {
-    fn encode(&self, request: &ValidatedRequest<'_>, owner: &mut Writer) -> Result<ScratchLease> {
-        let view = request.for_destination(self.destination)?;
-        view.document.check_owner(owner)?;
-        if self.destination == "xai" {
-            validate_xai(view)?;
-        } else if self.destination == "meta" {
-            meta::validate(view)?;
-        } else {
-            validate(view, self.destination)?;
-        }
-        if view.operation == Operation::Compact && self.upstream_stream {
-            return Err(Error::Unsupported);
-        }
-        encode::scratch(owner, |e| {
-            write_request(view, self.upstream_stream, self.destination, e)
-        })
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Component {
     Name(Name),
     Index(u64),
 }
+
 fn publish_fields(
     doc: &mut Document,
     node: usize,

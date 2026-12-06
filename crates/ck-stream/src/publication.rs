@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/src/publication.rs
 use std::{
     collections::VecDeque,
     sync::{
@@ -392,7 +393,7 @@ impl Stream {
     /// that ends the reader instead.
     fn pin(&self, state: &mut State, record: Record) -> Result<Pinned, Terminal> {
         let first = (record.start.frame - state.base_frame) as usize;
-        let last = (last_frame(record) - state.base_frame) as usize;
+        let last = (record.last_frame() - state.base_frame) as usize;
         let frames = (first..=last).map(|index| state.frames[index].pool);
         for frame in frames.clone() {
             match frame {
@@ -530,8 +531,10 @@ impl Stream {
     fn release_request(&self, state: &mut State) {
         if std::mem::take(&mut state.holding)
             && let Some(request) = &self.request
+            && request.held.fetch_sub(1, Ordering::AcqRel) == 1
         {
-            request.held.fetch_sub(1, Ordering::AcqRel);
+            // The request may have been skipped earlier in the same retention pass.
+            self.retention.schedule.retention_dirty();
         }
     }
 }
@@ -570,14 +573,6 @@ struct EgressWait<'a>(&'a AtomicUsize);
 impl Drop for EgressWait<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-fn last_frame(record: Record) -> u64 {
-    if record.end.offset == 0 {
-        record.end.frame - 1
-    } else {
-        record.end.frame
     }
 }
 

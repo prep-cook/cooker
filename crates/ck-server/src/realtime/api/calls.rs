@@ -84,7 +84,7 @@ impl Calls {
     /// Stores `call` under `call_id`, replacing (and ending) any previous call there.
     /// `None` for an invalid ID.
     pub fn put(&self, call_id: &str, mut call: Call) -> Option<Arc<Call>> {
-        if !ck_exec::codex_live::valid_call_id(call_id) {
+        if !ck_provider::codex_live::valid_call_id(call_id) {
             return None;
         }
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
@@ -109,7 +109,7 @@ impl Calls {
     }
 
     pub fn claim(&self, call_id: &str) -> Claim {
-        if !ck_exec::codex_live::valid_call_id(call_id) {
+        if !ck_provider::codex_live::valid_call_id(call_id) {
             return Claim::Missing;
         }
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);

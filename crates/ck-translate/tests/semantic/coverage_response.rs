@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/coverage_response.rs
 use super::{Mapped, Operation, codec, identity, response_fragmented};
 use codec::{BodyMode, Error, ResponseIngress, event::Direction};
 use serde_json::{Value, json};

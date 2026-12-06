@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/responses/history.rs
 //! Responses history projection (D2-PLAN §2.3, §2.4 and §2.7, as cut by the owner on
 //! 2026-11-15: no cooker envelope, provider signatures pass through unchanged).
 //!
@@ -10,7 +11,7 @@
 //! history that passed through X, Y and Z keeps each entry's own tag.
 //!
 //! [`truncate`] drops the history a compaction item replaces.
-use crate::codec::{
+use ck_provider::codec::{
     Error, Result,
     document::{Document, Value},
     event::{Kind, LocalId},
@@ -145,7 +146,7 @@ pub fn truncate(owner: &mut Writer, doc: &mut Document) -> Result<()> {
             doc.detach(messages, message)?;
         }
     }
-    provenance::admit::prune(owner, doc, |_| false)
+    provenance::prune(owner, doc, |_| false)
 }
 
 /// Whether `message` is a compaction item: a replay entry marked `compaction` is bound to it or
@@ -167,7 +168,7 @@ fn compacts(doc: &Document, message: usize) -> Result<bool> {
 fn marked(doc: &Document, node: usize) -> Result<bool> {
     let replay = doc.member(doc.required(doc.root(), "x_ck")?, "replay")?;
     for entry in doc.origins(node)? {
-        if replay.is_some() && doc.node(entry)?.parent == replay && provenance::admit::compaction(doc, entry)? {
+        if replay.is_some() && doc.node(entry)?.parent == replay && provenance::compaction(doc, entry)? {
             return Ok(true);
         }
     }

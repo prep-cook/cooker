@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses_codec.rs
 #[path = "responses/audio.rs"]
 mod audio;
 #[path = "responses/codex_options.rs"]
@@ -36,18 +37,11 @@ mod review;
 mod schema;
 #[path = "responses/sdk.rs"]
 mod sdk;
-// Test-only inclusion until the framework owner declares the production module.
-// Shared by every boundary codec; this protocol uses a subset.
-#[allow(dead_code)]
-#[path = "../src/boundary.rs"]
-pub mod boundary;
-#[path = "../src/codec/mod.rs"]
-pub mod codec;
-#[path = "../src/responses/mod.rs"]
-pub mod responses;
 #[path = "semantic/mod.rs"]
 mod semantic;
 
+use ck_provider::codec;
+use ck_translate::responses;
 use codec::{
     BodyMode, Operation, RequestEgress, RequestIngress, ResponseEgress, ResponseIngress,
     event::{Direction, Identity, LocalId},
@@ -117,9 +111,12 @@ fn request(input: &Value, operation: Operation) -> (Value, Vec<Value>) {
         ingress.advance(&mut m.writer, chunk).unwrap();
     }
     let ready = ingress
-        .finish(&mut m.writer, &responses::request::ResponsesCapability)
+        .finish(
+            &mut m.writer,
+            &ck_provider::codec::responses::request::ResponsesCapability,
+        )
         .unwrap();
-    let output = responses::request::Egress {
+    let output = ck_provider::codec::responses::request::Egress {
         destination: "responses",
         upstream_stream: false,
     }
@@ -140,7 +137,7 @@ fn response_in(
     step: usize,
 ) -> (Vec<u8>, Vec<Value>) {
     let mut m = Mapped::new();
-    let mut ingress = responses::response::Ingress::new(
+    let mut ingress = ck_provider::codec::responses::response::Ingress::new(
         &mut m.writer,
         identity(Direction::Response),
         operation,

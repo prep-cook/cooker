@@ -1,6 +1,5 @@
-//! Realtime media APIs, Responses WebSockets and the AI Studio relay.
+//! Realtime live-session HTTP, WebSocket and WebRTC routes.
 
-pub(crate) mod aistudio_relay;
 pub(crate) mod api;
-pub(crate) mod websocket;
-mod websocket_requests;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod fixture;

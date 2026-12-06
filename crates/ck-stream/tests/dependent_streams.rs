@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/tests/dependent_streams.rs
 //! Dependent streams (`Store::create_dependent`): a response stream keeps the one request stream
 //! it was encoded from, the link is taken under the cache's eviction synchronisation, a request
 //! can never itself depend on a stream, and evicting the response frees its request with it.

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/final_review.rs
 //! Reproductions from the final codec review: each test pins one corrected mapping.
 use super::cross::{chat_to_responses, client_events, sse};
 use super::*;
@@ -89,7 +90,10 @@ fn try_rebuilt(
         .advance(&mut m.writer, &serde_json::to_vec(input).unwrap())
         .unwrap();
     ingress
-        .finish(&mut m.writer, &responses::request::ResponsesCapability)
+        .finish(
+            &mut m.writer,
+            &ck_provider::codec::responses::request::ResponsesCapability,
+        )
         .unwrap();
     let mut reader = m.store.reader(m.writer.id(), 0).unwrap();
     let (mut doc, media) = codec::chat::request::read_request(&mut m.writer, &mut reader).unwrap();
@@ -100,9 +104,9 @@ fn try_rebuilt(
             media: &media,
             operation,
         },
-        &responses::request::ResponsesCapability,
+        &ck_provider::codec::responses::request::ResponsesCapability,
     )?;
-    let output = responses::request::Egress {
+    let output = ck_provider::codec::responses::request::Egress {
         destination: "responses",
         upstream_stream: false,
     }
@@ -184,7 +188,10 @@ fn fenced(input: &Value) -> bool {
     let advanced = ingress.advance(&mut m.writer, &serde_json::to_vec(input).unwrap());
     let ended = advanced.is_ok()
         && ingress
-            .finish(&mut m.writer, &responses::request::ResponsesCapability)
+            .finish(
+                &mut m.writer,
+                &ck_provider::codec::responses::request::ResponsesCapability,
+            )
             .is_ok();
     let published = String::from_utf8(m.output(&m.writer))
         .unwrap()
@@ -394,7 +401,7 @@ pub(super) fn try_streamed(records: &[Value], downstream: BodyMode) -> codec::Re
 /// Raw Responses SSE `input` replayed to a client in `downstream` mode, or the ingress error.
 pub(super) fn try_raw(input: &[u8], downstream: BodyMode) -> codec::Result<(Vec<u8>, Vec<Value>)> {
     let mut m = Mapped::new();
-    let mut ingress = responses::response::Ingress::new(
+    let mut ingress = ck_provider::codec::responses::response::Ingress::new(
         &mut m.writer,
         identity(Direction::Response),
         Operation::Generate,

@@ -1,7 +1,8 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/gemini/media.rs
 //! Media parts: MIME, decoded bytes, time offsets and their round trips.
 use super::*;
 use base64::Engine;
-use gemini::response::Framing;
+use ck_provider::codec::gemini::response::Framing;
 
 fn decoded(canonical: &[Value]) -> Vec<u8> {
     canonical
@@ -86,7 +87,10 @@ fn escaped_video_offset_stays_native() {
     .unwrap();
     ingress.advance(&mut mapped.writer, raw.as_bytes()).unwrap();
     ingress
-        .finish(&mut mapped.writer, &gemini::request::GeminiCapability)
+        .finish(
+            &mut mapped.writer,
+            &ck_provider::codec::gemini::request::GeminiCapability,
+        )
         .unwrap();
     let canonical = events(&mapped.output(&mapped.writer));
     assert!(
@@ -157,9 +161,12 @@ fn every_inline_payload_has_one_complete_lifetime() {
         ingress.advance(&mut mapped.writer, chunk).unwrap();
     }
     let ready = ingress
-        .finish(&mut mapped.writer, &gemini::request::GeminiCapability)
+        .finish(
+            &mut mapped.writer,
+            &ck_provider::codec::gemini::request::GeminiCapability,
+        )
         .unwrap();
-    let output = gemini::request::Egress {
+    let output = ck_provider::codec::gemini::request::Egress {
         destination: "gemini",
         upstream_stream: true,
     }

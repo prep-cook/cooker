@@ -1,18 +1,12 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/egress_identity.rs
 //! Response ids at egress: a response id the source never sent must not reach clients as the
 //! gateway's internal stream id, and a buffered body carries a source id that arrived late.
 
-// Test-only inclusion until the framework owner declares the production modules.
-#[path = "../src/anthropic/mod.rs"]
-pub mod anthropic;
-#[path = "../src/boundary.rs"]
-pub mod boundary;
-#[path = "../src/codec/mod.rs"]
-pub mod codec;
-#[path = "../src/responses/mod.rs"]
-pub mod responses;
 #[path = "semantic/mod.rs"]
 mod semantic;
 
+use ck_provider::codec;
+use ck_translate::{anthropic, responses};
 use codec::{
     BodyMode, Operation, ResponseEgress, ResponseIngress,
     event::{Direction, Identity, LocalId},
@@ -84,50 +78,11 @@ fn run(source: Source, input: &[u8], client: Client, mode: BodyMode) -> Run {
 /// [`run`], feeding the ingress `step` bytes per advance.
 fn run_in(source: Source, input: &[u8], client: Client, mode: BodyMode, step: usize) -> Run {
     let mut m = Mapped::new();
-    let mut ingress: Feed = match source {
-        Source::Responses(upstream) => {
-            let mut ingress =
-                responses::response::Ingress::new(&mut m.writer, identity(), Operation::Generate, upstream, 1 << 20)
-                    .unwrap();
-            Box::new(move |writer, chunk| match chunk {
-                Some(chunk) => ingress.advance(writer, chunk).unwrap(),
-                None => ingress.finish(writer).unwrap(),
-            })
-        }
-        Source::Anthropic => {
-            let mut ingress = anthropic::response::Ingress::new(
-                &mut m.writer,
-                identity(),
-                Operation::Generate,
-                BodyMode::Streaming,
-                1 << 20,
-            )
-            .unwrap();
-            Box::new(move |writer, chunk| match chunk {
-                Some(chunk) => ingress.advance(writer, chunk).unwrap(),
-                None => ingress.finish(writer).unwrap(),
-            })
-        }
-        Source::Chat => {
-            let mut ingress = codec::chat::response::Ingress::new(
-                &mut m.writer,
-                &m.store,
-                identity(),
-                Operation::Generate,
-                BodyMode::Streaming,
-                1 << 20,
-            )
-            .unwrap();
-            Box::new(move |writer, chunk| match chunk {
-                Some(chunk) => ingress.advance(writer, chunk).unwrap(),
-                None => ingress.finish(writer).unwrap(),
-            })
-        }
-    };
+    let mut ingress = response_ingress(source, &mut m);
     let mut reader = m.store.reader(m.writer.id(), 0).unwrap();
     let mut egress: Box<dyn ResponseEgressDyn> = match client {
         Client::Chat => Box::new(
-            codec::chat::egress::Egress::new(&mut m.writer, identity(), Operation::Generate, mode, true, |_| {})
+            ck_translate::chat::egress::Egress::new(&mut m.writer, identity(), Operation::Generate, mode, true, |_| {})
                 .unwrap(),
         ),
         Client::Anthropic => Box::new(
@@ -161,6 +116,54 @@ fn run_in(source: Source, input: &[u8], client: Client, mode: BodyMode, step: us
         output,
         writer: m.writer.id(),
         canonical: String::from_utf8(m.output(&m.writer)).unwrap(),
+    }
+}
+
+fn response_ingress(source: Source, m: &mut Mapped) -> Feed {
+    match source {
+        Source::Responses(upstream) => {
+            let mut ingress = ck_provider::codec::responses::response::Ingress::new(
+                &mut m.writer,
+                identity(),
+                Operation::Generate,
+                upstream,
+                1 << 20,
+            )
+            .unwrap();
+            Box::new(move |writer, chunk| match chunk {
+                Some(chunk) => ingress.advance(writer, chunk).unwrap(),
+                None => ingress.finish(writer).unwrap(),
+            })
+        }
+        Source::Anthropic => {
+            let mut ingress = ck_provider::codec::anthropic::response::Ingress::new(
+                &mut m.writer,
+                identity(),
+                Operation::Generate,
+                BodyMode::Streaming,
+                1 << 20,
+            )
+            .unwrap();
+            Box::new(move |writer, chunk| match chunk {
+                Some(chunk) => ingress.advance(writer, chunk).unwrap(),
+                None => ingress.finish(writer).unwrap(),
+            })
+        }
+        Source::Chat => {
+            let mut ingress = codec::chat::response::Ingress::new(
+                &mut m.writer,
+                &m.store,
+                identity(),
+                Operation::Generate,
+                BodyMode::Streaming,
+                1 << 20,
+            )
+            .unwrap();
+            Box::new(move |writer, chunk| match chunk {
+                Some(chunk) => ingress.advance(writer, chunk).unwrap(),
+                None => ingress.finish(writer).unwrap(),
+            })
+        }
     }
 }
 

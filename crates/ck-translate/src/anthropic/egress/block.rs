@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/anthropic/egress/block.rs
 use super::*;
 
 impl Egress {

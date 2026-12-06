@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/events.rs
 use super::*;
 
 fn streamed(records: &[Value]) -> (Value, Vec<Value>) {
@@ -12,7 +13,7 @@ fn streamed(records: &[Value]) -> (Value, Vec<Value>) {
 
 fn fails(wire: &str) -> bool {
     let mut m = Mapped::new();
-    let mut ingress = responses::response::Ingress::new(
+    let mut ingress = ck_provider::codec::responses::response::Ingress::new(
         &mut m.writer,
         identity(Direction::Response),
         Operation::Generate,

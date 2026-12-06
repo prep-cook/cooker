@@ -1,7 +1,8 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/gemini/roundtrip.rs
 //! Gemini -> canonical -> Gemini round trips for the spec rows marked covered (5.9, 5.10),
 //! buffered and streamed.
 use super::*;
-use gemini::response::Framing;
+use ck_provider::codec::gemini::response::Framing;
 
 /// One request that touches every 5.9 row.
 fn full_request() -> Value {
@@ -55,9 +56,12 @@ fn request_round_trip(input: &Value, chunk: usize, upstream_stream: bool) -> Val
         ingress.advance(&mut mapped.writer, piece).unwrap();
     }
     let ready = ingress
-        .finish(&mut mapped.writer, &gemini::request::GeminiCapability)
+        .finish(
+            &mut mapped.writer,
+            &ck_provider::codec::gemini::request::GeminiCapability,
+        )
         .unwrap();
-    let output = gemini::request::Egress {
+    let output = ck_provider::codec::gemini::request::Egress {
         destination: "gemini",
         upstream_stream,
     }

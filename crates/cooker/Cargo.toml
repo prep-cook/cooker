@@ -1,48 +1,43 @@
 [package]
 name = "cooker"
-description = "Use DeepSeek, GLM, Kimi, OpenRouter and more in Codex CLI and Claude Code: one local endpoint with API translation and failover. CLIProxyAPI-compatible."
+description = "The cooker binary and assembly layer of the reorganized workspace."
 version.workspace = true
 publish.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-repository.workspace = true
-homepage.workspace = true
-exclude.workspace = true
-readme = "../../README.md"
-keywords = ["llm", "proxy", "openai", "claude-code", "codex"]
 categories = ["command-line-utilities", "network-programming", "web-programming::http-server"]
 
 [dependencies]
 anyhow.workspace = true
-axum.workspace = true
+axum = "0.8.9"
 base64 = "0.22"
+ck-config = { path = "../ck-config" }
+ck-data-control = { path = "../ck-data-control" }
+ck-provider = { path = "../ck-provider" }
+ck-quota = { path = "../ck-quota" }
+ck-server = { path = "../ck-server" }
+ck-stream.workspace = true
+ck-utils = { path = "../ck-utils" }
 clap.workspace = true
-ck-wire.workspace = true
-ck-core.workspace = true
-ck-exec.workspace = true
-ck-server.workspace = true
+crossterm = { version = "=0.29.0", default-features = false, features = ["events", "windows"] }
+futures-util.workspace = true
 getrandom = "0.3"
 libc.workspace = true
-# The -tui management client: the crossterm backend only.
+# The TUI uses only the crossterm backend.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 serde_json.workspace = true
-sha2 = "0.10"
 serde_yaml_ng.workspace = true
-# `all` for SO_REUSEPORT, which Go sets on mDNS sockets outside Linux.
-socket2 = { workspace = true, features = ["all"] }
-tempfile = "3"
-tokio.workspace = true
-tracing.workspace = true
+sha2 = "0.10"
+socket2 = { version = "0.6", features = ["all"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "signal", "net"] }
 tokio-util = { version = "0.7", features = ["rt"] }
-futures-util.workspace = true
-# Already in the tree through axum and ck-server; the heap-trim response hook.
-http-body = "1"
-tower = { version = "0.5", features = ["util"] }
-# Already in the tree through ck-exec; the TUI client follows redirects itself.
+tracing.workspace = true
 url = "2"
-# The TUI's management API client.
 wreq.workspace = true
 
 [dev-dependencies]
-ck-server = { workspace = true, features = ["testing"] }
+bytes.workspace = true
+tower = { version = "0.5", features = ["util"] }
+zstd = { version = "0.14", default-features = false }

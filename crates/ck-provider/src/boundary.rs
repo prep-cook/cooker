@@ -1,0 +1,169 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/boundary.rs
+//! Helpers shared by the native protocol boundary codecs (Anthropic, Responses, Gemini).
+//!
+//! Test-only inclusion, like the protocol modules, until the framework owner registers them.
+
+use crate::codec::{
+    Error, Result,
+    document::{Document, Value},
+    encode::{self, Encoder},
+    event::{Emitter, Kind, Scope},
+    source::Source,
+};
+use ck_stream::Writer;
+
+/// Parses encoder output back into a document, so normalization can work on mapped JSON.
+pub fn mapped(owner: &mut Writer, write: impl Fn(&mut Encoder<'_, '_>) -> Result<()>) -> Result<Document> {
+    let lease = encode::scratch(owner, write)?;
+    let mut source = Source::new(owner)?;
+    source.push_scratch(lease)?;
+    let len = source.len();
+    Document::parse(owner, source, len)
+}
+
+/// Emits the sanitized terminal error for invalid client (400) or upstream (502) input, with
+/// the code, status and message the Chat codec uses.
+pub fn failure(emitter: &mut Emitter, owner: &mut Writer, client: bool) -> Result<()> {
+    emitter.emit(
+        owner,
+        Kind::Error,
+        Scope::default(),
+        |e| {
+            e.bytes(b",\"code\":\"stream.invalid_input\",\"status\":")?;
+            e.unsigned(if client { 400 } else { 502 })?;
+            e.bytes(b",\"message\":\"Invalid boundary input\",\"scope\":")?;
+            e.string(if client { "client" } else { "upstream" })
+        },
+        |_| Ok(()),
+    )?;
+    Ok(())
+}
+
+/// Passes `result` through, emitting [`failure`] first unless the error is a storage failure,
+/// which the stream reports itself.
+pub fn reported<T>(result: Result<T>, emitter: &mut Emitter, owner: &mut Writer, client: bool) -> Result<T> {
+    if let Err(error) = &result
+        && !matches!(error, Error::Storage(_))
+    {
+        failure(emitter, owner, client)?;
+    }
+    result
+}
+
+/// Rejects a call from a writer other than the codec's owner, or after the codec closed.
+pub fn enter(expected: u64, owner: &Writer, closed: bool) -> Result<()> {
+    if owner.id() != expected {
+        return Err(Error::Position);
+    }
+    if closed {
+        return Err(Error::Closed);
+    }
+    Ok(())
+}
+
+/// Requires a string-like node.
+pub fn string(doc: &Document, node: usize) -> Result<()> {
+    if matches!(
+        doc.node(node)?.value,
+        Value::String(_) | Value::Text(_) | Value::Id(_) | Value::Fragments | Value::Utf8Media
+    ) {
+        Ok(())
+    } else {
+        Err(Error::Schema)
+    }
+}
+
+/// Whether member `key` of `parent` is the string `value`.
+pub fn is(doc: &Document, parent: usize, key: &str, value: &str) -> Result<bool> {
+    doc.member(parent, key)?
+        .map_or(Ok(false), |node| doc.string_is(node, value))
+}
+
+/// The effort of a Chat `reasoning` object kept in `thinking.native`, which means what
+/// `reasoning_effort` means; `None` when the canonical `effort` is set, since that one wins.
+pub fn chat_effort(doc: &Document, x: usize, thinking: usize) -> Result<Option<usize>> {
+    if doc.member(thinking, "effort")?.is_some() || !is(doc, x, "original_protocol", "chat")? {
+        return Ok(None);
+    }
+    match doc.member(thinking, "native")? {
+        Some(native) => doc.member(native, "effort"),
+        None => Ok(None),
+    }
+}
+
+/// Writes `,"key":value` when `parent` has member `key`.
+pub fn member(doc: &Document, parent: usize, key: &str, e: &mut Encoder<'_, '_>) -> Result<()> {
+    if let Some(node) = doc.member(parent, key)? {
+        e.bytes(b",")?;
+        e.string(key)?;
+        e.bytes(b":")?;
+        doc.write(node, e)?;
+    }
+    Ok(())
+}
+
+/// Writes object `parent` without the members named in `skip`.
+pub fn object(doc: &Document, parent: usize, skip: &[&str], e: &mut Encoder<'_, '_>) -> Result<()> {
+    e.bytes(b"{")?;
+    let mut first = true;
+    for child in doc.children(parent)? {
+        let name = doc.node(child)?.name.ok_or(Error::Schema)?;
+        if named(doc, name, skip)? {
+            continue;
+        }
+        if !first {
+            e.bytes(b",")?;
+        }
+        first = false;
+        doc.write_name(name, e)?;
+        e.bytes(b":")?;
+        doc.write(child, e)?;
+    }
+    e.bytes(b"}")
+}
+
+/// Writes `,"original":[...]` provenance entries for every member of each `(parent, pointer
+/// prefix, known names)` group that is not known; writes nothing when all members are known.
+pub(crate) fn original(
+    doc: &Document,
+    protocol: &str,
+    groups: &[(usize, &str, &[&str])],
+    e: &mut Encoder<'_, '_>,
+) -> Result<()> {
+    let mut first = true;
+    for &(parent, prefix, known) in groups {
+        for field in doc.children(parent)? {
+            let name = doc.node(field)?.name.ok_or(Error::Schema)?;
+            if named(doc, name, known)? {
+                continue;
+            }
+            e.bytes(if first { b",\"original\":[" } else { b"," })?;
+            first = false;
+            e.bytes(b"{\"protocol\":")?;
+            e.string(protocol)?;
+            e.bytes(b",\"pointer\":\"")?;
+            e.escaped(prefix)?;
+            e.bytes(b"/")?;
+            let mut chars = doc.name_chars(name)?;
+            while let Some(c) = chars.next_scalar()? {
+                match c {
+                    '~' => e.bytes(b"~0")?,
+                    '/' => e.bytes(b"~1")?,
+                    c => e.escaped(c.encode_utf8(&mut [0; 4]))?,
+                }
+            }
+            e.bytes(b"\",\"value\":")?;
+            doc.write(field, e)?;
+            e.bytes(b"}")?;
+        }
+    }
+    if !first {
+        e.bytes(b"]")?;
+    }
+    Ok(())
+}
+
+fn named(doc: &Document, name: crate::codec::document::Name, keys: &[&str]) -> Result<bool> {
+    keys.iter()
+        .try_fold(false, |found, key| Ok(found || doc.name_is(name, key)?))
+}

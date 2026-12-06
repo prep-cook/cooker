@@ -1,6 +1,7 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/gemini/usage.rs
 //! Usage snapshots: inclusive output, modality breakdowns and native nulls.
 use super::*;
-use gemini::response::Framing;
+use ck_provider::codec::gemini::response::Framing;
 
 fn usage(rows: &[Value]) -> (Value, Value) {
     let (out, canonical) = response(&sse(rows), Framing::Sse, Framing::Json, Operation::Generate);

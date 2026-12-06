@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/responses/egress/media.rs
 use super::*;
 
 impl<F: FnMut(&'static str, u64)> Egress<F> {

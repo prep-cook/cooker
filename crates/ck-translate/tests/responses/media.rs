@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/media.rs
 use super::*;
 
 #[test]
@@ -119,7 +120,7 @@ fn image_previews_require_an_open_image_item() {
             .map(|event| format!("data: {event}\n\n"))
             .collect::<String>();
         let mut m = Mapped::new();
-        let mut ingress = responses::response::Ingress::new(
+        let mut ingress = ck_provider::codec::responses::response::Ingress::new(
             &mut m.writer,
             identity(Direction::Response),
             Operation::Generate,
@@ -219,7 +220,7 @@ fn response_image_result_refuses_the_url_safe_alphabet() {
         let body = json!({"id":"r","model":"m","status":"completed","output":[
             {"type":"image_generation_call","id":"img1","status":"completed","result":result}]});
         let mut m = Mapped::new();
-        let mut ingress = responses::response::Ingress::new(
+        let mut ingress = ck_provider::codec::responses::response::Ingress::new(
             &mut m.writer,
             identity(Direction::Response),
             Operation::Generate,

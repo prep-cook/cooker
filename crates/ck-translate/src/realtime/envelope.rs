@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/realtime/envelope.rs
 //! What one scan of a message keeps: the envelope, the control fields the gateway reads and
 //! the size of each media field. Nothing here holds a media or text payload.
 

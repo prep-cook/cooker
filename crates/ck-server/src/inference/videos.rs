@@ -1,52 +1,31 @@
-//! `/v1/videos*` (xAI-native) and `/openai/v1/videos*` (OpenAI Videos API over xAI)
-//! (sdk/api/handlers/openai/openai_videos_handlers.go) on the execution contract.
-//!
-//! Each route keeps Go's request checks and, for the OpenAI routes, the OpenAI-to-xAI create
-//! mapping, then decodes the xAI-shaped request with the video codec into the exchange and serves
-//! it: the client gets the job as xAI sent it (native routes) or as an OpenAI video object, once
-//! the answer is complete. A job's polls and its content go only to the credential and model it
-//! was created on (E-Q5, `VideoJobs`); another caller's, an expired or an unknown job is 404 with
-//! nothing sent. The content is the finished file, streamed from its first byte with the media
-//! type its host sent, fetched through the job credential's proxy.
+//! Source: crates/ck-server/src/inference/videos.rs@546ca49d (client request mapping).
 
-use std::sync::Arc;
-
-use axum::Extension;
 use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{MatchedPath, OriginalUri, Path, State};
+use axum::extract::FromRequest;
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
-use ck_core::exec::{Caller, Operation};
-use ck_core::format::Format;
-use ck_stream::{Store, Writer};
-use ck_translate::codec::document::Document;
-use ck_translate::codec::{self, Media as MediaOp};
-use ck_translate::video::{self, Action, Dialect};
-use ck_wire::gostr::GoStr;
-use ck_wire::json::{self as gj, Kind};
+use ck_provider::codec::video::{Action, Dialect};
+use ck_provider::gostr::GoStr;
+use ck_provider::json::{self as gj, Kind};
+use ck_provider::mime::{MediaType, parse_media_type};
 
-use crate::http::egress::{Framing, Output, Protocol};
-use crate::inference::claude::read_failed;
-use crate::inference::dispatch::{self, Call, Failure, Media, MediaKind};
-use crate::inference::images::{bad_request, model_parts, multipart_form, refused, text};
-use crate::inference::media::Decoded;
-use crate::{Runtime, http::respond, inference::errors};
+use super::images::{model_parts, multipart_boundary};
+use crate::http::body_limit::Limit;
+use crate::http::respond;
+use crate::management::api::multipart::{self, Failed};
 
 const OPENAI_VIDEOS_PATH: &str = "/openai/v1/videos";
 const XAI_GENERATIONS_API: &str = "/v1/videos/generations";
 const XAI_EDITS_API: &str = "/v1/videos/edits";
 const XAI_EXTENSIONS_API: &str = "/v1/videos/extensions";
 const SORA_MODEL: &str = "sora-2";
-const XAI_MODEL: &str = "grok-imagine-video";
+pub(crate) const XAI_MODEL: &str = "grok-imagine-video";
 const XAI_15_MODEL: &str = "grok-imagine-video-1.5";
 const XAI_15_PREVIEW: &str = "grok-imagine-video-1.5-preview";
 const DEFAULT_SECONDS: &str = "4";
 const DEFAULT_SIZE: &str = "720x1280";
 const DEFAULT_RESOLUTION: &str = "720p";
 const MAX_REFERENCES: usize = 7;
-
-// --- models -------------------------------------------------------------------------------
 
 fn base(model: &str) -> String {
     model_parts(model).1.trim().go_lower()
@@ -80,7 +59,7 @@ fn canonical(model: &str) -> &'static str {
 }
 
 /// `routingXAIVideosModel`: the preview alias keeps its own routing name.
-fn routing(model: &str) -> &'static str {
+pub(crate) fn routing(model: &str) -> &'static str {
     if is_sora(model) {
         return XAI_MODEL;
     }
@@ -90,8 +69,6 @@ fn routing(model: &str) -> &'static str {
         _ => XAI_MODEL,
     }
 }
-
-// --- request building ---------------------------------------------------------------------
 
 /// The OpenAI-shaped create request, as `xaiVideoCreateMetadata` remembers it.
 struct CreateMeta {
@@ -318,14 +295,13 @@ fn create_request_from_form(
     body: &[u8],
     limit: Option<u64>,
 ) -> Result<Vec<u8>, String> {
-    use ck_wire::mime::{MediaType, parse_media_type};
     let raw_type = headers
         .get(header::CONTENT_TYPE)
         .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
         .unwrap_or_default();
     let query_error = crate::net::access::query_error(query.unwrap_or_default().as_bytes());
     let form = if content_type(headers) == "multipart/form-data" {
-        let form = multipart_form(&raw_type, body)?;
+        let form = ck_provider::multipart::read_form(body, &multipart_boundary(&raw_type)?)?;
         if let Some(e) = query_error {
             return Err(e);
         }
@@ -389,8 +365,6 @@ fn create_request_from_form(
     Ok(out)
 }
 
-// --- responses ---------------------------------------------------------------------------
-
 /// `buildVideosFailedAPIResponse`.
 fn failed_response(model: &str, code: &str, message: &str) -> Vec<u8> {
     let model = if model.trim().is_empty() {
@@ -407,7 +381,7 @@ fn failed_response(model: &str, code: &str, message: &str) -> Vec<u8> {
 }
 
 /// `writeVideosFailedError` (`c.Data` with `application/json`).
-fn failed(status: u16, model: &str, message: &str) -> Response {
+pub(crate) fn failed(status: u16, model: &str, message: &str) -> Response {
     respond::json(
         status,
         "application/json",
@@ -415,338 +389,173 @@ fn failed(status: u16, model: &str, message: &str) -> Response {
     )
 }
 
-// --- execution ----------------------------------------------------------------------------
-
-struct Request {
-    rt: Arc<Runtime>,
-    caller: Caller,
-    peer: Option<std::net::SocketAddr>,
-    headers: HeaderMap,
-    path: String,
+fn text(body: &[u8], key: &str) -> String {
+    gj::get(body, key).str().into_owned()
 }
 
-/// What the client gets: the job in `dialect`'s JSON, or the finished file's bytes (`Raw`).
-fn output(dialect: Dialect, operation: MediaOp, framing: Framing) -> Output {
-    Output {
-        protocol: Protocol::Video(dialect),
-        operation: codec::Operation::Media(operation),
-        framing,
+pub(crate) struct OpenAiUpload {
+    pub body: Vec<u8>,
+    pub model: &'static str,
+    pub echo: Vec<u8>,
+}
+
+pub(crate) fn openai_create(body: &[u8]) -> Result<OpenAiUpload, Box<Response>> {
+    if !gj::std_valid(body) {
+        return Err(Box::new(failed(
+            400,
+            XAI_MODEL,
+            "Invalid request: body must be valid JSON",
+        )));
     }
-}
-
-/// The xAI-shaped request `body` of `action` on `job` as the video codec decodes it, with the
-/// members `echo` names kept for an OpenAI client.
-fn decode<'a>(
-    action: Action,
-    job: Option<&'a str>,
-    body: &'a [u8],
-    echo: Option<Vec<u8>>,
-) -> impl FnOnce(&mut Writer, &Store) -> Result<Document, Failure> + 'a {
-    move |writer, _| {
-        let phase = video::Phase::Request(action);
-        let limit = body.len().max(1) as u64;
-        let mut decoder = video::Decoder::new(writer, Dialect::Xai, phase, job, limit).map_err(refused)?;
-        if !body.is_empty() {
-            decoder.advance(writer, body).map_err(refused)?;
-        }
-        let operation = decoder.finish(writer).map_err(refused)?.operation;
-        match echo {
-            Some(echo) => video::with_originals(writer, &operation, Dialect::OpenAi, &echo).map_err(refused),
-            None => Ok(operation),
-        }
-    }
-}
-
-/// Serves the request `decode` writes as `output` on the execution contract, routed by `model`
-/// and, for a job's poll or content, only on the `pinned` credential.
-async fn serve(
-    r: Request,
-    output: Output,
-    model: &str,
-    pinned: Option<String>,
-    body: Bytes,
-    decode: impl FnOnce(&mut Writer, &Store) -> Result<Document, Failure>,
-) -> Response {
-    let decoded = match Decoded::new(&r.rt, &r.caller, output, decode, refused) {
-        Ok(decoded) => decoded,
-        Err(failure) => return errors::openai(&failure),
+    let name = text(body, "model");
+    let model = match name.trim() {
+        "" => XAI_MODEL,
+        model => model,
     };
-    let call = Call {
-        entry: Format::OpenAI,
-        response: Format::OpenAI,
-        operation: Operation::Generate,
-        model: model.trim().to_owned(),
-        body,
-        stream: false,
-        alt: None,
-        headers: r.headers,
-        caller: r.caller,
-        forced_provider: None,
-        selection_model: None,
-        execution_session: None,
-        request_path: r.path,
-        peer: r.peer,
-        socket: None,
-        media: Some(Arc::new(Media {
-            kind: MediaKind::Videos,
-            pinned,
-            disallow_free: false,
-        })),
-    };
-    decoded
-        .serve(&r.rt, call, |result| async move {
-            match result {
-                Err(failure) => errors::openai(&failure),
-                Ok(_) => unreachable!("video requests are served on the execution contract"),
-            }
-        })
-        .await
+    if !is_xai(model) && !is_sora(model) {
+        return Err(Box::new(failed(
+            400,
+            model,
+            &format!("Model {model} is not supported on {OPENAI_VIDEOS_PATH}. Use {SORA_MODEL}."),
+        )));
+    }
+    match create_request(body, model) {
+        Ok((body, meta)) => Ok(OpenAiUpload {
+            body,
+            model: meta.routing,
+            echo: meta.echo(),
+        }),
+        Err(error) => Err(Box::new(failed(
+            400,
+            canonical(model),
+            &format!("Invalid request: {error}"),
+        ))),
+    }
 }
 
-/// The credential and routing model a poll of `video` is pinned to: those its job was created on
-/// (E-Q5, `VideoJobs`). A job that is not the caller's is not pinned; the executor refuses it
-/// with 404 before anything is sent.
-fn pinned_and_model(r: &Request, video: &str, fallback: &str) -> (Option<String>, String) {
-    match r.rt.executors.video_binding(&r.caller, video) {
-        Some(bound) => {
-            let model = if bound.model.trim().is_empty() {
-                fallback
-            } else {
-                routing(&bound.model)
-            };
-            (Some(bound.credential), model.to_owned())
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Route {
+    OpenAiCreate,
+    OpenAiPoll,
+    Content,
+    NativeCreate,
+    NativeGeneration,
+    NativeEdit,
+    NativeExtend,
+    NativePoll,
+}
+
+impl Route {
+    pub(crate) fn path(self) -> &'static str {
+        match self {
+            Self::OpenAiCreate => OPENAI_VIDEOS_PATH,
+            Self::OpenAiPoll => "/openai/v1/videos/{video_id}",
+            Self::Content => "/openai/v1/videos/{video_id}/content",
+            Self::NativeCreate => "/v1/videos",
+            Self::NativeGeneration => XAI_GENERATIONS_API,
+            Self::NativeEdit => XAI_EDITS_API,
+            Self::NativeExtend => XAI_EXTENSIONS_API,
+            Self::NativePoll => "/v1/videos/{request_id}",
         }
-        None => (None, fallback.to_owned()),
+    }
+
+    pub(crate) fn action(self) -> Action {
+        match self {
+            Self::OpenAiCreate | Self::NativeCreate | Self::NativeGeneration => Action::Create,
+            Self::OpenAiPoll | Self::NativePoll => Action::Retrieve,
+            Self::Content => Action::Content,
+            Self::NativeEdit => Action::Edit,
+            Self::NativeExtend => Action::Extend,
+        }
+    }
+
+    pub(crate) fn dialect(self) -> Dialect {
+        match self {
+            Self::OpenAiCreate | Self::OpenAiPoll | Self::Content => Dialect::OpenAi,
+            _ => Dialect::Xai,
+        }
     }
 }
 
-// --- routes -------------------------------------------------------------------------------
-
-fn request(
-    rt: Arc<Runtime>,
-    caller: Caller,
-    peer: dispatch::Peer,
-    matched: Option<MatchedPath>,
-    uri: &axum::http::Uri,
-    headers: HeaderMap,
-) -> Request {
-    Request {
-        rt,
-        caller,
-        peer: dispatch::peer(peer),
-        headers,
-        path: dispatch::route_path(matched.as_ref(), uri),
-    }
-}
-
-/// `POST /openai/v1/videos` (`VideosCreate`).
-#[allow(clippy::too_many_arguments)]
-pub async fn create(
-    State(rt): State<Arc<Runtime>>,
-    Extension(caller): Extension<Caller>,
-    peer: dispatch::Peer,
-    matched: Option<MatchedPath>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    limit: crate::http::body_limit::Limit,
-    client_request: axum::extract::Request,
-) -> Response {
-    use axum::extract::FromRequest as _;
-    use ck_wire::mime::{MediaType, parse_media_type};
-    // Go answers these form types without reading the body: `parsePostForm` an unusable
-    // urlencoded media type, `ParseMultipartForm` a multipart type or boundary it refuses.
+/// Read form uploads as sent, including Go's media-type refusal before reading and the
+/// validation of the form URL query. Other requests use the ordinary content decoder.
+pub(crate) async fn read_openai_create(
+    req: axum::extract::Request,
+    headers: &HeaderMap,
+    limit: Limit,
+) -> Result<Bytes, (u16, String)> {
+    let kind = content_type(headers);
     let raw_type = headers
         .get(header::CONTENT_TYPE)
-        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+        .map(|v| String::from_utf8_lossy(v.as_bytes()))
         .unwrap_or_default();
-    let refused = match content_type(&headers).as_str() {
-        "application/x-www-form-urlencoded" => match parse_media_type(&raw_type) {
-            MediaType::Invalid(reason) => Some(reason.to_owned()),
-            _ => None,
-        },
-        "multipart/form-data" => crate::inference::images::multipart_boundary(&raw_type).err(),
-        _ => None,
-    };
-    if let Some(reason) = refused {
-        return failed(400, XAI_MODEL, &format!("Invalid request: {reason}"));
-    }
-    use crate::management::api::multipart::Failed;
-    let Ok(read) = crate::http::body_limit::Read::from_request(client_request, &()).await;
-    let body = match content_type(&headers).as_str() {
-        "multipart/form-data" => crate::management::api::multipart::body(read, &raw_type),
-        _ => read.body.map_err(Failed::Read),
-    };
-    let raw = match (content_type(&headers).as_str(), body) {
-        (_, Err(Failed::Read(rejection))) => Err(crate::inference::claude::read_error(&rejection)),
-        (_, Err(Failed::Form(status, e))) => Err((status, e)),
-        ("multipart/form-data" | "application/x-www-form-urlencoded", Ok(body)) => {
-            create_request_from_form(&headers, uri.query(), &body, limit.0).map_err(|e| (400, e))
-        }
-        // Go `readVideosCreateRequest`: `ReadRequestBody`, then the JSON check.
-        (_, Ok(body)) => crate::inference::openai::decode_body(&headers, body, limit.0).and_then(|body| {
-            if gj::std_valid(&body) {
-                Ok(body.to_vec())
-            } else {
-                Err((400, "body must be valid JSON".to_owned()))
+    let query = req.uri().query().map(str::to_owned);
+    match kind.as_str() {
+        "application/x-www-form-urlencoded" => {
+            if let MediaType::Invalid(reason) = parse_media_type(&raw_type) {
+                return Err((400, reason.to_owned()));
             }
-        }),
-    };
-    let raw = match raw {
-        Ok(raw) => raw,
-        Err((status, e)) => return failed(status, XAI_MODEL, &format!("Invalid request: {e}")),
-    };
-    let mut model = text(&raw, "model").trim().to_owned();
-    if model.is_empty() {
-        model = XAI_MODEL.into();
+        }
+        "multipart/form-data" => {
+            multipart_boundary(&raw_type).map_err(|e| (400, e))?;
+        }
+        _ => {}
     }
-    if !is_xai(&model) && !is_sora(&model) {
-        let path = if uri.path().trim().is_empty() {
-            OPENAI_VIDEOS_PATH
-        } else {
-            uri.path().trim()
-        };
-        return failed(
-            400,
-            &model,
-            &format!("Model {model} is not supported on {path}. Use {SORA_MODEL}."),
-        );
+    let Ok(read) = crate::http::body_limit::Read::from_request(req, &()).await;
+    let body = if kind == "multipart/form-data" {
+        multipart::body(read, &raw_type)
+    } else {
+        read.body.map_err(Failed::Read)
     }
-    let (req, meta) = match create_request(&raw, &model) {
-        Ok(built) => built,
-        Err(e) => return failed(400, canonical(&model), &format!("Invalid request: {e}")),
-    };
-    let r = request(rt, caller, peer, matched, &uri, headers);
-    let output = output(Dialect::OpenAi, MediaOp::VideoCreate, Framing::Json);
-    let body = Bytes::from(req);
-    let decode = decode(Action::Create, None, &body, Some(meta.echo()));
-    serve(r, output, meta.routing, None, body.clone(), decode).await
+    .map_err(|error| match error {
+        Failed::Read(rejection) => crate::inference::claude::read_error(&rejection),
+        Failed::Form(status, reason) => (status, reason),
+    })?;
+    match kind.as_str() {
+        "multipart/form-data" | "application/x-www-form-urlencoded" => {
+            create_request_from_form(headers, query.as_deref(), &body, limit.0)
+                .map(Bytes::from)
+                .map_err(|error| (400, error))
+        }
+        _ => crate::inference::openai::decode_body(headers, body, limit.0),
+    }
 }
 
-/// `POST /v1/videos`, `/v1/videos/generations`, `/edits`, `/extensions`
-/// (`handleXAIVideosNativePost`).
-#[allow(clippy::too_many_arguments)]
-pub async fn native_post(
-    State(rt): State<Arc<Runtime>>,
-    Extension(caller): Extension<Caller>,
-    peer: dispatch::Peer,
-    matched: Option<MatchedPath>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    limit: crate::http::body_limit::Limit,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let body = match body.map(|body| crate::inference::openai::read_body(&headers, body, limit.0)) {
-        Ok(Ok(body)) => body,
-        Ok(Err(response)) => return *response,
-        Err(rejection) => return read_failed(&rejection),
+pub(crate) fn native_create(body: &[u8]) -> Result<(Vec<u8>, &'static str), String> {
+    if !gj::std_valid(body) {
+        return Err("Invalid request: body must be valid JSON".into());
+    }
+    let name = text(body, "model");
+    let model = match name.trim() {
+        "" => XAI_MODEL,
+        model => model,
     };
-    if !gj::std_valid(&body) {
-        return bad_request("Invalid request: body must be valid JSON");
-    }
-    let mut model = text(&body, "model").trim().to_owned();
-    if model.is_empty() {
-        model = XAI_MODEL.into();
-    }
-    if !is_xai(&model) {
-        return bad_request(&format!(
+    if !is_xai(model) {
+        return Err(format!(
             "Model {model} is not supported on {XAI_GENERATIONS_API}, {XAI_EDITS_API}, or {XAI_EXTENSIONS_API}. Use {XAI_MODEL}."
         ));
     }
     let mut raw = body.to_vec();
-    gj::set_str(&mut raw, "model", canonical(&model));
-    let (action, operation) = match uri.path() {
-        XAI_EDITS_API => (Action::Edit, MediaOp::VideoEdit),
-        XAI_EXTENSIONS_API => (Action::Extend, MediaOp::VideoExtend),
-        _ => (Action::Create, MediaOp::VideoCreate),
-    };
-    let r = request(rt, caller, peer, matched, &uri, headers);
-    let output = output(Dialect::Xai, operation, Framing::Json);
-    let body = Bytes::from(raw);
-    let decode = decode(action, None, &body, None);
-    serve(r, output, routing(&model), None, body.clone(), decode).await
+    gj::set_str(&mut raw, "model", canonical(model));
+    Ok((raw, routing(model)))
 }
 
-/// `GET /v1/videos/{request_id}` (`XAIVideosRetrieve`).
-pub async fn native_retrieve(
-    State(rt): State<Arc<Runtime>>,
-    Extension(caller): Extension<Caller>,
-    peer: dispatch::Peer,
-    matched: Option<MatchedPath>,
-    OriginalUri(uri): OriginalUri,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    let id = id.trim().to_owned();
-    if id.is_empty() {
-        return bad_request("Invalid request: request_id is required");
-    }
-    let r = request(rt, caller, peer, matched, &uri, headers);
-    let (pinned, model) = pinned_and_model(&r, &id, XAI_MODEL);
-    let output = output(Dialect::Xai, MediaOp::VideoRetrieve, Framing::Json);
-    let decode = decode(Action::Retrieve, Some(&id), b"", None);
-    serve(r, output, &model, pinned, Bytes::new(), decode).await
-}
-
-/// `GET /openai/v1/videos/{video_id}` (`VideosRetrieve`).
-pub async fn retrieve(
-    State(rt): State<Arc<Runtime>>,
-    Extension(caller): Extension<Caller>,
-    peer: dispatch::Peer,
-    matched: Option<MatchedPath>,
-    OriginalUri(uri): OriginalUri,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    let id = id.trim().to_owned();
-    if id.is_empty() {
-        return bad_request("Invalid request: video_id is required");
-    }
-    let r = request(rt, caller, peer, matched, &uri, headers);
-    let (pinned, model) = pinned_and_model(&r, &id, XAI_MODEL);
-    let output = output(Dialect::OpenAi, MediaOp::VideoRetrieve, Framing::Json);
-    // `buildVideosRetrieveAPIResponseFromXAI` names this model when xAI's job names none.
-    let mut echo = b"{}".to_vec();
-    gj::set_str(&mut echo, "model", canonical(SORA_MODEL));
-    let decode = decode(Action::Retrieve, Some(&id), b"", Some(echo));
-    serve(r, output, &model, pinned, Bytes::new(), decode).await
-}
-
-/// `GET /openai/v1/videos/{video_id}/content` (`VideosContent`): the finished file, which the
-/// xAI executor finds by polling the job and downloads from its `video.url`.
-#[allow(clippy::too_many_arguments)]
-pub async fn content(
-    State(rt): State<Arc<Runtime>>,
-    Extension(caller): Extension<Caller>,
-    peer: dispatch::Peer,
-    matched: Option<MatchedPath>,
-    OriginalUri(uri): OriginalUri,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    let id = id.trim().to_owned();
-    if id.is_empty() {
-        return bad_request("Invalid request: video_id is required");
-    }
-    let query = uri.query().unwrap_or_default();
-    let mut variant = crate::net::access::query_get(query, "variant")
+pub(crate) fn check_content_variant(query: &str) -> Result<(), String> {
+    let variant = crate::net::access::query_get(query, "variant")
         .map(|v| String::from_utf8_lossy(&v).trim().to_owned())
         .unwrap_or_default();
-    if variant.is_empty() {
-        variant = "video".into();
-    }
-    if variant != "video" {
-        return bad_request(&format!(
+    if variant.is_empty() || variant == "video" {
+        Ok(())
+    } else {
+        Err(format!(
             "Invalid request: variant {} is not available for xAI video downloads",
-            ck_wire::gostr::quote(&variant)
-        ));
+            ck_provider::gostr::quote(&variant)
+        ))
     }
-    let r = request(rt, caller, peer, matched, &uri, headers);
-    let (pinned, model) = pinned_and_model(&r, &id, XAI_MODEL);
-    let output = output(Dialect::OpenAi, MediaOp::VideoContent, Framing::Raw);
-    let decode = decode(Action::Content, Some(&id), b"", None);
-    serve(r, output, &model, pinned, Bytes::new(), decode).await
 }
 
-#[cfg(test)]
-#[path = "videos_tests.rs"]
-mod tests;
+pub(crate) fn poll_echo() -> Vec<u8> {
+    let mut echo = b"{}".to_vec();
+    gj::set_str(&mut echo, "model", canonical(SORA_MODEL));
+    echo
+}

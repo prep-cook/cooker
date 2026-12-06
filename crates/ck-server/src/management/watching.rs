@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/watching.rs.
 //! Reconciles canonical credentials after explicit owner notifications.
 //!
 //! Configuration views arrive directly from accepted service commands. This task
@@ -8,7 +9,7 @@
 //! or observed. Scans read SQLite source documents; publication under
 //! `Management::disk` keeps incomplete documents and rejects scans made stale by a
 //! concurrent credential save.
-use ck_core::credential::{Credential, Source};
+use ck_provider::credential::{Credential, Source};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
@@ -132,18 +133,18 @@ mod tests {
         let db = crate::store::credential_store::CredentialDb::initialize(store.clone()).unwrap();
         let mut config = store.load().unwrap().config;
         config.auth_dir = db.auth_dir();
-        let rt = Arc::new(crate::testing::runtime_with_db(
+        let rt = crate::testing::management_runtime_with_db(
             config,
             Vec::new(),
-            ck_exec::Executors {
-                claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
+            ck_provider::executors::Executors {
+                claude: ck_provider::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
                 codex: Default::default(),
                 devices: Default::default(),
                 openai: Default::default(),
                 google: Default::default(),
             },
             db.clone(),
-        ));
+        );
         (Management::new(rt, store), db, root)
     }
 
@@ -520,7 +521,7 @@ mod tests {
         let scan = db.scan(&config).unwrap();
         let store = state.rt.store();
         let revision = store.get("a.json").unwrap().revision;
-        let mut patch = ck_core::credential::MetadataPatch::default();
+        let mut patch = ck_provider::credential::MetadataPatch::default();
         patch.set.insert("access_token".into(), "refreshed".into());
         store.apply_patch("a.json", revision, &patch).unwrap();
         state.publish(config, Some(scan));
@@ -533,9 +534,132 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn readers_see_whole_publications_during_managed_import() {
+        use axum::body::{Body, to_bytes};
+        use axum::http::Request;
+        use tokio::time::timeout;
+        use tower::ServiceExt;
+
+        let (state, db, root) = state();
+        let config = |model, metadata: &str| {
+            format!(
+                "api-keys:\n  openai-compatibility:\n    - name: local\n      base-url: http://127.0.0.1:9/v1\n      keys: [{{api-key: dummy}}]\n      models: [{{name: {model}}}]\nmetadata:\n  chain: []\n{metadata}"
+            )
+        };
+        state.config.import_yaml(&config("old-row", ""), "test", "old").unwrap();
+        let rt = state.rt.clone();
+        let router = crate::routes::router(rt.clone());
+        let list = |path: &'static str| {
+            let router = router.clone();
+            async move {
+                let answer = router
+                    .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(answer.status(), 200, "{path}");
+                let body = to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+            }
+        };
+        let before = list("/v1/models").await;
+        let codex_before = list("/v1/models?client_version=0.150.0").await;
+        let gemini_before = list("/v1beta/models").await;
+        assert_eq!(before["data"][0]["id"], "old-row");
+        assert_eq!(codex_before["models"][0]["slug"], "old-row");
+        assert_eq!(gemini_before["models"][0]["name"], "models/old-row");
+
+        let (pause, paused) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        crate::management::api::BEFORE_RECONCILE.lock().unwrap().push((
+            rt.config().auth_dir.clone(),
+            Box::new(move || {
+                pause.send(()).unwrap();
+                held.recv_timeout(Duration::from_secs(10)).unwrap();
+            }),
+        ));
+        let store = state.config.clone();
+        let changed = config(
+            "new-row",
+            "  models:\n    - match: '*'\n      overrides: {max_output_tokens: 73}\n",
+        );
+        let commit = tokio::task::spawn_blocking(move || store.import_yaml(&changed, "test", "new"));
+        timeout(Duration::from_secs(10), paused).await.unwrap().unwrap();
+        let during = list("/v1/models").await;
+        let codex_during = list("/v1/models?client_version=0.150.0").await;
+        let gemini_during = list("/v1beta/models").await;
+        release.send(()).unwrap();
+        commit.await.unwrap().unwrap();
+        assert_eq!(
+            during, before,
+            "a listing during import must not use new metadata for old registrations"
+        );
+        assert_eq!(codex_during, codex_before);
+        assert_eq!(gemini_during, gemini_before);
+        let after = list("/v1/models").await;
+        let codex_after = list("/v1/models?client_version=0.150.0").await;
+        let gemini_after = list("/v1beta/models").await;
+        assert_eq!(after["data"][0]["id"], "new-row");
+        assert_eq!(after["data"][0]["max_completion_tokens"], 73);
+        assert_eq!(codex_after["models"][0]["slug"], "new-row");
+        assert_eq!(codex_after["models"][0]["max_tokens"], 73);
+        assert_eq!(gemini_after["models"][0]["name"], "models/new-row");
+        drop((router, state));
+        rt.finish_shutdown().await.unwrap();
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn enabling_persisted_cooldowns_does_not_reject_a_replaced_token() {
+        use ck_utils::cooldown::{Backend, LastError, Record};
+        let (state, db, root) = state();
+        let file = db.auth_dir().join("claude-a.json");
+        let doc = |token: &str| {
+            serde_json::to_vec(&serde_json::json!({"type": "claude", "access_token": token,
+                "refresh_token": "dummy-rt", "email": "a@example.invalid"}))
+            .unwrap()
+        };
+        db.save(&file, &doc("sk-ant-oat-old-fake")).unwrap();
+        reload(&state).unwrap();
+        let now = std::time::SystemTime::now();
+        let record = |model: &str, status| Record {
+            provider: "claude".into(),
+            auth_id: "claude-a.json".into(),
+            model: model.into(),
+            next_retry_after: Some(now + Duration::from_secs(600)),
+            last_error: Some(LastError {
+                http_status: status,
+                ..LastError::default()
+            }),
+            ..Record::default()
+        };
+        Backend::save(&*db, vec![record("m", 401), record("q", 429)], now).unwrap();
+        assert!(state.rt.cooldowns("claude-a.json").is_empty());
+        db.save(&file, &doc("sk-ant-oat-new-fake")).unwrap();
+        state
+            .config
+            .import_yaml("routing: {cooldown: {save-cooldown-status: true}}\n", "test", "enable")
+            .unwrap();
+        let outcomes = state.rt.cooldowns("claude-a.json");
+        assert_eq!(
+            outcomes
+                .iter()
+                .map(|record| (record.model.as_str(), record.status))
+                .collect::<Vec<_>>(),
+            [("q", 429)]
+        );
+        let live = state.rt.store().get("claude-a.json").unwrap();
+        assert_eq!(live.str("access_token"), Some("sk-ant-oat-new-fake"));
+        let rt = state.rt.clone();
+        drop(state);
+        rt.finish_shutdown().await.unwrap();
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_committed_token_clears_its_401_block_and_keeps_a_429() {
-        use crate::runtime::state::{Outcome, Selection};
-        use ck_core::exec::{ExecError, FailureScope};
+        use ck_provider::exec::{ExecError, FailureScope};
         let (state, db, root) = state();
         let file = db.auth_dir().join("claude-a.json");
         let doc = |token: &str, email: &str| {
@@ -547,16 +671,16 @@ mod tests {
             .unwrap();
         reload(&state).unwrap();
         let store = state.rt.store();
-        let select = |model: &str| store.select(Selection::new("claude", model));
+        let select = |model: &str| crate::testing::select(&state.rt.control, store, "claude", model, &[]);
         let mut quota = ExecError::local(429, FailureScope::Model, "rate limited");
         quota.retry_after = Some(Duration::from_secs(3600));
-        select("q").unwrap().complete(Outcome::Failure(quota));
+        select("q").unwrap().fail(quota);
         let unauthorized = ExecError::local(
             401,
             FailureScope::Credential,
             "authentication_error: OAuth access token",
         );
-        select("m").unwrap().complete(Outcome::Failure(unauthorized));
+        select("m").unwrap().fail(unauthorized);
         assert!(select("m").is_none(), "the 401 blocks the credential");
         db.save(&file, &doc("sk-ant-oat-old-fake", "b@example.invalid"))
             .unwrap();
@@ -566,18 +690,18 @@ mod tests {
             .unwrap();
         reload(&state).unwrap();
         let lease = select("m").expect("the new token is selectable at once");
-        assert_eq!(lease.credential.str("access_token"), Some("sk-ant-oat-new-fake"));
+        assert_eq!(lease.credential().str("access_token"), Some("sk-ant-oat-new-fake"));
         drop(lease);
         assert!(select("q").is_none(), "the 429 cooldown survives the reload");
-        let left = store.cooldowns("claude-a.json");
+        let left = state.rt.cooldowns("claude-a.json");
         assert_eq!(
             left.iter().map(|c| (c.model.as_str(), c.status)).collect::<Vec<_>>(),
             [("q", 429)]
         );
-        // Settle owned outcome persistence and cooldown writes before releasing
-        // the runtime/store and deleting their private fixture directory.
-        state.rt.shutdown_codex_refreshes().await;
+        // The outcome writer can still publish a cooldown after credential refreshes drain.
+        let rt = state.rt.clone();
         drop(state);
+        rt.finish_shutdown().await.unwrap();
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }

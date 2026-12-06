@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/request_controls.rs
 use super::codec::event::Direction;
 use super::{ChatCapability, Ingress, Mapped, Operation, RequestIngress, identity, request};
 use serde_json::json;
@@ -148,21 +149,6 @@ fn output(mapped: &mut Mapped, doc: &Document, policy: &impl Capability) -> serd
     encoded(mapped, doc, policy, &egress)
 }
 
-/// The Anthropic upstream body for a canonical document.
-fn anthropic(mapped: &mut Mapped, doc: &Document) -> serde_json::Value {
-    use ck_translate::anthropic::request::{AnthropicCapability, Egress};
-    let policy = AnthropicCapability {
-        default_max_tokens: Some(16),
-        ..Default::default()
-    };
-    let egress = Egress {
-        destination: "anthropic",
-        upstream_stream: false,
-        default_max_tokens: Some(16),
-    };
-    encoded(mapped, doc, &policy, &egress)
-}
-
 fn encoded(
     mapped: &mut Mapped,
     doc: &Document,
@@ -194,43 +180,6 @@ fn cache_entries(doc: &Document) -> Vec<usize> {
         .unwrap()
         .expect("Anthropic isolated cache list");
     doc.children(list).unwrap().collect()
-}
-
-#[test]
-fn cache_breakpoints_reach_only_anthropic_and_normalized_mutations_win() {
-    let input = json!({"model":"m","messages":[{"role":"user","cache_control":{"type":"ephemeral","ttl":"1h"},"content":[{"type":"text","text":"a","cache_control":{"type":"ephemeral","ttl":"5m"}},{"type":"text","text":"b","cache_control":null}]}],"tools":[{"type":"function","cache_control":{"type":"ephemeral"},"function":{"name":"f","parameters":{"type":"object"},"cache_control":{"type":"ephemeral","ttl":"1h"}}}]});
-    let (mut mapped, mut doc, _) = canonical(&input, &ChatCapability);
-    let encoded = output(&mut mapped, &doc, &ChatCapability);
-    assert_eq!(
-        encoded["messages"],
-        json!([{"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}])
-    );
-    assert_eq!(
-        encoded["tools"],
-        json!([{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}])
-    );
-    let upstream = anthropic(&mut mapped, &doc);
-    assert_eq!(upstream["messages"][0]["cache_control"]["ttl"], "1h");
-    assert_eq!(upstream["messages"][0]["content"][0]["cache_control"]["ttl"], "5m");
-    assert_eq!(
-        upstream["messages"][0]["content"][1]["cache_control"],
-        serde_json::Value::Null
-    );
-    assert_eq!(upstream["tools"][0]["cache_control"], json!({"type":"ephemeral"}));
-    let entries = cache_entries(&doc);
-    assert_eq!(entries.len(), 5);
-    for entry in entries {
-        let pointer = doc.required(entry, "pointer").unwrap();
-        if doc.string_is(pointer, "/messages/0/cache_control").unwrap() {
-            doc.remove(entry, "value").unwrap();
-        } else if doc.string_is(pointer, "/messages/0/content/0/cache_control").unwrap() {
-            let value = doc.required(entry, "value").unwrap();
-            doc.set(value, "ttl", Value::Text("1h")).unwrap();
-        }
-    }
-    let upstream = anthropic(&mut mapped, &doc);
-    assert!(upstream["messages"][0].get("cache_control").is_none(), "{upstream}");
-    assert_eq!(upstream["messages"][0]["content"][0]["cache_control"]["ttl"], "1h");
 }
 
 #[test]

@@ -1,11 +1,7 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/openai_boundary.rs
 //! The official Chat request and response contract at the OpenAI client boundary.
 use super::{
     ChatCapability, Egress, Ingress, Mapped, Operation, RequestEgress, RequestIngress, bytes, codec, identity,
-};
-use ck_translate::{
-    anthropic::request::AnthropicCapability,
-    gemini::request::GeminiCapability,
-    responses::request::{Egress as ResponsesEgress, ResponsesCapability},
 };
 use codec::{BodyMode, Capability, ResponseIngress, event::Direction};
 use serde_json::{Value, json};
@@ -28,18 +24,12 @@ fn fence_raw(input: &str, destination: &impl Capability) -> codec::Result<Value>
     .unwrap();
     ingress.advance(&mut mapped.writer, input.as_bytes())?;
     let ready = ingress.finish(&mut mapped.writer, destination)?;
-    let lease = match destination.destination() {
-        "responses" => ResponsesEgress {
-            destination: "responses",
-            upstream_stream: false,
-        }
-        .encode(&ready, &mut mapped.writer)?,
-        name => Egress {
-            destination: name,
-            upstream_stream: false,
-        }
-        .encode(&ready, &mut mapped.writer)?,
-    };
+    // Slice 1 carries only the Chat egress; the Responses arm returns with its codec (task 2.2).
+    let lease = Egress {
+        destination: destination.destination(),
+        upstream_stream: false,
+    }
+    .encode(&ready, &mut mapped.writer)?;
     Ok(serde_json::from_slice(&bytes(&lease)).unwrap())
 }
 
@@ -133,55 +123,6 @@ fn documented_limits_pass_unchanged() {
     assert_eq!(fence(&input, &ChatCapability).unwrap()["stop"], "one");
 }
 
-/// Official function arguments are a string the model generated, which may not be JSON.
-#[test]
-fn invalid_json_arguments_replay_unchanged_where_the_destination_takes_a_string() {
-    let messages = json!([
-        {"role":"user","content":"hi"},
-        {"role":"assistant","content":null,"tool_calls":[
-            {"id":"bad","type":"function","function":{"name":"f","arguments":"{\"a\":1,"}},
-            {"id":"dup","type":"function","function":{"name":"f","arguments":"{\"a\":1,\"a\":2}"}},
-            {"id":"ok","type":"function","function":{"name":"f","arguments":"{\"a\": [1, 2]}"}}
-        ]},
-        {"role":"tool","tool_call_id":"bad","content":"r"},
-        {"role":"tool","tool_call_id":"dup","content":"r"},
-        {"role":"tool","tool_call_id":"ok","content":"r"}
-    ]);
-    let input = with("messages", messages);
-    let output = fence(&input, &ChatCapability).unwrap();
-    let calls = &output["messages"][1]["tool_calls"];
-    assert_eq!(calls[0]["function"]["arguments"], "{\"a\":1,", "{output}");
-    assert_eq!(calls[1]["function"]["arguments"], "{\"a\":1,\"a\":2}", "{output}");
-    assert_eq!(calls[2]["function"]["arguments"], "{\"a\":[1,2]}", "{output}");
-    assert!(calls[0].get("arguments_format").is_none(), "{output}");
-
-    let output = fence(&input, &ResponsesCapability).unwrap();
-    let items = output["input"].as_array().unwrap();
-    let call = items.iter().find(|item| item["call_id"] == "bad").unwrap();
-    assert_eq!(call["arguments"], "{\"a\":1,", "{output}");
-
-    let legacy = with(
-        "messages",
-        json!([{"role":"assistant","content":null,"function_call":{"name":"f","arguments":"{\"a\""}}]),
-    );
-    let output = fence(&legacy, &ChatCapability).unwrap();
-    assert_eq!(
-        output["messages"][0]["function_call"]["arguments"], "{\"a\"",
-        "{output}"
-    );
-
-    // Destinations whose call arguments are a JSON object refuse rather than guess.
-    let anthropic = AnthropicCapability {
-        default_max_tokens: Some(16),
-        budget: Default::default(),
-    };
-    assert!(matches!(fence(&input, &anthropic), Err(codec::Error::Unsupported)));
-    assert!(matches!(
-        fence(&input, &GeminiCapability),
-        Err(codec::Error::Unsupported)
-    ));
-}
-
 fn canonical_response(input: &str) -> (String, Vec<u8>) {
     let mut mapped = Mapped::new();
     let mut ingress = codec::chat::response::Ingress::new(
@@ -253,32 +194,4 @@ fn invalid_buffered_arguments_reach_the_client() {
         client["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"], "{\"a\":",
         "{client}"
     );
-}
-
-/// The OpenAI bounds belong to the Chat client boundary: a Chat destination keeps what
-/// another protocol's client validly sent, here five Anthropic stop sequences.
-#[test]
-fn chat_destination_keeps_another_protocols_valid_options() {
-    let mut mapped = Mapped::new();
-    let mut ingress = ck_translate::anthropic::request::Ingress::new(
-        &mut mapped.writer,
-        &mapped.store,
-        identity(Direction::Request),
-        Operation::Generate,
-        1024 * 1024,
-    )
-    .unwrap();
-    let input = json!({"model":"m","max_tokens":8,"stop_sequences":["a","b","c","d","e"],"messages":[{"role":"user","content":"hi"}]});
-    ingress
-        .advance(&mut mapped.writer, input.to_string().as_bytes())
-        .unwrap();
-    let ready = ingress.finish(&mut mapped.writer, &ChatCapability).unwrap();
-    let lease = Egress {
-        destination: "chat",
-        upstream_stream: false,
-    }
-    .encode(&ready, &mut mapped.writer)
-    .unwrap();
-    let output: Value = serde_json::from_slice(&bytes(&lease)).unwrap();
-    assert_eq!(output["stop"], input["stop_sequences"], "{output}");
 }

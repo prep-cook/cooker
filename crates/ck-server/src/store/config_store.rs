@@ -1,3 +1,8 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/store/config_store.rs. Changed (lane
+// L2f): the schema, `State` with its codec, `Revision`, `StoreConnection` and the disk effects
+// are ck-utils' `config_db` (lane L2, design §4 “配置 SQLite 适配”) and `resources` is ck-config's;
+// this store keeps the owner gate, commits, history, notifications and the credential
+// documents' orchestration. `Disk::connection` no longer takes the store.
 //! The config store: every setting, provider key, client key and model router as one
 //! row of a SQLite database, written in transactions that each make one
 //! numbered revision. The runtime reads the [`Config`] the rows compile to
@@ -13,32 +18,32 @@
 
 mod commit;
 mod db;
-mod encode;
 mod history;
 mod notifications;
 mod published;
-pub mod resources;
 mod state;
 
+pub use ck_config::resources;
+
 #[cfg(test)]
-use db::head;
-use db::{all, stored_kind};
+use ck_utils::config_db::head;
 use history::shown_change;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-pub(crate) use state::{Pending, State, Writer};
+pub(crate) use ck_utils::config_db::State;
+pub(crate) use state::{Pending, Writer};
 
-use ck_core::config::Config;
-use rusqlite::{Connection, TransactionBehavior, params};
+use ck_config::Config;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 
+pub use ck_utils::config_db::{AlreadyOwned, Revision, StoreConnection};
 pub use notifications::{ConfigurationChange, ConfigurationSubscription, ConfigurationView};
-pub use published::AlreadyOwned;
 pub use resources::{Fault, Kind, Resource};
 
 pub struct ConfigStore {
@@ -55,36 +60,7 @@ pub struct ConfigStore {
     // Only in-memory stores retain a connection: closing it would discard their state.
     conn: Option<Mutex<Connection>>,
     path: Option<PathBuf>,
-    disk: Option<published::Disk>,
-}
-
-pub(crate) enum StoreConnection<'a> {
-    Memory(std::sync::MutexGuard<'a, Connection>),
-    Disk {
-        conn: Connection,
-        // The live connection closes before the checkpoint may be replaced.
-        _storage: std::sync::MutexGuard<'a, ()>,
-    },
-}
-
-impl std::ops::Deref for StoreConnection<'_> {
-    type Target = Connection;
-
-    fn deref(&self) -> &Connection {
-        match self {
-            Self::Memory(conn) => conn,
-            Self::Disk { conn, .. } => conn,
-        }
-    }
-}
-
-impl std::ops::DerefMut for StoreConnection<'_> {
-    fn deref_mut(&mut self) -> &mut Connection {
-        match self {
-            Self::Memory(conn) => conn,
-            Self::Disk { conn, .. } => conn,
-        }
-    }
+    disk: Option<ck_utils::config_db::Disk>,
 }
 
 #[derive(Debug, Clone)]
@@ -163,15 +139,6 @@ pub enum Op {
 /// Tells an explicit `null` from an absent field.
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Json>, D::Error> {
     Json::deserialize(d).map(Some)
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Revision {
-    pub rev: u64,
-    pub at: String,
-    pub actor: String,
-    pub message: String,
-    pub digest: String,
 }
 
 /// One resource a revision changed, with secrets hidden. `None` before is a creation,
@@ -273,7 +240,7 @@ impl ConfigStore {
                 .disk
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("missing working database"))?
-                .connection(self, writing),
+                .connection(writing),
         }
     }
 

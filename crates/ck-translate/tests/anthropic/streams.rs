@@ -1,4 +1,5 @@
-use super::{RESPONSES, anthropic, codec, identity, json};
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/anthropic/streams.rs
+use super::{RESPONSES, codec, identity, json};
 use crate::{BodyMode, Direction, Mapped, Operation, ResponseIngress, Value, assert_invalid_input, events, response};
 use std::collections::BTreeMap;
 
@@ -31,15 +32,7 @@ fn expected(rows: &[Value]) -> Option<(Vec<Value>, Value)> {
                 if indices.insert(index, blocks.len()).is_some() {
                     return None;
                 }
-                let mut block = row["content_block"].clone();
-                // Egress gives an unsigned thinking block the empty signature the API sends.
-                if block["type"] == "thinking" && block.get("signature").is_none() {
-                    block["signature"] = json!("");
-                }
-                if matches!(block["type"].as_str(), Some("tool_use" | "server_tool_use")) {
-                    block["id"].as_str()?;
-                    block["name"].as_str()?;
-                }
+                let block = start_block(&row["content_block"], &blocks)?;
                 blocks.push(block);
                 open.insert(index);
             }
@@ -70,8 +63,14 @@ fn expected(rows: &[Value]) -> Option<(Vec<Value>, Value)> {
                 }
             }
             "message_stop" => {
-                if !started || !finished || !open.is_empty() {
+                if !started || !open.is_empty() {
                     return None;
+                }
+                // `message_stop` completes the message without a stop reason too (P2Afix, rule
+                // migration-map §8 "Anthropic 格式上游的 usage 合并与流完成"); the client sees
+                // the ordinary end of turn.
+                if !finished {
+                    reason = json!("end_turn");
                 }
                 stopped = true;
             }
@@ -80,6 +79,32 @@ fn expected(rows: &[Value]) -> Option<(Vec<Value>, Value)> {
         }
     }
     stopped.then_some((blocks, reason))
+}
+
+fn start_block(content_block: &Value, blocks: &[Value]) -> Option<Value> {
+    let mut block = content_block.clone();
+    // Egress gives an unsigned thinking block the empty signature the API sends.
+    if block["type"] == "thinking" && block.get("signature").is_none() {
+        block["signature"] = json!("");
+    }
+    if matches!(block["type"].as_str(), Some("tool_use" | "server_tool_use")) {
+        block["id"].as_str()?;
+        block["name"].as_str()?;
+    }
+    // A server tool result joins the tool block it names; one naming none is invalid.
+    if block["type"]
+        .as_str()
+        .is_some_and(|kind| kind.ends_with("_tool_result"))
+    {
+        let id = block["tool_use_id"].as_str()?;
+        if !blocks
+            .iter()
+            .any(|b: &Value| b["id"] == id && b["type"].as_str().is_some_and(|k| k.ends_with("_use")))
+        {
+            return None;
+        }
+    }
+    Some(block)
 }
 
 /// Applies one content block delta to the expected block; `None` for an invalid delta.
@@ -156,55 +181,59 @@ fn every_recorded_native_sse_stream_obeys_lifecycle_and_preserves_payloads() {
                 assert_eq!(body["content"], json!(blocks), "{id}");
                 assert_eq!(body["stop_reason"], reason, "{id}");
             } else {
-                let mut mapped = Mapped::new();
-                let mut ingress = anthropic::response::Ingress::new(
-                    &mut mapped.writer,
-                    identity(Direction::Response),
-                    Operation::Generate,
-                    BodyMode::Streaming,
-                    1024 * 1024,
-                )
-                .unwrap();
-                let result = ingress
-                    .advance(&mut mapped.writer, &input)
-                    .and_then(|()| ingress.finish(&mut mapped.writer));
-                assert!(result.is_err(), "{id}: invalid source acquired success");
-                assert!(
-                    !matches!(result, Err(codec::Error::Storage(_))),
-                    "{id}: source failure became storage exhaustion"
-                );
-                let raw = mapped.output(&mapped.writer);
-                let output = std::str::from_utf8(&raw).unwrap();
-                let terminal_prefix = rows
-                    .iter()
-                    .position(|row| row["type"] == "message_stop")
-                    .is_some_and(|stop| expected(&rows[..=stop]).is_some());
-                if terminal_prefix {
-                    assert_eq!(output.matches("event: x_ck.done\n").count(), 1, "{id}");
-                    assert!(
-                        !output.contains("event: x_ck.error\n"),
-                        "{id}: a late record added a second terminal"
-                    );
-                } else {
-                    assert!(!output.contains("event: x_ck.done\n"), "{id}");
-                    assert!(output.contains("event: x_ck.error\n"), "{id}");
-                    // The upstream's own error event fails the stream with its type; the
-                    // corpus reports `overloaded_error` or no type.
-                    match rows.iter().find(|row| row["type"] == "error").map(|row| &row["error"]) {
-                        Some(error) if error.is_object() => {
-                            let failure = events(&raw).pop().unwrap();
-                            let overloaded = error["type"] == "overloaded_error";
-                            assert_eq!(failure["status"], if overloaded { 529 } else { 502 }, "{id}");
-                            assert_eq!(
-                                failure["type"],
-                                if overloaded { "overloaded_error" } else { "api_error" }
-                            );
-                            assert_eq!(failure["message"], "Response failed", "{id}");
-                        }
-                        _ => assert_invalid_input(&raw, "upstream"),
-                    }
-                }
+                assert_invalid_stream(&input, &rows, &id);
             }
+        }
+    }
+}
+
+fn assert_invalid_stream(input: &[u8], rows: &[Value], id: &str) {
+    let mut mapped = Mapped::new();
+    let mut ingress = ck_provider::codec::anthropic::response::Ingress::new(
+        &mut mapped.writer,
+        identity(Direction::Response),
+        Operation::Generate,
+        BodyMode::Streaming,
+        1024 * 1024,
+    )
+    .unwrap();
+    let result = ingress
+        .advance(&mut mapped.writer, input)
+        .and_then(|()| ingress.finish(&mut mapped.writer));
+    assert!(result.is_err(), "{id}: invalid source acquired success");
+    assert!(
+        !matches!(result, Err(codec::Error::Storage(_))),
+        "{id}: source failure became storage exhaustion"
+    );
+    let raw = mapped.output(&mapped.writer);
+    let output = std::str::from_utf8(&raw).unwrap();
+    let terminal_prefix = rows
+        .iter()
+        .position(|row| row["type"] == "message_stop")
+        .is_some_and(|stop| expected(&rows[..=stop]).is_some());
+    if terminal_prefix {
+        assert_eq!(output.matches("event: x_ck.done\n").count(), 1, "{id}");
+        assert!(
+            !output.contains("event: x_ck.error\n"),
+            "{id}: a late record added a second terminal"
+        );
+    } else {
+        assert!(!output.contains("event: x_ck.done\n"), "{id}");
+        assert!(output.contains("event: x_ck.error\n"), "{id}");
+        // The upstream's own error event fails the stream with its type; the
+        // corpus reports `overloaded_error` or no type.
+        match rows.iter().find(|row| row["type"] == "error").map(|row| &row["error"]) {
+            Some(error) if error.is_object() => {
+                let failure = events(&raw).pop().unwrap();
+                let overloaded = error["type"] == "overloaded_error";
+                assert_eq!(failure["status"], if overloaded { 529 } else { 502 }, "{id}");
+                assert_eq!(
+                    failure["type"],
+                    if overloaded { "overloaded_error" } else { "api_error" }
+                );
+                assert_eq!(failure["message"], "Response failed", "{id}");
+            }
+            _ => assert_invalid_input(&raw, "upstream"),
         }
     }
 }

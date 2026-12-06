@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/responses/history/expand.rs
 //! Continuation expansion (D2-PLAN §2.3): one expanded canonical request, published as the
 //! request records of a fresh stream, from the stored turn and the client's new request.
 //!
@@ -9,11 +10,11 @@
 //!
 //! The records are trusted canonical records, so `codec::chat::request::read_request` rebuilds
 //! the same document, provenance tags and bindings included, for every attempt and for resume.
-use crate::codec::{
-    ClientCapability, Error, RequestFence, RequestView, Result,
-    document::{Document, Name, Value},
-    encode::{self, Encoder},
-    event::{Emitter, Identity, Kind, Scope, write_field_value},
+use ck_provider::codec::{
+    Error, RequestView, Result,
+    document::{Document, Value},
+    encode,
+    event::Identity,
     media::Registry,
     provenance::{self, Producer},
 };
@@ -36,7 +37,7 @@ pub struct Stored<'a> {
 // `media::publish` before its reference).
 pub fn expand(target: &mut Writer, identity: Identity, new: RequestView<'_>, stored: Stored<'_>) -> Result<()> {
     let (request, records) = stored.request;
-    let (previous, media) = crate::codec::chat::request::read_request(request, records)?;
+    let (previous, media) = ck_provider::codec::chat::request::read_request(request, records)?;
     if new.media.entries().next().is_some() || media.entries().next().is_some() {
         return Err(Error::Unsupported);
     }
@@ -77,6 +78,7 @@ pub fn expand(target: &mut Writer, identity: Identity, new: RequestView<'_>, sto
     super::project(target, &mut doc, response, reader, stored.producer)?;
     let projected: Vec<usize> = doc.children(messages)?.skip(before).collect();
     replayed(&doc, &projected, doc.member(x, "replay")?, &mut named)?;
+    let first_new = input.first().copied();
     for message in input {
         doc.append(messages, message)?;
     }
@@ -90,14 +92,33 @@ pub fn expand(target: &mut Writer, identity: Identity, new: RequestView<'_>, sto
         }
     }
     super::truncate(target, &mut doc)?;
-    for list in provenance::bound_lists(&doc, x)?.into_iter().flatten() {
+    doc.remove(x, "native_input_start")?;
+    if let Some(first) = first_new
+        && let Some(position) = doc.children(messages)?.position(|item| item == first)
+    {
+        doc.set(x, "native_input_start", Value::Unsigned(position as u64))?;
+    }
+    refresh_bindings(target, &mut doc, x)?;
+    let media = Registry::new(target)?;
+    crate::request_records::publish(
+        target,
+        identity,
+        RequestView {
+            document: &doc,
+            media: &media,
+            operation: new.operation,
+        },
+    )
+}
+
+fn refresh_bindings(target: &mut Writer, doc: &mut Document, x: usize) -> Result<()> {
+    for list in provenance::bound_lists(doc, x)?.into_iter().flatten() {
         for entry in doc.children(list)?.collect::<Vec<_>>() {
             doc.remove(entry, "binding")?;
             doc.remove(entry, "carrier")?;
         }
     }
-    provenance::bindings(&mut doc, target)?;
-    publish(target, identity, &doc, new)
+    provenance::bindings(doc, target)
 }
 
 /// Appends `(part, entry)` for every content part of `messages` that names an entry of `replay`
@@ -254,70 +275,4 @@ fn target_list(doc: &mut Document, x: usize, slot: usize) -> Result<usize> {
             provenance::isolated_list(doc, provider, key)
         }
     }
-}
-
-/// One path component of a published field.
-#[derive(Clone, Copy)]
-enum Component {
-    Name(Name),
-    Index(u64),
-}
-
-/// Publishes `doc` as request records: start, one field per node in document order, end and
-/// `done`. The client fence closes the view, as at ingress (contract G8).
-fn publish(target: &mut Writer, identity: Identity, doc: &Document, new: RequestView<'_>) -> Result<()> {
-    let media = Registry::new(target)?;
-    let view = RequestView {
-        document: doc,
-        media: &media,
-        operation: new.operation,
-    };
-    let mut emitter = Emitter::new(identity);
-    emitter.request_start(target, view)?;
-    let mut path = Vec::new();
-    fields(target, &mut emitter, doc, doc.root(), &mut path)?;
-    let ready = RequestFence::default().end(view, &ClientCapability)?;
-    emitter.request_end(target, &ready)?;
-    emitter.emit(target, Kind::Done, Scope::default(), |_| Ok(()), |_| Ok(()))?;
-    Ok(())
-}
-
-fn fields(
-    target: &mut Writer,
-    emitter: &mut Emitter,
-    doc: &Document,
-    node: usize,
-    path: &mut Vec<Component>,
-) -> Result<()> {
-    if path.len() == 128 {
-        return Err(Error::Limit);
-    }
-    emitter.emit_field(
-        target,
-        |e| pointer(doc, path, e),
-        |e| write_field_value(doc, node, None, e),
-    )?;
-    let array = matches!(doc.node(node)?.value, Value::Array);
-    for (index, child) in doc.children(node)?.enumerate() {
-        path.push(if array {
-            Component::Index(index as u64)
-        } else {
-            Component::Name(doc.node(child)?.name.ok_or(Error::Schema)?)
-        });
-        fields(target, emitter, doc, child, path)?;
-        path.pop();
-    }
-    Ok(())
-}
-
-fn pointer(doc: &Document, path: &[Component], e: &mut Encoder<'_, '_>) -> Result<()> {
-    e.bytes(b"\"")?;
-    for component in path {
-        e.bytes(b"/")?;
-        match *component {
-            Component::Index(index) => e.unsigned(index)?,
-            Component::Name(name) => provenance::write_pointer_segment(doc, name, e)?,
-        }
-    }
-    e.bytes(b"\"")
 }

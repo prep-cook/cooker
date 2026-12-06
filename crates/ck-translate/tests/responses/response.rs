@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/response.rs
 use super::*;
 
 #[test]
@@ -105,7 +106,7 @@ fn malformed_truncated_and_contradictory_responses_never_complete() {
     ];
     for wire in cases {
         let mut m = Mapped::new();
-        let mut ingress = responses::response::Ingress::new(
+        let mut ingress = ck_provider::codec::responses::response::Ingress::new(
             &mut m.writer,
             identity(Direction::Response),
             Operation::Generate,

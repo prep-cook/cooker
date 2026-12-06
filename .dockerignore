@@ -1,15 +1,14 @@
-# Everything the stages in Dockerfile read is the tree minus build output, local packages and
-# documentation; ui/dist is the dashboard stage's output. harness/ stays, because the check
-# stage builds its Rust half. The build reads Dockerfile itself, so leaving it out of the
-# context keeps an edit to one stage from invalidating every COPY.
-Dockerfile
+# Everything the stages in Dockerfile read is the tree minus build output and documentation.
+# Keep Dockerfile in the source stage: the notice generator reads its release features.
 .dockerignore
 target
 .git
-.amp
 docs
+# ck-config tests embed the slice example (include_str!).
+!docs/examples/slice-1.yaml
 openspec
-**/node_modules
-ui/dist
 **/*.log
 **/__pycache__
+
+**/node_modules
+ui/dist

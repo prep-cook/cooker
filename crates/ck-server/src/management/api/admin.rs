@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/admin.rs
 //! `/admin/v1`: the config as resources ([`crate::store::config_store`]).
 //!
 //! - `GET /r/{kind}`, `GET|PUT|PATCH|DELETE /r/{kind}/{id}`: resources, with strong
@@ -26,7 +27,7 @@ use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
-use ck_core::gostr::GoStr as _;
+use ck_config::gostr::GoStr as _;
 use futures_util::StreamExt as _;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value as Json, json};
@@ -553,7 +554,7 @@ pub(crate) async fn credential_batch(
             .lock_codex_file(&busy)
             .await
             .map_err(|_| AdminError::store(&state))?;
-        ck_exec::codex_siwc_bind::unlock(&lock).map_err(|_| AdminError::store(&state))?;
+        ck_provider::codex_siwc_bind::unlock(&lock).map_err(|_| AdminError::store(&state))?;
     }
     Err(AdminError::new(
         &state,
@@ -593,11 +594,11 @@ fn credential_batch_attempt(
         .map(|(_, path, _)| path)
         .chain(deletions.iter().map(|(_, path)| path))
     {
-        let lock = ck_exec::codex_siwc_bind::open_lock_file(path).map_err(|_| AdminError::store(state))?;
-        if !ck_exec::codex_siwc_bind::try_lock(&lock).map_err(|_| AdminError::store(state))? {
+        let lock = ck_provider::codex_siwc_bind::open_lock_file(path).map_err(|_| AdminError::store(state))?;
+        if !ck_provider::codex_siwc_bind::try_lock(&lock).map_err(|_| AdminError::store(state))? {
             return Ok(BatchAttempt::Busy(path.clone()));
         }
-        ck_exec::codex_siwc_bind::unlock(&lock).map_err(|_| AdminError::store(state))?;
+        ck_provider::codex_siwc_bind::unlock(&lock).map_err(|_| AdminError::store(state))?;
     }
     #[cfg(test)]
     crate::testing::installation_effects::run(
@@ -1046,18 +1047,18 @@ mod tests {
         db.save(&path, seed).unwrap();
         let mut cfg = config.load().unwrap().config;
         cfg.auth_dir = db.auth_dir();
-        let rt = Arc::new(crate::testing::runtime_with_db(
+        let rt = crate::testing::management_runtime_with_db(
             cfg,
             Vec::new(),
-            ck_exec::Executors {
-                claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
+            ck_provider::executors::Executors {
+                claude: ck_provider::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
                 codex: Default::default(),
                 devices: Default::default(),
                 openai: Default::default(),
                 google: Default::default(),
             },
             db.clone(),
-        ));
+        );
         let state = Management::new(rt, config);
 
         let (parked_tx, parked_rx) = tokio::sync::oneshot::channel();
@@ -1084,13 +1085,13 @@ mod tests {
         tokio::time::timeout(bounded, parked_rx).await.unwrap().unwrap();
         let reading = tokio::spawn({
             let (path, db, shutdown) = (path.clone(), db.clone(), shutdown.clone());
-            async move { crate::runtime::state::test_read_locked_codex_file(&path, &shutdown, db).await }
+            async move { crate::runtime::credential_store::refresh::read_locked_codex_file(&path, &shutdown, db).await }
         });
         // Let the refresh take the free lock and reach its read before the batch commits.
-        let held = ck_exec::codex_siwc_bind::open_lock_file(&path).unwrap();
+        let held = ck_provider::codex_siwc_bind::open_lock_file(&path).unwrap();
         tokio::time::timeout(bounded, async {
-            while ck_exec::codex_siwc_bind::try_lock(&held).unwrap() {
-                ck_exec::codex_siwc_bind::unlock(&held).unwrap();
+            while ck_provider::codex_siwc_bind::try_lock(&held).unwrap() {
+                ck_provider::codex_siwc_bind::unlock(&held).unwrap();
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })

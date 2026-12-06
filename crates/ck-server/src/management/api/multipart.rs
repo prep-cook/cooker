@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/multipart.rs
 //! Credential uploads as gin's `c.MultipartForm()` reads them: Go's
 //! `mime.ParseMediaType`, `mime/multipart.Reader` and the `textproto` header rules,
 //! applied to a body that is already fully in memory.
@@ -6,8 +7,8 @@
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use ck_core::gostr::GoStr;
-use ck_wire::gostr::quote;
+use ck_config::gostr::GoStr;
+use ck_provider::gostr::quote;
 
 use crate::http::body_limit::Read;
 use std::borrow::Cow;

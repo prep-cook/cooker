@@ -1,6 +1,7 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/src/pool.rs
 //! Process-private frame storage. Publication and lease ownership belong to streams.
 
-use crate::FRAME_BYTES;
+use crate::{FRAME_BYTES, cache::schedule::Schedule};
 use cold::ColdList;
 use states::FrameStates;
 use std::cell::Cell;
@@ -9,7 +10,7 @@ use std::ops::{Deref, DerefMut, Range};
 use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 mod cold;
 mod os;
@@ -184,6 +185,7 @@ pub(crate) struct Pool {
     slow: Padded<Mutex<Slow>>,
     used: Padded<AtomicU32>,
     backed: Padded<AtomicU32>,
+    pub(crate) schedule: Arc<Schedule>,
 }
 
 // SAFETY: mapping address/lifetime never change. Locks exclusively own free frames;
@@ -262,6 +264,7 @@ impl Pool {
             })),
             used: Padded(AtomicU32::new(0)),
             backed: Padded(AtomicU32::new(initial)),
+            schedule: Arc::new(Schedule::new()),
         })
     }
 
@@ -349,6 +352,9 @@ impl Pool {
         slow.backed = new;
         self.backed.0.store(new, Ordering::Release);
         self.shards[local].0.lock().frames.extend((old + 1..new).rev());
+        if new > old + 1 {
+            self.schedule.decay_dirty();
+        }
         Ok(old)
     }
 
@@ -375,6 +381,7 @@ impl Pool {
                 .store(FRAME_BYTES as u32, Ordering::Relaxed);
         }
         self.shards[local].0.lock().frames.extend((low + 1..=frame).rev());
+        self.schedule.decay_dirty();
         low
     }
 
@@ -440,6 +447,7 @@ impl Pool {
         fence(Ordering::Acquire);
         self.used.0.fetch_sub(1, Ordering::Relaxed);
         self.shards[self.shard()].0.lock().frames.push(frame);
+        self.schedule.decay_dirty();
         true
     }
 

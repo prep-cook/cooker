@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/siwc.rs
 //! v8 Sign in with ChatGPT binding (Go v8.0.35 `d50a1995`, `ae3ee3be`:
 //! internal/api/handlers/management/oauth_siwc.go, oauth_siwc_mutations.go and
 //! sdk/cliproxy/auth/codex_siwc_bind.go). A binding adds the `siwc` token partition and
@@ -5,7 +6,7 @@
 //! target, PKCE verifier, device ID and redirect; a callback only supplies the code and
 //! the issued client ID, through the v8 callback route alone.
 
-use ck_core::gostr::GoStr;
+use ck_config::gostr::GoStr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,8 +15,8 @@ use std::time::{Duration, Instant};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
-use ck_core::credential::Credential;
-use ck_exec::codex_siwc::{self, REDIRECT_URI, Tokens};
+use ck_provider::codex_siwc::{self, REDIRECT_URI, Tokens};
+use ck_provider::credential::Credential;
 use serde_json::{Map, Value};
 
 use super::Management;
@@ -290,7 +291,7 @@ fn start(state: &Management, name: &str) -> Response {
         .filter(|id| codex_siwc::is_valid_uuid(id))
         .map_or_else(|| uuid::Uuid::new_v4().to_string(), |id| id.trim().go_lower());
     let (Ok((verifier, challenge)), Ok(sid), Ok(nonce)) = (
-        ck_exec::oauth::pkce(),
+        ck_provider::oauth::pkce(),
         codex_siwc::random_base64url(),
         codex_siwc::random_base64url(),
     ) else {
@@ -346,14 +347,14 @@ fn status_error(status: StatusCode, message: &str) -> Response {
 fn callback_target(raw: &str) -> Option<(String, String, String)> {
     // Go `URL.Path`: escapes decoded (Go's parser has rejected bad ones), `+`, `&` and
     // `;` literal, nothing normalized.
-    let parsed = ck_core::config::go_url::parse(raw)?;
+    let parsed = ck_config::go_url::parse(raw)?;
     let before_query = raw.split('#').next()?.split('?').next()?;
     let (_, rest) = before_query.split_once("://")?;
     let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
     if authority.contains('@') {
         return None;
     }
-    let path = super::percent_decode(path);
+    let path = crate::http::percent_decode(path);
     let host = parsed.host().to_owned();
     Some((parsed.scheme, host, path))
 }
@@ -365,7 +366,7 @@ pub(super) fn callback(state: &Arc<Management>, req: &CallbackRequest, query: Op
     let redirect_raw = req.redirect_url.trim();
     let mut redirect = None;
     if !redirect_raw.is_empty() {
-        if ck_core::config::go_url::parse(redirect_raw).is_none() {
+        if ck_config::go_url::parse(redirect_raw).is_none() {
             return Some(status_error(StatusCode::BAD_REQUEST, "invalid redirect_url"));
         }
         let q = Query::parse(Some(
@@ -453,9 +454,9 @@ pub(super) fn callback(state: &Arc<Management>, req: &CallbackRequest, query: Op
             return;
         }
         let oauth = match &worker.login_base {
-            Some(base) => ck_exec::codex_oauth::CodexOAuth::new(super::oauth::login_client(&worker))
+            Some(base) => ck_provider::codex_oauth::CodexOAuth::new(super::oauth::login_client(&worker))
                 .with_siwc_token_url(&format!("{base}/api/accounts/oauth/token")),
-            None => ck_exec::codex_oauth::CodexOAuth::new(super::oauth::login_client(&worker)),
+            None => ck_provider::codex_oauth::CodexOAuth::new(super::oauth::login_client(&worker)),
         };
         let exchange = oauth.exchange_siwc(
             &code,
@@ -551,7 +552,7 @@ fn commit(
             state.oauth.complete(sid);
             settled(state, sid);
         }
-        Err(crate::runtime::state::PatchError::LockBusy(path)) => {
+        Err(crate::runtime::credential_store::PatchError::LockBusy(path)) => {
             state.oauth.release_siwc_commit(sid, flow);
             return Err(path);
         }
@@ -582,8 +583,8 @@ fn write_binding(
     flow: &Flow,
     tokens: &Tokens,
     lock: &mut CodexLock,
-) -> Result<(), crate::runtime::state::PatchError> {
-    use crate::runtime::state::PatchError;
+) -> Result<(), crate::runtime::credential_store::PatchError> {
+    use crate::runtime::credential_store::PatchError;
     let invalid = |message: &str| PatchError::Io(message.into());
     let backend = state.rt.store().credential_backend();
     for _ in 0..8 {
@@ -637,12 +638,12 @@ fn write_binding(
         command
             .as_mut()
             .unwrap()
-            .authorize_completed_source(path, crate::runtime::state::sha256(&bytes))
+            .authorize_completed_source(path, crate::runtime::credential_store::sha256(&bytes))
             .map_err(|e| invalid(&e.to_string()))?;
         lock.hold(path)?;
         match super::auth_files::save_granted_bytes(state, &current, bytes, &mut command) {
             Ok(()) => return Ok(()),
-            Err(crate::runtime::state::PatchError::Stale { .. }) => continue,
+            Err(crate::runtime::credential_store::PatchError::Stale { .. }) => continue,
             Err(e) => return Err(e),
         }
     }
@@ -997,18 +998,18 @@ mod tests {
             let mut cfg = owner.load().unwrap().config;
             cfg.auth_dir = backend.auth_dir();
             let scan = backend.scan(&cfg).unwrap();
-            let rt = Arc::new(crate::testing::runtime_with_db(
+            let rt = crate::testing::management_runtime_with_db(
                 cfg,
                 scan.credentials,
-                ck_exec::Executors {
-                    claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
+                ck_provider::executors::Executors {
+                    claude: ck_provider::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
                     codex: Default::default(),
                     devices: Default::default(),
                     openai: Default::default(),
                     google: Default::default(),
                 },
                 backend.clone(),
-            ));
+            );
             let state = Management::new(rt, owner.clone());
             let sid = started_state(
                 bind(
@@ -1083,7 +1084,7 @@ mod tests {
         )
         .await;
         let sid = started_state(response).await;
-        let held = ck_exec::codex_siwc_bind::lock_file(&file).unwrap();
+        let held = ck_provider::codex_siwc_bind::lock_file(&file).unwrap();
         let req = CallbackRequest {
             state: sid,
             code: "c".into(),
@@ -1091,7 +1092,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(callback(&state, &req, None).unwrap().status(), StatusCode::OK);
-        crate::runtime::state::tests::lock_waited(&file).await;
+        crate::runtime::credential_store::refresh::lock_waited(&file).await;
         // The other process's refresh spends "r" and writes "r2" under the lock.
         let rotated = codex_file("old").replace(r#""refresh_token":"r""#, r#""refresh_token":"r2""#);
         state
@@ -1140,17 +1141,17 @@ mod tests {
         let store = Arc::new(crate::store::config_store::ConfigStore::memory_with(""));
         let mut cfg = store.load().unwrap().config;
         cfg.auth_dir = dir.clone();
-        let rt = Arc::new(crate::testing::runtime(
+        let rt = crate::testing::management_runtime(
             cfg.clone(),
-            ck_core::config::credentials::from_auth_dir(&cfg),
-            ck_exec::Executors {
-                claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
+            ck_provider::credentials::from_auth_dir(&cfg),
+            ck_provider::executors::Executors {
+                claude: ck_provider::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
                 codex: Default::default(),
                 devices: Default::default(),
                 openai: Default::default(),
                 google: Default::default(),
             },
-        ));
+        );
         std::fs::remove_dir_all(dir).unwrap();
         let dir = rt.config().auth_dir.clone();
         let file = dir.join("codex.json");

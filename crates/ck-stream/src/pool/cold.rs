@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/src/pool/cold.rs
 use std::ops::Range;
 
 /// Free frames whose memory decay returned, as a stack of frame ranges. Decay appends

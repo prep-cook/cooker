@@ -1,7 +1,8 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/gemini/foreign.rs
 //! Gemini and Responses requests bound for Chat or Anthropic, and Chat reasoning bound for
 //! Gemini, from the 2026-11-15 live tests.
 use super::*;
-use crate::anthropic::request::AnthropicCapability;
+use ck_provider::codec::anthropic::request::AnthropicCapability;
 
 enum To {
     Chat,
@@ -28,7 +29,7 @@ fn encode(mapped: &mut Mapped, mut ingress: impl RequestIngress, input: &Value, 
                 ..Default::default()
             };
             let ready = ingress.finish(&mut mapped.writer, &capability)?;
-            anthropic::request::Egress {
+            ck_provider::codec::anthropic::request::Egress {
                 destination: "anthropic",
                 upstream_stream: false,
                 default_max_tokens: capability.default_max_tokens,
@@ -206,9 +207,12 @@ fn gemini_raw(input: &Value) -> String {
         .advance(&mut mapped.writer, &serde_json::to_vec(input).unwrap())
         .unwrap();
     let ready = ingress
-        .finish(&mut mapped.writer, &gemini::request::GeminiCapability)
+        .finish(
+            &mut mapped.writer,
+            &ck_provider::codec::gemini::request::GeminiCapability,
+        )
         .unwrap();
-    let output = gemini::request::Egress {
+    let output = ck_provider::codec::gemini::request::Egress {
         destination: "gemini",
         upstream_stream: true,
     }

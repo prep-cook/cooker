@@ -1,29 +1,19 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/openai_live.rs
 //! Upstream responses captured live from DeepSeek, an OpenAI-compatible relay and OpenAI,
 //! decoded offline through every client egress they once failed on.
 
-// Test-only inclusion until the framework owner declares the production module.
-#[path = "../src/anthropic/mod.rs"]
-pub mod anthropic;
-// The codecs leave some shared helpers unused.
-#[allow(dead_code)]
-#[path = "../src/boundary.rs"]
-pub mod boundary;
-#[path = "../src/codec/mod.rs"]
-pub mod codec;
-#[path = "../src/gemini/boundary.rs"]
-pub mod gemini;
-#[path = "../src/responses/mod.rs"]
-pub mod responses;
 // This target reads client bytes directly, not `Mapped::output`.
 #[allow(dead_code)]
 #[path = "semantic/mod.rs"]
 mod semantic;
 
+use ck_provider::codec;
+use ck_provider::codec::gemini::response::Framing;
+use ck_translate::{anthropic, gemini, responses};
 use codec::{
     BodyMode, Operation, ResponseEgress, ResponseIngress,
     event::{Direction, Identity, LocalId},
 };
-use gemini::response::Framing;
 use semantic::Mapped;
 use serde_json::Value;
 use std::task::Poll;
@@ -112,7 +102,7 @@ fn bytes(lease: &ck_stream::ScratchLease) -> Vec<u8> {
 fn decode(upstream: Upstream, input: &[u8], mode: BodyMode, step: usize, client: Client) -> (Vec<u8>, Option<String>) {
     match client {
         Client::Chat(m) => run(upstream, input, mode, step, |w| {
-            codec::chat::egress::Egress::new(w, identity(), Operation::Generate, m, true, |_| {})
+            ck_translate::chat::egress::Egress::new(w, identity(), Operation::Generate, m, true, |_| {})
         }),
         Client::Anthropic(m) => run(upstream, input, mode, step, |w| {
             anthropic::egress::Egress::new(w, identity(), Operation::Generate, m, |_| {})
@@ -158,10 +148,24 @@ fn run<E: ResponseEgress>(
             .unwrap(),
         ),
         Upstream::Responses => Box::new(
-            responses::response::Ingress::new(&mut m.writer, identity(), Operation::Generate, mode, 1 << 22).unwrap(),
+            ck_provider::codec::responses::response::Ingress::new(
+                &mut m.writer,
+                identity(),
+                Operation::Generate,
+                mode,
+                1 << 22,
+            )
+            .unwrap(),
         ),
         Upstream::Gemini => Box::new(
-            gemini::response::Ingress::new(&mut m.writer, identity(), Operation::Generate, mode, 1 << 22).unwrap(),
+            ck_provider::codec::gemini::response::Ingress::new(
+                &mut m.writer,
+                identity(),
+                Operation::Generate,
+                mode,
+                1 << 22,
+            )
+            .unwrap(),
         ),
     };
     let mut egress = make(&mut m.writer).unwrap();

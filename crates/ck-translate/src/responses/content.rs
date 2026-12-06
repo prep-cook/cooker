@@ -1,4 +1,5 @@
-use crate::codec::{
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/responses/content.rs
+use ck_provider::codec::{
     Error, Result,
     document::{Document, Value},
     encode,

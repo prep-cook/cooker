@@ -1,24 +1,15 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/request_fidelity.rs
 //! Review findings on PR #108: a translated request keeps every constraint the client set, or
 //! is refused as Unsupported. Inputs are the reviewer's.
-// Test-only inclusion, as in the other codec targets.
-#[path = "../src/anthropic/mod.rs"]
-pub mod anthropic;
-#[allow(dead_code)]
-#[path = "../src/boundary.rs"]
-pub mod boundary;
-#[path = "../src/codec/mod.rs"]
-pub mod codec;
-#[path = "../src/gemini/boundary.rs"]
-pub mod gemini;
 #[allow(dead_code)]
 #[path = "overreach/harness.rs"]
 mod harness;
-#[path = "../src/responses/mod.rs"]
-pub mod responses;
 #[allow(dead_code)]
 #[path = "semantic/mod.rs"]
 mod semantic;
 
+use ck_provider::codec;
+use ck_translate::{anthropic, gemini, responses};
 use harness::*;
 use serde_json::{Value, json};
 

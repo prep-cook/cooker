@@ -1,7 +1,8 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/gemini/egress/part.rs
 //! Native parts: one open document per canonical block, written out when the block ends.
 
 use super::{Diagnostic, Egress, Table, local, mapped, native};
-use crate::codec::{
+use ck_provider::codec::{
     Error, Result,
     document::{Document, Value},
     encode,
@@ -22,7 +23,7 @@ impl Egress {
         let root = event.root();
         let x = event.required(root, "x_ck")?;
         let choice = event.unsigned(event.required(x, "choice_index")?)?;
-        self.open_choice(choice)?;
+        self.open_choice(choice, !super::synthetic(&event, x, "choice_index")?)?;
         let item = local(&event, event.required(x, "item_id")?)?;
         let index = event.unsigned(event.required(x, "block_index")?)?;
         if self.blocks.iter().any(|b| b.item == item && b.index == index) {
@@ -150,7 +151,7 @@ impl Egress {
     ) -> Result<()> {
         let x = event.required(event.root(), "x_ck")?;
         let choice = event.unsigned(event.required(x, "choice_index")?)?;
-        self.open_choice(choice)?;
+        self.open_choice(choice, true)?;
         let (item, index) = key(event)?;
         if self.blocks.iter().any(|b| b.item == item && b.index == index) {
             return Err(Error::Schema);
@@ -354,7 +355,7 @@ impl Egress {
     }
     /// The parts array of the buffered candidate of `choice`.
     fn parts(&mut self, choice: u64) -> Result<usize> {
-        let slot = self.choice(choice)?;
+        let slot = self.choice(choice, false)?;
         let candidate = self.choices[slot].node.ok_or(Error::Schema)?;
         let body = self.body.as_ref().ok_or(Error::Schema)?;
         body.required(body.required(candidate, "content")?, "parts")
@@ -419,7 +420,7 @@ impl Egress {
         parts.sort_unstable_by_key(|&(arrival, ..)| std::cmp::Reverse(arrival));
         while !parts.is_empty() {
             let (_, choice, part) = parts.swap_remove(parts.len() - 1);
-            let slot = self.choice(choice)?;
+            let slot = self.choice(choice, false)?;
             self.choices[slot].part = Some(part);
             self.flush(owner, slot, false, output)?;
         }
@@ -434,7 +435,7 @@ impl Egress {
         (document, arrival): (Document, u64),
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
-        let slot = self.choice(choice)?;
+        let slot = self.choice(choice, false)?;
         if self.choices[slot].part.is_some() {
             let fields = !self.choices[slot].finished;
             self.flush(owner, slot, fields, output)?;

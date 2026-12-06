@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/media_deletion.rs
 //! Trusted deletions of response media records, leaves and metadata, for SSE and buffered
 //! upstream input in both client delivery modes.
 use super::codec;

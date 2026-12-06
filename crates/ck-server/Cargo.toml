@@ -1,87 +1,71 @@
 [package]
 name = "ck-server"
-description = "Part of cooker: HTTP routes, client auth, credential selection and the management API"
+description = "HTTP request flow, management, and runtime assembly."
 version.workspace = true
 publish.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-repository.workspace = true
-homepage.workspace = true
-exclude.workspace = true
-keywords = ["llm", "proxy", "cooker", "api-gateway"]
-categories.workspace = true
 
 [dependencies]
-anyhow.workspace = true
 async-compression = { version = "0.4", features = ["tokio", "gzip", "zlib", "deflate", "brotli", "zstd"] }
-axum = { workspace = true, features = ["ws"] }
-backtrace = { version = "0.3", optional = true }
-bytes.workspace = true
-btls = "0.5.6"
-ck-wire.workspace = true
-ck-core.workspace = true
-ck-exec.workspace = true
-ck-translate.workspace = true
-ck-stream.workspace = true
-futures-util.workspace = true
-gjson = "0.8.1"
-hyper = { version = "1", features = ["server", "http1", "http2"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-regex = "1"
-serde.workspace = true
-serde_json = { workspace = true, features = ["raw_value"] }
-serde_yaml_ng.workspace = true
-socket2.workspace = true
-tokio.workspace = true
-tokio-btls = "0.5.6"
-tokio-util = { version = "0.7", features = ["rt"] }
-url = "2"
-tower-service = "0.3"
-tracing.workspace = true
-tracing-subscriber.workspace = true
 tower = { version = "0.5", features = ["util"] }
-uuid = { version = "1", features = ["v4"] }
-zstd = { version = "0.14", default-features = false }
+anyhow.workspace = true
 base64 = "0.22"
 bcrypt = "0.19"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.3"
+gjson = "0.8.1"
+url = "2"
+wreq.workspace = true
+axum = { version = "0.8.9", features = ["ws"] }
+bytes.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ck-config = { path = "../ck-config" }
+ck-data-control = { path = "../ck-data-control" }
+ck-model-catalog = { path = "../ck-model-catalog" }
+ck-provider = { path = "../ck-provider" }
+ck-quota = { path = "../ck-quota" }
+ck-utils = { path = "../ck-utils" }
+ck-stream.workspace = true
+ck-translate = { path = "../ck-translate" }
+futures-util.workspace = true
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+btls = "0.5.6"
+tokio-btls = "0.5.6"
+socket2 = "0.6"
+libc.workspace = true
+regex = "1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = "1"
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
 sha2 = "0.10"
 subtle = "2.6"
-wreq.workspace = true
-# The live call body reports whether it reached the connection (realtime/api/http.rs).
-http-body = "1"
-# Codex Live WebRTC media relay (codex.live-media-relay), a pion port; ring crypto keeps
-# a second BoringSSL out of the binary. Off by default.
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tokio-util = { version = "0.7", features = ["rt"] }
+uuid.workspace = true
+zstd = { version = "0.14", default-features = false }
+# Optional Codex Live WebRTC relay, using ring rather than a second BoringSSL.
 webrtc = { version = "0.21", default-features = false, features = ["runtime-tokio", "crypto-ring"], optional = true }
-# The relay names webrtc's codec and RTP types, which live in its private `rtc` core.
 rtc = { version = "0.21", default-features = false, features = ["crypto-ring"], optional = true }
 async-trait = { version = "0.1", optional = true }
-rusqlite = { version = "0.41", features = ["bundled"] }
-
-# libc: listener socket options, pprof and runtime on Unix; windows-sys: the Codex
-# credential file lock on Windows (management/api/siwc.rs).
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
-# CPU sampling is never linked into default builds or published release binaries.
-pprof = { version = "0.15", default-features = false, features = ["protobuf-codec"], optional = true }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
+tempfile = { version = "3", optional = true }
 
 [features]
 media-relay = ["dep:webrtc", "dep:rtc", "dep:async-trait"]
-pprof = ["dep:pprof", "dep:backtrace"]
-# Test fixtures (`ck_server::testing`): private storage namespaces and failure
-# injection, including raw fixture SQL. Never enabled by a shipped binary.
-testing = []
+testing = ["dep:tempfile"]
 
 [build-dependencies]
 flate2 = "1.1.10"
-
 [dev-dependencies]
 ck-server = { path = ".", features = ["testing"] }
+ck-utils = { path = "../ck-utils", features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
-wreq = { workspace = true, features = ["ws"] }
+tower-service = "0.3"
+fastrand = "2"
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }

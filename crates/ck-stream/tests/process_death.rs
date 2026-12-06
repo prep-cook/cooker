@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/tests/process_death.rs
 use ck_stream::{Config, FRAME_BYTES, Read, Store};
 use std::{
     io::{BufRead, BufReader, Read as _, Write},

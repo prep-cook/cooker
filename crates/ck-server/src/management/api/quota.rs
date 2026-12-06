@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/quota.rs
 //! `POST /v0/management/quota/fetch` (Go `FetchCredentialQuota`): runs the
 //! credential's declarative `quota_probe` (management/api/quota_probe.rs).
 
@@ -7,8 +8,8 @@ use super::quota_probe::gojson::{self as pjson, Node};
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use ck_core::config::credentials;
-use ck_core::credential::Credential;
+use ck_provider::credential::Credential;
+use ck_provider::credentials;
 use serde_json::{Value, json};
 
 use super::Management;

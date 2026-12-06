@@ -1,7 +1,8 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/gemini/egress/candidate.rs
 //! Candidate and response members: finish reasons, metadata, usage, counts and native extras.
 
 use super::{Diagnostic, Egress, Framing, mapped, merged, native};
-use crate::codec::{
+use ck_provider::codec::{
     Error, Operation, Result,
     document::{Document, Value},
     encode::{self, Encoder},
@@ -29,7 +30,10 @@ impl Egress {
         if event.node(choice)?.next.is_some() {
             return Err(Error::Schema);
         }
-        let slot = self.open_choice(event.unsigned(event.required(choice, "index")?)?)?;
+        let slot = self.open_choice(
+            event.unsigned(event.required(choice, "index")?)?,
+            !super::synthetic(&event, x, "choice_index")?,
+        )?;
         let logprobs = match present(&event, choice, "logprobs")? {
             Some(node) => Some(mapped(owner, |e| event.write(node, e))?),
             None => None,
@@ -157,7 +161,7 @@ impl Egress {
         let value = event.required(root, "value")?;
         match event.member(x, "choice_index")? {
             Some(index) => {
-                let slot = self.choice(event.unsigned(index)?)?;
+                let slot = self.choice(event.unsigned(index)?, !super::synthetic(event, x, "choice_index")?)?;
                 self.candidate_field(owner, output, slot, name, |e| event.write(value, e))
             }
             None => self.top_field(owner, name, |e| event.write(value, e)),
@@ -247,7 +251,11 @@ impl Egress {
         let value = event.required(root, "value")?;
         let skip: &[&str] = if candidate { &["index"] } else { &["candidates"] };
         let target = if candidate {
-            let slot = self.choice(event.unsigned(event.required(value, "index")?)?)?;
+            let x = event.required(root, "x_ck")?;
+            let slot = self.choice(
+                event.unsigned(event.required(value, "index")?)?,
+                !super::synthetic(event, x, "choice_index")?,
+            )?;
             Some(slot)
         } else {
             None

@@ -1,24 +1,26 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/store/config_store/tests/ordered.rs.
 //! Behavioral tests at the public command/subscription ports, with real private
 //! SQLite artifacts and filesystem-effect faults. No State-layout assertions.
 use super::*;
-use crate::store::cooldown_store::Backend;
 use crate::store::credential_store::CredentialDb;
 use crate::testing::installation_effects::{self, Stage};
+use ck_utils::config_db::installation;
+use ck_utils::cooldown::Backend;
 use std::sync::mpsc;
 use std::time::Duration;
 
+fn disk_config(text: &str) -> (PathBuf, Arc<ConfigStore>) {
+    let dir = Path::new("/var/tmp").join(format!("management-integ-ordered-{}", uuid::Uuid::new_v4()));
+    let store = Arc::new(crate::testing::config_store(&dir.join("config.db")).unwrap());
+    store.import_yaml(text, "test", "").unwrap();
+    (dir, store)
+}
+fn runtime(text: &str, config: &Arc<ConfigStore>) -> Arc<crate::Runtime> {
+    let db = CredentialDb::initialize(config.clone()).unwrap();
+    crate::testing::runtime_with_db(Config::parse(text).unwrap(), vec![], db)
+}
 fn receive<T>(receiver: &mpsc::Receiver<T>) -> T {
     receiver.recv_timeout(Duration::from_secs(10)).unwrap()
-}
-
-fn executors() -> ck_exec::Executors {
-    ck_exec::Executors {
-        claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
-        codex: Default::default(),
-        devices: Default::default(),
-        openai: Default::default(),
-        google: Default::default(),
-    }
 }
 
 struct Fixture {
@@ -31,19 +33,14 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("cooker-ordered-{}", uuid::Uuid::new_v4()));
+        let dir = Path::new("/var/tmp").join(format!("cooker-ordered-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let store = Arc::new(crate::testing::config_store(&dir.join("config.db")).unwrap());
         store
             .import_yaml("routing: {strategy: round-robin}\n", "test", "")
             .unwrap();
         let db = CredentialDb::initialize(store.clone()).unwrap();
-        let rt = Arc::new(crate::testing::runtime_with_db(
-            store.load().unwrap().config,
-            vec![],
-            executors(),
-            db.clone(),
-        ));
+        let rt = crate::testing::runtime_with_db(store.load().unwrap().config, vec![], db.clone());
         let management = crate::management::api::Management::new(rt.clone(), store.clone());
         Self {
             dir,
@@ -86,8 +83,8 @@ fn service_commit_updates_bound_runtime_before_returning() {
             assert_eq!(current.rev, view.revision);
             assert_eq!(current.digest, view.digest);
             assert_eq!(rt.config().routing.strategy, view.config.routing.strategy);
-            let (config, policy) = rt.request_snapshot();
-            assert_eq!(crate::management::api::policy(&config).strategy, policy.strategy);
+            let (snapshot, _) = rt.request_snapshot();
+            assert_eq!(view.config.routing().strategy, snapshot.config().routing().strategy);
             tx.send((view.revision, view.config.routing.strategy.clone())).unwrap();
             Ok(())
         })
@@ -185,7 +182,7 @@ fn rejected_dry_run_and_other_domain_commands_do_not_notify_configuration() {
     let path = f.db.auth_dir().join("grant.json");
     f.db.save(&path, b"{\n \"refresh_token\":\"R1\"\n}\n").unwrap();
     let after_grant = std::fs::read(f.store.path().unwrap()).unwrap();
-    let cooling = crate::store::cooldown_store::Record {
+    let cooling = ck_utils::cooldown::Record {
         auth_id: "grant.json".into(),
         provider: "codex".into(),
         model: "m".into(),
@@ -211,10 +208,10 @@ fn rejected_dry_run_and_other_domain_commands_do_not_notify_configuration() {
 #[test]
 fn storage_faults_do_not_publish_and_retained_configuration_retries_once() {
     for (checkpoint, stage) in [
-        (true, Stage::BeforeReplace),
-        (true, Stage::AfterReplace),
-        (false, Stage::BeforeReplace),
-        (false, Stage::AfterReplace),
+        (true, installation::Stage::BeforeReplace),
+        (true, installation::Stage::AfterReplace),
+        (false, installation::Stage::BeforeReplace),
+        (false, installation::Stage::AfterReplace),
     ] {
         let f = Fixture::new();
         let (tx, rx) = mpsc::channel();
@@ -232,7 +229,7 @@ fn storage_faults_do_not_publish_and_retained_configuration_retries_once() {
         } else {
             f.store.path().unwrap().to_owned()
         };
-        let fault = installation_effects::once(&destination, stage, || {
+        let fault = installation::once(&destination, stage, || {
             Err(std::io::Error::other("fixture storage fault"))
         });
         assert!(
@@ -250,7 +247,7 @@ fn storage_faults_do_not_publish_and_retained_configuration_retries_once() {
             .store
             .import_yaml("routing: {strategy: fill-first}\n", "test", "")
             .unwrap();
-        assert_eq!(retry.written, checkpoint && stage == Stage::BeforeReplace);
+        assert_eq!(retry.written, checkpoint && stage == installation::Stage::BeforeReplace);
         assert_eq!(receive(&rx), (retry.rev, "fill-first".into()));
         assert!(
             rx.try_recv().is_err(),
@@ -275,7 +272,7 @@ fn readers_keep_complete_old_views_while_storage_is_blocked() {
     let before = f.store.snapshot().unwrap();
     let (entered, wait) = mpsc::channel();
     let (release, resume) = mpsc::channel();
-    let barrier = installation_effects::once(&f.checkpoint(), Stage::BeforeReplace, move || {
+    let barrier = installation::once(&f.checkpoint(), installation::Stage::BeforeReplace, move || {
         entered.send(()).unwrap();
         resume.recv_timeout(Duration::from_secs(10)).unwrap();
         Ok(())
@@ -394,42 +391,32 @@ fn registering_concurrently_with_publication_has_no_version_gap() {
 fn binding_refuses_volatile_ports_without_effects_but_preserves_standalone_ports() {
     let f = Fixture::new();
     let snapshot = f.rt.config();
-    let policy = f.rt.policy();
+    let (_, rules) = f.rt.request_snapshot();
     let generation = f.rt.store().snapshot();
     let mut changes = f.rt.subscribe_config();
     let next = Config::parse("routing: {strategy: fill-first}\n").unwrap();
     assert!(!f.rt.publish_config(next.clone()));
-    assert!(
-        !f.rt
-            .publish_config_and_policy(next.clone(), crate::management::api::policy(&next))
-    );
     assert!(Arc::ptr_eq(&snapshot, &f.rt.config()));
-    assert!(Arc::ptr_eq(&policy, &f.rt.policy()));
+    assert!(Arc::ptr_eq(&rules, &f.rt.request_snapshot().1));
     assert_eq!(
         generation.iter().map(|c| &c.id).collect::<Vec<_>>(),
         f.rt.store().snapshot().iter().map(|c| &c.id).collect::<Vec<_>>()
     );
     assert!(changes.try_next().is_none());
-    let standalone = crate::testing::runtime(
-        Config::parse("routing: {strategy: round-robin}\n").unwrap(),
-        vec![],
-        executors(),
-    );
+    let (standalone_dir, standalone_store) = disk_config("routing: {strategy: round-robin}\n");
+    let standalone = runtime("routing: {strategy: round-robin}\n", &standalone_store);
     assert!(standalone.publish_config(next));
     assert_eq!(standalone.config().routing.strategy, "fill-first");
-    drop(standalone);
+    drop((standalone, standalone_store));
+    std::fs::remove_dir_all(standalone_dir).unwrap();
     f.finish();
 }
 
 #[test]
 fn initial_binding_wins_over_a_racing_volatile_publication() {
     for _ in 0..12 {
-        let store = Arc::new(ConfigStore::memory_with("routing: {strategy: fill-first}\n"));
-        let rt = Arc::new(crate::testing::runtime(
-            Config::parse("routing: {strategy: round-robin}\n").unwrap(),
-            vec![],
-            executors(),
-        ));
+        let (dir, store) = disk_config("routing: {strategy: fill-first}\n");
+        let rt = runtime("routing: {strategy: round-robin}\n", &store);
         let mut before = rt.subscribe_config();
         assert_eq!(before.current().config.routing.strategy, "round-robin");
         let race = rt.clone();
@@ -452,11 +439,12 @@ fn initial_binding_wins_over_a_racing_volatile_publication() {
         assert_eq!(last.as_deref(), Some("fill-first"));
         assert_eq!(rt.subscribe_config().current().config.routing.strategy, "fill-first");
         assert_eq!(
-            rt.policy().strategy,
-            crate::management::api::policy(&store.load().unwrap().config).strategy
+            rt.request_snapshot().0.config().routing().strategy,
+            store.load().unwrap().config.routing().strategy
         );
         assert!(!rt.publish_config(Config::default()));
-        drop(management);
+        drop((management, rt, store));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -520,12 +508,8 @@ fn resume_publishes_an_unacknowledged_checkpoint_before_initial_delivery() {
 
 #[test]
 fn required_runtime_views_precede_even_preexisting_change_subscribers() {
-    let store = Arc::new(ConfigStore::memory_with("routing: {strategy: round-robin}\n"));
-    let rt = Arc::new(crate::testing::runtime(
-        store.load().unwrap().config,
-        vec![],
-        executors(),
-    ));
+    let (dir, store) = disk_config("routing: {strategy: round-robin}\n");
+    let rt = runtime("routing: {strategy: round-robin}\n", &store);
     let weak = Arc::downgrade(&rt);
     let (tx, rx) = mpsc::channel();
     let subscription = store
@@ -534,8 +518,8 @@ fn required_runtime_views_precede_even_preexisting_change_subscribers() {
                 let rt = weak.upgrade().unwrap();
                 assert_eq!(rt.config().routing.strategy, view.config.routing.strategy);
                 assert_eq!(
-                    rt.policy().strategy,
-                    crate::management::api::policy(&view.config).strategy
+                    rt.request_snapshot().0.config().routing().strategy,
+                    view.config.routing().strategy
                 );
                 tx.send(view.revision).unwrap();
             }
@@ -548,10 +532,11 @@ fn required_runtime_views_precede_even_preexisting_change_subscribers() {
         .unwrap();
     assert_eq!(receive(&rx), done.rev);
     assert_eq!(management.published_rev(), done.rev);
-    drop((subscription, management));
+    drop((subscription, management, rt, store));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn seed_protocol_credential(f: &Fixture) -> Arc<ck_core::credential::Credential> {
+fn seed_protocol_credential(f: &Fixture) -> Arc<ck_provider::credential::Credential> {
     let path = f.db.auth_dir().join("protocol.json");
     f.db.save(&path, br#"{"type":"codex","access_token":"T0","refresh_token":"R0"}"#)
         .unwrap();
@@ -563,8 +548,8 @@ fn seed_protocol_credential(f: &Fixture) -> Arc<ck_core::credential::Credential>
         .find(|c| c.str("access_token") == Some("T0"))
         .unwrap()
 }
-fn protocol_patch(f: &Fixture, credential: &ck_core::credential::Credential) {
-    let mut patch = ck_core::credential::MetadataPatch::default();
+fn protocol_patch(f: &Fixture, credential: &ck_provider::credential::Credential) {
+    let mut patch = ck_provider::credential::MetadataPatch::default();
     patch.set.insert("access_token".into(), json!("T1"));
     f.rt.store()
         .apply_patch(&credential.id, credential.revision, &patch)
@@ -581,8 +566,8 @@ fn configuration_and_public_credential_patch_complete_coherently() {
         .store
         .subscribe_configuration(move |view| {
             let rt = rt.upgrade().unwrap();
-            let (cfg, policy) = rt.request_snapshot();
-            assert_eq!(crate::management::api::policy(&cfg).strategy, policy.strategy);
+            let (snapshot, _) = rt.request_snapshot();
+            assert_eq!(view.config.routing().strategy, snapshot.config().routing().strategy);
             events.send(view.revision).unwrap();
             Ok(())
         })
@@ -590,7 +575,7 @@ fn configuration_and_public_credential_patch_complete_coherently() {
     receive(&received);
     let (entered, entry) = mpsc::channel();
     let (release, proceed) = mpsc::channel();
-    let fault = installation_effects::once(f.store.path().unwrap(), Stage::BeforeReplace, move || {
+    let fault = installation::once(f.store.path().unwrap(), installation::Stage::BeforeReplace, move || {
         entered.send(()).unwrap();
         receive(&proceed);
         Ok(())
@@ -603,7 +588,7 @@ fn configuration_and_public_credential_patch_complete_coherently() {
     let rt = f.rt.clone();
     let patch = std::thread::spawn(move || {
         started.send(()).unwrap();
-        let mut patch = ck_core::credential::MetadataPatch::default();
+        let mut patch = ck_provider::credential::MetadataPatch::default();
         patch.set.insert("access_token".into(), json!("T1"));
         let result = rt.store().apply_patch(&credential.id, credential.revision, &patch);
         done.send(()).unwrap();
@@ -637,7 +622,7 @@ fn pending_configuration_recovers_inside_public_credential_patch() {
         })
         .unwrap();
     let initial = receive(&rx);
-    let fault = installation_effects::once(f.store.path().unwrap(), Stage::BeforeReplace, || {
+    let fault = installation::once(f.store.path().unwrap(), installation::Stage::BeforeReplace, || {
         Err(std::io::Error::other("private publication fault"))
     });
     assert!(
@@ -809,12 +794,7 @@ fn required_projection_failure_retains_recovery_and_withholds_ordinary_success()
             .import_yaml("routing: {strategy: round-robin}\n", "test", "")
             .unwrap();
         assert_eq!(leaked.load(Ordering::SeqCst), 1, "failed registration must unregister");
-        let standalone = Arc::new(crate::testing::runtime_with_db(
-            Config::parse("").unwrap(),
-            vec![],
-            executors(),
-            f.db.clone(),
-        ));
+        let standalone = crate::testing::runtime_with_db(Config::parse("").unwrap(), vec![], f.db.clone());
         let runtime = standalone.clone();
         assert!(
             f.store
@@ -894,15 +874,18 @@ fn management_retries_an_interrupted_projection_before_success_notifications() {
         };
         let yaml = "routing: {strategy: fill-first}\napi-keys: {claude: [{keys: [{api-key: private-fixture-key}]}]}\n";
         assert!(f.store.import_yaml(yaml, "test", "").is_err());
-        assert_eq!(f.rt.config().routing.strategy, "fill-first");
+        let interrupted = f.rt.routing_snapshot();
+        let expected = if tail { "fill-first" } else { "round-robin" };
+        assert_eq!(interrupted.view.config().routing.strategy, expected);
+        assert_eq!(!interrupted.credentials.is_empty(), tail);
         assert!(changes.try_next().is_none());
         assert!(rx.try_recv().is_err());
         f.db.save(&f.db.auth_dir().join("recovery.json"), b"{}").unwrap();
         let retried = f.store.load().unwrap();
         assert_eq!(f.management.published_rev(), retried.rev);
         assert_eq!(
-            crate::management::api::policy(&f.rt.config()).strategy,
-            f.rt.policy().strategy
+            f.store.load().unwrap().config.routing().strategy,
+            f.rt.request_snapshot().0.config().routing().strategy
         );
         assert!(!f.rt.store().snapshot().is_empty(), "credential projection must finish");
         assert!(changes.try_next().is_some());
@@ -923,14 +906,10 @@ fn last_management_pin_outlives_admission_and_joins_same_owner_cooldown() {
         joined: mpsc::Sender<()>,
     }
     impl Backend for Observed {
-        fn load(&self) -> Result<Vec<crate::store::cooldown_store::Record>, String> {
+        fn load(&self) -> Result<Vec<ck_utils::cooldown::Record>, String> {
             self.db.load()
         }
-        fn save(
-            &self,
-            records: Vec<crate::store::cooldown_store::Record>,
-            now: std::time::SystemTime,
-        ) -> Result<(), String> {
+        fn save(&self, records: Vec<ck_utils::cooldown::Record>, now: std::time::SystemTime) -> Result<(), String> {
             let _ = self.entered.send(());
             Backend::save(&*self.db, records, now)
         }
@@ -960,15 +939,14 @@ fn last_management_pin_outlives_admission_and_joins_same_owner_cooldown() {
         }));
         let (at_hook, hook_entered) = mpsc::channel();
         let (dropped, drop_done) = mpsc::channel();
-        crate::management::api::BEFORE_RECONCILE.lock().unwrap().push((
-            f.db.auth_dir(),
-            Box::new(move || {
-                receive(&waiting); // Worker has entered a save requiring this command's owner.
-                at_hook.send(()).unwrap();
-                receive(&drop_done);
-                assert_ne!(failure, 2, "private last-owner installation panic");
-            }),
-        ));
+        let _hold = installation_effects::once(&f.db.auth_dir(), Stage::RuntimeDerivedTail, move || {
+            // The combined publication now starts the writer after reconciliation.
+            receive(&waiting); // The save needs this command's database owner.
+            at_hook.send(()).unwrap();
+            receive(&drop_done);
+            assert_ne!(failure, 2, "private last-owner installation panic");
+            Ok(())
+        });
         let Fixture {
             dir,
             store,
@@ -1064,7 +1042,7 @@ fn explicit_shutdown_drains_normalization_queued_behind_the_owner_before_cleanup
         let f = Fixture::new();
         let credential = seed_protocol_credential(&f);
         let source = match &credential.source {
-            ck_core::credential::Source::File(p) => p.clone(),
+            ck_provider::credential::Source::File(p) => p.clone(),
             _ => unreachable!(),
         };
         let (committed, observed) = mpsc::channel();
@@ -1089,12 +1067,8 @@ fn explicit_shutdown_drains_normalization_queued_behind_the_owner_before_cleanup
             })
         };
         receive(&observed);
-        drop(
-            f.rt.store()
-                .select(crate::runtime::state::Selection::new("codex", "probe"))
-                .unwrap(),
-        );
-        let mut shutdown = Box::pin(f.rt.shutdown_codex_refreshes());
+        drop(crate::testing::select(&f.rt.control, f.rt.store(), "codex", "probe", &[]).unwrap());
+        let mut shutdown = Box::pin(f.rt.clone().finish_shutdown());
         std::future::poll_fn(|cx| {
             assert!(
                 matches!(shutdown.as_mut().poll(cx), Poll::Pending),
@@ -1105,7 +1079,7 @@ fn explicit_shutdown_drains_normalization_queued_behind_the_owner_before_cleanup
         .await;
         release.send(()).unwrap();
         writer.join().unwrap();
-        shutdown.await;
+        shutdown.await.unwrap();
         let normalized: Json = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
         assert_eq!(normalized["disabled"], false);
         let weak = Arc::downgrade(f.rt.store());
@@ -1116,4 +1090,255 @@ fn explicit_shutdown_drains_normalization_queued_behind_the_owner_before_cleanup
         assert!(!dir.exists());
     });
     executor.shutdown_timeout(Duration::from_secs(10));
+}
+
+fn aa_rated(index: f64) -> Json {
+    json!({
+        "name": "Ranked",
+        "evaluations": {"artificial_analysis_intelligence_index": index},
+        "artificial_analysis_intelligence_index_cost": {"cost_per_task": {"total_cost": 1}}
+    })
+}
+
+fn aa_cache_bytes(fetched_at: u64, index: f64) -> Vec<u8> {
+    serde_json::to_vec(&json!({"fetchedAt": fetched_at, "data": [aa_rated(index)]})).unwrap()
+}
+
+fn aa_config(strategy: &str, url: &str, key: &str, cache: &Path) -> String {
+    format!(
+        "routing: {{strategy: {strategy}}}\nartificial-analysis: {{url: '{url}', api-key: '{key}', cache-file: '{}'}}\n",
+        cache.display()
+    )
+}
+
+fn aa_executor() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+async fn aa_wait<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), future)
+        .await
+        .expect("AA witness timed out")
+}
+
+struct AaServer {
+    url: String,
+    hits: Arc<std::sync::atomic::AtomicUsize>,
+    hit_rx: tokio::sync::mpsc::UnboundedReceiver<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+async fn aa_serve(
+    app: axum::Router,
+    hits: Arc<std::sync::atomic::AtomicUsize>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<()>,
+) -> AaServer {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    AaServer {
+        url,
+        hits,
+        hit_rx: rx,
+        task,
+    }
+}
+
+async fn aa_counting_server() -> AaServer {
+    use std::sync::atomic::Ordering;
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let app = axum::Router::new().fallback({
+        let (hits, tx) = (hits.clone(), tx);
+        move |request: axum::extract::Request| async move {
+            assert_eq!(request.uri().query(), Some("page=1"));
+            hits.fetch_add(1, Ordering::Relaxed);
+            tx.send(()).unwrap();
+            axum::Json(json!({"data": [aa_rated(70.0)]}))
+        }
+    });
+    aa_serve(app, hits, rx).await
+}
+
+async fn aa_held_server() -> (AaServer, tokio::sync::watch::Sender<bool>) {
+    use std::sync::atomic::Ordering;
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (release, held) = tokio::sync::watch::channel(false);
+    let app = axum::Router::new().fallback({
+        let (hits, tx) = (hits.clone(), tx);
+        move |_request: axum::extract::Request| {
+            let (hits, tx, mut held) = (hits.clone(), tx.clone(), held.clone());
+            async move {
+                hits.fetch_add(1, Ordering::Relaxed);
+                tx.send(()).unwrap();
+                held.wait_for(|released| *released).await.unwrap();
+                axum::Json(json!({"data": [aa_rated(70.0)]}))
+            }
+        }
+    });
+    (aa_serve(app, hits, rx).await, release)
+}
+
+fn aa_failing_installer(
+    store: &Arc<ConfigStore>,
+    fail: Arc<std::sync::atomic::AtomicBool>,
+) -> ConfigurationSubscription {
+    store
+        .install_configuration(move |view| {
+            use std::sync::atomic::Ordering;
+            if view.change == ConfigurationChange::Committed && fail.load(Ordering::SeqCst) {
+                anyhow::bail!("private required projection failure");
+            }
+            Ok(())
+        })
+        .unwrap()
+}
+
+fn aa_index(rt: &Arc<crate::Runtime>, model: &str) -> f64 {
+    rt.aa_benchmarks.snapshot().unwrap().variants(model)[0].index
+}
+
+#[test]
+fn aa_source_activates_only_after_managed_installation_succeeds() {
+    aa_executor().block_on(aa_activation_withheld());
+}
+
+async fn aa_activation_withheld() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let f = Fixture::new();
+    let mut server = aa_counting_server().await;
+    let key = uuid::Uuid::new_v4().simple().to_string();
+    let cache = f.dir.join("aa-cache.json");
+    let yaml = aa_config("fill-first", &server.url, &key, &cache);
+    let fail = Arc::new(AtomicBool::new(true));
+    let required = aa_failing_installer(&f.store, fail.clone());
+    let mut plans = f.rt.aa_benchmarks.planned();
+    f.rt.start_aa_benchmarks();
+    aa_wait(plans.changed()).await.unwrap();
+    assert!(
+        plans.borrow_and_update().is_none(),
+        "a keyless source must not schedule"
+    );
+    assert!(
+        f.store.import_yaml(&yaml, "test", "").is_err(),
+        "incomplete projection acknowledged"
+    );
+    // Once the worker has replanned the installed generation its success is still
+    // withheld: no round may be scheduled, requested, loaded or written.
+    aa_wait(plans.changed()).await.unwrap();
+    assert!(plans.borrow_and_update().is_none(), "AA planned a fetch while withheld");
+    assert_eq!(
+        server.hits.load(Ordering::Relaxed),
+        0,
+        "AA requested the new source while withheld"
+    );
+    assert!(f.rt.aa_benchmarks.snapshot().is_none());
+    assert!(!cache.exists(), "AA wrote its cache while withheld");
+    fail.store(false, Ordering::SeqCst);
+    assert!(!f.store.import_yaml(&yaml, "test", "").unwrap().written);
+    // Recovery delivers the ordinary notification: exactly one refresh is permitted.
+    aa_wait(server.hit_rx.recv()).await.unwrap();
+    assert_eq!(server.hits.load(Ordering::Relaxed), 1);
+    while f.rt.aa_benchmarks.snapshot().is_none() {
+        aa_wait(plans.changed()).await.unwrap();
+    }
+    assert_eq!(aa_index(&f.rt, "Ranked"), 70.0);
+    let written: Json = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+    assert!(
+        written["fetchedAt"].as_u64().unwrap() > 0,
+        "recovered round was not persisted"
+    );
+    assert_eq!(server.hits.load(Ordering::Relaxed), 1, "recovery repeated the refresh");
+    f.rt.clone().finish_shutdown().await.unwrap();
+    assert_eq!(server.hits.load(Ordering::Relaxed), 1);
+    server.task.abort();
+    drop(required);
+    f.finish();
+}
+
+#[test]
+fn aa_superseded_generation_cannot_publish_into_a_withheld_installation() {
+    aa_executor().block_on(aa_superseded_withheld());
+}
+
+async fn aa_superseded_withheld() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let f = Fixture::new();
+    let (mut server, release) = aa_held_server().await;
+    let key = uuid::Uuid::new_v4().simple().to_string();
+    let cache = f.dir.join("aa-cache.json");
+    let stale = aa_cache_bytes(0, 40.0);
+    std::fs::write(&cache, &stale).unwrap();
+    f.store
+        .import_yaml(&aa_config("round-robin", &server.url, &key, &cache), "test", "")
+        .unwrap();
+    let yaml = aa_config("fill-first", &server.url, &key, &cache);
+    let mut plans = f.rt.aa_benchmarks.planned();
+    f.rt.start_aa_benchmarks();
+    // The first round starts on the stale cache and is held inside the fetch.
+    aa_wait(server.hit_rx.recv()).await.unwrap();
+    assert_eq!(aa_index(&f.rt, "Ranked"), 40.0);
+    let _ = plans.borrow_and_update();
+    let superseded = f.rt.aa_benchmarks.generation();
+    let fail = Arc::new(AtomicBool::new(true));
+    let required = aa_failing_installer(&f.store, fail.clone());
+    // A structurally unchanged AA source still supersedes the running generation.
+    assert!(f.store.import_yaml(&yaml, "test", "").is_err());
+    release.send_replace(true);
+    aa_wait(plans.changed()).await.unwrap();
+    assert!(plans.borrow_and_update().is_none(), "AA planned a fetch while withheld");
+    assert_eq!(
+        server.hits.load(Ordering::Relaxed),
+        1,
+        "the unchanged source refetched while withheld"
+    );
+    assert_eq!(
+        aa_index(&f.rt, "Ranked"),
+        40.0,
+        "the superseded round published while withheld"
+    );
+    assert_eq!(
+        std::fs::read(&cache).unwrap(),
+        stale,
+        "the superseded round rewrote the cache"
+    );
+    aa_completed_superseded_round_is_fenced(&f, &superseded, &cache, &stale).await;
+    fail.store(false, Ordering::SeqCst);
+    assert!(!f.store.import_yaml(&yaml, "test", "").unwrap().written);
+    // The cache is still stale, so recovery permits exactly one refresh.
+    aa_wait(server.hit_rx.recv()).await.unwrap();
+    assert_eq!(server.hits.load(Ordering::Relaxed), 2);
+    while aa_index(&f.rt, "Ranked") != 70.0 {
+        aa_wait(plans.changed()).await.unwrap();
+    }
+    assert_eq!(server.hits.load(Ordering::Relaxed), 2, "recovery repeated the refresh");
+    let written: Json = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+    assert!(written["fetchedAt"].as_u64().unwrap() > 0);
+    f.rt.clone().finish_shutdown().await.unwrap();
+    assert_eq!(server.hits.load(Ordering::Relaxed), 2);
+    server.task.abort();
+    drop(required);
+    f.finish();
+}
+
+async fn aa_completed_superseded_round_is_fenced(
+    f: &Fixture,
+    superseded: &Arc<crate::inference::model_router::Generation>,
+    cache: &Path,
+    stale: &[u8],
+) {
+    let model = serde_json::from_value(aa_rated(70.0)).unwrap();
+    assert!(
+        crate::inference::model_router::finish_round(&Arc::downgrade(&f.rt), superseded, Ok(vec![model]))
+            .await
+            .is_none(),
+        "a completed superseded round published into the withheld interval"
+    );
+    assert_eq!(aa_index(&f.rt, "Ranked"), 40.0);
+    assert_eq!(std::fs::read(cache).unwrap(), stale);
 }

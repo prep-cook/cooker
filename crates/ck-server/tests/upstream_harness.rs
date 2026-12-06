@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/tests/upstream_harness.rs, unchanged.
 //! Self-test of the local stream upstream (`support/stream_upstream.rs`): the wire behaviour
 //! Phase D tests rely on, checked with a real client and with raw sockets where the chunk
 //! framing itself is the claim.

@@ -1,29 +1,32 @@
 [package]
 name = "ck-translate"
-description = "Part of cooker: request and response translation between the Anthropic, OpenAI and Gemini API formats"
+description = "Client side of the protocol codec: parses client requests into the internal format and renders internal responses back to each client protocol, over ck-provider's codec."
 version.workspace = true
 publish.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-repository.workspace = true
-homepage.workspace = true
-exclude.workspace = true
-keywords = ["llm", "openai", "anthropic", "gemini", "translation"]
-categories.workspace = true
 
 [dependencies]
 base64 = "0.22"
-bytes.workspace = true
-ck-wire.workspace = true
-ck-core.workspace = true
-ck-stream.workspace = true
 nostd-multipart = "=0.1.1"
-serde_json.workspace = true
 sha2 = "0.10"
-rand = "0.9"
-regex = "1"
-uuid = { version = "1", features = ["v4"] }
+ck-provider = { path = "../ck-provider" }
+ck-stream.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+# The Google-host TLS capture (exec_vertex/imagen.rs); the versions ck-provider uses.
+btls = "0.5.6"
+tokio-btls = "0.5.6"
+axum = { version = "0.8.9", features = ["ws"] }
+ck-config = { path = "../ck-config" }
+ck-quota = { path = "../ck-quota" }
+http.workspace = true
+ck-provider = { path = "../ck-provider", features = ["testing"] }
+bytes.workspace = true
+futures-util.workspace = true
+tokio.workspace = true
+regex = "1"
+uuid = { version = "1", features = ["v4"] }
+wreq.workspace = true

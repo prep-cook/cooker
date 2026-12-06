@@ -1,7 +1,8 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/coverage_egress.rs
 use super::{Mapped, Operation, codec, identity};
+use ck_translate::chat::egress::Diagnostic;
 use codec::{
     BodyMode, Error, ResponseEgress, ResponseIngress,
-    chat::egress::Diagnostic,
     document::{Document, Value},
     event::{Direction, Emitter, Kind, Scope},
 };
@@ -65,7 +66,7 @@ fn deliver(
     diagnostic: fn(Diagnostic),
 ) -> (Vec<u8>, codec::Result<()>) {
     let mut reader = mapped.store.reader(target.id(), 0).unwrap();
-    let mut egress = codec::chat::egress::Egress::new(
+    let mut egress = ck_translate::chat::egress::Egress::new(
         target,
         identity(Direction::Response),
         Operation::Generate,

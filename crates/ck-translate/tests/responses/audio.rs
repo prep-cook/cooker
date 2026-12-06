@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/audio.rs
 use super::*;
 use base64::Engine;
 
@@ -72,7 +73,7 @@ fn unfinished_audio_and_post_done_data_cannot_complete_response() {
             json!({"type":"response.completed","response":{"id":"r","model":"m","status":"completed","output":[]}}),
         );
         let mut mapped = Mapped::new();
-        let mut ingress = responses::response::Ingress::new(
+        let mut ingress = ck_provider::codec::responses::response::Ingress::new(
             &mut mapped.writer,
             identity(Direction::Response),
             Operation::Generate,
@@ -121,9 +122,12 @@ fn native_audio_request_reaches_typed_media_and_preserves_format() {
         .advance(&mut mapped.writer, br#"AwQF","format":"wav"}}]}]}"#)
         .unwrap();
     let ready = ingress
-        .finish(&mut mapped.writer, &responses::request::ResponsesCapability)
+        .finish(
+            &mut mapped.writer,
+            &ck_provider::codec::responses::request::ResponsesCapability,
+        )
         .unwrap();
-    let output = responses::request::Egress {
+    let output = ck_provider::codec::responses::request::Egress {
         destination: "responses",
         upstream_stream: false,
     }
@@ -154,8 +158,8 @@ fn transcript_only_buffered_audio_does_not_invent_data() {
 /// Asserts that a streamed client response carries the audio bytes and one done event each
 /// for the audio and its transcript.
 /// Opens a buffered Responses ingress and sends `head` of its body.
-pub(crate) fn buffered_ingress(m: &mut Mapped, head: &[u8]) -> responses::response::Ingress {
-    let mut ingress = responses::response::Ingress::new(
+pub(crate) fn buffered_ingress(m: &mut Mapped, head: &[u8]) -> ck_provider::codec::responses::response::Ingress {
+    let mut ingress = ck_provider::codec::responses::response::Ingress::new(
         &mut m.writer,
         identity(Direction::Response),
         Operation::Generate,

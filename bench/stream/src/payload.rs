@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d bench/stream/src/payload.rs
 //! Deterministic per-stream payload bytes and the check that verifies them.
 
 use anyhow::{Result, ensure};

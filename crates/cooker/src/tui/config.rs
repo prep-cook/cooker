@@ -122,6 +122,8 @@ pub struct ConfigTab {
     pub fields: Vec<Field>,
     pub cursor: usize,
     pub editing: bool,
+    revision: Option<u64>,
+    edit: Option<(Field, u64)>,
     pub input: TextInput,
     err: Option<String>,
     message: Option<(String, Style)>,
@@ -135,6 +137,8 @@ impl ConfigTab {
             fields: Vec::new(),
             cursor: 0,
             editing: false,
+            revision: None,
+            edit: None,
             input: TextInput::new(256),
             err: None,
             message: None,
@@ -143,7 +147,7 @@ impl ConfigTab {
 
     pub fn fetch(&self) -> Cmd {
         let client = self.client.clone();
-        cmd(async move { Msg::ConfigData(client.get_config().await) })
+        cmd(async move { Msg::ConfigData(client.config_for_edit().await) })
     }
 
     pub fn set_size(&mut self, _width: usize, height: usize) {
@@ -159,14 +163,16 @@ impl ConfigTab {
         self.refresh();
     }
 
-    pub fn data(&mut self, result: Result<Object, String>) {
+    pub fn data(&mut self, result: Result<(Object, u64), String>) {
         match result {
-            Ok(cfg) => {
+            Ok((cfg, revision)) => {
+                self.revision = Some(revision);
                 self.err = None;
                 self.fields = parse_config(&cfg);
             }
             Err(e) => {
                 self.err = Some(e);
+                self.revision = None;
                 self.fields.clear();
             }
         }
@@ -175,6 +181,7 @@ impl ConfigTab {
 
     /// Go's `configUpdateMsg`: the result line, then a fresh read.
     pub fn updated(&mut self, err: Option<String>) -> Vec<Cmd> {
+        self.revision = None;
         self.message = Some(match err {
             Some(e) => (format!("✗ {e}"), s::error()),
             None => (t("updated_ok").to_owned(), s::success()),
@@ -209,15 +216,16 @@ impl ConfigTab {
                 return Vec::new();
             }
             "enter" | " " => {
-                let Some(field) = self.fields.get(self.cursor).cloned() else {
+                let (Some(field), Some(revision)) = (self.fields.get(self.cursor).cloned(), self.revision) else {
                     return Vec::new();
                 };
                 return match field.kind {
                     Kind::ReadOnly => Vec::new(),
-                    Kind::Bool => vec![self.put(field.path, Value::Bool(field.value != "true"))],
+                    Kind::Bool => vec![self.put(field.path, Value::Bool(field.value != "true"), revision)],
                     Kind::Int | Kind::Str => {
                         self.editing = true;
                         self.input.set_value(&field.value);
+                        self.edit = Some((field, revision));
                         self.input.focus();
                         self.refresh();
                         Vec::new()
@@ -235,13 +243,13 @@ impl ConfigTab {
             "enter" => {
                 self.editing = false;
                 self.input.blur();
-                let Some(field) = self.fields.get(self.cursor).cloned() else {
+                let Some((field, revision)) = self.edit.take() else {
                     return Vec::new();
                 };
                 let raw = self.input.value();
                 match field.kind {
                     Kind::Int => match atoi(&raw) {
-                        Some(n) => vec![self.put(field.path, Value::from(n))],
+                        Some(n) => vec![self.put(field.path, Value::from(n), revision)],
                         None => {
                             let err = format!("{}: {raw}", t("invalid_int"));
                             let path = field.path.to_owned();
@@ -254,10 +262,11 @@ impl ConfigTab {
                             })]
                         }
                     },
-                    _ => vec![self.put(field.path, Value::from(raw))],
+                    _ => vec![self.put(field.path, Value::from(raw), revision)],
                 }
             }
             "esc" => {
+                self.edit = None;
                 self.editing = false;
                 self.input.blur();
                 self.refresh();
@@ -278,10 +287,11 @@ impl ConfigTab {
         }
     }
 
-    fn put(&self, path: &'static str, value: Value) -> Cmd {
+    fn put(&mut self, path: &'static str, value: Value, revision: u64) -> Cmd {
+        self.revision = None;
         let client = self.client.clone();
         cmd(async move {
-            let err = client.put_field(path, value.clone()).await.err();
+            let err = client.put_field(path, value.clone(), revision).await.err();
             Msg::ConfigUpdate {
                 path: path.to_owned(),
                 value,
@@ -393,7 +403,7 @@ mod tests {
                 .rsplit('/')
                 .fold(value.to_owned(), |inner, key| format!("{{{key}: {inner}}}"));
             let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&yaml).unwrap();
-            ck_core::config::validate_config_fields(&doc, true)
+            ck_config::validate_config_fields(&doc, true)
                 .unwrap_or_else(|e| panic!("{} is not a setting: {e}", field.path));
         }
     }

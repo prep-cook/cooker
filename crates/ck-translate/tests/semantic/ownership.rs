@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/ownership.rs
 //! Media registrations and codecs stay bound to the document and writer that own them.
 use super::*;
 
@@ -100,7 +101,7 @@ fn codecs_reject_foreign_owners_without_publishing_errors() {
         1024,
     )
     .unwrap();
-    let mut egress = codec::chat::egress::Egress::new(
+    let mut egress = ck_translate::chat::egress::Egress::new(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Generate,

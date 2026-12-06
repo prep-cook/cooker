@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/quota_probe/types.rs
 //! The normalized quota a probe answers with (Go `pluginapi.QuotaFetchResponse` and its
 //! parts), with the snake_case fallbacks of their custom `UnmarshalJSON` methods.
 

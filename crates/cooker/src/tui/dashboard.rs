@@ -49,7 +49,7 @@ impl Dashboard {
         let client = self.client.clone();
         cmd(async move {
             let config = client.get_config().await;
-            let files = client.get_auth_files().await;
+            let files = client.get_auth_files(false).await;
             let keys = client.get_client_keys().await;
             let strategy = config.as_ref().ok().map(|cfg| {
                 super::client::value_at(cfg, "routing/strategy")

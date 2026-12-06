@@ -1,0 +1,62 @@
+[package]
+name = "ck-provider"
+description = "Part of cooker: protocol codecs, upstream adapters and normalized usage"
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+categories.workspace = true
+
+[features]
+# Test-only counters other crates' tests read (the codec provenance comparison count).
+testing = []
+
+[dependencies]
+async-compression = { version = "0.4", features = ["tokio", "gzip", "zstd", "brotli", "zlib", "deflate"] }
+base64 = "0.22"
+bytes.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+ck-config = { path = "../ck-config" }
+ck-data-control = { path = "../ck-data-control" }
+ck-quota = { path = "../ck-quota" }
+ck-stream.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
+http.workspace = true
+memchr = "2"
+regex = "1"
+ryu = "1.0.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+serde_yaml_ng.workspace = true
+sha2 = "0.10"
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["io"] }
+tracing.workspace = true
+url = "2"
+wreq = { workspace = true, features = ["socks", "ws"] }
+getrandom = "0.3"
+uuid = { version = "1", features = ["v4", "v5"] }
+httpdate = "1"
+flate2 = "1"
+gjson = "0.8.1"
+libc.workspace = true
+socket2 = "0.6"
+btls = "0.5.6"
+brotli-decompressor = "6"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+http-body = "1"
+tower = { version = "0.5", default-features = false }
+rand = "0.9"
+
+[dev-dependencies]
+fastrand = "2"
+axum = { version = "0.8.9", features = ["ws"] }
+# Local TLS endpoints and an HTTP/2 server for them (546ca49d crates/ck-exec dev-dependencies).
+tokio-btls = "0.5.6"
+http2 = "=0.5.20"
+zstd = { version = "0.14", default-features = false }
+
+[lints.clippy]
+# slice-2-plan §2.3: the Selector and Upstream locks are std mutexes; never held across .await.
+await_holding_lock = "deny"

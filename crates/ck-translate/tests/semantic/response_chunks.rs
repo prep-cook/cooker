@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/response_chunks.rs
 //! Chat ingress collects small network reads of media and long strings into shared data
 //! records, and buffered and streamed responses open their blocks in the same order.
 use super::{

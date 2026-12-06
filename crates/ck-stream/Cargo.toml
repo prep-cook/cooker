@@ -1,3 +1,4 @@
+# Source: prep-cook/cooker 546ca49d crates/ck-stream/Cargo.toml
 [package]
 name = "ck-stream"
 description = "Part of cooker: shared mmap stream storage, publication and retention"
@@ -6,9 +7,6 @@ publish.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-repository.workspace = true
-homepage.workspace = true
-exclude.workspace = true
 categories.workspace = true
 
 [features]

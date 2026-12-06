@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/src/lib.rs
 //! Shared mmap stream bytes, position-based publication, reader leases and retention.
 //! No workspace dependencies; no HTTP, credentials, provider dispatch or durable state.
 //! Codecs own record syntax. This crate publishes only fully written reservations.

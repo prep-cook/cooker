@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/anthropic/compaction.rs
 //! Anthropic native compaction (D2 plan §2.7): the response ingress publishes the one signed
 //! block unchanged, usage comes from `iterations`, and request egress replays the block first.
 use super::*;
@@ -22,7 +23,7 @@ fn compacted(content: &str, stop_reason: &str) -> String {
 /// raw canonical records.
 fn compact(body: &str) -> (codec::Result<()>, Vec<u8>) {
     let mut mapped = Mapped::new();
-    let mut ingress = anthropic::response::Ingress::new(
+    let mut ingress = ck_provider::codec::anthropic::response::Ingress::new(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Compact,
@@ -74,7 +75,7 @@ fn anything_but_one_compaction_block_is_invalid_upstream_data() {
         assert!(events(&raw).iter().all(|e| e.get("item").is_none()), "{body}");
     }
     let mut mapped = Mapped::new();
-    let streaming = anthropic::response::Ingress::new(
+    let streaming = ck_provider::codec::anthropic::response::Ingress::new(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Compact,
@@ -147,9 +148,12 @@ fn fenced(body: &str) -> codec::Result<(bool, Vec<u8>)> {
         1024 * 1024,
     )?;
     ingress.advance(&mut mapped.writer, body.as_bytes())?;
-    let ready = ingress.finish(&mut mapped.writer, &anthropic::request::AnthropicCapability::default())?;
-    let carries = anthropic::compaction::requested(ready.view())?;
-    let egress = anthropic::request::Egress {
+    let ready = ingress.finish(
+        &mut mapped.writer,
+        &ck_provider::codec::anthropic::request::AnthropicCapability::default(),
+    )?;
+    let carries = ck_provider::codec::anthropic::compaction::requested(ready.view())?;
+    let egress = ck_provider::codec::anthropic::request::Egress {
         destination: "anthropic",
         upstream_stream: true,
         default_max_tokens: None,

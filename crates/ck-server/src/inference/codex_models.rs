@@ -1,18 +1,20 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/inference/codex_models.rs
 //! `GET /v1/models?client_version=…`: the catalog official Codex clients load
 //! (OpenAIAPIHandler.OpenAIModels with `client_version`, sdk/api/handlers/openai/
-//! codex_client_models.go), built by `ck_wire::codex_catalog` from the models this
+//! codex_client_models.go), built by `ck_model_catalog::codex_catalog` from the models this
 //! proxy serves now.
 
 use std::collections::BTreeMap;
 
 use axum::response::Response;
-use ck_core::config::Config;
-use ck_core::registry::ModelInfo;
-use ck_wire::codex_catalog::{self, ModelFacts};
-use ck_wire::json::GoValue;
+use ck_config::Config;
+use ck_model_catalog::codex_catalog::{self, ModelFacts};
+use ck_provider::json::GoValue;
+use ck_provider::registry::ModelInfo;
 
-use crate::scheduling::registry::{Registry, Spec};
+use super::models::Catalog;
 use crate::{Runtime, http::respond};
+use ck_provider::registry::dynamic::{self, Registry, Spec};
 
 /// Providers whose Go executor implements `SupportsApplyPatch` (AI Studio and Gemini CLI
 /// do not).
@@ -37,24 +39,21 @@ fn flag(cfg: &Config, path: &[&str]) -> bool {
 }
 
 /// The catalog response, written like Go's `WriteModelListResponse`.
-pub fn response(rt: &Runtime, client_version: &str) -> Response {
-    crate::inference::model_updater::codex_client_catalog_wanted();
-    let cfg = rt.config();
-    let registry = rt.registry();
-    let available: Vec<BTreeMap<String, GoValue>> = registry
-        .available_with(|c, m| rt.suspension(c, m))
-        .map(openai_map)
-        .collect();
-    let facts = Facts(&registry);
+pub(super) fn response(rt: &Runtime, catalog: &Catalog, client_version: &str) -> Response {
+    let cfg = &catalog.config;
+    let registry = &catalog.registry;
+    let models: Vec<_> = catalog.available(rt).collect();
+    let available: Vec<_> = models.iter().map(|model| openai_map(model)).collect();
+    let facts = Facts(registry);
     let apply_patch = |model: &str| {
         let providers = registry.providers(model);
         !providers.is_empty()
             && providers.iter().all(|p| {
                 rt.executors.supports(p)
-                    && (APPLY_PATCH_PROVIDERS.contains(&p.as_str()) || ck_exec::openai_compat::handles(p))
+                    && (APPLY_PATCH_PROVIDERS.contains(&p.as_str()) || ck_provider::openai_compat::handles(p))
             })
     };
-    let capability: Option<&dyn Fn(&str) -> bool> = if flag(&cfg, &["client", "codex", "enable-apply-patch"]) {
+    let capability: Option<&dyn Fn(&str) -> bool> = if flag(cfg, &["client", "codex", "enable-apply-patch"]) {
         Some(&apply_patch)
     } else {
         None
@@ -62,18 +61,18 @@ pub fn response(rt: &Runtime, client_version: &str) -> Response {
     // Go `SupportsNativeToolSearchForModel`, consulted while upstream.claude.tool-search
     // is on: every enabled credential serving the model (else its unprefixed ID) is a
     // Claude credential with native tool search for its execution model.
-    let native = flag(&cfg, &["upstream", "claude", "tool-search"]).then(|| {
+    let native = flag(cfg, &["upstream", "claude", "tool-search"]).then(|| {
         (
-            rt.store().snapshot(),
-            crate::scheduling::registry::global_aliases(&cfg),
-            ck_exec::claude::native_tool_search(&cfg),
+            &catalog.credentials,
+            dynamic::global_aliases(cfg),
+            ck_provider::claude::native_tool_search(cfg),
         )
     });
     let native_search = |model: &str| {
         let Some((credentials, aliases, claude_native)) = &native else {
             return false;
         };
-        let serving = |model: &str| -> Vec<&ck_core::credential::Credential> {
+        let serving = |model: &str| -> Vec<&ck_provider::credential::Credential> {
             credentials
                 .iter()
                 .filter(|c| !model.is_empty() && !c.disabled && registry.client_supports(&c.id, model))
@@ -91,21 +90,22 @@ pub fn response(rt: &Runtime, client_version: &str) -> Response {
         !found.is_empty()
             && found.iter().all(|c| {
                 c.provider == "claude" && rt.executors.supports(&c.provider) && {
-                    let (models, _) = crate::scheduling::registry::execution_models(aliases, c, model);
+                    let (models, _) = dynamic::execution_models(aliases, c, model);
                     let upstream = models.first().map(|m| m.trim()).filter(|m| !m.is_empty());
                     claude_native(c, upstream.unwrap_or(model))
                 }
             })
     };
     let tool_search: Option<&dyn Fn(&str) -> bool> = if native.is_some() { Some(&native_search) } else { None };
-    let body = codex_catalog::build_response(
+    let mut body = codex_catalog::build_response(
         &available,
         &facts,
         capability,
         tool_search,
-        flag(&cfg, &["client", "codex", "optimize-multi-agent-v2"]),
+        flag(cfg, &["client", "codex", "optimize-multi-agent-v2"]),
         client_version,
     );
+    codex_catalog::project_metadata(&mut body, cfg, &models, client_version);
     respond::gin_json(
         200,
         String::from_utf8_lossy(&codex_catalog::marshal_compact(&body)).into_owned(),
@@ -209,7 +209,7 @@ impl codex_catalog::Registry for Facts<'_> {
         self.0
             .info(id, provider)
             .map(|s| from_spec(&s))
-            .or_else(|| ck_core::registry::pinned().lookup(id).map(from_static))
+            .or_else(|| ck_provider::registry::pinned().lookup(id).map(from_static))
     }
 
     fn providers(&self, id: &str) -> Vec<String> {

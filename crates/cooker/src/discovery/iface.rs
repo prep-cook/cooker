@@ -75,7 +75,7 @@ pub fn is_likely_physical_lan(name: &str) -> bool {
 /// Go `matchesAny`: case-insensitive names, `prefix*` wildcards.
 pub fn matches_any(name: &str, patterns: &[String]) -> bool {
     patterns.iter().any(|p| {
-        let p = ck_wire::gostr::lower_bytes(super::go_trim(p).as_bytes());
+        let p = ck_provider::gostr::lower_bytes(super::go_trim(p).as_bytes());
         match p.strip_suffix('*') {
             _ if p.is_empty() => false,
             Some(prefix) => name.starts_with(prefix),
@@ -89,7 +89,7 @@ pub fn filter_from(all: Vec<Iface>, include: &[String], exclude: &[String]) -> V
     all.into_iter()
         .filter(|i| i.up && !i.loopback && !i.point_to_point && i.multicast)
         .filter(|i| {
-            let name = ck_wire::gostr::lower_bytes(i.name.as_bytes());
+            let name = ck_provider::gostr::lower_bytes(i.name.as_bytes());
             if !exclude.is_empty() && matches_any(&name, exclude) {
                 return false;
             }
@@ -109,7 +109,6 @@ pub fn filter(include: &[String], exclude: &[String]) -> Result<Vec<Iface>, Stri
 }
 
 /// Go `net.Interfaces()` with addresses.
-#[cfg(unix)]
 pub fn interfaces() -> Result<Vec<Iface>, String> {
     use std::collections::BTreeMap;
     use std::ffi::CStr;
@@ -170,10 +169,4 @@ pub fn interfaces() -> Result<Vec<Iface>, String> {
     // SAFETY: `head` came from a successful getifaddrs.
     unsafe { libc::freeifaddrs(head) };
     Ok(by_index.into_values().collect())
-}
-
-// ponytail: LAN discovery is Unix-only; Windows needs GetAdaptersAddresses.
-#[cfg(not(unix))]
-pub fn interfaces() -> Result<Vec<Iface>, String> {
-    Err("network interface enumeration is not supported on this platform".into())
 }

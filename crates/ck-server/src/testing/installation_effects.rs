@@ -1,3 +1,7 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/testing/installation_effects.rs.
+// Changed: the publication stages `BeforeReplace` and `AfterReplace` are ck-utils'
+// `config_db::installation` (where the publication runs, lane L2); `CredentialBatchProbed`
+// and `LoginRepairBusy` come with the management API (lane L10).
 //! One-shot, destination-scoped filesystem effect faults/barriers. Test builds
 //! only: callers exercise actual public commands, never private state layouts.
 use std::collections::HashMap;
@@ -6,14 +10,8 @@ use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub(crate) enum Stage {
-    BeforeReplace,
-    AfterReplace,
     RuntimeDerivedTail,
-    /// A credential batch has probed its document locks and still holds `disk` and the
-    /// store command; keyed by the auth directory.
     CredentialBatchProbed,
-    /// A login save found this document's lock held and is about to wait for it; keyed
-    /// by the document.
     LoginRepairBusy,
 }
 

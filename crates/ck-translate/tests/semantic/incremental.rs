@@ -1,9 +1,11 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/semantic/incremental.rs
 use super::{bytes, canonical_values, identity, semantic::Mapped};
-use ck_translate::codec::{
+use ck_provider::codec::{
     self, Operation, RequestEgress, RequestIngress,
-    chat::request::{ChatCapability, Egress, Ingress},
+    chat::request::{ChatCapability, Egress},
     event::Direction,
 };
+use ck_translate::chat::request::Ingress;
 
 #[test]
 fn unfinished_string_releases_source_and_survives_unicode_tails() {
@@ -349,7 +351,7 @@ fn buffered_unfinished_media(
     )
     .unwrap();
     let mut reader = mapped.store.reader(mapped.writer.id(), 0).unwrap();
-    let mut egress = codec::chat::egress::Egress::new(
+    let mut egress = ck_translate::chat::egress::Egress::new(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Generate,
@@ -391,7 +393,7 @@ fn buffered_unfinished_media(
 fn drain(
     mapped: &mut Mapped,
     reader: &mut ck_stream::Reader,
-    egress: &mut codec::chat::egress::Egress,
+    egress: &mut ck_translate::chat::egress::Egress,
     output: &mut Vec<u8>,
 ) {
     use codec::ResponseEgress;

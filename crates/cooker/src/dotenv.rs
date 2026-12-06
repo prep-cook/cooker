@@ -14,23 +14,31 @@ pub fn parse(src: &str) -> Result<Vec<(String, String)>, String> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut vars: HashMap<String, String> = HashMap::new();
     let mut rest: &str = &src;
+    let mut line = 1;
     loop {
         // getStatementStart: skip whitespace and comment lines.
         loop {
             match rest.find(|c: char| !c.is_whitespace()) {
                 None => return Ok(out),
-                Some(pos) => rest = &rest[pos..],
+                Some(pos) => {
+                    line += rest[..pos].bytes().filter(|&b| b == b'\n').count();
+                    rest = &rest[pos..];
+                }
             }
             if !rest.starts_with('#') {
                 break;
             }
             match rest.find('\n') {
                 None => return Ok(out),
-                Some(pos) => rest = &rest[pos..],
+                Some(pos) => {
+                    line += rest[..pos].bytes().filter(|&b| b == b'\n').count();
+                    rest = &rest[pos..];
+                }
             }
         }
-        let (key, after) = locate_key(rest)?;
-        let (value, after) = extract_value(after, &vars)?;
+        let (key, after) = locate_key(rest).map_err(|reason| format!("line {line}: {reason}"))?;
+        let (value, after) = extract_value(after, &vars).map_err(|reason| format!("line {line}: {reason}"))?;
+        line += rest[..rest.len() - after.len()].bytes().filter(|&b| b == b'\n').count();
         vars.insert(key.clone(), value.clone());
         match out.iter_mut().find(|(k, _)| *k == key) {
             Some(slot) => slot.1 = value,
@@ -42,7 +50,7 @@ pub fn parse(src: &str) -> Result<Vec<(String, String)>, String> {
 
 /// godotenv `locateKeyName`: bytes are judged one at a time as Latin-1 runes, as Go's
 /// byte loop does.
-fn locate_key(src: &str) -> Result<(String, &str), String> {
+fn locate_key(src: &str) -> Result<(String, &str), &'static str> {
     let mut src = src.trim_start_matches(is_space);
     if let Some(trimmed) = src.strip_prefix("export")
         && trimmed.starts_with(is_space)
@@ -64,18 +72,11 @@ fn locate_key(src: &str) -> Result<(String, &str), String> {
             }
             b'_' => {}
             _ if c.is_alphabetic() || c.is_numeric() || b == b'.' => {}
-            _ => {
-                return Err(format!(
-                    "unexpected character {} in variable name near {}",
-                    // Go's string(byte) is the rune U+00XX, not the raw byte.
-                    ck_wire::gostr::quote(c.to_string()),
-                    ck_wire::gostr::quote(src)
-                ));
-            }
+            _ => return Err("invalid variable name"),
         }
     }
     if src.is_empty() {
-        return Err("zero length string".into());
+        return Err("empty assignment");
     }
     let key = key.trim_end_matches(char::is_whitespace).to_owned();
     // `offset` follows an ASCII byte, so it is a character boundary.
@@ -83,7 +84,7 @@ fn locate_key(src: &str) -> Result<(String, &str), String> {
 }
 
 /// godotenv `extractVarValue`.
-fn extract_value<'a>(src: &'a str, vars: &HashMap<String, String>) -> Result<(String, &'a str), String> {
+fn extract_value<'a>(src: &'a str, vars: &HashMap<String, String>) -> Result<(String, &'a str), &'static str> {
     let quote = match src.as_bytes().first() {
         Some(&q @ (b'"' | b'\'')) => q,
         _ => {
@@ -114,8 +115,7 @@ fn extract_value<'a>(src: &'a str, vars: &HashMap<String, String>) -> Result<(St
         };
         return Ok((value, &src[i + 1..]));
     }
-    let end = src.find('\n').unwrap_or(src.len());
-    Err(format!("unterminated quoted value {}", &src[..end]))
+    Err("unterminated quoted value")
 }
 
 /// godotenv `expandEscapes`: `\n` and `\r` become line breaks, then a backslash is
@@ -256,7 +256,17 @@ mod tests {
                     );
                     assert_eq!(got, want, "{input:?}");
                 }
-                Err(e) => assert_eq!(e, case["err"].as_str().unwrap(), "{input:?}"),
+                Err(e) => {
+                    // Keep Go's rejection behavior, but never echo its source-bearing wording.
+                    let expected = case["err"].as_str().unwrap();
+                    let reason = if expected.starts_with("unterminated quoted value") {
+                        "unterminated quoted value"
+                    } else {
+                        assert!(expected.contains("in variable name"), "unexpected Go error");
+                        "invalid variable name"
+                    };
+                    assert_eq!(e, format!("line 1: {reason}"));
+                }
             }
         }
     }

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/src/publication/writer.rs
 use std::sync::{Arc, atomic::Ordering};
 
 use parking_lot::MutexGuard;

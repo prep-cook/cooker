@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/tests/tmpfs.rs
 //! Storage refusals on a full tmpfs: each must be an error, never SIGBUS. These tests fill
 //! the filesystem, so they run only against a private tmpfs supplied as `TMPDIR`.
 

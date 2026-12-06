@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/anthropic/blocks.rs
 //! Block lookups by identity: indexed lookups keep the rules the retained-block scans enforced.
 use crate::{
     BodyMode, Direction, Mapped, Operation, ResponseEgress, ResponseIngress, Value, anthropic, codec, events, identity,
@@ -15,7 +16,7 @@ fn text(index: u64) -> [Value; 3] {
 /// Whether ingress rejects `rows` as they arrive, not only once the stream ends unfinished.
 fn rejected_on_arrival(rows: &[Value]) -> bool {
     let mut mapped = Mapped::new();
-    let mut ingress = anthropic::response::Ingress::new(
+    let mut ingress = ck_provider::codec::anthropic::response::Ingress::new(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Generate,
@@ -56,7 +57,7 @@ fn canonical() -> Vec<(u32, Option<String>, Value)> {
 }
 fn records(rows: &[Value]) -> Vec<(u32, Option<String>, Value)> {
     let mut mapped = Mapped::new();
-    let mut ingress = anthropic::response::Ingress::new(
+    let mut ingress = ck_provider::codec::anthropic::response::Ingress::new(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Generate,

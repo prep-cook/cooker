@@ -1,3 +1,5 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/inference/sanitize.rs, unchanged but
+// for the URL redaction's crate (ck-wire's `redact` is ck-provider's here).
 //! Go `SanitizeUpstreamErrorSummary` (sdk/cliproxy/auth/selector.go): strips credentials,
 //! tokens and filesystem paths from upstream error text before it reaches a client, and
 //! bounds the result to 256 runes.
@@ -120,7 +122,7 @@ fn no_truncate(s: &str) -> String {
         return String::new();
     }
     // Every URL drops its userinfo and query values first (owner ruling Q18).
-    let s = ck_wire::redact::urls_in(s);
+    let s = ck_provider::redact::urls_in(s);
     let mut s = SCHEME_AUTH.replace_all(&s, "${1}[REDACTED_AUTH]@").into_owned();
     s = QUERY_PARAM.replace_all(&s, "${1}[REDACTED]").into_owned();
     s = DOUBLE_QUOTED_PATH.replace_all(&s, r#""[REDACTED_PATH]""#).into_owned();
@@ -230,10 +232,10 @@ mod tests {
             let got = super::summary(&input);
             // A word that may hold a credential prints as the placeholder before Go's
             // rules run (owner ruling Settled 60), so those inputs no longer match Go.
-            if ck_wire::redact::urls_in(&input) == input {
+            if ck_provider::redact::urls_in(&input) == input {
                 assert_eq!(got, expected, "input: {input:?}");
             } else {
-                assert_eq!(ck_wire::redact::urls_in(&got), got, "input: {input:?}");
+                assert_eq!(ck_provider::redact::urls_in(&got), got, "input: {input:?}");
             }
         }
     }

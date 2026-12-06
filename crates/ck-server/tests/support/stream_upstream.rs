@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/tests/support/stream_upstream.rs. Added a reply gate for credential changes.
 //! A local HTTP/1.1 upstream for execution and flow tests (Phase D).
 //!
 //! It answers each request with the next scripted [`Reply`] and records what arrived. A
@@ -41,6 +42,7 @@ pub struct Reply {
     reset: bool,
     /// Request body bytes per read and the pause after each read.
     slow_read: Option<(usize, Duration)>,
+    before_reply: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl Reply {
@@ -72,6 +74,7 @@ impl Reply {
             length: None,
             reset: false,
             slow_read: None,
+            before_reply: None,
         }
     }
 
@@ -127,6 +130,11 @@ impl Reply {
     pub fn slow_read(mut self, bytes: usize, interval: Duration) -> Self {
         assert!(bytes > 0, "a read takes at least one byte");
         self.slow_read = Some((bytes, interval));
+        self
+    }
+    /// Waits for the test to release the reply after it changes live state.
+    pub fn pause_reply(mut self, release: Arc<tokio::sync::Notify>) -> Self {
+        self.before_reply = Some(release);
         self
     }
 }
@@ -235,6 +243,15 @@ impl StreamUpstream {
         captured
     }
 
+    /// Waits for the request body to arrive, while its scripted response may still be gated.
+    pub async fn received(&self, index: usize) {
+        self.state
+            .subscribe()
+            .wait_for(|state| state.captured.iter().any(|r| r.index == index))
+            .await
+            .unwrap();
+    }
+
     /// Waits until reply `index` ended: written completely, cut, reset or failed.
     pub async fn delivered(&self, index: usize) -> Delivery {
         let mut state = self.state.subscribe();
@@ -295,6 +312,9 @@ async fn serve(socket: TcpStream, replies: Arc<[Reply]>, state: watch::Sender<St
             body,
         })
     });
+    if let Some(release) = &reply.before_reply {
+        release.notified().await;
+    }
     let mut socket = socket.into_inner();
     let mut log = Log::default();
     if reply.reset {

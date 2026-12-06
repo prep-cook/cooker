@@ -1,9 +1,10 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/responses/request.rs
 use super::*;
 
 /// Encodes a Chat request for a Responses upstream.
 pub(super) fn from_chat(input: &Value) -> Value {
     let mut m = Mapped::new();
-    let mut ingress = codec::chat::request::Ingress::new(
+    let mut ingress = ck_translate::chat::request::Ingress::new(
         &mut m.writer,
         &m.store,
         identity(Direction::Request),
@@ -15,9 +16,12 @@ pub(super) fn from_chat(input: &Value) -> Value {
         .advance(&mut m.writer, &serde_json::to_vec(input).unwrap())
         .unwrap();
     let ready = ingress
-        .finish(&mut m.writer, &responses::request::ResponsesCapability)
+        .finish(
+            &mut m.writer,
+            &ck_provider::codec::responses::request::ResponsesCapability,
+        )
         .unwrap();
-    let encoded = responses::request::Egress {
+    let encoded = ck_provider::codec::responses::request::Egress {
         destination: "responses",
         upstream_stream: false,
     }
@@ -118,7 +122,10 @@ fn unknown_roles_and_unlinked_tool_outputs_are_refused() {
             .unwrap();
         assert!(
             ingress
-                .finish(&mut m.writer, &responses::request::ResponsesCapability)
+                .finish(
+                    &mut m.writer,
+                    &ck_provider::codec::responses::request::ResponsesCapability
+                )
                 .is_err()
         );
     }
@@ -158,7 +165,7 @@ fn request_history_preserves_identity_encryption_and_structured_arguments() {
 fn compact_streaming_and_count_are_explicit_errors() {
     let mut m = Mapped::new();
     assert!(matches!(
-        responses::response::Ingress::new(
+        ck_provider::codec::responses::response::Ingress::new(
             &mut m.writer,
             identity(Direction::Response),
             Operation::Compact,
@@ -187,7 +194,10 @@ fn compact_streaming_and_count_are_explicit_errors() {
             ingress.finish(&mut m.writer, &codec::ClientCapability).is_ok()
         } else {
             ingress
-                .finish(&mut m.writer, &responses::request::ResponsesCapability)
+                .finish(
+                    &mut m.writer,
+                    &ck_provider::codec::responses::request::ResponsesCapability,
+                )
                 .is_ok()
         };
         let ended = String::from_utf8(m.output(&m.writer))
@@ -229,7 +239,10 @@ fn destination_rejection_has_no_request_end_and_cannot_be_retried() {
         Err(codec::Error::Unsupported)
     ));
     assert!(matches!(
-        ingress.finish(&mut m.writer, &responses::request::ResponsesCapability),
+        ingress.finish(
+            &mut m.writer,
+            &ck_provider::codec::responses::request::ResponsesCapability
+        ),
         Err(codec::Error::Closed)
     ));
     let output = String::from_utf8(m.output(&m.writer)).unwrap();
@@ -271,7 +284,7 @@ fn chat_requests_use_responses_fence_and_streamed_text_projection() {
             input[*field] = value.clone();
         }
         let mut m = Mapped::new();
-        let mut ingress = codec::chat::request::Ingress::new(
+        let mut ingress = ck_translate::chat::request::Ingress::new(
             &mut m.writer,
             &m.store,
             identity(Direction::Request),
@@ -282,7 +295,10 @@ fn chat_requests_use_responses_fence_and_streamed_text_projection() {
         for chunk in serde_json::to_vec(&input).unwrap().chunks(64) {
             ingress.advance(&mut m.writer, chunk).unwrap();
         }
-        let ready = ingress.finish(&mut m.writer, &responses::request::ResponsesCapability);
+        let ready = ingress.finish(
+            &mut m.writer,
+            &ck_provider::codec::responses::request::ResponsesCapability,
+        );
         if unsupported.is_some() {
             assert!(matches!(ready, Err(codec::Error::Unsupported)));
             assert!(
@@ -291,7 +307,7 @@ fn chat_requests_use_responses_fence_and_streamed_text_projection() {
                     .contains("event: x_ck.request.end\n")
             );
         } else {
-            let encoded = responses::request::Egress {
+            let encoded = ck_provider::codec::responses::request::Egress {
                 destination: "responses",
                 upstream_stream: false,
             }
@@ -332,7 +348,10 @@ fn tool_outputs_link_to_an_earlier_call_with_their_call_id() {
         ingress
             .advance(&mut m.writer, &serde_json::to_vec(&body).unwrap())
             .unwrap();
-        let result = ingress.finish(&mut m.writer, &responses::request::ResponsesCapability);
+        let result = ingress.finish(
+            &mut m.writer,
+            &ck_provider::codec::responses::request::ResponsesCapability,
+        );
         assert_eq!(result.is_ok(), linked, "{body}");
         if !linked {
             assert_invalid_input(&m.output(&m.writer), "client");

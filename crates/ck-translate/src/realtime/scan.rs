@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/realtime/scan.rs
 //! One linear, resumable scan of a Realtime message (RFC 8259 JSON). It validates the whole
 //! message, decodes the keys and the few strings the gateway reads, and measures media
 //! strings by length without decoding or copying them. A client message is also checked
@@ -9,7 +10,7 @@ use super::{
     envelope::{At, Base64, Count, Envelope, FIELDS, MAX_LIMITS, Role, Text, member},
     schema,
 };
-use crate::codec::json::StringDecoder;
+use ck_provider::codec::json::StringDecoder;
 
 /// Containers nested deeper than this make the message unreadable.
 pub(crate) const MAX_DEPTH: usize = 32;

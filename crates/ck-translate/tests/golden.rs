@@ -1,14 +1,18 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/golden.rs
 //! Replays Go-generated goldens (tests/reference) for every pair in tests/fixtures/pairs.
-use ck_core::format::Format;
-use ck_translate::{
+#[path = "golden/dynamic.rs"]
+mod dynamic;
+#[path = "golden/translation_cases.rs"]
+mod translation_cases;
+
+use ck_provider::format::Format;
+use ck_provider::json as gj;
+use ck_provider::xlate::{
     RequestCtx, ResponseCtx, go_stream, pair, sse::Framer, token_count, translate_request, translate_token_count,
 };
-use ck_wire::json as gj;
+use dynamic::{Dyn, normalize};
 use serde_json::Value;
-use std::{
-    collections::HashMap,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
@@ -23,103 +27,9 @@ fn field(v: &Value, bytes: bool) -> Vec<u8> {
     }
 }
 
-/// Byte range of the JSON document `data` inside one output (-1: the whole output).
-fn doc_range(out: &[u8], data: i64) -> Option<(usize, usize)> {
-    if data < 0 {
-        return Some((0, out.len()));
-    }
-    let mut start = 0;
-    for (i, line) in out.split(|&c| c == b'\n').enumerate() {
-        if i as i64 == data {
-            let rest = line.strip_prefix(b"data:")?;
-            let lead = rest.len() - rest.trim_ascii_start().len();
-            let trimmed = rest.trim_ascii();
-            let s = start + 5 + lead;
-            return Some((s, s + trimmed.len()));
-        }
-        start += line.len() + 1;
-    }
-    None
-}
-
-/// Unix seconds of a `YYYY-MM-DDThh:mm:ss[.frac](Z|±hh:mm)` stamp.
-fn parse_rfc3339(s: &[u8]) -> Option<i64> {
-    let s = std::str::from_utf8(s).ok()?;
-    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
-    let (y, mo, d, h, mi, se) = (
-        num(0..4)?,
-        num(5..7)?,
-        num(8..10)?,
-        num(11..13)?,
-        num(14..16)?,
-        num(17..19)?,
-    );
-    let rest = s.get(19..)?;
-    let rest = rest.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
-    let offset = match rest {
-        "Z" => 0,
-        _ => {
-            let sign = if rest.starts_with('-') { -1 } else { 1 };
-            sign * (rest.get(1..3)?.parse::<i64>().ok()? * 3600 + rest.get(4..6)?.parse::<i64>().ok()? * 60)
-        }
-    };
-    let (y, mo) = if mo <= 2 { (y - 1, mo + 12) } else { (y, mo) };
-    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * (mo - 3) + 2) / 5 + d - 719_469;
-    Some(days * 86_400 + h * 3600 + mi * 60 + se - offset)
-}
-
-struct Dyn {
-    out: usize,
-    data: i64,
-    path: String,
-    prefix: String,
-    time: bool,
-}
-
-/// Replaces each dynamic value with `"<dynN>"`, numbering distinct values in order of
-/// appearance so repeated IDs must stay consistent. Returns shape errors.
-fn normalize(outputs: &mut [Vec<u8>], dynamics: &[Dyn], check: Option<(i64, i64)>) -> Vec<String> {
-    let mut errors = vec![];
-    let mut ids: HashMap<Vec<u8>, usize> = HashMap::new();
-    for d in dynamics {
-        let Some(out) = outputs.get_mut(d.out) else {
-            errors.push(format!("missing output {}", d.out));
-            continue;
-        };
-        let Some((s, e)) = doc_range(out, d.data) else {
-            errors.push(format!("missing data line {} in output {}", d.data, d.out));
-            continue;
-        };
-        let mut doc = out[s..e].to_vec();
-        let value = gj::get(&doc, &d.path);
-        if !value.exists() {
-            errors.push(format!("dynamic path {} missing in output {}", d.path, d.out));
-            continue;
-        }
-        if let Some((start, end)) = check {
-            if d.time {
-                let n = match value.kind {
-                    gj::Kind::String => parse_rfc3339(&value.s).unwrap_or(0),
-                    _ => value.int(),
-                };
-                if !((start - 2..=end + 2).contains(&n) || ((start - 2) * 1000..=(end + 2) * 1000).contains(&n)) {
-                    errors.push(format!("{} = {n} is not a current timestamp", d.path));
-                }
-            } else if !d.prefix.is_empty() && !value.s.starts_with(d.prefix.as_bytes()) {
-                errors.push(format!("{} = {} lacks prefix {}", d.path, value.str(), d.prefix));
-            }
-        }
-        let next = ids.len();
-        let n = *ids.entry(value.raw.to_vec()).or_insert(next);
-        gj::set_raw(&mut doc, &d.path, format!("\"<dyn{n}>\""));
-        out.splice(s..e, doc);
-    }
-    errors
-}
-
 /// A request translation's output, or its refusal as `REFUSED:<message>`: Go records the
 /// refusal as the fixture's `request_error`.
-fn request_output(result: Result<Vec<u8>, ck_translate::Error>) -> Vec<u8> {
+fn request_output(result: Result<Vec<u8>, ck_provider::xlate::Error>) -> Vec<u8> {
     result.unwrap_or_else(|e| format!("REFUSED:{}", e.0).into_bytes())
 }
 
@@ -229,24 +139,28 @@ fn run(client: Format, upstream: Format, f: &Value, bytes: bool, tool_search: bo
     match f["path"].as_str().unwrap() {
         "request" => vec![request_output(translate_request(client, upstream, &ctx, &input))],
         "request_compat" => vec![request_output(match (client, upstream) {
-            (Format::OpenAI, Format::Claude) => ck_translate::openai_to_claude_with_compat(&ctx, &input),
-            (Format::OpenAIResponse, Format::Claude) => ck_translate::responses_to_claude_with_compat(&ctx, &input),
-            (Format::Claude, Format::OpenAI) => ck_translate::claude_to_openai_with_compat(&ctx, &input),
-            (Format::Claude, Format::Gemini) => ck_translate::claude_to_gemini_with_compat(&ctx, &input),
-            (Format::Claude, Format::Codex) => ck_translate::claude_to_codex_with_compat(&ctx, &input),
-            (Format::Claude, Format::Interactions) => ck_translate::claude_to_interactions_with_compat(&ctx, &input),
+            (Format::OpenAI, Format::Claude) => ck_provider::xlate::openai_to_claude_with_compat(&ctx, &input),
+            (Format::OpenAIResponse, Format::Claude) => {
+                ck_provider::xlate::responses_to_claude_with_compat(&ctx, &input)
+            }
+            (Format::Claude, Format::OpenAI) => ck_provider::xlate::claude_to_openai_with_compat(&ctx, &input),
+            (Format::Claude, Format::Gemini) => ck_provider::xlate::claude_to_gemini_with_compat(&ctx, &input),
+            (Format::Claude, Format::Codex) => ck_provider::xlate::claude_to_codex_with_compat(&ctx, &input),
+            (Format::Claude, Format::Interactions) => {
+                ck_provider::xlate::claude_to_interactions_with_compat(&ctx, &input)
+            }
             other => panic!("no compat request for {other:?}"),
         })],
         "request_envelope" => {
             // The executor's ResolvedModelInfo with native web search on.
-            let info = ck_core::registry::ModelInfo::from_raw(
+            let info = ck_provider::registry::ModelInfo::from_raw(
                 serde_json::json!({"id": model, "native_capabilities": {"web_search": true}})
                     .as_object()
                     .unwrap()
                     .clone(),
             )
             .unwrap();
-            vec![request_output(ck_translate::translate_request_envelope(
+            vec![request_output(ck_provider::xlate::translate_request_envelope(
                 client,
                 upstream,
                 &ctx,
@@ -257,7 +171,7 @@ fn run(client: Format, upstream: Format, f: &Value, bytes: bool, tool_search: bo
         // Go returns nil (written as "") when the apply_patch bridge rejects the body.
         "non_stream" => vec![match (pair.non_stream)(&rctx, &input) {
             Ok(out) => out,
-            Err(e) if e.0 == ck_translate::APPLY_PATCH_UPSTREAM_ERROR => vec![],
+            Err(e) if e.0 == ck_provider::xlate::APPLY_PATCH_UPSTREAM_ERROR => vec![],
             Err(e) => panic!("non_stream failed: {e}"),
         }],
         "token_count" => vec![translate_token_count(
@@ -606,331 +520,4 @@ fn reference_goldens() {
         failures.len(),
         failures[..failures.len().min(400)].join("\n")
     );
-}
-
-/// upstream.claude.tool-search on: every openai-response->claude fixture, replaced by its
-/// re-recording in claude_tool_search.json where Go's output changes with the switch (the
-/// generator's `tool_search` mode). The rest Go produces unchanged.
-#[test]
-fn tool_search_goldens() {
-    let read = |path: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap() };
-    let on = read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/claude_tool_search.json"
-    ));
-    let off = read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/pairs/openai-response-claude.json"
-    ));
-    let overrides: HashMap<&str, &Value> = on["fixtures"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| (f["name"].as_str().unwrap(), f))
-        .collect();
-    assert!(overrides.len() > 50, "fixture generation lost tool_search cases");
-    let mut failures = vec![];
-    let mut used = 0;
-    for f in off["fixtures"].as_array().unwrap() {
-        let f = overrides
-            .get(f["name"].as_str().unwrap())
-            .copied()
-            .inspect(|_| used += 1)
-            .unwrap_or(f);
-        let errors = check(
-            Format::OpenAIResponse,
-            Format::Claude,
-            f,
-            f["bytes"].as_bool().unwrap_or(false),
-            true,
-        );
-        if !errors.is_empty() {
-            failures.push(format!("{}: {}", f["name"].as_str().unwrap(), errors.join("; ")));
-        }
-    }
-    assert_eq!(used, overrides.len(), "a tool_search fixture names no pair fixture");
-    assert!(
-        failures.is_empty(),
-        "{} fixtures failed:\n{}",
-        failures.len(),
-        failures[..failures.len().min(400)].join("\n")
-    );
-}
-
-#[test]
-fn fragmented_sse_keeps_tool_state_request_local() {
-    let pair = pair(Format::OpenAI, Format::Claude).unwrap();
-    let ctx = ResponseCtx {
-        model: "m",
-        original_request: b"{}",
-        translated_request: b"{}",
-        tool_search: false,
-    };
-    let input = b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call-x\",\"name\":\"f\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"x\\\":1}\"}}\r\n\r\ndata: {\"type\":\"content_block_stop\",\"index\":3}\n\n";
-    for width in [1, 7, 23, input.len()] {
-        let mut framer = Framer::default();
-        let mut stream = (pair.stream)(&ctx);
-        let mut output = Vec::new();
-        for chunk in input.chunks(width) {
-            for event in framer.push(chunk).unwrap() {
-                output.extend(stream.event(&event).unwrap());
-            }
-        }
-        assert_eq!(output.len(), 1);
-        let raw = std::str::from_utf8(&output[0]).unwrap();
-        assert!(
-            raw.starts_with("data: ") && raw.ends_with("\n\n"),
-            "OpenAI clients get data frames"
-        );
-        let value: Value = serde_json::from_str(raw.trim().strip_prefix("data: ").unwrap()).unwrap();
-        assert_eq!(
-            value["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"],
-            "{\"x\":1}"
-        );
-        assert!(
-            (pair.stream)(&ctx)
-                .event(b"data: {\"type\":\"content_block_stop\",\"index\":3}\n\n")
-                .unwrap()
-                .is_empty()
-        );
-    }
-}
-
-#[test]
-fn openai_passthrough_is_byte_oriented() {
-    // Invalid UTF-8 must neither error nor be repaired (oracle P2).
-    let pair = pair(Format::OpenAI, Format::OpenAI).unwrap();
-    let ctx = ResponseCtx {
-        model: "m",
-        original_request: b"",
-        translated_request: b"",
-        tool_search: false,
-    };
-    let mut s = (pair.stream)(&ctx);
-    let out = s.event(b"data: {\"x\":\"\xff\"}\n\n").unwrap();
-    assert_eq!(out, [bytes::Bytes::from_static(b"data: {\"x\":\"\xff\"}\n\n")]);
-    assert!(s.event(b"data: [DONE]\n\n").unwrap().is_empty());
-    assert!(s.event(b"data: {}\n\n").unwrap().is_empty(), "nothing after [DONE]");
-    let body = b"{\"model\":\"m\",\"x\":\"\xff\"}";
-    let req = RequestCtx {
-        model: "m",
-        stream: true,
-        tool_search: false,
-    };
-    assert_eq!(
-        translate_request(Format::OpenAI, Format::OpenAI, &req, body).unwrap(),
-        body
-    );
-}
-
-#[test]
-fn registration_matches_go() {
-    for upstream in [Format::Claude, Format::OpenAI] {
-        let p = pair(Format::OpenAI, upstream).unwrap();
-        assert!(p.count_tokens.is_none() && token_count(Format::OpenAI, upstream).is_none());
-    }
-    assert!(pair(Format::Claude, Format::Claude).is_none());
-    // Unregistered pairs fall back to a model rewrite only.
-    let ctx = RequestCtx {
-        model: "new",
-        stream: false,
-        tool_search: false,
-    };
-    assert_eq!(
-        translate_request(Format::Claude, Format::Claude, &ctx, br#"{"model":"old","x":"<"}"#).unwrap(),
-        br#"{"model":"new","x":"<"}"#
-    );
-    assert_eq!(
-        translate_request(Format::Claude, Format::Claude, &ctx, br#"{"model":"new"}"#).unwrap(),
-        br#"{"model":"new"}"#
-    );
-    assert_eq!(translate_token_count(Format::Claude, Format::Claude, 5, b"raw"), b"raw");
-}
-
-#[test]
-fn deeply_nested_client_bodies_translate_without_overflowing() {
-    let depth = 50_000;
-    let schema = [vec![b'['; depth], vec![b']'; depth]].concat();
-    let body = [
-        &br#"{"tools":[{"name":"t","input_schema":{"type":"object","properties":{"x":"#[..],
-        &schema,
-        b"}}}],\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]}",
-    ]
-    .concat();
-    let ctx = RequestCtx {
-        model: "gpt-test",
-        stream: false,
-        tool_search: false,
-    };
-    let out = translate_request(Format::Claude, Format::OpenAI, &ctx, &body).unwrap();
-    assert!(out.starts_with(br#"{"model":"gpt-test","messages":"#));
-    assert!(out.windows(depth).any(|w| w.iter().all(|&c| c == b'[')));
-}
-
-#[test]
-fn deeply_nested_upstream_bodies_translate_without_overflowing() {
-    let depth = 50_000;
-    let nested = [vec![b'['; depth], vec![b']'; depth]].concat();
-    let rctx = ResponseCtx {
-        model: "m",
-        original_request: b"{}",
-        translated_request: b"{}",
-        tool_search: false,
-    };
-    // Non-stream: a Gemini body whose function-call arguments nest deeply.
-    let body = [
-        &br#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"f","args":{"x":"#[..],
-        &nested,
-        b"}}}]}}]}",
-    ]
-    .concat();
-    let out = (pair(Format::Claude, Format::Gemini).unwrap().non_stream)(&rctx, &body).unwrap();
-    assert!(out.starts_with(br#"{"id":"","type":"message""#));
-    // Stream: the same payload as one upstream event.
-    let mut stream = (pair(Format::OpenAI, Format::Gemini).unwrap().stream)(&rctx);
-    let chunks = stream.event(&[&b"data: "[..], &body, b"\n\n"].concat()).unwrap();
-    assert_eq!(chunks.len(), 1);
-}
-
-#[test]
-fn deeply_nested_retained_state_translates_without_overflowing() {
-    let depth = 50_000;
-    let nested = [vec![b'['; depth], vec![b']'; depth]].concat();
-    let deep_run = |out: &[u8]| out.windows(depth).any(|w| w.iter().all(|&c| c == b'['));
-    // Responses completions echo the request's metadata (Go's Value() re-marshal) while
-    // the upstream events themselves are shallow.
-    let original = [&br#"{"model":"m","input":"q","metadata":{"x":"#[..], &nested, b"}}"].concat();
-    let ctx = ResponseCtx {
-        model: "gemini-2.5-pro",
-        original_request: &original,
-        translated_request: b"{}",
-        tool_search: false,
-    };
-    let gemini = pair(Format::OpenAIResponse, Format::Gemini).unwrap();
-    let mut stream = (gemini.stream)(&ctx);
-    let mut out = vec![];
-    for event in [
-        &b"data: {\"responseId\":\"r\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]}}]}\n\n"[..],
-        b"data: [DONE]\n\n",
-    ] {
-        out.extend(stream.event(event).unwrap());
-    }
-    out.extend(stream.finish().unwrap());
-    let completed = out
-        .iter()
-        .find(|f| f.starts_with(b"event: response.completed"))
-        .unwrap();
-    assert!(deep_run(completed));
-    let body = br#"{"responseId":"r","candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"STOP"}]}"#;
-    assert!(deep_run(&(gemini.non_stream)(&ctx, body).unwrap()));
-
-    // Tool arguments that only nest once the stream's string deltas are joined.
-    let ctx = ResponseCtx {
-        model: "claude-sonnet-4-5",
-        original_request: br#"{"model":"m","input":"q"}"#,
-        translated_request: b"{}",
-        tool_search: false,
-    };
-    let mut stream = (pair(Format::OpenAIResponse, Format::Claude).unwrap().stream)(&ctx);
-    let ev = |json: &str| format!("data: {json}\n\n").into_bytes();
-    let mut out = vec![];
-    out.extend(
-        stream
-            .event(&ev(r#"{"type":"message_start","message":{"id":"m1","model":"c"}}"#))
-            .unwrap(),
-    );
-    out.extend(
-        stream
-            .event(&ev(
-                r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"f","input":{}}}"#,
-            ))
-            .unwrap(),
-    );
-    for part in [&b"{\"x\":"[..], &vec![b'['; depth], &vec![b']'; depth], b"}"] {
-        for piece in part.chunks(5_000) {
-            let delta = serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":String::from_utf8(piece.to_vec()).unwrap()}});
-            out.extend(stream.event(&ev(&delta.to_string())).unwrap());
-        }
-    }
-    for json in [
-        r#"{"type":"content_block_stop","index":0}"#,
-        r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":1}}"#,
-        r#"{"type":"message_stop"}"#,
-    ] {
-        out.extend(stream.event(&ev(json)).unwrap());
-    }
-    out.extend(stream.finish().unwrap());
-    let completed = out
-        .iter()
-        .find(|f| f.starts_with(b"event: response.completed"))
-        .unwrap();
-    assert!(deep_run(completed));
-}
-
-#[test]
-fn apply_patch_failures_reach_the_stream_contract() {
-    let original = br#"{"model":"m","input":"q","tools":[{"type":"custom","name":"apply_patch"}]}"#;
-    let ctx = ResponseCtx {
-        model: "gemini-2.5-pro",
-        original_request: original,
-        translated_request: b"{}",
-        tool_search: false,
-    };
-    let pair = pair(Format::OpenAIResponse, Format::Gemini).unwrap();
-    let failed = |frame: &bytes::Bytes| frame.starts_with(b"event: response.failed\ndata: ");
-
-    // Invalid patch input: the event's frames end in response.failed, then the executor
-    // stops with the 502 message.
-    let mut stream = (pair.stream)(&ctx);
-    let frames = stream
-        .event(b"data: {\"responseId\":\"r\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"},{\"functionCall\":{\"name\":\"apply_patch\",\"args\":{\"input\":5}}}]}}]}\n\n")
-        .unwrap();
-    assert!(stream.tool_input_failed());
-    assert!(failed(frames.last().unwrap()), "{frames:?}");
-    assert!(frames.iter().filter(|f| failed(f)).count() == 1);
-
-    // A patch-enabled stream that ends without its terminator fails at EOF.
-    let mut stream = (pair.stream)(&ctx);
-    stream
-        .event(b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]}}]}\n\n")
-        .unwrap();
-    assert!(!stream.tool_input_failed());
-    let frames = stream.finalize_tool_input();
-    assert_eq!(frames.len(), 1);
-    assert!(failed(&frames[0]));
-    assert!(stream.tool_input_failed());
-    assert!(stream.finalize_tool_input().is_empty(), "the failure is reported once");
-
-    // A completed stream, or one without apply_patch, has nothing to finalize.
-    let mut stream = (pair.stream)(&ctx);
-    stream
-        .event(b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]},\"finishReason\":\"STOP\"}]}\n\n")
-        .unwrap();
-    assert!(stream.finalize_tool_input().is_empty());
-    let plain = ResponseCtx {
-        original_request: br#"{"input":"q"}"#,
-        ..ctx
-    };
-    let mut stream = (pair.stream)(&plain);
-    stream
-        .event(b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]}}]}\n\n")
-        .unwrap();
-    assert!(stream.finalize_tool_input().is_empty());
-    assert!(!stream.tool_input_failed());
-
-    // Buffered responses report the same failure as an error carrying Go's message.
-    let err = (pair.non_stream)(
-        &ctx,
-        br#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"apply_patch","args":{"input":5}}}]}}]}"#,
-    )
-    .unwrap_err();
-    assert_eq!(err.0, ck_translate::APPLY_PATCH_UPSTREAM_ERROR);
-}
-
-#[test]
-fn golden_rfc3339_parser_matches_unix_seconds() {
-    assert_eq!(parse_rfc3339(b"1970-01-01T00:00:00Z"), Some(0));
-    assert_eq!(parse_rfc3339(b"2023-11-14T22:13:20Z"), Some(1_700_000_000));
-    assert_eq!(parse_rfc3339(b"2000-02-29T01:00:00+01:00"), Some(951_782_400));
-    assert_eq!(parse_rfc3339(b"2025-08-15T02:52:03.884209Z"), Some(1_755_226_323));
 }

@@ -1,0 +1,399 @@
+use super::*;
+
+/// Every recorded CLIProxyAPI exchange, in recording order: the base set, minus the
+/// scenarios v8.0.35 re-recorded under the same name, then the v8.0.27 and v8.0.35 sets
+/// (the composition `antigravity::tests` replays on the old path).
+fn recorded() -> Vec<Value> {
+    let set = |raw: &str| -> Vec<Value> {
+        let fixture: Value = serde_json::from_str(raw).unwrap();
+        fixture["executor"].as_array().unwrap().clone()
+    };
+    let newer = set(include_str!(
+        "../../../ck-provider/tests/fixtures/antigravity_v8_0_35_go.json"
+    ));
+    let mut all: Vec<Value> = set(include_str!("../../../ck-provider/tests/fixtures/antigravity_go.json"))
+        .into_iter()
+        .filter(|s| !newer.iter().any(|n| n["name"] == s["name"]))
+        .collect();
+    all.extend(set(include_str!(
+        "../../../ck-provider/tests/fixtures/antigravity_v8_0_27_go.json"
+    )));
+    all.extend(newer);
+    all
+}
+
+pub(super) fn scenario(name: &str) -> Value {
+    recorded()
+        .into_iter()
+        .find(|s| s["name"] == name)
+        .unwrap_or_else(|| panic!("no recorded scenario {name}"))
+}
+
+/// CLIProxyAPI's random and versioned values, as its own replay tests normalize them.
+fn normalize(text: &str) -> String {
+    let rules = [
+        (r#""requestId":"agent-[0-9a-f-]{36}""#, r#""requestId":"agent-<uuid>""#),
+        (
+            r#""requestId":"image_gen/[0-9]{13}/[0-9a-f-]{36}/12""#,
+            r#""requestId":"image_gen/<ms>/<uuid>/12""#,
+        ),
+        (
+            r"antigravity/hub/[0-9.]+ darwin/arm64",
+            "antigravity/hub/<v> darwin/arm64",
+        ),
+        (r"(resp|cmp)_ag_compact_[0-9]+", "${1}_ag_compact_<nano>"),
+        (r"cpa-ag-compact-v1:[A-Za-z0-9_-]+", "cpa-ag-compact-v1:<capsule>"),
+        (r#""(created_at|completed_at|created)":1[0-9]{9}"#, r#""$1":<unix>"#),
+    ];
+    rules.iter().fold(text.to_owned(), |text, (pattern, with)| {
+        regex::Regex::new(pattern)
+            .unwrap()
+            .replace_all(&text, *with)
+            .into_owned()
+    })
+}
+
+/// The recorded upstream request: request line target, headers and JSON body.
+fn recorded_request(s: &Value) -> (String, Vec<(String, String)>, Value) {
+    let wire = s["request"].as_str().unwrap();
+    let (head, body) = wire.split_once("\r\n\r\n").unwrap();
+    let mut lines = head.lines();
+    let target = lines.next().unwrap().split(' ').nth(1).unwrap().to_owned();
+    let headers = lines
+        .filter_map(|l| l.split_once(": "))
+        .filter(|(n, _)| !["Host", "Content-Length", "Accept-Encoding"].contains(n))
+        .map(|(n, v)| (n.to_owned(), normalize(v)))
+        .collect();
+    (target, headers, serde_json::from_str(&normalize(body)).unwrap())
+}
+
+fn assert_request(name: &str, captured: &Captured, s: &Value) {
+    let (target, headers, body) = recorded_request(s);
+    assert_eq!(captured.method, "POST", "{name}");
+    assert_eq!(captured.path, target, "{name}: request target");
+    for (header, value) in headers {
+        assert_eq!(captured.header(&header).map(normalize), Some(value), "{name}: {header}");
+    }
+    let sent: Value = serde_json::from_str(&normalize(&String::from_utf8_lossy(&captured.body))).unwrap();
+    assert_eq!(sent, body, "{name}: request body");
+}
+
+fn assert_usage(name: &str, published: &Published, s: &Value) {
+    let want = |key: &str| s["usage"][key].as_u64().unwrap();
+    let Some(got) = usage(published) else {
+        assert_eq!(want("total_tokens"), 0, "{name}: the upstream reported usage");
+        return;
+    };
+    let count = |key: &str| got[key].as_u64().unwrap_or(0);
+    assert_eq!(count("input_tokens"), want("input_tokens"), "{name}: input in {got}");
+    assert_eq!(
+        count("output_tokens"),
+        want("output_tokens") + want("reasoning_tokens"),
+        "{name}: output in {got}"
+    );
+    // A protocol without a total (Anthropic) leaves the canonical total derived.
+    let derived = |key: &str| got["derived"].as_array().is_some_and(|d| d.iter().any(|k| k == key));
+    if !derived("total_tokens") {
+        assert_eq!(count("total_tokens"), want("total_tokens"), "{name}: total in {got}");
+    }
+    assert_eq!(
+        count("cache_read_tokens"),
+        want("cached_tokens"),
+        "{name}: cache read in {got}"
+    );
+    if got.get("reasoning_tokens").is_some() {
+        assert_eq!(
+            count("reasoning_tokens"),
+            want("reasoning_tokens"),
+            "{name}: reasoning in {got}"
+        );
+    }
+}
+
+/// Every JSON string under one of `keys` in `text`, which holds JSON documents and SSE `data:`
+/// lines.
+pub(super) fn strings(text: &str, keys: &[&str]) -> Vec<String> {
+    fn walk(value: &Value, keys: &[&str], out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (k, v) in map {
+                    match v {
+                        Value::String(s) if keys.contains(&k.as_str()) && !s.is_empty() => out.push(s.clone()),
+                        _ => walk(v, keys, out),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|v| walk(v, keys, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let documents = std::iter::once(text).chain(text.lines().filter_map(|l| l.strip_prefix("data:")));
+    for document in documents {
+        if let Ok(value) = serde_json::from_str::<Value>(document.trim()) {
+            walk(&value, keys, &mut out);
+        }
+    }
+    out
+}
+
+/// The client receives every signature CLIProxyAPI gave it and every text the upstream sent.
+fn assert_client_output(name: &str, delivered: &str, s: &Value) {
+    let mut recorded = s["output"].as_str().unwrap_or_default().to_owned();
+    for chunk in s["chunks"].as_array().into_iter().flatten() {
+        recorded.push('\n');
+        recorded.push_str(chunk.as_str().unwrap());
+    }
+    let delivered = &normalize(delivered);
+    // Ruling 68: a Claude model's signature reaches the client as the upstream sent it, where
+    // CLIProxyAPI decodes it; Gemini models keep CLIProxyAPI's carriers.
+    let signatures = if s["model"].as_str().unwrap().contains("claude") {
+        strings(s["upstream"]["body"].as_str().unwrap(), &["thoughtSignature"])
+    } else {
+        strings(&recorded, &["signature", "encrypted_content", "thoughtSignature"])
+    };
+    for signature in signatures {
+        let signature = normalize(&signature);
+        assert!(
+            delivered.contains(&signature),
+            "{name}: signature {signature} missing from {delivered}"
+        );
+    }
+    for text in strings(s["upstream"]["body"].as_str().unwrap(), &["text"]) {
+        if !recorded.contains(&text) {
+            continue;
+        }
+        assert!(
+            delivered.contains(&text) || delivered.contains(&serde_json::to_string(&text).unwrap()[1..]),
+            "{name}: text {text:?} missing from {delivered}"
+        );
+    }
+}
+
+/// Runs one recorded scenario and compares every observable with the recording.
+async fn replay(s: &Value) {
+    let name = s["name"].as_str().unwrap();
+    let streams = Streams::new();
+    let run = run(&streams, s).await;
+    match s["request"].is_null() {
+        true => assert!(run.captured.is_empty(), "{name}: CLIProxyAPI sent nothing upstream"),
+        false => assert_request(name, run.captured.first().expect("one upstream request"), s),
+    }
+    if let Some(want) = s["error"].as_object() {
+        // A refusal before the answer fails the attempt; one after it ends the producer.
+        let error = match run.started {
+            Err(error) => error,
+            Ok(started) => produce(&streams, started)
+                .await
+                .0
+                .expect_err("the upstream failure ends the answer"),
+        };
+        // Go's status 0 is an error without a status code (a scanner error); a Rust error
+        // always carries one, so only the message is compared.
+        let status = want["status"].as_u64().unwrap();
+        if status != 0 {
+            assert_eq!(error.status as u64, status, "{name}: status");
+        }
+        assert_eq!(
+            normalize(&String::from_utf8_lossy(&error.body)),
+            normalize(want["message"].as_str().unwrap()),
+            "{name}: body"
+        );
+        let retry = want.get("retry_after_ms").and_then(Value::as_u64);
+        assert_eq!(
+            error.retry_after.map(|d| d.as_millis() as u64),
+            retry,
+            "{name}: retry after"
+        );
+        return;
+    }
+    let Run {
+        started,
+        client,
+        operation,
+        streaming,
+        ..
+    } = run;
+    let started = started.unwrap_or_else(|e| panic!("{name}: {} {}", e.status, String::from_utf8_lossy(&e.body)));
+    let (outcome, published, mut owner) = produce(&streams, started).await;
+    outcome.unwrap_or_else(|e| panic!("{name}: {}", String::from_utf8_lossy(&e.body)));
+    assert_eq!(published.terminal, Some(Terminal::Done), "{name}");
+    if operation == Operation::Generate {
+        assert_usage(name, &published, s);
+    }
+    let delivered = delivered(&streams, &mut owner, client, operation, streaming);
+    assert_client_output(name, &delivered, s);
+}
+
+/// Recorded exchanges the contract path answers differently, with the reason. Each must
+/// still differ from its recording, so an entry cannot outlive its difference.
+const DEVIATIONS: &[(&str, &str)] = &[
+    (
+        "gemini_function_response_roles",
+        "the Gemini request codec refuses the request at the fence (Schema); D2 keeps it on the old arm",
+    ),
+    (
+        "gemini_function_response_name_match",
+        "the Gemini request codec refuses the request at the fence (Schema); D2 keeps it on the old arm",
+    ),
+    (
+        "trailing_thought_plain_summary",
+        "the Gemini request codec refuses the request at the fence (Schema); D2 keeps it on the old arm",
+    ),
+    (
+        "trailing_thought_with_call",
+        "the Gemini request codec drops `thought: true` from a function-call part",
+    ),
+    (
+        "image_model_execute",
+        "the canonical stream decodes inline media, and the recorded image data `iVBOR` is not base64",
+    ),
+    (
+        "gemini_stream_alt",
+        "with `alt` on a stream the Antigravity steps answer in JSON framing, which the Gemini \
+         response ingress (SSE) does not read; D2 keeps such requests on the old arm",
+    ),
+    (
+        "go_stream_empty_gemini",
+        "an empty answer ends the attempt at the response ingress; the old server called it \
+         `empty_stream`, and D2 maps it to an attempt failure",
+    ),
+    (
+        "go_stream_empty_openai",
+        "an empty answer ends the attempt at the response ingress; the old server called it \
+         `empty_stream`, and D2 maps it to an attempt failure",
+    ),
+    (
+        "stream_split_payload_gemini",
+        "the Antigravity steps forward the joined payload with its line breaks, which is not one \
+         SSE event for the Gemini response ingress",
+    ),
+    (
+        "replay_after_completed_gemini",
+        "the Gemini response ingress refuses a chunk after the finish reason, which CLIProxyAPI forwards",
+    ),
+    (
+        "replay_apply_patch_failure_at_terminal",
+        "the attempt fails with the same 502, but the Responses ingress reports its own message",
+    ),
+    (
+        "stream_split_payload_claude",
+        "the canonical stream accounts the usage the upstream reported (contract §8); CLIProxyAPI \
+         recorded none",
+    ),
+    (
+        "go_stream_no_finish_reason_gemini",
+        "the canonical stream accounts the usage the upstream reported (contract §8); CLIProxyAPI \
+         recorded none",
+    ),
+    (
+        "stream_client_drop_mid_read",
+        "a client disconnect does not stop the producer (Settled), so the short upstream body \
+         fails the attempt where CLIProxyAPI stopped at the drop",
+    ),
+    (
+        "stream_client_drop_after_terminal",
+        "a client disconnect does not stop the producer (Settled), so the short upstream body \
+         fails the attempt where CLIProxyAPI stopped at the drop",
+    ),
+    (
+        "stream_client_drop_after_terminal_claude",
+        "a client disconnect does not stop the producer (Settled), so the short upstream body \
+         fails the attempt where CLIProxyAPI stopped at the drop",
+    ),
+    (
+        "replay_drop_before_terminal",
+        "a client disconnect does not stop the producer (Settled), so the short upstream body \
+         fails the attempt where CLIProxyAPI stopped at the drop",
+    ),
+    (
+        "replay_drop_after_terminal",
+        "a client disconnect does not stop the producer (Settled), so the short upstream body \
+         fails the attempt where CLIProxyAPI stopped at the drop",
+    ),
+];
+
+/// Recorded exchanges this harness cannot drive, with the old-path test that replays them.
+const NOT_REPLAYED: &[(&str, &str)] = &[
+    (
+        "execute_in_short_cooldown",
+        "needs the cooldown an earlier scenario opened on one executor under a pinned clock \
+         (test-only `cooldown_now`); antigravity::tests::go_reference_scenarios",
+    ),
+    (
+        "credits_flag_without_config",
+        "needs the cooldown an earlier scenario opened on one executor under a pinned clock \
+         (test-only `cooldown_now`); antigravity::tests::go_reference_scenarios",
+    ),
+    (
+        "claude_web_search_grounding",
+        "a scripted multi-request upstream with grounding redirects; \
+         antigravity::tests::web_search_grounding_matches_go",
+    ),
+    (
+        "compaction_alt_stream_rejected",
+        "no contract request expresses a streamed compact: the Responses codec refuses `stream` \
+         on compact at the fence; antigravity::tests::go_reference_scenarios",
+    ),
+    (
+        "count_429",
+        "no contract request expresses a Chat token count: the Chat codec refuses it \
+         (Unsupported); antigravity::tests::go_reference_scenarios",
+    ),
+    (
+        "go_stream_interactions",
+        "the contract has no Interactions ingress, so D2 keeps Interactions on the old arm; \
+         antigravity::tests::go_reference_scenarios",
+    ),
+];
+
+/// The text a panic carried.
+fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .unwrap_or_default()
+}
+
+/// Every recorded CLIProxyAPI exchange, run through the selector's Antigravity arm in
+/// recording order: the upstream request, the refusal or the canonical usage, and what the
+/// client receives. This covers every client protocol, credits, refusals, token counts,
+/// compaction (ruling 70) and the replay ledger's turns (ruling 69).
+#[tokio::test]
+async fn every_recorded_exchange_matches_cliproxyapi() {
+    let (mut failures, mut deviated) = (Vec::new(), 0);
+    for s in recorded() {
+        let name = s["name"].as_str().unwrap().to_owned();
+        if NOT_REPLAYED.iter().any(|(n, _)| *n == name) {
+            continue;
+        }
+        let outcome = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(replay(&s)))
+            .await
+            .map_err(panic_text);
+        match (DEVIATIONS.iter().any(|(n, _)| *n == name), outcome) {
+            (false, Ok(())) => {}
+            (false, Err(e)) => failures.push(format!("{name}: {e}")),
+            (true, Ok(())) => failures.push(format!("{name}: matches its recording; remove it from DEVIATIONS")),
+            (true, Err(_)) => deviated += 1,
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} exchanges differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    assert_eq!(
+        deviated,
+        DEVIATIONS.len(),
+        "every DEVIATIONS entry names a recorded exchange"
+    );
+    let names: Vec<Value> = recorded().into_iter().map(|s| s["name"].clone()).collect();
+    for (name, _) in NOT_REPLAYED {
+        assert!(
+            names.contains(&Value::from(*name)),
+            "NOT_REPLAYED names no recorded exchange: {name}"
+        );
+    }
+}

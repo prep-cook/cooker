@@ -1,17 +1,17 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/audio_codec.rs
 #[allow(dead_code, reason = "shared mapped codec harness")]
 mod semantic;
 
 use std::{sync::Arc, task::Poll, time::Duration};
 
-use ck_stream::{Read, ScratchLease};
-use ck_translate::{
-    audio::{self, Decoder, Destination, Egress, Ingress},
-    codec::{
-        Error, ResponseEgress, ResponseIngress,
-        document::Value,
-        event::{Direction, Emitter, Identity, Kind, LocalId, Scope},
-    },
+use ck_provider::codec::audio::{Decoder, Destination, Ingress};
+use ck_provider::codec::{
+    Error, ResponseEgress, ResponseIngress,
+    document::Value,
+    event::{Direction, Emitter, Identity, Kind, LocalId, Scope},
 };
+use ck_stream::{Read, ScratchLease};
+use ck_translate::audio::Egress;
 use semantic::Mapped;
 use serde_json::json;
 
@@ -71,7 +71,7 @@ fn speech_requests_preserve_fields_and_project_current_values() {
             let mut doc = decoder.finish(&mut mapped.writer).unwrap();
             // OpenAI has no `output_format`; that refusal is a row of the rejection table.
             if wire.get("output_format").is_none() {
-                let encoded = audio::encode(&mut mapped.writer, &doc, Destination::OpenAi).unwrap();
+                let encoded = ck_provider::codec::audio::encode(&mut mapped.writer, &doc, Destination::OpenAi).unwrap();
                 assert_eq!(
                     serde_json::from_slice::<serde_json::Value>(&bytes(&encoded)).unwrap(),
                     wire
@@ -81,13 +81,15 @@ fn speech_requests_preserve_fields_and_project_current_values() {
             let params = doc.required(x, "provider_parameters").unwrap();
             let audio = doc.required(params, "audio").unwrap();
             if wire.get("instructions").is_some() {
-                let error = audio::encode(&mut mapped.writer, &doc, Destination::Xai).err().unwrap();
+                let error = ck_provider::codec::audio::encode(&mut mapped.writer, &doc, Destination::Xai)
+                    .err()
+                    .unwrap();
                 assert_eq!(error.status(), 400);
                 assert!(matches!(error.error, Error::Unsupported));
                 doc.remove(audio, "instructions").unwrap();
             }
             doc.set(doc.root(), "text", Value::Text("Edited")).unwrap();
-            let projected = audio::encode(&mut mapped.writer, &doc, Destination::Xai).unwrap();
+            let projected = ck_provider::codec::audio::encode(&mut mapped.writer, &doc, Destination::Xai).unwrap();
             let projected: serde_json::Value = serde_json::from_slice(&bytes(&projected)).unwrap();
             assert_eq!(projected, expected);
             assert!(
@@ -98,95 +100,106 @@ fn speech_requests_preserve_fields_and_project_current_values() {
     }
 }
 
+const VALID_SPEECH_REQUEST: &[u8] = br#"{"model":"tts-1","input":"hello","voice":"alloy"}"#;
+const SPEECH_REQUEST_CASES: &[(&[u8], u64, Destination, u16)] = &[
+    (
+        VALID_SPEECH_REQUEST,
+        VALID_SPEECH_REQUEST.len() as u64 - 1,
+        Destination::OpenAi,
+        413,
+    ),
+    (
+        VALID_SPEECH_REQUEST,
+        VALID_SPEECH_REQUEST.len() as u64,
+        Destination::OpenAi,
+        200,
+    ),
+    (
+        br#"{"model":"m","input":"x","voice":"nova","instructions":"quiet"}"#,
+        1024,
+        Destination::Xai,
+        400,
+    ),
+    (
+        br#"{"model":"m","input":"x","voice":"nova","stream_format":"sse"}"#,
+        1024,
+        Destination::OpenAi,
+        400,
+    ),
+    (
+        br#"{"model":"m","input":"x","voice":"nova","response_format":"opus"}"#,
+        1024,
+        Destination::Xai,
+        400,
+    ),
+    (
+        br#"{"model":"m","input":"x","voice":"nova","output_format":{"codec":"wav"}}"#,
+        1024,
+        Destination::OpenAi,
+        400,
+    ),
+    (
+        br#"{"model":"m","input":"x","voice":"nova","output_format":{"codec":"flac"}}"#,
+        1024,
+        Destination::Xai,
+        400,
+    ),
+    (
+        br#"{"model":"m","input":"x","voice":"nova","output_format":{"codec":"WAV"}}"#,
+        1024,
+        Destination::Xai,
+        400,
+    ),
+    (
+        br#"{"model":"m","input":"x","voice":"nova","response_format":"opus","output_format":{"codec":"wav"}}"#,
+        1024,
+        Destination::Xai,
+        400,
+    ),
+    (
+        br#"{"model":"m","input":"x","voice":"nova","response_format":"mp3","output_format":{"codec":"wav"}}"#,
+        1024,
+        Destination::OpenAi,
+        400,
+    ),
+    (
+        br#"{"model":"m","input":"x","voice":"nova","output_format":{"codec":"wav","future":{"a":1}}}"#,
+        1024,
+        Destination::Xai,
+        400,
+    ),
+    (
+        br#"{"model":"m","input":"x","voice":"nova","output_format":{"codec":"wav","sample_rate":0}}"#,
+        1024,
+        Destination::Xai,
+        400,
+    ),
+    (
+        br#"{"model":"m","input":"x","voice":"nova","output_format":{"codec":"mp3","bit_rate":-1}}"#,
+        1024,
+        Destination::Xai,
+        400,
+    ),
+    (
+        br#"{"model":"m","input":"x","voice":"nova","speed":null}"#,
+        1024,
+        Destination::OpenAi,
+        400,
+    ),
+    (
+        br#"{"model":"m","input":"x","voice":"nova","input":"y"}"#,
+        1024,
+        Destination::OpenAi,
+        400,
+    ),
+    (br#"{"model":"m","input":"x"}"#, 1024, Destination::OpenAi, 400),
+    (b"{", 1024, Destination::OpenAi, 400),
+    (b"{\"model\":\"\xff\"}", 1024, Destination::OpenAi, 400),
+];
+
 #[test]
 fn speech_request_rejections_never_send_an_upstream_body() {
-    let valid = br#"{"model":"tts-1","input":"hello","voice":"alloy"}"#;
-    let cases: &[(&[u8], u64, Destination, u16)] = &[
-        (valid, valid.len() as u64 - 1, Destination::OpenAi, 413),
-        (valid, valid.len() as u64, Destination::OpenAi, 200),
-        (
-            br#"{"model":"m","input":"x","voice":"nova","instructions":"quiet"}"#,
-            1024,
-            Destination::Xai,
-            400,
-        ),
-        (
-            br#"{"model":"m","input":"x","voice":"nova","stream_format":"sse"}"#,
-            1024,
-            Destination::OpenAi,
-            400,
-        ),
-        (
-            br#"{"model":"m","input":"x","voice":"nova","response_format":"opus"}"#,
-            1024,
-            Destination::Xai,
-            400,
-        ),
-        (
-            br#"{"model":"m","input":"x","voice":"nova","output_format":{"codec":"wav"}}"#,
-            1024,
-            Destination::OpenAi,
-            400,
-        ),
-        (
-            br#"{"model":"m","input":"x","voice":"nova","output_format":{"codec":"flac"}}"#,
-            1024,
-            Destination::Xai,
-            400,
-        ),
-        (
-            br#"{"model":"m","input":"x","voice":"nova","output_format":{"codec":"WAV"}}"#,
-            1024,
-            Destination::Xai,
-            400,
-        ),
-        (
-            br#"{"model":"m","input":"x","voice":"nova","response_format":"opus","output_format":{"codec":"wav"}}"#,
-            1024,
-            Destination::Xai,
-            400,
-        ),
-        (
-            br#"{"model":"m","input":"x","voice":"nova","response_format":"mp3","output_format":{"codec":"wav"}}"#,
-            1024,
-            Destination::OpenAi,
-            400,
-        ),
-        (
-            br#"{"model":"m","input":"x","voice":"nova","output_format":{"codec":"wav","future":{"a":1}}}"#,
-            1024,
-            Destination::Xai,
-            400,
-        ),
-        (
-            br#"{"model":"m","input":"x","voice":"nova","output_format":{"codec":"wav","sample_rate":0}}"#,
-            1024,
-            Destination::Xai,
-            400,
-        ),
-        (
-            br#"{"model":"m","input":"x","voice":"nova","output_format":{"codec":"mp3","bit_rate":-1}}"#,
-            1024,
-            Destination::Xai,
-            400,
-        ),
-        (
-            br#"{"model":"m","input":"x","voice":"nova","speed":null}"#,
-            1024,
-            Destination::OpenAi,
-            400,
-        ),
-        (
-            br#"{"model":"m","input":"x","voice":"nova","input":"y"}"#,
-            1024,
-            Destination::OpenAi,
-            400,
-        ),
-        (br#"{"model":"m","input":"x"}"#, 1024, Destination::OpenAi, 400),
-        (b"{", 1024, Destination::OpenAi, 400),
-        (b"{\"model\":\"\xff\"}", 1024, Destination::OpenAi, 400),
-    ];
-    for &(raw, limit, destination, expected) in cases {
+    for &(raw, limit, destination, expected) in SPEECH_REQUEST_CASES {
         for chunk in [1, raw.len()] {
             let mut mapped = Mapped::new();
             let mut sends = Vec::new();
@@ -196,9 +209,9 @@ fn speech_request_rejections_never_send_an_upstream_body() {
                     decoder.advance(&mut mapped.writer, part)?;
                 }
                 let doc = decoder.finish(&mut mapped.writer)?;
-                let body = audio::encode(&mut mapped.writer, &doc, destination)?;
+                let body = ck_provider::codec::audio::encode(&mut mapped.writer, &doc, destination)?;
                 sends.push(bytes(&body));
-                Ok::<_, audio::RequestFailure>(())
+                Ok::<_, ck_provider::codec::audio::RequestFailure>(())
             })();
             assert_eq!(result.err().map_or(200, |error| error.status()), expected, "{raw:?}");
             if expected == 200 {

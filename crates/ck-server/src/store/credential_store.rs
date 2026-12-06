@@ -1,3 +1,7 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/store/credential_store.rs. Changed:
+// the cooldown records and their `Backend` trait are ck-utils' `cooldown` (lane L2f), the
+// credential document locks are ck-provider's `codex_siwc_bind` and `sha256` is the runtime
+// credential store's.
 //! Raw credential source documents in the config database. The private, stable
 //! working directory is a cache for existing provider file protocols; only
 //! SQLite is durable, and these rows never enter config revisions or exports.
@@ -10,7 +14,7 @@ use std::time::SystemTime;
 use anyhow::{Context as _, bail};
 
 use crate::store::config_store::{ConfigStore, State};
-use crate::store::cooldown_store::{Backend, Record};
+use ck_utils::cooldown::{Backend, Record};
 
 pub struct CredentialDb {
     store: Arc<ConfigStore>,
@@ -57,7 +61,7 @@ impl CredentialDb {
             dir: PathBuf::from(dir),
         });
         private_dir(&db.dir)?;
-        let _init = ck_exec::codex_siwc_bind::lock_file(&db.dir.join(".initialize")).map_err(anyhow::Error::msg)?;
+        let _init = ck_provider::codex_siwc_bind::lock_file(&db.dir.join(".initialize")).map_err(anyhow::Error::msg)?;
         db.materialize()?;
         Ok(db)
     }
@@ -124,7 +128,12 @@ impl CredentialDb {
         current
             .documents
             .iter()
-            .map(|(name, doc)| Ok((self.path(name)?, Some(crate::runtime::state::sha256(&doc.bytes)))))
+            .map(|(name, doc)| {
+                Ok((
+                    self.path(name)?,
+                    Some(crate::runtime::credential_store::sha256(&doc.bytes)),
+                ))
+            })
             .collect()
     }
 
@@ -163,7 +172,7 @@ impl CredentialDb {
                 let hash = current
                     .documents
                     .get(&self.name(path)?)
-                    .map(|doc| crate::runtime::state::sha256(&doc.bytes));
+                    .map(|doc| crate::runtime::credential_store::sha256(&doc.bytes));
                 Ok((path.clone(), hash))
             })
             .collect::<anyhow::Result<std::collections::BTreeMap<_, _>>>()?;
@@ -222,8 +231,8 @@ impl CredentialDb {
     }
 
     /// Synthesizes all canonical documents through the same parser as legacy file scans.
-    pub fn scan(&self, config: &ck_core::config::Config) -> anyhow::Result<ck_core::config::credentials::AuthScan> {
-        Ok(ck_core::config::credentials::scan_documents(config, self.documents()?))
+    pub fn scan(&self, config: &ck_config::Config) -> anyhow::Result<ck_provider::credentials::AuthScan> {
+        Ok(ck_provider::credentials::scan_documents(config, self.documents()?))
     }
 
     /// Commits before any caller may publish the new credential. The owner gate
@@ -325,11 +334,11 @@ impl CredentialDb {
             .map(|name| self.path(name))
             .collect::<anyhow::Result<Vec<_>>>()?;
         for path in &paths {
-            let lock = ck_exec::codex_siwc_bind::open_lock_file(path).map_err(anyhow::Error::msg)?;
-            if !ck_exec::codex_siwc_bind::try_lock(&lock).map_err(anyhow::Error::msg)? {
+            let lock = ck_provider::codex_siwc_bind::open_lock_file(path).map_err(anyhow::Error::msg)?;
+            if !ck_provider::codex_siwc_bind::try_lock(&lock).map_err(anyhow::Error::msg)? {
                 return Ok(Some(path.clone()));
             }
-            ck_exec::codex_siwc_bind::unlock(&lock).map_err(anyhow::Error::msg)?;
+            ck_provider::codex_siwc_bind::unlock(&lock).map_err(anyhow::Error::msg)?;
         }
         for path in &paths {
             self.restore_from(&current, path)?;
@@ -365,7 +374,7 @@ impl CredentialCommand<'_> {
             self.grant
                 && self
                     .read(path)?
-                    .is_some_and(|bytes| crate::runtime::state::sha256(&bytes) == expected),
+                    .is_some_and(|bytes| crate::runtime::credential_store::sha256(&bytes) == expected),
             "completed grant source changed"
         );
         self.preservation_source = Some(path.to_owned());
@@ -768,7 +777,7 @@ mod tests {
 
     #[test]
     fn consumed_grant_survives_a_checkpoint_error_and_merges_the_next_result() {
-        use crate::testing::installation_effects::{self, Stage};
+        use ck_utils::config_db::installation::{self as installation_effects, Stage};
         let root = directory();
         let store = Arc::new(crate::testing::config_store(&root.join("cooker.db")).unwrap());
         store.import_yaml("server: {port: 8317}\n", "test", "initial").unwrap();
@@ -1080,7 +1089,7 @@ mod tests {
                 .unwrap()
                 .credentials
                 .iter()
-                .map(|c| (c.id.clone(), ck_core::config::credentials::auth_index(c)))
+                .map(|c| (c.id.clone(), ck_provider::credentials::auth_index(c)))
                 .collect::<Vec<_>>()
         };
         let before = identities(&db);

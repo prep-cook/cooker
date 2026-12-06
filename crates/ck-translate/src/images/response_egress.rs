@@ -1,6 +1,7 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/images/response_egress.rs
 use ck_stream::{Lease, ScratchLease, Writer};
 
-use crate::{
+use ck_provider::{
     boundary,
     codec::{
         Error, ResponseEgress, Result,
@@ -52,7 +53,7 @@ pub struct Dropped {
 type DropHook = Box<dyn FnMut(Dropped) + Send>;
 
 struct Open {
-    id: crate::codec::event::LocalId,
+    id: ck_provider::codec::event::LocalId,
     start: Document,
     chunks: Table<Text>,
     ended: bool,
@@ -437,9 +438,9 @@ impl Egress {
                 continue;
             }
             let pointer = doc.required(entry, "pointer")?;
-            let name = crate::codec::provenance::leaf(doc.chars(pointer)?)?;
+            let name = ck_provider::codec::provenance::leaf(doc.chars(pointer)?)?;
             sep(e, first)?;
-            crate::codec::provenance::write_segment(name, e)?;
+            ck_provider::codec::provenance::write_segment(name, e)?;
             e.bytes(b":")?;
             doc.write(doc.required(entry, "value")?, e)?;
         }

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-stream/tests/allocation_handles.rs
 //! Allocation handles (`Writer::allocator`): egress and resume allocate on a stream whose
 //! producer finished, and an allocation handle never publishes.
 

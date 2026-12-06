@@ -47,7 +47,7 @@ pub enum Msg {
     None,
     AuthConnect(Result<Object, String>),
     Dashboard(dashboard::Data),
-    ConfigData(Result<Object, String>),
+    ConfigData(Result<(Object, u64), String>),
     ConfigUpdate {
         path: String,
         value: serde_json::Value,
@@ -69,7 +69,6 @@ enum Event {
     Term(TermEvent),
     Msg(Msg),
     /// SIGTERM (Unix; Windows has only the console's Ctrl+C).
-    #[cfg_attr(not(unix), allow(dead_code))]
     Quit,
     /// SIGINT (Ctrl+C itself is a key while the terminal is raw).
     Interrupted,
@@ -160,34 +159,18 @@ impl Drop for Workers {
 
 /// Bubble Tea's signal handling: SIGTERM quits, SIGINT interrupts (`ErrInterrupted`).
 /// The handlers are installed by [`signals`] before the terminal changes.
-#[cfg(unix)]
 type Signals = (tokio::signal::unix::Signal, tokio::signal::unix::Signal);
-#[cfg(not(unix))]
-type Signals = ();
 
-#[cfg(unix)]
 fn signals() -> io::Result<Signals> {
     use tokio::signal::unix::{SignalKind, signal};
     Ok((signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?))
 }
 
-#[cfg(not(unix))]
-fn signals() -> io::Result<Signals> {
-    Ok(())
-}
-
-#[cfg(unix)]
 async fn signal(mut signals: Signals) -> Event {
     tokio::select! {
         _ = signals.0.recv() => Event::Quit,
         _ = signals.1.recv() => Event::Interrupted,
     }
-}
-
-#[cfg(not(unix))]
-async fn signal(_: Signals) -> Event {
-    let _ = tokio::signal::ctrl_c().await;
-    Event::Interrupted
 }
 
 /// Go `RunWithBaseURL`: runs the TUI against `base_url` on the alternate screen of
@@ -203,40 +186,13 @@ pub fn run<W: Write + Send + 'static>(
     let runtime = tokio::runtime::Handle::current();
     let mut app = app::App::new(base_url, secret, hook);
     // Unit outside Unix, where Ctrl+C needs no handler set up in advance.
-    #[cfg_attr(not(unix), allow(clippy::let_unit_value))]
     let handlers = {
         let _context = runtime.enter();
         signals()?
     };
     let mut screen = Screen::enter(out)?;
     let (tx, rx) = mpsc::channel::<Event>();
-    let signals = {
-        let tx = tx.clone();
-        runtime.spawn(async move {
-            let _ = tx.send(signal(handlers).await);
-        })
-    };
-    let stop = Arc::new(AtomicBool::new(false));
-    let reader = {
-        let (tx, stop) = (tx.clone(), stop.clone());
-        Some(std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                match event::poll(Duration::from_millis(100)) {
-                    Ok(true) => match event::read() {
-                        Ok(ev) => {
-                            if tx.send(Event::Term(ev)).is_err() {
-                                break;
-                            }
-                        }
-                        Err(_) => break,
-                    },
-                    Ok(false) => {}
-                    Err(_) => break,
-                }
-            }
-        }))
-    };
-    let workers = Workers { signals, stop, reader };
+    let workers = start_workers(&runtime, handlers, &tx);
     let spawn = |cmds: Vec<Cmd>| {
         for c in cmds {
             let tx = tx.clone();
@@ -286,6 +242,36 @@ pub fn run<W: Write + Send + 'static>(
     drop(workers);
     drop(screen);
     result
+}
+
+fn start_workers(runtime: &tokio::runtime::Handle, handlers: Signals, tx: &mpsc::Sender<Event>) -> Workers {
+    let signals = {
+        let tx = tx.clone();
+        runtime.spawn(async move {
+            let _ = tx.send(signal(handlers).await);
+        })
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let (tx, stop) = (tx.clone(), stop.clone());
+        Some(std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                match event::poll(Duration::from_millis(100)) {
+                    Ok(true) => match event::read() {
+                        Ok(ev) => {
+                            if tx.send(Event::Term(ev)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    },
+                    Ok(false) => {}
+                    Err(_) => break,
+                }
+            }
+        }))
+    };
+    Workers { signals, stop, reader }
 }
 
 /// Go's standalone readiness check: up to 30 `GET /config` tries, 100 ms apart and

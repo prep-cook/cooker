@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/tests/chat_codec.rs
 #[path = "semantic/bindings.rs"]
 mod bindings;
 #[path = "semantic/budget.rs"]
@@ -55,11 +56,12 @@ mod terminal;
 #[path = "semantic/usage.rs"]
 mod usage;
 
-use ck_translate::codec::{
+use ck_provider::codec::{
     self, Operation, RequestEgress, RequestIngress,
-    chat::request::{ChatCapability, Egress, Ingress},
+    chat::request::{ChatCapability, Egress},
     event::{Direction, Identity, LocalId},
 };
+use ck_translate::chat::request::Ingress;
 use semantic::Mapped;
 
 fn identity(direction: Direction) -> Identity {
@@ -150,7 +152,7 @@ fn response_with_usage(
     )
     .unwrap();
     let mut reader = mapped.store.reader(mapped.writer.id(), 0).unwrap();
-    let mut egress = codec::chat::egress::Egress::new(
+    let mut egress = ck_translate::chat::egress::Egress::new(
         &mut mapped.writer,
         identity(Direction::Response),
         Operation::Generate,

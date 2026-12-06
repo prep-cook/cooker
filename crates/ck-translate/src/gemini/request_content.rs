@@ -1,7 +1,10 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/gemini/request_content.rs (client side; the
+// upstream side and the grammar both sides share stay in `ck_provider::codec::gemini::request_content`)
 use super::Table;
 use super::request::names::json_names;
 use super::request::{capture, preserve};
-use crate::codec::{
+pub(crate) use ck_provider::codec::gemini::request_content::*;
+use ck_provider::codec::{
     Error, Result,
     document::{Document, Name, Text, Value},
     media::{self, Encoding, Registry},
@@ -65,7 +68,7 @@ pub(super) fn normalize(
     }
     Ok(())
 }
-/// Where a part sits: its message, the message's content array, its order entry and indexes.
+
 #[derive(Clone, Copy)]
 struct Place {
     message: usize,
@@ -74,7 +77,7 @@ struct Place {
     message_index: u64,
     index: u64,
 }
-/// Canonical part member names; a wire member of the same name is kept as an original.
+
 const CANONICAL_PART: &[&str] = &[
     "type",
     "source",
@@ -88,7 +91,7 @@ const CANONICAL_PART: &[&str] = &[
     "arguments_format",
     "function",
 ];
-/// Moves one native part to its canonical home: a tool call, a tool result or a content part.
+
 fn normalize_part(owner: &mut Writer, doc: &mut Document, part: usize, place: Place, calls: &mut Calls) -> Result<()> {
     const PAYLOADS: [&str; 7] = [
         "text",
@@ -161,7 +164,7 @@ fn normalize_part(owner: &mut Writer, doc: &mut Document, part: usize, place: Pl
         doc.append(part, value)
     }
 }
-/// Binds a part's signature into `x_ck.replay` at the part's own message and block index.
+
 fn replay(doc: &mut Document, part: usize, signature: usize, place: Place) -> Result<()> {
     super::string(doc, signature)?;
     let x = doc.required(doc.root(), "x_ck")?;
@@ -182,6 +185,7 @@ fn replay(doc: &mut Document, part: usize, signature: usize, place: Place) -> Re
     doc.set(source, "protocol", Value::Text("gemini"))?;
     doc.bind_origin(binding, part, Some("signature"))
 }
+
 fn tool_call(doc: &mut Document, part: usize, call: usize, place: Place, turn: &mut Calls) -> Result<()> {
     let calls = match doc.member(place.message, "tool_calls")? {
         Some(n) => n,
@@ -210,6 +214,7 @@ fn tool_call(doc: &mut Document, part: usize, call: usize, place: Place, turn: &
     doc.set(place.entry, "kind", Value::Text("call"))?;
     Ok(())
 }
+
 fn tool_result(doc: &mut Document, part: usize, result: usize, place: Place, calls: &mut Calls) -> Result<()> {
     doc.append(place.content, part)?;
     doc.set(part, "type", Value::Text("tool_result"))?;
@@ -230,16 +235,14 @@ fn tool_result(doc: &mut Document, part: usize, result: usize, place: Place, cal
     doc.set(place.entry, "kind", Value::Text("result"))?;
     Ok(())
 }
-/// The calls of the latest model turn, for function responses that omit the call id. Gemini
-/// answers a turn's calls in order, so a response takes the first unanswered call of its name.
-/// Calls sort by a keyed hash of their name: a lookup is a binary search, and the answered
-/// calls of a run stay its prefix, which `taken` skips, so matching stays O(n log n).
+
 pub(super) struct Calls {
     turn: Option<usize>,
     entries: Table<Call>,
     sorted: bool,
     hasher: RandomState,
 }
+
 #[derive(Clone, Copy)]
 struct Call {
     key: u64,
@@ -249,6 +252,7 @@ struct Call {
     /// On the first call of a run: how many leading calls of the run are answered.
     taken: usize,
 }
+
 impl Calls {
     pub(super) fn new(owner: &mut Writer) -> Result<Self> {
         Ok(Self {
@@ -312,6 +316,7 @@ impl Calls {
         Ok(None)
     }
 }
+
 fn media_part(owner: &mut Writer, doc: &mut Document, part: usize, data: usize, inline: bool) -> Result<()> {
     json_names(doc, data, &["mimeType", "fileUri"])?;
     let mime = doc.member(data, "mimeType")?;
@@ -344,8 +349,7 @@ fn media_part(owner: &mut Writer, doc: &mut Document, part: usize, data: usize, 
     timing(doc, part)?;
     capture(owner, doc, part, &["type", "source", "mime", "timing"], None)
 }
-/// Adds the canonical `timing` for `videoMetadata` offsets. The native object stays an
-/// original, so a Gemini destination gets its offsets, under their JSON names, and `fps` back.
+
 fn timing(doc: &mut Document, part: usize) -> Result<()> {
     let Some(metadata) = doc.member(part, "videoMetadata")? else {
         return Ok(());
@@ -373,8 +377,7 @@ fn timing(doc: &mut Document, part: usize) -> Result<()> {
     doc.set(timing, "unit", Value::Text("seconds"))?;
     Ok(())
 }
-/// A protobuf Duration spelled `<seconds>s` without escapes, as a JSON number over the same
-/// input bytes. Any other spelling (negative, leading zero, escaped) has no number.
+
 fn seconds(doc: &Document, node: usize) -> Result<Option<Value>> {
     let Value::String(text) = doc.node(node)?.value else {
         return Ok(None);
@@ -412,22 +415,7 @@ fn seconds(doc: &Document, node: usize) -> Result<Option<Value>> {
         },
     })))
 }
-pub(super) fn modality(doc: &Document, mime: usize) -> Result<&'static str> {
-    for (prefix, kind) in [("image/", "image"), ("audio/", "audio"), ("video/", "video")] {
-        let mut chars = doc.chars(mime)?;
-        let mut matches = true;
-        for c in prefix.chars() {
-            if chars.next_scalar()? != Some(c) {
-                matches = false;
-                break;
-            }
-        }
-        if matches {
-            return Ok(kind);
-        }
-    }
-    Ok("document")
-}
+
 pub(super) fn register(doc: &mut Document, media: &mut Registry) -> Result<()> {
     let messages = doc.required(doc.root(), "messages")?;
     let mut message = doc.node(messages)?.first;

@@ -1,3 +1,4 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-server/src/management/api/auth_files.rs
 //! Credential management, ported from Go's auth-file handlers
 //! (internal/api/handlers/management/auth_files*.go, quota.go `ResetQuota`,
 //! model_definitions.go). Response maps follow gin: `gin.H` keys are sorted.
@@ -15,15 +16,19 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path as UrlPath, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use ck_core::config::credentials;
-use ck_core::credential::{Credential, MetadataPatch, Source};
-use ck_wire::gostr::GoStr;
-use ck_wire::json::GoValue;
+use ck_provider::credential::{Credential, MetadataPatch, Source};
+use ck_provider::credentials;
+use ck_provider::gostr::GoStr;
+use ck_provider::json::GoValue;
 use serde_json::{Map, Value, json};
 
 use super::{Management, json as respond, multipart};
-use crate::runtime::state::{Commit, PatchError};
+use crate::runtime::credential_store::{Commit, PatchError};
 use crate::{http::body_limit::FirstJson, store::config_store};
+
+mod pagination;
+
+use pagination::paginated_files;
 
 /// `url.ParseQuery` pairs in order: names and values decoded, malformed pairs skipped.
 pub(super) struct Query(Vec<(String, String)>);
@@ -130,7 +135,7 @@ fn quota_observation(state: &Management, c: &Credential) -> Value {
         "codex" => state.rt.executors.codex.quota().snapshot(&c.id),
         "claude" => state.rt.executors.claude.quota().snapshot(&c.id),
         // Devin's credential snapshot comes from its status refresh.
-        ck_exec::devin::PROVIDER => state.rt.executors.devices.devin.quota(&c.id),
+        ck_provider::devin::PROVIDER => state.rt.executors.devices.devin.quota(&c.id),
         _ => None,
     };
     match snapshot {
@@ -165,7 +170,7 @@ fn model_quota_observations(state: &Management, c: &Credential) -> Map<String, V
     }
 }
 
-fn observation(s: &ck_exec::codex_quota::Snapshot) -> Value {
+fn observation(s: &ck_provider::codex_quota::Snapshot) -> Value {
     json!({"observed_at": local(s.observed_at), "signals": s.signals})
 }
 
@@ -350,7 +355,7 @@ fn expiry_from(meta: &Map<String, Value>) -> Option<SystemTime> {
 }
 
 /// Go `newCooldownView` over the scheduler's cooldown state.
-fn cooldown_view(cd: &crate::scheduling::scheduler::CooldownState) -> Value {
+fn cooldown_view(cd: &ck_quota::upstream::CooldownState) -> Value {
     let retry_at = SystemTime::now() + cd.remaining;
     let seconds = cd.remaining.as_secs() + u64::from(cd.remaining.subsec_nanos() > 0);
     let credential_quota = cd.model.is_empty() && cd.quota;
@@ -399,9 +404,9 @@ fn cooldown_view(cd: &crate::scheduling::scheduler::CooldownState) -> Value {
     Value::Object(view)
 }
 
-pub(super) fn recent_requests(activity: &crate::runtime::state::CredentialActivity) -> Value {
+pub(super) fn recent_requests(activity: &crate::runtime::credential_store::CredentialActivity) -> Value {
     use chrono::TimeZone;
-    let span = crate::runtime::state::RECENT_BUCKET_SECONDS;
+    let span = crate::runtime::credential_store::RECENT_BUCKET_SECONDS;
     let now = chrono::Utc::now().timestamp() / span;
     Value::Array(
         (0..20)
@@ -468,7 +473,7 @@ fn note_disabled(state: &Management, id: &str, disabled: Option<bool>) {
 
 /// Go `Auth.AuthKind`: `oauth`, `apikey` or unknown.
 pub(super) fn auth_kind(c: &Credential) -> Option<&'static str> {
-    ck_core::registry::dynamic::auth_kind(c)
+    ck_provider::registry::dynamic::auth_kind(c)
 }
 
 fn int_value(v: &Value) -> Option<i64> {
@@ -494,7 +499,7 @@ fn entry(state: &Management, c: &Credential, v8: bool) -> Option<BTreeMap<&'stat
     }
     let store = state.rt.store();
     let now = SystemTime::now();
-    let cooldowns = store.cooldowns(&c.id);
+    let cooldowns = state.rt.cooldowns(&c.id);
     let expired = access_token_expiry(c).is_some_and(|t| t <= now);
     // An ended bounded window (next check due) does not block the credential.
     let credential_cooldown = cooldowns
@@ -561,14 +566,14 @@ fn entry(state: &Management, c: &Credential, v8: bool) -> Option<BTreeMap<&'stat
     if let Some(project) = meta_str(c, "project_id").map(str::trim).filter(|p| !p.is_empty()) {
         e.insert("project_id", project.into());
     }
-    let (account_type, account) = ck_core::registry::dynamic::account_info(c);
+    let (account_type, account) = ck_provider::registry::dynamic::account_info(c);
     if !account_type.is_empty() {
         e.insert("account_type", account_type.into());
     }
     if !account.is_empty() {
         // An API-key credential's account is the key itself; reveal goes through export.
         let account = if account_type == "api_key" {
-            crate::store::config_store::resources::SECRET.into()
+            ck_config::resources::SECRET.into()
         } else {
             account
         };
@@ -698,7 +703,7 @@ fn entry(state: &Management, c: &Credential, v8: bool) -> Option<BTreeMap<&'stat
     }
     e.insert(
         "cooldowns",
-        Value::Array(store.cooldowns(&c.id).iter().map(cooldown_view).collect()),
+        Value::Array(state.rt.cooldowns(&c.id).iter().map(cooldown_view).collect()),
     );
     if v8 {
         super::siwc::summary(c, &mut e);
@@ -733,14 +738,42 @@ pub(crate) async fn list(State(state): State<Arc<Management>>, uri: Uri, RawQuer
         q.first("auth_index").trim().to_owned(),
     );
     let observed = go_time(chrono::Utc::now());
-    let all = state.rt.store().snapshot();
+    let store = state.rt.store();
+    let include_delete_version = q.first("include_delete_version") == "true";
+    let (all, digests) = if include_delete_version {
+        store.snapshot_with_source_digests()
+    } else {
+        (store.snapshot(), Default::default())
+    };
+    let managed_dir = include_delete_version.then(|| store.credential_backend().auth_dir());
+    let list_entry = |c: &Credential| {
+        let mut row = entry(&state, c, v8)?;
+        if let (Some(dir), Some(path), Some(digest)) = (&managed_dir, path_of(c), digests.get(&c.revision))
+            && path.parent() == Some(dir.as_path())
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(managed_name)
+        {
+            row.insert(
+                "delete_version",
+                digest
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+                    .into(),
+            );
+        }
+        Some(entry_value(row))
+    };
+
     // Forget runtime-only credentials whose relay session ended.
     state
         .runtime_seen
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .retain(|id, _| all.iter().any(|c| runtime_only(c) && c.id == *id));
-    let mut matching: Vec<Arc<Credential>> = all
+    let matching: Vec<Arc<Credential>> = all
         .into_iter()
         .filter(|c| name.is_empty() || c.id.trim() == name || file_name(c).as_deref() == Some(name.as_str()))
         .filter(|c| index.is_empty() || credentials::auth_index(c) == index)
@@ -748,7 +781,7 @@ pub(crate) async fn list(State(state): State<Arc<Management>>, uri: Uri, RawQuer
     if !paginated {
         let mut files: Vec<(String, Value)> = matching
             .iter()
-            .filter_map(|c| entry(&state, c, v8).map(|e| (list_name(c), entry_value(e))))
+            .filter_map(|c| list_entry(c).map(|row| (list_name(c), row)))
             .collect();
         files.sort_by_key(|(n, _)| n.go_lower());
         return reply_ordered(
@@ -759,33 +792,7 @@ pub(crate) async fn list(State(state): State<Arc<Management>>, uri: Uri, RawQuer
             ],
         );
     }
-    // Paginated listings count only listable credentials (Go `isAuthFileListable`).
-    matching.retain(|c| path_of(c).is_some_and(|p| p.exists() || !c.disabled) || (runtime_only(c) && !c.disabled));
-    matching.sort_by(|a, b| {
-        let (na, nb) = (list_name(a), list_name(b));
-        na.go_lower()
-            .cmp(&nb.go_lower())
-            .then_with(|| na.cmp(&nb))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    let total = matching.len();
-    let start = ((page - 1).saturating_mul(page_size)).min(total);
-    let end = (start + page_size).min(total);
-    let files: Vec<Value> = matching[start..end]
-        .iter()
-        .filter_map(|c| entry(&state, c, v8).map(entry_value))
-        .collect();
-    reply_ordered(
-        StatusCode::OK,
-        [
-            ("observed_at", observed.into()),
-            ("files", Value::Array(files)),
-            ("total", total.into()),
-            ("page", page.into()),
-            ("page_size", page_size.into()),
-            ("has_more", (end < total).into()),
-        ],
-    )
+    paginated_files(matching, page, page_size, observed, list_entry)
 }
 
 // ---------------------------------------------------------------------------
@@ -1166,8 +1173,8 @@ fn delete_names(q: &Query, body: &[u8]) -> Result<Vec<String>, &'static str> {
 /// leaves the durable set intact.
 fn delete_lock(path: &Path) -> Result<std::fs::File, (StatusCode, String)> {
     let io = |e| (StatusCode::INTERNAL_SERVER_ERROR, e);
-    let file = ck_exec::codex_siwc_bind::open_lock_file(path).map_err(io)?;
-    if !ck_exec::codex_siwc_bind::try_lock(&file).map_err(io)? {
+    let file = ck_provider::codex_siwc_bind::open_lock_file(path).map_err(io)?;
+    if !ck_provider::codex_siwc_bind::try_lock(&file).map_err(io)? {
         return Err((
             StatusCode::CONFLICT,
             "credential refresh in progress; retry deletion".into(),
@@ -1446,8 +1453,8 @@ fn toggle_config_key(
     let edited = state.edit_document(disk, "credentials-api", &message, |doc| -> Result<(), Option<String>> {
         // Locate the key in the document being edited, which may be newer than the
         // published config (another process committed since the last poll).
-        let json = serde_json::to_value(ck_core::config::AsJson(doc.value())).map_err(|e| Some(e.to_string()))?;
-        let resources = crate::store::config_store::resources::split(&json, &[]).map_err(|e| Some(e.to_string()))?;
+        let json = serde_json::to_value(ck_config::AsJson(doc.value())).map_err(|e| Some(e.to_string()))?;
+        let resources = ck_config::resources::split(&json, &[]).map_err(|e| Some(e.to_string()))?;
         let (current, _) = config_store::resources::config(&resources).map_err(|e| Some(e.to_string()))?;
         let Some(credentials::KeyLocation {
             family,
@@ -1951,8 +1958,8 @@ impl CodexLock {
             return Ok(());
         }
         self.0 = None;
-        let file = ck_exec::codex_siwc_bind::open_lock_file(path).map_err(PatchError::Io)?;
-        if !ck_exec::codex_siwc_bind::try_lock(&file).map_err(PatchError::Io)? {
+        let file = ck_provider::codex_siwc_bind::open_lock_file(path).map_err(PatchError::Io)?;
+        if !ck_provider::codex_siwc_bind::try_lock(&file).map_err(PatchError::Io)? {
             return Err(PatchError::LockBusy(path.to_owned()));
         }
         self.0 = Some((path.to_owned(), file));
@@ -2152,7 +2159,8 @@ fn go_value(
     unproven: &mut Vec<Vec<String>>,
 ) -> GoValue {
     let float = |text: &str| {
-        ck_wire::json::json_float(ck_wire::json::parse_float(text.as_bytes())).unwrap_or_else(|| text.to_owned())
+        ck_provider::json::json_float(ck_provider::json::parse_float(text.as_bytes()))
+            .unwrap_or_else(|| text.to_owned())
     };
     match v {
         Value::Null => GoValue::Null,
@@ -2200,7 +2208,7 @@ fn go_value(
 /// Go `jsonEqual` (sdk/auth/filestore.go): documents compared as `json.Unmarshal`
 /// decodes them, numbers as float64, so `0` equals `-0`.
 fn go_json_equal(a: &GoValue, b: &GoValue) -> bool {
-    let num = |n: &str| ck_wire::json::parse_float(n.as_bytes());
+    let num = |n: &str| ck_provider::json::parse_float(n.as_bytes());
     match (a, b) {
         (GoValue::Number(x), GoValue::Number(y)) => num(x) == num(y),
         (GoValue::Object(x), GoValue::Object(y)) => {
@@ -2313,17 +2321,10 @@ fn commit_bytes(
     let Some(path) = path_of(target).map(Path::to_path_buf) else {
         return Err(PatchError::ConfigBacked);
     };
-    // Synthesized as the auth-folder scan sees the file.
     let cfg = state.rt.config();
-    let scanned = path
-        .file_name()
-        .map_or_else(|| path.clone(), |name| cfg.auth_dir.join(name));
-    let (next, fallback) = match credentials::from_file(&cfg, &cfg.auth_dir, &scanned, &commit.bytes) {
+    let (next, fallback) = match credentials::from_file(&cfg, &cfg.auth_dir, &path, &commit.bytes) {
         Ok(Some(c)) => (Some(c), false),
-        Ok(None) => (
-            credentials::upload_fallback(&cfg.auth_dir, &scanned, &commit.bytes),
-            true,
-        ),
+        Ok(None) => (credentials::upload_fallback(&cfg.auth_dir, &path, &commit.bytes), true),
         Err(e) => return Err(PatchError::Io(e)),
     };
     let kept = next.is_some();
@@ -2341,9 +2342,8 @@ fn commit_bytes(
     }
     let mut fallbacks = state.fallbacks.lock().unwrap_or_else(PoisonError::into_inner);
     fallbacks.remove(&path);
-    fallbacks.remove(&scanned);
     if fallback && kept {
-        fallbacks.insert(scanned);
+        fallbacks.insert(path);
     }
     state.credential_changes.notify_one();
     Ok(())
@@ -2406,10 +2406,10 @@ fn merge_headers(meta: &mut Map<String, Value>, value: &Value) -> bool {
 // Models, cooldowns, refresh
 
 /// A model as Go's `registry.ModelInfo` decodes and encodes it
-/// ([`ck_core::registry::go_model_json`]). Catalog refreshes refuse a catalog Go's
+/// ([`ck_provider::registry::go_model_json`]). Catalog refreshes refuse a catalog Go's
 /// decode refuses, and registered models are typed, so nothing is dropped here.
 fn go_model_info(raw: &Map<String, Value>) -> Option<Value> {
-    ck_core::registry::go_model_json(raw).ok()
+    ck_provider::registry::go_model_json(raw).ok()
 }
 
 /// Go `GetStaticModelDefinitions`: the built-in catalog for `channel`, else the models
@@ -2422,7 +2422,7 @@ pub(crate) async fn model_definitions(
     if channel.is_empty() {
         return fail(StatusCode::BAD_REQUEST, "channel is required");
     }
-    let models = match ck_core::registry::dynamic::static_definitions(&channel) {
+    let models = match ck_provider::registry::dynamic::static_definitions(&channel) {
         Some(models) if !models.is_empty() => models.iter().filter_map(|m| go_model_info(&m.raw)).collect(),
         _ => dynamic_definitions(&state, &channel),
     };
@@ -2456,12 +2456,12 @@ fn dynamic_definitions(state: &Management, channel: &str) -> Vec<Value> {
 /// `GetAuthFileModels`.
 fn models_for(state: &Management, c: &Credential) -> Vec<Value> {
     let cfg = state.rt.config();
-    let aliases = crate::scheduling::registry::global_aliases(&cfg);
+    let aliases = ck_provider::registry::dynamic::global_aliases(&cfg);
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     let mut seen = std::collections::HashSet::new();
-    crate::scheduling::registry::models_for(&cfg, &aliases, c, now)
+    ck_provider::registry::dynamic::models_for(&cfg, &aliases, c, now)
         .into_iter()
         .filter(|m| !m.id.is_empty() && seen.insert(m.id.clone()))
         .map(|m| {
@@ -2609,7 +2609,7 @@ pub(crate) async fn refresh(
                         // Go `authHasRefreshCredential`'s SIWC clause; Codex only until the
                         // Claude replay, as in `Executors::has_refresh_credential`.
                         || c.provider == "codex"
-                            && ck_exec::codex_siwc::refresh_due(c, chrono::Utc::now()).is_some())
+                            && ck_provider::codex_siwc::refresh_due(c, chrono::Utc::now()).is_some())
             })
             .collect();
         let mut results = Vec::with_capacity(targets.len());
@@ -2674,17 +2674,17 @@ mod tests {
         cfg.auth_dir = dir.clone();
         let mut scan = credentials::scan_auth_dir(&cfg);
         edit(&mut scan.credentials);
-        let rt = Arc::new(crate::testing::runtime(
+        let rt = crate::testing::management_runtime(
             cfg.clone(),
             scan.credentials,
-            ck_exec::Executors {
-                claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
+            ck_provider::executors::Executors {
+                claude: ck_provider::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
                 codex: Default::default(),
                 devices: Default::default(),
                 openai: Default::default(),
                 google: Default::default(),
             },
-        ));
+        );
         let materialized = rt.config().auth_dir.clone();
         let read = scan
             .read
@@ -2713,18 +2713,18 @@ mod tests {
         let mut cfg = config.load().unwrap().config;
         cfg.auth_dir = db.auth_dir();
         let scan = credentials::scan_auth_dir(&cfg);
-        let rt = Arc::new(crate::testing::runtime_with_db(
+        let rt = crate::testing::management_runtime_with_db(
             cfg,
             scan.credentials,
-            ck_exec::Executors {
-                claude: ck_exec::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
+            ck_provider::executors::Executors {
+                claude: ck_provider::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
                 codex: Default::default(),
                 devices: Default::default(),
                 openai: Default::default(),
                 google: Default::default(),
             },
             db.clone(),
-        ));
+        );
         (Management::new(rt, config), db, root)
     }
 
@@ -2921,7 +2921,7 @@ mod tests {
     async fn sqlite_deletion_conflicts_with_inflight_refresh_without_losing_documents() {
         let (state, db, root) = sqlite_management();
         let path = db.auth_dir().join("a.json");
-        let held = ck_exec::codex_siwc_bind::lock_file(&path).unwrap();
+        let held = ck_provider::codex_siwc_bind::lock_file(&path).unwrap();
         let before = db.read(&path).unwrap().unwrap();
         assert_eq!(delete_one(&state, "a.json", true).unwrap_err().0, StatusCode::CONFLICT);
         assert_eq!(db.read(&path).unwrap().unwrap(), before);
@@ -3030,6 +3030,7 @@ mod tests {
     /// clearing an absent flag changes nothing Go compares.
     #[tokio::test]
     async fn a_use_siwc_edit_go_cannot_parse_leaves_a_refresh_in_flight_alone() {
+        use crate::runtime::credential_store::{RefreshFence, refresh::commit_refresh};
         let body = r#"{"type":"pp","access_token":"q","refresh_token":"r"}"#;
         let (state, dir) = management("use-siwc-number", &[("a.json", body)]);
         let store = state.rt.store();
@@ -3048,9 +3049,9 @@ mod tests {
         let mut patch = MetadataPatch::default();
         patch.set.insert("access_token".into(), "p2".into());
         patch.set.insert("refresh_token".into(), "r2".into());
-        let fence = crate::runtime::state::RefreshFence { registered };
-        let committed = crate::runtime::state::commit_refresh(store, "a.json", &current, fence, &patch).unwrap();
-        assert_eq!(committed.metadata["refresh_token"], "r2", "the refresh commits");
+        let fence = RefreshFence { registered };
+        let committed = commit_refresh(store, "a.json", &current, fence, &patch).unwrap();
+        assert!(committed.credential().metadata["refresh_token"] == "r2");
         let on_disk: Value = serde_json::from_slice(&std::fs::read(dir.join("a.json")).unwrap()).unwrap();
         assert_eq!(on_disk["refresh_token"], "r2");
         assert_eq!(
@@ -3100,10 +3101,10 @@ mod tests {
             )],
         );
         let path = dir.join("codex.json");
-        let lock = ck_exec::codex_siwc_bind::lock_file(&path).unwrap();
+        let lock = ck_provider::codex_siwc_bind::lock_file(&path).unwrap();
         let body = Bytes::from(r#"{"name":"codex.json","priority":7}"#);
         let save = tokio::spawn(fields(State(state.clone()), Ok(FirstJson(body))));
-        crate::runtime::state::tests::lock_waited(&path).await;
+        crate::runtime::credential_store::refresh::lock_waited(&path).await;
         assert!(state.disk.try_lock().is_ok(), "the waiting save does not hold disk");
         assert!(!save.is_finished(), "the save waits for the lock");
         // The other process's refresh, under its lock.
@@ -3137,11 +3138,13 @@ mod tests {
         let original = r#"{"type":"codex","access_token":"A","disabled":false}"#;
         let (state, dir) = management("codex-lock-stop", &[("codex.json", original)]);
         let path = dir.join("codex.json");
-        let held = ck_exec::codex_siwc_bind::lock_file(&path).unwrap();
+        let held = ck_provider::codex_siwc_bind::lock_file(&path).unwrap();
         let body = Bytes::from(r#"{"name":"codex.json","disabled":true}"#);
         let save = tokio::spawn(status(State(state.clone()), Ok(FirstJson(body))));
-        crate::runtime::state::tests::lock_waited(&path).await;
-        state.rt.shutdown_codex_refreshes().await;
+        crate::runtime::credential_store::refresh::lock_waited(&path).await;
+        state.rt.begin_credential_shutdown();
+        state.rt.codex_refreshes.tasks.close();
+        state.rt.codex_refreshes.tasks.wait().await;
         let saved = tokio::time::timeout(std::time::Duration::from_secs(5), save)
             .await
             .expect("the save stops waiting")
@@ -3164,14 +3167,14 @@ mod tests {
     async fn a_codex_upload_waits_for_the_credential_lock() {
         let (state, dir) = management("codex-upload-lock", &[]);
         let path = dir.join("up-codex.json");
-        let held = ck_exec::codex_siwc_bind::lock_file(&path).unwrap();
+        let held = ck_provider::codex_siwc_bind::lock_file(&path).unwrap();
         let sent = br#"{"type":"codex","access_token":"a1","refresh_token":"r1","priority":7}"#;
         let data = sent.to_vec();
         let upload = tokio::spawn({
             let state = state.clone();
             async move { store(&state, move |s, l| store_file(s, "up-codex.json", &data, true, l)).await }
         });
-        crate::runtime::state::tests::lock_waited(&path).await;
+        crate::runtime::credential_store::refresh::lock_waited(&path).await;
         assert!(state.disk.try_lock().is_ok(), "the waiting upload does not hold disk");
         assert!(!path.exists(), "the upload waits before writing its document");
         state

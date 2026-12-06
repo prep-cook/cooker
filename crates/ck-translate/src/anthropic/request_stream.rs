@@ -1,5 +1,6 @@
+// Source: prep-cook/cooker 546ca49d crates/ck-translate/src/anthropic/request_stream.rs
 use super::*;
-use crate::codec::{document::Text, media::Encoding, source::Span};
+use ck_provider::codec::{document::Text, media::Encoding, source::Span};
 
 /// Longest time a decoded fragment may wait in scratch before publication.
 const FLUSH_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
@@ -182,7 +183,7 @@ impl Ingress {
                 end: scanned.validated_end,
             },
         )?;
-        let mut chunk = [0; crate::codec::DATA_CHUNK_BYTES];
+        let mut chunk = [0; ck_provider::codec::DATA_CHUNK_BYTES];
         let mut used = 0;
         while let Some(c) = chars.next_scalar()? {
             pending.decoder.push(c, |bytes| {
