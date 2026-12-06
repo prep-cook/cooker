@@ -54,27 +54,7 @@ pub fn check(view: RequestView<'_>, destination: &str, foreign_opaque: bool) -> 
     {
         return Err(Error::Unsupported);
     }
-    for unsupported in [
-        "seed",
-        "stop",
-        "logit_bias",
-        "frequency_penalty",
-        "presence_penalty",
-        "modalities",
-        "audio",
-    ] {
-        if doc.member(root, unsupported)?.is_some() {
-            return Err(Error::Unsupported);
-        }
-    }
-    // Chat `logprobs` would map to `include: ["message.output_text.logprobs"]`, but nothing
-    // translates the returned log probabilities back, so a request for them is refused rather
-    // than dropped. `false` and null ask for the default, which egress leaves unwritten.
-    if let Some(n) = doc.member(root, "logprobs")?
-        && !matches!(doc.node(n)?.value, Value::Null | Value::Bool(false))
-    {
-        return Err(Error::Unsupported);
-    }
+    check_unsupported_controls(doc, root)?;
     if let Some(choice) = doc.member(root, "tool_choice")?
         && matches!(doc.node(choice)?.value, Value::Object)
         && let Some(allowed) = doc.member(choice, "allowed_tools")?
@@ -112,6 +92,32 @@ pub fn check(view: RequestView<'_>, destination: &str, foreign_opaque: bool) -> 
     }
     Ok(())
 }
+
+fn check_unsupported_controls(doc: &Document, root: usize) -> Result<()> {
+    for unsupported in [
+        "seed",
+        "stop",
+        "logit_bias",
+        "frequency_penalty",
+        "presence_penalty",
+        "modalities",
+        "audio",
+    ] {
+        if doc.member(root, unsupported)?.is_some() {
+            return Err(Error::Unsupported);
+        }
+    }
+    // Chat `logprobs` would map to `include: ["message.output_text.logprobs"]`, but nothing
+    // translates the returned log probabilities back, so a request for them is refused rather
+    // than dropped. `false` and null ask for the default, which egress leaves unwritten.
+    if let Some(n) = doc.member(root, "logprobs")?
+        && !matches!(doc.node(n)?.value, Value::Null | Value::Bool(false))
+    {
+        return Err(Error::Unsupported);
+    }
+    Ok(())
+}
+
 /// Gemini JSON mode and function declarations, which egress writes in JSON Schema. A native
 /// tool group, such as `googleSearch`, has no Responses form.
 fn gemini_controls(doc: &Document) -> Result<()> {

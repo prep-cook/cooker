@@ -262,12 +262,24 @@ impl State {
             )?;
             return Ok(());
         };
+        self.dispatch(owner, &doc, source, event, class)
+    }
+
+    fn dispatch(
+        &mut self,
+        owner: &mut Writer,
+        doc: &Document,
+        source: &Source,
+        event: &sse::Event,
+        class: Class,
+    ) -> Result<()> {
+        let root = doc.root();
         match class {
             Class::Failure | Class::ExplicitError if self.classified => {
                 // The executor's error ends the response either way; the failed response's
                 // identity and usage are kept when they decode.
                 if let Some(response) = doc.member(root, "response")?
-                    && let Err(Error::Storage(error)) = self.publish_failed(owner, &doc, response)
+                    && let Err(Error::Storage(error)) = self.publish_failed(owner, doc, response)
                 {
                     return Err(Error::Storage(error));
                 }
@@ -276,7 +288,7 @@ impl State {
                 Ok(())
             }
             Class::Failure | Class::ExplicitError => match doc.member(root, "response")? {
-                Some(response) => self.fail(owner, &doc, response),
+                Some(response) => self.fail(owner, doc, response),
                 None => {
                     self.upstream_error(owner)?;
                     if matches!(class, Class::ExplicitError) {
@@ -285,10 +297,10 @@ impl State {
                     Ok(())
                 }
             },
-            Class::Terminal { completed } => self.terminal(owner, &doc, source, event, completed),
+            Class::Terminal { completed } => self.terminal(owner, doc, source, event, completed),
             Class::Lifecycle(name) => {
                 let response = doc.required(root, "response")?;
-                self.lifecycle(owner, &doc, response)?;
+                self.lifecycle(owner, doc, response)?;
                 // Lifecycle fields the terminal snapshot may omit; egress merges the later values
                 // over them, and replays the transition its source event names.
                 let skip = self.lifecycle_exclusions();
@@ -298,7 +310,7 @@ impl State {
                     Scope::default(),
                     |e| {
                         e.bytes(b",\"name\":\"responses.response\",\"format\":\"json\",\"value\":")?;
-                        object(&doc, response, skip, e)
+                        object(doc, response, skip, e)
                     },
                     |e| {
                         e.bytes(b",\"source\":{\"protocol\":\"responses\",\"event\":")?;
@@ -306,14 +318,14 @@ impl State {
                         e.bytes(b"}")
                     },
                 )?;
-                self.unknown(owner, &doc, &["type", "response"], source, event)
+                self.unknown(owner, doc, &["type", "response"], source, event)
             }
             _ => {
                 if self.base.is_none() {
                     self.start(owner, None)?;
                 }
-                self.item_event(owner, &doc, class)?;
-                self.unknown(owner, &doc, CONSUMED, source, event)
+                self.item_event(owner, doc, class)?;
+                self.unknown(owner, doc, CONSUMED, source, event)
             }
         }
     }
