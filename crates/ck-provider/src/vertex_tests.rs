@@ -15,6 +15,9 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 
 use super::*;
 
+#[path = "vertex_tests/credentials.rs"]
+mod credentials;
+
 const FIXTURE: &str = include_str!("../tests/fixtures/vertex_go.json");
 
 /// `vertex_go.json` with the API-key scenarios recorded again (or added) at v8.0.35.
@@ -214,6 +217,189 @@ fn recorded_iat(s: &Value) -> Option<i64> {
     serde_json::from_slice::<Value>(&claims).ok()?["iat"].as_i64()
 }
 
+type CollectedError = Option<(u16, String)>;
+type CollectedResponse = (Option<String>, Vec<u8>, CollectedError, bool);
+
+/// Executes one request and collects its response, stream error and mid-stream state.
+async fn execute_and_collect(
+    executor: &VertexExecutor,
+    cred: &Credential,
+    req: ExecRequest,
+    cfg: &Config,
+    cancel_when_idle: bool,
+) -> CollectedResponse {
+    let mut output = None;
+    let mut streamed = Vec::new();
+    let mut error = None;
+    let mut mid_stream = false;
+    match executor.execute(cred, req, cfg).await {
+        Err(e) => error = Some((e.status, String::from_utf8_lossy(&e.body).into_owned())),
+        Ok(response) => match response.body {
+            ResponseBody::Buffered(bytes) => output = Some(String::from_utf8(bytes.to_vec()).unwrap()),
+            ResponseBody::Stream(mut stream) => {
+                mid_stream = true;
+                loop {
+                    // `cancel_when_idle`: the client goes away once nothing arrives.
+                    let next = if cancel_when_idle {
+                        match tokio::time::timeout(std::time::Duration::from_millis(200), stream.next()).await {
+                            Ok(next) => next,
+                            Err(_) => break,
+                        }
+                    } else {
+                        stream.next().await
+                    };
+                    match next {
+                        Some(Ok(bytes)) => streamed.extend_from_slice(&bytes),
+                        Some(Err(e)) => error = Some((e.status, String::from_utf8_lossy(&e.body).into_owned())),
+                        None => break,
+                    }
+                }
+            }
+        },
+    }
+    (output, streamed, error, mid_stream)
+}
+
+fn check_response(
+    name: &str,
+    s: &Value,
+    (client, alt): (Format, bool),
+    (output, streamed, error, mid_stream): CollectedResponse,
+    (imagen_id, created, call_ids): (&regex::Regex, &regex::Regex, &regex::Regex),
+) {
+    // A Go error without a status code is answered 500 by Go's handler. Mid-stream
+    // (a scanner error after the status line) no status reaches the client, so only
+    // the message is compared.
+    let want_error = s["error"].as_object().map(|e| {
+        let status = e["status"].as_u64().unwrap() as u16;
+        (
+            if status == 0 { 500 } else { status },
+            e["message"].as_str().unwrap().to_owned(),
+        )
+    });
+    // A statusless Rust error is rendered 500 too.
+    let error = error.map(|(status, message)| (if status == 0 { 500 } else { status }, message));
+    let error = error.map(|(status, message)| match want_error {
+        Some((500, _)) if mid_stream && s["error"]["status"] == 0 => (500, message),
+        _ => (status, message),
+    });
+    assert_eq!(error, want_error, "{name}: error");
+    let norm = |t: &str| {
+        let t = imagen_id.replace_all(t, r#""responseId":"imagen-<nanos>""#);
+        let t = created.replace_all(&t, r#""created_at":<unix>$1"#);
+        call_ids.replace_all(&t, "call_<nanos>_<n>").into_owned()
+    };
+    assert_eq!(
+        output.as_deref().map(norm),
+        s["output"].as_str().map(norm),
+        "{name}: output"
+    );
+    let want_stream =
+        crate::gemini::tests::client_bytes(client, alt, s["chunks"].as_array().map_or(&[][..], Vec::as_slice));
+    assert_eq!(
+        norm(&String::from_utf8_lossy(&streamed)),
+        norm(&String::from_utf8_lossy(&want_stream)),
+        "{name}: stream"
+    );
+}
+
+fn check_requests(
+    name: &str,
+    s: &Value,
+    plain: &Capture,
+    proxy: &Capture,
+    cred: &Credential,
+    reports: &crate::gemini::tests::UsageReports,
+) -> Vec<String> {
+    let mut got: Vec<String> = Vec::new();
+    for capture in [plain, proxy] {
+        for raw in capture.requests.lock().unwrap().iter() {
+            got.push(
+                String::from_utf8(raw.clone())
+                    .unwrap()
+                    .replace(&plain.addr, "UPSTREAM")
+                    .replace(&proxy.addr, "PROXY"),
+            );
+        }
+    }
+    let want: Vec<String> = s["requests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let raw = r.as_str().unwrap();
+            if raw.contains("\r\nX-Goog-Api-Key:") || matches!(auth_for(cred), Ok(Auth::ApiKey { .. })) {
+                crate::openai_compat_usage::api_key_wire(raw)
+            } else {
+                raw.to_owned()
+            }
+        })
+        .collect();
+    assert_eq!(got, want, "{name}: upstream requests");
+    reports.check(s);
+    // The record's identity (recorded since d9451cb6): the Vertex executor and the
+    // requested base model unless the attempt was handed to another executor.
+    if let Some(executor_type) = s["usage"]["executor_type"].as_str() {
+        let base = crate::thinking::parse_suffix(s["model"].as_str().unwrap()).model_name;
+        let identity = reports
+            .delegated
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| ("GeminiVertexExecutor".into(), base));
+        let want = (
+            executor_type.to_owned(),
+            s["usage"]["model"].as_str().unwrap().to_owned(),
+        );
+        assert_eq!(identity, want, "{name}: usage identity");
+    }
+    want
+}
+
+/// Checks every captured model attempt and returns the events not consumed by them.
+fn check_captured_attempts(
+    name: &str,
+    s: &Value,
+    want: &[String],
+    captures: &crate::gemini::tests::Captures,
+) -> std::collections::VecDeque<crate::gemini::tests::Captured> {
+    // Every model request is captured with its reply; the token exchange is not
+    // (Go logs only the executor's own request).
+    let mut events: std::collections::VecDeque<_> = captures.events().into();
+    let replies = s["replies"].as_array().cloned().unwrap_or_default();
+    for (i, wire) in want.iter().enumerate() {
+        let target = wire.split(' ').nth(1).unwrap_or_default();
+        if target.split('?').next().unwrap_or_default().ends_with("/token") {
+            continue;
+        }
+        // Go AccountInfo: config keys are API-key accounts, file credentials OAuth ones
+        // named by their email. The endpoints/openapi route sends the key as a bearer.
+        let key_value = wire
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("X-Goog-Api-Key: ")
+                    .or_else(|| l.strip_prefix("Authorization: Bearer "))
+            })
+            .unwrap_or_default();
+        let email = s["metadata"]["email"].as_str().unwrap_or_default();
+        let account = if s["config_auth"].as_i64().unwrap() >= 0 {
+            ("api_key", key_value)
+        } else {
+            ("oauth", email)
+        };
+        crate::gemini::tests::check_attempt(
+            name,
+            &mut events,
+            wire,
+            replies.get(i),
+            s["op"] == "stream",
+            "vertex",
+            Some(account),
+        );
+    }
+    events
+}
+
 #[tokio::test]
 async fn go_reference_scenarios() {
     let scenarios = fixture()["scenarios"].as_array().unwrap();
@@ -256,268 +442,15 @@ async fn go_reference_scenarios() {
         let captures = std::sync::Arc::new(crate::gemini::tests::Captures::default());
         req.usage = reports.sink().with_capture(captures.sink());
         let (client, alt) = (req.response_format, req.alt.as_deref().is_some_and(|a| !a.is_empty()));
-        let mut output = None;
-        let mut streamed = Vec::new();
-        let mut error = None;
-        let mut mid_stream = false;
-        match executor.execute(&cred, req, &cfg).await {
-            Err(e) => error = Some((e.status, String::from_utf8_lossy(&e.body).into_owned())),
-            Ok(response) => match response.body {
-                ResponseBody::Buffered(bytes) => output = Some(String::from_utf8(bytes.to_vec()).unwrap()),
-                ResponseBody::Stream(mut stream) => {
-                    mid_stream = true;
-                    loop {
-                        // `cancel_when_idle`: the client goes away once nothing arrives.
-                        let next = if s["cancel_when_idle"] == true {
-                            match tokio::time::timeout(std::time::Duration::from_millis(200), stream.next()).await {
-                                Ok(next) => next,
-                                Err(_) => break,
-                            }
-                        } else {
-                            stream.next().await
-                        };
-                        match next {
-                            Some(Ok(bytes)) => streamed.extend_from_slice(&bytes),
-                            Some(Err(e)) => error = Some((e.status, String::from_utf8_lossy(&e.body).into_owned())),
-                            None => break,
-                        }
-                    }
-                }
-            },
-        }
-        // A Go error without a status code is answered 500 by Go's handler. Mid-stream
-        // (a scanner error after the status line) no status reaches the client, so only
-        // the message is compared.
-        let want_error = s["error"].as_object().map(|e| {
-            let status = e["status"].as_u64().unwrap() as u16;
-            (
-                if status == 0 { 500 } else { status },
-                e["message"].as_str().unwrap().to_owned(),
-            )
-        });
-        // A statusless Rust error is rendered 500 too.
-        let error = error.map(|(status, message)| (if status == 0 { 500 } else { status }, message));
-        let error = error.map(|(status, message)| match want_error {
-            Some((500, _)) if mid_stream && s["error"]["status"] == 0 => (500, message),
-            _ => (status, message),
-        });
-        assert_eq!(error, want_error, "{name}: error");
-        let norm = |t: &str| {
-            let t = imagen_id.replace_all(t, r#""responseId":"imagen-<nanos>""#);
-            let t = created.replace_all(&t, r#""created_at":<unix>$1"#);
-            call_ids.replace_all(&t, "call_<nanos>_<n>").into_owned()
-        };
-        assert_eq!(
-            output.as_deref().map(norm),
-            s["output"].as_str().map(norm),
-            "{name}: output"
-        );
-        let want_stream =
-            crate::gemini::tests::client_bytes(client, alt, s["chunks"].as_array().map_or(&[][..], Vec::as_slice));
-        assert_eq!(
-            norm(&String::from_utf8_lossy(&streamed)),
-            norm(&String::from_utf8_lossy(&want_stream)),
-            "{name}: stream"
-        );
-        let mut got: Vec<String> = Vec::new();
-        for capture in [&plain, &proxy] {
-            for raw in capture.requests.lock().unwrap().iter() {
-                got.push(
-                    String::from_utf8(raw.clone())
-                        .unwrap()
-                        .replace(&plain.addr, "UPSTREAM")
-                        .replace(&proxy.addr, "PROXY"),
-                );
-            }
-        }
-        let want: Vec<String> = s["requests"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|r| {
-                let raw = r.as_str().unwrap();
-                if raw.contains("\r\nX-Goog-Api-Key:") || matches!(auth_for(&cred), Ok(Auth::ApiKey { .. })) {
-                    crate::openai_compat_usage::api_key_wire(raw)
-                } else {
-                    raw.to_owned()
-                }
-            })
-            .collect();
-        assert_eq!(got, want, "{name}: upstream requests");
-        reports.check(s);
-        // The record's identity (recorded since d9451cb6): the Vertex executor and the
-        // requested base model unless the attempt was handed to another executor.
-        if let Some(executor_type) = s["usage"]["executor_type"].as_str() {
-            let base = crate::thinking::parse_suffix(s["model"].as_str().unwrap()).model_name;
-            let identity = reports
-                .delegated
-                .lock()
-                .unwrap()
-                .clone()
-                .unwrap_or_else(|| ("GeminiVertexExecutor".into(), base));
-            let want = (
-                executor_type.to_owned(),
-                s["usage"]["model"].as_str().unwrap().to_owned(),
-            );
-            assert_eq!(identity, want, "{name}: usage identity");
-        }
-        // Every model request is captured with its reply; the token exchange is not
-        // (Go logs only the executor's own request).
-        let mut events: std::collections::VecDeque<_> = captures.events().into();
-        let replies = s["replies"].as_array().cloned().unwrap_or_default();
-        for (i, wire) in want.iter().enumerate() {
-            let target = wire.split(' ').nth(1).unwrap_or_default();
-            if target.split('?').next().unwrap_or_default().ends_with("/token") {
-                continue;
-            }
-            // Go AccountInfo: config keys are API-key accounts, file credentials OAuth ones
-            // named by their email. The endpoints/openapi route sends the key as a bearer.
-            let key_value = wire
-                .lines()
-                .find_map(|l| {
-                    l.strip_prefix("X-Goog-Api-Key: ")
-                        .or_else(|| l.strip_prefix("Authorization: Bearer "))
-                })
-                .unwrap_or_default();
-            let email = s["metadata"]["email"].as_str().unwrap_or_default();
-            let account = if s["config_auth"].as_i64().unwrap() >= 0 {
-                ("api_key", key_value)
-            } else {
-                ("oauth", email)
-            };
-            crate::gemini::tests::check_attempt(
-                name,
-                &mut events,
-                wire,
-                replies.get(i),
-                s["op"] == "stream",
-                "vertex",
-                Some(account),
-            );
-        }
+        let response = execute_and_collect(&executor, &cred, req, &cfg, s["cancel_when_idle"] == true).await;
+        check_response(name, s, (client, alt), response, (&imagen_id, &created, &call_ids));
+        let want = check_requests(name, s, &plain, &proxy, &cred, &reports);
+        let mut events = check_captured_attempts(name, s, &want, &captures);
         crate::gemini::tests::check_refused_capture(name, s, &mut events);
         assert!(events.is_empty(), "{name}: extra captures {events:?}");
         plain.task.abort();
         proxy.task.abort();
     }
-}
-
-#[test]
-fn private_key_normalization_matches_go() {
-    let cases = fixture()["normalize"].as_array().unwrap();
-    assert!(cases.len() >= 10);
-    for case in cases {
-        let name = case["key"].as_str().unwrap();
-        let mut sa = serde_json::Map::new();
-        sa.insert("private_key".into(), fixture()["keys"][name].clone());
-        let got = vertex_auth::normalize_service_account(&sa).map(|m| m["private_key"].as_str().unwrap().to_owned());
-        match case["error"].as_str() {
-            Some(error) => assert_eq!(got, Err(error.to_owned()), "{name}"),
-            None => assert_eq!(got.as_deref(), Ok(case["out"].as_str().unwrap()), "{name}"),
-        }
-    }
-}
-
-/// `-vertex-import` writes Go's file, name and content, prints Go's (cleaned) path, and
-/// fails with Go's logged error.
-#[test]
-fn vertex_import_matches_go() {
-    let cases = fixture()["import"].as_array().unwrap();
-    assert!(cases.len() >= 16);
-    for (i, case) in cases.iter().enumerate() {
-        let name = case["name"].as_str().unwrap();
-        let dir = std::env::temp_dir().join(format!("cooker-vertex-import-{}-{i}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let key = dir.join("key.json");
-        if case["no_key_file"].as_bool() != Some(true) {
-            std::fs::write(&key, case["input"].as_str().unwrap()).unwrap();
-        }
-        std::fs::write(dir.join("blocked"), b"").unwrap();
-        // Joined by hand, as Go's generator does: the import itself must clean it.
-        let auth_dir = format!("{}/{}", dir.display(), case["auth_dir"].as_str().unwrap());
-        let result = vertex_auth::import(
-            std::path::Path::new(&auth_dir),
-            key.to_str().unwrap(),
-            case["prefix"].as_str().unwrap_or_default(),
-            None,
-        );
-        // Files are listed where the import wrote (Go lists the cleaned auth dir).
-        let written = result
-            .as_ref()
-            .ok()
-            .and_then(|path| path.parent())
-            .map_or_else(|| std::path::PathBuf::from(&auth_dir), std::path::Path::to_path_buf);
-        let normalized = |text: &str| text.replace(&dir.display().to_string(), "DIR");
-        let want = match case["errors"].as_array() {
-            Some(errors) => {
-                assert_eq!(errors.len(), 1, "{name}");
-                Err(errors[0].as_str().unwrap().to_owned())
-            }
-            None => Ok(case["imported"].as_str().unwrap().to_owned()),
-        };
-        #[cfg(unix)]
-        if let Ok(path) = &result {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
-                0o600,
-                "{name}"
-            );
-        }
-        let got = result
-            .map(|path| normalized(&path.display().to_string()))
-            .map_err(|e| normalized(&e));
-        assert_eq!(got, want, "{name}");
-        let mut files = serde_json::Map::new();
-        for entry in std::fs::read_dir(&written).into_iter().flatten().flatten() {
-            let content = std::fs::read_to_string(entry.path()).unwrap();
-            files.insert(entry.file_name().to_string_lossy().into_owned(), Value::String(content));
-        }
-        assert_eq!(Value::Object(files), case["files"], "{name}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-/// Go's `pem.Decode` edge cases: junk around the block, a repeated BEGIN before the END
-/// that matches, and END trailers that do not match.
-#[test]
-fn pem_decode_follows_go_rules() {
-    let body = base64::engine::general_purpose::STANDARD.encode(b"hello");
-    let block = format!("-----BEGIN X-----\n{body}\n-----END X-----\n");
-    let decoded = vertex_auth::pem_decode(format!("junk\n{block}tail").as_bytes()).unwrap();
-    assert_eq!((decoded.kind.as_str(), decoded.bytes.as_slice()), ("X", &b"hello"[..]));
-    let repeated = format!("-----BEGIN Y-----\n{block}");
-    assert_eq!(vertex_auth::pem_decode(repeated.as_bytes()).unwrap().kind, "X");
-    assert!(vertex_auth::pem_decode(format!("-----BEGIN X-----\n{body}\n-----END Y-----\n").as_bytes()).is_none());
-    assert!(
-        vertex_auth::pem_decode(format!("-----BEGIN X-----\n{body}\n-----END X----- trailing\n").as_bytes()).is_none()
-    );
-    // BEGIN must start a line.
-    assert!(vertex_auth::pem_decode(format!("x-----BEGIN X-----\n{body}\n-----END X-----\n").as_bytes()).is_none());
-    let empty = vertex_auth::pem_decode(b"-----BEGIN E-----\n-----END E-----\n").unwrap();
-    assert!(empty.bytes.is_empty());
-}
-
-/// Go marshals the service account with sorted keys before decoding it, so of keys that
-/// fold to the same field the last in sorted order wins, whatever the file order.
-#[test]
-fn key_file_folded_duplicates_follow_sorted_order() {
-    let pem = fixture()["keys"]["pkcs1"].as_str().unwrap();
-    let account = |entries: &[(&str, &str)]| {
-        let mut sa = serde_json::Map::new();
-        for (k, v) in entries {
-            sa.insert((*k).into(), Value::String((*v).into()));
-        }
-        sa.insert("private_key".into(), Value::String(pem.into()));
-        sa
-    };
-    // File order puts the bogus value last; sorted, "typE" < "type".
-    let sa = account(&[("type", "service_account"), ("typE", "bogus")]);
-    let token = vertex_auth::token_request(&sa, 1_700_000_000);
-    assert!(token.is_ok(), "{token:?}");
-    let sa = account(&[("typE", "service_account"), ("type", "bogus")]);
-    let token = vertex_auth::token_request(&sa, 1_700_000_000);
-    assert_eq!(token.err().as_deref(), Some(r#"unknown credential type: "bogus""#));
 }
 
 /// A proxy that refuses every request and counts the connections it saw.
