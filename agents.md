@@ -1,6 +1,8 @@
 # cooker-next 开发原则
 
-先看 [Handoff.md](Handoff.md) 确认进度，再读 [设计与调查索引](docs/handoff/README.md) 中与本次改动相关的文档。这个仓库只维护一个开发主线 `master`。旧代代码用提交号读取，不建平行工程或长期集成分支。仓库有 PR 保护时走受保护流程，短期提交来源不作为另一条开发主线。
+先看 [Handoff.md](Handoff.md) 确认进度，再读 [设计与调查索引](docs/handoff/README.md) 中与本次改动相关的文档。
+
+**只在 `cooker-next` 开发。** 开始前用 `git branch --show-current` 确认分支。保持工作区干净，先 `git pull --ff-only origin cooker-next`，检查差异后提交，用 `git push origin cooker-next` 上传。若历史分叉，先与协作者核对，不要强推或另开分支。`master` 只作旧版参照；日期检查点停止更新。用 Git 提交号追溯代际，不在仓库里再放一份旧源码。
 
 ## 以可用功能为单位
 

@@ -2,7 +2,8 @@
 
 ## Settled
 
-- 2026-12-15: “新版接管根目录 我们在交接文档里用 git commit id 的方式记录代际即可” and “单一主分支开发”. Keep the new workspace at the root. Develop on `master` and refer to the prior Rust generation by commit `546ca49dec5697ec84f8fb75015c2fafbc4574fc`. See [Handoff.md](../Handoff.md). This changes the handoff layout, not the functional acceptance, image or production gates.
+- 2026-12-15: “那你开到新的分支上去，我们所有的工作和接下来的工作都限制这个分支即可，不要再分支开花了”. Use `cooker-next` as the only development branch. This supersedes the initial plan to advance `master`. Leave `master` and the dated checkpoint unchanged.
+- 2026-12-15: “新版接管根目录 我们在交接文档里用 git commit id 的方式记录代际即可”. Keep the new workspace at the root of `cooker-next`. Refer to the prior Rust generation by commit `546ca49dec5697ec84f8fb75015c2fafbc4574fc`. See [Handoff.md](../Handoff.md). This changes the handoff layout, not the functional acceptance, image or production gates.
 
 - 2026-12-05 — **“显式版本化 (Recommended)”**: keep the five existing observation routes in `obs1.v1`; only the proven Count rejection uses `obs1.v2`. An old binary needs a verified compatible observation snapshot. Preserve the stopped newer observations separately; do not rewind config or quota. See [Backup and restore](BACKUP-RESTORE.md).
 

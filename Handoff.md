@@ -1,6 +1,16 @@
 # cooker-next 开发交接
 
-**接手的是可编译、做过局部实测的开发版，不是可发布版本。** 新工程位于仓库根目录。后续只维护 `master`。旧版留在 Git 历史，不复制旧源码目录，也不需要旧服务代跑请求。
+**接手的是可编译、做过局部实测的开发版，不是可发布版本。** `cooker-next` 是新版唯一开发分支。代码和文档就在该分支根目录。`master` 保留旧版，日期检查点仅供追溯。后续工作都直接在 `cooker-next` 上继续，不再按人、功能或日期开分支。
+
+新开发者请指定分支克隆，避免默认检出旧版：
+
+```sh
+git clone --single-branch --branch cooker-next https://github.com/prep-cook/cooker.git
+cd cooker
+git status --short --branch
+```
+
+已有仓库先保存自己的修改，再执行 `git fetch origin cooker-next`、`git switch cooker-next` 和 `git pull --ff-only origin cooker-next`。若原仓库仅跟踪旧版，可直接使用上面的全新克隆命令。
 
 ## 接手第一天
 
@@ -15,7 +25,8 @@
 | --- | --- | --- |
 | 原 Rust 版 | `546ca49dec5697ec84f8fb75015c2fafbc4574fc` | 唯一功能对照。包括流存储的 PR 174。旧版 CI、基准脚本、运行文档、`centralize-configuration-service` 规格都在这个提交。 |
 | 新版首个完整源码检查点 | `11d84a6e8c3140ef959ea01a0609914b7c3a643e` | 新架构根目录的起点，不是交付验收。 |
-| 交接前产品快照 | `8b03868af48a09174906fafbed25d82277c2fbe8` | 新版代码及两份 R4 记录。后续交接提交增加文档和验证资料。若平台合并改写提交 ID，取包含本文件的提交，按下方命令核对产品目录。 |
+| 交接前产品快照 | `8b03868af48a09174906fafbed25d82277c2fbe8` | 新版代码及两份 R4 记录。按下方命令核对产品目录。 |
+| 完整交接包 | `5c0548bf8f17b0b4b8992c0acacc5fcae4ff8bb8` | 放入设计、调查与验证资料的提交。本分支后续修订了交接入口，接手时以 `origin/cooker-next` 为准。 |
 
 ```sh
 old=546ca49dec5697ec84f8fb75015c2fafbc4574fc
@@ -62,7 +73,7 @@ git rev-parse HEAD:crates
 
 ### 已装入这次交接的四笔增量
 
-#186 [优先目标恢复记录](openspec/changes/reorganize-dataflow-architecture/verification/r4-preferred-recovery.md) `ef81a51d`，#191 三处编解码拆分 `ccd418b7`，#195 延迟 Chat `ce3d07bb`，#200 Google 执行器测试 `8b03868a`。这些是合入前的提交号，合并后以根目录内容为准。不要另开长期分支再次移植这些补丁。
+#186 [优先目标恢复记录](openspec/changes/reorganize-dataflow-architecture/verification/r4-preferred-recovery.md) `ef81a51d`，#191 三处编解码拆分 `ccd418b7`，#195 延迟 Chat `ce3d07bb`，#200 Google 执行器测试 `8b03868a`。这些提交已包含在 `cooker-next` 的历史中，不要重复移植。
 
 ## 交付判定
 

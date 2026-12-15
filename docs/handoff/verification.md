@@ -17,7 +17,7 @@ openspec validate reorganize-dataflow-architecture --strict
 
 上面各项独立判定。另运行 `bash tools/check-crate-deps.sh` 检查工作区依赖方向；它需要 Cargo 的离线依赖源。`python3 -I tools/check-rust-size.py` 是原尺寸门禁，当前预期退出 1。仓库内 `tools/rust-size-ratchet.txt` 是历史上限，不是新增白名单。按文件和符号逐键对照，不以总数下降掩盖新增或增长。
 
-还原交接产品快照，检查以下 Git 对象，不以开发者机器上的目录名判断版本。平台若将整个 PR 压成一个提交，这些内容标识仍适用，除非产品文件又变了。
+还原交接产品快照时检查以下 Git 对象，不以目录名判断版本。后续产品改动会改变对应的内容标识，比较时请用 `8b03868a` 替换 `HEAD`。
 
 | `git rev-parse` 参数 | 交接时 Git 对象 |
 | --- | --- |
