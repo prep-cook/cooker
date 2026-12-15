@@ -4,7 +4,7 @@
 use super::accounting::Accounting;
 use crate::codec::{
     self, Error, ResponseIngress, Result,
-    document::{Value, pending::Pending},
+    document::{Document, Value, pending::Pending},
     event::{Direction, Emitter, Identity, Kind, LocalId, Scope},
     media::Publisher,
     video::Ledger,
@@ -100,25 +100,7 @@ impl Ingress {
         } else {
             false
         };
-        let model = match doc {
-            Some(doc) => doc.member(doc.root(), "model")?.map(|node| (doc, node)),
-            None => None,
-        };
-        self.emitter.emit(
-            owner,
-            Kind::ResponseStart,
-            Scope::default(),
-            |e| {
-                e.bytes(b",\"id\":")?;
-                e.string(&job)?;
-                e.bytes(b",\"created\":0,\"model\":")?;
-                match model {
-                    Some((doc, node)) if matches!(doc.node(node)?.value, Value::String(_)) => doc.write(node, e),
-                    _ => e.string(""),
-                }
-            },
-            |e| e.bytes(b",\"synthetic\":[\"created\"]"),
-        )?;
+        self.start_response(owner, doc, &job)?;
         // The old endpoint returned the provider's entity byte for byte, even after a poll
         // already charged the job. The media lifetime carries those bytes independently of usage.
         let scope = Scope {
@@ -142,6 +124,29 @@ impl Ingress {
         }
         self.emitter
             .emit(owner, Kind::Done, Scope::default(), |_| Ok(()), |_| Ok(()))?;
+        Ok(())
+    }
+
+    fn start_response(&mut self, owner: &mut Writer, doc: Option<&Document>, job: &str) -> Result<()> {
+        let model = match doc {
+            Some(doc) => doc.member(doc.root(), "model")?.map(|node| (doc, node)),
+            None => None,
+        };
+        self.emitter.emit(
+            owner,
+            Kind::ResponseStart,
+            Scope::default(),
+            |e| {
+                e.bytes(b",\"id\":")?;
+                e.string(job)?;
+                e.bytes(b",\"created\":0,\"model\":")?;
+                match model {
+                    Some((doc, node)) if matches!(doc.node(node)?.value, Value::String(_)) => doc.write(node, e),
+                    _ => e.string(""),
+                }
+            },
+            |e| e.bytes(b",\"synthetic\":[\"created\"]"),
+        )?;
         Ok(())
     }
 
