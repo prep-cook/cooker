@@ -1,0 +1,150 @@
+{
+  "product_commit": "8b03868af48a09174906fafbed25d82277c2fbe8",
+  "tested_tree": "8ef3705729e9e943270fc79c7328e7b75c185fe0",
+  "build_exit": 0,
+  "rehearsal_exit": 0,
+  "events": [
+    {
+      "event": "containment",
+      "network_loopback_only": true,
+      "no_default_routes": true
+    },
+    {
+      "binary_sha256": "2ffaf1ff485197c792567177b9224276e8dbaf6290488aeb9df4974a722a5fdd",
+      "event": "launch",
+      "mode": "bootstrap",
+      "process": "source"
+    },
+    {
+      "event": "quota_initialized",
+      "exit": 0,
+      "remaining": 100,
+      "revision": 1
+    },
+    {
+      "binary_sha256": "2ffaf1ff485197c792567177b9224276e8dbaf6290488aeb9df4974a722a5fdd",
+      "event": "launch",
+      "mode": "serve",
+      "process": "source"
+    },
+    {
+      "alias_listed": true,
+      "chat_status": 200,
+      "event": "dispatch",
+      "mock_credential_matched": true,
+      "mock_route_matched": true,
+      "mock_upstream_model_matched": true,
+      "model_list_status": 200,
+      "planned_usage_matched": true,
+      "process": "source",
+      "unauthenticated_status": 401,
+      "upstream_calls": 1
+    },
+    {
+      "event": "shutdown",
+      "exit": 0,
+      "listener_closed": true,
+      "process": "source",
+      "sigterm_observed": true
+    },
+    {
+      "copies_private": true,
+      "event": "cold_backup",
+      "file_and_directory_fsync": true,
+      "hashes_verified": true,
+      "remaining": 93,
+      "revision": 2,
+      "separate_files": true,
+      "sqlite_integrity_ok": true,
+      "sqlite_sidecars_absent": true
+    },
+    {
+      "backup_verified": true,
+      "credential_cache_absent": true,
+      "db_workspace_absent": true,
+      "event": "before_restore_start",
+      "old_paths_unavailable": true,
+      "remaining": 93,
+      "revision": 2,
+      "yaml_absent": true
+    },
+    {
+      "binary_sha256": "2ffaf1ff485197c792567177b9224276e8dbaf6290488aeb9df4974a722a5fdd",
+      "event": "launch",
+      "mode": "serve",
+      "process": "restored"
+    },
+    {
+      "db_and_quota_distinct": true,
+      "event": "restored_ready",
+      "fresh_credential_cache": true,
+      "remaining": 93,
+      "revision": 2,
+      "separate_tmp_and_xdg": true,
+      "yaml_absent": true
+    },
+    {
+      "alias_listed": true,
+      "chat_status": 200,
+      "event": "dispatch",
+      "mock_credential_matched": true,
+      "mock_route_matched": true,
+      "mock_upstream_model_matched": true,
+      "model_list_status": 200,
+      "planned_usage_matched": true,
+      "process": "restored",
+      "unauthenticated_status": 401,
+      "upstream_calls": 2
+    },
+    {
+      "event": "shutdown",
+      "exit": 0,
+      "listener_closed": true,
+      "process": "restored",
+      "sigterm_observed": true
+    },
+    {
+      "event": "restored_debit",
+      "remaining": 82,
+      "revision": 3
+    },
+    {
+      "binary_sha256": "2ffaf1ff485197c792567177b9224276e8dbaf6290488aeb9df4974a722a5fdd",
+      "event": "launch",
+      "mode": "serve",
+      "process": "corrupt-sqlite"
+    },
+    {
+      "event": "corrupt_sqlite_restore",
+      "exit": 1,
+      "no_listener": true,
+      "sqlite_and_quota_unchanged": true,
+      "sqlite_open_refused": true,
+      "upstream_call_delta": 0
+    },
+    {
+      "cli_not_launched": true,
+      "event": "restore_preflight",
+      "input_case": "missing-quota",
+      "refused_before_copy": true,
+      "upstream_call_delta": 0
+    },
+    {
+      "cli_not_launched": true,
+      "event": "restore_preflight",
+      "input_case": "checksum-mismatch",
+      "refused_before_copy": true,
+      "upstream_call_delta": 0
+    },
+    {
+      "event": "originals_unchanged",
+      "source_pair": true,
+      "verified_backup_pair": true
+    },
+    {
+      "event": "result",
+      "fixtures_removed": true,
+      "passed": true
+    }
+  ]
+}

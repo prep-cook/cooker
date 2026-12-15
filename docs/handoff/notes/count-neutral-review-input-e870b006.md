@@ -1,0 +1,9 @@
+# Count owner review input: source and result boundaries
+
+Read-only evidence on `e870b006f4294b4413ff61b6de0ad07cae37cb57`. This note is not a #134 verdict, an eligibility change, or permission to resume that reviewer.
+
+- `crates/cooker/tests/slice_route/count_rejection.rs:27–45` installs the ordinary synthetic Kimi fixtures through `CredentialDb` into its owned test auth directory. `crates/ck-provider/src/credential.rs:87` constructs file-backed credentials with `Source::File`. The Kimi witness is not the configured-key Chat fixture. Carrying the Chat `Source::Config` filter unchanged into Count would not admit this witness. Treat it as a different approved ordinary path, not as justification to broaden admission to unknown sources.
+- `count_rejection.rs:121–132` distinguishes retained first 404, a later selected identical Neutral 404, and a later identical `stop-and-cooldown` result without that fact. Those are final recorded-response provenance assertions. They do not directly witness each earlier `Lease` result or source-independent invocation.
+- `crates/ck-server/src/flow.rs:1453–1488` selects `Neutral` once from the actual outcome and retry rule. An earlier outer target may terminate its own lease via `complete` before the next target; that is intermediate in the request, not the same-lease `note` case. A useful capture-off witness must identify the actual sent result and end relation, not infer intermediate status from HTTP 404.
+
+The next bounded review can answer this precise question: can a typed rejection from that existing ordinary Kimi file-backed path, which already reaches the existing authenticated Count executor, keep the exact precomputed Neutral fact at its actual lease result with capture off and no new authority or credential-store semantics? Keep the prior `count-neutral-result-owner-plan.md` pending until a technical verdict. No implementation or further automatic retries.

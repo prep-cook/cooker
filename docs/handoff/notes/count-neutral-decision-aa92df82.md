@@ -1,0 +1,13 @@
+# Count: one pending technical decision
+
+Exact source `aa92df827bc4ca859e8deeca6ae8aecf1b28dbce`. #134 has no independent verdict. This note does not reopen either timed-out review, approve an implementation, or enable RESP.
+
+**Question:** Can the existing ordinary authenticated `POST /v1/messages/count_tokens` path carry a real before-output Kimi provider rejection and its already-computed `Selected::Neutral` to the lease that actually handled it, with capture off, without changing credential admission, routing, outcome precedence, settlement or the v2 record grammar?
+
+| Required premise | Exact current seam |
+|---|---|
+| Existing ordinary file-backed path, not an exception to Chat | `crates/cooker/tests/slice_route/count_rejection.rs:34–46` uses `CredentialDb` to install ordinary synthetic Kimi files. `crates/ck-provider/src/credential.rs:68–87` classifies those as `Source::File`. Do not remove the independent configured-key restriction of Chat or Native, add new credential rights, or infer a fact from a file label. |
+| Real rejection at actual execution | `crates/ck-server/src/flow.rs:2367–2372` currently obtains the Count rejection only through `count_snapshot`. The same executor result already produces typed rejection independently of the final HTTP disposition. A plan must identify the exact proof carried at execution, not promote the status of the final HTTP response. Use an actual executor-entry ordinal, not the pre-refence stream number. |
+| Original Neutral on the exact outcome | `flow.rs:1466–1473` computes the decision once from the existing policy and operation. `:1489` filters the fact for final capture; `:1491–1500` completes or notes the original `Selected`. Preserve that decision and both branches, even with no subscriber. A request can move to a new lease; an intermediate result need not be a same-lease alias note. |
+
+A decisive existing-fixture variant would hold the first actual file-backed Count response, use two distinguishable allowed upstream attempts, and observe the original owner decision with capture off. It would map each real sent rejection to its actual ordinal/outcome, preserve the normal returned error and zero debit, and distinguish a later non-Neutral or unrelated `503`. The old `count_rejection.rs:121–132` tests already separate final-error precedence; they are not owner tests. Omit only the new handoff for a negative control, never bypass a candidate guard. If the authorized file-backed caller or exact binding cannot be retained, return the specific blocker instead of broadening the scope. Independent pre-code verdict remains required.

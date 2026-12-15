@@ -1,0 +1,3 @@
+# 2026-11-29 — automatic routing control balance
+
+Owner was asked about one private judgment reporting 4 tokens and one user-facing answer reporting 10. Choice: 「两次共扣 14 个」. Charge the caller's control record for both actual reported usages, once per attempt; record judge and answer separately. The answer's own reported usage remains 10, not 14. For an initial balance of 100 and no other usage, the final balance must be 86. This does not authorize a second outer admission, synthetic usage, charging unsent work, or debiting the control record twice on replay. No new fallback, billing rate, error recovery or production approval is implied. Carry the dated ruling to docs/OPEN-QUESTIONS.md in the implementation lane.

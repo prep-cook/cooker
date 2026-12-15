@@ -79,10 +79,11 @@ not a quota backup. YAML is only a first-import source for an uninitialized data
    debit after a clean stop. If startup refuses a corrupt quota file, keep traffic closed
    and investigate or restore a verified pair; do not substitute an empty or reset balance.
 
-The recovery rehearsal used a bare process and a loopback mock. It covered completed
-requests, clean shutdown, a restored debit, and startup refusal of one truncated quota
-file. It did not validate the final image, in-flight request or save interruption, SQLite
-corruption, or external credential and key-file restoration.
+The first CLI rehearsal covered completed requests, clean shutdown, a restored debit
+and refusal of a truncated quota file. A [second rehearsal](handoff/verification.md)
+confirmed that the release CLI refused a corrupt SQLite copy. The restore procedure
+rejected a missing file and a checksum mismatch before launch. Neither run proves
+recovery during a save, external credential or key-file recovery, or the final image.
 
 ## Observation history when rolling back the binary
 

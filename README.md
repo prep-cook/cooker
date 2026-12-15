@@ -4,6 +4,12 @@ cooker is an AI gateway for routing requests to upstream providers and schedulin
 This workspace reorganizes its data flow from the prep-cook/cooker baseline `546ca49d`;
 see the [OpenSpec change](openspec/changes/reorganize-dataflow-architecture/).
 
+**Development handoff, not a release.** Start with [Handoff.md](Handoff.md),
+[development principles](agents.md) and the [design and investigation index](docs/handoff/README.md).
+The original Rust generation remains at `546ca49dec5697ec84f8fb75015c2fafbc4574fc`.
+The replacement has not passed final acceptance. The image build is paused;
+the commands below describe the intended deployment once that gate reopens.
+
 cooker ships only as a Linux Docker image. To build and check a local image:
 
 ```sh
