@@ -315,6 +315,8 @@ fn normalize_call(doc: &mut Document, owner: &mut Writer, item: usize, messages:
     )?;
     let function = doc.set(item, "function", Value::Object)?;
     move_field(doc, item, "name", function, "name")?;
+    // Codex sends null for a tool outside any namespace.
+    drop_null(doc, item, "namespace")?;
     move_field(doc, item, "namespace", function, "namespace")?;
     if let Some(arguments) = move_field(
         doc,

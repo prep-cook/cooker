@@ -208,13 +208,14 @@ impl Egress {
     ) -> Result<()> {
         let root = doc.root();
         let x = doc.required(root, "x_ck")?;
-        let index = self.find(&doc, x)?;
         let value = doc.required(root, "value")?;
         let many = is(&doc, root, "kind", "citations")?;
         if !many && !is(&doc, root, "kind", "citation")? {
             self.drop_event(kind, choice, "annotation has no native citation carrier");
             return Ok(());
         }
+        // Looked up only now: other annotations belong to a candidate, not to a block.
+        let index = self.find(&doc, x)?;
         if many {
             if self.mode == BodyMode::Buffered {
                 let body = &mut self.blocks[index].document;

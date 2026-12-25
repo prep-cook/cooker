@@ -99,11 +99,11 @@ impl Reduction {
 fn web_citations(owner: &mut Writer, doc: &Document, kind: usize, value: usize) -> Result<Table<(usize, usize)>> {
     let mut found = Table::new(owner)?;
     if doc.string_is(kind, "citation")? {
-        push_web(&mut found, doc, value, "url")?;
+        push_typed(&mut found, doc, value)?;
     } else if doc.string_is(kind, "citations")? {
         // Messages sends null for a text block without citations.
         for citation in doc.children(value)? {
-            push_web(&mut found, doc, citation, "url")?;
+            push_typed(&mut found, doc, citation)?;
         }
     } else if doc.string_is(kind, "citationMetadata")? && matches!(doc.node(value)?.value, Value::Object) {
         // The Gemini API and Vertex AI name the list differently. Their `startIndex` and `endIndex`
@@ -117,6 +117,18 @@ fn web_citations(owner: &mut Writer, doc: &Document, kind: usize, value: usize) 
         }
     }
     Ok(found)
+}
+
+/// A Responses or Messages citation names a web page only under these types: a file citation
+/// may have a `url` too.
+fn push_typed(found: &mut Table<(usize, usize)>, doc: &Document, citation: usize) -> Result<()> {
+    if matches!(doc.node(citation)?.value, Value::Object)
+        && let Some(kind) = text(doc, citation, "type")?
+        && (doc.string_is(kind, "url_citation")? || doc.string_is(kind, "web_search_result_location")?)
+    {
+        push_web(found, doc, citation, "url")?;
+    }
+    Ok(())
 }
 
 fn push_web(found: &mut Table<(usize, usize)>, doc: &Document, citation: usize, name: &str) -> Result<()> {

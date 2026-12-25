@@ -134,7 +134,7 @@ pub(super) fn with_xai_builtins(models: Vec<Spec>) -> Vec<Spec> {
 }
 
 fn xai_builtins() -> Vec<Spec> {
-    const BUILTINS: [(&str, i64, &str, &str); 8] = [
+    const BUILTINS: [(&str, i64, &str, &str); 9] = [
         (
             "grok-imagine-image",
             1735689600,
@@ -164,6 +164,12 @@ fn xai_builtins() -> Vec<Spec> {
             1735689600,
             "Grok Imagine Video 1.5",
             "xAI Grok video generation model.",
+        ),
+        (
+            "grok-imagine-video-1.5-lite",
+            1735689600,
+            "Grok Imagine Video 1.5 Lite",
+            "xAI Grok lower-cost video generation model.",
         ),
         (
             "grok-imagine-video-1.5-preview",

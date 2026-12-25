@@ -61,7 +61,7 @@ impl State {
                 };
                 object(doc, node, skip, e)
             },
-            |e| event_origin(origin, "content_block_start", &["type", "index", "content_block"], e),
+            |e| block_origin(origin, tool, e),
         )?;
         let (input, initial) = if tool {
             (
@@ -536,6 +536,13 @@ fn text_hash(index: &Index, doc: &Document, node: usize) -> Result<u64> {
         hasher.write_u32(c.into());
     }
     Ok(hasher.finish())
+}
+
+/// The `x_ck` members of a block start: its origin, and that a tool block is `call_only`, since a
+/// call gives a Responses message nothing to show.
+fn block_origin(origin: Origin<'_>, tool: bool, e: &mut Encoder<'_, '_>) -> Result<()> {
+    event_origin(origin, "content_block_start", &["type", "index", "content_block"], e)?;
+    e.bytes(if tool { b",\"call_only\":true" } else { b"" })
 }
 
 /// Canonical kind of a native content block.
