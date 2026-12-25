@@ -52,6 +52,12 @@ Write each rule once. Put mechanically checkable rules in gates; reserve judgmen
 - The port froze at CLIProxyAPI v8.0.35, commit `ae3ee3be303fb07fb8173279923413005bf32177`. Comments citing Go paths explain origins, not a continuing compatibility requirement.
 - Existing Go goldens and comparison tests pin unchanged behaviour. Update or delete a golden when its contract changes.
 
+## Compatibility
+
+- Until the first normal release, cooker keeps no backward compatibility in any surface: config, database, stored files, CLI, environment, routes, responses and names. Rename, move and delete freely. Add no migration, alias, redirect, fallback reader or deprecated route.
+- "This breaks an old config, client of the management API or stored record" is not a review finding before that release.
+- The client protocols cooker serves (OpenAI, Claude, Gemini, Codex) are the product. Their older forms that clients still send are supported because clients need them, not for cooker's own past.
+
 ## Layout
 
 `Cargo.toml` lists current workspace members and dependencies. `crates/AGENTS.md` defines their responsibility boundaries.
