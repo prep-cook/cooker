@@ -303,6 +303,7 @@ async fn collection_replacements_refuse_a_stale_precondition_and_change_nothing(
         "precondition_failed",
     )
     .await;
+    assert_eq!(f.head(), current);
 }
 
 #[tokio::test]
