@@ -72,7 +72,7 @@ group of crates right after them.
   tungstenite 0.29.0, typenum 1.20.1, unicase 2.10.0, unicode-ident 1.0.26,
   unicode-segmentation 1.13.3, unicode-truncate 2.0.1, unicode-width 0.2.3,
   url 2.5.9, utf8_iter 1.0.4, utf8parse 0.2.2, utoipa 6.0.0, utoipa-axum
-  0.3.0, utoipa-gen 6.0.1, uuid 1.29.3, webrtc 0.21.4, wreq 6.0.0-rc.31,
+  0.3.0, utoipa-gen 6.0.1, uuid 1.29.3, webrtc 0.21.5, wreq 6.0.0-rc.31,
   wreq-proto 0.2.6, wreq-rt 0.2.2-rc.4, x509-parser 0.18.1, yasna 0.6.0,
   zerocopy 0.8.59, zeroize 1.9.0
 ------------------------------------------------------------------------------
@@ -295,7 +295,7 @@ Apache License
   2.10.0, unicode-ident 1.0.26, unicode-segmentation 1.13.3, unicode-truncate
   2.0.1, unicode-width 0.2.3, url 2.5.9, utf8_iter 1.0.4, utf8parse 0.2.2,
   utoipa 6.0.0, utoipa-axum 0.3.0, utoipa-gen 6.0.1, uuid 1.29.3, webrtc
-  0.21.4, x509-parser 0.18.1, yasna 0.6.0, zeroize 1.9.0
+  0.21.5, x509-parser 0.18.1, yasna 0.6.0, zeroize 1.9.0
 ------------------------------------------------------------------------------
 
 END OF TERMS AND CONDITIONS
