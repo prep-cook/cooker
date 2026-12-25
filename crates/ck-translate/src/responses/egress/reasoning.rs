@@ -168,7 +168,13 @@ fn delta_says(doc: &Document, node: usize) -> Result<bool> {
     if let Some(logprobs) = doc.member(choice, "logprobs")?
         && !matches!(doc.node(logprobs)?.value, Value::Null)
     {
-        return Ok(true);
+        for name in ["content", "refusal"] {
+            if let Some(list) = doc.member(logprobs, name)?
+                && doc.node(list)?.first.is_some()
+            {
+                return Ok(true);
+            }
+        }
     }
     let delta = doc.required(choice, "delta")?;
     for name in ["content", "refusal"] {

@@ -353,7 +353,7 @@ impl State {
                 Kind::ResponseStart,
                 Scope::default(),
                 |e| {
-                    for name in ["id", "model", "created"] {
+                    for name in ["id", "model", "created"].into_iter().chain(SERVING) {
                         super::member(&base, base.root(), name, e)?;
                     }
                     match doc {

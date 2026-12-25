@@ -146,10 +146,37 @@ fn responses_tier_and_fingerprint_reach_chat_clients() {
                         "{name} {records:?}"
                     );
                 }
-                assert!(records.iter().all(|r| r.get("status").is_none()), "{records:?}");
             }
         }
     }
+}
+
+#[test]
+fn responses_tier_and_fingerprint_are_on_the_first_chat_tool_chunk() {
+    let response = json!({"id":"resp_a","object":"response","model":"m","created_at":1,"status":"in_progress",
+        "service_tier":"auto","system_fingerprint":"fp_1","output":[]});
+    let item = json!({"id":"i","type":"function_call","call_id":"c1","name":"f","arguments":"{}","status":"completed"});
+    let mut done = response.clone();
+    done["status"] = json!("completed");
+    done["output"] = json!([item]);
+    done["usage"] = json!({"input_tokens":1,"output_tokens":1,"total_tokens":2});
+    let events = sse(&[
+        json!({"type":"response.created","response":response}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"id":"i","type":"function_call","call_id":"c1","name":"f","arguments":"","status":"in_progress"}}),
+        json!({"type":"response.function_call_arguments.delta","item_id":"i","output_index":0,"delta":"{}"}),
+        json!({"type":"response.output_item.done","output_index":0,"item":item}),
+        json!({"type":"response.completed","response":done}),
+    ]);
+    let mut m = Mapped::new();
+    let ingress = ingress!(m, responses, BodyMode::Streaming);
+    let egress = chat_client(&mut m, BodyMode::Streaming);
+    let records = records(&answer(&mut m, ingress, &events, egress), BodyMode::Streaming);
+    let first = records
+        .iter()
+        .find(|r| r["choices"][0]["delta"]["tool_calls"].is_array())
+        .unwrap();
+    assert_eq!(first["service_tier"], "auto", "{records:?}");
+    assert_eq!(first["system_fingerprint"], "fp_1", "{records:?}");
 }
 
 /// Gemini counts citation positions in bytes and rates safety; a Messages answer has no member
@@ -334,6 +361,11 @@ fn answers_with_only_a_call() -> Vec<(&'static str, BodyMode, String)> {
     let body = json!({"id":"r","type":"message","role":"assistant","model":"m","content":[search, result, tool],
         "stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":1}});
     cases.push(("claude", BodyMode::Buffered, body.to_string()));
+    let call = json!({"index":0,"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}});
+    let stream = sse(&[json!({"id":"r","model":"m","choices":[{"index":0,
+        "delta":{"role":"assistant","content":null,"tool_calls":[call]},
+        "logprobs":{"content":[],"refusal":[]},"finish_reason":"tool_calls"}]})]);
+    cases.push(("chat", BodyMode::Streaming, format!("{stream}data: [DONE]\n\n")));
     let part = json!({"functionCall":{"name":"f","args":{}}});
     let candidate = |parts: Value| json!({"responseId":"r","modelVersion":"m","candidates":[{"index":0,"content":{"role":"model","parts":parts},"finishReason":"STOP"}]});
     for parts in [json!([part]), json!([{"text":""}, part]), json!([part, {"text":""}])] {
@@ -381,7 +413,29 @@ fn a_tool_call_brings_no_empty_message_item() {
                     answer(&mut m, ingress, input, egress)
                 }
             };
-            for record in records(&output, mode) {
+            let records = records(&output, mode);
+            let last = records.last().unwrap();
+            let done = last["response"]["output"]
+                .as_array()
+                .or(last["output"].as_array())
+                .unwrap();
+            let place = done.iter().position(|item| item["type"] == "function_call");
+            // Only the case with a hosted search has items before its call.
+            let expected = if input.contains("web_search") {
+                done.len() - 1
+            } else {
+                0
+            };
+            assert_eq!(place, Some(expected), "{protocol} {upstream:?} {mode:?} {done:?}");
+            for record in &records {
+                if record["item"]["type"] == "function_call" {
+                    assert_eq!(
+                        record["output_index"], expected,
+                        "{protocol} {upstream:?} {mode:?} {record}"
+                    );
+                }
+            }
+            for record in records {
                 let items = match record["output"].as_array() {
                     Some(items) => items.clone(),
                     None if record["type"] == "response.output_item.done" => vec![record["item"].clone()],
