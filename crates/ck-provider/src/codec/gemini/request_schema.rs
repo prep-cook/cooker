@@ -1,0 +1,436 @@
+use super::request_foreign::{SystemRun, following, gemini_source, omitted, omitted_part};
+use crate::codec::{
+    Error, Operation, RequestView, Result,
+    client_tools::from_responses,
+    document::{Document, Value},
+};
+
+const MEDIA: [&str; 4] = ["image", "audio", "video", "document"];
+
+pub fn validate(view: RequestView<'_>) -> Result<()> {
+    if view.operation == Operation::Compact {
+        return Err(Error::Unsupported);
+    }
+    let doc = view.document;
+    let root = doc.root();
+    super::string(doc, doc.required(root, "model")?)?;
+    messages(view)?;
+    controls(doc)?;
+    if let Some(x) = doc.member(root, "x_ck")? {
+        extension(doc, x)?;
+    }
+    view.media.validate_registrations(doc, 0)?;
+    Ok(())
+}
+/// Roles, content parts and history tool calls.
+fn messages(view: RequestView<'_>) -> Result<()> {
+    let doc = view.document;
+    let root = doc.root();
+    let messages = doc.required(root, "messages")?;
+    super::array(doc, messages)?;
+    let (mut run, mut last) = (None, None);
+    let mut system_run = SystemRun::default();
+    for message in doc.children(messages)? {
+        if omitted(doc, message)? {
+            continue;
+        }
+        // A system message between calls and their results ends no turn.
+        if system_run.deferred(doc, message)? {
+            content(view, message, run)?;
+            continue;
+        }
+        let previous = last.replace(message);
+        let role = doc.required(message, "role")?;
+        if doc.string_is(role, "tool")? {
+            tool_message(view, message, run)?;
+            continue;
+        }
+        if !system(doc, message)? && !doc.string_is(role, "user")? && !doc.string_is(role, "assistant")? {
+            return Err(Error::Unsupported);
+        }
+        content(view, message, run)?;
+        if let Some(calls) = doc.member(message, "tool_calls")? {
+            super::array(doc, calls)?;
+            for call in doc.children(calls)? {
+                history_call(doc, call)?;
+            }
+        }
+        let joins = match (previous, run) {
+            (Some(p), Some(start)) => !super::is(doc, p, "role", "tool")? && continues(doc, start, message)?,
+            _ => false,
+        };
+        if !joins {
+            run = Some(message);
+        }
+    }
+    Ok(())
+}
+/// A function call with object arguments, or a Responses client's custom tool call, whose input
+/// is text.
+fn history_call(doc: &Document, call: usize) -> Result<()> {
+    let responses = from_responses(doc)?;
+    let custom = responses && super::is(doc, call, "type", "custom")?;
+    if !custom && !super::is(doc, call, "type", "function")? {
+        return Err(Error::Unsupported);
+    }
+    if let Some(format) = doc.member(call, "arguments_format")?
+        && !doc.string_is(format, if custom { "text" } else { "json" })?
+    {
+        return Err(Error::Unsupported);
+    }
+    super::string(doc, doc.required(call, "id")?)?;
+    let function = doc.required(call, "function")?;
+    super::string(doc, doc.required(function, "name")?)?;
+    if responses && let Some(namespace) = doc.member(function, "namespace")? {
+        super::string(doc, namespace)?;
+    }
+    match doc.member(function, "arguments")? {
+        Some(args) if !custom => super::object(doc, args),
+        _ => Ok(()),
+    }
+}
+/// A message's content other than a tool message's; `run` is the model turn before it.
+fn content(view: RequestView<'_>, message: usize, run: Option<usize>) -> Result<()> {
+    let doc = view.document;
+    let Some(content) = doc.member(message, "content")? else {
+        return Ok(());
+    };
+    match doc.node(content)?.value {
+        Value::String(_) | Value::Text(_) | Value::Fragments | Value::Utf8Media => Ok(()),
+        // Egress orders a message's results by their calls, which keeps the place of
+        // its other parts only while the results stand together.
+        Value::Array => {
+            let (mut blocks, mut inside) = (0, false);
+            for part in doc.children(content)? {
+                validate_part(view, part, run)?;
+                let result = is_result(doc, part)?;
+                blocks += usize::from(result && !inside);
+                inside = result;
+            }
+            if blocks > 1 {
+                return Err(Error::Unsupported);
+            }
+            Ok(())
+        }
+        // OpenAI sends a tool-call message's empty content as null.
+        Value::Null
+            if super::is(doc, message, "role", "assistant")?
+                && doc
+                    .member(message, "tool_calls")?
+                    .map(|calls| doc.children(calls).map(|mut c| c.next().is_some()))
+                    .transpose()?
+                    .unwrap_or(false) =>
+        {
+            Ok(())
+        }
+        _ => Err(Error::Unsupported),
+    }
+}
+/// Whether assistant `message`, next to the model turn that starts at `start`, belongs to it. A
+/// Responses client sends each call and text of one answer as its own item, which ingress wraps
+/// in its own message; Gemini states them as one turn with the results right behind it. The
+/// turn starts with a call, so it already has a part. Gemini's own turns stay as sent.
+fn continues(doc: &Document, start: usize, message: usize) -> Result<bool> {
+    for m in [start, message] {
+        if !super::is(doc, m, "role", "assistant")? || super::origin(doc, m, "parts")?.is_some() {
+            return Ok(false);
+        }
+    }
+    let calls = doc.member(start, "tool_calls")?;
+    Ok(calls.map(|c| doc.node(c)).transpose()?.and_then(|c| c.first).is_some())
+}
+/// The one call with `id` in the model turn starting at message `run`; none when no call or
+/// several carry it.
+pub(super) fn answered(doc: &Document, run: Option<usize>, id: usize) -> Result<Option<usize>> {
+    let (mut found, mut count, mut message) = (None, 0, run);
+    while let Some(m) = message {
+        for call in doc
+            .member(m, "tool_calls")?
+            .map(|c| doc.children(c))
+            .transpose()?
+            .into_iter()
+            .flatten()
+        {
+            if doc.equal_strings(doc.required(call, "id")?, id)? {
+                (found, count) = (Some(call), count + 1);
+            }
+        }
+        message = match run {
+            Some(start) => next_in_turn(doc, start, m)?,
+            None => None,
+        };
+    }
+    Ok(found.filter(|_| count == 1))
+}
+/// Whether `node` is a Chat tool message or a tool result part without Gemini's `result`: both
+/// answer a call of the preceding model turn by id.
+pub(super) fn is_result(doc: &Document, node: usize) -> Result<bool> {
+    Ok(super::is(doc, node, "role", "tool")?
+        || (super::is(doc, node, "type", "tool_result")? && doc.member(node, "result")?.is_none()))
+}
+/// The message after `message` in the model turn that starts at `start`.
+pub(super) fn next_in_turn(doc: &Document, start: usize, message: usize) -> Result<Option<usize>> {
+    Ok(match following(doc, message)? {
+        Some(n) if continues(doc, start, n)? => Some(n),
+        _ => None,
+    })
+}
+/// A Chat tool message, or a tool result without Gemini's `result`, answers a call of the
+/// preceding model turn. Its text and media are sent as they are, anything else as JSON text.
+fn tool_message(view: RequestView<'_>, message: usize, run: Option<usize>) -> Result<()> {
+    let doc = view.document;
+    let id = doc.required(message, "tool_call_id")?;
+    super::string(doc, id)?;
+    if answered(doc, run, id)?.is_none() {
+        return Err(Error::Unsupported);
+    }
+    if let Some(content) = doc.member(message, "content")?
+        && matches!(doc.node(content)?.value, Value::Array)
+    {
+        for part in doc.children(content)? {
+            if super::is(doc, part, "type", "text")? {
+                super::string(doc, doc.required(part, "text")?)?;
+            } else if is_media(doc, part)? {
+                validate_part(view, part, run)?;
+            }
+        }
+    }
+    Ok(())
+}
+pub(super) fn is_media(doc: &Document, part: usize) -> Result<bool> {
+    for name in MEDIA {
+        if super::is(doc, part, "type", name)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+/// Sampling, limits, modalities and tools; Chat controls Gemini cannot express fail.
+fn controls(doc: &Document) -> Result<()> {
+    let root = doc.root();
+    for key in ["temperature", "top_p"] {
+        if let Some(n) = doc.member(root, key)?
+            && !matches!(doc.node(n)?.value, Value::Number(_) | Value::Unsigned(_))
+        {
+            return Err(Error::Schema);
+        }
+    }
+    for key in ["max_tokens", "max_completion_tokens", "n", "seed"] {
+        if let Some(n) = doc.member(root, key)? {
+            doc.unsigned(n)?;
+        }
+    }
+    if let Some(modalities) = doc.member(root, "modalities")? {
+        super::array(doc, modalities)?;
+        for modality in doc.children(modalities)? {
+            if !["text", "image", "audio", "video", "TEXT", "IMAGE", "AUDIO", "VIDEO"]
+                .iter()
+                .try_fold(false, |yes, v| Ok::<_, Error>(yes || doc.string_is(modality, v)?))?
+            {
+                return Err(Error::Unsupported);
+            }
+        }
+    }
+    if doc.member(root, "audio")?.is_some() {
+        return Err(Error::Unsupported);
+    }
+    if let Some(n) = doc.member(root, "logit_bias")?
+        && !matches!(doc.node(n)?.value, Value::Null)
+        && !(matches!(doc.node(n)?.value, Value::Object) && doc.node(n)?.first.is_none())
+    {
+        return Err(Error::Unsupported);
+    }
+    for key in ["presence_penalty", "frequency_penalty"] {
+        if let Some(n) = doc.member(root, key)?
+            && !matches!(doc.node(n)?.value, Value::Number(_) | Value::Unsigned(_) | Value::Null)
+        {
+            return Err(Error::Schema);
+        }
+    }
+    // Chat and Responses log probabilities have no mapping to `responseLogprobs` and back,
+    // so a request for them is refused rather than dropped. A Gemini client's own controls
+    // stay in its native `generationConfig`.
+    if let Some(n) = doc.member(root, "logprobs")?
+        && !matches!(doc.node(n)?.value, Value::Null | Value::Bool(false))
+    {
+        return Err(Error::Unsupported);
+    }
+    if let Some(n) = doc.member(root, "top_logprobs")?
+        && !matches!(doc.node(n)?.value, Value::Null)
+    {
+        return Err(Error::Unsupported);
+    }
+    // Hints Gemini has no control for: it may run calls in parallel and stores nothing.
+    for key in ["parallel_tool_calls", "store"] {
+        if let Some(n) = doc.member(root, key)?
+            && !matches!(doc.node(n)?.value, Value::Null | Value::Bool(_))
+        {
+            return Err(Error::Unsupported);
+        }
+    }
+    if let Some(format) = doc.member(root, "response_format")?
+        && !["text", "json_object", "json_schema"]
+            .iter()
+            .try_fold(false, |yes, kind| {
+                Ok::<_, Error>(yes || super::is(doc, format, "type", kind)?)
+            })?
+    {
+        return Err(Error::Unsupported);
+    }
+    super::request_foreign::tools(doc)
+}
+/// Session, transport, provider parameters, replay and a Chat `reasoning` object.
+fn extension(doc: &Document, x: usize) -> Result<()> {
+    for key in ["session", "transport"] {
+        if doc.member(x, key)?.is_some() {
+            return Err(Error::Unsupported);
+        }
+    }
+    if let Some(provider) = doc.member(x, "provider_parameters")? {
+        for native in doc.children(provider)? {
+            let name = doc.node(native)?.name.ok_or(Error::Schema)?;
+            if doc.name_is(name, "anthropic")? {
+                anthropic_parameters(doc, native)?;
+            } else if doc.name_is(name, "responses")? {
+                responses_parameters(doc, native)?;
+            } else if !doc.name_is(name, "gemini")? && !doc.name_is(name, "codex")? && doc.node(native)?.first.is_some()
+            {
+                // Codex keeps only its summary delivery there, a hint.
+                return Err(Error::Unsupported);
+            }
+        }
+    }
+    replay(doc, x)?;
+    // A Chat `reasoning` object's token budget is Gemini's `thinkingBudget`.
+    if super::is(doc, x, "original_protocol", "chat")?
+        && let Some(thinking) = doc.member(x, "thinking")?
+        && let Some(object) = doc.member(thinking, "native")?
+        && let Some(budget) = doc.member(object, "max_tokens")?
+        && !matches!(doc.node(budget)?.value, Value::Null)
+    {
+        doc.unsigned(budget)?;
+    }
+    Ok(())
+}
+/// Another provider's signatures and encrypted reasoning are left out; a compaction item holds
+/// the conversation itself, so it is refused.
+fn replay(doc: &Document, x: usize) -> Result<()> {
+    let Some(replay) = doc.member(x, "replay")? else {
+        return Ok(());
+    };
+    let gemini = gemini_source(doc)?;
+    for entry in doc.children(replay)? {
+        if super::is(doc, entry, "kind", "gemini")? {
+            super::string(doc, doc.required(entry, "signature")?)?;
+        } else if gemini
+            || doc
+                .member(entry, "compaction")?
+                .map(|n| doc.node(n))
+                .transpose()?
+                .is_some_and(|n| matches!(n.value, Value::Bool(true)))
+        {
+            return Err(Error::Unsupported);
+        }
+    }
+    Ok(())
+}
+/// Anthropic's `top_k` is Gemini's `topK`. Context edits, betas, containers and hosted MCP
+/// servers are left out; its other parameters have no Gemini form.
+fn anthropic_parameters(doc: &Document, native: usize) -> Result<()> {
+    'fields: for f in doc.children(native)? {
+        let name = doc.node(f)?.name.ok_or(Error::Schema)?;
+        for hint in ["context_management", "betas", "container", "mcp_servers"] {
+            if doc.name_is(name, hint)? {
+                continue 'fields;
+            }
+        }
+        if !doc.name_is(name, "top_k")? {
+            return Err(Error::Unsupported);
+        }
+        if !matches!(doc.node(f)?.value, Value::Null) {
+            doc.unsigned(f)?;
+        }
+    }
+    Ok(())
+}
+/// `include`, `text.verbosity`, truncation and cache options are hints. A stored conversation,
+/// a background response and a tool call limit are not.
+fn responses_parameters(doc: &Document, native: usize) -> Result<()> {
+    for f in doc.children(native)? {
+        let name = doc.node(f)?.name.ok_or(Error::Schema)?;
+        let value = doc.node(f)?.value;
+        let kept = (doc.name_is(name, "conversation")? || doc.name_is(name, "max_tool_calls")?)
+            && !matches!(value, Value::Null);
+        if kept || (doc.name_is(name, "background")? && matches!(value, Value::Bool(true))) {
+            return Err(Error::Unsupported);
+        }
+    }
+    Ok(())
+}
+fn validate_part(view: RequestView<'_>, part: usize, run: Option<usize>) -> Result<()> {
+    let doc = view.document;
+    if omitted_part(doc, part)? {
+        return Ok(());
+    }
+    let kind = doc.required(part, "type")?;
+    if doc.string_is(kind, "text")? || doc.string_is(kind, "reasoning")? {
+        return super::string(doc, doc.required(part, "text")?);
+    }
+    if doc.string_is(kind, "tool_result")? {
+        if doc.member(part, "result")?.is_none() {
+            return tool_message(view, part, run);
+        }
+        super::string(doc, doc.required(part, "tool_call_id")?)?;
+        return Ok(());
+    }
+    if doc.string_is(kind, "opaque")? {
+        return if super::is(doc, part, "protocol", "gemini")? {
+            Ok(())
+        } else {
+            Err(Error::Unsupported)
+        };
+    }
+    for name in MEDIA {
+        if doc.string_is(kind, name)? {
+            let source = doc.required(part, "source")?;
+            if super::is(doc, source, "kind", "uri")? {
+                super::string(doc, doc.required(source, "uri")?)?;
+            } else if super::is(doc, source, "kind", "data")? {
+                view.media
+                    .get(doc, doc.required(source, "ref")?)?
+                    .ok_or(Error::Position)?;
+            } else {
+                return Err(Error::Unsupported);
+            }
+            return Ok(());
+        }
+    }
+    Err(Error::Unsupported)
+}
+
+pub(super) fn native(doc: &Document) -> Result<Option<usize>> {
+    let Some(x) = doc.member(doc.root(), "x_ck")? else {
+        return Ok(None);
+    };
+    let Some(provider) = doc.member(x, "provider_parameters")? else {
+        return Ok(None);
+    };
+    doc.member(provider, "gemini")
+}
+/// Whether `message` is a `system` or `developer` message.
+pub(super) fn system(doc: &Document, message: usize) -> Result<bool> {
+    Ok(super::is(doc, message, "role", "system")? || super::is(doc, message, "role", "developer")?)
+}
+/// Anthropic's `top_k`, which Gemini spells `topK`; null is unset.
+pub(super) fn top_k(doc: &Document, x: Option<usize>) -> Result<Option<usize>> {
+    let Some(provider) = x.map(|x| doc.member(x, "provider_parameters")).transpose()?.flatten() else {
+        return Ok(None);
+    };
+    let top_k = doc
+        .member(provider, "anthropic")?
+        .map(|n| doc.member(n, "top_k"))
+        .transpose()?;
+    Ok(top_k
+        .flatten()
+        .filter(|&n| !matches!(doc.node(n).map(|n| n.value), Ok(Value::Null))))
+}

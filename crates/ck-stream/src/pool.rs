@@ -1,0 +1,573 @@
+//! Process-private frame storage. Publication and lease ownership belong to streams.
+
+use crate::{FRAME_BYTES, cache::schedule::Schedule};
+use cold::ColdList;
+use states::FrameStates;
+use std::cell::Cell;
+use std::io;
+use std::ops::{Deref, DerefMut, Range};
+use std::path::Path;
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+mod cold;
+mod os;
+mod states;
+#[cfg(test)]
+mod tests;
+
+/// Frames backed at open and per growth step: 1 MiB, the size the owner ruled on
+/// 2026-11-16 (then 256 frames of 4,096 bytes).
+const EXTENT: u32 = 64;
+/// Most cold frames populated in one call for one reservation: 80 KiB, which covers a
+/// 50,000-byte data record from any offset (at most 5 frames).
+const COLD_RUN: u32 = 5;
+/// Idle free frames decay keeps for each worker list, pooled into one budget of `WARM` × lists
+/// that any list may hold: the 400,000-byte budget of 8 × 50,000-byte frames rounded up to
+/// whole 16,384-byte frames until measured.
+const WARM: usize = 25;
+static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static THREAD_SHARD: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+#[repr(C, align(128))]
+pub(crate) struct Header {
+    pub committed: AtomicU64,
+}
+
+#[repr(align(128))]
+struct Padded<T>(T);
+
+struct FreeList {
+    frames: Vec<u32>,
+    // The bottom of a LIFO stack below this mark was never popped this interval.
+    low_water: usize,
+}
+
+impl FreeList {
+    fn pop(&mut self) -> Option<u32> {
+        let frame = self.frames.pop();
+        self.low_water = self.low_water.min(self.frames.len());
+        frame
+    }
+}
+
+/// One worker's free list. `len` mirrors its length so that allocation can pass over
+/// empty lists without locking them; every change goes through `ShardGuard`.
+struct Shard {
+    free: Mutex<FreeList>,
+    len: AtomicUsize,
+}
+
+impl Shard {
+    fn new() -> Self {
+        Self {
+            free: Mutex::new(FreeList {
+                frames: Vec::new(),
+                low_water: 0,
+            }),
+            len: AtomicUsize::new(0),
+        }
+    }
+
+    fn lock(&self) -> ShardGuard<'_> {
+        ShardGuard {
+            free: lock(&self.free),
+            len: &self.len,
+        }
+    }
+
+    /// A stale answer costs one lock, or one cold frame taken while a warm one waited.
+    fn occupied(&self) -> bool {
+        self.len.load(Ordering::Relaxed) != 0
+    }
+}
+
+struct ShardGuard<'a> {
+    free: MutexGuard<'a, FreeList>,
+    len: &'a AtomicUsize,
+}
+
+impl Deref for ShardGuard<'_> {
+    type Target = FreeList;
+    fn deref(&self) -> &FreeList {
+        &self.free
+    }
+}
+
+impl DerefMut for ShardGuard<'_> {
+    fn deref_mut(&mut self) -> &mut FreeList {
+        &mut self.free
+    }
+}
+
+impl Drop for ShardGuard<'_> {
+    fn drop(&mut self) {
+        self.len.store(self.free.frames.len(), Ordering::Relaxed);
+    }
+}
+
+struct Slow {
+    backed: u32,
+    cold: ColdList,
+}
+
+struct Mapping {
+    base: NonNull<u8>,
+    len: usize,
+}
+
+impl Mapping {
+    /// Map `len` bytes of the file, populate the first `populated` and initialize the
+    /// header slots at the start.
+    fn new(file: &os::Backing, len: usize, populated: usize, slots: u32) -> io::Result<Self> {
+        // SAFETY: fd owns a writable regular file. The entire VA range is reserved
+        // once; only fallocate-backed extents are accessed before later growth.
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.fd(),
+                0,
+            )
+        };
+        if base == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let mapping = Mapping {
+            base: NonNull::new(base.cast()).ok_or_else(invalid)?,
+            len,
+        };
+        os::populate(mapping.base.as_ptr(), populated)?;
+        // SAFETY: fallocate/populate succeeded; the page-aligned header is private
+        // during construction. Initialize atomic objects, not references to zero bytes.
+        unsafe {
+            for slot in 0..slots {
+                mapping
+                    .base
+                    .as_ptr()
+                    .add(slot as usize * 128)
+                    .cast::<Header>()
+                    .write(Header {
+                        committed: AtomicU64::new(0),
+                    });
+            }
+        }
+        Ok(mapping)
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: this object owns the sole mapping; Pool's last owner has ended.
+        unsafe { libc::munmap(self.base.as_ptr().cast(), self.len) };
+    }
+}
+
+/// Owners retain this pool (normally via Arc) until all mapped leases end.
+#[repr(align(128))]
+pub(crate) struct Pool {
+    mapping: Mapping,
+    file: os::Backing,
+    header_bytes: usize,
+    page: usize,
+    capacity: u32,
+    reserve_frames: u32,
+    slots: u32,
+    free_slots: Mutex<Vec<u32>>,
+    states: FrameStates,
+    shards: Box<[Padded<Shard>]>,
+    slow: Padded<Mutex<Slow>>,
+    used: Padded<AtomicU32>,
+    backed: Padded<AtomicU32>,
+    pub(crate) schedule: Arc<Schedule>,
+}
+
+// SAFETY: mapping address/lifetime never change. Locks exclusively own free frames;
+// streams enforce exclusive unpublished writes and pin immutable spans with leases.
+// All shared mapped metadata consists of initialized atomics.
+unsafe impl Send for Pool {}
+// SAFETY: the same ownership and publication contracts apply across shared references.
+unsafe impl Sync for Pool {}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "invalid pool capacity or layout")
+}
+
+fn round_up(value: usize, page: usize) -> io::Result<usize> {
+    value.checked_add(page - 1).map(|n| n / page * page).ok_or_else(invalid)
+}
+
+impl Pool {
+    pub(crate) fn open(
+        directory: &Path,
+        frames: u32,
+        slots: u32,
+        workers: usize,
+        reserve_frames: u32,
+    ) -> io::Result<Self> {
+        if frames == 0 || slots == 0 || workers == 0 || reserve_frames > frames {
+            return Err(invalid());
+        }
+        // SAFETY: sysconf has no pointer arguments or process-state mutation.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if page <= 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let page = page as usize;
+        let header_bytes = round_up((slots as usize).checked_mul(128).ok_or_else(invalid)?, page)?;
+        let len = round_up(
+            (frames as usize)
+                .checked_mul(FRAME_BYTES)
+                .and_then(|n| n.checked_add(header_bytes))
+                .ok_or_else(invalid)?,
+            page,
+        )?;
+        if len > isize::MAX as usize || len > i64::MAX as usize {
+            return Err(invalid());
+        }
+        let file = os::Backing::open(directory)?;
+        let initial = frames.min(EXTENT).max(reserve_frames);
+        let initial_bytes = round_up(header_bytes + initial as usize * FRAME_BYTES, page)?;
+        file.grow(0, initial_bytes)?;
+        let mapping = Mapping::new(&file, len, initial_bytes, slots)?;
+        let mut shards = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            shards.push(Padded(Shard::new()));
+        }
+        // Frames are distributed lazily; a worker steals resident frames from lists that look
+        // occupied before taking cold ones.
+        shards[0].0.lock().frames.extend((0..initial).rev());
+        Ok(Self {
+            mapping,
+            file,
+            header_bytes,
+            page,
+            capacity: frames,
+            reserve_frames,
+            slots,
+            free_slots: Mutex::new((0..slots).rev().collect()),
+            states: FrameStates::new(frames as usize, initial)?,
+            shards: shards.into_boxed_slice(),
+            slow: Padded(Mutex::new(Slow {
+                backed: initial,
+                cold: ColdList::default(),
+            })),
+            used: Padded(AtomicU32::new(0)),
+            backed: Padded(AtomicU32::new(initial)),
+            schedule: Arc::new(Schedule::new()),
+        })
+    }
+
+    fn shard(&self) -> usize {
+        THREAD_SHARD.with(|assigned| {
+            let id = assigned.get().unwrap_or_else(|| {
+                let id = NEXT_SHARD.fetch_add(1, Ordering::Relaxed);
+                assigned.set(Some(id));
+                id
+            });
+            id % self.shards.len()
+        })
+    }
+
+    /// Pop a resident frame, this worker's list first. Unless `every`, lists that look empty
+    /// are passed over unlocked.
+    fn resident(&self, local: usize, every: bool) -> Option<u32> {
+        for step in 0..self.shards.len() {
+            let shard = &self.shards[(local + step) % self.shards.len()].0;
+            if (every || shard.occupied())
+                && let Some(frame) = shard.lock().pop()
+            {
+                return Some(frame);
+            }
+        }
+        None
+    }
+
+    /// Take a free frame whose first `needed` bytes are populated.
+    #[cfg(test)]
+    pub(crate) fn allocate(&self, needed: usize) -> io::Result<u32> {
+        self.allocate_run(needed, 1)
+    }
+
+    /// Take a free frame whose first `needed` bytes are populated, for a reservation that
+    /// takes `run` frames from this one on. A cold frame is populated together with up to
+    /// `run - 1` cold neighbours, which become resident for the frames that follow.
+    pub(crate) fn allocate_run(&self, needed: usize, run: usize) -> io::Result<u32> {
+        let local = self.shard();
+        let frame = match self.resident(local, false) {
+            Some(frame) => frame,
+            None => self.reclaim(local, run)?,
+        };
+        // Populate outside every lock: the frame is this caller's alone. A cold frame is not
+        // populated; on refusal it joins the cold list, and eviction may free better ones.
+        if let Err(error) = self.prefault(frame, needed) {
+            lock(&self.slow.0).cold.push(frame);
+            return Err(error);
+        }
+        self.states[frame as usize].refs.store(1, Ordering::Relaxed);
+        self.used.0.fetch_add(1, Ordering::Relaxed);
+        Ok(frame)
+    }
+
+    /// A frame for an allocation that found no resident one: cold, resident after all, or
+    /// grown. The reclaimer holds this lock until every candidate is on the cold list and
+    /// its punch completes, so allocation cannot see missing capacity.
+    fn reclaim(&self, local: usize, run: usize) -> io::Result<u32> {
+        let mut slow = lock(&self.slow.0);
+        let run = u32::try_from(run).unwrap_or(u32::MAX).clamp(1, COLD_RUN);
+        if let Some(frames) = slow.cold.take(run) {
+            drop(slow);
+            return Ok(self.warm_cold_run(local, frames));
+        }
+        if let Some(frame) = self.resident(local, true) {
+            return Ok(frame);
+        }
+        if slow.backed == self.capacity {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "stream pool capacity exhausted",
+            ));
+        }
+        let old = slow.backed;
+        let new = old.saturating_add(EXTENT).min(self.capacity);
+        let old_end = round_up(self.header_bytes + old as usize * FRAME_BYTES, self.page)?;
+        let new_end = round_up(self.header_bytes + new as usize * FRAME_BYTES, self.page)?;
+        self.file.grow(old_end, new_end - old_end)?;
+        os::populate(self.address(old_end), new_end - old_end)?;
+        for frame in old..new {
+            self.states[frame as usize]
+                .ready
+                .store(FRAME_BYTES as u32, Ordering::Relaxed);
+        }
+        slow.backed = new;
+        self.backed.0.store(new, Ordering::Release);
+        self.shards[local].0.lock().frames.extend((old + 1..new).rev());
+        if new > old + 1 {
+            self.schedule.decay_dirty();
+        }
+        Ok(old)
+    }
+
+    /// Populate consecutive cold `frames`, which the caller took off the cold list, in one
+    /// call: one call per reservation rather than per frame, made outside the cold-list lock.
+    /// All but the lowest become resident on this worker's list, and the lowest is returned.
+    /// A refusal returns the others to the cold list and returns the top frame unpopulated,
+    /// so the caller populates only what it needs.
+    fn warm_cold_run(&self, local: usize, frames: Range<u32>) -> u32 {
+        let (low, frame) = (frames.start, frames.end - 1);
+        if low == frame {
+            return frame;
+        }
+        let start = self.frame_start(low) / self.page * self.page;
+        let populated = round_up(self.frame_start(frame) + FRAME_BYTES, self.page)
+            .and_then(|end| os::populate(self.address(start), end - start));
+        if populated.is_err() {
+            lock(&self.slow.0).cold.push_run(low..frame);
+            return frame;
+        }
+        for warmed in low..=frame {
+            self.states[warmed as usize]
+                .ready
+                .store(FRAME_BYTES as u32, Ordering::Relaxed);
+        }
+        self.shards[local].0.lock().frames.extend((low + 1..=frame).rev());
+        self.schedule.decay_dirty();
+        low
+    }
+
+    /// Whether the first `needed` bytes of a frame the caller owns are populated.
+    pub(crate) fn is_ready(&self, frame: u32, needed: usize) -> bool {
+        needed <= self.states[frame as usize].ready.load(Ordering::Relaxed) as usize
+    }
+
+    /// Populate the pages under the first `needed` bytes of a frame the caller owns. Pages
+    /// that are already populated cost nothing; a refusal (tmpfs full) leaves them unwritten.
+    pub(crate) fn prefault(&self, frame: u32, needed: usize) -> io::Result<()> {
+        let ready = self.states[frame as usize].ready.load(Ordering::Relaxed) as usize;
+        if needed <= ready {
+            return Ok(());
+        }
+        assert!(frame < self.backed_frames() && needed <= FRAME_BYTES);
+        // A frame written in small records grows its prefix by doubling, so filling it costs
+        // a few calls rather than one per page. Near exhaustion only `needed` must succeed.
+        let ahead = needed.max(ready * 2).min(FRAME_BYTES);
+        if ahead > needed && self.populate(frame, ready, ahead).is_ok() {
+            return Ok(());
+        }
+        self.populate(frame, ready, needed)
+    }
+
+    /// Populate a frame's bytes from `ready` up to `to` and record the new prefix.
+    fn populate(&self, frame: u32, ready: usize, to: usize) -> io::Result<()> {
+        let start = self.frame_start(frame);
+        let from = (start + ready) / self.page * self.page;
+        let to = round_up(start + to, self.page)?;
+        os::populate(self.address(from), to - from)?;
+        let ready = (to - start).min(FRAME_BYTES) as u32;
+        self.states[frame as usize].ready.store(ready, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub(crate) fn references(&self, frame: u32) -> u32 {
+        self.states[frame as usize].refs.load(Ordering::Relaxed)
+    }
+
+    /// Whether another reference would overflow the frame's count.
+    pub(crate) fn saturated(&self, frame: u32) -> bool {
+        self.states[frame as usize].refs.load(Ordering::Relaxed) == u32::MAX
+    }
+
+    /// Add a reference to an allocated frame. The caller holds a reference that cannot be
+    /// released concurrently and has checked `saturated` since its last increment.
+    pub(crate) fn retain(&self, frame: u32) {
+        self.states[frame as usize].refs.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Drop one reference, which the caller holds and gives up exactly once. The last one
+    /// returns the frame to this thread's free list; no mapped borrow may survive it.
+    /// Returns whether the frame became free.
+    pub(crate) fn release(&self, frame: u32) -> bool {
+        assert!(frame < self.backed_frames());
+        let previous = self.states[frame as usize].refs.fetch_sub(1, Ordering::Release);
+        assert_ne!(previous, 0, "frame released without a reference");
+        if previous != 1 {
+            return false;
+        }
+        // Every earlier holder's reads happen before the frame is reused.
+        fence(Ordering::Acquire);
+        self.used.0.fetch_sub(1, Ordering::Relaxed);
+        self.shards[self.shard()].0.lock().frames.push(frame);
+        self.schedule.decay_dirty();
+        true
+    }
+
+    fn frame_start(&self, frame: u32) -> usize {
+        self.header_bytes + frame as usize * FRAME_BYTES
+    }
+
+    fn address(&self, offset: usize) -> *mut u8 {
+        assert!(offset <= self.mapping.len);
+        // SAFETY: the checked offset is inside or one past the reserved mapping.
+        unsafe { self.mapping.base.as_ptr().add(offset) }
+    }
+
+    fn span(&self, frame: u32, offset: usize, len: usize) -> *mut u8 {
+        assert!(frame < self.backed_frames());
+        assert!(offset <= FRAME_BYTES && len <= FRAME_BYTES - offset);
+        self.address(self.frame_start(frame) + offset)
+    }
+
+    /// # Safety
+    /// The caller owns this allocated frame; the span is in bounds and unpublished.
+    /// No reader or other writer may access the span until publication synchronizes it.
+    pub(crate) unsafe fn write(&self, frame: u32, offset: usize, bytes: &[u8]) {
+        let target = self.span(frame, offset, bytes.len());
+        // SAFETY: caller owns the unpublished destination; copy permits a mapped
+        // source span to overlap, without creating an escaping mutable reference.
+        unsafe { std::ptr::copy(bytes.as_ptr(), target, bytes.len()) };
+    }
+
+    /// # Safety
+    /// The frame is allocated and held by a lease for the returned borrow's lifetime.
+    /// The span is in bounds, published with synchronization, and remains immutable.
+    pub(crate) unsafe fn slice(&self, frame: u32, offset: usize, len: usize) -> &[u8] {
+        let source = self.span(frame, offset, len);
+        // SAFETY: caller pins initialized immutable bytes until the borrow ends.
+        unsafe { std::slice::from_raw_parts(source, len) }
+    }
+
+    pub(crate) fn claim_slot(&self) -> Option<u32> {
+        let slot = lock(&self.free_slots).pop()?;
+        let header = self.header(slot);
+        header.committed.store(0, Ordering::Relaxed);
+        Some(slot)
+    }
+
+    /// Caller returns a slot exactly once, at invalidation or drop of its stream; the stream
+    /// never loads or stores that header afterwards.
+    pub(crate) fn release_slot(&self, slot: u32) {
+        assert!(slot < self.slots);
+        lock(&self.free_slots).push(slot);
+    }
+
+    pub(crate) fn header(&self, slot: u32) -> &Header {
+        assert!(slot < self.slots);
+        // SAFETY: construction initialized each aligned slot; it remains mapped
+        // for self's lifetime, and shared access touches atomic fields only.
+        unsafe { &*self.address(slot as usize * 128).cast::<Header>() }
+    }
+
+    /// Called once per externally scheduled second. Returns reclamation failures.
+    pub(crate) fn decay(&self) -> io::Result<()> {
+        let mut slow = lock(&self.slow.0);
+        let mut candidates = Vec::new();
+        // The warm budget is pool-wide: frames freed on one thread stay warm for any thread,
+        // which steals resident frames before taking cold ones.
+        let mut warm = WARM * self.shards.len();
+        for shard in &self.shards {
+            let mut free = shard.0.lock();
+            let idle = free.low_water.min(free.frames.len());
+            let kept = idle.min(warm);
+            warm -= kept;
+            let count = idle - kept;
+            // The startup prefix stays backed even while free; punch only the excess.
+            candidates.extend(free.frames.extract_if(..count, |frame| *frame >= self.reserve_frames));
+            // A burst grows a list to one entry per frame it freed; keep room for the warm
+            // budget only, so the burst's list does not stay resident after it.
+            let keep = free.frames.len().max(WARM);
+            free.frames.shrink_to(keep);
+            free.low_water = free.frames.len();
+        }
+        for &frame in candidates.iter() {
+            self.states[frame as usize].ready.store(0, Ordering::Relaxed);
+        }
+        candidates.sort_unstable();
+        let runs: Vec<Range<u32>> = candidates
+            .chunk_by(|low, high| low + 1 == *high)
+            .map(|run| run[0]..run[run.len() - 1] + 1)
+            .collect();
+        // Publish cold ownership before any destructive syscall, even if a later
+        // run fails. Conservative prefault also covers partially successful punches.
+        for run in &runs {
+            slow.cold.push_run(run.clone());
+        }
+        let mut first_error = None;
+        for run in runs {
+            let start = round_up(self.frame_start(run.start), self.page)?;
+            let end = (self.frame_start(run.end - 1) + FRAME_BYTES) / self.page * self.page;
+            if end > start
+                && let Err(error) = self.file.punch(start, end - start)
+            {
+                first_error.get_or_insert(error);
+            }
+            if let Err(error) = self.states.discard(run.start, run.end - 1, self.page) {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cold_frames(&self) -> usize {
+        lock(&self.slow.0).cold.len()
+    }
+
+    pub(crate) fn capacity(&self) -> u32 {
+        self.capacity
+    }
+    pub(crate) fn used(&self) -> u32 {
+        self.used.0.load(Ordering::Relaxed)
+    }
+    pub(crate) fn backed_frames(&self) -> u32 {
+        self.backed.0.load(Ordering::Acquire)
+    }
+}

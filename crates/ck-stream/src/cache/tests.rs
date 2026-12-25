@@ -1,0 +1,536 @@
+use super::*;
+use std::task::Poll;
+
+use crate::{FRAME_BYTES, Read};
+
+fn store() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::new(dir.path().join("pool"));
+    config.pool_bytes = Some(4 * FRAME_BYTES);
+    config.max_event_bytes = 4 * FRAME_BYTES;
+    config.header_slots = 8;
+    config.workers = 1;
+    let store = Store::open(config).unwrap();
+    (dir, store)
+}
+
+#[test]
+fn empty_store_stops_running_maintenance_after_startup() {
+    let (_dir, store) = store();
+    // Wait out both one-second startup observations, with extra time for scheduling.
+    std::thread::sleep(Duration::from_secs(4));
+
+    let (round, observed) = std::sync::mpsc::channel();
+    *store.inner.tick_hook.lock() = Some(Box::new(move || {
+        let _ = round.send(());
+    }));
+    // Installing the hook does not wake the worker. Keep the store alive without calling
+    // tick(): a message here could only come from actual background maintenance.
+    assert_eq!(
+        observed.recv_timeout(Duration::from_millis(2500)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+        "empty store ran background maintenance after its startup tail"
+    );
+}
+
+#[test]
+fn a_panicking_tick_is_counted_and_the_next_tick_expires_and_decays() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::new(dir.path().join("pool"));
+    // More frames than decay keeps warm, so the tick has some to punch.
+    config.pool_bytes = Some(256 * FRAME_BYTES);
+    config.max_event_bytes = FRAME_BYTES;
+    config.header_slots = 4;
+    config.workers = 1;
+    let clock = Arc::new(ManualClock::default());
+    let mut store = Store::with_clock(config, clock.clone()).unwrap();
+    let mut expiring = store.create().unwrap();
+    for _ in 0..30 {
+        expiring.append(&[1; FRAME_BYTES]).unwrap();
+    }
+    // Stop the background thread so every tick below runs synchronously on this thread.
+    store.schedule.stop();
+    store.worker.take().unwrap().join().unwrap();
+    *store.inner.tick_hook.lock() = Some(Box::new(|| panic!("injected maintenance panic")));
+    store.inner.maintain(true, true);
+    assert_eq!(
+        store.maintenance_failures(),
+        MaintenanceFailures { errors: 0, panics: 1 }
+    );
+    clock.advance(Duration::from_secs(3601));
+    for _ in 0..3 {
+        store.inner.maintain(true, true);
+    }
+    assert!(matches!(store.reader(expiring.id(), 0), Err(Error::Gone)));
+    assert!(store.inner.pool.cold_frames() > 0, "decay ran after the panic");
+    assert_eq!(
+        store.maintenance_failures(),
+        MaintenanceFailures { errors: 0, panics: 1 }
+    );
+    let error = store.shutdown().unwrap_err();
+    assert_eq!(error.to_string(), "stream maintenance tick panicked");
+}
+
+fn wait_for(timeout: Duration, condition: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    while !condition() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+fn observe_wait(store: &Store, timed: bool) -> std::sync::mpsc::Receiver<()> {
+    let (waiting, observed) = std::sync::mpsc::channel();
+    *store.schedule.wait_hook.lock() = Some((timed, waiting));
+    observed
+}
+
+fn wait_until_parked(store: &Store) {
+    observe_wait(store, false)
+        .recv_timeout(Duration::from_secs(6))
+        .expect("maintenance did not park");
+}
+
+#[test]
+fn an_unread_stream_expires_automatically_without_a_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::new(dir.path().join("pool"));
+    config.pool_bytes = Some(4 * FRAME_BYTES);
+    config.max_event_bytes = FRAME_BYTES;
+    config.cache_ttl = Duration::from_millis(80);
+    config.workers = 1;
+    let store = Store::open(config).unwrap();
+    let mut writer = store.create().unwrap();
+    assert!(wait_for(Duration::from_secs(3), || writer.stream().is_invalidated()));
+    assert!(matches!(writer.append(b"late"), Err(Error::Gone)));
+}
+
+#[test]
+fn expiry_of_the_last_dependent_rechecks_the_request_skipped_in_that_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::new(dir.path().join("pool"));
+    config.pool_bytes = Some(4 * FRAME_BYTES);
+    config.max_event_bytes = FRAME_BYTES;
+    config.cache_ttl = Duration::from_millis(100);
+    config.workers = 1;
+    let clock = Arc::new(ManualClock::default());
+    let store = Store::with_clock(config, clock.clone()).unwrap();
+    let mut request = store.create().unwrap();
+    let dependent = store.create_dependent(&request).unwrap();
+    // Equal read timestamps put the request first (lower id). Both are overdue in the
+    // same scan; after skipping the request, the scan invalidates its last dependent.
+    clock.advance(Duration::from_secs(2));
+    assert!(wait_for(Duration::from_secs(3), || dependent.stream().is_invalidated()));
+    assert!(wait_for(Duration::from_secs(2), || request.stream().is_invalidated()));
+    assert!(matches!(request.append(b"late"), Err(Error::Gone)));
+}
+
+#[test]
+fn a_late_detached_lease_rearms_physical_decay_from_park() {
+    // Real tmpfs: logical extent and used frames would not establish physical reclaim.
+    let dir = tempfile::tempdir_in("/dev/shm").unwrap();
+    let mut config = Config::new(dir.path().join("pool"));
+    config.pool_bytes = Some(64 * FRAME_BYTES);
+    config.startup_reserve_bytes = Some(4 * FRAME_BYTES);
+    config.max_event_bytes = 64 * FRAME_BYTES;
+    config.cache_ttl = Duration::from_millis(500);
+    config.workers = 1;
+    let store = Store::open(config).unwrap();
+    let mut writer = store.create().unwrap();
+    let first = writer.append(&[0x5a; FRAME_BYTES]).unwrap();
+    writer.append(&vec![0x33; 63 * FRAME_BYTES]).unwrap();
+    let mut reader = store.reader(writer.id(), 0).unwrap();
+    let Poll::Ready(Some(Read::Record(pinned))) = reader.try_next() else {
+        panic!("no first lease")
+    };
+    let Poll::Ready(Some(Read::Record(late))) = reader.try_next() else {
+        panic!("no detached lease")
+    };
+    let bytes = pinned.chunk(first.start).unwrap();
+    drop(reader);
+    writer.finish(Terminal::Gone);
+    assert_eq!(store.stats().cached_streams, 0);
+    wait_until_parked(&store);
+
+    let pool = &store.inner.pool;
+    let before = pool.backing_blocks();
+    drop(late);
+    assert!(wait_for(Duration::from_secs(5), || pool.backing_blocks() < before));
+    eprintln!("tmpfs backing blocks: {before} -> {}", pool.backing_blocks());
+    assert_eq!(bytes, &[0x5a; FRAME_BYTES]);
+    assert!((0..4).all(|frame| pool.is_ready(frame, FRAME_BYTES)));
+}
+
+#[test]
+fn an_interrupted_first_decay_observation_still_reclaims_a_late_detached_lease() {
+    let dir = tempfile::tempdir_in("/dev/shm").unwrap();
+    let mut config = Config::new(dir.path().join("pool"));
+    config.pool_bytes = Some(64 * FRAME_BYTES);
+    config.startup_reserve_bytes = Some(4 * FRAME_BYTES);
+    config.max_event_bytes = 64 * FRAME_BYTES;
+    config.cache_ttl = Duration::from_millis(500);
+    config.workers = 1;
+    let store = Store::open(config).unwrap();
+    let mut writer = store.create().unwrap();
+    writer.append(&vec![0x33; 48 * FRAME_BYTES]).unwrap();
+    let middle = writer.append(&[0x5a; FRAME_BYTES]).unwrap();
+    writer.append(&vec![0x66; 15 * FRAME_BYTES]).unwrap();
+    let mut reader = store.reader(writer.id(), 0).unwrap();
+    let Poll::Ready(Some(Read::Record(first))) = reader.try_next() else {
+        panic!("no first detached lease")
+    };
+    let Poll::Ready(Some(Read::Record(pinned))) = reader.try_next() else {
+        panic!("no pinned neighbor")
+    };
+    let Poll::Ready(Some(Read::Record(last))) = reader.try_next() else {
+        panic!("no last detached lease")
+    };
+    let bytes = pinned.chunk(middle.start).unwrap();
+    drop(reader);
+    writer.finish(Terminal::Gone);
+    assert_eq!(store.stats().cached_streams, 0);
+    wait_until_parked(&store);
+    assert_eq!(store.maintenance_failures(), MaintenanceFailures::default());
+
+    let pool = &store.inner.pool;
+    let before = pool.backing_blocks();
+    let (parking, parked) = std::sync::mpsc::channel();
+    let schedule = store.schedule.clone();
+    *store.inner.tick_hook.lock() = Some(Box::new(move || {
+        // Observe the next indefinite park only after this scheduled round starts.
+        *schedule.wait_hook.lock() = Some((false, parking));
+        panic!("injected before first automatic decay observation");
+    }));
+    drop((first, last));
+    parked
+        .recv_timeout(Duration::from_secs(6))
+        .expect("decay did not return to park after panic");
+
+    let failures = store.maintenance_failures();
+    let after = pool.backing_blocks();
+    eprintln!("parked after recovery: {failures:?}; tmpfs backing blocks: {before} -> {after}");
+    assert_eq!(failures, MaintenanceFailures { errors: 0, panics: 1 });
+    assert_eq!(bytes, &[0x5a; FRAME_BYTES]);
+    assert!((0..4).all(|frame| pool.is_ready(frame, FRAME_BYTES)));
+    assert!(
+        after < before,
+        "recovery parked without reclaiming the newly free frames"
+    );
+}
+
+fn assert_shutdown_joins(mut store: Store) {
+    let (done, joined) = std::sync::mpsc::channel();
+    let shutdown = std::thread::spawn(move || done.send(store.shutdown()).unwrap());
+    joined
+        .recv_timeout(Duration::from_secs(2))
+        .expect("shutdown did not join")
+        .unwrap();
+    shutdown.join().unwrap();
+}
+
+#[test]
+fn shutdown_wakes_and_joins_the_parked_worker() {
+    let (_dir, store) = store();
+    wait_until_parked(&store);
+    assert_shutdown_joins(store);
+}
+
+#[test]
+fn shutdown_wakes_the_worker_before_a_distant_retention_deadline() {
+    let (_dir, store) = store();
+    wait_until_parked(&store);
+    let timed = observe_wait(&store, true);
+    let _writer = store.create().unwrap();
+    timed
+        .recv_timeout(Duration::from_secs(2))
+        .expect("maintenance did not arm TTL");
+    assert_shutdown_joins(store);
+}
+
+#[test]
+fn admission_rearms_retention_with_only_a_kept_stream_cached() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::new(dir.path().join("pool"));
+    config.pool_bytes = Some(4 * FRAME_BYTES);
+    config.max_event_bytes = FRAME_BYTES;
+    config.cache_ttl = Duration::from_millis(250);
+    config.workers = 1;
+    let store = Store::open(config).unwrap();
+    let kept = store.create().unwrap();
+    kept.keep_cached();
+    wait_until_parked(&store);
+    let next = store.create().unwrap();
+    assert!(wait_for(Duration::from_secs(2), || next.stream().is_invalidated()));
+    assert!(!kept.stream().is_invalidated());
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Transition {
+    Rollback,
+    ReleasePrefix,
+    Invalidate,
+}
+
+/// Victims are `victim` (2 frames) and `canonical` (1 frame). While eviction sits between
+/// counting and invalidating, the victim's writer returns its frames to the pool and, if
+/// eviction is still planning, `taker` retakes them as scratch.
+fn interleave(transition: Transition) {
+    let (_dir, store) = store();
+    let planning = Arc::new(AtomicBool::new(false));
+    let (planned, planned_signal) = std::sync::mpsc::channel();
+    let (moved, moved_signal) = std::sync::mpsc::channel::<()>();
+    let hook_planning = planning.clone();
+    *store.inner.evict_hook.lock() = Some(Box::new(move || {
+        hook_planning.store(true, Ordering::Release);
+        planned.send(()).unwrap();
+        let _ = moved_signal.recv_timeout(Duration::from_millis(500));
+        hook_planning.store(false, Ordering::Release);
+    }));
+    let mut victim = store.create().unwrap();
+    let mut canonical = store.create().unwrap();
+    canonical.append(&[2; 10]).unwrap();
+    let mut scratch_owner = store.create().unwrap();
+    let _scratch = scratch_owner.begin_scratch(FRAME_BYTES).unwrap();
+    let mut allocating = store.create().unwrap();
+    let mut taker = store.create().unwrap();
+    let victim_id = victim.id();
+    std::thread::scope(|scope| {
+        let (ready, ready_signal) = std::sync::mpsc::channel();
+        let writer = scope.spawn(move || {
+            let wait = || {
+                ready.send(()).unwrap();
+                planned_signal.recv().unwrap();
+            };
+            match transition {
+                Transition::Rollback => {
+                    let reservation = victim.begin_record(2 * FRAME_BYTES, 0, 0).unwrap();
+                    wait();
+                    drop(reservation);
+                }
+                Transition::ReleasePrefix => {
+                    let end = victim.append(&[1; 2 * FRAME_BYTES]).unwrap().end;
+                    wait();
+                    victim.release_before(end).unwrap();
+                }
+                Transition::Invalidate => {
+                    victim.append(&[1; 2 * FRAME_BYTES]).unwrap();
+                    wait();
+                    victim.finish(Terminal::Gone);
+                }
+            }
+            // Holding the scratch keeps any frames it took away from the allocation.
+            let taken = planning
+                .load(Ordering::Acquire)
+                .then(|| taker.begin_scratch(2 * FRAME_BYTES).unwrap());
+            let _ = moved.send(());
+            taken
+        });
+        ready_signal.recv().unwrap();
+        assert!(
+            allocating.append(&[3; 3 * FRAME_BYTES]).is_ok(),
+            "{transition:?} moved counted frames during eviction"
+        );
+        assert!(writer.join().unwrap().is_none(), "{transition:?} ran inside eviction");
+    });
+    assert!(matches!(store.reader(victim_id, 0), Err(Error::Gone)));
+    assert!(matches!(store.reader(canonical.id(), 0), Err(Error::Gone)));
+    assert_eq!(store.used_frames(), 4);
+}
+
+#[test]
+fn victims_cannot_move_frames_between_count_and_invalidation() {
+    for transition in [Transition::Rollback, Transition::ReleasePrefix, Transition::Invalidate] {
+        interleave(transition);
+    }
+}
+
+#[test]
+fn maintenance_keeps_the_first_error_and_counts_later_ones() {
+    let (_dir, store) = store();
+    store.inner.record_failure(io::Error::other("first"), false);
+    store.inner.record_failure(io::Error::other("second"), false);
+    store.inner.record_failure(io::Error::other("third"), true);
+    assert_eq!(
+        store.maintenance_failures(),
+        MaintenanceFailures { errors: 2, panics: 1 }
+    );
+    assert_eq!(store.take_reclaim_error().unwrap().to_string(), "first");
+    assert!(store.take_reclaim_error().is_none());
+    store.inner.record_failure(io::Error::other("fourth"), false);
+    assert_eq!(store.take_reclaim_error().unwrap().to_string(), "fourth");
+}
+
+#[test]
+fn refused_admission_counts_as_an_allocation_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::new(dir.path().join("pool"));
+    config.pool_bytes = Some(4 * FRAME_BYTES);
+    config.max_event_bytes = FRAME_BYTES;
+    config.header_slots = 1;
+    config.workers = 1;
+    let store = Store::open(config).unwrap();
+    // A racing admission holds the only slot and has not entered the cache yet.
+    let slot = store.inner.pool.claim_slot().unwrap();
+    assert!(matches!(store.create(), Err(Error::StorageExhausted)));
+    let stats = store.stats();
+    assert_eq!(
+        (stats.allocation_failures, stats.last_storage_exhausted_frames),
+        (1, None)
+    );
+    store.inner.pool.release_slot(slot);
+}
+
+#[test]
+fn retired_streams_are_pruned_once_their_handles_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::new(dir.path().join("pool"));
+    config.pool_bytes = Some(4 * FRAME_BYTES);
+    config.max_event_bytes = FRAME_BYTES;
+    config.header_slots = 1;
+    config.workers = 1;
+    let store = Store::open(config).unwrap();
+    let mut previous = store.create().unwrap();
+    for _ in 0..64 {
+        // Admission evicts the previous stream while its writer still holds it.
+        let next = store.create().unwrap();
+        drop(std::mem::replace(&mut previous, next));
+    }
+    // Checked before `stats`, which prunes too.
+    assert!(store.inner.cache.lock().orphans.len() <= 4);
+    assert_eq!(store.stats().evictions, 64);
+}
+
+#[test]
+fn orphan_pruning_stays_amortized_when_one_orphan_dies_per_retirement() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::new(dir.path().join("pool"));
+    config.pool_bytes = Some(4 * FRAME_BYTES);
+    config.max_event_bytes = FRAME_BYTES;
+    config.header_slots = 1;
+    config.workers = 1;
+    let store = Store::open(config).unwrap();
+    let orphans = || store.inner.cache.lock().orphans.len();
+    let (mut retirements, mut scanned) = (0, 0);
+    let mut admit = || {
+        let before = orphans();
+        let writer = store.create().unwrap();
+        // Each admission retires one stream; a list no longer than before means it pruned.
+        if orphans() <= before {
+            scanned += before;
+        }
+        retirements += 1;
+        writer
+    };
+    // 4,095 retired streams stay referenced, filling a 4,096-entry list but one; from then
+    // on each retired stream dies before the next retirement.
+    let live: Vec<Writer> = (0..4095).map(|_| admit()).collect();
+    let mut previous = admit();
+    for _ in 0..1000 {
+        let next = admit();
+        drop(std::mem::replace(&mut previous, next));
+    }
+    drop(admit);
+    assert!(
+        scanned <= 4 * retirements,
+        "{scanned} orphan checks for {retirements} retirements"
+    );
+    drop(live);
+}
+
+#[test]
+fn stats_waits_for_a_stream_without_holding_the_cache_lock() {
+    let (_dir, store) = store();
+    let writer = store.create().unwrap();
+    let mut ending = store.create().unwrap();
+    ending.append(b"leased").unwrap();
+    let Poll::Ready(Some(Read::Record(lease))) = store.reader(ending.id(), 0).unwrap().try_next() else {
+        panic!("expected a record");
+    };
+    let stream = store.inner.cache.lock().get(writer.id()).unwrap();
+    let state = stream.state.lock();
+    std::thread::scope(|scope| {
+        let scrape = scope.spawn(|| store.stats());
+        std::thread::sleep(Duration::from_millis(100));
+        // Admission and attachment proceed while the scrape waits for one stream's state.
+        let free = store.inner.cache.try_lock_for(Duration::from_secs(1)).is_some();
+        // A stream retired meanwhile joins the retired list the scrape puts back. Ending it
+        // takes the cache lock, so it runs only if the scrape left that lock free.
+        if free {
+            ending.finish(Terminal::Gone);
+        }
+        drop(state);
+        assert_eq!(scrape.join().unwrap().cached_streams, 2);
+        assert!(free, "stats held the cache lock while waiting for stream state");
+    });
+    assert_eq!(store.stats().leased_frames, 1);
+    drop(lease);
+}
+
+#[test]
+fn overlapping_scrapes_all_see_leases_on_forgotten_streams() {
+    const STREAMS: u64 = 32;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::new(dir.path().join("pool"));
+    config.pool_bytes = Some(2 * STREAMS as usize * FRAME_BYTES);
+    config.max_event_bytes = FRAME_BYTES;
+    config.header_slots = STREAMS as u32;
+    config.workers = 1;
+    let store = Store::open(config).unwrap();
+    // One single-frame lease per stream, held after its writer ends it `Gone`.
+    let leases: Vec<_> = (0..STREAMS)
+        .map(|_| {
+            let mut writer = store.create().unwrap();
+            writer.append(b"leased").unwrap();
+            let Poll::Ready(Some(Read::Record(lease))) = store.reader(writer.id(), 0).unwrap().try_next() else {
+                panic!("expected a record");
+            };
+            writer.finish(Terminal::Gone);
+            lease
+        })
+        .collect();
+    assert_eq!(store.stats().cached_streams, 0);
+    // No lease changes hands while the scrapes run, so every snapshot must count them all.
+    let wrong: usize = std::thread::scope(|scope| {
+        let scrapes: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| (0..500).filter(|_| store.stats().leased_frames != STREAMS).count()))
+            .collect();
+        scrapes.into_iter().map(|scrape| scrape.join().unwrap()).sum()
+    });
+    assert_eq!(wrong, 0, "{wrong} of 4000 overlapping snapshots missed retired leases");
+    drop(leases);
+    assert_eq!(store.stats().leased_frames, 0);
+}
+
+/// The final record goes into the frame its room pins, so another exchange allocating while
+/// the record is written cannot take that frame.
+#[test]
+fn a_final_record_keeps_its_frame_from_a_concurrent_allocation() {
+    let (_dir, store) = store();
+    let mut producer = store.create().unwrap();
+    producer.reserve_final(b"counters".len()).unwrap();
+    for _ in 0..3 {
+        producer.append(&[1; FRAME_BYTES]).unwrap();
+    }
+    assert_eq!(store.used_frames(), 4, "the pool is full");
+    let mut other = store.create().unwrap();
+    let (taken, taken_signal) = std::sync::mpsc::channel();
+    *store.inner.allocate_hook.lock() = Some(Box::new(move || {
+        taken.send(other.begin_scratch(FRAME_BYTES)).unwrap();
+    }));
+    producer.release_final();
+    let written = producer.append(b"counters");
+    drop(store.inner.allocate_hook.lock().take());
+    assert!(written.is_ok(), "{written:?}");
+    assert!(taken_signal.try_recv().is_err(), "the final record allocated no frame");
+    producer.finish(Terminal::Shutdown);
+    let mut reader = store.reader(producer.id(), 0).unwrap();
+    let mut last = Vec::new();
+    while let Poll::Ready(Some(Read::Record(lease))) = reader.try_next() {
+        last.clear();
+        lease.visit(|chunk| last.extend_from_slice(chunk)).unwrap();
+    }
+    assert_eq!(last, b"counters");
+}

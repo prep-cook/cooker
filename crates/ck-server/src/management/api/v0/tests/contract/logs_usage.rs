@@ -1,0 +1,340 @@
+//! The cases of the logs and usage operations, and what they do to what is stored.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use super::*;
+use crate::observability::capture::dispatcher::Dispatcher;
+
+const LOGS: &str = "/admin/v0/logs";
+const ERRORS: &str = "/admin/v0/logs/errors";
+const KEYS: &str = "/admin/v0/usage/upstream-keys";
+const DRAIN: &str = "/admin/v0/usage/queue/drain";
+/// The newest of the three error logs.
+const ERROR_LOG: &str = "error-v1-chat-2026-01-03T000000-cccc3333.log";
+const ERROR_LOG_PATH: &str = "/admin/v0/logs/errors/error-v1-chat-2026-01-03T000000-cccc3333.log";
+const LINE: &str = "[2026-01-02 03:04:05] [--------] [info ] [main.go:1] started";
+const CONFIG: &str = "config-version: 8
+observability: {logs: {logging-to-file: true}, usage: {usage-statistics-enabled: true}}
+api-keys:
+  claude:
+    - keys: [{api-key: fake-usage-key}]
+  openai-compatibility:
+    - name: acme
+      base-url: http://127.0.0.1:9/v1
+      keys: [{api-key: fake-other-key}]
+      models: [{name: up}]
+";
+
+/// What stands where the server looks for its logs.
+#[derive(Clone, Copy)]
+enum Logs {
+    /// `main.log`, three error logs and an empty history of requests.
+    Kept,
+    /// Nothing.
+    Absent,
+    /// A file instead of the directory, and no history of requests.
+    Unreadable,
+    /// The log files of `Kept`, and no observation directory.
+    Unkept,
+}
+
+fn write_at(path: &Path, text: &str, modified: SystemTime) {
+    std::fs::write(path, text).unwrap();
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(modified).unwrap();
+}
+
+fn server(config: &str, logs: Logs) -> (Served, PathBuf) {
+    let root = std::env::temp_dir().join(format!("cooker-v0-logs-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let dir = root.join("logs");
+    match logs {
+        Logs::Kept | Logs::Unkept => {
+            std::fs::create_dir(&dir).unwrap();
+            // Fixed times, so that markers and listings are the same on every run.
+            let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            write_at(&dir.join("main.log"), &format!("{LINE}\n"), start);
+            for (at, id) in ["aaaa1111", "bbbb2222", "cccc3333"].into_iter().enumerate() {
+                let path = dir.join(format!("error-v1-chat-2026-01-0{}T000000-{id}.log", at + 1));
+                write_at(&path, id, start + Duration::from_secs(at as u64));
+            }
+        }
+        Logs::Absent => {}
+        Logs::Unreadable => std::fs::write(&dir, "not a directory").unwrap(),
+    }
+    let options = Options {
+        management_password: Some(KEY.to_owned()),
+        log_dir: Some(dir.clone()),
+        log_zone: chrono::FixedOffset::east_opt(0),
+        ..Options::default()
+    };
+    let server = served_with(config, options, |rt| {
+        if matches!(logs, Logs::Kept) {
+            let mut private = std::fs::DirBuilder::new();
+            std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+            private.create(root.join("observations")).unwrap();
+        }
+        if matches!(logs, Logs::Kept | Logs::Unkept) {
+            let history = Dispatcher::fixture(&root, &rt.config());
+            assert!(rt.observation.set(history).is_ok());
+        }
+    });
+    (server, dir)
+}
+
+fn kept() -> BoxFuture<'static, Served> {
+    async { server(CONFIG, Logs::Kept).0 }.boxed()
+}
+
+/// One upstream key, to keep its example short.
+fn one_key() -> BoxFuture<'static, Served> {
+    async {
+        let config = "config-version: 8\napi-keys: {claude: [{keys: [{api-key: fake-usage-key}]}]}\n";
+        server(config, Logs::Absent).0
+    }
+    .boxed()
+}
+
+fn off() -> BoxFuture<'static, Served> {
+    async { server("config-version: 8\n", Logs::Kept).0 }.boxed()
+}
+
+fn absent() -> BoxFuture<'static, Served> {
+    async { server(CONFIG, Logs::Absent).0 }.boxed()
+}
+
+fn unreadable() -> BoxFuture<'static, Served> {
+    async { server(CONFIG, Logs::Unreadable).0 }.boxed()
+}
+
+/// A server with two records in its usage queue, the second not JSON.
+fn queued() -> BoxFuture<'static, Served> {
+    async { queued_with(Logs::Absent) }.boxed()
+}
+
+fn queued_with(logs: Logs) -> Served {
+    let server = server(CONFIG, logs).0;
+    let queue = server.state.rt.usage_queue();
+    queue.enqueue(br#"{"model":"first"}"#.to_vec());
+    queue.enqueue(b"second".to_vec());
+    server
+}
+
+const fn case(
+    operation: &'static str,
+    status: u16,
+    path: &'static str,
+    setup: fn() -> BoxFuture<'static, Served>,
+) -> Case {
+    Case {
+        operation,
+        status,
+        path,
+        body: "",
+        setup,
+    }
+}
+
+pub(super) const LOGS_USAGE: &[Case] = &[
+    case("getLogs", 200, "/admin/v0/logs?limit=1", kept),
+    case("getLogs", 400, "/admin/v0/logs?page=1", kept),
+    case("getLogs", 500, LOGS, unreadable),
+    case("clearLogs", 200, LOGS, kept),
+    case("clearLogs", 400, LOGS, off),
+    case("clearLogs", 404, LOGS, absent),
+    case("clearLogs", 500, LOGS, unreadable),
+    case("listErrorLogs", 200, "/admin/v0/logs/errors?limit=2", kept),
+    case("listErrorLogs", 400, "/admin/v0/logs/errors?newest=1", kept),
+    case("listErrorLogs", 500, ERRORS, unreadable),
+    case("downloadErrorLog", 200, ERROR_LOG_PATH, kept),
+    case("downloadErrorLog", 400, "/admin/v0/logs/errors/..%2Fmain.log", kept),
+    case("downloadErrorLog", 404, "/admin/v0/logs/errors/main.log", kept),
+    case("downloadErrorLog", 500, ERROR_LOG_PATH, unreadable),
+    case("downloadRequestLog", 200, "/admin/v0/logs/requests/cccc3333", kept),
+    case("downloadRequestLog", 400, "/admin/v0/logs/requests/a%5Cb", kept),
+    case("downloadRequestLog", 404, "/admin/v0/logs/requests/zzzz9999", kept),
+    case(
+        "downloadRequestLog",
+        500,
+        "/admin/v0/logs/requests/zzzz9999",
+        unreadable,
+    ),
+    case("getUpstreamKeyUsage", 200, KEYS, one_key),
+    case(
+        "getUpstreamKeyUsage",
+        400,
+        "/admin/v0/usage/upstream-keys?provider=acme",
+        kept,
+    ),
+    case("drainUsageQueue", 200, DRAIN, queued),
+    case("drainUsageQueue", 400, "/admin/v0/usage/queue/drain?count=0", queued),
+];
+
+/// The JSON of one request with the key.
+async fn json_of(server: &Served, method: Method, path: &str, status: u16) -> Value {
+    let (got, _, body) = server.call(method, path, Some(KEY)).await;
+    assert_eq!(got.as_u16(), status, "{path}: {body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+#[tokio::test]
+async fn the_old_forms_are_gone_and_the_drain_takes_only_by_post() {
+    // The logs exist, so that a route that came back would answer 200.
+    let server = queued_with(Logs::Kept);
+    let moved = [
+        (Method::GET, "/v8/management/observability/logs"),
+        (Method::DELETE, "/v8/management/observability/logs"),
+        (Method::GET, "/v8/management/observability/logs/errors"),
+        (
+            Method::GET,
+            &format!("/v8/management/observability/logs/errors/{ERROR_LOG}"),
+        ),
+        (Method::GET, "/v8/management/observability/logs/requests/cccc3333"),
+        (Method::GET, "/v8/management/observability/usage/api-keys"),
+        (Method::GET, "/v8/management/observability/usage/queue"),
+        (Method::GET, "/v0/management/logs"),
+        (Method::DELETE, "/v0/management/logs"),
+        (Method::GET, "/v0/management/request-error-logs"),
+        (Method::GET, &format!("/v0/management/request-error-logs/{ERROR_LOG}")),
+        (Method::GET, "/v0/management/request-log-by-id/cccc3333"),
+        (Method::GET, "/v0/management/api-key-usage"),
+        (Method::GET, "/v0/management/usage-queue"),
+        (Method::GET, DRAIN),
+    ];
+    for (method, path) in moved {
+        let (status, _, body) = server.call(method.clone(), path, Some(KEY)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {body}");
+    }
+    let first = json_of(&server, Method::POST, DRAIN, 200).await;
+    assert_eq!(
+        first,
+        json!({"records": [{"model": "first"}]}),
+        "nothing was taken before"
+    );
+    let rest = json_of(&server, Method::POST, &format!("{DRAIN}?count=5"), 200).await;
+    assert_eq!(rest, json!({"records": ["second"]}));
+    let none = json_of(&server, Method::POST, DRAIN, 200).await;
+    assert_eq!(none, json!({"records": []}), "what was answered is gone");
+}
+
+fn names(page: &Value, member: &str, field: &str) -> Vec<String> {
+    items(&page[member])
+        .map(|(_, entry)| entry[field].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn listings_are_read_in_pages_by_their_next_links() {
+    let server = kept().await;
+    let first = json_of(&server, Method::GET, &format!("{ERRORS}?limit=2"), 200).await;
+    assert_eq!(names(&first, "files", "name")[0], ERROR_LOG);
+    let next = first["links"][0]["href"].as_str().unwrap();
+    assert!(next.starts_with("errors?limit=2&marker="), "{next}");
+    let last = json_of(&server, Method::GET, &format!("{LOGS}/{next}"), 200).await;
+    assert_eq!(
+        names(&last, "files", "name"),
+        ["error-v1-chat-2026-01-01T000000-aaaa1111.log"]
+    );
+    assert_eq!(last["links"], json!([]));
+    for query in ["marker=none", "limit=0", "limit=x"] {
+        let refused = json_of(&server, Method::GET, &format!("{ERRORS}?{query}"), 400).await;
+        assert_eq!(refused["errors"][0]["code"], "invalid_query", "{query}");
+    }
+
+    let first = json_of(&server, Method::GET, &format!("{KEYS}?limit=1"), 200).await;
+    assert_eq!(names(&first, "upstream_keys", "provider"), ["acme"]);
+    let next = first["links"][0]["href"].as_str().unwrap();
+    let base = KEYS.strip_suffix("upstream-keys").unwrap();
+    let last = json_of(&server, Method::GET, &format!("{base}{next}"), 200).await;
+    assert_eq!(names(&last, "upstream_keys", "provider"), ["claude"]);
+    assert_eq!(last["links"], json!([]));
+    assert!(!last.to_string().contains("fake-"), "{last}");
+}
+
+#[tokio::test]
+async fn the_log_is_followed_by_its_next_link_and_cleared() {
+    let (server, dir) = server(CONFIG, Logs::Kept);
+    let first = json_of(&server, Method::GET, LOGS, 200).await;
+    assert_eq!(first["lines"], json!([LINE]));
+    let next = first["links"][0]["href"].as_str().unwrap().to_owned();
+    let added = "[2026-01-02 03:04:06] [--------] [info ] [main.go:2] added";
+    std::fs::write(dir.join("main.log"), format!("{LINE}\n{added}\n")).unwrap();
+    let follow = format!("/admin/v0/{next}");
+    let second = json_of(&server, Method::GET, &follow, 200).await;
+    assert_eq!(second["lines"], json!([added]));
+
+    let cleared = json_of(&server, Method::DELETE, LOGS, 200).await;
+    assert_eq!(cleared["removed"], 0);
+    assert_eq!(std::fs::read_to_string(dir.join("main.log")).unwrap(), "");
+}
+
+#[tokio::test]
+async fn an_unknown_parameter_of_the_drain_takes_nothing() {
+    let server = queued().await;
+    let unknown = json_of(&server, Method::POST, &format!("{DRAIN}?counts=0"), 400).await;
+    assert_eq!(unknown["errors"][0]["code"], "invalid_query");
+    let all = json_of(&server, Method::POST, &format!("{DRAIN}?count=5"), 200).await;
+    assert_eq!(all, json!({"records": [{"model": "first"}, "second"]}));
+}
+
+#[tokio::test]
+async fn an_undecodable_path_is_refused_in_json() {
+    let server = kept().await;
+    for path in [ERRORS, "/admin/v0/logs/requests"] {
+        let refused = json_of(&server, Method::GET, &format!("{path}/%FF"), 400).await;
+        assert_eq!(refused["errors"][0]["code"], "invalid_path", "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_bad_limit_is_refused_without_a_log_directory() {
+    let server = absent().await;
+    let refused = json_of(&server, Method::GET, &format!("{LOGS}?limit=0"), 400).await;
+    assert_eq!(refused["errors"][0]["code"], "invalid_query");
+}
+
+#[tokio::test]
+async fn error_logs_are_listed_while_request_logging_is_on() {
+    let config = "config-version: 8\nobservability: {logs: {request-log: true}}\n";
+    let server = server(config, Logs::Kept).0;
+    let listed = json_of(&server, Method::GET, ERRORS, 200).await;
+    assert_eq!(listed["files"].as_array().map(Vec::len), Some(3), "{listed}");
+    assert_eq!(listed["files"][0]["name"], ERROR_LOG);
+}
+
+#[tokio::test]
+async fn a_record_is_not_found_on_a_server_that_keeps_none() {
+    let server = server(CONFIG, Logs::Unkept).0;
+    let refused = json_of(&server, Method::GET, "/admin/v0/logs/requests/zzzz9999", 404).await;
+    let error = &refused["errors"][0];
+    assert_eq!(error["code"], "records_not_kept", "{refused}");
+    let detail = error["detail"].as_str().unwrap();
+    assert!(detail.contains("only kept when the observation directory"), "{detail}");
+    let (status, _, body) = server
+        .call(Method::GET, "/admin/v0/logs/requests/cccc3333", Some(KEY))
+        .await;
+    assert_eq!(status.as_u16(), 200, "a log file is still served: {body}");
+}
+
+/// A log file on disk is served when the observation store is unavailable;
+/// without one the answer stays an error, never "not found".
+#[tokio::test]
+async fn a_log_file_is_served_when_the_observation_store_fails() {
+    let (server, dir) = server(CONFIG, Logs::Kept);
+    server.state.rt.observation.get().unwrap().stop();
+    let path = "/admin/v0/logs/requests/req-abcdefgh";
+    let unavailable = async || {
+        let refused = json_of(&server, Method::GET, path, 500).await;
+        let error = &refused["errors"][0];
+        assert_eq!(error["code"], "log_failed", "{refused}");
+        assert_eq!(error["detail"], "request observation retention unavailable");
+    };
+    unavailable().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+    unavailable().await;
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("v1-chat-2026-12-01T100000-abcdefgh.log"), "recorded").unwrap();
+    let (status, _, body) = server.call(Method::GET, path, Some(KEY)).await;
+    assert_eq!((status.as_u16(), body.as_str()), (200, "recorded"));
+}

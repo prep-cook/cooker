@@ -1,0 +1,166 @@
+//! Access policy: the management guard, client IPs and trusted proxies.
+
+use super::*;
+use crate::management::api::{self as management, Management, Options};
+use ck_provider::claude::ClaudeExecutor;
+use ck_provider::executors::Executors;
+use std::sync::Arc;
+
+/// Serves the real management router; `X-Test-Peer` stands in for the socket peer.
+pub(super) async fn serve(state: Arc<Management>) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let rt = state.rt.clone();
+    let app = crate::observability::api::router(&rt, management::router(state)).layer(axum::middleware::from_fn(
+        |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+            let peer: SocketAddr = req.headers()["x-test-peer"].to_str().unwrap().parse().unwrap();
+            req.extensions_mut().insert(axum::extract::ConnectInfo(peer));
+            next.run(req).await
+        },
+    ));
+    (
+        base,
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
+    )
+}
+
+fn state(dir: &Path, scenario: &Value) -> Arc<Management> {
+    std::fs::create_dir_all(dir).unwrap();
+    let mut yaml = format!(
+        "config-version: 8\nmanagement:\n  allow-remote: {}\n",
+        scenario["allow_remote"]
+    );
+    if let Some(secret) = scenario["secret"].as_str() {
+        yaml += &format!("  secret-key: '{}'\n", bcrypt::hash(secret, 4).unwrap());
+    }
+    if let Some(t) = scenario["trusted"].as_array() {
+        yaml += &format!("server:\n  trusted-proxies: {}\n", Value::Array(t.clone()));
+    }
+    yaml += "";
+    let store = Arc::new(ConfigStore::memory_with(&yaml));
+    let rt = crate::testing::management_runtime(
+        store.load().unwrap().config,
+        vec![],
+        Executors {
+            claude: ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
+            codex: Default::default(),
+            devices: Default::default(),
+            openai: Default::default(),
+            google: Default::default(),
+        },
+    );
+    let options = Options {
+        local_password: scenario["local_password"].as_str().unwrap_or_default().into(),
+        management_password: Some(scenario["env"].as_str().unwrap_or_default().into()),
+        ..Options::default()
+    };
+    Management::with_options(rt, store, options)
+}
+
+#[tokio::test]
+async fn every_go_access_scenario_replays_through_the_router() {
+    let client = wreq::Client::new();
+    let mut steps = 0;
+    let mut ids = HashSet::new();
+    for scenario in fixture()["access"].as_array().unwrap() {
+        let name = scenario["name"].as_str().unwrap();
+        let dir = std::env::temp_dir().join(format!("cooker-access-{name}-{}", std::process::id()));
+        let (base, server) = serve(state(&dir, scenario)).await;
+        for (i, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
+            let mut req = client
+                .get(format!("{base}/admin/v0/config/effective"))
+                .header("X-Test-Peer", step["remote"].as_str().unwrap());
+            for (k, values) in step["headers"].as_object().into_iter().flatten() {
+                for v in values.as_array().unwrap() {
+                    // Raw bytes, so non-ASCII values travel as obs-text like Go's.
+                    let value = wreq::header::HeaderValue::from_bytes(v.as_str().unwrap().as_bytes()).unwrap();
+                    req = req.header(k.as_str(), value);
+                }
+            }
+            let res = req.send().await.unwrap();
+            let status = res.status().as_u16();
+            let version = res.headers().contains_key("x-ck-version");
+            let id = res.headers().get("x-request-id").cloned();
+            let body = res.text().await.unwrap();
+            assert_eq!(status, step["status"], "{name}[{i}] {body}");
+            if status != 200 {
+                if matches!(status, 401 | 403) {
+                    let answer = serde_json::from_str::<Value>(&body).unwrap();
+                    let id = own_id(id.as_ref(), &mut ids);
+                    let want = admin_auth_body(step["body"].as_str().unwrap(), status, &id);
+                    assert_eq!(answer, want, "{name}[{i}]");
+                } else {
+                    assert_eq!(body, step["body"].as_str().unwrap(), "{name}[{i}]");
+                }
+            }
+            assert_eq!(version, step["x_cpa_version"] != "", "{name}[{i}] version header");
+            steps += 1;
+        }
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    assert_eq!(steps, 65, "every recorded step");
+}
+
+#[test]
+fn client_ip_matches_gin_for_every_trusted_remote_and_header_combination() {
+    let cases = fixture()["client_ip"].as_array().unwrap();
+    assert!(cases.len() > 300);
+    for case in cases {
+        let trusted = TrustedProxies::new(&strings(&case["trusted"]));
+        let remote: SocketAddr = case["remote"].as_str().unwrap().parse().unwrap();
+        let got = trusted.client_ip(Some(remote), |name| first_header(&case["headers"], name));
+        assert_eq!(got, case["ip"].as_str().unwrap(), "{case}");
+    }
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn forwarded_header_bytes_and_zoned_peers_match_gin() {
+    let cases = fixture()["client_ip_bytes"].as_array().unwrap();
+    assert_eq!(cases.len(), 10);
+    for case in cases {
+        let trusted = TrustedProxies::new(&strings(&case["trusted"]));
+        let remote = case["remote"].as_str().unwrap();
+        // Go's zone text has no Rust parse form; a nonzero scope is the same fact.
+        let peer: SocketAddr = match remote.split_once('%') {
+            Some((ip, _)) => std::net::SocketAddrV6::new(ip.trim_start_matches('[').parse().unwrap(), 1, 0, 2).into(),
+            None => remote.parse().unwrap(),
+        };
+        let xff = unhex(case["xff_hex"].as_str().unwrap());
+        let real = case["x_real_ip_hex"].as_str().map(unhex);
+        let got = trusted.client_ip(Some(peer), |name| match name {
+            "X-Forwarded-For" => Some(xff.as_slice()),
+            "X-Real-IP" => real.as_deref(),
+            _ => None,
+        });
+        assert_eq!(got, case["ip"].as_str().unwrap(), "{case}");
+    }
+}
+
+#[test]
+fn trusted_proxy_validation_errors_match_go_text() {
+    for case in fixture()["load_errors"].as_array().unwrap() {
+        let yaml = case["yaml"].as_str().unwrap();
+        // The catalog sources were recorded on Linux, and filepath.IsAbs depends on the
+        // OS; the Windows rules are validate.rs's absolute-path table.
+        if cfg!(windows) && yaml.contains("models") {
+            continue;
+        }
+        let got = Config::parse(yaml).err().map(|e| e.to_string()).unwrap_or_default();
+        // Errors Go finds while decoding carry LoadConfig's wrapper; yaml.v3's own
+        // decode messages (line numbers, Go type names) are not ported, only the refusal.
+        let want = case["error"].as_str().unwrap();
+        match want.strip_prefix("failed to parse config file: ") {
+            Some(yaml_error) if yaml_error.starts_with("yaml: ") => assert!(!got.is_empty(), "{yaml}"),
+            Some(decoded) => assert_eq!(got, decoded, "{yaml}"),
+            None => assert_eq!(got, want, "{yaml}"),
+        }
+    }
+}

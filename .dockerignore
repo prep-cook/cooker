@@ -1,0 +1,14 @@
+# Everything the stages in Dockerfile read is the tree minus build output and documentation.
+# Keep Dockerfile in the source stage: the notice generator reads its release features.
+.dockerignore
+target
+.git
+docs
+# ck-config tests embed the slice example (include_str!).
+!docs/examples/slice-1.yaml
+# The size gate measures every Rust file, wherever it lives (tools/check-rust-size.py).
+!docs/**/*.rs
+**/*.log
+**/__pycache__
+
+dashboard

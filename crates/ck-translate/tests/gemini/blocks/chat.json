@@ -1,0 +1,2 @@
+--
+{"id":"r1","model":"gemini-x","created":0,"object":"chat.completion","choices":[{"index":0,"message":{"reasoning_content":"plan done","content":"Hello worldafter","tool_calls":[{"id":"c1","type":"function","function":{"name":"lookup","arguments":"{\"q\":1}"}}],"role":"assistant"},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}--

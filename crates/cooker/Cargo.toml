@@ -1,0 +1,43 @@
+[package]
+name = "cooker"
+description = "The cooker binary and assembly layer of the reorganized workspace."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+categories = ["command-line-utilities", "network-programming", "web-programming::http-server"]
+
+[dependencies]
+anyhow.workspace = true
+axum = "0.8.9"
+base64 = "0.22"
+ck-config = { path = "../ck-config" }
+ck-data-control = { path = "../ck-data-control" }
+ck-provider = { path = "../ck-provider" }
+ck-quota = { path = "../ck-quota" }
+ck-server = { path = "../ck-server" }
+ck-stream.workspace = true
+ck-utils = { path = "../ck-utils" }
+clap.workspace = true
+crossterm = { version = "=0.29.0", default-features = false, features = ["events", "windows"] }
+futures-util.workspace = true
+getrandom = "0.3"
+libc.workspace = true
+# The TUI uses only the crossterm backend.
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+sha2 = "0.10"
+socket2 = { version = "0.6", features = ["all"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "signal", "net"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing.workspace = true
+url = "2"
+wreq.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+tower = { version = "0.5", features = ["util"] }
+zstd = { version = "0.14", default-features = false }

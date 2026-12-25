@@ -1,0 +1,21 @@
+[package]
+name = "ck-config"
+description = "The configuration structure: YAML parsing, validation, import/export and the immutable runtime view."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.22"
+bcrypt = "0.19"
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+serde_yaml_ng.workspace = true
+# serde_yaml_ng's parser; its events carry the resolved tags that serde drops.
+unsafe-libyaml = "0.2.11"
+tracing.workspace = true
+url = "2"
+uuid.workspace = true

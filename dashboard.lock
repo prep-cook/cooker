@@ -1,0 +1,10 @@
+# The dashboard package every release carries. tools/dashboard.py gets it, compares it with
+# sha256 and unpacks it. Take sha256 from the published release asset, and change it together
+# with version, tag, asset and api_version.
+repository = "prep-cook/gnocchi"
+version = "0.1.0"
+tag = "v0.1.0"
+asset = "gnocchi-0.1.0.tar.gz"
+sha256 = "8bf568c2b6c3717269b7e2a86d0f61b1b79587be209404573fb98eb60a8bcb88"
+# The management API version the package was built for: info.version of api/openapi.json.
+api_version = "0.10"

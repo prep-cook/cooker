@@ -1,0 +1,5617 @@
+{
+  "applyConfig": {
+    "200": {
+      "revision": 3,
+      "written": true,
+      "dry_run": false,
+      "changes": [
+        {
+          "kind": "client-key",
+          "id": "two",
+          "before": null,
+          "after": {
+            "ord": 1,
+            "description": "",
+            "spec": {
+              "key": "$secret"
+            }
+          }
+        }
+      ],
+      "restart_required": true
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_body",
+          "status": 400,
+          "title": "the request body cannot be read or parsed",
+          "detail": "invalid JSON request body",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "the resource or revision does not exist",
+          "links": [],
+          "resource": "client-key/missing"
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "409": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "duplicate_key",
+          "status": 409,
+          "title": "another client key entry holds the same value",
+          "detail": "another client key entry holds the value at the pointer",
+          "links": [],
+          "resource": "client-key/two",
+          "pointer": "/key"
+        }
+      ]
+    },
+    "412": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_failed",
+          "status": 412,
+          "title": "the stored state is not the one the request names",
+          "detail": "a precondition did not match the stored configuration",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "422": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_config",
+          "status": 422,
+          "title": "the resulting configuration is not valid",
+          "detail": "the configuration is invalid",
+          "links": [],
+          "resource": "client-key/two"
+        }
+      ]
+    },
+    "428": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_required",
+          "status": 428,
+          "title": "a write does not name what it replaces",
+          "detail": "If-Match with the current revision ETag of what the request changes is required",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "store_failed",
+          "status": 500,
+          "title": "the config store could not complete the request",
+          "detail": "the config store could not complete the request",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "batchCredentialSources": {
+    "200": {
+      "status": "ok",
+      "saved": 1
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_body",
+          "status": 400,
+          "title": "the request body cannot be read or parsed",
+          "detail": "invalid JSON request body",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "412": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_failed",
+          "status": 412,
+          "title": "the stored state is not the one the request names",
+          "detail": "a credential precondition failed",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "428": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_required",
+          "status": 428,
+          "title": "a write does not name what it replaces",
+          "detail": "every item of a batch names the hash of its document, or says that it is new",
+          "links": [],
+          "pointer": "/deletions/0"
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "store_failed",
+          "status": 500,
+          "title": "the config store could not complete the request",
+          "detail": "the config store could not complete the request",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "batchCredentials": {
+    "200": {
+      "deleted": 1,
+      "updated": 0
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_credential_batch",
+          "status": 400,
+          "title": "the credential batch is malformed",
+          "detail": "name credentials in either deletions or updates",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such credential",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "412": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_failed",
+          "status": 412,
+          "title": "the stored state is not the one the request names",
+          "detail": "a credential precondition failed",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "428": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_required",
+          "status": 428,
+          "title": "a write does not name what it replaces",
+          "detail": "every item needs the document_hash of its credential",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "store_failed",
+          "status": 500,
+          "title": "the config store could not complete the request",
+          "detail": "the config store could not complete the request",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "cancelSignIn": {
+    "200": {
+      "cancelled": true
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "invalid query parameters",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such sign-in: it was cancelled, has expired or never was",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "clearLogs": {
+    "200": {
+      "success": true,
+      "message": "Logs cleared successfully",
+      "removed": 0
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "logging_disabled",
+          "status": 400,
+          "title": "logging to file is turned off",
+          "detail": "logging to file disabled",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "log directory not found",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "log_failed",
+          "status": 500,
+          "title": "the logs cannot be read or changed",
+          "detail": "failed to list log directory: Not a directory (os error 20)",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "createProbe": {
+    "200": {
+      "status_code": 200,
+      "header": {
+        "Connection": [
+          "close"
+        ],
+        "Content-Length": [
+          "166"
+        ]
+      },
+      "body": "{\"subscription\":{\"plan\":\"pro\"},\"groups\":[{\"display_name\":\"G\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5}]}],\"summary\":[{\"key\":\"k\",\"label\":\"Spend\",\"value\":1}]}"
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_body",
+          "status": 400,
+          "title": "the request body cannot be read or parsed",
+          "detail": "missing method",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "502": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "request_failed",
+          "status": 502,
+          "title": "the request to a remote server failed",
+          "detail": "request failed",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "createSession": {
+    "204": null,
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_body",
+          "status": 400,
+          "title": "the request body cannot be read or parsed",
+          "detail": "invalid session request",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "409": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "key_changed",
+          "status": 409,
+          "title": "the management key was replaced during the sign-in",
+          "detail": "management key changed during sign-in; sign in again",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "deleteConfigResource": {
+    "200": {
+      "revision": 3,
+      "written": true,
+      "dry_run": false,
+      "changes": [
+        {
+          "kind": "client-key",
+          "id": "one",
+          "before": {
+            "ord": 0,
+            "description": "",
+            "spec": {
+              "key": "$secret"
+            }
+          },
+          "after": null
+        }
+      ],
+      "restart_required": false
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "invalid query parameters",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unknown_kind",
+          "status": 404,
+          "title": "no such resource kind",
+          "detail": "unknown resource kind",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "412": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_failed",
+          "status": 412,
+          "title": "the stored state is not the one the request names",
+          "detail": "a precondition did not match the stored configuration",
+          "links": [],
+          "resource": "client-key/one"
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "422": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_config",
+          "status": 422,
+          "title": "the resulting configuration is not valid",
+          "detail": "the configuration is invalid",
+          "links": [],
+          "resource": "client-key/one"
+        }
+      ]
+    },
+    "428": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_required",
+          "status": 428,
+          "title": "a write does not name what it replaces",
+          "detail": "If-Match with the current revision ETag of what the request changes is required",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "store_failed",
+          "status": 500,
+          "title": "the config store could not complete the request",
+          "detail": "the config store could not complete the request",
+          "links": [],
+          "resource": "client-key/one"
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "deleteCredential": {
+    "204": null,
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_if_match",
+          "status": 400,
+          "title": "the If-Match header is malformed",
+          "detail": "If-Match must be one document_hash in double quotes",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such credential",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "409": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "credential_busy",
+          "status": 409,
+          "title": "another writer holds the credential; send the request again",
+          "detail": "credential refresh in progress; retry deletion",
+          "links": []
+        }
+      ]
+    },
+    "412": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_failed",
+          "status": 412,
+          "title": "the stored state is not the one the request names",
+          "detail": "the credential has changed since its document_hash was read",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "428": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_required",
+          "status": 428,
+          "title": "a write does not name what it replaces",
+          "detail": "If-Match with the document_hash of the credential is required",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "store_failed",
+          "status": 500,
+          "title": "the config store could not complete the request",
+          "detail": "rename temp auth file: Is a directory (os error 21)",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "deleteSession": {
+    "204": null,
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "downloadCredential": {
+    "200": {
+      "type": "claude",
+      "access_token": "fake-a",
+      "disabled": false
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such credential",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "downloadErrorLog": {
+    "200": "cccc3333",
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_path",
+          "status": 400,
+          "title": "a resource, revision or configuration path is malformed",
+          "detail": "invalid log file name",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "log file not found",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "log_failed",
+          "status": 500,
+          "title": "the logs cannot be read or changed",
+          "detail": "failed to read log file: Not a directory (os error 20)",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "downloadRequestLog": {
+    "200": "cccc3333",
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_path",
+          "status": 400,
+          "title": "a resource, revision or configuration path is malformed",
+          "detail": "invalid request ID",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "log file not found for the given request ID",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "log_failed",
+          "status": 500,
+          "title": "the logs cannot be read or changed",
+          "detail": "failed to list log directory: Not a directory (os error 20)",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "drainUsageQueue": {
+    "200": {
+      "records": [
+        {
+          "model": "first"
+        }
+      ]
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "count must be a positive integer",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "exportConfig": {
+    "200": {
+      "format": "cooker-config",
+      "version": 1,
+      "revision": 2,
+      "resources": [
+        {
+          "kind": "client-key",
+          "id": "one",
+          "ord": 0,
+          "description": "",
+          "spec": {
+            "key": "$secret"
+          }
+        }
+      ]
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "invalid query parameters",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "fetchCredentialQuota": {
+    "200": {
+      "subscription": {
+        "plan": "pro",
+        "tier_name": "",
+        "tier_id": ""
+      },
+      "summary": [
+        {
+          "key": "k",
+          "label": "Spend",
+          "value": 1.0,
+          "unit": "",
+          "format": "",
+          "currency": ""
+        }
+      ],
+      "groups": [
+        {
+          "display_name": "G",
+          "buckets": [
+            {
+              "window": "5h",
+              "remaining_fraction": 0.5,
+              "reset_time": "",
+              "description": ""
+            }
+          ]
+        }
+      ],
+      "server_time_offset_ms": 0
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "auth not found",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "501": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "quota.no_provider",
+          "status": 501,
+          "title": "nothing can tell this credential's quota",
+          "detail": "no quota provider available for credential",
+          "links": []
+        }
+      ]
+    },
+    "502": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "quota.probe_failed",
+          "status": 502,
+          "title": "the quota probe failed",
+          "detail": "quota probe failed: probe request failed: Get \"ftp://upstream.invalid/usage\": unsupported protocol scheme \"ftp\"",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "getApiVersion": {
+    "200": {
+      "versions": [
+        {
+          "id": "v0",
+          "status": "EXPERIMENTAL",
+          "version": "0.1",
+          "links": [
+            {
+              "rel": "self",
+              "href": "admin/v0"
+            }
+          ]
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unknown_route",
+          "status": 404,
+          "title": "no route answers this path and method",
+          "detail": "no route answers this path and method",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "getConfigResource": {
+    "200": {
+      "kind": "client-key",
+      "id": "one",
+      "ord": 0,
+      "rev": 2,
+      "created_rev": 2,
+      "description": "",
+      "spec": {
+        "key": "$secret"
+      },
+      "masked_key": "…-key"
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "invalid query parameters",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such resource",
+          "links": [],
+          "resource": "client-key/missing"
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "getConfigRevision": {
+    "200": {
+      "rev": 2,
+      "at": "2026-01-01T00:00:00Z",
+      "actor": "test",
+      "message": "",
+      "digest": "a4ec2f11c8f3726b7f5c17c15978cc612b83567ac580459cb61993bab8a0bc46",
+      "changes": [
+        {
+          "kind": "client-key",
+          "id": "one",
+          "before": null,
+          "after": {
+            "ord": 0,
+            "description": "",
+            "spec": {
+              "key": "$secret"
+            }
+          }
+        }
+      ]
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_path",
+          "status": 400,
+          "title": "a resource, revision or configuration path is malformed",
+          "detail": "invalid resource or revision path",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such revision",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "getCredential": {
+    "200": {
+      "account_type": "oauth",
+      "auth_index": "0123456789abcdef",
+      "cooldowns": [],
+      "created_at": "2026-01-01T00:00:00Z",
+      "disabled": false,
+      "document_hash": "8a3c9dfab6450ecbb19f0c2708f9b2602c2fa310b7a7e836bb9caeccdb753e9b",
+      "failed": 0,
+      "id": "a.json",
+      "label": "claude",
+      "modtime": "2026-01-01T00:00:00Z",
+      "name": "a.json",
+      "path": "/data/credentials/a.json",
+      "provider": "claude",
+      "quota": {
+        "signals": {}
+      },
+      "recent_requests": [
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        }
+      ],
+      "runtime_only": false,
+      "size": 58,
+      "source": "file",
+      "status": "active",
+      "status_message": "",
+      "success": 0,
+      "type": "claude",
+      "unavailable": false,
+      "updated_at": "2026-01-01T00:00:00Z"
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such credential",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "getEffectiveConfig": {
+    "200": {
+      "config-version": 8,
+      "access": {
+        "api-keys": [
+          {
+            "key": "$secret",
+            "@id": "one"
+          }
+        ]
+      }
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "getLatestVersion": {
+    "200": {
+      "latest_version": "v1.2.3"
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "502": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unexpected_status",
+          "status": 502,
+          "title": "a remote server answered with an unexpected status",
+          "detail": "status 200",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "getLogs": {
+    "200": {
+      "lines": [
+        "[2026-01-02 03:04:05] [--------] [info ] [main.go:1] started"
+      ],
+      "links": [
+        {
+          "rel": "next",
+          "href": "logs?limit=1&marker=eyJ2IjoxLCJmaWxlIjoibWFpbi5sb2ciLCJvZmZzZXQiOjYxLCJzaXplIjo2MSwibW9kVGltZSI6MTcwMDAwMDAwMCwibW9kVGltZVVuaXhOYW5vIjoxNzAwMDAwMDAwMDAwMDAwMDAwLCJsYXRlc3RUaW1lc3RhbXAiOjE3NjczMjMwNDUsImZpbmdlcnByaW50IjoiOURBMndGdk9jdDA0VmpibCJ9"
+        }
+      ],
+      "line_count": 1,
+      "latest_timestamp": 1767323045,
+      "marker_reset": false
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "invalid query parameters",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "log_failed",
+          "status": 500,
+          "title": "the logs cannot be read or changed",
+          "detail": "failed to list log files: Not a directory (os error 20)",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "getSession": {
+    "204": null,
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "invalid or expired session",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "getSignIn": {
+    "200": {
+      "id": "01900000-0000-7000-8000-000000000000",
+      "provider": "codex",
+      "status": "pending"
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "invalid query parameters",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such sign-in: it was cancelled, has expired or never was",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "getUpstreamKeyUsage": {
+    "200": {
+      "upstream_keys": [
+        {
+          "provider": "claude",
+          "auth_index": "0123456789abcdef",
+          "success": 0,
+          "failed": 0,
+          "recent_requests": [
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            },
+            {
+              "time": "00:00-00:10",
+              "success": 0,
+              "failed": 0
+            }
+          ]
+        }
+      ],
+      "links": []
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "invalid query parameters",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "importConfig": {
+    "200": {
+      "revision": 3,
+      "written": true,
+      "dry_run": false,
+      "changes": [
+        {
+          "kind": "client-key",
+          "id": "one",
+          "before": {
+            "ord": 0,
+            "description": "",
+            "spec": {
+              "key": "$secret"
+            }
+          },
+          "after": null
+        }
+      ],
+      "restart_required": false
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_body",
+          "status": 400,
+          "title": "the request body cannot be read or parsed",
+          "detail": "invalid JSON request body",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "409": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "duplicate_key",
+          "status": 409,
+          "title": "another client key entry holds the same value",
+          "detail": "another client key entry holds the value at the pointer",
+          "links": [],
+          "resource": "client-key/key-1",
+          "pointer": "/key"
+        }
+      ]
+    },
+    "412": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_failed",
+          "status": 412,
+          "title": "the stored state is not the one the request names",
+          "detail": "a precondition did not match the stored configuration",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "415": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unsupported_media_type",
+          "status": 415,
+          "title": "the import content type is not supported",
+          "detail": "use application/json for an export or application/yaml for a config",
+          "links": []
+        }
+      ]
+    },
+    "422": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_config",
+          "status": 422,
+          "title": "the resulting configuration is not valid",
+          "detail": "invalid YAML configuration",
+          "links": []
+        }
+      ]
+    },
+    "428": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_required",
+          "status": 428,
+          "title": "a write does not name what it replaces",
+          "detail": "If-Match with the current revision ETag of what the request changes is required",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "store_failed",
+          "status": 500,
+          "title": "the config store could not complete the request",
+          "detail": "the config store could not complete the request",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "importCredential": {
+    "200": {
+      "name": "vertex-proj-1.json",
+      "project_id": "proj-1",
+      "email": "svc@proj-1.iam.gserviceaccount.com",
+      "location": "us-central1"
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_body",
+          "status": 400,
+          "title": "the request body cannot be read or parsed",
+          "detail": "a form with a file is required",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "store_failed",
+          "status": 500,
+          "title": "the config store could not complete the request",
+          "detail": "the config store could not complete the request",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "listConfigResources": {
+    "200": {
+      "resources": [
+        {
+          "kind": "client-key",
+          "id": "one",
+          "ord": 0,
+          "rev": 2,
+          "created_rev": 2,
+          "description": "",
+          "spec": {
+            "key": "$secret"
+          },
+          "masked_key": "…-key"
+        }
+      ],
+      "links": []
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "invalid query parameters",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unknown_kind",
+          "status": 404,
+          "title": "no such resource kind",
+          "detail": "unknown resource kind",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "listConfigRevisions": {
+    "200": {
+      "revisions": [
+        {
+          "rev": 2,
+          "at": "2026-01-01T00:00:00Z",
+          "actor": "test",
+          "message": "",
+          "digest": "a4ec2f11c8f3726b7f5c17c15978cc612b83567ac580459cb61993bab8a0bc46"
+        }
+      ],
+      "links": [
+        {
+          "rel": "next",
+          "href": "revisions?limit=1&marker=2"
+        }
+      ]
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "invalid query parameters",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "listCredentialModels": {
+    "200": {
+      "models": [
+        {
+          "id": "claude-haiku-4-5-20251001",
+          "display_name": "Claude 4.5 Haiku",
+          "type": "claude",
+          "owned_by": "anthropic"
+        }
+      ],
+      "links": [
+        {
+          "rel": "next",
+          "href": "?limit=1&marker=claude-haiku-4-5-20251001"
+        }
+      ]
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "invalid query parameters",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such credential",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "listCredentialSources": {
+    "200": {
+      "auth_dir": "/data/auths",
+      "credential_sources": [
+        {
+          "name": "claude-contract.json",
+          "data": "eyJ0eXBlIjoiY2xhdWRlIiwiYWNjZXNzX3Rva2VuIjoiY29udHJhY3QtZml4dHVyZSJ9",
+          "sha256": "197d78d8a1dceb9dd9ba3b01cd1f5f29ece880b131bf8955dfe34f0c2d87f08c"
+        }
+      ],
+      "links": []
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "invalid query parameters",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "listCredentials": {
+    "200": {
+      "credentials": [
+        {
+          "account_type": "oauth",
+          "auth_index": "0123456789abcdef",
+          "cooldowns": [],
+          "created_at": "2026-01-01T00:00:00Z",
+          "disabled": false,
+          "document_hash": "8a3c9dfab6450ecbb19f0c2708f9b2602c2fa310b7a7e836bb9caeccdb753e9b",
+          "failed": 0,
+          "id": "a.json",
+          "label": "claude",
+          "modtime": "2026-01-01T00:00:00Z",
+          "name": "a.json",
+          "path": "/data/credentials/a.json",
+          "provider": "claude",
+          "quota": {
+            "signals": {}
+          },
+          "recent_requests": [
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            }
+          ],
+          "runtime_only": false,
+          "size": 58,
+          "source": "file",
+          "status": "active",
+          "status_message": "",
+          "success": 0,
+          "type": "claude",
+          "unavailable": false,
+          "updated_at": "2026-01-01T00:00:00Z"
+        },
+        {
+          "account_type": "oauth",
+          "auth_index": "0123456789abcdef",
+          "cooldowns": [],
+          "created_at": "2026-01-01T00:00:00Z",
+          "disabled": false,
+          "document_hash": "0d451eeb002ee6bf6e53c76d05199619f171abb2355d0b1103ef0603337f372c",
+          "failed": 0,
+          "id": "b.json",
+          "label": "example",
+          "modtime": "2026-01-01T00:00:00Z",
+          "name": "b.json",
+          "path": "/data/credentials/b.json",
+          "provider": "example",
+          "quota": {
+            "signals": {}
+          },
+          "recent_requests": [
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            },
+            {
+              "failed": 0,
+              "success": 0,
+              "time": "00:00-00:10"
+            }
+          ],
+          "runtime_only": false,
+          "size": 59,
+          "source": "file",
+          "status": "error",
+          "status_message": "unsupported credential type",
+          "success": 0,
+          "type": "example",
+          "unavailable": true,
+          "updated_at": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "links": [],
+      "observed_at": "2026-01-01T00:00:00Z"
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "limit must be from 1 to 1000",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "listErrorLogs": {
+    "200": {
+      "files": [
+        {
+          "name": "error-v1-chat-2026-01-03T000000-cccc3333.log",
+          "size": 8,
+          "modified": 1700000002
+        },
+        {
+          "name": "error-v1-chat-2026-01-02T000000-bbbb2222.log",
+          "size": 8,
+          "modified": 1700000001
+        }
+      ],
+      "links": [
+        {
+          "rel": "next",
+          "href": "errors?limit=2&marker=error-v1-chat-2026-01-02T000000-bbbb2222.log"
+        }
+      ]
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "invalid query parameters",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "log_failed",
+          "status": 500,
+          "title": "the logs cannot be read or changed",
+          "detail": "failed to list request error logs: Not a directory (os error 20)",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "listModelDefinitions": {
+    "200": {
+      "channel": "kimi",
+      "models": [
+        {
+          "id": "kimi-k2",
+          "object": "model",
+          "created": 1752192000,
+          "owned_by": "moonshot",
+          "type": "kimi",
+          "display_name": "Kimi K2",
+          "description": "Kimi K2 - Moonshot AI's flagship coding model",
+          "context_length": 131072,
+          "max_completion_tokens": 32768,
+          "supported_input_modalities": [
+            "text"
+          ],
+          "supported_output_modalities": [
+            "text"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "rel": "next",
+          "href": "?channel=kimi&limit=1&marker=kimi-k2"
+        }
+      ]
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unknown_channel",
+          "status": 400,
+          "title": "no such model channel",
+          "detail": "no catalog and no credential has this channel",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "patchConfigResource": {
+    "200": {
+      "revision": 3,
+      "written": true,
+      "dry_run": false,
+      "changes": [
+        {
+          "kind": "client-key",
+          "id": "one",
+          "before": {
+            "ord": 0,
+            "description": "",
+            "spec": {
+              "key": "$secret"
+            }
+          },
+          "after": {
+            "ord": 0,
+            "description": "",
+            "spec": {
+              "key": "$secret"
+            }
+          }
+        }
+      ],
+      "restart_required": true,
+      "resource": {
+        "kind": "client-key",
+        "id": "one",
+        "ord": 0,
+        "rev": 3,
+        "created_rev": 2,
+        "description": "",
+        "spec": {
+          "key": "$secret"
+        },
+        "masked_key": "…-two"
+      }
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_body",
+          "status": 400,
+          "title": "the request body cannot be read or parsed",
+          "detail": "invalid JSON request body",
+          "links": [],
+          "resource": "client-key/one"
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unknown_kind",
+          "status": 404,
+          "title": "no such resource kind",
+          "detail": "unknown resource kind",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "409": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "duplicate_key",
+          "status": 409,
+          "title": "another client key entry holds the same value",
+          "detail": "another client key entry holds the value at the pointer",
+          "links": [],
+          "resource": "client-key/one",
+          "pointer": "/key"
+        }
+      ]
+    },
+    "412": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_failed",
+          "status": 412,
+          "title": "the stored state is not the one the request names",
+          "detail": "a precondition did not match the stored configuration",
+          "links": [],
+          "resource": "client-key/one"
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "422": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_config",
+          "status": 422,
+          "title": "the resulting configuration is not valid",
+          "detail": "the configuration is invalid",
+          "links": [],
+          "resource": "client-key/one"
+        }
+      ]
+    },
+    "428": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_required",
+          "status": 428,
+          "title": "a write does not name what it replaces",
+          "detail": "If-Match with the current revision ETag of what the request changes is required",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "store_failed",
+          "status": 500,
+          "title": "the config store could not complete the request",
+          "detail": "the config store could not complete the request",
+          "links": [],
+          "resource": "client-key/one"
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "postSignInCallback": {
+    "200": {
+      "status": "ok"
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_callback",
+          "status": 400,
+          "title": "a sign-in's callback is malformed or does not fit it",
+          "detail": "state is required",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no sign-in waits for this callback",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "429": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "rate_limited",
+          "status": 429,
+          "title": "too many requests from this address",
+          "detail": "too many sign-in callbacks from this address; wait a minute",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "putConfigResource": {
+    "200": {
+      "revision": 2,
+      "written": false,
+      "dry_run": false,
+      "changes": [],
+      "restart_required": true,
+      "resource": {
+        "kind": "client-key",
+        "id": "one",
+        "ord": 0,
+        "rev": 2,
+        "created_rev": 2,
+        "description": "",
+        "spec": {
+          "key": "$secret"
+        },
+        "masked_key": "…-key"
+      }
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_body",
+          "status": 400,
+          "title": "the request body cannot be read or parsed",
+          "detail": "invalid JSON request body",
+          "links": [],
+          "resource": "client-key/one"
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unknown_kind",
+          "status": 404,
+          "title": "no such resource kind",
+          "detail": "unknown resource kind",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "409": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "duplicate_key",
+          "status": 409,
+          "title": "another client key entry holds the same value",
+          "detail": "another client key entry holds the value at the pointer",
+          "links": [],
+          "resource": "client-key/two",
+          "pointer": "/key"
+        }
+      ]
+    },
+    "412": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_failed",
+          "status": 412,
+          "title": "the stored state is not the one the request names",
+          "detail": "a precondition did not match the stored configuration",
+          "links": [],
+          "resource": "client-key/one"
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "422": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_config",
+          "status": 422,
+          "title": "the resulting configuration is not valid",
+          "detail": "the configuration is invalid",
+          "links": [],
+          "resource": "client-key/one"
+        }
+      ]
+    },
+    "428": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_required",
+          "status": 428,
+          "title": "a write does not name what it replaces",
+          "detail": "If-Match with the current revision ETag of what the request changes is required",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "store_failed",
+          "status": 500,
+          "title": "the config store could not complete the request",
+          "detail": "the config store could not complete the request",
+          "links": [],
+          "resource": "client-key/one"
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "receiveSignInCallback": {
+    "200": {
+      "status": "ok"
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_callback",
+          "status": 400,
+          "title": "a sign-in's callback is malformed or does not fit it",
+          "detail": "state is required",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no sign-in waits for this callback",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "429": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "rate_limited",
+          "status": 429,
+          "title": "too many requests from this address",
+          "detail": "too many sign-in callbacks from this address; wait a minute",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "refreshCredential": {
+    "200": {
+      "account_type": "oauth",
+      "auth_index": "0123456789abcdef",
+      "cooldowns": [],
+      "created_at": "2026-01-01T00:00:00Z",
+      "disabled": false,
+      "document_hash": "098c595a08bd23ada7ff32b2a969fffc50ea1d9d4a64f790966e46e080ae873e",
+      "failed": 0,
+      "id": "a.json",
+      "label": "claude",
+      "modtime": "2026-01-01T00:00:00Z",
+      "name": "a.json",
+      "path": "/data/credentials/a.json",
+      "provider": "claude",
+      "quota": {
+        "signals": {}
+      },
+      "recent_requests": [
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        }
+      ],
+      "runtime_only": false,
+      "size": 59,
+      "source": "file",
+      "status": "active",
+      "status_message": "",
+      "success": 0,
+      "type": "claude",
+      "unavailable": false,
+      "updated_at": "2026-01-01T00:00:00Z"
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such credential",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "502": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "refresh_failed",
+          "status": 502,
+          "title": "the tokens could not be renewed",
+          "detail": "no executor for provider \"example\"",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "resetCredentialCooldown": {
+    "200": {
+      "models": []
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such credential",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "restoreConfigRevision": {
+    "200": {
+      "revision": 2,
+      "written": false,
+      "dry_run": false,
+      "changes": [],
+      "restart_required": true
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_path",
+          "status": 400,
+          "title": "a resource, revision or configuration path is malformed",
+          "detail": "invalid resource or revision path",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such revision",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "412": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_failed",
+          "status": 412,
+          "title": "the stored state is not the one the request names",
+          "detail": "a precondition did not match the stored configuration",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "422": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_config",
+          "status": 422,
+          "title": "the resulting configuration is not valid",
+          "detail": "the configuration is invalid",
+          "links": [],
+          "resource": "client-key/one",
+          "pointer": "/key"
+        }
+      ]
+    },
+    "428": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_required",
+          "status": 428,
+          "title": "a write does not name what it replaces",
+          "detail": "If-Match with the current revision ETag of what the request changes is required",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "store_failed",
+          "status": 500,
+          "title": "the config store could not complete the request",
+          "detail": "the config store could not complete the request",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "startSignIn": {
+    "202": {
+      "id": "01900000-0000-7000-8000-000000000000",
+      "provider": "codex",
+      "flow": "browser",
+      "status": "pending",
+      "url": "https://auth.openai.com/oauth/authorize?client_id=app_EMoamEEZ73f0CkXaXp7hrann&code_challenge=random&code_challenge_method=S256&codex_cli_simplified_flow=true&id_token_add_organizations=true&prompt=login&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&response_type=code&scope=openid+email+profile+offline_access&state=random"
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_body",
+          "status": 400,
+          "title": "the request body cannot be read or parsed",
+          "detail": "invalid JSON request body",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "provider_not_found",
+          "status": 404,
+          "title": "no sign-in exists for the provider",
+          "detail": "this server signs in to no such provider",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "sign_in_failed",
+          "status": 500,
+          "title": "the sign-in could not start",
+          "detail": "callback server unavailable",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "startSiwcSignIn": {
+    "202": {
+      "id": "01900000-0000-7000-8000-000000000000",
+      "provider": "codex",
+      "flow": "siwc_bind",
+      "status": "pending",
+      "url": "https://auth.openai.com/api/accounts/authorize?agent_name_hint=CLIProxyAPI&client_id=dynamic_agent_client&code_challenge=random&code_challenge_method=S256&ext_agent_host_id=urn%3Auuid%3A01900000-0000-4000-8000-000000000002&nonce=random&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&resource=https%3A%2F%2Fapi.openai.com%2Fv1&response_type=code&scope=openid+profile+email+offline_access+resource.invoke+chatgpt.tokens.use.direct&state=random",
+      "expires_in": 300
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_body",
+          "status": 400,
+          "title": "the request body cannot be read or parsed",
+          "detail": "invalid JSON request body",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no credential has this id or file name",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "409": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "sign_in_pending",
+          "status": 409,
+          "title": "the credential already has a pending sign-in",
+          "detail": "a SIWC binding is already pending for this credential",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "submitSignInCallback": {
+    "200": {
+      "status": "ok"
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_callback",
+          "status": 400,
+          "title": "a sign-in's callback is malformed or does not fit it",
+          "detail": "the address has no state",
+          "links": [],
+          "pointer": "/redirect_url"
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no sign-in waits for this callback",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "409": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "sign_in_not_pending",
+          "status": 409,
+          "title": "the sign-in has ended or has its callback already",
+          "detail": "the sign-in already has its callback",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "updateCredential": {
+    "200": {
+      "account_type": "oauth",
+      "auth_index": "0123456789abcdef",
+      "cooldowns": [],
+      "created_at": "2026-01-01T00:00:00Z",
+      "disabled": false,
+      "document_hash": "f70c65d8ad678e2f807c46f2fbac3634649460d77550515be8a103baf56f8660",
+      "failed": 0,
+      "id": "a.json",
+      "label": "claude",
+      "modtime": "2026-01-01T00:00:00Z",
+      "name": "a.json",
+      "note": "spare",
+      "path": "/data/credentials/a.json",
+      "priority": 3,
+      "provider": "claude",
+      "quota": {
+        "signals": {}
+      },
+      "recent_requests": [
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        },
+        {
+          "failed": 0,
+          "success": 0,
+          "time": "00:00-00:10"
+        }
+      ],
+      "runtime_only": false,
+      "size": 86,
+      "source": "file",
+      "status": "active",
+      "status_message": "",
+      "success": 0,
+      "type": "claude",
+      "unavailable": false,
+      "updated_at": "2026-01-01T00:00:00Z"
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_credential",
+          "status": 400,
+          "title": "a credential document is not valid",
+          "detail": "weight must be an integer",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such credential",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "412": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_failed",
+          "status": 412,
+          "title": "the stored state is not the one the request names",
+          "detail": "the credential has changed since its document_hash was read",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "428": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_required",
+          "status": 428,
+          "title": "a write does not name what it replaces",
+          "detail": "If-Match with the document_hash of the credential is required",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "store_failed",
+          "status": 500,
+          "title": "the config store could not complete the request",
+          "detail": "failed to update the credential: rename temp auth file: Is a directory (os error 21)",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "uploadCredentials": {
+    "200": {
+      "saved": [
+        "new.json"
+      ],
+      "failed": []
+    },
+    "207": {
+      "saved": [
+        "new.json"
+      ],
+      "failed": [
+        {
+          "name": "new.txt",
+          "detail": "file must be .json"
+        }
+      ]
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_credential",
+          "status": 400,
+          "title": "a credential document is not valid",
+          "detail": "invalid auth file: not a JSON object, at line 1 column 0",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.1; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "412": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_failed",
+          "status": 412,
+          "title": "the stored state is not the one the request names",
+          "detail": "a credential precondition failed",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "428": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_required",
+          "status": 428,
+          "title": "a write does not name what it replaces",
+          "detail": "If-None-Match: * for new documents, or If-Match with the document_hash to replace, is required",
+          "links": []
+        }
+      ]
+    },
+    "500": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "store_failed",
+          "status": 500,
+          "title": "the config store could not complete the request",
+          "detail": "the config store could not complete the request",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,132 @@
+//! Requests that failed or changed without need, each against a loopback upstream.
+
+use super::*;
+
+/// The paths and bodies the upstream received.
+type Seen = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+/// Runs one request of `source` for `model` against an upstream that answers every post
+/// with a short completion and a token count.
+async fn run(
+    op: &str,
+    source: &str,
+    model: &str,
+    alt: Option<&str>,
+    payload: &str,
+) -> (Result<(), ExecError>, Vec<(String, String)>) {
+    let seen = Seen::default();
+    let log = seen.clone();
+    let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+        let log = log.clone();
+        async move {
+            let path = req.uri().path().to_owned();
+            let body = axum::body::to_bytes(req.into_body(), usize::MAX).await.unwrap();
+            log.lock()
+                .unwrap()
+                .push((path, String::from_utf8_lossy(&body).into_owned()));
+            r#"{"totalTokens":3,"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}"#
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut s = scenario("gemini_execute_basic").clone();
+    s["auth_id"] = Value::String(format!("ag-faults-{op}-{source}"));
+    s["attributes"] = serde_json::json!({ "base_url": base });
+    s["op"] = op.into();
+    s["source"] = source.into();
+    s["response"] = Value::Null;
+    s["model"] = model.into();
+    s["alt"] = alt.map_or(Value::Null, Value::from);
+    s["payload"] = payload.into();
+    s["original"] = Value::Null;
+    let result = AntigravityExecutor::default()
+        .execute(&credential(&s, ""), request(&s), &Config::default())
+        .await
+        .map(drop);
+    let seen = seen.lock().unwrap().clone();
+    (result, seen)
+}
+
+/// A count takes a fragment of a conversation: a tool result without its call is counted,
+/// while a generation of the same history is still refused.
+#[tokio::test]
+async fn a_count_takes_a_tool_result_without_its_call() {
+    let payload = r#"{"model":"gemini-3-flash","max_tokens":8,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"42"}]}]}"#;
+    let (result, seen) = run("count", "claude", "gemini-3-flash", None, payload).await;
+    assert!(result.is_ok(), "{:?}", result.err().map(|e| e.body));
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].0.ends_with(":countTokens"));
+    assert!(seen[0].1.contains("functionResponse"), "{}", seen[0].1);
+    let (result, seen) = run("execute", "claude", "gemini-3-flash", None, payload).await;
+    assert_eq!(result.unwrap_err().status, 400);
+    assert!(seen.is_empty());
+}
+
+/// A native Gemini count keeps a function response whose call is not in the request.
+#[tokio::test]
+async fn a_native_count_keeps_a_function_response_without_its_call() {
+    let payload = r#"{"contents":[{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"lookup","response":{"result":"42"}}}]}]}"#;
+    let (result, seen) = run("count", "gemini", "gemini-3-flash", None, payload).await;
+    assert!(result.is_ok(), "{:?}", result.err().map(|e| e.body));
+    assert!(seen[0].1.contains("functionResponse"), "{}", seen[0].1);
+}
+
+/// The summary turn of a compaction is free text, whatever format the caller's answers take.
+#[tokio::test]
+async fn compaction_drops_the_answer_schema() {
+    let payload = r#"{"model":"gemini-3-flash","input":"hello","text":{"format":{"type":"json_schema","name":"a","schema":{"type":"object","properties":{"answer":{"type":"string"}}}}}}"#;
+    let (result, seen) = run(
+        "execute",
+        "openai-response",
+        "gemini-3-flash",
+        Some(gemini::COMPACT_ALT),
+        payload,
+    )
+    .await;
+    assert!(result.is_ok(), "{:?}", result.err().map(|e| e.body));
+    let body = &seen[0].1;
+    for field in ["responseSchema", "responseJsonSchema", "responseMimeType", "answer"] {
+        assert!(!body.contains(field), "{field}: {body}");
+    }
+}
+
+/// The parameters of each tool declaration the upstream received for a Gemini request
+/// declaring `declarations`.
+async fn cleaned_parameters(declarations: &str) -> Vec<Value> {
+    let payload = format!(
+        r#"{{"contents":[{{"role":"user","parts":[{{"text":"hi"}}]}}],"tools":[{{"functionDeclarations":{declarations}}}]}}"#
+    );
+    let (_, seen) = run("execute", "gemini", "gemini-3-pro-preview", None, &payload).await;
+    let body: Value = serde_json::from_str(&seen[0].1).unwrap();
+    let declarations = body["request"]["tools"][0]["functionDeclarations"].as_array().unwrap();
+    declarations.iter().map(|d| d["parameters"].clone()).collect()
+}
+
+/// A tool's own parameter names are not schema keywords.
+#[tokio::test]
+async fn tool_parameters_named_like_keywords_survive() {
+    // One tool per keyword: a sibling property must not hide a rewrite of another.
+    let named = |name: &str, schema: Value| serde_json::json!({"type": "object", "properties": {name: schema}, "required": [name]});
+    let parameters = [
+        named("enum", serde_json::json!({"type": "string"})),
+        named("const", serde_json::json!({"type": "string"})),
+        named("additionalProperties", Value::Bool(false)),
+    ];
+    let declarations: Vec<Value> = ["a", "b", "c"]
+        .iter()
+        .zip(&parameters)
+        .map(|(name, parameters)| serde_json::json!({"name": name, "parameters": parameters}))
+        .collect();
+    assert_eq!(
+        cleaned_parameters(&Value::from(declarations).to_string()).await,
+        parameters
+    );
+}
+
+/// An `OBJECT` type in capitals takes the same placeholder as `object`.
+#[tokio::test]
+async fn an_empty_object_in_capitals_takes_the_placeholder() {
+    let cleaned = cleaned_parameters(r#"[{"name":"empty","parameters":{"type":"OBJECT"}}]"#).await;
+    assert_eq!(cleaned[0]["required"], serde_json::json!(["reason"]));
+}

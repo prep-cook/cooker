@@ -1,0 +1,23 @@
+--
+data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"thought":true,"text":"plan "}]}}],"responseId":"r1","modelVersion":"gemini-x"}
+
+--
+data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"thought":true,"text":"done","thoughtSignature":"c2ln"}]}}],"responseId":"r1","modelVersion":"gemini-x"}
+
+--
+data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Hello "}]}}],"responseId":"r1","modelVersion":"gemini-x"}
+
+--
+data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"wor"}]}}],"responseId":"r1","modelVersion":"gemini-x"}
+
+--
+data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"ld"}]}}],"responseId":"r1","modelVersion":"gemini-x"}
+
+--
+data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","id":"c1","args":{"q":1}}}]}}],"responseId":"r1","modelVersion":"gemini-x"}
+
+--
+--
+data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"after"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":5,"totalTokenCount":8},"responseId":"r1","modelVersion":"gemini-x"}
+
+--

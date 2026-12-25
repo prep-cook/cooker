@@ -1,0 +1,3 @@
+Fixed
+
+- Refresh model-router benchmarks from [Artificial Analysis](https://artificialanalysis.ai/) when `artificial-analysis.api-key` is configured. A stale or missing catalog refreshes at startup, a successful refresh lasts 24 hours, and a failed refresh keeps the last usable catalog and retries in one hour. Without a key, routers use the configured cache without making requests. `artificial-analysis.cache-file` is replaced atomically with a private file after a successful refresh. Active requests keep their original benchmark snapshot; later requests can use the new ranking, subject to existing conversation affinity.

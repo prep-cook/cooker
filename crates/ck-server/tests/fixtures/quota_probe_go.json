@@ -1,0 +1,637 @@
+{
+  "steps": [
+    {
+      "op": "upstream",
+      "args": {
+        "/badgroup": {
+          "Status": 200,
+          "Body": "{\"subscription\":{\"plan\":\"pro\"},\"groups\":[{\"buckets\":[{\"remainingFraction\":\"0.5\"}]}]}",
+          "Location": ""
+        },
+        "/badloc": {
+          "Status": 302,
+          "Body": "",
+          "Location": "http://u:sk-review-secret@[::1/x?api_key=sk-review-secret"
+        },
+        "/case": {
+          "Status": 200,
+          "Body": "{\"subscription\":{\"plan\":\"paid\"},\"Subscription\":null}",
+          "Location": ""
+        },
+        "/empty": {
+          "Status": 200,
+          "Body": "{\"groups\":[],\"subscription\":{\"plan\":\" \"}}",
+          "Location": ""
+        },
+        "/mapped": {
+          "Status": 200,
+          "Body": "{\"account\":{\"plan\":\"team\",\"tier\":\"Gold\",\"tier_id\":7},\"usage\":{\"label\":\"Usage\",\"items\":[{\"w\":\"5h\",\"left\":3,\"max\":4,\"resets\":\"soon\"},{\"w\":\"day\",\"remaining_fraction\":\"0.1\",\"description\":\"d\"},{\"w\":\"bad\",\"left\":1,\"max\":0}]},\"fixed\":{\"frac\":\"0.75\",\"window\":\"monthly\",\"reset\":\"later\",\"left\":2,\"max\":8,\"zero\":0}}",
+          "Location": ""
+        },
+        "/notjson": {
+          "Status": 200,
+          "Body": "{not json",
+          "Location": ""
+        },
+        "/quota": {
+          "Status": 200,
+          "Body": "{\"subscription\":{\"plan\":\"pro\",\"tier_name\":\"T\"},\"serverTimeOffsetMs\":0,\"summary\":[{\"key\":\"k1\",\"label\":\"Spend\",\"value\":1.5,\"unit\":\" USD \",\"format\":\"currency\",\"currency\":\" usd \"},{\"key\":\"k2\",\"label\":\"Old\",\"value\":2,\"format\":\"currency\",\"currency\":\"DEM\"},{\"key\":\"k3\",\"label\":\"Bad\",\"value\":3,\"format\":\"currency\",\"currency\":\"XYZ\"},{\"key\":\"k4\",\"label\":\"N\",\"value\":4,\"format\":\"number\"},{\"key\":\"k5\",\"label\":\"S\",\"value\":\"5\"},{\"key\":\" \",\"label\":\"x\",\"value\":1},{\"key\":\"k6\",\"label\":\"P\",\"value\":6,\"format\":\"percent\"}],\"groups\":[{\"display_name\":\"G1\",\"buckets\":[{\"window\":\"5h\",\"remainingFraction\":0.5},{\"window\":\"d\",\"remaining_fraction\":0.25,\"reset_time\":\"r\"},{\"window\":\"none\"},{\"window\":\"zero\",\"remainingFraction\":0}]},{\"displayName\":\"G2\",\"buckets\":[{\"remainingFraction\":null}]},{\"displayName\":\"G3\"}]}",
+          "Location": ""
+        },
+        "/redirect": {
+          "Status": 302,
+          "Body": "",
+          "Location": "/quota?from=redirect"
+        },
+        "/status500": {
+          "Status": 500,
+          "Body": "upstream exploded",
+          "Location": ""
+        },
+        "/summary": {
+          "Status": 200,
+          "Body": "{\"Summary\":[{\"key\":\"a\",\"label\":\"A\",\"value\":1}],\"summary\":[{\"key\":\"b\",\"label\":\"B\",\"value\":2}],\"groups\":[]}",
+          "Location": ""
+        }
+      },
+      "result": null
+    },
+    {
+      "op": "auths",
+      "args": {
+        "claude.json": "{\"type\":\"claude\",\"email\":\"a@example.invalid\",\"access_token\":\"fake-access\",\"refresh_token\":\"fake-refresh\"}",
+        "codex.json": "{\"type\":\"codex\",\"email\":\"b@example.invalid\",\"access_token\":\"fake-codex\"}",
+        "probe-badgroup.json": "{\"type\":\"codex\",\"email\":\"p13@example.invalid\",\"quota_probe\":{\"url\":\"UPSTREAM/badgroup\"}}",
+        "probe-badheader.json": "{\"type\":\"codex\",\"email\":\"p18@example.invalid\",\"quota_probe\":{\"url\":\"http://127.0.0.1:1/quota\",\"header\":{\"Content-Length\":\"1\\r\\nX-Test: injected\"}}}",
+        "probe-badname.json": "{\"type\":\"codex\",\"email\":\"p19@example.invalid\",\"quota_probe\":{\"url\":\"http://127.0.0.1:1/quota\",\"header\":{\"bad name\":\"1\"}}}",
+        "probe-badurl.json": "{\"type\":\"codex\",\"email\":\"p10@example.invalid\",\"quota_probe\":{\"url\":\"http://[::1\"}}",
+        "probe-case.json": "{\"type\":\"codex\",\"email\":\"p21@example.invalid\",\"quota_probe\":{\"url\":\"UPSTREAM/case\"}}",
+        "probe-empty.json": "{\"type\":\"codex\",\"email\":\"p6@example.invalid\",\"quota_probe\":{\"url\":\"UPSTREAM/empty\"}}",
+        "probe-ftp.json": "{\"type\":\"codex\",\"email\":\"p16@example.invalid\",\"quota_probe\":{\"url\":\"ftp://127.0.0.1:1/quota\"}}",
+        "probe-headers.json": "{\"type\":\"codex\",\"email\":\"p17@example.invalid\",\"quota_probe\":{\"url\":\"UPSTREAM/quota\",\"method\":\"ſ\",\"header\":{\"Host\":\"other.example\",\"Content-Length\":\"5\",\"Transfer-Encoding\":\"chunked\",\"Trailer\":\"X-T\",\"x-a\":\"1\"}}}",
+        "probe-leak-ftp.json": "{\"type\":\"codex\",\"email\":\"p23@example.invalid\",\"access_token\":\"sk-review-secret\",\"quota_probe\":{\"url\":\"ftp://user:$TOKEN$@127.0.0.1:1/quota?api_key=$TOKEN$\"}}",
+        "probe-leak.json": "{\"type\":\"codex\",\"email\":\"p22@example.invalid\",\"access_token\":\"sk-review-secret\",\"quota_probe\":{\"url\":\"UPSTREAM/badloc?api_key=$TOKEN$\"}}",
+        "probe-map.json": "{\"type\":\"codex\",\"email\":\"p2@example.invalid\",\"access_token\":\"t2\",\"quota_probe\":{\"url\":\"UPSTREAM/mapped\",\"headers\":{\"X-H\":\"h\"},\"mapping\":{\"plan\":\"account.plan\",\"tier_name\":\"\",\"tierName\":\"account.tier\",\"tier_id\":\"missing.path\",\"tierId\":\"account.tier_id\",\"groups\":[{\"display_name\":\"usage.label\",\"buckets_path\":\"usage.items\",\"window_key\":\"w\",\"remaining_amount_key\":\"left\",\"total_amount_key\":\"max\",\"reset_time_key\":\"resets\"},{\"displayName\":\"Literal name\",\"buckets\":[{\"remaining_fraction\":\"fixed.frac\",\"window\":\"fixed.window\",\"description\":\"just text\",\"reset_time\":\"fixed.reset\"},{\"remaining_amount\":\"fixed.left\",\"total_amount\":\"fixed.zero\"},{\"remaining_amount\":\"fixed.left\",\"total_amount\":\"fixed.max\",\"window\":\"weekly\"}]},{\"display_name\":\"nothing\",\"buckets_path\":\"usage.none\"}]}}}",
+        "probe-mapfail.json": "{\"type\":\"codex\",\"email\":\"p3@example.invalid\",\"quota_probe\":{\"url\":\"UPSTREAM/mapped\",\"mapping\":{\"plan\":\"no.such\",\"groups\":[{\"buckets_path\":\"usage.none\"}]}}}",
+        "probe-nohost.json": "{\"type\":\"codex\",\"email\":\"p15@example.invalid\",\"quota_probe\":{\"url\":\"http:///127.0.0.1:1/quota\"}}",
+        "probe-notjson.json": "{\"type\":\"codex\",\"email\":\"p5@example.invalid\",\"quota_probe\":{\"url\":\"UPSTREAM/notjson\"}}",
+        "probe-notoken.json": "{\"type\":\"codex\",\"email\":\"p9@example.invalid\",\"quota_probe\":{\"url\":\"UPSTREAM/quota\",\"header\":{\"A\":\"$TOKEN$\"}}}",
+        "probe-nourl.json": "{\"type\":\"codex\",\"email\":\"p11@example.invalid\",\"quota_probe\":{\"method\":\"GET\",\"url\":5}}",
+        "probe-ok.json": "{\"type\":\"codex\",\"email\":\"p1@example.invalid\",\"access_token\":\"tok-1\",\"quota_probe\":{\"url\":\"UPSTREAM/quota?t=$TOKEN$\",\"method\":\" post \",\"data\":\"{\\\"k\\\":\\\"$TOKEN$\\\"}\",\"header\":{\"Authorization\":\"Bearer $TOKEN$\",\"x-other\":\"1\",\"x-num\":2}}}",
+        "probe-redirect.json": "{\"type\":\"codex\",\"email\":\"p7@example.invalid\",\"quota_probe\":{\"url\":\"UPSTREAM/redirect\"}}",
+        "probe-refused.json": "{\"type\":\"codex\",\"email\":\"p8@example.invalid\",\"quota_probe\":{\"url\":\"http://127.0.0.1:1/x\"}}",
+        "probe-sharp.json": "{\"type\":\"codex\",\"email\":\"p20@example.invalid\",\"quota_probe\":{\"url\":\"UPSTREAM/quota\",\"method\":\"ß\"}}",
+        "probe-status.json": "{\"type\":\"codex\",\"email\":\"p4@example.invalid\",\"quota_probe\":{\"url\":\"UPSTREAM/status500\"}}",
+        "probe-string.json": "{\"type\":\"codex\",\"email\":\"p12@example.invalid\",\"quota_probe\":\"UPSTREAM/quota\"}",
+        "probe-summary.json": "{\"type\":\"codex\",\"email\":\"p14@example.invalid\",\"quota_probe\":{\"url\":\"UPSTREAM/summary\"}}"
+      },
+      "result": null
+    },
+    {
+      "op": "config",
+      "args": "config-version: 8\nserver:\n  port: 18317\noauth:\n  auth-dir: AUTHDIR\nmanagement:\n  secret-key: $HASH\n",
+      "result": null
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/nope/quota/fetch"
+      },
+      "result": {
+        "status": 404,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"not_found\",\"status\":404,\"title\":\"the resource or revision does not exist\",\"detail\":\"auth not found\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/claude.json/quota/fetch"
+      },
+      "result": {
+        "status": 501,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.no_provider\",\"status\":501,\"title\":\"nothing can tell this credential's quota\",\"detail\":\"no quota provider available for credential\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/v0/management/reset-quota",
+        "body": "{\"auth_id\":\"claude.json\"}"
+      },
+      "result": {
+        "status": 400,
+        "content_type": "application/json; charset=utf-8",
+        "body": "{\"error\":\"auth_index is required\"}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/v0/management/reset-quota",
+        "body": "{\"auth_index\":\"claude.json\"}"
+      },
+      "result": {
+        "status": 404,
+        "content_type": "application/json; charset=utf-8",
+        "body": "{\"error\":\"auth not found\"}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-ok.json/quota/fetch"
+      },
+      "result": {
+        "status": 200,
+        "content_type": "application/json",
+        "body": "{\"subscription\":{\"plan\":\"pro\",\"tier_name\":\"T\",\"tier_id\":\"\"},\"summary\":[{\"key\":\"k1\",\"label\":\"Spend\",\"value\":1.5,\"unit\":\"USD\",\"format\":\"currency\",\"currency\":\"USD\"},{\"key\":\"k2\",\"label\":\"Old\",\"value\":2.0,\"unit\":\"\",\"format\":\"currency\",\"currency\":\"DEM\"},{\"key\":\"k3\",\"label\":\"Bad\",\"value\":3.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"},{\"key\":\"k4\",\"label\":\"N\",\"value\":4.0,\"unit\":\"\",\"format\":\"number\",\"currency\":\"\"},{\"key\":\"k6\",\"label\":\"P\",\"value\":6.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"}],\"groups\":[{\"display_name\":\"G1\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5,\"reset_time\":\"\",\"description\":\"\"},{\"window\":\"d\",\"remaining_fraction\":0.25,\"reset_time\":\"r\",\"description\":\"\"},{\"window\":\"zero\",\"remaining_fraction\":0.0,\"reset_time\":\"\",\"description\":\"\"}]}],\"server_time_offset_ms\":0}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-map.json/quota/fetch"
+      },
+      "result": {
+        "status": 200,
+        "content_type": "application/json",
+        "body": "{\"subscription\":{\"plan\":\"team\",\"tier_name\":\"Gold\",\"tier_id\":\"\"},\"summary\":[],\"groups\":[{\"display_name\":\"Usage\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.75,\"reset_time\":\"soon\",\"description\":\"\"},{\"window\":\"day\",\"remaining_fraction\":0.1,\"reset_time\":\"\",\"description\":\"d\"}]},{\"display_name\":\"Literal name\",\"buckets\":[{\"window\":\"monthly\",\"remaining_fraction\":0.75,\"reset_time\":\"later\",\"description\":\"just text\"},{\"window\":\"weekly\",\"remaining_fraction\":0.25,\"reset_time\":\"\",\"description\":\"\"}]}],\"server_time_offset_ms\":0}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-mapfail.json/quota/fetch"
+      },
+      "result": {
+        "status": 502,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.probe_failed\",\"status\":502,\"title\":\"the quota probe failed\",\"detail\":\"quota probe failed: probe response mapping failed: response mapping did not match any valid quota fields in upstream response\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-status.json/quota/fetch"
+      },
+      "result": {
+        "status": 502,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.probe_failed\",\"status\":502,\"title\":\"the quota probe failed\",\"detail\":\"quota probe failed: probe returned status 500: upstream exploded\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-notjson.json/quota/fetch"
+      },
+      "result": {
+        "status": 502,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.probe_failed\",\"status\":502,\"title\":\"the quota probe failed\",\"detail\":\"quota probe failed: upstream probe response is not valid JSON\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-empty.json/quota/fetch"
+      },
+      "result": {
+        "status": 502,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.probe_failed\",\"status\":502,\"title\":\"the quota probe failed\",\"detail\":\"quota probe failed: upstream probe response does not match normalized quota shape or declared mapping\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-redirect.json/quota/fetch"
+      },
+      "result": {
+        "status": 200,
+        "content_type": "application/json",
+        "body": "{\"subscription\":{\"plan\":\"pro\",\"tier_name\":\"T\",\"tier_id\":\"\"},\"summary\":[{\"key\":\"k1\",\"label\":\"Spend\",\"value\":1.5,\"unit\":\"USD\",\"format\":\"currency\",\"currency\":\"USD\"},{\"key\":\"k2\",\"label\":\"Old\",\"value\":2.0,\"unit\":\"\",\"format\":\"currency\",\"currency\":\"DEM\"},{\"key\":\"k3\",\"label\":\"Bad\",\"value\":3.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"},{\"key\":\"k4\",\"label\":\"N\",\"value\":4.0,\"unit\":\"\",\"format\":\"number\",\"currency\":\"\"},{\"key\":\"k6\",\"label\":\"P\",\"value\":6.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"}],\"groups\":[{\"display_name\":\"G1\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5,\"reset_time\":\"\",\"description\":\"\"},{\"window\":\"d\",\"remaining_fraction\":0.25,\"reset_time\":\"r\",\"description\":\"\"},{\"window\":\"zero\",\"remaining_fraction\":0.0,\"reset_time\":\"\",\"description\":\"\"}]}],\"server_time_offset_ms\":0}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-refused.json/quota/fetch"
+      },
+      "result": {
+        "status": 502,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.probe_failed\",\"status\":502,\"title\":\"the quota probe failed\",\"detail\":\"quota probe failed: probe request failed: Get \\\"http://127.0.0.1:1/x\\\": dial tcp 127.0.0.1:1: connect: connection refused\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-notoken.json/quota/fetch"
+      },
+      "result": {
+        "status": 502,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.probe_failed\",\"status\":502,\"title\":\"the quota probe failed\",\"detail\":\"quota probe failed: probe authentication token not found for credential\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-badurl.json/quota/fetch"
+      },
+      "result": {
+        "status": 501,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.no_provider\",\"status\":501,\"title\":\"nothing can tell this credential's quota\",\"detail\":\"no quota provider available for credential\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-nourl.json/quota/fetch"
+      },
+      "result": {
+        "status": 501,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.no_provider\",\"status\":501,\"title\":\"nothing can tell this credential's quota\",\"detail\":\"no quota provider available for credential\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-string.json/quota/fetch"
+      },
+      "result": {
+        "status": 501,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.no_provider\",\"status\":501,\"title\":\"nothing can tell this credential's quota\",\"detail\":\"no quota provider available for credential\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-badgroup.json/quota/fetch"
+      },
+      "result": {
+        "status": 502,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.probe_failed\",\"status\":502,\"title\":\"the quota probe failed\",\"detail\":\"quota probe failed: upstream probe response does not match normalized quota shape or declared mapping\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-summary.json/quota/fetch"
+      },
+      "result": {
+        "status": 200,
+        "content_type": "application/json",
+        "body": "{\"summary\":[{\"key\":\"b\",\"label\":\"B\",\"value\":2.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"}],\"groups\":[],\"server_time_offset_ms\":0}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-nohost.json/quota/fetch"
+      },
+      "result": {
+        "status": 502,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.probe_failed\",\"status\":502,\"title\":\"the quota probe failed\",\"detail\":\"quota probe failed: probe request failed: Get \\\"http:///127.0.0.1:1/quota\\\": http: no Host in request URL\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-ftp.json/quota/fetch"
+      },
+      "result": {
+        "status": 502,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.probe_failed\",\"status\":502,\"title\":\"the quota probe failed\",\"detail\":\"quota probe failed: probe request failed: Get \\\"ftp://127.0.0.1:1/quota\\\": unsupported protocol scheme \\\"ftp\\\"\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-headers.json/quota/fetch"
+      },
+      "result": {
+        "status": 200,
+        "content_type": "application/json",
+        "body": "{\"subscription\":{\"plan\":\"pro\",\"tier_name\":\"T\",\"tier_id\":\"\"},\"summary\":[{\"key\":\"k1\",\"label\":\"Spend\",\"value\":1.5,\"unit\":\"USD\",\"format\":\"currency\",\"currency\":\"USD\"},{\"key\":\"k2\",\"label\":\"Old\",\"value\":2.0,\"unit\":\"\",\"format\":\"currency\",\"currency\":\"DEM\"},{\"key\":\"k3\",\"label\":\"Bad\",\"value\":3.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"},{\"key\":\"k4\",\"label\":\"N\",\"value\":4.0,\"unit\":\"\",\"format\":\"number\",\"currency\":\"\"},{\"key\":\"k6\",\"label\":\"P\",\"value\":6.0,\"unit\":\"\",\"format\":\"\",\"currency\":\"\"}],\"groups\":[{\"display_name\":\"G1\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5,\"reset_time\":\"\",\"description\":\"\"},{\"window\":\"d\",\"remaining_fraction\":0.25,\"reset_time\":\"r\",\"description\":\"\"},{\"window\":\"zero\",\"remaining_fraction\":0.0,\"reset_time\":\"\",\"description\":\"\"}]}],\"server_time_offset_ms\":0}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-badheader.json/quota/fetch"
+      },
+      "result": {
+        "status": 502,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.probe_failed\",\"status\":502,\"title\":\"the quota probe failed\",\"detail\":\"quota probe failed: probe request failed: Get \\\"http://127.0.0.1:1/quota\\\": net/http: invalid header field value for \\\"Content-Length\\\"\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-badname.json/quota/fetch"
+      },
+      "result": {
+        "status": 502,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.probe_failed\",\"status\":502,\"title\":\"the quota probe failed\",\"detail\":\"quota probe failed: probe request failed: Get \\\"http://127.0.0.1:1/quota\\\": net/http: invalid header field name \\\"bad name\\\"\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-sharp.json/quota/fetch"
+      },
+      "result": {
+        "status": 501,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.no_provider\",\"status\":501,\"title\":\"nothing can tell this credential's quota\",\"detail\":\"no quota provider available for credential\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-case.json/quota/fetch"
+      },
+      "result": {
+        "status": 200,
+        "content_type": "application/json",
+        "body": "{\"subscription\":{\"plan\":\"paid\",\"tier_name\":\"\",\"tier_id\":\"\"},\"summary\":[],\"groups\":[],\"server_time_offset_ms\":0}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "upstream_requests",
+      "result": [
+        {
+          "body": "{\"k\":\"tok-1\"}",
+          "header": {
+            "Accept-Encoding": [
+              "gzip"
+            ],
+            "Authorization": [
+              "Bearer tok-1"
+            ],
+            "User-Agent": [
+              "Go-http-client/1.1"
+            ],
+            "X-Other": [
+              "1"
+            ]
+          },
+          "host": "UPSTREAMHOST",
+          "method": "POST",
+          "uri": "/quota?t=tok-1"
+        },
+        {
+          "body": "",
+          "header": {
+            "Accept-Encoding": [
+              "gzip"
+            ],
+            "User-Agent": [
+              "Go-http-client/1.1"
+            ],
+            "X-H": [
+              "h"
+            ]
+          },
+          "host": "UPSTREAMHOST",
+          "method": "GET",
+          "uri": "/mapped"
+        },
+        {
+          "body": "",
+          "header": {
+            "Accept-Encoding": [
+              "gzip"
+            ],
+            "User-Agent": [
+              "Go-http-client/1.1"
+            ]
+          },
+          "host": "UPSTREAMHOST",
+          "method": "GET",
+          "uri": "/mapped"
+        },
+        {
+          "body": "",
+          "header": {
+            "Accept-Encoding": [
+              "gzip"
+            ],
+            "User-Agent": [
+              "Go-http-client/1.1"
+            ]
+          },
+          "host": "UPSTREAMHOST",
+          "method": "GET",
+          "uri": "/status500"
+        },
+        {
+          "body": "",
+          "header": {
+            "Accept-Encoding": [
+              "gzip"
+            ],
+            "User-Agent": [
+              "Go-http-client/1.1"
+            ]
+          },
+          "host": "UPSTREAMHOST",
+          "method": "GET",
+          "uri": "/notjson"
+        },
+        {
+          "body": "",
+          "header": {
+            "Accept-Encoding": [
+              "gzip"
+            ],
+            "User-Agent": [
+              "Go-http-client/1.1"
+            ]
+          },
+          "host": "UPSTREAMHOST",
+          "method": "GET",
+          "uri": "/empty"
+        },
+        {
+          "body": "",
+          "header": {
+            "Accept-Encoding": [
+              "gzip"
+            ],
+            "User-Agent": [
+              "Go-http-client/1.1"
+            ]
+          },
+          "host": "UPSTREAMHOST",
+          "method": "GET",
+          "uri": "/redirect"
+        },
+        {
+          "body": "",
+          "header": {
+            "Accept-Encoding": [
+              "gzip"
+            ],
+            "Referer": [
+              "UPSTREAM/redirect"
+            ],
+            "User-Agent": [
+              "Go-http-client/1.1"
+            ]
+          },
+          "host": "UPSTREAMHOST",
+          "method": "GET",
+          "uri": "/quota?from=redirect"
+        },
+        {
+          "body": "",
+          "header": {
+            "Accept-Encoding": [
+              "gzip"
+            ],
+            "User-Agent": [
+              "Go-http-client/1.1"
+            ]
+          },
+          "host": "UPSTREAMHOST",
+          "method": "GET",
+          "uri": "/badgroup"
+        },
+        {
+          "body": "",
+          "header": {
+            "Accept-Encoding": [
+              "gzip"
+            ],
+            "User-Agent": [
+              "Go-http-client/1.1"
+            ]
+          },
+          "host": "UPSTREAMHOST",
+          "method": "GET",
+          "uri": "/summary"
+        },
+        {
+          "body": "",
+          "header": {
+            "Accept-Encoding": [
+              "gzip"
+            ],
+            "User-Agent": [
+              "Go-http-client/1.1"
+            ],
+            "X-A": [
+              "1"
+            ]
+          },
+          "host": "UPSTREAMHOST",
+          "method": "S",
+          "uri": "/quota"
+        },
+        {
+          "body": "",
+          "header": {
+            "Accept-Encoding": [
+              "gzip"
+            ],
+            "User-Agent": [
+              "Go-http-client/1.1"
+            ]
+          },
+          "host": "UPSTREAMHOST",
+          "method": "GET",
+          "uri": "/case"
+        }
+      ]
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-leak.json/quota/fetch"
+      },
+      "result": {
+        "status": 502,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.probe_failed\",\"status\":502,\"title\":\"the quota probe failed\",\"detail\":\"quota probe failed: probe request failed: Get \\\"UPSTREAM/badloc?api_key=***\\\": failed to parse Location header\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    },
+    {
+      "op": "http",
+      "args": {
+        "method": "POST",
+        "path": "/admin/v0/credentials/probe-leak-ftp.json/quota/fetch"
+      },
+      "result": {
+        "status": 502,
+        "content_type": "application/json",
+        "body": "{\"errors\":[{\"request_id\":\"\",\"code\":\"quota.probe_failed\",\"status\":502,\"title\":\"the quota probe failed\",\"detail\":\"quota probe failed: probe request failed: Get \\\"ftp://127.0.0.1:1/quota?api_key=***\\\": unsupported protocol scheme \\\"ftp\\\"\",\"links\":[]}]}",
+        "version_headers": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,221 @@
+//! Dispatch fences, rejected tokens and the results of attempts.
+
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
+
+use ck_data_control::select::{Failure, Outcome};
+use ck_provider::candidate::token_fingerprint;
+use ck_provider::credential::Credential;
+use ck_provider::exec::ExecError;
+use ck_provider::gostr::GoStr;
+
+use super::{
+    AttemptStats, CredentialActivity, CredentialStore, RECENT_BUCKET_SECONDS, RECENT_BUCKETS,
+    registration::credentials_changed, registration::effective_access_token,
+};
+
+/// Go `isUnauthorizedError` on a classified failure (old `classify::names_unauthorized`,
+/// which reads the same status and `err.Error()` text the failure carries).
+fn names_unauthorized(failure: &Failure) -> bool {
+    let raw = failure.text.go_lower();
+    failure.go_status == 401 || raw.contains("status 401") || raw.contains("401 unauthorized")
+}
+
+impl CredentialStore {
+    /// The dispatch fence: the selected revision still exists and is not disabled or
+    /// rejected (including an unreconciled OAuth grant). Mark the dispatch before any
+    /// network I/O, without holding the store lock over an await.
+    pub(crate) fn can_dispatch(&self, credential: &Credential) -> bool {
+        let inner = self.read();
+        inner
+            .creds
+            .iter()
+            .any(|c| c.id == credential.id && c.revision == credential.revision && !c.disabled)
+            && !self.tokens_rejected(credential)
+            && !self.suspending(credential)
+    }
+
+    /// Records that `refused`, the credential as an upstream refused it with a 401, can no
+    /// longer recover, when `error` (its refresh's) is invalid_grant and the store still
+    /// holds it with the same tokens and a non-empty access token (Go
+    /// `accessTokenRejected`), under the registration the refresh started under
+    /// (`registration`, Go `RegistrationEpoch`), so a credential removed and imported
+    /// again while the exchange ran is not rejected. Checked and recorded under the
+    /// store's read lock, so a replacement or removal lands entirely before or after.
+    pub(crate) fn reject_refused(&self, refused: &Credential, registration: u64, error: &ExecError) -> bool {
+        if !ck_provider::classify::is_refused_grant(error.status, &String::from_utf8_lossy(&error.body)) {
+            return false;
+        }
+        let inner = self.read();
+        let Some(current) = inner.creds.iter().find(|c| c.id == refused.id) else {
+            return false;
+        };
+        let token = effective_access_token(refused);
+        if current.disabled
+            || self.registered(&current.id).registration != registration
+            || token.is_empty()
+            || effective_access_token(current) != token
+            || credentials_changed(refused, current)
+        {
+            return false;
+        }
+        self.control
+            .selector()
+            .upstream()
+            .reject_tokens(&current.id, &token_fingerprint(current));
+        true
+    }
+
+    /// Whether `c`'s tokens were refused for good (ck-quota `Upstream::tokens_rejected`).
+    pub fn tokens_rejected(&self, c: &Credential) -> bool {
+        self.grant_blocks(c) || self.tokens_refused(c)
+    }
+
+    pub(super) fn tokens_refused(&self, c: &Credential) -> bool {
+        self.control
+            .selector()
+            .upstream()
+            .tokens_rejected_for(&c.id, &token_fingerprint(c))
+    }
+
+    /// The IDs in `snapshot` whose tokens were refused for good.
+    #[expect(
+        dead_code,
+        reason = "called by the credential refresh and management code still to be migrated (L5, L10)"
+    )]
+    fn rejected_ids(&self, snapshot: &[Arc<Credential>]) -> std::collections::HashSet<String> {
+        snapshot
+            .iter()
+            .filter(|c| self.tokens_refused(c) || self.grant_blocks(c))
+            .map(|c| c.id.clone())
+            .collect()
+    }
+
+    /// Attempts finished so far, by outcome.
+    pub fn stats(&self) -> AttemptStats {
+        let get = |i: usize| self.stats[i].load(Ordering::Relaxed);
+        AttemptStats {
+            success: get(0),
+            failure: get(1),
+            cancelled: get(2),
+        }
+    }
+
+    /// The store's half of one attempt's result: the outcome counters and activity, then,
+    /// while the credential is still at the revision the attempt used, `select` (the flow's
+    /// [`ck_data_control::select::Selector::record`], old `record_dispatched` and
+    /// `session_result`), the 401 that schedules a background Codex refresh, the cooldown
+    /// persistence when this credential's records changed, and the credential's
+    /// normalization. For an applied failure that `errors` subscribers wait for, returns the
+    /// credential's cooldown records after it; the lease publishes Go's error event
+    /// (`publishErrorEvent`) from them once the locks are released.
+    pub fn record_result(
+        self: &Arc<Self>,
+        credential: &Arc<Credential>,
+        outcome: &Outcome,
+        select: impl FnOnce(),
+    ) -> Option<Vec<ck_quota::upstream::Record>> {
+        let slot = match outcome {
+            Outcome::Success => 0,
+            Outcome::Failure(_) | Outcome::Neutral(_) => 1,
+            Outcome::Cancelled => 2,
+        };
+        self.stats[slot].fetch_add(1, Ordering::Relaxed);
+        if !matches!(outcome, Outcome::Cancelled) {
+            self.note_activity(&credential.id, matches!(outcome, Outcome::Success));
+        }
+        let inner = self.read();
+        let suspended = matches!(outcome, Outcome::Failure(failure) if failure.terms_violation)
+            && self.hold_suspended(&inner.creds, credential);
+        // Outcomes from credentials deleted/re-created during an attempt must not
+        // poison the replacement. Metadata edits likewise invalidate stale results.
+        if !inner
+            .creds
+            .iter()
+            .any(|c| c.id == credential.id && c.revision == credential.revision)
+        {
+            drop(inner);
+            if suspended {
+                self.queue_suspension(credential);
+            }
+            return None;
+        }
+        let (now, wall) = (self.now(), self.wall());
+        let persist = self
+            .cooldown_dir
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
+        let upstream = self.control.selector().upstream();
+        let before = persist.then(|| upstream.records(&credential.id, &credential.provider, now, wall));
+        select();
+        let failed = matches!(outcome, Outcome::Failure(_) | Outcome::Neutral(_))
+            && self.error_events.get().is_some_and(|queue| queue.wants_errors());
+        let failed = failed.then(|| upstream.records(&credential.id, &credential.provider, now, wall));
+        // Go MarkResult: a 401 that cools the credential schedules a background
+        // refresh of the rejected token (feb63984; the runtime checks for a refresh
+        // credential). A forced cooldown counts even on a request-scoped 401.
+        // ponytail: Codex only for now; other providers (Claude's included) still
+        // refresh after a 401 inline only, until the post-replay port.
+        let rejected = matches!(outcome, Outcome::Failure(failure)
+            if credential.provider == "codex" && names_unauthorized(failure) && failure.action.cooldown);
+        // Go MarkResult persists only when this credential's cooldown records changed.
+        let changed =
+            before.is_some_and(|before| before != upstream.records(&credential.id, &credential.provider, now, wall));
+        // Keep the revision read locked through publication of its pending marker so
+        // a late outcome cannot overwrite a replacement's 401.
+        if rejected {
+            let mut state = self.unauthorized.lock().unwrap_or_else(PoisonError::into_inner);
+            let revision = credential.revision;
+            // Go sets `NextRefreshAfter` only when none is pending.
+            if state.pending.get(&credential.id).is_none_or(|(r, _)| *r != revision) {
+                state.pending.insert(credential.id.clone(), (revision, now));
+                self.unauthorized_noted.send_replace(());
+            }
+        }
+        drop(inner);
+        if changed {
+            self.persist_cooldowns();
+        }
+        if suspended {
+            self.queue_suspension(credential);
+        } else {
+            self.queue_persist_credential(credential);
+        }
+        failed
+    }
+
+    fn note_activity(&self, id: &str, success: bool) {
+        let bucket = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64 / RECENT_BUCKET_SECONDS);
+        let mut all = self.activity.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = all.entry(id.to_owned()).or_default();
+        if success {
+            entry.success += 1;
+        } else {
+            entry.failed += 1;
+        }
+        match entry.recent.last_mut() {
+            Some(last) if last.0 == bucket => {
+                if success {
+                    last.1 += 1;
+                } else {
+                    last.2 += 1;
+                }
+            }
+            _ => entry.recent.push((bucket, u64::from(success), u64::from(!success))),
+        }
+        entry.recent.retain(|(b, _, _)| bucket - b < RECENT_BUCKETS as i64);
+    }
+
+    /// Counters for one credential; zero when it has served nothing yet.
+    pub fn activity(&self, id: &str) -> CredentialActivity {
+        self.activity
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    }
+}

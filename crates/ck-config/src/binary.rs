@@ -1,0 +1,474 @@
+//! Tagged scalars as yaml.v3 reads them, where serde_yaml_ng reads them differently.
+//! yaml.v3 base64-decodes a scalar whose tag resolves to `!!binary` into any string
+//! field (decode.go `scalar`); serde_yaml_ng keeps the base64 text. yaml.v3 reads a
+//! scalar with an unknown local tag (`!keep x`) as its text, resolves a plain scalar
+//! with the non-specific `!` tag implicitly, and treats the literal short tags
+//! `!!binary`, `!!null` and `!!str` that its `shortTag` keeps (`!<!!null>`,
+//! `!%21binary`) as the standard ones; serde_yaml_ng wraps all of those as tagged
+//! values. The tags come from libyaml's own events, so handles, `%TAG` directives and
+//! `%XX` escapes resolve as they do for yaml.v3.
+//!
+//! What this does not follow is refused rather than read differently: other literal
+//! short tags, a non-specific tag that resolves to a number or boolean, tagged or
+//! aliased mapping keys, collection keys (Go rejects them too), a repeated anchor name (serde_yaml_ng binds a redefined
+//! anchor's aliases to a different node than libyaml does), a `%00` escape in a
+//! tag (libyaml cuts the tag there; Go keeps the NUL), and a quoted `<<` key (yaml.v3's
+//! `isMerge` reads it as a plain key; [`super::expand_merges`] cannot tell it apart).
+//! A merge operand that is an alias of a sequence fails with yaml.v3's error, which
+//! serde_yaml_ng's expanded aliases no longer show.
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::CStr;
+use std::mem::MaybeUninit;
+use std::rc::Rc;
+
+use anyhow::{Context, bail, ensure};
+use serde_yaml_ng::Value;
+
+const UNSUPPORTED_TAG: &str = "a YAML tag in the config file is not supported";
+const UNSUPPORTED_KEY: &str = "a tagged or aliased mapping key in the config file is not supported";
+const COLLECTION_KEY: &str = "a mapping or sequence used as a mapping key in the config file is not supported";
+const QUOTED_MERGE_KEY: &str = "a quoted << mapping key in the config file is not supported";
+const REPEATED_ANCHOR: &str = "a YAML anchor name is defined more than once in the config file";
+/// More alias copies of rewritten scalars than a config has; alias chains past it are
+/// refused. Each scalar written in the file counts once and is not limited.
+const MAX_COPIES: usize = 1 << 20;
+/// More entries than aliases of a config visit, kept or not: copies an alias drops (a
+/// number that lands outside a string setting) still cost a step each.
+const MAX_VISITS: usize = 1 << 22;
+
+/// Go's `base64.StdEncoding` as yaml.v3 applies it: padding required, unused bits
+/// ignored, CR and LF skipped. `None` for invalid data.
+pub(super) fn go_base64(text: &[u8]) -> Option<Vec<u8>> {
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    use base64::{Engine as _, alphabet};
+    let engine = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_allow_trailing_bits(true)
+            .with_decode_padding_mode(DecodePaddingMode::RequireCanonical),
+    );
+    let payload: Vec<u8> = text.iter().copied().filter(|b| !matches!(b, b'\r' | b'\n')).collect();
+    engine.decode(payload).ok()
+}
+
+/// Rewrites the tagged scalars in `value`, which serde_yaml_ng parsed from `text` with
+/// merges not yet expanded, to what yaml.v3 reads, aliases of them included. Fails on
+/// invalid base64 as Go does, and refuses what it does not follow (see the module
+/// docs) and binary bytes that are not UTF-8, which a setting cannot hold.
+/// With `literals`, a plain scalar in a [`literal_field`] is its text, as Go's typed
+/// decode reads it into the config; `text` is the value at those keys of the config
+/// (empty for a whole file).
+pub(super) fn decode(text: &str, value: &mut Value, literals: Option<&[&str]>) -> anyhow::Result<()> {
+    // Without a tag, an anchor, a `<<` key or a collection key, serde_yaml_ng reads the
+    // file as yaml.v3 does here.
+    if !text.contains(['!', '&'])
+        && !needs_walk(value)
+        && !literals.is_some_and(|at| scalar_literal_field(value, &mut at.iter().map(|k| Some(*k)).collect()))
+    {
+        return Ok(());
+    }
+    let mut walk = Walk {
+        events: events(text)?.into_iter(),
+        defined: HashSet::new(),
+        sequences: HashSet::new(),
+        anchors: HashMap::new(),
+        anchored: 0,
+        last_field: None,
+        literals: literals.map(|at| at.iter().map(|k| Some(Rc::from(*k))).collect()),
+        keys: Vec::new(),
+        found: Vec::new(),
+        copies: 0,
+        visits: 0,
+    };
+    if let Some(root) = walk.events.next() {
+        walk.node(root, &mut Vec::new(), false)?;
+    }
+    // yaml.v3 reads any plain scalar into a string field as its text; serde_yaml_ng
+    // reads a number or boolean (`1.50`, `0x1F`, `007`, `true`) as that value, whose text
+    // differs. The fields of [`literal_field`] take the text.
+    let mut found: Vec<Found> = walk
+        .found
+        .into_iter()
+        .filter(|f| f.kind != Kind::Literal(false))
+        .collect();
+    // Paths are entry or item positions; patch them in one ordered pass.
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    apply(value, 0, &found)
+}
+
+/// Whether `value` holds a `<<` key or a mapping or sequence used as a key (whose own
+/// keys serde_yaml_ng's merge expansion never visits).
+fn needs_walk(value: &Value) -> bool {
+    match value {
+        Value::Mapping(m) => m.iter().any(|(k, v)| {
+            matches!(k, Value::Mapping(_) | Value::Sequence(_)) || k.as_str() == Some("<<") || needs_walk(v)
+        }),
+        Value::Sequence(items) => items.iter().any(needs_walk),
+        Value::Tagged(tagged) => needs_walk(&tagged.value),
+        _ => false,
+    }
+}
+
+fn apply(node: &mut Value, depth: usize, patches: &[Found]) -> anyhow::Result<()> {
+    let Some(first) = patches.first() else {
+        return Ok(());
+    };
+    if first.path.len() == depth {
+        *node = first.value.clone();
+        return Ok(());
+    }
+    let mut node = node;
+    while let Value::Tagged(tagged) = node {
+        node = &mut tagged.value;
+    }
+    let children: Box<dyn Iterator<Item = &mut Value>> = match node {
+        Value::Mapping(m) => Box::new(m.values_mut()),
+        Value::Sequence(items) => Box::new(items.iter_mut()),
+        _ => bail!("config YAML changed while it was read"),
+    };
+    let mut rest = patches;
+    for (i, child) in children.enumerate() {
+        if rest.is_empty() {
+            break;
+        }
+        let n = rest.iter().take_while(|f| f.path[depth] == i).count();
+        apply(child, depth + 1, &rest[..n])?;
+        rest = &rest[n..];
+    }
+    ensure!(rest.is_empty(), "config YAML changed while it was read");
+    Ok(())
+}
+
+/// Whether `value`, with no merge keys or aliases, holds a number or boolean in a
+/// [`literal_field`]. `keys` leads to `value`.
+fn scalar_literal_field<'a>(value: &'a Value, keys: &mut Vec<Option<&'a str>>) -> bool {
+    match value {
+        Value::Mapping(m) => m.iter().any(|(k, v)| {
+            // A key that is not a string still names a mapping entry.
+            keys.push(Some(k.as_str().unwrap_or("")));
+            let found = scalar_literal_field(v, keys);
+            keys.pop();
+            found
+        }),
+        Value::Sequence(items) => items.iter().any(|v| {
+            keys.push(None);
+            let found = scalar_literal_field(v, keys);
+            keys.pop();
+            found
+        }),
+        // A plain timestamp is tagged ([`super::timestamp::TAG`]).
+        Value::Number(_) | Value::Bool(_) | Value::Tagged(_) => literal_field(keys),
+        _ => false,
+    }
+}
+
+/// `keys` (a mapping key, or `None` for a list item, per step) without merge keys and
+/// the list items of a `<<: [...]`.
+fn named<K: AsRef<str>>(keys: &[Option<K>]) -> Vec<Option<&str>> {
+    let mut named = Vec::with_capacity(keys.len());
+    let mut keys = keys.iter().map(|k| k.as_ref().map(AsRef::as_ref)).peekable();
+    while let Some(key) = keys.next() {
+        if key == Some("<<") {
+            // `<<: [*a, *b]`: the list item is part of the merge too.
+            keys.next_if(Option::is_none);
+        } else {
+            named.push(key);
+        }
+    }
+    named
+}
+
+/// Whether the scalar at `keys` is a Go string field, which yaml.v3 reads any plain
+/// scalar into as its text. Untyped
+/// data keeps its YAML types: a payload rule's `params` and `match`/`not-match` values,
+/// which reach requests with them.
+fn literal_field<K: AsRef<str>>(keys: &[Option<K>]) -> bool {
+    super::schema::is_string(&named(keys))
+}
+
+use super::timestamp;
+
+mod events;
+pub(crate) use events::plain_scalars;
+use events::{Event, events};
+
+/// yaml.v3's null spellings.
+fn is_null(value: &[u8]) -> bool {
+    matches!(value, b"" | b"~" | b"null" | b"Null" | b"NULL")
+}
+
+/// A plain scalar that yaml.v3 resolves to a string, judged without resolving it: text
+/// that starts with a letter and is not a boolean word. Numbers, timestamps, `.inf`,
+/// `<<` and the like start with something else.
+fn resolves_to_text(value: &[u8]) -> bool {
+    const WORDS: &[&[u8]] = &[b"true", b"false", b"yes", b"no", b"on", b"off", b"y", b"n"];
+    value.first().is_some_and(u8::is_ascii_alphabetic) && !WORDS.iter().any(|w| value.eq_ignore_ascii_case(w))
+}
+
+/// What yaml.v3 reads for a tagged scalar, where serde_yaml_ng reads something else;
+/// `None` where they agree.
+fn rewrite(tag: &[u8], plain: bool, value: Vec<u8>) -> anyhow::Result<Option<Value>> {
+    let text = || {
+        String::from_utf8(value.clone())
+            .ok()
+            .context("config YAML is not UTF-8")
+    };
+    Ok(Some(match tag {
+        b"tag:yaml.org,2002:binary" | b"!!binary" => {
+            let bytes = go_base64(&value).context("yaml: !!binary value contains invalid base64 data")?;
+            let text = String::from_utf8(bytes)
+                .ok()
+                .context("a !!binary value in the config file is not UTF-8 text")?;
+            Value::String(text)
+        }
+        // Non-specific: a plain scalar resolves as if untagged, a quoted one is text.
+        b"!" if plain && is_null(&value) => Value::Null,
+        b"!" if plain && !resolves_to_text(&value) => bail!(UNSUPPORTED_TAG),
+        b"!" | b"!!str" => Value::String(text()?),
+        b"!!null" if is_null(&value) => Value::Null,
+        t if t.starts_with(b"!!") => bail!(UNSUPPORTED_TAG),
+        // Any other local tag is unknown to yaml.v3: the scalar is its text.
+        t if t.starts_with(b"!") => Value::String(text()?),
+        _ => return Ok(None),
+    }))
+}
+
+/// A rewritten scalar.
+#[derive(Clone)]
+struct Found {
+    /// Entry or item positions.
+    path: Vec<usize>,
+    /// The mapping key, or `None` for a list item, at each position.
+    keys: Vec<Key>,
+    /// What yaml.v3 reads.
+    value: Value,
+    kind: Kind,
+}
+
+type Key = Option<Rc<str>>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Tag,
+    Binary,
+    /// The text of a plain scalar serde_yaml_ng may read as a number or boolean, or of
+    /// one tagged `!!int`, `!!float` or `!!bool`; applied only where it is a
+    /// [`literal_field`] (`true`), and kept elsewhere only for an anchor's aliases.
+    Literal(bool),
+}
+
+struct Walk {
+    events: std::vec::IntoIter<Event>,
+    defined: HashSet<Vec<u8>>,
+    /// Anchors of sequences.
+    sequences: HashSet<Vec<u8>>,
+    /// Each anchor's rewritten scalars, by their path below it.
+    anchors: HashMap<Vec<u8>, Vec<Found>>,
+    /// How many anchored collections are around the current node.
+    anchored: usize,
+    /// The keys [`Self::literal`] last judged, and whether they are a [`literal_field`].
+    last_field: Option<(Vec<Key>, bool)>,
+    /// Whether literals are read at all, and the config keys the text sits at.
+    literals: Option<Vec<Key>>,
+    /// The key of each position in the current path.
+    keys: Vec<Key>,
+    /// Rewritten scalars, by their path from the root.
+    found: Vec<Found>,
+    /// How many of them are alias copies.
+    copies: usize,
+    /// How many anchor entries aliases visited, [`MAX_VISITS`] at most.
+    visits: usize,
+}
+
+impl Walk {
+    fn next(&mut self) -> anyhow::Result<Event> {
+        self.events.next().context("config YAML ended early")
+    }
+
+    fn define(&mut self, anchor: &Option<Vec<u8>>) -> anyhow::Result<()> {
+        if let Some(name) = anchor {
+            ensure!(self.defined.insert(name.clone()), REPEATED_ANCHOR);
+        }
+        Ok(())
+    }
+
+    /// A literal at `keys`, if it is kept: it is a [`literal_field`], or it is anchored,
+    /// so an alias may make it one. Decided here, not over the tree afterwards, so the
+    /// cost stays linear in the file and the aliases' copies.
+    fn literal(&mut self, keys: &[Key], anchored: bool) -> Option<Kind> {
+        let at = self.literals.as_ref()?;
+        // The items of one list share their keys.
+        let field = match &self.last_field {
+            Some((last, field)) if last.as_slice() == keys => *field,
+            _ => {
+                let field = if at.is_empty() {
+                    literal_field(keys)
+                } else {
+                    literal_field(&[at.as_slice(), keys].concat())
+                };
+                self.last_field = Some((keys.to_vec(), field));
+                field
+            }
+        };
+        (field || anchored).then_some(Kind::Literal(field))
+    }
+
+    fn node(&mut self, event: Event, path: &mut Vec<usize>, key: bool) -> anyhow::Result<()> {
+        let start = self.found.len();
+        let anchor = match event {
+            Event::Scalar {
+                anchor,
+                tag,
+                plain,
+                value,
+            } => {
+                self.define(&anchor)?;
+                let anchored = anchor.is_some() || self.anchored > 0;
+                let literal = match &tag {
+                    // yaml.v3 reads a scalar tagged as a number or boolean into a string
+                    // field as its text, as it does an untagged one.
+                    Some(tag) => matches!(
+                        tag.as_slice(),
+                        b"tag:yaml.org,2002:int" | b"tag:yaml.org,2002:float" | b"tag:yaml.org,2002:bool"
+                    ),
+                    None => plain && !is_null(&value) && !resolves_to_text(&value),
+                };
+                // yaml.v3's layout code matches keys by their node, tag included
+                // (`!!str <<` is no merge key).
+                ensure!(tag.is_none() || !key, UNSUPPORTED_KEY);
+                if literal {
+                    if key {
+                        // An anchored key: its aliases are values, which take its text.
+                        if let Some(name) = &anchor {
+                            let text = String::from_utf8(value).ok().context("config YAML is not UTF-8")?;
+                            let found = Found {
+                                path: Vec::new(),
+                                keys: Vec::new(),
+                                value: Value::String(text),
+                                kind: Kind::Literal(false),
+                            };
+                            self.anchors.insert(name.clone(), vec![found]);
+                            return Ok(());
+                        }
+                    } else if let Some(kind) = {
+                        let keys = std::mem::take(&mut self.keys);
+                        let kind = self.literal(&keys, anchored);
+                        self.keys = keys;
+                        kind
+                    } {
+                        let text = String::from_utf8(value).ok().context("config YAML is not UTF-8")?;
+                        let value = Value::String(text);
+                        self.found.push(Found {
+                            path: path.clone(),
+                            keys: self.keys.clone(),
+                            value,
+                            kind,
+                        });
+                    }
+                } else if let Some(tag) = tag {
+                    let kind = match tag.as_slice() {
+                        b"tag:yaml.org,2002:binary" | b"!!binary" => Kind::Binary,
+                        _ => Kind::Tag,
+                    };
+                    if let Some(v) = rewrite(&tag, plain, value)? {
+                        self.found.push(Found {
+                            path: path.clone(),
+                            keys: self.keys.clone(),
+                            value: v,
+                            kind,
+                        });
+                    }
+                }
+                anchor
+            }
+            Event::Alias(name) => {
+                ensure!(!key, UNSUPPORTED_KEY);
+                self.visits += self.anchors.get(&name).map_or(0, Vec::len);
+                ensure!(self.visits <= MAX_VISITS, "config YAML aliases expand too far");
+                let copies = self.anchors.get(&name).cloned().unwrap_or_default();
+                for mut below in copies {
+                    let keys = [self.keys.as_slice(), &below.keys].concat();
+                    if let Kind::Literal(_) = below.kind {
+                        match self.literal(&keys, self.anchored > 0) {
+                            Some(kind) => below.kind = kind,
+                            None => continue,
+                        }
+                    }
+                    self.copies += 1;
+                    ensure!(self.copies <= MAX_COPIES, "config YAML aliases expand too far");
+                    self.found.push(Found {
+                        path: [path.as_slice(), &below.path].concat(),
+                        keys,
+                        ..below
+                    });
+                }
+                None
+            }
+            Event::Start { anchor, mapping } => {
+                // Paths address mapping values only; Go rejects collection keys.
+                ensure!(!key, COLLECTION_KEY);
+                self.define(&anchor)?;
+                if let Some(name) = anchor.as_ref().filter(|_| !mapping) {
+                    self.sequences.insert(name.clone());
+                }
+                if anchor.is_some() {
+                    self.anchored += 1;
+                }
+                let mut i = 0;
+                loop {
+                    let event = self.next()?;
+                    if matches!(event, Event::End) {
+                        break;
+                    }
+                    if mapping {
+                        // yaml.v3 `isMerge` takes an untagged `<<` key only when plain; a
+                        // quoted one is refused here, a tagged one below.
+                        let merge = matches!(&event, Event::Scalar { tag: None, value, .. } if value == b"<<");
+                        ensure!(
+                            !merge || matches!(event, Event::Scalar { plain: true, .. }),
+                            QUOTED_MERGE_KEY
+                        );
+                        let name: Rc<str> = match &event {
+                            Event::Scalar { value, .. } => String::from_utf8_lossy(value).into(),
+                            _ => "".into(),
+                        };
+                        self.node(event, path, true)?;
+                        let value = self.next()?;
+                        // yaml.v3 `merge`: an alias operand must name a mapping.
+                        if merge && let Event::Alias(name) = &value {
+                            ensure!(!self.sequences.contains(name), super::MERGE_NOT_MAPS);
+                        }
+                        path.push(i);
+                        self.keys.push(Some(name));
+                        self.node(value, path, false)?;
+                    } else {
+                        path.push(i);
+                        self.keys.push(None);
+                        self.node(event, path, false)?;
+                    }
+                    path.pop();
+                    self.keys.pop();
+                    i += 1;
+                }
+                if anchor.is_some() {
+                    self.anchored -= 1;
+                }
+                anchor
+            }
+            Event::End => bail!("config YAML is malformed"),
+        };
+        if let Some(name) = anchor {
+            let below = self.found[start..]
+                .iter()
+                .map(|f| Found {
+                    path: f.path[path.len()..].to_vec(),
+                    keys: f.keys[path.len()..].to_vec(),
+                    ..f.clone()
+                })
+                .collect();
+            self.anchors.insert(name, below);
+        }
+        Ok(())
+    }
+}

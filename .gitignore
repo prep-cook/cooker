@@ -1,0 +1,8 @@
+/target
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# The unpacked dashboard package (tools/dashboard.py)
+/dashboard/

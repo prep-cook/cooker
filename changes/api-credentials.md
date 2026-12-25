@@ -1,0 +1,8 @@
+Changed
+
+- Credential management moved from `/v8/management/credentials` and `/v0/management/auth-files` to `/admin/v0`; the old paths answer 404. `/admin/v0/credentials` lists (`GET`) and saves files (`POST`). `/admin/v0/credentials/{id}` reads, edits (`PATCH`, in place of `/status` and `/fields`) and deletes one credential. `/models`, `/download` and `/refresh` follow the id in the path instead of a `name`.
+- `POST /admin/v0/credentials/{id}/cooldown/reset` replaces `/v8/management/routing/cooldown/reset` and `/v0/management/reset-quota`. `GET /admin/v0/models/definitions?channel=` replaces `/v8/management/routing/model-definitions/{channel}` and `/v0/management/model-definitions/{channel}`.
+- `{id}` is the `id` of the list, percent-encoded as one path segment. The list returns `credentials` instead of `files` and pages with `limit` and `marker` instead of `page` and `page_size`; unknown filters are refused with 400.
+- Credential writes name what they were decided on. An edit, a delete or a replacing upload sends the credential's `document_hash` in `If-Match`, and an upload of new files sends `If-None-Match: *`. Without it the answer is 428, with an old one 412, and nothing changes. `POST /admin/v0/credentials/batch` deletes several credentials, or switches several off or on, with one hash each, all or none; deleting every credential in one request (`all=true`) and refreshing every credential in one request are gone.
+- A token refresh the provider refuses answers 502 instead of 500, and its answer no longer has the stored document with its tokens.
+- The version of `/admin/v0` is `0.7`.

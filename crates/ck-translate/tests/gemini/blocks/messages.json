@@ -1,0 +1,2 @@
+--
+{"type":"message","role":"assistant","id":"r1","model":"gemini-x","content":[{"type":"thinking","thinking":"plan done","signature":""},{"type":"text","text":"Hello world"},{"type":"tool_use","id":"c1","name":"lookup","input":{"q":1}},{"type":"text","text":"after"}],"stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":5}}--

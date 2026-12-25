@@ -1,0 +1,197 @@
+//! `GET /admin/v0/usage/upstream-keys` and `POST /admin/v0/usage/queue/drain` (Go
+//! api_key_usage.go, usage.go).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::response::Json;
+use ck_config::gostr::GoStr;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use utoipa::ToSchema;
+
+use super::logs::{PageQuery, page, refused};
+use super::{Errors, Link};
+use crate::management::api::Management;
+use crate::management::api::admin::{AdminError, extract::AdminQuery};
+use crate::management::api::auth_files::{UsageBucket, auth_kind, recent_requests};
+use crate::management::api::logs::Refusal;
+
+/// The requests of one upstream API key since the server started.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct UpstreamKeyUsage {
+    /// Provider of the key in lower case; the name of an OpenAI-compatible provider.
+    provider: String,
+    /// Index of the key, as `auth_index` in the list of credentials. Not the key itself.
+    auth_index: String,
+    /// Requests that succeeded.
+    success: u64,
+    /// Requests that failed.
+    failed: u64,
+    /// The last twenty spans of ten minutes, oldest first.
+    recent_requests: Vec<UsageBucket>,
+}
+
+/// The requests per upstream API key.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct UpstreamKeys {
+    /// One entry per provider and key, in the order of both.
+    upstream_keys: Vec<UpstreamKeyUsage>,
+    /// `next`: the following page, while there is one.
+    links: Vec<Link>,
+}
+
+/// Usage per upstream key
+///
+/// How many requests each configured upstream API key served and failed.
+#[utoipa::path(
+    get,
+    path = "/admin/v0/usage/upstream-keys",
+    operation_id = "getUpstreamKeyUsage",
+    tag = "usage",
+    params(PageQuery),
+    responses(
+        (status = 200, description = "The counts.", body = UpstreamKeys,
+            headers(("X-Request-Id" = String, description = "Id of this request, also in the access log."))),
+        (status = 400, response = Errors),
+    ),
+)]
+pub(super) async fn upstream_key_usage(
+    State(state): State<Arc<Management>>,
+    AdminQuery(query): AdminQuery<PageQuery>,
+) -> Result<Json<UpstreamKeys>, AdminError> {
+    let id = |key: &UpstreamKeyUsage| format!("{}:{}", key.provider, key.auth_index);
+    let (upstream_keys, links) =
+        page(counts(&state), &query, "upstream-keys", id).map_err(|refusal| refused(&state, refusal))?;
+    Ok(Json(UpstreamKeys { upstream_keys, links }))
+}
+
+/// The counts of the API keys, those of one provider and key added up.
+fn counts(state: &Management) -> Vec<UpstreamKeyUsage> {
+    let store = state.rt.store();
+    let mut out: BTreeMap<(String, String), UpstreamKeyUsage> = BTreeMap::new();
+    for c in store.snapshot().iter() {
+        if auth_kind(c) != Some("apikey") {
+            continue;
+        }
+        let key = ck_provider::credentials::auth_index(c);
+        let provider = c
+            .attributes
+            .get("compat_name")
+            .map(|n| n.trim())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(c.provider.trim())
+            .go_lower();
+        let provider = if provider.is_empty() {
+            "unknown".to_owned()
+        } else {
+            provider
+        };
+        let activity = store.activity(&c.id);
+        let recent = recent_requests(&activity);
+        match out.entry((provider, key)) {
+            std::collections::btree_map::Entry::Vacant(v) => {
+                let (provider, auth_index) = v.key().clone();
+                v.insert(UpstreamKeyUsage {
+                    provider,
+                    auth_index,
+                    success: activity.success,
+                    failed: activity.failed,
+                    recent_requests: recent,
+                });
+            }
+            std::collections::btree_map::Entry::Occupied(mut o) => {
+                let entry = o.get_mut();
+                entry.success += activity.success;
+                entry.failed += activity.failed;
+                merge_buckets(&mut entry.recent_requests, &recent);
+            }
+        }
+    }
+    out.into_values().collect()
+}
+
+/// Go `mergeRecentRequestBuckets`: counts add up index by index.
+fn merge_buckets(dst: &mut [UsageBucket], src: &[UsageBucket]) {
+    for (d, s) in dst.iter_mut().zip(src) {
+        d.success += s.success;
+        d.failed += s.failed;
+    }
+}
+
+/// Records taken off the usage queue.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct DrainedUsage {
+    /// The oldest records first, each as it was queued. A record that is not JSON is a
+    /// string.
+    records: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DrainQuery {
+    count: Option<String>,
+}
+
+/// Drain the usage queue
+///
+/// Takes up to `count` of the oldest records off the queue: what is answered is removed for
+/// every reader. Exempt from a precondition: it takes whatever is queued at that moment, and
+/// the queue has no version that a reader could name.
+#[utoipa::path(
+    post,
+    path = "/admin/v0/usage/queue/drain",
+    operation_id = "drainUsageQueue",
+    tag = "usage",
+    params(("count" = Option<u64>, Query, description = "Most records to take, at least 1; 1 when absent.")),
+    responses(
+        (status = 200, description = "The records, which are no longer queued.", body = DrainedUsage,
+            headers(("X-Request-Id" = String, description = "Id of this request, also in the access log."))),
+        (status = 400, response = Errors),
+    ),
+)]
+pub(super) async fn drain_usage_queue(
+    State(state): State<Arc<Management>>,
+    AdminQuery(query): AdminQuery<DrainQuery>,
+) -> Result<Json<DrainedUsage>, AdminError> {
+    let value = query.count.as_deref().unwrap_or_default().trim();
+    let count = if value.is_empty() {
+        1
+    } else {
+        match value.parse::<i64>() {
+            Ok(n) if n > 0 => usize::try_from(n).unwrap_or(usize::MAX),
+            _ => return Err(refused(&state, Refusal::query("count must be a positive integer"))),
+        }
+    };
+    let records = state
+        .rt
+        .usage_queue()
+        .pop_oldest(count)
+        .into_iter()
+        .map(|payload| {
+            serde_json::from_slice::<Value>(&payload)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&payload).into_owned()))
+        })
+        .collect();
+    Ok(Json(DrainedUsage { records }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn same_base_and_key_sum_bucket_by_bucket() {
+        let buckets = |value: Value| serde_json::from_value::<Vec<UsageBucket>>(value).unwrap();
+        let mut dst =
+            buckets(json!([{"time": "a", "success": 1, "failed": 0}, {"time": "b", "success": 0, "failed": 2}]));
+        let src = buckets(json!([{"time": "a", "success": 3, "failed": 1}, {"time": "b", "success": 0, "failed": 5}]));
+        merge_buckets(&mut dst, &src);
+        assert_eq!(
+            serde_json::to_value(dst).unwrap(),
+            json!([{"time": "a", "success": 4, "failed": 1}, {"time": "b", "success": 0, "failed": 7}])
+        );
+    }
+}

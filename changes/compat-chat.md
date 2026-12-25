@@ -1,0 +1,3 @@
+Fixed
+
+- Codex, Claude Code and Gemini clients work with OpenAI-compatible providers when their requests hold settings or tools Chat Completions does not have. Hints such as `include`, `reasoning.summary`, `text.verbosity` and `context_management` are left out, thinking settings become `reasoning_effort`, leading system messages are joined, hosted tools such as `web_search` are left out, and Codex's `namespace` and custom tools are offered as functions and come back as the client's own calls. Forcing a hosted tool the provider lacks is answered with 400. The Codex model list no longer advertises verbosity for models of other providers.

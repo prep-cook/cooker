@@ -1,0 +1,6493 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Cooker management API",
+    "description": "The `/admin/v0` operations. EXPERIMENTAL.",
+    "version": "0.10"
+  },
+  "paths": {
+    "/admin": {
+      "get": {
+        "tags": [
+          "server"
+        ],
+        "summary": "API version",
+        "description": "Each version that this server speaks, with its `0.N`. Needs no key. Answers 404 while\nmanagement is disabled.",
+        "operationId": "getApiVersion",
+        "responses": {
+          "200": {
+            "description": "The versions.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminVersions"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/admin/v0/config/apply": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Apply operations",
+        "description": "All operations are committed together as one revision, or none. `If-Match` names the\nglobal revision; `set` and `unset` may also name what they replace.",
+        "operationId": "applyConfig",
+        "parameters": [
+          {
+            "name": "dry_run",
+            "in": "query",
+            "description": "Only answer what the operations would change.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "description": "Note of the revision.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The global revision ETag.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The operations.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigApply"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The receipt.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The global revision. Absent on a dry run."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "412": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "422": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "428": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/config/effective": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Read the effective configuration",
+        "description": "The configuration as one annotated document with secrets hidden. The ETag is the\nglobal revision.",
+        "operationId": "getEffectiveConfig",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The global revision."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EffectiveConfig"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/config/export": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Export the configuration",
+        "description": "Every resource, with secrets hidden unless `include_secrets` asks for them. The ETag\nis the global revision.",
+        "operationId": "exportConfig",
+        "parameters": [
+          {
+            "name": "include_secrets",
+            "in": "query",
+            "description": "Answer the stored secrets, not `$secret`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The export.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The global revision."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigExport"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/config/import": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Import a configuration",
+        "description": "Replaces the configuration with a versioned JSON export or an explicitly typed YAML\nfile, at most 16 MiB. `If-Match` names the global revision of the destination; the\nexport's own `revision` is not a condition.",
+        "operationId": "importConfig",
+        "parameters": [
+          {
+            "name": "dry_run",
+            "in": "query",
+            "description": "Only answer what the import would change.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "description": "Note of the revision.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The global revision ETag.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "An export as JSON, or a config file as YAML.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigExport"
+              }
+            },
+            "application/yaml": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The receipt.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The global revision. Absent on a dry run."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "412": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "415": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "422": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "428": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/config/resources/{kind}": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "List configuration resources",
+        "description": "The resources of one kind with secrets hidden, all of them without `limit`. The ETag\nis the global revision.",
+        "operationId": "listConfigResources",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "`setting`, `provider`, `client-key` or `router`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many resources to answer at most.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "marker",
+            "in": "query",
+            "description": "Id of the last resource of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resources.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The global revision."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigResources"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/config/resources/{kind}/{id}": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Read a configuration resource",
+        "description": "`?include_secrets=true` reveals only this resource, for a client that needs one\nsecret-bearing setting rather than the whole privileged export.",
+        "operationId": "getConfigResource",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "`setting`, `provider`, `client-key` or `router`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Name of the resource within its kind.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include_secrets",
+            "in": "query",
+            "description": "Answer the stored secrets, not `$secret`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resource.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The resource's revision, the `If-Match` of a write to it."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigResource"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Create or replace a configuration resource",
+        "description": "`If-Match` with the resource's revision replaces it, `If-None-Match: *` creates it.",
+        "operationId": "putConfigResource",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "`setting`, `provider`, `client-key` or `router`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Name of the resource within its kind.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dry_run",
+            "in": "query",
+            "description": "Only answer what the write would change.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "description": "Note of the revision.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The resource's revision ETag.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "`*`, to create the resource.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The resource.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigResourceBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The receipt.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The resource's revision. Absent on a dry run."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "412": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "422": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "428": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Delete a configuration resource",
+        "description": "`If-Match` with the resource's revision.",
+        "operationId": "deleteConfigResource",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "`setting`, `provider`, `client-key` or `router`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Name of the resource within its kind.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dry_run",
+            "in": "query",
+            "description": "Only answer what the write would change.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "description": "Note of the revision.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The resource's revision ETag.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The receipt.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The global revision. Absent on a dry run."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "412": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "422": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "428": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Change a configuration resource",
+        "description": "An RFC 7396 merge patch of the resource's `spec`: `null` removes a key.",
+        "operationId": "patchConfigResource",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "`setting`, `provider`, `client-key` or `router`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Name of the resource within its kind.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dry_run",
+            "in": "query",
+            "description": "Only answer what the write would change.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "description": "Note of the revision.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The resource's revision ETag.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The merge patch of `spec`.",
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The receipt.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The resource's revision. Absent on a dry run."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "412": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "422": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "428": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/config/revisions": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "List configuration revisions",
+        "description": "Newest first, 50 without `limit` and at most 500.",
+        "operationId": "listConfigRevisions",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many revisions to answer at most.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "marker",
+            "in": "query",
+            "description": "Answer the revisions older than this one.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The revisions.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigRevisions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/config/revisions/{rev}": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Read a configuration revision",
+        "description": "The revision and what it changed, with secrets hidden.",
+        "operationId": "getConfigRevision",
+        "parameters": [
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Number of the revision.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The revision.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigRevisionChanges"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/config/revisions/{rev}/restore": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Restore a configuration revision",
+        "description": "Restores historical nonsecret values while retaining secrets still stored now.\n`If-Match` names the current global revision.",
+        "operationId": "restoreConfigRevision",
+        "parameters": [
+          {
+            "name": "rev",
+            "in": "path",
+            "description": "Number of the revision to restore.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "dry_run",
+            "in": "query",
+            "description": "Only answer what the restore would change.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "description": "Note of the revision.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The global revision ETag.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The receipt.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The global revision. Absent on a dry run."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "412": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "422": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "428": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/credential-sources": {
+      "get": {
+        "tags": [
+          "credential-sources"
+        ],
+        "summary": "List the raw credential documents",
+        "description": "One authorized immutable source view, including documents not yet parsed. The bytes\nare answered only with `include_secrets=true`; without it each document has its name\nand hash.",
+        "operationId": "listCredentialSources",
+        "parameters": [
+          {
+            "name": "include_secrets",
+            "in": "query",
+            "description": "Answer the original bytes of each document.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many documents to answer at most.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "marker",
+            "in": "query",
+            "description": "Name of the last document of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The documents.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialSources"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/credential-sources/batch": {
+      "post": {
+        "tags": [
+          "credential-sources"
+        ],
+        "summary": "Write and delete credential documents",
+        "description": "The whole batch is committed, or nothing: a stale or a missing condition of one item\nrefuses all of them.",
+        "operationId": "batchCredentialSources",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The documents.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The receipt.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialBatchReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "412": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "428": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/credentials": {
+      "get": {
+        "tags": [
+          "credentials"
+        ],
+        "summary": "Credentials",
+        "description": "The credentials in the order of their ids, without a secret. API keys of the configuration\nare not listed, nor is a disabled credential that lives in memory; both are still read by\ntheir id.",
+        "operationId": "listCredentials",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "description": "Only the credential with this id or file name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "auth_index",
+            "in": "query",
+            "description": "Only the credential with this `auth_index`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most items to send, from 1 to 1000. All of them without it.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "marker",
+            "in": "query",
+            "description": "Where the page starts; copied from the `next` link.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The credentials.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credentials"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "credentials"
+        ],
+        "summary": "Upload credentials",
+        "description": "Stores one document that is the body, or the files of a form, together. `If-None-Match: *`\nstores documents of new names; `If-Match` with the hash of the stored document replaces it\nby the one file sent. When some files of a form are refused, the others are stored and the\nanswer is 207.",
+        "operationId": "uploadCredentials",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "description": "File name of the document, which ends in `.json`. A form names its files itself.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "`*`: no document of these names is stored.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The quoted `document_hash` of the document to replace.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The document, or a form whose files are documents.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Every file is stored.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Uploaded"
+                }
+              }
+            }
+          },
+          "207": {
+            "description": "Some files of the form are refused; the others are stored.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Uploaded"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "412": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "428": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/credentials/batch": {
+      "post": {
+        "tags": [
+          "credentials"
+        ],
+        "summary": "Delete or switch credentials",
+        "description": "Deletes the named credentials together, or switches them off or on together. When one hash\nis not that of the stored document, nothing is changed.",
+        "operationId": "batchCredentials",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "All of them are changed.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "412": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "428": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/credentials/imports": {
+      "post": {
+        "tags": [
+          "credentials"
+        ],
+        "summary": "Import a Vertex service account",
+        "description": "Stores the service account key file that Google Cloud issues. The document of a project\nthat was imported before is replaced and keeps its settings.",
+        "operationId": "importCredential",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The key file and its region.",
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The stored credential.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportedCredential"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/credentials/{id}": {
+      "get": {
+        "tags": [
+          "credentials"
+        ],
+        "summary": "Credential",
+        "description": "One credential, without a secret, API keys of the configuration included.",
+        "operationId": "getCredential",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Its `id`, percent-encoded.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The credential.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Its `document_hash`, quoted."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credential"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "credentials"
+        ],
+        "summary": "Delete a credential",
+        "description": "Deletes the document of one credential. A credential without a document is not found.",
+        "operationId": "deleteCredential",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Its `id`, percent-encoded.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The `document_hash` last read, quoted.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The credential is gone.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "412": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "428": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "credentials"
+        ],
+        "summary": "Edit a credential",
+        "description": "Writes fields into the credential document. An API key of the configuration takes\n`disabled` alone.",
+        "operationId": "updateCredential",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Its `id`, percent-encoded.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The `document_hash` last read, quoted.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The credential after the edit.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Its new `document_hash`, quoted."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credential"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "412": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "428": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/credentials/{id}/cooldown/reset": {
+      "post": {
+        "tags": [
+          "credentials"
+        ],
+        "summary": "End the cooldowns of a credential",
+        "description": "Lets a credential and its models be chosen again. Needs no precondition: it ends waiting in\nmemory and changes no document.",
+        "operationId": "resetCredentialCooldown",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Its `id`, percent-encoded.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What the reset covered.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CooldownReset"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/credentials/{id}/download": {
+      "get": {
+        "tags": [
+          "credentials"
+        ],
+        "summary": "Download a credential",
+        "description": "The stored document as it is, secrets included.",
+        "operationId": "downloadCredential",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Its `id`, percent-encoded.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`attachment` with the file name."
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The hash of these bytes, quoted."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/credentials/{id}/models": {
+      "get": {
+        "tags": [
+          "credentials"
+        ],
+        "summary": "Models of a credential",
+        "description": "The models that a credential serves.",
+        "operationId": "listCredentialModels",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Its `id`, percent-encoded.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most items to send, from 1 to 1000. All of them without it.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "marker",
+            "in": "query",
+            "description": "Where the page starts; copied from the `next` link.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The models.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialModels"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/credentials/{id}/quota/fetch": {
+      "post": {
+        "tags": [
+          "quota"
+        ],
+        "summary": "Ask a credential's provider for its quota",
+        "description": "Runs the request that the credential's `quota_probe` metadata declares, with the\ncredential's token for `$TOKEN$` and through its proxy, and reads the answer as a\nquota. An answer body over 64 MiB is refused.\n\nNo precondition: the server stores nothing and changes no resource.",
+        "operationId": "fetchCredentialQuota",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The credential's `id` as the credential list shows it (a file's path below the credential directory), percent-encoded: `/` is `%2F`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The quota.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialQuota"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "501": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "502": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/credentials/{id}/refresh": {
+      "post": {
+        "tags": [
+          "credentials"
+        ],
+        "summary": "Refresh a credential",
+        "description": "Renews the tokens of a credential now. Needs no precondition: it changes only the tokens of\nthe document as it is stored, and the answer has the new hash.",
+        "operationId": "refreshCredential",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Its `id`, percent-encoded.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The credential with its new tokens, which are not shown.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Its new `document_hash`, quoted."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credential"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "502": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/logs": {
+      "get": {
+        "tags": [
+          "logs"
+        ],
+        "summary": "Application log",
+        "description": "The lines of `main.log` and its rotations. Follow the `next` link to read what was\nwritten since. Refused with `logging_disabled` while logging to file is off.",
+        "operationId": "getLogs",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most lines to answer, at least 1; all of them when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "marker",
+            "in": "query",
+            "description": "`marker` of a `next` link: answers the lines written since that answer. `after` is\nthen ignored.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Unix seconds: answers only lines newer than that.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The lines.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogLines"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "logs"
+        ],
+        "summary": "Clear the application log",
+        "description": "Empties `main.log` and removes its rotations. Exempt from a precondition: it discards\nwhatever the log holds by then, so there is no state for a condition to name.",
+        "operationId": "clearLogs",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The logs are cleared.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClearedLogs"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/logs/errors": {
+      "get": {
+        "tags": [
+          "logs"
+        ],
+        "summary": "Error logs",
+        "description": "The `error-*.log` files of failed requests.",
+        "operationId": "listErrorLogs",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most entries to answer, at least 1; all of them when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "marker",
+            "in": "query",
+            "description": "`marker` of a `next` link: answers the entries after that one.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The files.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorLogFiles"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/logs/errors/{name}": {
+      "get": {
+        "tags": [
+          "logs"
+        ],
+        "summary": "Download an error log",
+        "description": "The file as an attachment. A name with a path in it is refused.",
+        "operationId": "downloadErrorLog",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "File name from the list of error logs.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`attachment` with the file name."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "text/x-log": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/logs/requests/{id}": {
+      "get": {
+        "tags": [
+          "logs"
+        ],
+        "summary": "Download a request's log",
+        "description": "The newest log of the request with this id, as an attachment. Where this server keeps no\nrequest records and no log file has the id, the answer is `404` with `records_not_kept`.",
+        "operationId": "downloadRequestLog",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Request id, as in the application log and `X-Request-Id`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The log.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`attachment` with the file name."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "text/x-log": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/models/definitions": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Model definitions",
+        "description": "The model catalog of a channel, or the models that the credentials of a provider serve.",
+        "operationId": "listModelDefinitions",
+        "parameters": [
+          {
+            "name": "channel",
+            "in": "query",
+            "description": "The channel, such as `claude`, `codex` or `gemini`; another provider's name lists the\nmodels that its credentials serve.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most items to send, from 1 to 1000. All of them without it.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "marker",
+            "in": "query",
+            "description": "Where the page starts; copied from the `next` link.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The models.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelDefinitions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/probes": {
+      "post": {
+        "tags": [
+          "probes"
+        ],
+        "summary": "Send one request",
+        "description": "Makes one HTTP request and answers with what came back, whatever its status. With\n`auth_index`, `$TOKEN$` in a header value or in `data` is replaced by that\ncredential's token; the token is in the answer only if the probed server echoes it.\n\nLimits: any host is allowed, given an absolute URL with a scheme and a host.\nRedirects are followed as Go's client follows them. The request has 60 seconds. An\nanswer body over 64 MiB and more than 16384 request headers are refused with 502.\nThis operation's own body is limited by `server.max-request-body-bytes`.\n\nNo precondition: the server stores nothing and changes no resource.",
+        "operationId": "createProbe",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProbeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the probed server answered.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Probe"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "502": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/server/latest-version": {
+      "get": {
+        "tags": [
+          "server"
+        ],
+        "summary": "Newest released version",
+        "description": "Reads the newest release tag from the project's release page. A tag that was found is\nanswered again for 12 hours without another request.",
+        "operationId": "getLatestVersion",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The newest release.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LatestVersion"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "502": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/session": {
+      "get": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Check the dashboard's session",
+        "description": "Answers 204 while the cookie names a live session, and 401 otherwise. The 401 counts no\nfailure, so loading the dashboard signed out cannot ban the address. A management key is not\nlooked at.",
+        "operationId": "getSession",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The session is live.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        },
+        "security": [
+          {
+            "dashboardHeader": [],
+            "dashboardSession": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Sign in to the dashboard",
+        "description": "Exchanges the management key, sent as `Authorization: Bearer <key>`, for a session cookie\n(`HttpOnly`, `SameSite=Strict`, and `Secure` over HTTPS) that ends after 7 or 30 days. It\nreplaces the session whose cookie the request carries. A missing or wrong key counts toward\nthe ban of the address, and a correct one resets the count. A request from another origin is\nrefused. No precondition applies.",
+        "operationId": "createSession",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The options of the session. An empty body leaves each at its default.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Signed in.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session cookie, `cooker_session`."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        },
+        "security": [
+          {
+            "managementKey": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Sign out of the dashboard",
+        "description": "Ends the session the cookie names and clears the cookie, whether or not the session was\nstill live. Without a cookie there is nothing to end, and the answer is the same. A request\nfrom another origin, or without the dashboard's header, is refused and ends nothing. No\nprecondition applies.",
+        "operationId": "deleteSession",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Signed out.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session cookie, emptied and expired."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        },
+        "security": [
+          {
+            "dashboardHeader": []
+          }
+        ]
+      }
+    },
+    "/admin/v0/sign-ins": {
+      "post": {
+        "tags": [
+          "sign-ins"
+        ],
+        "summary": "Start a sign-in",
+        "description": "Answers the provider's address to open. The sign-in then waits for the provider's answer\nor approval; `GET` its id until it has ended. It is kept for 30 minutes.",
+        "operationId": "startSignIn",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The provider.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The sign-in is pending.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartedSignIn"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/sign-ins/callback": {
+      "get": {
+        "tags": [
+          "sign-ins"
+        ],
+        "summary": "Return from the provider",
+        "description": "Where a provider sends the browser back to. Needs no key: `state` names the pending\nsign-in, which takes one callback. Parameters that are not listed are ignored, as a\nprovider adds its own. An address may send 30 callbacks a minute.",
+        "operationId": "receiveSignInCallback",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "The `state` of the sign-in's address.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "description": "The code the provider issued.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "Why the provider refused; required without a code.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error_description",
+            "in": "query",
+            "description": "Stands in for an empty `error`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "client_id",
+            "in": "query",
+            "description": "The client id that Sign in with ChatGPT issued.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "provider",
+            "in": "query",
+            "description": "The provider, which then has to be the sign-in's.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sign-in has the answer.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallbackReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "429": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        },
+        "security": [
+          {}
+        ]
+      },
+      "post": {
+        "tags": [
+          "sign-ins"
+        ],
+        "summary": "Send a provider's answer",
+        "description": "The same as the `GET`, for a page that forwards what the provider sent it. Needs no key.\nThe body may have 64 KiB.",
+        "operationId": "postSignInCallback",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The answer.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInCallback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The sign-in has the answer.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallbackReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "429": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/admin/v0/sign-ins/siwc": {
+      "post": {
+        "tags": [
+          "sign-ins"
+        ],
+        "summary": "Bind Sign in with ChatGPT",
+        "description": "Starts a sign-in that adds the tokens of Sign in with ChatGPT to a stored Codex\ncredential. It expires after 5 minutes, and fails when the document of the credential\nchanges meanwhile.",
+        "operationId": "startSiwcSignIn",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The credential.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiwcSignInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The sign-in is pending.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartedSignIn"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "500": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/sign-ins/{id}": {
+      "get": {
+        "tags": [
+          "sign-ins"
+        ],
+        "summary": "Read a sign-in",
+        "description": "How the sign-in stands. A finished one is kept for 30 minutes.",
+        "operationId": "getSignIn",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the sign-in.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sign-in.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInState"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "sign-ins"
+        ],
+        "summary": "Cancel a sign-in",
+        "description": "Ends a pending sign-in: an answer that comes later stores no credential. One that has\nended, or whose credential is being stored, stays as it is.",
+        "operationId": "cancelSignIn",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the sign-in.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether it was cancelled.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInCancellation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/sign-ins/{id}/callback": {
+      "post": {
+        "tags": [
+          "sign-ins"
+        ],
+        "summary": "Paste a callback address",
+        "description": "Hands the sign-in the address that the browser ended on, for when that page did not load.\nIts `state` has to be this sign-in's: with another one it is a callback that no sign-in\nwaits for. A sign-in takes one callback.",
+        "operationId": "submitSignInCallback",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the sign-in.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The address.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PastedCallback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The sign-in has the answer.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallbackReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/usage/queue/drain": {
+      "post": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "Drain the usage queue",
+        "description": "Takes up to `count` of the oldest records off the queue: what is answered is removed for\nevery reader. Exempt from a precondition: it takes whatever is queued at that moment, and\nthe queue has no version that a reader could name.",
+        "operationId": "drainUsageQueue",
+        "parameters": [
+          {
+            "name": "count",
+            "in": "query",
+            "description": "Most records to take, at least 1; 1 when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The records, which are no longer queued.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrainedUsage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/usage/upstream-keys": {
+      "get": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "Usage per upstream key",
+        "description": "How many requests each configured upstream API key served and failed.",
+        "operationId": "getUpstreamKeyUsage",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most entries to answer, at least 1; all of them when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "marker",
+            "in": "query",
+            "description": "`marker` of a `next` link: answers the entries after that one.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The counts.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamKeys"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AdminVersion": {
+        "type": "object",
+        "description": "One version of the management API.",
+        "required": [
+          "id",
+          "status",
+          "version",
+          "links"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Name of the version, as in its paths: `v0`."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "description": "Where the version is."
+          },
+          "status": {
+            "type": "string",
+            "description": "`EXPERIMENTAL`: the API changes without backward compatibility."
+          },
+          "version": {
+            "type": "string",
+            "description": "`0.N`. A client sends it as `Ck-API-Version`."
+          }
+        }
+      },
+      "AdminVersions": {
+        "type": "object",
+        "description": "The versions of the management API that this server speaks.",
+        "required": [
+          "versions"
+        ],
+        "properties": {
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminVersion"
+            },
+            "description": "One entry per version."
+          }
+        }
+      },
+      "ApiVersion": {
+        "type": "string",
+        "description": "The version of `/admin/v0`: `0.N`.",
+        "enum": [
+          "0.10"
+        ]
+      },
+      "BatchResult": {
+        "type": "object",
+        "description": "What a batch did.",
+        "required": [
+          "deleted",
+          "updated"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "integer",
+            "description": "Number of deleted credentials.",
+            "minimum": 0
+          },
+          "updated": {
+            "type": "integer",
+            "description": "Number of switched credentials.",
+            "minimum": 0
+          }
+        }
+      },
+      "CallbackReceipt": {
+        "type": "object",
+        "description": "The receipt of a callback.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "`ok`: the sign-in has the answer and goes on. Its own status tells how it ends."
+          }
+        }
+      },
+      "ClearedLogs": {
+        "type": "object",
+        "description": "What clearing the logs did.",
+        "required": [
+          "success",
+          "message",
+          "removed"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "What happened, in words."
+          },
+          "removed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rotated files that were removed. `main.log` is emptied, not removed.",
+            "minimum": 0
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always true."
+          }
+        }
+      },
+      "ConfigApply": {
+        "type": "object",
+        "description": "Operations committed together as one revision.",
+        "required": [
+          "ops"
+        ],
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "description": "Only answer what the operations would change."
+          },
+          "message": {
+            "type": "string",
+            "description": "Note of the revision, unless the query names one."
+          },
+          "ops": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfigOperation"
+            },
+            "description": "The operations, applied in order."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConfigChange": {
+        "type": "object",
+        "description": "What a revision changed in one resource, with secrets hidden.",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "after": {
+            "description": "`ord`, `description` and `spec` after the change; null for a deletion."
+          },
+          "before": {
+            "description": "`ord`, `description` and `spec` before the change; null for a creation."
+          },
+          "id": {
+            "type": "string",
+            "description": "Name within its kind."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Kind of the resource."
+          }
+        }
+      },
+      "ConfigExport": {
+        "type": "object",
+        "description": "A versioned export of the resources, which import reads back.",
+        "required": [
+          "format",
+          "version",
+          "revision",
+          "resources"
+        ],
+        "properties": {
+          "format": {
+            "type": "string",
+            "description": "Name of the format."
+          },
+          "resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExportedResource"
+            },
+            "description": "The resources."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Global revision the export was taken at.",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Version of the format.",
+            "minimum": 0
+          }
+        }
+      },
+      "ConfigOperation": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Requires a resource to be at one of `revisions`; writes nothing.",
+            "required": [
+              "kind",
+              "id",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Name within its kind."
+              },
+              "kind": {
+                "type": "string",
+                "description": "Kind of the resource."
+              },
+              "op": {
+                "type": "string",
+                "description": "What to do.",
+                "enum": [
+                  "check"
+                ]
+              },
+              "revisions": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "The revisions accepted; without it the resource only has to exist."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Creates or replaces a resource. `if_rev` requires its current revision,\n`if_absent` that it does not exist. A new list entry without `ord` goes last.",
+            "required": [
+              "kind",
+              "id",
+              "spec",
+              "op"
+            ],
+            "properties": {
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Free text of the operator."
+              },
+              "id": {
+                "type": "string",
+                "description": "Name within its kind."
+              },
+              "if_absent": {
+                "type": "boolean",
+                "description": "The resource must not exist."
+              },
+              "if_rev": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The revision the resource has to have.",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "description": "Kind of the resource."
+              },
+              "op": {
+                "type": "string",
+                "description": "What to do.",
+                "enum": [
+                  "put"
+                ]
+              },
+              "ord": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "Position in the list."
+              },
+              "spec": {
+                "description": "The settings of the resource."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Merges `patch` into an existing resource's spec (RFC 7396: `null` removes a key).",
+            "required": [
+              "kind",
+              "id",
+              "patch",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Name within its kind."
+              },
+              "if_rev": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The revision the resource has to have.",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "description": "Kind of the resource."
+              },
+              "op": {
+                "type": "string",
+                "description": "What to do.",
+                "enum": [
+                  "patch"
+                ]
+              },
+              "patch": {
+                "description": "An RFC 7396 merge patch of the spec."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Removes a resource.",
+            "required": [
+              "kind",
+              "id",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Name within its kind."
+              },
+              "if_rev": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The revision the resource has to have.",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "description": "Kind of the resource."
+              },
+              "op": {
+                "type": "string",
+                "description": "What to do.",
+                "enum": [
+                  "delete"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Moves a list entry before or after another of its kind; neither moves it last.",
+            "required": [
+              "kind",
+              "id",
+              "op"
+            ],
+            "properties": {
+              "after": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The entry to move after."
+              },
+              "before": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The entry to move before."
+              },
+              "id": {
+                "type": "string",
+                "description": "Name within its kind."
+              },
+              "if_rev": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The revision the resource has to have.",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "description": "Kind of the resource."
+              },
+              "op": {
+                "type": "string",
+                "description": "What to do.",
+                "enum": [
+                  "move"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Sets the value at a slash-separated path of the document `GET\n/admin/v0/config/effective` shows. `expect`, when sent, must equal what that\ndocument holds there now (an absent value equals `null`, `[]` and `{}`).",
+            "required": [
+              "path",
+              "value",
+              "op"
+            ],
+            "properties": {
+              "expect": {
+                "description": "What the document has to hold at the path now."
+              },
+              "op": {
+                "type": "string",
+                "description": "What to do.",
+                "enum": [
+                  "set"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "description": "Slash-separated path of the effective document."
+              },
+              "value": {
+                "description": "The new value at the path."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Removes the value at a document path.",
+            "required": [
+              "path",
+              "op"
+            ],
+            "properties": {
+              "expect": {
+                "description": "What the document has to hold at the path now."
+              },
+              "op": {
+                "type": "string",
+                "description": "What to do.",
+                "enum": [
+                  "unset"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "description": "Slash-separated path of the effective document."
+              }
+            },
+            "additionalProperties": false
+          }
+        ],
+        "description": "One write: an operation on one resource, or on the document at a path."
+      },
+      "ConfigReceipt": {
+        "type": "object",
+        "description": "The receipt of a configuration write.",
+        "required": [
+          "revision",
+          "written",
+          "dry_run",
+          "changes",
+          "restart_required"
+        ],
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfigChange"
+            },
+            "description": "What the write changes, with secrets hidden."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "Whether the request only asked what it would change."
+          },
+          "resource": {
+            "$ref": "#/components/schemas/ConfigResource",
+            "description": "The written resource, on a write to one resource that leaves it in place."
+          },
+          "restart_required": {
+            "type": "boolean",
+            "description": "Whether a changed listener, TLS or proxy setting waits for a restart."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Global revision of the stored configuration after the write; of the one it found\nwhen nothing was written.",
+            "minimum": 0
+          },
+          "written": {
+            "type": "boolean",
+            "description": "Whether a revision was stored: false for a dry run and for a write without changes."
+          }
+        }
+      },
+      "ConfigResource": {
+        "type": "object",
+        "description": "One configuration resource.",
+        "required": [
+          "kind",
+          "id",
+          "ord",
+          "rev",
+          "created_rev",
+          "description",
+          "spec"
+        ],
+        "properties": {
+          "created_rev": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Revision that created it.",
+            "minimum": 0
+          },
+          "description": {
+            "type": "string",
+            "description": "Free text of the operator."
+          },
+          "id": {
+            "type": "string",
+            "description": "Name within its kind."
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderKey"
+            },
+            "description": "The keys of a `provider` that has any, in the order of `spec.keys`."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Kind of the resource: `setting`, `provider`, `client-key` or `router`."
+          },
+          "masked_key": {
+            "type": "string",
+            "description": "Of a `client-key`, what tells the key from another: an ellipsis and its last four\ncharacters, only the ellipsis for a key of under 12 characters."
+          },
+          "ord": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Position in its list; 0 for a kind without an order."
+          },
+          "rev": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Revision that last wrote it: its ETag, and the `If-Match` of a write to it.",
+            "minimum": 0
+          },
+          "spec": {
+            "description": "The settings of the resource. A secret reads as `$secret` unless it was asked for."
+          }
+        }
+      },
+      "ConfigResourceBody": {
+        "type": "object",
+        "description": "What a resource becomes.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Free text of the operator; kept when left out."
+          },
+          "ord": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Position in its list; a new entry without one goes last."
+          },
+          "spec": {
+            "description": "The settings of the resource."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConfigResources": {
+        "type": "object",
+        "description": "The resources of one kind.",
+        "required": [
+          "resources",
+          "links"
+        ],
+        "properties": {
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "description": "`next`, where more resources follow."
+          },
+          "resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfigResource"
+            },
+            "description": "The resources, in their order, with secrets hidden."
+          }
+        }
+      },
+      "ConfigRevision": {
+        "type": "object",
+        "description": "One revision of the configuration.",
+        "required": [
+          "rev",
+          "at",
+          "actor",
+          "message",
+          "digest"
+        ],
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "What wrote it."
+          },
+          "at": {
+            "type": "string",
+            "description": "When it was stored, RFC 3339."
+          },
+          "digest": {
+            "type": "string",
+            "description": "Digest of the configuration it left, without secrets."
+          },
+          "message": {
+            "type": "string",
+            "description": "Its note."
+          },
+          "rev": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of the revision.",
+            "minimum": 0
+          }
+        }
+      },
+      "ConfigRevisionChanges": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ConfigRevision",
+            "description": "The revision."
+          },
+          {
+            "type": "object",
+            "required": [
+              "changes"
+            ],
+            "properties": {
+              "changes": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ConfigChange"
+                },
+                "description": "The resources it changed, with secrets hidden."
+              }
+            }
+          }
+        ],
+        "description": "One revision and what it changed."
+      },
+      "ConfigRevisions": {
+        "type": "object",
+        "description": "Revisions, newest first.",
+        "required": [
+          "revisions",
+          "links"
+        ],
+        "properties": {
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "description": "`next` to the older revisions, `previous` to the newer ones."
+          },
+          "revisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfigRevision"
+            },
+            "description": "The revisions of this page."
+          }
+        }
+      },
+      "Cooldown": {
+        "type": "object",
+        "description": "One cooldown of a credential.",
+        "required": [
+          "scope",
+          "reason",
+          "retry_at",
+          "remaining_seconds"
+        ],
+        "properties": {
+          "backoff_level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How often the quota wait has grown.",
+            "minimum": 0
+          },
+          "http_status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "HTTP status that caused it.",
+            "minimum": 0
+          },
+          "model_key": {
+            "type": "string",
+            "description": "The model it covers."
+          },
+          "reason": {
+            "type": "string",
+            "description": "`credential_quota`, `quota`, `unauthorized`, `payment_required`, `not_found`,\n`transient_error` or `unknown`."
+          },
+          "recover_at": {
+            "type": "string",
+            "description": "The reset that the upstream stated, when `max-trusted-cooldown` cut it short."
+          },
+          "remaining_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds until `retry_at`.",
+            "minimum": 0
+          },
+          "retry_at": {
+            "type": "string",
+            "description": "When it ends, or when the upstream is asked again."
+          },
+          "scope": {
+            "type": "string",
+            "description": "`credential`, or `model` when it covers one model."
+          }
+        }
+      },
+      "CooldownReset": {
+        "type": "object",
+        "description": "What a cooldown reset covered.",
+        "required": [
+          "models"
+        ],
+        "properties": {
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The models whose cooldown ended, or every model of the credential when none was cooling\ndown."
+          }
+        }
+      },
+      "Credential": {
+        "type": "object",
+        "description": "One credential as the server holds it. It holds no secret; `GET\n/admin/v0/credentials/{id}/download` returns the stored document.",
+        "required": [
+          "auth_index",
+          "cooldowns",
+          "disabled",
+          "failed",
+          "id",
+          "label",
+          "name",
+          "provider",
+          "quota",
+          "recent_requests",
+          "runtime_only",
+          "size",
+          "source",
+          "status",
+          "status_message",
+          "success",
+          "type",
+          "unavailable"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The account: an e-mail address, a project or, for an API key, the mask `$secret`."
+          },
+          "account_type": {
+            "type": "string",
+            "description": "`oauth` or `api_key`."
+          },
+          "auth_index": {
+            "type": "string",
+            "description": "Index that usage records and other lists name the credential by."
+          },
+          "cooldowns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Cooldown"
+            },
+            "description": "Cooldowns in effect."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When the document was last written, or the credential was first seen."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Whether the credential is switched off."
+          },
+          "document_hash": {
+            "type": "string",
+            "description": "SHA-256 of the stored document in hexadecimal. A change or a deletion sends it as\n`If-Match: \"<document_hash>\"`. For a credential without a document: of its fields in\nmemory, or of its key group in the configuration. Absent until a document that has just\nchanged is loaded."
+          },
+          "email": {
+            "type": "string",
+            "description": "E-mail address in the document."
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Failed requests since the server started.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "Name of the credential in paths: its file name; the full path of a document outside the\ncredential directory; a name of the server's own for a credential without a document."
+          },
+          "id_token": {
+            "$ref": "#/components/schemas/IdToken",
+            "description": "Codex: the ChatGPT plan that the ID token states."
+          },
+          "label": {
+            "type": "string",
+            "description": "Display name."
+          },
+          "last_refresh": {
+            "type": "string",
+            "description": "When the tokens were last refreshed."
+          },
+          "model_quotas": {
+            "type": "object",
+            "description": "The latest quota signals by model.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/QuotaObservation"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "modtime": {
+            "type": "string",
+            "description": "When the document was last written."
+          },
+          "name": {
+            "type": "string",
+            "description": "File name of the document, or `id` without one."
+          },
+          "next_retry_after": {
+            "type": "string",
+            "description": "When a credential that cools down is tried again."
+          },
+          "note": {
+            "type": "string",
+            "description": "The operator's note."
+          },
+          "path": {
+            "type": "string",
+            "description": "Path of the document on the server."
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Priority: a credential with a higher one is chosen first."
+          },
+          "project_id": {
+            "type": "string",
+            "description": "Project in the document."
+          },
+          "provider": {
+            "type": "string",
+            "description": "Provider that serves the credential."
+          },
+          "quota": {
+            "$ref": "#/components/schemas/QuotaObservation",
+            "description": "The latest quota signals."
+          },
+          "recent_requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecentRequests"
+            },
+            "description": "The last twenty ten-minute windows, oldest first."
+          },
+          "request_retry": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Further attempts after a failed request."
+          },
+          "runtime_only": {
+            "type": "boolean",
+            "description": "Whether the credential lives in memory only."
+          },
+          "siwc_bind_supported": {
+            "type": "boolean",
+            "description": "Codex: whether a Sign in with ChatGPT login can be bound."
+          },
+          "siwc_bound": {
+            "type": "boolean",
+            "description": "Codex: whether a Sign in with ChatGPT login is bound."
+          },
+          "siwc_expires_at": {
+            "type": "string",
+            "description": "Codex: when the bound login's access token expires."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size of the document in bytes; 0 without one.",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "description": "`file`, or `memory` for a credential without a readable document."
+          },
+          "status": {
+            "type": "string",
+            "description": "`active`, `disabled` or `error`."
+          },
+          "status_message": {
+            "type": "string",
+            "description": "Why the status is what it is; may be empty."
+          },
+          "success": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Successful requests since the server started.",
+            "minimum": 0
+          },
+          "supports_quota": {
+            "type": "boolean",
+            "description": "Whether the document declares a quota request of its own."
+          },
+          "type": {
+            "type": "string",
+            "description": "Type of the document; the same as `provider`."
+          },
+          "unavailable": {
+            "type": "boolean",
+            "description": "Whether the credential cannot be chosen now, though it is not switched off."
+          },
+          "updated_at": {
+            "type": "string",
+            "description": "When the document was last written, or the credential last changed."
+          },
+          "use_siwc": {
+            "type": "boolean",
+            "description": "Codex: whether requests use the bound login."
+          },
+          "websockets": {
+            "type": "boolean",
+            "description": "Whether requests go over a WebSocket."
+          },
+          "weight": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Weight among credentials of one priority."
+          }
+        }
+      },
+      "CredentialBatch": {
+        "type": "object",
+        "description": "Credentials to delete together, or to switch off or on together. One batch does one of the\ntwo.",
+        "properties": {
+          "deletions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialDeletion"
+            },
+            "description": "The credentials to delete, each named once."
+          },
+          "updates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialUpdate"
+            },
+            "description": "The credentials to switch, each named once. An API key of the configuration is not found."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CredentialBatchReceipt": {
+        "type": "object",
+        "description": "The receipt of a credential batch.",
+        "required": [
+          "status",
+          "saved"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "integer",
+            "description": "How many were deleted, where the batch deletes any.",
+            "minimum": 0
+          },
+          "saved": {
+            "type": "integer",
+            "description": "How many documents were written.",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "description": "`ok`."
+          }
+        }
+      },
+      "CredentialDeletion": {
+        "type": "object",
+        "description": "One credential to delete.",
+        "required": [
+          "id",
+          "document_hash"
+        ],
+        "properties": {
+          "document_hash": {
+            "type": "string",
+            "description": "Its `document_hash`. Without it the batch is refused with 428."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its `id`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CredentialDocument": {
+        "type": "object",
+        "description": "A document to write.",
+        "required": [
+          "name",
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "string",
+            "description": "The bytes in base64, stored as they are."
+          },
+          "if_match": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the current raw document, not a configuration revision. An item names\nthis or `if_none_match`."
+          },
+          "if_none_match": {
+            "type": "boolean",
+            "description": "The document is new."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its file name."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CredentialImport": {
+        "type": "object",
+        "description": "The form of an import.",
+        "required": [
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "description": "The key file.",
+            "contentMediaType": "application/octet-stream"
+          },
+          "location": {
+            "type": "string",
+            "description": "Region to use the credential in; `us-central1` where it is left out."
+          }
+        }
+      },
+      "CredentialModel": {
+        "type": "object",
+        "description": "A model that a credential serves.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "description": "Display name."
+          },
+          "id": {
+            "type": "string",
+            "description": "Name of the model in requests."
+          },
+          "owned_by": {
+            "type": "string",
+            "description": "Owner of the model."
+          },
+          "type": {
+            "type": "string",
+            "description": "Provider type."
+          }
+        }
+      },
+      "CredentialModels": {
+        "type": "object",
+        "description": "A page of the models that a credential serves.",
+        "required": [
+          "models",
+          "links"
+        ],
+        "properties": {
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "description": "`next`, when more follow."
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialModel"
+            },
+            "description": "The models, in the order they are registered."
+          }
+        }
+      },
+      "CredentialPatch": {
+        "type": "object",
+        "description": "Fields to write into the credential document. Any other name is stored as given; a dotted name such as `meta.inner` reaches into an object.",
+        "properties": {
+          "disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Switches the credential off or on. The only field that a credential of the configuration takes, and only alone."
+          },
+          "excluded_models": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Models that the credential does not serve."
+          },
+          "headers": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Request headers to merge; an empty value removes one."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The operator's note."
+          },
+          "prefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Model prefix."
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Priority."
+          },
+          "proxy_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Proxy for the credential's requests."
+          },
+          "request_retry": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Further attempts; null or a negative number removes it."
+          },
+          "weight": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Weight; null removes it."
+          }
+        },
+        "additionalProperties": true
+      },
+      "CredentialQuota": {
+        "type": "object",
+        "description": "The quota that a credential's provider reported.",
+        "required": [
+          "summary",
+          "groups",
+          "server_time_offset_ms"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaGroup"
+            },
+            "description": "The quota's buckets, grouped."
+          },
+          "server_time_offset_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The provider's clock minus this server's, in milliseconds; 0 when unknown."
+          },
+          "subscription": {
+            "$ref": "#/components/schemas/QuotaSubscription",
+            "description": "The plan, where the provider names one."
+          },
+          "summary": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaMetric"
+            },
+            "description": "Single values, such as an amount spent."
+          }
+        }
+      },
+      "CredentialSource": {
+        "type": "object",
+        "description": "One raw credential document.",
+        "required": [
+          "name",
+          "sha256"
+        ],
+        "properties": {
+          "data": {
+            "type": "string",
+            "description": "The original bytes in base64, only where the request asks for secrets."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its file name."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "SHA-256 of the bytes in hex: the `if_match` of a write to the document."
+          }
+        }
+      },
+      "CredentialSources": {
+        "type": "object",
+        "description": "The raw credential documents.",
+        "required": [
+          "auth_dir",
+          "credential_sources",
+          "links"
+        ],
+        "properties": {
+          "auth_dir": {
+            "type": "string",
+            "description": "Directory the server renders the documents in."
+          },
+          "credential_sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialSource"
+            },
+            "description": "The documents, in the order of their names."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "description": "`next`, where more documents follow."
+          }
+        }
+      },
+      "CredentialUpdate": {
+        "type": "object",
+        "description": "One credential to switch off or on.",
+        "required": [
+          "id",
+          "document_hash",
+          "disabled"
+        ],
+        "properties": {
+          "disabled": {
+            "type": "boolean",
+            "description": "Whether the credential is switched off."
+          },
+          "document_hash": {
+            "type": "string",
+            "description": "Its `document_hash`. Without it the batch is refused with 428."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its `id`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Credentials": {
+        "type": "object",
+        "description": "A page of credentials.",
+        "required": [
+          "credentials",
+          "links",
+          "observed_at"
+        ],
+        "properties": {
+          "credentials": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Credential"
+            },
+            "description": "The credentials."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "description": "`next`, when more follow."
+          },
+          "observed_at": {
+            "type": "string",
+            "description": "When the server read them."
+          }
+        }
+      },
+      "DrainedUsage": {
+        "type": "object",
+        "description": "Records taken off the usage queue.",
+        "required": [
+          "records"
+        ],
+        "properties": {
+          "records": {
+            "type": "array",
+            "items": {},
+            "description": "The oldest records first, each as it was queued. A record that is not JSON is a\nstring."
+          }
+        }
+      },
+      "EffectiveConfig": {
+        "type": "object",
+        "description": "The whole configuration as one document, in the sections of the YAML file, with\nsecrets hidden. A provider and a router entry carry their resource id as `@id`.",
+        "additionalProperties": {},
+        "propertyNames": {
+          "type": "string"
+        }
+      },
+      "ErrorLogFile": {
+        "type": "object",
+        "description": "One error log.",
+        "required": [
+          "name",
+          "size",
+          "modified"
+        ],
+        "properties": {
+          "modified": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds of the last change."
+          },
+          "name": {
+            "type": "string",
+            "description": "File name, as in the path of its download."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size in bytes.",
+            "minimum": 0
+          }
+        }
+      },
+      "ErrorLogFiles": {
+        "type": "object",
+        "description": "The error logs.",
+        "required": [
+          "files",
+          "links"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorLogFile"
+            },
+            "description": "The files, newest first."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "description": "`next`: the following page, while there is one."
+          }
+        }
+      },
+      "ErrorObject": {
+        "type": "object",
+        "description": "One refusal or failure.",
+        "required": [
+          "request_id",
+          "code",
+          "status",
+          "title",
+          "detail",
+          "links"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable name of the error. Classify by this, not by the texts."
+          },
+          "detail": {
+            "type": "string",
+            "description": "What happened to this request."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Related links. Empty for now."
+          },
+          "pointer": {
+            "type": "string",
+            "description": "JSON pointer to the refused value, where there is one."
+          },
+          "pointers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "JSON pointers, where several values were refused."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "Id of the request, also sent as `X-Request-Id`."
+          },
+          "resource": {
+            "type": "string",
+            "description": "The resource the error is about, where there is one."
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "HTTP status of the answer.",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string",
+            "description": "What `code` means."
+          }
+        }
+      },
+      "ExportedResource": {
+        "type": "object",
+        "description": "One resource of an export.",
+        "required": [
+          "kind",
+          "id",
+          "spec"
+        ],
+        "properties": {
+          "description": {
+            "type": "string",
+            "description": "Free text of the operator."
+          },
+          "id": {
+            "type": "string",
+            "description": "Name within its kind."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Kind of the resource."
+          },
+          "ord": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Position in its list."
+          },
+          "spec": {
+            "description": "The settings of the resource."
+          }
+        }
+      },
+      "IdToken": {
+        "type": "object",
+        "description": "The ChatGPT account that an ID token names.",
+        "properties": {
+          "chatgpt_account_id": {
+            "type": "string",
+            "description": "Id of the ChatGPT account."
+          },
+          "chatgpt_subscription_active_start": {
+            "description": "Start of the subscription, as the token writes it."
+          },
+          "chatgpt_subscription_active_until": {
+            "description": "End of the subscription, as the token writes it."
+          },
+          "plan_type": {
+            "type": "string",
+            "description": "Name of the plan."
+          }
+        }
+      },
+      "ImportedCredential": {
+        "type": "object",
+        "description": "An imported Vertex service account.",
+        "required": [
+          "name",
+          "project_id",
+          "email",
+          "location"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Address of the service account; empty where the file has none."
+          },
+          "location": {
+            "type": "string",
+            "description": "Region the credential is used in."
+          },
+          "name": {
+            "type": "string",
+            "description": "File name of the stored document."
+          },
+          "project_id": {
+            "type": "string",
+            "description": "Project of the service account."
+          }
+        }
+      },
+      "LatestVersion": {
+        "type": "object",
+        "description": "The newest released version.",
+        "required": [
+          "latest_version"
+        ],
+        "properties": {
+          "latest_version": {
+            "type": "string",
+            "description": "Tag of the newest release, such as `v1.2.3`."
+          }
+        }
+      },
+      "Link": {
+        "type": "object",
+        "description": "A link to a resource.",
+        "required": [
+          "rel",
+          "href"
+        ],
+        "properties": {
+          "href": {
+            "type": "string",
+            "description": "Relative to the URL of the answer, so that a path prefix in front of the server stays."
+          },
+          "rel": {
+            "type": "string",
+            "description": "What the target is to this resource: `self`, `next` or `previous`."
+          }
+        }
+      },
+      "LogLines": {
+        "type": "object",
+        "description": "Lines of the application log.",
+        "required": [
+          "lines",
+          "links",
+          "line_count",
+          "latest_timestamp",
+          "marker_reset"
+        ],
+        "properties": {
+          "latest_timestamp": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds of the newest line; never older than `after`."
+          },
+          "line_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Lines that the read went through, of which `limit` may leave some out.",
+            "minimum": 0
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The lines, oldest first."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "description": "`next`: where the following lines are read. Absent while there is no log to follow."
+          },
+          "marker_reset": {
+            "type": "boolean",
+            "description": "The `marker` no longer names a place in the log: `lines` start over from the newest."
+          }
+        }
+      },
+      "ModelConfig": {
+        "type": "object",
+        "description": "Request settings of a model.",
+        "properties": {
+          "override_header": {
+            "type": "object",
+            "description": "Request headers that the model replaces.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ModelDefinition": {
+        "type": "object",
+        "description": "One model of a channel's catalog. Read from the catalog's own spelling of the names.",
+        "required": [
+          "id",
+          "object",
+          "created",
+          "owned_by",
+          "type"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/ModelConfig",
+            "description": "Request settings of the model."
+          },
+          "context_length": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tokens that a request and its answer may hold together."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Release time in Unix seconds, or 0."
+          },
+          "description": {
+            "type": "string",
+            "description": "What the model is for."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Display name."
+          },
+          "id": {
+            "type": "string",
+            "description": "Name of the model in requests."
+          },
+          "input_token_limit": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Most input tokens."
+          },
+          "max_completion_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Most tokens of an answer."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name at the provider."
+          },
+          "object": {
+            "type": "string",
+            "description": "`model`, or empty."
+          },
+          "output_token_limit": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Most output tokens."
+          },
+          "owned_by": {
+            "type": "string",
+            "description": "Owner of the model."
+          },
+          "supported_generation_methods": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Gemini methods that serve the model."
+          },
+          "supported_input_modalities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Kinds of input."
+          },
+          "supported_output_modalities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Kinds of output."
+          },
+          "supported_parameters": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Request parameters that the model takes."
+          },
+          "supports_web_search": {
+            "type": "boolean",
+            "description": "Whether the model searches the web."
+          },
+          "thinking": {
+            "$ref": "#/components/schemas/ModelThinking",
+            "description": "How the model thinks."
+          },
+          "type": {
+            "type": "string",
+            "description": "Provider type."
+          },
+          "version": {
+            "type": "string",
+            "description": "Version at the provider."
+          }
+        }
+      },
+      "ModelDefinitions": {
+        "type": "object",
+        "description": "A page of a channel's model catalog.",
+        "required": [
+          "channel",
+          "models",
+          "links"
+        ],
+        "properties": {
+          "channel": {
+            "type": "string",
+            "description": "The channel, in lower case."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "description": "`next`, when more follow."
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelDefinition"
+            },
+            "description": "The models."
+          }
+        }
+      },
+      "ModelThinking": {
+        "type": "object",
+        "description": "How a model thinks.",
+        "properties": {
+          "disable_type": {
+            "type": "string",
+            "description": "The `thinking.type` that switches thinking off."
+          },
+          "dynamic_allowed": {
+            "type": "boolean",
+            "description": "Whether the model may choose the budget."
+          },
+          "levels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the effort levels."
+          },
+          "max": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Largest token budget."
+          },
+          "min": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Smallest token budget."
+          },
+          "zero_allowed": {
+            "type": "boolean",
+            "description": "Whether a budget of zero is accepted."
+          }
+        }
+      },
+      "PastedCallback": {
+        "type": "object",
+        "description": "The address the browser ended on.",
+        "required": [
+          "redirect_url"
+        ],
+        "properties": {
+          "redirect_url": {
+            "type": "string",
+            "description": "The whole address, with the `state` and the `code` or `error` of its query."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Probe": {
+        "type": "object",
+        "description": "What the probed server answered.",
+        "required": [
+          "status_code",
+          "header",
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "string",
+            "description": "Response body as text; bytes that are not UTF-8 are replaced."
+          },
+          "header": {
+            "type": "object",
+            "description": "Response headers by canonical name, each with its values.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "status_code": {
+            "type": "integer",
+            "format": "int32",
+            "description": "HTTP status of the probed server's answer. This operation answers 200 whatever it is.",
+            "minimum": 0
+          }
+        }
+      },
+      "ProbeRequest": {
+        "type": "object",
+        "description": "One HTTP request to make. Member names are matched as Go's `encoding/json` matches\nthem, so case does not count.",
+        "required": [
+          "method",
+          "url"
+        ],
+        "properties": {
+          "auth_index": {
+            "type": "string",
+            "description": "`auth_index` of the credential whose token `$TOKEN$` stands for and whose proxy\nis used. Without it no token is substituted."
+          },
+          "data": {
+            "type": "string",
+            "description": "Request body; none when empty. `$TOKEN$` is replaced by the credential's token."
+          },
+          "header": {
+            "type": "object",
+            "description": "Request headers. `Host` sets the host of the request. `$TOKEN$` in a value is\nreplaced by the credential's token.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "method": {
+            "type": "string",
+            "description": "HTTP method, in any case."
+          },
+          "proxy_url": {
+            "type": "string",
+            "description": "`direct` or a proxy URL for this request. Empty: the credential's proxy, else the\nglobal one, else a direct connection."
+          },
+          "url": {
+            "type": "string",
+            "description": "Absolute URL, with a scheme and a host."
+          }
+        }
+      },
+      "ProviderKey": {
+        "type": "object",
+        "description": "One key of a provider.",
+        "required": [
+          "masked_key"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The `@id` of the entry in `spec.keys`, where it has one."
+          },
+          "masked_key": {
+            "type": "string",
+            "description": "An ellipsis and the last four characters of the key, only the ellipsis for a key of\nunder 12 characters."
+          }
+        }
+      },
+      "QuotaBucket": {
+        "type": "object",
+        "description": "What is left of one limit.",
+        "required": [
+          "window",
+          "remaining_fraction",
+          "reset_time",
+          "description"
+        ],
+        "properties": {
+          "description": {
+            "type": "string",
+            "description": "The provider's text about the limit; empty when it has none."
+          },
+          "remaining_fraction": {
+            "type": "number",
+            "format": "double",
+            "description": "The part that is left: 1 is all of it."
+          },
+          "reset_time": {
+            "type": "string",
+            "description": "When the limit starts again, in the provider's words; empty when unknown."
+          },
+          "window": {
+            "type": "string",
+            "description": "The window the limit counts over, in the provider's words; empty when unnamed."
+          }
+        }
+      },
+      "QuotaGroup": {
+        "type": "object",
+        "description": "Buckets that belong together.",
+        "required": [
+          "display_name",
+          "buckets"
+        ],
+        "properties": {
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaBucket"
+            },
+            "description": "The buckets."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Name of the group; empty when the provider names none."
+          }
+        }
+      },
+      "QuotaMetric": {
+        "type": "object",
+        "description": "One value of a quota.",
+        "required": [
+          "key",
+          "label",
+          "value",
+          "unit",
+          "format",
+          "currency"
+        ],
+        "properties": {
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 code when `format` is `currency`, else empty."
+          },
+          "format": {
+            "type": "string",
+            "description": "`number` or `currency`; empty when the provider names neither."
+          },
+          "key": {
+            "type": "string",
+            "description": "Name of the value for a program."
+          },
+          "label": {
+            "type": "string",
+            "description": "Name of the value for a person."
+          },
+          "unit": {
+            "type": "string",
+            "description": "Unit of the value; empty when the provider names none."
+          },
+          "value": {
+            "type": "number",
+            "format": "double",
+            "description": "The value."
+          }
+        }
+      },
+      "QuotaObservation": {
+        "type": "object",
+        "description": "Quota signals seen on real traffic.",
+        "required": [
+          "signals"
+        ],
+        "properties": {
+          "observed_at": {
+            "type": "string",
+            "description": "When they were seen."
+          },
+          "signals": {
+            "type": "object",
+            "description": "The signals by name, as the provider sent them.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "QuotaSubscription": {
+        "type": "object",
+        "description": "The plan behind a quota.",
+        "required": [
+          "plan",
+          "tier_name",
+          "tier_id"
+        ],
+        "properties": {
+          "plan": {
+            "type": "string",
+            "description": "Name of the plan; empty when unknown."
+          },
+          "tier_id": {
+            "type": "string",
+            "description": "Id of the plan's tier; empty when unknown."
+          },
+          "tier_name": {
+            "type": "string",
+            "description": "Name of the plan's tier; empty when unknown."
+          }
+        }
+      },
+      "RecentRequests": {
+        "type": "object",
+        "description": "The requests of one ten-minute window.",
+        "required": [
+          "failed",
+          "success",
+          "time"
+        ],
+        "properties": {
+          "failed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Failed requests.",
+            "minimum": 0
+          },
+          "success": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Successful requests.",
+            "minimum": 0
+          },
+          "time": {
+            "type": "string",
+            "description": "The window in the server's time zone, such as `10:20-10:30`."
+          }
+        }
+      },
+      "RefusedFile": {
+        "type": "object",
+        "description": "A file of a form that was not stored.",
+        "required": [
+          "name",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string",
+            "description": "Why it was refused."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name of the file."
+          }
+        }
+      },
+      "SignIn": {
+        "type": "object",
+        "description": "How long the session of a sign-in lasts, and where the browser sends its cookie.",
+        "properties": {
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`Path` of the cookie: the directory the dashboard is served from, such as `/router/`.\nAbsolute, at most 256 visible ASCII characters, without `;`. `/` when left out.",
+            "default": null
+          },
+          "remember": {
+            "type": "boolean",
+            "description": "Keep the session for 30 days instead of 7.",
+            "default": false
+          }
+        }
+      },
+      "SignInCallback": {
+        "type": "object",
+        "description": "A provider's answer.",
+        "properties": {
+          "client_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client id that Sign in with ChatGPT issued."
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The code the provider issued."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the provider refused; required without a code."
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The provider, which then has to be the one of the sign-in."
+          },
+          "redirect_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The whole address the browser ended on, for what the other fields leave out. Where it\ndiffers from one of them, no sign-in waits for the callback."
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `state` of the sign-in's address. Required here or in `redirect_url`."
+          }
+        }
+      },
+      "SignInCancellation": {
+        "type": "object",
+        "description": "What became of a cancellation.",
+        "required": [
+          "cancelled"
+        ],
+        "properties": {
+          "cancelled": {
+            "type": "boolean",
+            "description": "Whether the sign-in is gone and stores no credential; false where it had already ended\nor its credential was already being stored."
+          }
+        }
+      },
+      "SignInRequest": {
+        "type": "object",
+        "description": "The provider to sign in to.",
+        "required": [
+          "provider"
+        ],
+        "properties": {
+          "domain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Kimi site, for `kimi` alone: `kimi.com`, which is the default, or `kimi.ai`."
+          },
+          "provider": {
+            "type": "string",
+            "description": "`claude`, `codex`, `antigravity`, `kimi`, `kimi-ai`, `meta`, `xai` or `devin`."
+          },
+          "webui": {
+            "type": "boolean",
+            "description": "Also listen on the provider's callback port of this machine and take the answer there\n(`claude`, `codex` and `antigravity`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SignInState": {
+        "type": "object",
+        "description": "How a sign-in stands.",
+        "required": [
+          "id",
+          "provider",
+          "status"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Why it failed."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "provider": {
+            "type": "string",
+            "description": "The provider it signs in to."
+          },
+          "status": {
+            "type": "string",
+            "description": "`pending`; `completed` once its credential is stored; `failed`."
+          }
+        }
+      },
+      "SiwcSignInRequest": {
+        "type": "object",
+        "description": "The credential to bind.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Id or file name of a Codex OAuth credential that is stored in a document."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SourceBatch": {
+        "type": "object",
+        "description": "Documents to write and to delete, all or none.",
+        "properties": {
+          "deletions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceDeletion"
+            },
+            "description": "Documents to delete."
+          },
+          "documents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialDocument"
+            },
+            "description": "Documents to create or replace."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SourceDeletion": {
+        "type": "object",
+        "description": "A document to delete.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "if_match": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the current raw document; required."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its file name."
+          }
+        },
+        "additionalProperties": false
+      },
+      "StartedSignIn": {
+        "type": "object",
+        "description": "A sign-in that has just started.",
+        "required": [
+          "id",
+          "provider",
+          "flow",
+          "status",
+          "url"
+        ],
+        "properties": {
+          "expires_in": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds until the provider's code or the binding expires, where that is known."
+          },
+          "flow": {
+            "type": "string",
+            "description": "How it goes on. `browser` and `siwc_bind`: the provider sends the browser back with an\nanswer; `device`: the user approves at the address, with `user_code` where there is one."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id: random, and not the `state` of the provider's address."
+          },
+          "provider": {
+            "type": "string",
+            "description": "The provider it signs in to."
+          },
+          "status": {
+            "type": "string",
+            "description": "`pending`."
+          },
+          "url": {
+            "type": "string",
+            "description": "The provider's address to open. It holds secrets of the sign-in, and no other answer\nrepeats it."
+          },
+          "user_code": {
+            "type": "string",
+            "description": "The code to enter at the address."
+          }
+        }
+      },
+      "Uploaded": {
+        "type": "object",
+        "description": "What an upload stored.",
+        "required": [
+          "saved",
+          "failed"
+        ],
+        "properties": {
+          "failed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefusedFile"
+            },
+            "description": "The files that were refused, when others were stored."
+          },
+          "saved": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of the stored credentials."
+          }
+        }
+      },
+      "UpstreamKeyUsage": {
+        "type": "object",
+        "description": "The requests of one upstream API key since the server started.",
+        "required": [
+          "provider",
+          "auth_index",
+          "success",
+          "failed",
+          "recent_requests"
+        ],
+        "properties": {
+          "auth_index": {
+            "type": "string",
+            "description": "Index of the key, as `auth_index` in the list of credentials. Not the key itself."
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Requests that failed.",
+            "minimum": 0
+          },
+          "provider": {
+            "type": "string",
+            "description": "Provider of the key in lower case; the name of an OpenAI-compatible provider."
+          },
+          "recent_requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageBucket"
+            },
+            "description": "The last twenty spans of ten minutes, oldest first."
+          },
+          "success": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Requests that succeeded.",
+            "minimum": 0
+          }
+        }
+      },
+      "UpstreamKeys": {
+        "type": "object",
+        "description": "The requests per upstream API key.",
+        "required": [
+          "upstream_keys",
+          "links"
+        ],
+        "properties": {
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "description": "`next`: the following page, while there is one."
+          },
+          "upstream_keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UpstreamKeyUsage"
+            },
+            "description": "One entry per provider and key, in the order of both."
+          }
+        }
+      },
+      "UsageBucket": {
+        "type": "object",
+        "description": "The requests of ten minutes.",
+        "required": [
+          "time",
+          "success",
+          "failed"
+        ],
+        "properties": {
+          "failed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Requests that failed.",
+            "minimum": 0
+          },
+          "success": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Requests that succeeded.",
+            "minimum": 0
+          },
+          "time": {
+            "type": "string",
+            "description": "The ten minutes in the server's local time, such as `10:20-10:30`."
+          }
+        }
+      }
+    },
+    "responses": {
+      "Errors": {
+        "description": "The request was refused or failed.",
+        "headers": {
+          "Ck-API-Version": {
+            "$ref": "#/components/headers/ApiVersion"
+          },
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            },
+            "description": "Id of this request, also in the body and the access log."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "description": "The body of every error answer.",
+              "required": [
+                "errors"
+              ],
+              "properties": {
+                "errors": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ErrorObject"
+                  },
+                  "description": "What was wrong: one entry."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "parameters": {
+      "ApiVersion": {
+        "name": "Ck-API-Version",
+        "in": "header",
+        "description": "The version the client speaks. Another value, or several, is refused with 406 and `api.version_mismatch`; a request without the header claims none.",
+        "required": false,
+        "schema": {
+          "$ref": "#/components/schemas/ApiVersion"
+        }
+      }
+    },
+    "headers": {
+      "ApiVersion": {
+        "schema": {
+          "$ref": "#/components/schemas/ApiVersion"
+        },
+        "description": "The version this server speaks."
+      }
+    },
+    "securitySchemes": {
+      "dashboardHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Ck-Dashboard",
+        "description": "Sent with any value by the dashboard's own script, beside the session cookie."
+      },
+      "dashboardSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "cooker_session",
+        "description": "Cookie of a dashboard session, set by `POST /admin/v0/session`. Read only when no bearer key is sent, and only on a same-origin request that also carries the dashboard's header."
+      },
+      "managementKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The management key, as `Authorization: Bearer <key>`."
+      }
+    }
+  },
+  "security": [
+    {
+      "managementKey": []
+    },
+    {
+      "dashboardHeader": [],
+      "dashboardSession": []
+    }
+  ]
+}

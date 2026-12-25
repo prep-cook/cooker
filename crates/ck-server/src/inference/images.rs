@@ -1,0 +1,224 @@
+use std::{borrow::Cow, sync::Arc};
+
+use axum::extract::{Extension, Path, Request, State};
+use axum::http::{HeaderMap, header};
+use axum::response::Response;
+use ck_provider::exec::Caller;
+use ck_provider::gostr::GoStr;
+use ck_provider::json::{self as gj};
+use ck_provider::mime::{MediaType, parse_media_type};
+use ck_provider::multipart;
+use ck_provider::registry::{self, dynamic::Registry};
+use ck_translate::images::{Delivery, Mode};
+
+use crate::flow::{self, Protocol};
+use crate::http::{body_limit::Limit, respond};
+use crate::runtime::state::Runtime;
+
+/// Poll a deferred image job through the same admission, send and delivery as Images POST.
+pub(crate) async fn retrieve(
+    State(rt): State<Arc<Runtime>>,
+    Extension(caller): Extension<Caller>,
+    Path(job): Path<String>,
+    headers: HeaderMap,
+    limit: Limit,
+    req: Request,
+) -> Response {
+    flow::handle(Protocol::ImagePoll, Some(job), rt, caller, headers, limit, req).await
+}
+
+pub(crate) fn disabled(config: &ck_config::Config) -> bool {
+    ck_provider::payload::Rules::of(config).image_generation == ck_provider::payload::ImageGeneration::All
+}
+
+const DEFAULT_TOOL_MODEL: &str = "gpt-image-2";
+const CODEX_TOOL_MODELS: [&str; 8] = [
+    "gpt-image-1.5",
+    "gpt-image-2",
+    "gpt-image-2.5-flare",
+    "gpt-image-2.5-sunburst",
+    "gpt-image-2.5",
+    "gpt-image-2.6-flare",
+    "gpt-image-2.6-sunburst",
+    "gpt-image-2.6",
+];
+pub(crate) const XAI_DEFAULT_MODEL: &str = "grok-imagine-image";
+const XAI_QUALITY_MODEL: &str = "grok-imagine-image-quality";
+const XAI_20_MODEL: &str = "grok-imagine-image-2.0";
+
+pub(crate) fn model_parts(model: &str) -> (&str, &str) {
+    let model = model.trim();
+    match model.rfind('/') {
+        Some(i) if i < model.len() - 1 => (model[..i].trim(), model[i + 1..].trim()),
+        _ => ("", model),
+    }
+}
+
+pub(crate) fn is_codex_tool_model(model: &str) -> bool {
+    CODEX_TOOL_MODELS.contains(&model_parts(model).1.go_lower().as_str())
+}
+
+fn xai_model(model: &str) -> Option<&'static str> {
+    let (prefix, base) = model_parts(model);
+    if !matches!(prefix.go_lower().as_str(), "" | "xai" | "x-ai" | "grok") {
+        return None;
+    }
+    match base.go_lower().as_str() {
+        XAI_DEFAULT_MODEL => Some(XAI_DEFAULT_MODEL),
+        XAI_QUALITY_MODEL => Some(XAI_QUALITY_MODEL),
+        XAI_20_MODEL => Some(XAI_20_MODEL),
+        _ => None,
+    }
+}
+
+fn bad_request(message: &str) -> Box<Response> {
+    Box::new(respond::error_detail(400, message, "invalid_request_error"))
+}
+
+pub(crate) fn json_request(
+    mode: Mode,
+    body: &[u8],
+    registry: &Registry,
+) -> Result<(Vec<u8>, String, bool, Delivery), Box<Response>> {
+    if !gj::std_valid(body) {
+        return Err(bad_request("Invalid request: body must be valid JSON"));
+    }
+    let model = model(&gj::get(body, "model").str(), registry)?;
+    let raw_prompt = gj::get(body, "prompt");
+    let prompt = raw_prompt.str();
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        return Err(bad_request("Invalid request: prompt is required"));
+    }
+    let mut out = body.to_vec();
+    gj::set_str(&mut out, "prompt", prompt);
+    let stream = gj::get(body, "stream").bool();
+    let delivery = response_format(&gj::get(body, "response_format").str());
+    let out = if mode == Mode::Edit { references(out) } else { out };
+    Ok((out, model, stream, delivery))
+}
+
+fn model(model: &str, registry: &Registry) -> Result<String, Box<Response>> {
+    let model = match model.trim() {
+        "" => DEFAULT_TOOL_MODEL,
+        name => name,
+    };
+    let xai = xai_model(model);
+    if xai.is_none()
+        && !is_codex_tool_model(model)
+        && !registry.info(model, None).map_or_else(
+            || {
+                registry::pinned()
+                    .lookup(model)
+                    .is_some_and(|info| info.kind == "openai-image")
+            },
+            |info| info.kind == "openai-image",
+        )
+    {
+        let codex = CODEX_TOOL_MODELS.join(", ");
+        return Err(bad_request(&format!(
+            "Model {model} is not supported on /v1/images/generations or /v1/images/edits. Use {codex}, {XAI_DEFAULT_MODEL}, {XAI_QUALITY_MODEL}, {XAI_20_MODEL}, or a configured openai-compatibility image model."
+        )));
+    }
+    Ok(xai.unwrap_or(model).to_owned())
+}
+
+fn response_format(raw: &str) -> Delivery {
+    if raw.trim().go_eq_fold("url") {
+        Delivery::Url
+    } else {
+        Delivery::Base64
+    }
+}
+
+/// JSON edits use content decoding; the baseline reads multipart bodies as sent.
+pub(crate) fn edit_content_type(headers: &HeaderMap) -> Result<Option<Cow<'_, str>>, Box<Response>> {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .map(|value| String::from_utf8_lossy(value.as_bytes()))
+        .unwrap_or_default();
+    let lowered = content_type.trim().go_lower();
+    if lowered.starts_with("application/json") {
+        Ok(None)
+    } else if lowered.starts_with("multipart/form-data") || lowered.is_empty() {
+        Ok(Some(content_type))
+    } else {
+        Err(bad_request(&format!(
+            "Invalid request: unsupported Content-Type {}",
+            ck_provider::gostr::quote(&lowered)
+        )))
+    }
+}
+
+/// Baseline `edits_form`: require a prompt and an input file before entering the image codec.
+pub(crate) fn form_request(
+    content_type: &str,
+    body: &[u8],
+    registry: &Registry,
+) -> Result<(String, bool, Delivery), Box<Response>> {
+    let form = multipart_boundary(content_type)
+        .and_then(|boundary| multipart::read_form(body, &boundary))
+        .map_err(|e| bad_request(&format!("Invalid request: {e}")))?;
+    let model = model(&form.value("model"), registry)?;
+    if form.value("prompt").trim().is_empty() {
+        return Err(bad_request("Invalid request: prompt is required"));
+    }
+    if form.files("image[]").is_empty() && form.files("image").is_empty() {
+        return Err(bad_request("Invalid request: image is required"));
+    }
+    let stream = matches!(form.value("stream").go_lower().trim(), "1" | "true" | "yes" | "on");
+    Ok((model, stream, response_format(&form.value("response_format"))))
+}
+
+/// An edit's image references in the images codec's shape: Go's handler also takes a URL string
+/// and a Chat-style `{"image_url":{"url":…}}`, which become `{"image_url":…}`. A reference naming
+/// a file id stays as sent; `image` and `images` together are refused by the codec rather
+/// than merged.
+fn references(mut body: Vec<u8>) -> Vec<u8> {
+    let one = |value: &gj::Res<'_>| -> Option<Vec<u8>> {
+        let url = match value.kind {
+            gj::Kind::String => value.str().into_owned(),
+            gj::Kind::Json if value.get("image_url").kind == gj::Kind::Json => {
+                value.get("image_url.url").str().into_owned()
+            }
+            _ => return None,
+        };
+        let mut out = br#"{"image_url":""}"#.to_vec();
+        gj::set_str(&mut out, "image_url", url.trim());
+        Some(out)
+    };
+    let image = gj::get(&body, "image");
+    if let Some(fixed) = one(&image) {
+        gj::set_raw(&mut body, "image", fixed);
+    }
+    let list = gj::get(&body, "images");
+    if list.is_array() {
+        let items: Vec<Option<Vec<u8>>> = list.array().iter().map(one).collect();
+        for (i, fixed) in items.into_iter().enumerate() {
+            if let Some(fixed) = fixed {
+                gj::set_raw(&mut body, &format!("images.{i}"), fixed);
+            }
+        }
+    }
+    body
+}
+/// The boundary of a multipart form, or Go's error for a `Content-Type` that
+/// `ParseMultipartForm` refuses before it reads the body (`multipartReader`, then the
+/// empty-boundary check of the first `NextPart`). The value is kept as sent.
+pub(crate) fn multipart_boundary(content_type: &str) -> Result<String, String> {
+    const NOT_MULTIPART: &str = "request Content-Type isn't multipart/form-data";
+    if content_type.is_empty() {
+        return Err(NOT_MULTIPART.into());
+    }
+    let MediaType::Ok(media, mut params) = parse_media_type(content_type) else {
+        return Err(NOT_MULTIPART.into());
+    };
+    if media != "multipart/form-data" {
+        return Err(NOT_MULTIPART.into());
+    }
+    match params.remove("boundary") {
+        None => Err("no multipart boundary param in Content-Type".into()),
+        Some(boundary) if boundary.is_empty() => Err("multipart: boundary is empty".into()),
+        Some(boundary) => Ok(boundary),
+    }
+}

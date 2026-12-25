@@ -1,0 +1,13 @@
+# cooker documentation
+
+If you are new to cooker, start with [Getting started](GETTING-STARTED.md).
+
+| Page | Purpose |
+|---|---|
+| [Getting started](GETTING-STARTED.md) | Install cooker, write a first configuration, connect an account and a tool, and run it safely |
+| [Use it with your tools](CLIENTS.md) | Claude Code, Codex CLI, Gemini CLI, Amp, OpenCode, Cursor, Cline, Zed and other clients, plus the SDKs |
+| [Several accounts](MULTI-ACCOUNT.md) | Routing strategies, session affinity, cooldowns, the quota view, per-account proxies, remote access |
+| [Configuration](CONFIGURATION.md) | SQLite, resource administration, the YAML shape, safe backup |
+| [Management API](API.md) | The `/admin/v0` routes and the condition each write names |
+| [Install](INSTALL.md) | Building from source, the Docker image, running as a system service |
+| [Back up and restore](BACKUP-RESTORE.md) | Configuration and quota backups, control-key balances |

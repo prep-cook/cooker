@@ -1,0 +1,31 @@
+data: {"id":"r1","model":"gemini-x","created":0,"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":"plan ","role":"assistant"},"finish_reason":null}]}
+
+--
+data: {"id":"r1","model":"gemini-x","created":0,"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":"done"},"finish_reason":null}]}
+
+--
+data: {"id":"r1","model":"gemini-x","created":0,"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Hello "},"finish_reason":null}]}
+
+--
+data: {"id":"r1","model":"gemini-x","created":0,"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"wor"},"finish_reason":null}]}
+
+--
+data: {"id":"r1","model":"gemini-x","created":0,"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"ld"},"finish_reason":null}]}
+
+--
+data: {"id":"r1","model":"gemini-x","created":0,"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"lookup"}}]},"finish_reason":null}]}
+
+data: {"id":"r1","model":"gemini-x","created":0,"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"q\":1}"}}]},"finish_reason":null}]}
+
+--
+data: {"id":"r1","model":"gemini-x","created":0,"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"after"},"finish_reason":null}]}
+
+--
+data: {"id":"r1","model":"gemini-x","created":0,"object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+--
+data: {"id":"r1","model":"gemini-x","created":0,"object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}
+
+data: [DONE]
+
+--

@@ -1,0 +1,80 @@
+[package]
+name = "ck-server"
+description = "HTTP request flow, management, and runtime assembly."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-compression = { version = "0.4", features = ["tokio", "gzip", "zlib", "deflate", "brotli", "zstd"] }
+tower = { version = "0.5", features = ["util"] }
+anyhow.workspace = true
+base64 = "0.22"
+bcrypt = "0.19"
+getrandom = "0.3"
+gjson = "0.8.1"
+url = "2"
+wreq.workspace = true
+axum = { version = "0.8.9", features = ["ws"] }
+bytes.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ck-config = { path = "../ck-config" }
+ck-data-control = { path = "../ck-data-control" }
+ck-model-catalog = { path = "../ck-model-catalog" }
+ck-provider = { path = "../ck-provider" }
+ck-quota = { path = "../ck-quota" }
+ck-utils = { path = "../ck-utils" }
+ck-stream.workspace = true
+ck-translate = { path = "../ck-translate" }
+futures-util.workspace = true
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+btls = "0.5.6"
+tokio-btls = "0.5.6"
+socket2 = "0.6"
+libc.workspace = true
+regex = "1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = "1"
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+sha2 = "0.10"
+subtle = "2.6"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tokio-util = { version = "0.7", features = ["rt"] }
+uuid.workspace = true
+# The management API describes itself; `macros` is the only feature used.
+utoipa = { version = "6", default-features = false, features = ["macros"] }
+utoipa-axum = "0.3"
+zstd = { version = "0.14", default-features = false }
+# Optional Codex Live WebRTC relay, using ring rather than a second BoringSSL.
+webrtc = { version = "0.21", default-features = false, features = ["runtime-tokio", "crypto-ring"], optional = true }
+rtc = { version = "0.21", default-features = false, features = ["crypto-ring"], optional = true }
+async-trait = { version = "0.1", optional = true }
+tempfile = { version = "3", optional = true }
+# Native symbolization and CPU sampling, never linked into default builds or release binaries.
+backtrace = { version = "0.3", optional = true }
+pprof = { version = "0.15", default-features = false, features = ["protobuf-codec"], optional = true }
+
+[features]
+media-relay = ["dep:webrtc", "dep:rtc", "dep:async-trait"]
+pprof = ["dep:pprof", "dep:backtrace"]
+testing = ["dep:tempfile"]
+
+[build-dependencies]
+flate2 = "1.1.10"
+[dev-dependencies]
+# The management answers against the OpenAPI document, JSON Schema 2020-12.
+boon = "0.6"
+ck-server = { path = ".", features = ["testing"] }
+ck-utils = { path = "../ck-utils", features = ["testing"] }
+tokio = { workspace = true, features = ["test-util"] }
+tower-service = "0.3"
+fastrand = "2"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }

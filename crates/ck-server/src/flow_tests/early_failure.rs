@@ -1,0 +1,99 @@
+//! An upstream stream that has failed by the time its first output is ready.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::Request;
+use axum::middleware::Next;
+use tokio::io::AsyncWriteExt as _;
+use tokio::sync::Notify;
+
+use super::chat_rejection::{assert_durable_seven_token_debit, configured_quota_runtime};
+use super::stream_upstream::{Reply, StreamUpstream};
+use super::{Runtime, head, response_text, two_entries};
+
+const WAIT: Duration = Duration::from_secs(10);
+const BODY: &str = r#"{"model":"up-model","stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
+/// One content event that also reports 7 tokens.
+const FIRST: &str = "data: {\"id\":\"a\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4,\"total_tokens\":7}}\n\n";
+/// A whole answer without usage.
+const WHOLE: &str = "data: {\"id\":\"b\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"whole\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+
+/// `FIRST`, then the connection closes without the last chunk.
+fn cut() -> Reply {
+    Reply::sse(format!("{FIRST}{WHOLE}")).cut_after(FIRST.len())
+}
+
+async fn settled(rt: &Runtime) {
+    tokio::time::timeout(WAIT, async {
+        while rt.control.quota().balance("demo") != Some(93) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("the failed attempt settles its 7 tokens");
+}
+
+/// Sends one request over HTTP. The gateway's handler is not polled from the moment `a` has
+/// the request until its released reply has failed and settled.
+async fn ask(rt: &Arc<Runtime>, a: &Arc<StreamUpstream>, release: Arc<Notify>) -> String {
+    let (runtime, upstream) = (rt.clone(), a.clone());
+    let app =
+        crate::routes::router(rt.clone()).layer(axum::middleware::from_fn(move |request: Request, next: Next| {
+            let (rt, a, release) = (runtime.clone(), upstream.clone(), release.clone());
+            async move {
+                let answer = next.run(request);
+                tokio::pin!(answer);
+                tokio::select! {
+                    _ = &mut answer => panic!("answered before the upstream did"),
+                    () = a.received(0) => {}
+                }
+                release.notify_one();
+                settled(&rt).await;
+                answer.await
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    let head = head(BODY).replace("host: x\r\n", "host: x\r\nauthorization: Bearer demo-key\r\n");
+    client.write_all(format!("{head}{BODY}").as_bytes()).await.unwrap();
+    let response = response_text(&mut client).await;
+    server.abort();
+    response
+}
+
+/// The failure is known before the first output commits, so the
+/// client gets the upstream's error, or the next credential's answer. A broken connection is
+/// a 500, a stream that ends too early a 502. The reported usage is
+/// charged once in each case.
+#[tokio::test]
+async fn a_stream_that_failed_before_commitment_is_not_a_200() {
+    for (reply, status) in [
+        (cut(), 500),
+        (Reply::sse(FIRST), 502),
+        (cut(), 200),
+        (Reply::sse(FIRST), 200),
+    ] {
+        let failover = status == 200;
+        let release = Arc::new(Notify::new());
+        let a = Arc::new(StreamUpstream::start([reply.pause_reply(release.clone())]).await);
+        let b = StreamUpstream::start([Reply::sse(WHOLE)]).await;
+        let mut entries = two_entries(&a.url(), &b.url());
+        let mut order = "up-a, up-b";
+        if !failover {
+            entries.truncate(entries.find("    - {name: up-b").unwrap());
+            order = "up-a";
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (file, seed, writer, rt) = configured_quota_runtime(&dir, &entries, order).await;
+        let response = ask(&rt, &a, release).await;
+        assert!(response.starts_with(&format!("HTTP/1.1 {status} ")), "{response}");
+        assert!(!response.contains("partial"), "{response}");
+        assert_eq!(response.contains("whole"), failover, "{response}");
+        assert_eq!((a.requests(), b.requests()), (1, usize::from(failover)));
+        assert_durable_seven_token_debit(&file, &seed, writer).await;
+    }
+}

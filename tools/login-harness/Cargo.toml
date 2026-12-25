@@ -1,0 +1,18 @@
+# Test tool, not shipped: cooker with every provider login endpoint pointed at a local fake.
+[package]
+name = "login-harness"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "signal"] }
+ck-server = { path = "../../crates/ck-server" }
+cooker = { path = "../../crates/cooker" }
+
+# The same patched crates as the server's workspace.
+[patch.crates-io]
+gjson = { path = "../../vendor/gjson" }

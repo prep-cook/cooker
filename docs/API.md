@@ -1,0 +1,161 @@
+# Management API
+
+`/admin/v0` is EXPERIMENTAL: it changes without backward compatibility. `api/openapi.json` describes every operation, parameter and field, and `api/examples.json` holds one answer of each status. Errors have the format of [Configuration](CONFIGURATION.md#administration-api).
+
+## Access
+
+Every `/admin/v0` route takes one of two credentials unless its description says otherwise:
+
+- the management key, as `Authorization: Bearer <key>`;
+- the cookie of a [dashboard session](#dashboard-session), on a same-origin request that also carries the `X-Ck-Dashboard` header with any value. The cookie is read only when no bearer key is sent.
+
+The management remote-access policy and host-name check apply to both. A request can be refused on any of these routes with:
+
+| Status and code | Cause |
+|---|---|
+| `401 unauthorized` | The key is missing or wrong, or the session is unknown or expired. Five failed keys from one address ban it for 30 minutes; a bad session does not count. |
+| `403 forbidden` | The address is banned, remote management is off, no management key is set, the host name or web site is not allowed, or a cookie request is cross-origin or lacks `X-Ck-Dashboard`. |
+| `406 api.version_mismatch` | The request sends a `Ck-API-Version` other than the server's. The header is optional. |
+| `413 body_too_large` | The body is over the limit. |
+| `503 shutting_down` | The server is stopping. |
+
+## Dashboard session
+
+The dashboard exchanges the management key for a session cookie, so that the browser does not keep the key. The terminal UI and CLI keep sending the key.
+
+| Route | Who may call it | Request | Answer | Refusals to handle |
+|---|---|---|---|---|
+| `POST /admin/v0/session` | A holder of the management key, as a bearer key; a cookie does not count. | Optional JSON `{"remember": true, "path": "/router/"}`, at most 4096 bytes. `path` is the cookie's `Path`, `/` by default. | `204` and `Set-Cookie: cooker_session=...` | `400 invalid_body`, `401`, `403`, `409 key_changed` (sign in again) |
+| `GET /admin/v0/session` | The cookie with `X-Ck-Dashboard`. A key is ignored. | None. | `204` while the session is live. | `401`, `403` |
+| `DELETE /admin/v0/session` | A same-origin request with `X-Ck-Dashboard`; no live session is needed. | None. | `204`, and the cookie is cleared. | `403` |
+
+The cookie is `HttpOnly`, `SameSite=Strict`, and `Secure` over HTTPS. A session lasts 7 days, or 30 with `remember`. It also ends when the server restarts or `management.secret-key` changes or is removed. Signing in again replaces the browser's previous session.
+
+```sh
+curl -i -c cookies.txt -H "Authorization: Bearer $CK_MANAGEMENT_KEY" \
+  -d '{"remember":true}' http://127.0.0.1:8317/admin/v0/session
+```
+
+## Configuration and credential sources
+
+[Administration API](CONFIGURATION.md#administration-api) describes preconditions, pagination, dry runs and secrets.
+
+| Route | Purpose | A write names |
+|---|---|---|
+| `GET /admin/v0/config/resources/{kind}` | List resources of a kind. | |
+| `GET /admin/v0/config/resources/{kind}/{id}` | Read a resource and its revision ETag; `?include_secrets=true` reveals that resource's secrets only. | |
+| `PUT /admin/v0/config/resources/{kind}/{id}` | Create or replace a resource. | Resource revision, or `If-None-Match: *` |
+| `PATCH /admin/v0/config/resources/{kind}/{id}` | Apply an RFC 7396 merge patch to its spec. | Resource revision |
+| `DELETE /admin/v0/config/resources/{kind}/{id}` | Remove a resource. | Resource revision |
+| `POST /admin/v0/config/apply` | Apply several operations atomically as one revision or none. | Global revision |
+| `GET /admin/v0/config/effective` | Read the compiled runtime projection, including stable `@id` values and live `auth_index` values. | |
+| `GET /admin/v0/config/revisions`, `GET /admin/v0/config/revisions/{rev}` | Read configuration history. | |
+| `POST /admin/v0/config/revisions/{rev}/restore` | Restore configuration as a new revision, not credential state. | Global revision |
+| `GET /admin/v0/config/export` | Export resources. | |
+| `POST /admin/v0/config/import` | Import a resource envelope or YAML. | Global revision |
+| `GET /admin/v0/credential-sources` | List the managed original documents and their content hashes; `?include_secrets=true` adds their bytes. | |
+| `POST /admin/v0/credential-sources/batch` | Save and delete managed credential documents atomically, without creating a configuration revision. | Each document's SHA-256, or `if_none_match` |
+| `POST /admin/v0/sign-ins` | Start a sign-in to a provider; answers its id and the provider's address to open. | |
+| `GET /admin/v0/sign-ins/{id}` | Read whether a sign-in is pending, completed or failed. | |
+| `DELETE /admin/v0/sign-ins/{id}` | Cancel a pending sign-in; a later answer stores nothing. | |
+| `POST /admin/v0/sign-ins/{id}/callback` | Paste the address the browser ended on. | |
+| `POST /admin/v0/sign-ins/siwc` | Bind Sign in with ChatGPT to a stored Codex credential. | |
+| `GET /admin/v0/sign-ins/callback`, `POST /admin/v0/sign-ins/callback` | Take a provider's answer without a management key: once, for the pending sign-in of its `state`; 30 a minute from one address, 64 KiB each. | |
+| `POST /admin/v0/credentials/imports` | Import a Vertex service account key file as a form's `file`, with an optional `location`. | |
+
+## Credentials
+
+`{id}` is the credential's `id` from the list, percent-encoded. A write to a document names the `document_hash` it was decided on, as `If-Match: "<hash>"`; without a condition the answer is 428, with an old hash 412.
+
+| Route | Purpose | A write names |
+|---|---|---|
+| `GET /admin/v0/credentials`, `GET /admin/v0/credentials/{id}` | List credentials, or read one, without their secrets. | |
+| `POST /admin/v0/credentials` | Upload one or more documents. | `If-None-Match: *` for new ones, the hash to replace one |
+| `PATCH /admin/v0/credentials/{id}` | Change fields such as the note, priority or proxy. | Document hash |
+| `DELETE /admin/v0/credentials/{id}` | Delete a credential. | Document hash |
+| `POST /admin/v0/credentials/batch` | Delete several credentials, or switch several on or off: all of them or none. | Each document's hash, in the body |
+| `GET /admin/v0/credentials/{id}/download` | Download the document with its secrets. | |
+| `GET /admin/v0/credentials/{id}/models` | List the models the credential serves. | |
+| `POST /admin/v0/credentials/{id}/refresh` | Refresh the credential's tokens now. | Nothing: the refresh takes the stored document |
+| `POST /admin/v0/credentials/{id}/cooldown/reset` | End the credential's cooldowns. | Nothing: no document changes |
+
+## Credential sources
+
+These routes read and write the original credential documents, for a client that merges a document itself. They take the key or a dashboard session.
+
+`GET /admin/v0/credential-sources` takes `include_secrets`, `limit` (at least 1) and `marker` (the last name of the previous page). It answers `auth_dir`, `credential_sources` and `links`. Each document has `name` and `sha256`; `include_secrets=true` adds `data`, the bytes in base64. It refuses `400 invalid_query` and `500 store_failed`.
+
+`POST /admin/v0/credential-sources/batch` takes no query parameter and at most 16 MiB of JSON: `documents` to write and `deletions`. A document to write has `name`, `data` in base64 and either `if_match` (the current SHA-256) or `if_none_match: true`. A deletion has `name` and `if_match`. The answer is `{"status": "ok", "saved": N}`, with `deleted` when the batch deletes. One refused item stops the whole batch; [Atomic credential batches](CONFIGURATION.md#atomic-credential-batches) has the rules.
+
+| Status | Codes |
+|---|---|
+| `400` | `invalid_query`, `invalid_body`, `invalid_credential_batch`, `invalid_credential`, `invalid_credential_target`, `sensitive_value`, `invalid_value` |
+| `412` | `precondition_failed`: a document changed, exists or is gone. Read the list again. |
+| `428` | `precondition_required`: an item names no condition. |
+| `500` | `store_failed` |
+
+```json
+{"documents": [{"name": "account.json", "data": "<base64>", "if_none_match": true}],
+ "deletions": [{"name": "old.json", "if_match": "<sha256>"}]}
+```
+
+## Logs
+
+These routes read the server's log files and request records. They take the key or a dashboard session. A `next` link in `links` is relative to the request's URL. The application log gives one while there is a log to follow; the error log list gives one while more files remain.
+
+| Route | Purpose and request | Answer | Refusals to handle |
+|---|---|---|---|
+| `GET /admin/v0/logs` | Read `main.log` and its rotations. `limit` (at least 1), `marker` from the `next` link, `after` (Unix seconds; ignored with `marker`). | `lines` (oldest first), `links`, `line_count`, `latest_timestamp`, `marker_reset` | `400 logging_disabled`, `400 invalid_query`, `500 log_failed` |
+| `DELETE /admin/v0/logs` | Empty `main.log` and remove its rotations. | `success`, `message`, `removed` | `400 logging_disabled`, `404 not_found` (no log directory), `500 log_failed` |
+| `GET /admin/v0/logs/errors` | List the `error-*.log` files, newest first, whatever `request-log` is set to. `limit`, `marker`. | `files` (`name`, `size`, `modified`), `links` | `400 invalid_query`, `500 log_failed` |
+| `GET /admin/v0/logs/errors/{name}` | Download one of those files. | The file, as an attachment. | `400 invalid_path`, `404 not_found`, `500 log_failed` |
+| `GET /admin/v0/logs/requests/{id}` | Download the log of the request with this `X-Request-Id`: its stored record, else the newest log file whose name ends in the last eight characters of the id. | An attachment: NDJSON for a record, the text of a file. | `400 invalid_path`, `404 not_found`, `404 records_not_kept`, `500 log_failed` |
+
+`marker_reset` is `true` when the `marker` no longer names a place in the log: `lines` then start over from the newest.
+
+`GET /admin/v0/logs/requests/{id}` answers `404` with `records_not_kept` when no log file has the id and this server keeps no request records: they are only kept when the [observation directory](INSTALL.md#request-observations) exists and is usable. A failure to read stored records answers `500` with `log_failed` unless a log file has the id.
+
+```sh
+curl -H "Authorization: Bearer $CK_MANAGEMENT_KEY" 'http://127.0.0.1:8317/admin/v0/logs?limit=100'
+```
+
+## Usage
+
+These routes report what upstream API keys served and hand out usage records. They take the key or a dashboard session.
+
+`GET /admin/v0/usage/upstream-keys` counts the requests of each upstream API key since the server started. It takes `limit` (at least 1) and `marker`. The answer has `upstream_keys`, each with `provider`, `auth_index` (not the key itself), `success`, `failed` and `recent_requests` (twenty spans of ten minutes, oldest first), and `links`. It refuses `400 invalid_query`.
+
+`POST /admin/v0/usage/queue/drain?count=N` removes up to `N` of the oldest usage records and answers them as `records`; `N` is 1 when absent. A drained record is gone for every reader. Records are queued only while `observability.usage.usage-statistics-enabled` is `true`, and expire after `redis-usage-queue-retention-seconds` (60 by default, at most 3600). A client subscribed to the RESP channel `usage` receives new records instead of the queue; a subscriber of `errors` alone leaves them in the queue. The RESP channel `errors` sends an event for each recorded failure of an upstream attempt, with the credential's state after it; an attempt that was cancelled, that a token refresh made good, or whose credential was replaced or deleted meanwhile sends nothing, and a new subscriber gets no earlier events. The subscription of a client that falls 256 events behind ends. Records hold provider and client keys. It refuses `400 invalid_query`.
+
+```sh
+curl -X POST -H "Authorization: Bearer $CK_MANAGEMENT_KEY" \
+  'http://127.0.0.1:8317/admin/v0/usage/queue/drain?count=100'
+```
+
+## Probes and quota
+
+These routes send a request to a provider from the server, with a credential's token and proxy. They take the key or a dashboard session. Neither stores anything.
+
+`POST /admin/v0/probes` sends an HTTP request to any host, follows up to ten redirects and answers what the last server sent. The JSON body names `method` and an absolute `url`, and optionally `header` (an object of strings), `data`, `auth_index` and `proxy_url` (`direct` or a proxy URL). `$TOKEN$` in a header value or in `data` is replaced by the token of the credential that `auth_index` names. The answer is `200` with `status_code`, `header` and `body`, whatever that status is. The request has 60 seconds.
+
+| Status and code | Cause |
+|---|---|
+| `400 invalid_body` | The body, `url` or `proxy_url` is not valid, or `method` or `url` is missing. |
+| `400 probe.no_token` | `$TOKEN$` is used and there is no token for it. |
+| `502 request_failed` | The request could not be made. |
+| `502 invalid_response` | The answer could not be read or is over 64 MiB. |
+
+`POST /admin/v0/credentials/{id}/quota/fetch` asks the credential's provider for its quota, by running the request in the credential's `quota_probe` metadata. It takes no body; `{id}` is percent-encoded as under [Credentials](#credentials). The answer has `subscription` (optional), `summary`, `groups` of buckets and `server_time_offset_ms`. It refuses `404 not_found` (no such credential), `501 quota.no_provider` (no usable `quota_probe`) and `502 quota.probe_failed`.
+
+```json
+{"auth_index": "0123456789abcdef", "method": "GET", "url": "https://provider.example/usage",
+ "header": {"Authorization": "Bearer $TOKEN$"}}
+```
+
+## Models and server version
+
+Both routes take the key or a dashboard session.
+
+`GET /admin/v0/models/definitions?channel=claude` lists the model catalog of a channel, such as `claude`, `codex` or `gemini`; another provider's name lists the models its credentials serve. `limit` (1 to 1000) and `marker` page the list. The answer has `channel`, `models` and `links`. It refuses `400 unknown_channel` (no catalog and no credential has the channel) and `400 invalid_query` (no `channel`, or a bad `limit` or `marker`).
+
+`GET /admin/v0/server/latest-version` answers `{"latest_version": "v1.2.3"}`, the newest release tag on the project's release page; a found tag is reused for 12 hours. It refuses `503 update_check_disabled` when the server runs with `CK_NO_UPDATE_CHECK=1`, and `502` with `request_failed`, `unexpected_status` or `invalid_response` when the check fails.

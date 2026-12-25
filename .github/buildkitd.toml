@@ -1,0 +1,4 @@
+# Docker Hub limits downloads by address, and hosted runners share theirs. The mirror is asked
+# first; what it does not hold comes from Docker Hub. Dockerfile pins every base image by digest.
+[registry."docker.io"]
+  mirrors = ["mirror.gcr.io"]

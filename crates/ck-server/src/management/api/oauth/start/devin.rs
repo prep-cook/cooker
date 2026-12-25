@@ -1,0 +1,95 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use ck_provider::login_store::{LoginSave, save_login};
+
+use super::super::{
+    CALLBACK_WAIT, Management, admit_grant_work, cancelled, fail_session, login_client, next_callback, random_state,
+    save_if_pending, settle, spawn_login, start_failed,
+};
+use super::{AdminError, StartedSignIn};
+
+/// Go `RequestDevinToken`: PKCE login whose callback reaches the main listener's
+/// `/callback` (Devin only accepts `http://127.0.0.1:<port>/callback`).
+pub(super) async fn start_devin(state: Arc<Management>) -> Result<StartedSignIn, AdminError> {
+    use ck_provider::devin_auth::{DevinAuth, generate_pkce, save_record};
+    let port = state.rt.config().port;
+    if port == 0 {
+        return Err(start_failed(&state, "callback server unavailable"));
+    }
+    let redirect = format!("http://127.0.0.1:{port}/callback");
+    let Ok(pkce) = generate_pkce() else {
+        return Err(start_failed(&state, "failed to generate PKCE codes"));
+    };
+    let Some(sid) = random_state() else {
+        return Err(start_failed(&state, "failed to generate state parameter"));
+    };
+    let mut auth = DevinAuth::new(login_client(&state));
+    if let Some(base) = &state.login_base {
+        auth = auth.with_app_base(base).with_api_base(base).with_server_base(base);
+    }
+    let url = auth.build_authorization_url(&redirect, &pkce.challenge, &sid);
+    let id = state.oauth.register(&sid, "devin");
+    let worker = state.clone();
+    let flow = sid.clone();
+    spawn_login(&state, &sid, "devin", None, async move {
+        // Go runs the whole flow under one five-minute context.
+        let deadline = tokio::time::Instant::now() + CALLBACK_WAIT;
+        let Some(cb) = next_callback(&worker, &flow, "devin").await else {
+            return;
+        };
+        let fail = |message: &str| {
+            if worker.oauth.is_pending(&flow, "devin") {
+                fail_session(&worker, &flow, message);
+            }
+        };
+        if cb.state != flow {
+            return fail("State code error");
+        }
+        if !cb.error.is_empty() {
+            return fail("Devin authorization denied");
+        }
+        if cb.code.trim().is_empty() {
+            return fail("Missing authorization code");
+        }
+        if !admit_grant_work(&worker).await {
+            return fail("credential recovery required");
+        }
+        // Upstream errors can carry tokens or codes: only Go's fixed messages surface.
+        let exchanged = tokio::select! {
+            r = auth.exchange_code(&cb.code, &pkce.verifier) => r.ok(),
+            () = tokio::time::sleep_until(deadline) => None,
+            () = cancelled(&worker, &flow, "devin") => return,
+        };
+        let token = match exchanged {
+            Some(token) if !token.trim().is_empty() => token,
+            _ => return fail("Failed to exchange authorization code for tokens"),
+        };
+        if !worker.oauth.is_pending(&flow, "devin") {
+            return;
+        }
+        let created = tokio::select! {
+            r = auth.create_auth_record(&token) => r.ok(),
+            () = tokio::time::sleep_until(deadline) => None,
+            () = cancelled(&worker, &flow, "devin") => return,
+        };
+        let Some(record) = created else {
+            return fail("Failed to create Devin authentication record");
+        };
+        let write = |dir: PathBuf, record: ck_provider::devin_auth::AuthRecord, save: LoginSave| {
+            let path = dir.join(&record.file_name);
+            save_login(Some(&save), &[path], || save_record(&dir, &record))
+        };
+        let outcome = save_if_pending(
+            &worker,
+            &flow,
+            "devin",
+            record,
+            write,
+            "Failed to save authentication tokens",
+        )
+        .await;
+        settle(&worker, &flow, outcome).await;
+    });
+    Ok(StartedSignIn::new(id, "devin", "browser", url))
+}

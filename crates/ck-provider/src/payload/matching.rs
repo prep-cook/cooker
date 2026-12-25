@@ -1,0 +1,215 @@
+//! Deciding which rules match a request.
+
+use super::*;
+
+pub(super) fn is_images_path(path: &str) -> bool {
+    let path = path.trim();
+    !path.is_empty() && (path.ends_with("/images/generations") || path.ends_with("/images/edits"))
+}
+
+pub(super) fn rules_match(models: &[ModelRule], req: &Request<'_>, payload: &[u8], candidates: &[String]) -> bool {
+    candidates.iter().any(|model| {
+        models.iter().any(|entry| {
+            let name = entry.name.trim();
+            if name.is_empty() {
+                return false;
+            }
+            let protocol = entry.protocol.trim();
+            if !protocol.is_empty() && !req.protocol.is_empty() && !protocol.go_eq_fold(req.protocol) {
+                return false;
+            }
+            from_protocol_matches(&entry.from_protocol, req.from_protocol)
+                && headers_match(req.headers, &entry.headers)
+                && match_pattern(name, model)
+                && conditions_match(payload, req.root, entry)
+        })
+    })
+}
+
+fn conditions_match(payload: &[u8], root: &str, rule: &ModelRule) -> bool {
+    let each = |conditions: &[Vec<(String, Param)>], want: bool| {
+        conditions.iter().flatten().all(|(path, value)| {
+            path.trim().is_empty() || path_matches_value(payload, &build_path(root, path), value) == want
+        })
+    };
+    let exists = |paths: &[String], want: bool| {
+        paths
+            .iter()
+            .all(|p| p.trim().is_empty() || path_exists(payload, &build_path(root, p)) == want)
+    };
+    each(&rule.matches, true)
+        && each(&rule.not_matches, false)
+        && exists(&rule.exist, true)
+        && exists(&rule.not_exist, false)
+}
+
+fn path_matches_value(payload: &[u8], path: &str, value: &Param) -> bool {
+    let Some(expected) = value.marshal().and_then(|m| GoValue::parse_f64(&m)) else {
+        return false;
+    };
+    any_target(payload, path, |r| {
+        r.exists() && GoValue::parse_f64(r.raw().trim_ascii()).is_some_and(|actual| actual == expected)
+    })
+}
+
+fn path_exists(payload: &[u8], path: &str) -> bool {
+    any_target(payload, path, |r| r.exists() && r.kind != Kind::Null)
+}
+
+/// Whether any resolved path's value passes `test`, reading inside each target's element.
+fn any_target(payload: &[u8], path: &str, test: impl Fn(&Res<'_>) -> bool) -> bool {
+    let targets = resolve_targets(payload, path);
+    match locals(&targets, Mode::Any) {
+        Some(locals) => locals
+            .iter()
+            .any(|l| test(&get_at(&payload[l.elem.0..l.elem.1], &l.rest))),
+        None => targets.iter().any(|t| test(&json::get(payload, &t.path))),
+    }
+}
+
+/// `gjson.GetBytes(source, path).Exists()` for each target. Each source array a target
+/// reads is parsed once, so the check stays linear in the source.
+pub(super) fn in_source(source: &[u8], targets: &[Target]) -> Vec<bool> {
+    let Some(locals) = locals(targets, Mode::Any) else {
+        return targets.iter().map(|t| json::get(source, &t.path).exists()).collect();
+    };
+    // ponytail: a nested query's targets each name a different inner array, so each is
+    // located from the source's root (one get per outer element); caching the shared
+    // ancestors would make nested defaults linear too.
+    let mut bases: HashMap<&str, Base<'_>> = HashMap::new();
+    targets
+        .iter()
+        .zip(locals)
+        .map(|(t, l)| {
+            let base = bases.entry(&l.base).or_insert_with(|| match route(source, &l.base) {
+                Route::Missing => Base::Missing,
+                Route::Ambiguous => Base::Ambiguous,
+                Route::Found(bytes) => {
+                    let value = json::parse(bytes);
+                    match value.raw().first() {
+                        Some(b'[') => Base::Array(value.array()),
+                        // A numeric part reads an object key in gjson, which tries each
+                        // member with that key in turn.
+                        Some(b'{') => {
+                            let mut keys: HashMap<Vec<u8>, Vec<Res<'_>>> = HashMap::new();
+                            value.each(|k, v| {
+                                keys.entry(k.bytes().into_owned()).or_default().push(v);
+                                true
+                            });
+                            Base::Object(keys)
+                        }
+                        _ => Base::Missing,
+                    }
+                }
+            });
+            // A path through a scalar is missing, as in a whole-source get.
+            let holds = |item: &Res<'_>| {
+                l.rest.is_empty() || (matches!(item.raw().first(), Some(b'{' | b'[')) && item.get(&l.rest).exists())
+            };
+            match base {
+                Base::Missing => false,
+                Base::Array(items) => items.get(l.index).is_some_and(holds),
+                Base::Object(keys) => keys
+                    .get(l.index.to_string().as_bytes())
+                    .is_some_and(|items| items.iter().any(holds)),
+                // ponytail: O(N × source) when a key on the route is duplicated (Go has
+                // the same shape); indexing the ordered duplicate candidates once would make
+                // it linear.
+                Base::Ambiguous => json::get(source, &t.path).exists(),
+            }
+        })
+        .collect()
+}
+
+/// What the source holds at a target array's path, read once for all its targets.
+enum Base<'s> {
+    Missing,
+    Array(Vec<Res<'s>>),
+    Object(HashMap<Vec<u8>, Vec<Res<'s>>>),
+    Ambiguous,
+}
+
+fn normalize_from_protocol(p: &str) -> String {
+    match p.trim().go_lower().as_str() {
+        "openai-response" | "openai-responses" | "response" => "responses".into(),
+        other => other.to_owned(),
+    }
+}
+
+fn from_protocol_matches(pattern: &str, from: &str) -> bool {
+    let pattern = normalize_from_protocol(pattern);
+    if pattern.is_empty() {
+        return true;
+    }
+    let from = normalize_from_protocol(from);
+    !from.is_empty() && pattern.go_eq_fold(&from)
+}
+
+fn headers_match(headers: Option<&HeaderMap>, rules: &[(String, String)]) -> bool {
+    rules.iter().all(|(key, pattern)| {
+        let key = key.trim();
+        if key.is_empty() {
+            return true;
+        }
+        let Some(headers) = headers else { return false };
+        headers
+            .get_all(key)
+            .iter()
+            .any(|v| match_pattern(pattern, &String::from_utf8_lossy(v.as_bytes())))
+    })
+}
+
+/// Go `payloadModelCandidates`: the upstream model, the client's suffix-free model and,
+/// when it has a thinking suffix, the client's model as written, deduplicated by
+/// `strings.ToLower` key (σ and ς stay distinct; `İ` and `i` collapse).
+pub(super) fn model_candidates(model: &str, requested: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut add = |v: &str| {
+        let v = v.trim();
+        if !v.is_empty() && seen.insert(v.go_lower()) {
+            out.push(v.to_owned());
+        }
+    };
+    add(model);
+    if !requested.is_empty() {
+        let parsed = crate::thinking::parse_suffix(requested);
+        add(&parsed.model_name);
+        if parsed.has_suffix {
+            add(requested);
+        }
+    }
+    out
+}
+
+/// Go `matchModelPattern`: `*` matches any run of bytes; whole-string match.
+pub fn match_pattern(pattern: &str, model: &str) -> bool {
+    let (p, s) = (pattern.trim().as_bytes(), model.trim().as_bytes());
+    if p.is_empty() {
+        return false;
+    }
+    if p == b"*" {
+        return true;
+    }
+    let (mut pi, mut si, mut star, mut mark) = (0, 0, None, 0);
+    while si < s.len() {
+        if pi < p.len() && p[pi] == s[si] {
+            pi += 1;
+            si += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star = Some(pi);
+            mark = si;
+            pi += 1;
+        } else if let Some(star) = star {
+            pi = star + 1;
+            mark += 1;
+            si = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}

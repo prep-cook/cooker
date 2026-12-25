@@ -1,0 +1,2 @@
+--
+{"candidates":[{"index":0,"content":{"role":"model","parts":[{"thought":true,"text":"plan "},{"thought":true,"text":"done","thoughtSignature":"c2ln"},{"text":"Hello "},{"text":"wor"},{"text":"ld"},{"functionCall":{"name":"lookup","id":"c1","args":{"q":1}}},{"text":"after"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":5,"totalTokenCount":8},"responseId":"r1","modelVersion":"gemini-x"}--

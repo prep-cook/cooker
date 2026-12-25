@@ -1,0 +1,29 @@
+[
+ {
+  "name": "rsv1",
+  "upstream_received": [
+   {
+    "kind": "close",
+    "code": 1001
+   }
+  ]
+ },
+ {
+  "name": "abrupt",
+  "upstream_received": [
+   {
+    "kind": "close",
+    "code": 1001
+   }
+  ]
+ },
+ {
+  "name": "reset",
+  "upstream_received": [
+   {
+    "kind": "close",
+    "code": 1001
+   }
+  ]
+ }
+]

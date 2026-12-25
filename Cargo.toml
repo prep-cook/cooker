@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# Patched third-party crates (see vendor/README.md); not workspace members.
+exclude = ["vendor"]
+
+[workspace.package]
+# 0.0.0 until the first release is accepted.
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+rust-version = "1.89"
+# No crate is published to crates.io.
+publish = false
+categories = ["network-programming", "web-programming"]
+
+[workspace.dependencies]
+ck-stream = { path = "crates/ck-stream" }
+
+anyhow = "1"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
+http = "1"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml_ng = "0.10"
+tempfile = "3"
+tokio = { version = "1.53", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+wreq = { version = "6.0.0-rc.31", features = ["stream", "json"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[patch.crates-io]
+gjson = { path = "vendor/gjson" }
