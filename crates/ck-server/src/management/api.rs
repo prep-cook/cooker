@@ -14,21 +14,22 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any, get};
 use axum::{Router, middleware};
-use ck_config::{Config, ConfigDocument};
-use ck_provider::credential::{Credential, Source};
+use ck_config::Config;
+use ck_provider::credential::Source;
 use ck_provider::credentials;
 use serde_json::{Value, json};
 
 use crate::Runtime;
-use crate::net::listener::{self, CLOSE_WITHIN};
+use crate::net::listener::CLOSE_WITHIN;
 use crate::routes::public;
-use crate::store::config_store::{CommitError, Committed, ConfigStore};
+use crate::store::config_store::ConfigStore;
 
 mod access;
 pub(crate) mod admin;
 mod api_call;
 mod auth_files;
 mod auth_index;
+mod configuration;
 mod iso_currency;
 mod logs;
 pub(crate) mod multipart;
@@ -39,11 +40,14 @@ pub(crate) use oauth::{
 pub mod observability;
 mod origin;
 mod quota_probe;
+mod reconcile;
 mod session;
 mod siwc;
 mod streams_stats;
 pub(crate) mod v0;
 pub use access::cors;
+#[cfg(test)]
+pub(crate) use reconcile::BEFORE_RECONCILE;
 pub use v0::{API_VERSION, API_VERSION_HEADER};
 
 pub struct Management {
@@ -237,73 +241,7 @@ impl Management {
             log_dir,
             log_zone,
         });
-        let weak = Arc::downgrade(&state);
-        let notify_owner = weak.clone();
-        let notify = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let installed = notify.clone();
-        // Retain the original transition input until this whole adapter completes.
-        // Runtime.config can advance before a fallible derived-install tail.
-        let progress = Mutex::new(None::<(u64, String, Arc<Config>, bool)>);
-        let (installation, notification) = state
-            .config
-            .install_configuration_and_notify(
-                move |view| {
-                    if let Some(state) = weak.upgrade() {
-                        state.config.pin_configuration_owner(state.clone());
-                        let previous = {
-                            let mut progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
-                            if !progress
-                                .as_ref()
-                                .is_some_and(|(rev, digest, _, _)| *rev == view.revision && *digest == view.digest)
-                            {
-                                *progress = Some((view.revision, view.digest.clone(), state.rt.config(), false));
-                            }
-                            let (_, _, previous, completed) = progress.as_ref().unwrap();
-                            if *completed {
-                                return Ok(());
-                            }
-                            previous.clone()
-                        };
-                        state
-                            .rt
-                            .bind_configuration(|| state.accept_configuration(&view, previous));
-                        progress
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .as_mut()
-                            .unwrap()
-                            .3 = true;
-                        if view.change == crate::store::config_store::ConfigurationChange::Committed {
-                            installed.store(true, std::sync::atomic::Ordering::Release);
-                        }
-                    }
-                    Ok(())
-                },
-                move |view| {
-                    // The initial view is announced once its installation succeeded
-                    // (registration fails otherwise), so subscribers leave the
-                    // pre-binding configuration.
-                    let announce = match view.change {
-                        crate::store::config_store::ConfigurationChange::Initial => true,
-                        crate::store::config_store::ConfigurationChange::Committed => {
-                            notify.swap(false, std::sync::atomic::Ordering::AcqRel)
-                        }
-                    };
-                    if announce && let Some(state) = notify_owner.upgrade() {
-                        // Runtime observers are ordinary success notifications too:
-                        // never announce success while another required adapter failed.
-                        state.config.pin_configuration_owner(state.clone());
-                        state.rt.service_configuration_installed();
-                    }
-                    Ok(())
-                },
-            )
-            .expect("validated configuration initial view");
-        state
-            .configuration_subscription
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend([installation, notification]);
+        state.subscribe_configuration();
         oauth::install_callback_sink(&state);
         access::start_purge(&state);
         state
@@ -314,241 +252,9 @@ impl Management {
         cfg.auth_dir = self.rt.store().credential_backend().auth_dir();
     }
 
-    /// Serializes Management's adapter work under `disk`. The service command
-    /// itself owns persistence, runtime-view installation and ordered dispatch.
-    /// Also reports whether a startup-only listener/TLS/proxy setting changed.
-    pub(crate) fn commit_with(
-        &self,
-        write: impl FnOnce(&ConfigStore) -> Result<Committed, CommitError>,
-    ) -> Result<(Committed, bool), CommitError> {
-        self.config
-            .check_reentry()
-            .map_err(|error| CommitError::invalid(error.to_string()))?;
-        let disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
-        self.commit_locked(&disk, write)
-    }
-
-    /// [`Self::commit_with`] for a caller already holding `disk`.
-    pub(crate) fn commit_locked(
-        &self,
-        _disk: &std::sync::MutexGuard<'_, ()>,
-        write: impl FnOnce(&ConfigStore) -> Result<Committed, CommitError>,
-    ) -> Result<(Committed, bool), CommitError> {
-        let done = write(&self.config)?;
-        let restart = startup_changed(&self.startup, &done.config);
-        Ok((done, restart))
-    }
-
-    /// Edits the config as one document, the way the credential endpoints change it; the caller holds `disk`. `edit`'s own error comes back as `Err(Ok(e))`.
-    pub(crate) fn edit_document<E>(
-        &self,
-        disk: &std::sync::MutexGuard<'_, ()>,
-        actor: &str,
-        message: &str,
-        edit: impl FnOnce(&mut ConfigDocument) -> Result<(), E>,
-    ) -> Result<Committed, Result<E, CommitError>> {
-        let mut failed = None;
-        let done = self.commit_locked(disk, |store| {
-            store.edit(actor, message, |json| {
-                let invalid = |e: &dyn std::fmt::Display| {
-                    crate::store::config_store::CommitError::invalid(format!("config is not YAML: {e}"))
-                };
-                let yaml = serde_yaml_ng::to_value(&*json).map_err(|e| invalid(&e))?;
-                let mut doc = ConfigDocument::from_value(yaml);
-                if let Err(e) = edit(&mut doc) {
-                    failed = Some(e);
-                    return Err(crate::store::config_store::CommitError::invalid("edit refused"));
-                }
-                *json = serde_json::to_value(ck_config::AsJson(doc.value())).map_err(|e| invalid(&e))?;
-                Ok(())
-            })
-        });
-        match (done, failed) {
-            (_, Some(e)) => Err(Ok(e)),
-            (Ok((done, _)), None) => Ok(done),
-            (Err(e), None) => Err(Err(e)),
-        }
-    }
-
-    /// Required projection adapter invoked by the service before change dispatch.
-    /// Never takes Management.disk or submits a command to the active owner gate.
-    fn accept_configuration(&self, view: &crate::store::config_store::ConfigurationView, previous: Arc<Config>) {
-        let mut cfg = (*view.config).clone();
-        self.lock_auth_dir(&mut cfg);
-        if cfg != *previous {
-            ck_config::config_diff::log(&previous, &cfg);
-            self.access.config_published(&cfg);
-            crate::observability::logging::configure(&cfg);
-            self.rt.usage_queue().configure(self.access.available(), &cfg);
-        }
-        let committed = view.change == crate::store::config_store::ConfigurationChange::Committed;
-        let reconcile = |config: Arc<Config>, rules| self.reconcile(&config, None, Some((config.clone(), rules)));
-        // Retry the required adapter even if the full request view already advanced
-        // but a later installation effect was interrupted.
-        assert!(
-            self.rt
-                .install_service_configuration(cfg, committed.then_some(reconcile)),
-            "validated service configuration must install before acknowledgement"
-        );
-        if committed {
-            self.rt.usage_queue().notify_usage_refresh();
-        }
-        *self.published.lock().unwrap_or_else(PoisonError::into_inner) = (view.revision, view.digest.clone());
-    }
-
     /// The config database this server reads and writes.
     pub fn config_store(&self) -> &Arc<ConfigStore> {
         &self.config
-    }
-
-    /// The revision the runtime runs on.
-    pub(crate) fn published_rev(&self) -> u64 {
-        self.published.lock().unwrap_or_else(PoisonError::into_inner).0
-    }
-
-    /// Checks canonical configuration validity for the legacy reload adapter and
-    /// supplies the already accepted runtime view. The caller holds `disk`.
-    pub(crate) fn stored_config(&self) -> Result<Config, crate::store::config_store::Fault> {
-        let loaded = self.config.load()?;
-        let published = self.published.lock().unwrap_or_else(PoisonError::into_inner);
-        if loaded.rev < published.0 {
-            return Err(crate::store::config_store::Fault::new(
-                None,
-                "stored revision is older than the running revision",
-            ));
-        }
-        // Credential reconciliation is not a configuration publication owner.
-        Ok((*self.rt.config()).clone())
-    }
-
-    /// Reconciles documents against the installed config without publishing a new policy.
-    pub(crate) fn publish(&self, cfg: Config, files: Option<credentials::AuthScan>) {
-        if !Runtime::accepts_config(&cfg) {
-            return;
-        }
-        // A credential-only reload cannot republish entries synthesized from a config
-        // that a concurrent management install has just replaced.
-        let _commit = self.rt.config_commit.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut accepted = (*self.rt.config()).clone();
-        self.lock_auth_dir(&mut accepted);
-        // File scans depend only on the auth directory locked to this owner. Keep the
-        // supplied scan's freshness hashes, but synthesize API keys from the accepted policy.
-        self.reconcile(&accepted, files, None);
-        self.rt.usage_queue().notify_usage_refresh();
-    }
-
-    /// Preparation under the writer gate, not the request's publication fence.
-    fn reconcile(
-        &self,
-        cfg: &Config,
-        files: Option<credentials::AuthScan>,
-        config: Option<(Arc<Config>, Arc<ck_provider::candidate::Rules>)>,
-    ) {
-        use sha2::{Digest, Sha256};
-        let scan = files.unwrap_or_else(|| self.scan_credentials(cfg));
-        let mut all = scan.credentials;
-        let mut read = scan.read;
-        // Uploads record absolute paths; a relative auth-dir scans relative ones.
-        let absolute = |p: &PathBuf| std::path::absolute(p).unwrap_or_else(|_| p.clone());
-        // Fallbacks follow their file: gone with it, replaced once a synthesizer
-        // claims it, otherwise rebuilt from its current content.
-        let mut claimed = Vec::new();
-        let mut claimed_paths: std::collections::HashSet<_> = all
-            .iter()
-            .filter_map(|c| match &c.source {
-                Source::File(path) => Some(absolute(path)),
-                _ => None,
-            })
-            .collect();
-        let mut fallbacks = self.fallbacks.lock().unwrap_or_else(PoisonError::into_inner);
-        fallbacks.retain(|path| {
-            let Ok(data) = auth_files::read_file(self, path) else {
-                return false;
-            };
-            if claimed_paths.contains(&absolute(path)) {
-                claimed.push(path.clone());
-                return false;
-            }
-            match credentials::upload_fallback(&cfg.auth_dir, path, &data) {
-                Some(c) => {
-                    // Bound to the bytes it was built from, under its own path, so the
-                    // freshness check compares this read, not the scan's.
-                    if let Source::File(p) = &c.source {
-                        read.insert(p.clone(), Sha256::digest(&data).into());
-                        claimed_paths.insert(absolute(p));
-                    }
-                    all.push(c);
-                    true
-                }
-                None => false,
-            }
-        });
-        drop(fallbacks);
-        #[cfg(test)]
-        {
-            let mut hooks = BEFORE_RECONCILE.lock().unwrap();
-            let hook = hooks
-                .iter()
-                .position(|(dir, _)| *dir == cfg.auth_dir)
-                .map(|i| hooks.remove(i).1);
-            drop(hooks);
-            if let Some(hook) = hook {
-                hook();
-            }
-        }
-        all.extend(credentials::from_config(cfg));
-        let before: std::collections::HashMap<String, u64> = (self.rt.store().snapshot().iter())
-            .map(|c| (c.id.clone(), c.revision))
-            .collect();
-        let rejected = self.rt.store().reconcile_publication(all, &read, config);
-        // A document of a type no executor serves stays stored and is listed as an
-        // error; warn once when it appears or changes.
-        for c in self.rt.store().snapshot().iter() {
-            if matches!(c.source, Source::File(_))
-                && !self.rt.executors.supports(&c.provider)
-                && before.get(&c.id) != Some(&c.revision)
-            {
-                tracing::warn!(
-                    credential = %c.id,
-                    provider = %c.provider,
-                    "{}: no executor serves it, so it is never selected",
-                    auth_files::UNSUPPORTED_TYPE
-                );
-            }
-        }
-        // A synthesizer claimed the file but its credential was rejected as stale, so the
-        // fallback stays live: keep tracking it, or the next reload would drop it.
-        let rejected: std::collections::HashSet<_> = rejected.iter().map(absolute).collect();
-        let kept: Vec<PathBuf> = claimed
-            .into_iter()
-            .filter(|path| rejected.contains(&absolute(path)))
-            .collect();
-        if !kept.is_empty() {
-            self.fallbacks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend(kept);
-        }
-    }
-
-    /// Reads canonical documents; a failed scan keeps loaded file credentials while
-    /// allowing the config itself to take effect.
-    pub(crate) fn scan_credentials(&self, cfg: &Config) -> credentials::AuthScan {
-        self.rt.store().credential_backend().scan(cfg).unwrap_or_else(|error| {
-            tracing::error!("credential database: reading credentials failed, keeping the loaded ones: {error:#}");
-            let credentials = self
-                .rt
-                .store()
-                .snapshot()
-                .iter()
-                .filter(|c| matches!(c.source, Source::File(_)))
-                .map(|c| Credential::clone(c))
-                .collect();
-            credentials::AuthScan {
-                credentials,
-                ..Default::default()
-            }
-        })
     }
 }
 
@@ -682,14 +388,6 @@ pub fn router(state: Arc<Management>) -> Router {
         .with_state(state)
 }
 
-/// Test hook run once by the next [`Management::publish`] for the auth folder it names,
-/// after it has built its fallback credentials and before it reconciles them.
-#[cfg(test)]
-pub(crate) static BEFORE_RECONCILE: Mutex<Vec<(PathBuf, LayoutHook)>> = Mutex::new(Vec::new());
-
-#[cfg(test)]
-pub(crate) type LayoutHook = Box<dyn FnOnce() + Send>;
-
 /// Go `liveAuthIndexFromManager`: the index each config-backed credential carries.
 pub(super) fn live_auth_indexes(state: &Management) -> std::collections::HashMap<String, String> {
     state
@@ -700,19 +398,6 @@ pub(super) fn live_auth_indexes(state: &Management) -> std::collections::HashMap
         .filter(|c| matches!(c.source, Source::Config { .. }))
         .map(|c| (c.id.clone(), credentials::auth_index(c)))
         .collect()
-}
-
-/// Whether a setting the server reads only at startup differs: the listener address (which
-/// the first client key can change), TLS, trusted proxies, or the configured Tokio worker
-/// count when the environment does not override it.
-fn startup_changed(before: &Config, after: &Config) -> bool {
-    let tls = |c: &Config| c.document.get("server").and_then(|s| s.get("tls")).cloned();
-    listener::host(before) != listener::host(after)
-        || before.port != after.port
-        || before.trusted_proxies != after.trusted_proxies
-        || tls(before) != tls(after)
-        || (std::env::var_os("TOKIO_WORKER_THREADS").is_none()
-            && before.document.get("worker-threads") != after.document.get("worker-threads"))
 }
 
 include!(concat!(env!("OUT_DIR"), "/dashboard.rs"));
