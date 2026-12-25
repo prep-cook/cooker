@@ -73,13 +73,9 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         } else {
             (at.item, at.index)
         };
-        // A Gemini call's message that is still pending gets no content and is dropped: the call
-        // takes its output index, so that no later item repeats one.
-        if separate
-            && self.pending == Some(at.item)
-            && let Some(source) = doc.member(x, "source")?
-            && is(doc, source, "protocol", "gemini")?
-        {
+        // A call's message that is still pending moves behind the call, which takes its output
+        // index: the message may never be shown, and no later item may repeat an index.
+        if separate && self.pending == Some(at.item) {
             let output_node = doc.required(doc.root(), "output")?;
             doc.detach(output_node, at.item)?;
             doc.append(output_node, at.item)?;
@@ -178,32 +174,11 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             initialize_part(doc, part)?;
             doc.bind_origin(part, x, None)?;
         }
-        let payload = encode::scratch(owner, |e| {
-            item_fields(doc, item, index, e)?;
-            e.bytes(if summary {
-                b",\"summary_index\":"
-            } else {
-                b",\"content_index\":"
-            })?;
-            e.unsigned(native_index(
-                doc,
-                part,
-                if summary { "summary_index" } else { "content_index" },
-                doc.children(parts)?.count() as u64 - 1,
-            )?)?;
-            e.bytes(b",\"part\":")?;
-            write_part(doc, part, e)
-        })?;
-        self.emit(
-            owner,
-            if summary {
-                "response.reasoning_summary_part.added"
-            } else {
-                "response.content_part.added"
-            },
-            |e| write_lease(&payload, e),
-            output,
-        )
+        // A part of an item not yet announced is announced with it.
+        if self.pending == Some(item) {
+            return Ok(());
+        }
+        self.part_added(owner, (item, index), (part, summary), output)
     }
 
     /// Restores a native server tool result, code or grounding onto its item.
@@ -336,6 +311,9 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
     ) -> Result<()> {
         let At { x, item, index, .. } = at;
         let doc = &mut self.document;
+        if self.pending == Some(item) {
+            return drop_part(doc, item, x);
+        }
         if let Some((part, summary, block)) = find_part(doc, item, x)? {
             restore_originals(doc, x, part)?;
             let opaque = doc
@@ -506,6 +484,15 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         })?;
         self.emit(owner, "response.output_item.done", |e| write_lease(&payload, e), output)
     }
+}
+
+/// Drops the part of event `x` from the unannounced message `item`: it showed nothing, and an
+/// item left without parts is dropped at its end.
+fn drop_part(doc: &mut Document, item: usize, x: usize) -> Result<()> {
+    if let Some((part, ..)) = find_part(doc, item, x)? {
+        doc.detach(doc.required(item, "content")?, part)?;
+    }
+    Ok(())
 }
 
 /// Gives a text part the empty members that native clients append deltas to. The native schema

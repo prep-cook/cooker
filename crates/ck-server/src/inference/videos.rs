@@ -21,6 +21,7 @@ const XAI_EXTENSIONS_API: &str = "/v1/videos/extensions";
 const SORA_MODEL: &str = "sora-2";
 pub(crate) const XAI_MODEL: &str = "grok-imagine-video";
 const XAI_15_MODEL: &str = "grok-imagine-video-1.5";
+const XAI_15_LITE: &str = "grok-imagine-video-1.5-lite";
 const XAI_15_PREVIEW: &str = "grok-imagine-video-1.5-preview";
 const DEFAULT_SECONDS: &str = "4";
 const DEFAULT_SIZE: &str = "720x1280";
@@ -35,7 +36,7 @@ fn base(model: &str) -> String {
 fn is_xai(model: &str) -> bool {
     let (prefix, b) = model_parts(model);
     let b = b.trim().go_lower();
-    if b != XAI_MODEL && b != XAI_15_MODEL && b != XAI_15_PREVIEW {
+    if ![XAI_MODEL, XAI_15_MODEL, XAI_15_LITE, XAI_15_PREVIEW].contains(&b.as_str()) {
         return false;
     }
     matches!(prefix.trim().go_lower().as_str(), "" | "xai" | "x-ai" | "grok")
@@ -54,6 +55,7 @@ fn canonical(model: &str) -> &'static str {
     }
     match base(model).as_str() {
         XAI_15_MODEL | XAI_15_PREVIEW => XAI_15_MODEL,
+        XAI_15_LITE => XAI_15_LITE,
         _ => XAI_MODEL,
     }
 }
@@ -65,6 +67,7 @@ pub(crate) fn routing(model: &str) -> &'static str {
     }
     match base(model).as_str() {
         XAI_15_MODEL => XAI_15_MODEL,
+        XAI_15_LITE => XAI_15_LITE,
         XAI_15_PREVIEW => XAI_15_PREVIEW,
         _ => XAI_MODEL,
     }

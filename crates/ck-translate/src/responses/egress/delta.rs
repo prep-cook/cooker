@@ -24,6 +24,10 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
                 }
             }
         }
+        // An item still unannounced was given nothing to show: only the finish counts.
+        if self.pending == Some(at.item) {
+            return self.finish_chunk(at.node);
+        }
         for (from, native, name) in [
             ("content", "text", "response.output_text.delta"),
             ("refusal", "refusal", "response.refusal.delta"),

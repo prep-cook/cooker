@@ -154,3 +154,15 @@ fn versions_compare_like_go() {
     assert_eq!(compare_versions("1.-2", "1"), Some(0));
     assert_eq!(compare_versions("1.x", "1"), None);
 }
+
+#[test]
+fn video_models_stay_hidden_from_codex() {
+    for id in [
+        "grok-imagine-video",
+        "grok-imagine-video-1.5",
+        "grok-imagine-video-1.5-lite",
+        "xai/grok-imagine-video-1.5-lite",
+    ] {
+        assert!(image_or_video(id), "{id}");
+    }
+}

@@ -13,6 +13,10 @@ const XAI_MODEL: &str = "grok-imagine-video";
 const MANAGER: &str = "video-fixture-manager";
 
 fn start(upstream: &Mock, other: &Mock) -> Service {
+    start_model(upstream, other, XAI_MODEL)
+}
+
+fn start_model(upstream: &Mock, other: &Mock, model: &str) -> Service {
     let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
         format!(
             r#"server: {{host: 127.0.0.1, port: {port}}}
@@ -28,11 +32,11 @@ api-keys:
     - name: first
       base-url: {}
       keys: [{{api-key: {KEY_A}}}]
-      models: [{{name: {XAI_MODEL}}}]
+      models: [{{name: {model}}}]
     - name: second
       base-url: {}
       keys: [{{api-key: {KEY_B}}}]
-      models: [{{name: {XAI_MODEL}}}]
+      models: [{{name: {model}}}]
 "#,
             data.display(),
             upstream.base_url(),
@@ -267,4 +271,26 @@ fn video_form_and_native_operations_keep_their_endpoint_and_validation() {
     assert!(other.seen().is_empty());
     assert!(s.terminate().success());
     assert_eq!(s.remaining(), 100);
+}
+
+/// xAI offers a lite model beside 1.5, which takes generation requests under its own name.
+#[test]
+fn the_lite_video_model_is_routed_under_its_own_name() {
+    const LITE: &str = "grok-imagine-video-1.5-lite";
+    let upstream = Mock::start(
+        (0..2)
+            .map(|i| Reply::Json(200, format!(r#"{{"request_id":"job_{i}"}}"#)))
+            .collect(),
+    );
+    let other = Mock::start(vec![]);
+    let mut s = start_model(&upstream, &other, LITE);
+    let body = format!(r#"{{"model":"{LITE}","prompt":"waves"}}"#);
+    for path in [CREATE, "/v1/videos/generations"] {
+        let answer = http::post_to(s.port, path, Some(CLIENT_KEY), &[], &body);
+        assert_eq!(answer.status, 200, "{path}: {}", answer.body);
+    }
+    let seen = upstream.seen();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|send| upstream_body(send)["model"] == LITE));
+    assert!(s.terminate().success());
 }

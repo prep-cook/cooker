@@ -344,6 +344,7 @@ impl State {
                     })?;
                 }
             }
+            serving(doc, self.base.as_ref(), e)?;
             e.bytes(b"}")
         })?;
         if !existed {
@@ -523,9 +524,29 @@ fn sse_source(source: &Source, event: &sse::Event, native: Option<&Document>, e:
     }
     e.bytes(b"]}")
 }
+/// How the upstream served the response, as Chat chunks carry it.
+const SERVING: [&str; 2] = ["service_tier", "system_fingerprint"];
+
+/// Writes the [`SERVING`] strings `doc` supplies, else those `base` already has: a terminal
+/// response replaces the tier its `response.created` asked for.
+fn serving(doc: Option<(&Document, usize)>, base: Option<&Document>, e: &mut Encoder<'_, '_>) -> Result<()> {
+    for name in SERVING {
+        let supplied = match doc {
+            Some((d, r)) => d
+                .member(r, name)?
+                .is_some_and(|n| string(d, n).is_ok())
+                .then_some((d, r)),
+            None => None,
+        };
+        if let Some((d, parent)) = supplied.or(base.map(|base| (base, base.root()))) {
+            super::member(d, parent, name, e)?;
+        }
+    }
+    Ok(())
+}
 fn chunk_base(base: &Document, e: &mut Encoder<'_, '_>) -> Result<()> {
     e.bytes(b",\"object\":\"chat.completion.chunk\"")?;
-    for name in ["id", "model", "created"] {
+    for name in ["id", "model", "created"].into_iter().chain(SERVING) {
         super::member(base, base.root(), name, e)?;
     }
     Ok(())
