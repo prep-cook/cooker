@@ -48,7 +48,7 @@ group of crates right after them.
   0.14.0, itoa 1.0.18, kasuari 0.4.13, lazy_static 1.5.1, libc 0.2.192,
   line-clipping 0.3.8, linux-raw-sys 0.12.1, litrs 1.0.0, lock_api 0.4.14, log
   0.4.34, md-5 0.11.0, mime 0.3.17, minimal-lexical 0.2.1, miniz_oxide 0.9.1,
-  nostd-multipart 0.1.1, num-bigint 0.4.8, num-conv 0.2.2, num-integer 0.1.47,
+  nostd-multipart 0.1.2, num-bigint 0.4.8, num-conv 0.2.2, num-integer 0.1.47,
   num-traits 0.2.19, oid-registry 0.8.1, once_cell 1.21.4, openssl-macros
   0.1.1, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, pastey
   0.2.3, percent-encoding 2.3.2, pin-project-lite 0.2.17, powerfmt 0.2.1,
@@ -72,7 +72,7 @@ group of crates right after them.
   tungstenite 0.29.0, typenum 1.20.1, unicase 2.10.0, unicode-ident 1.0.26,
   unicode-segmentation 1.13.3, unicode-truncate 2.0.1, unicode-width 0.2.3,
   url 2.5.9, utf8_iter 1.0.4, utf8parse 0.2.2, utoipa 6.0.0, utoipa-axum
-  0.3.0, utoipa-gen 6.0.1, uuid 1.26.1, webrtc 0.21.4, wreq 6.0.0-rc.31,
+  0.3.0, utoipa-gen 6.0.1, uuid 1.29.3, webrtc 0.21.4, wreq 6.0.0-rc.31,
   wreq-proto 0.2.6, wreq-rt 0.2.2-rc.4, x509-parser 0.18.1, yasna 0.6.0,
   zerocopy 0.8.59, zeroize 1.9.0
 ------------------------------------------------------------------------------
@@ -272,7 +272,7 @@ Apache License
   indoc 2.0.8, inout 0.2.2, itertools 0.14.0, itoa 1.0.18, lazy_static 1.5.1,
   libc 0.2.192, linux-raw-sys 0.12.1, litrs 1.0.0, lock_api 0.4.14, log
   0.4.34, md-5 0.11.0, mime 0.3.17, minimal-lexical 0.2.1, miniz_oxide 0.9.1,
-  nostd-multipart 0.1.1, num-bigint 0.4.8, num-conv 0.2.2, num-integer 0.1.47,
+  nostd-multipart 0.1.2, num-bigint 0.4.8, num-conv 0.2.2, num-integer 0.1.47,
   num-traits 0.2.19, oid-registry 0.8.1, once_cell 1.21.4, parking 2.2.1,
   parking_lot 0.12.5, parking_lot_core 0.9.12, pastey 0.2.3, percent-encoding
   2.3.2, pin-project-lite 0.2.17, proc-macro2 1.0.107, quinn-udp 0.6.3, quote
@@ -294,7 +294,7 @@ Apache License
   0.3.55, time-core 0.1.9, time-macros 0.2.32, tungstenite 0.29.0, unicase
   2.10.0, unicode-ident 1.0.26, unicode-segmentation 1.13.3, unicode-truncate
   2.0.1, unicode-width 0.2.3, url 2.5.9, utf8_iter 1.0.4, utf8parse 0.2.2,
-  utoipa 6.0.0, utoipa-axum 0.3.0, utoipa-gen 6.0.1, uuid 1.26.1, webrtc
+  utoipa 6.0.0, utoipa-axum 0.3.0, utoipa-gen 6.0.1, uuid 1.29.3, webrtc
   0.21.4, x509-parser 0.18.1, yasna 0.6.0, zeroize 1.9.0
 ------------------------------------------------------------------------------
 
