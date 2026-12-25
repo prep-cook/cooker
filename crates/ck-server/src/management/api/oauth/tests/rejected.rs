@@ -256,17 +256,14 @@ fn builtin_login_render_errors_distinguish_rejection_from_retryable_effects() {
     }
 }
 
-#[tokio::test]
-async fn terminal_builtin_login_captured_source_replaced_by_grant_does_not_block_writers() {
-    let (root, state, db) = sqlite_state("terminal-source");
-    let path = db.auth_dir().join("codex.json");
-    db.save(&path, br#"{"type":"codex","access_token":"D0"}"#).unwrap();
-    state.publish((*state.rt.config()).clone(), None);
+/// Fails a login save whose writer hits retryable hydration I/O after its sources were
+/// captured, and returns how often the writer has run.
+async fn fail_captured_save(state: &Arc<Management>) -> Arc<std::sync::atomic::AtomicUsize> {
     state.oauth.register("captured", "codex");
     let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed = attempts.clone();
     let outcome = save_if_pending(
-        &state,
+        state,
         "captured",
         "codex",
         (),
@@ -286,9 +283,12 @@ async fn terminal_builtin_login_captured_source_replaced_by_grant_does_not_block
     )
     .await;
     assert!(matches!(outcome, Outcome::Failed(_)));
-    settle(&state, "captured", outcome).await;
-    let old = state.rt.store().get("codex.json").unwrap();
-    assert!(state.rt.store().tokens_rejected(&old));
+    settle(state, "captured", outcome).await;
+    attempts
+}
+
+/// A local upstream that answers 418 and records each request's `authorization`.
+async fn recording_upstream() -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let sent = Arc::new(Mutex::new(Vec::new()));
@@ -304,6 +304,47 @@ async fn terminal_builtin_login_captured_source_replaced_by_grant_does_not_block
         }
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, sent, server)
+}
+
+/// A non-streaming `gpt-5` Responses request from no particular caller.
+fn codex_request() -> ck_provider::exec::ExecRequest {
+    let body = bytes::Bytes::from_static(br#"{"model":"gpt-5","input":"private local mock"}"#);
+    ck_provider::exec::ExecRequest {
+        operation: ck_provider::exec::Operation::Generate,
+        source_format: ck_provider::format::Format::OpenAIResponse,
+        response_format: ck_provider::format::Format::OpenAIResponse,
+        requested_model: "gpt-5".into(),
+        model: "gpt-5".into(),
+        original_body: body.clone(),
+        body,
+        stream: false,
+        alt: None,
+        session: None,
+        execution_session: None,
+        derived_session: None,
+        headers: axum::http::HeaderMap::new(),
+        resolved_model: None,
+        usage: Default::default(),
+        request_path: String::new(),
+        caller: ck_provider::exec::Caller {
+            principal: String::new(),
+            source: "authorization",
+            provider: String::new(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn terminal_builtin_login_captured_source_replaced_by_grant_does_not_block_writers() {
+    let (root, state, db) = sqlite_state("terminal-source");
+    let path = db.auth_dir().join("codex.json");
+    db.save(&path, br#"{"type":"codex","access_token":"D0"}"#).unwrap();
+    state.publish((*state.rt.config()).clone(), None);
+    let attempts = fail_captured_save(&state).await;
+    let old = state.rt.store().get("codex.json").unwrap();
+    assert!(state.rt.store().tokens_rejected(&old));
+    let (base, sent, server) = recording_upstream().await;
     let d1 = serde_json::to_vec(&serde_json::json!({
         "type":"codex","access_token":"D1","opaque":"competing-SIWC","base_url":base
     }))
@@ -335,31 +376,7 @@ async fn terminal_builtin_login_captured_source_replaced_by_grant_does_not_block
     local.attributes.insert("base_url".into(), base.clone());
     local.attributes.insert("proxy_url".into(), "direct".into());
     assert!(base.starts_with("http://127.0.0.1:"));
-    let body = bytes::Bytes::from_static(br#"{"model":"gpt-5","input":"private local mock"}"#);
-    let request = ck_provider::exec::ExecRequest {
-        operation: ck_provider::exec::Operation::Generate,
-        source_format: ck_provider::format::Format::OpenAIResponse,
-        response_format: ck_provider::format::Format::OpenAIResponse,
-        requested_model: "gpt-5".into(),
-        model: "gpt-5".into(),
-        original_body: body.clone(),
-        body,
-        stream: false,
-        alt: None,
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        headers: axum::http::HeaderMap::new(),
-        resolved_model: None,
-        usage: Default::default(),
-        request_path: String::new(),
-        caller: ck_provider::exec::Caller {
-            principal: String::new(),
-            source: "authorization",
-            provider: String::new(),
-        },
-    };
-    let dispatch = state.rt.executors.codex.execute(&local, request, &cfg).await;
+    let dispatch = state.rt.executors.codex.execute(&local, codex_request(), &cfg).await;
     match dispatch {
         Err(error) => assert_eq!(
             error.status,

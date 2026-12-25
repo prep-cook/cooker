@@ -4,6 +4,7 @@ use std::sync::Arc;
 use ck_provider::login_store::{LoginSave, save_login};
 use serde_json::Value;
 
+use super::super::sessions::Callback;
 use super::super::{
     Management, Outcome, admit_grant_work, login_client, next_callback, random_state, save_if_pending, settle,
     spawn_login, start_failed, start_forwarder,
@@ -13,9 +14,7 @@ use super::{AdminError, StartedSignIn};
 /// Go `RequestAntigravityToken`: reuse the CLI exchange and storage, but unlike
 /// `CompleteAntigravityOAuth`, a project discovery failure does not fail the login.
 pub(super) async fn start_antigravity(state: Arc<Management>, webui: bool) -> Result<StartedSignIn, AdminError> {
-    use ck_provider::antigravity_auth::{
-        DEFAULT_CALLBACK_PORT, OAuth, auth_url, build_auth, redirect_uri, write_login,
-    };
+    use ck_provider::antigravity_auth::{DEFAULT_CALLBACK_PORT, auth_url, redirect_uri};
     let Some(sid) = random_state() else {
         return Err(start_failed(&state, "failed to generate state parameter"));
     };
@@ -35,63 +34,65 @@ pub(super) async fn start_antigravity(state: Arc<Management>, webui: bool) -> Re
     let forwarder = forwarder.map(|listener| (DEFAULT_CALLBACK_PORT, listener));
     spawn_login(&state, &sid, "antigravity", forwarder, async move {
         if let Some(cb) = next_callback(&worker, &flow, "antigravity").await {
-            let outcome = async {
-                if !cb.error.is_empty() {
-                    return Outcome::Failed("Authentication failed".into());
-                }
-                if !cb.state.is_empty() && cb.state != flow {
-                    return Outcome::Failed("Authentication failed: state mismatch".into());
-                }
-                if cb.code.is_empty() {
-                    return Outcome::Failed("Authentication failed: code not found".into());
-                }
-                if !admit_grant_work(&worker).await {
-                    return Outcome::Failed("credential recovery required".into());
-                }
-                let client = login_client(&worker);
-                let oauth = match &worker.login_base {
-                    Some(base) => OAuth::with_endpoints(
-                        client,
-                        &format!("{base}/token"),
-                        &format!("{base}/oauth2/v2/userinfo?alt=json"),
-                        base,
-                        base,
-                    ),
-                    None => OAuth::new(client),
-                };
-                let tokens = match oauth.exchange_code(&cb.code, &redirect).await {
-                    Ok(tokens) if !tokens.access_token.trim().is_empty() => tokens,
-                    _ => return Outcome::Failed("Failed to exchange token".into()),
-                };
-                let access = tokens.access_token.trim();
-                let email = match oauth.user_info(access).await {
-                    Ok(email) if !email.trim().is_empty() => email,
-                    _ => return Outcome::Failed("Failed to fetch user info".into()),
-                };
-                let project = oauth.project_id(access).await.unwrap_or_else(|_| {
-                    // Upstream bodies can contain credentials; do not log the cause.
-                    tracing::warn!("antigravity: failed to fetch project ID during management login");
-                    String::new()
-                });
-                let record = build_auth(&tokens, &email, &project, chrono::Utc::now());
-                let write =
-                    |dir: PathBuf, (name, metadata): (String, serde_json::Map<String, Value>), save: LoginSave| {
-                        let path = dir.join(&name);
-                        save_login(Some(&save), &[path], || write_login(&dir, &name, &metadata))
-                    };
-                save_if_pending(
-                    &worker,
-                    &flow,
-                    "antigravity",
-                    record,
-                    write,
-                    "Failed to save token to file",
-                )
-                .await
-            }
-            .await;
+            let outcome = finish_antigravity(&worker, &flow, cb, &redirect).await;
             settle(&worker, &flow, outcome).await;
         }
     });
     Ok(StartedSignIn::new(id, "antigravity", "browser", url))
+}
+
+/// The callback's code exchanged for tokens, the account looked up and its credential saved.
+async fn finish_antigravity(worker: &Arc<Management>, flow: &str, cb: Callback, redirect: &str) -> Outcome {
+    use ck_provider::antigravity_auth::{OAuth, build_auth, write_login};
+    if !cb.error.is_empty() {
+        return Outcome::Failed("Authentication failed".into());
+    }
+    if !cb.state.is_empty() && cb.state != flow {
+        return Outcome::Failed("Authentication failed: state mismatch".into());
+    }
+    if cb.code.is_empty() {
+        return Outcome::Failed("Authentication failed: code not found".into());
+    }
+    if !admit_grant_work(worker).await {
+        return Outcome::Failed("credential recovery required".into());
+    }
+    let client = login_client(worker);
+    let oauth = match &worker.login_base {
+        Some(base) => OAuth::with_endpoints(
+            client,
+            &format!("{base}/token"),
+            &format!("{base}/oauth2/v2/userinfo?alt=json"),
+            base,
+            base,
+        ),
+        None => OAuth::new(client),
+    };
+    let tokens = match oauth.exchange_code(&cb.code, redirect).await {
+        Ok(tokens) if !tokens.access_token.trim().is_empty() => tokens,
+        _ => return Outcome::Failed("Failed to exchange token".into()),
+    };
+    let access = tokens.access_token.trim();
+    let email = match oauth.user_info(access).await {
+        Ok(email) if !email.trim().is_empty() => email,
+        _ => return Outcome::Failed("Failed to fetch user info".into()),
+    };
+    let project = oauth.project_id(access).await.unwrap_or_else(|_| {
+        // Upstream bodies can contain credentials; do not log the cause.
+        tracing::warn!("antigravity: failed to fetch project ID during management login");
+        String::new()
+    });
+    let record = build_auth(&tokens, &email, &project, chrono::Utc::now());
+    let write = |dir: PathBuf, (name, metadata): (String, serde_json::Map<String, Value>), save: LoginSave| {
+        let path = dir.join(&name);
+        save_login(Some(&save), &[path], || write_login(&dir, &name, &metadata))
+    };
+    save_if_pending(
+        worker,
+        flow,
+        "antigravity",
+        record,
+        write,
+        "Failed to save token to file",
+    )
+    .await
 }

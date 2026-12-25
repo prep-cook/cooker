@@ -1,14 +1,17 @@
 //! Saving a finished sign-in's credential and settling its session.
 
 use ck_config::gostr::GoStr;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use ck_provider::login_store::LoginSave;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::Management;
 use crate::store::config_store;
+use crate::store::credential_store::CredentialDb;
 
 /// How a login ended, for the session (Go's `SetOAuthSessionError` texts).
 pub(super) enum Outcome {
@@ -19,8 +22,6 @@ pub(super) enum Outcome {
     Failed(String),
 }
 
-/// Saves through `write` only while the session is still pending (Go
-/// `guardOAuthSessionPendingForSave`), then resyncs credentials.
 struct PrivateLoginRender(PathBuf);
 impl PrivateLoginRender {
     fn new() -> anyhow::Result<Self> {
@@ -68,8 +69,14 @@ pub(crate) fn login_render_error(error: String) -> anyhow::Error {
     }
 }
 
-type LoginRenderer =
-    dyn Fn(&crate::store::config_store::State) -> anyhow::Result<Vec<(PathBuf, Option<Vec<u8>>)>> + Send + Sync;
+/// The complete bytes of one render, by destination; `None` removes the file.
+type Documents = Vec<(PathBuf, Option<Vec<u8>>)>;
+/// The hashes of the sources a held login was first rendered from.
+type Sources = Arc<Mutex<Option<BTreeMap<PathBuf, Option<[u8; 32]>>>>>;
+/// The stored names a render wrote over, with the hash each had.
+type Destinations = Arc<Mutex<BTreeMap<String, [u8; 32]>>>;
+
+type LoginRenderer = dyn Fn(&crate::store::config_store::State) -> anyhow::Result<Documents> + Send + Sync;
 
 /// The returned provider value stays captured here until complete bytes reach the
 /// pending candidate. Cache repair and legacy merge failures can then be retried
@@ -80,7 +87,7 @@ pub(crate) struct HeldLogin {
     _session: Arc<()>,
     pub(crate) provider: String,
     render: Box<LoginRenderer>,
-    destinations: Arc<Mutex<std::collections::BTreeMap<String, [u8; 32]>>>,
+    destinations: Destinations,
     rejected: Box<dyn Fn() + Send + Sync>,
 }
 impl HeldLogin {
@@ -106,6 +113,8 @@ impl HeldLogin {
     }
 }
 
+/// Saves through `write` only while the session is still pending (Go
+/// `guardOAuthSessionPendingForSave`), then resyncs credentials.
 pub(super) async fn save_if_pending<T: Clone + Send + Sync + 'static>(
     state: &Arc<Management>,
     sid: &str,
@@ -120,133 +129,180 @@ pub(super) async fn save_if_pending<T: Clone + Send + Sync + 'static>(
         return Outcome::Cancelled;
     };
     let backend = state.rt.store().credential_backend();
-    let expected = Arc::new(Mutex::new(None));
-    let db = Arc::downgrade(&backend);
-    let owner = Arc::downgrade(state);
-    let destinations = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
-    let resolved = destinations.clone();
-    let rejected = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let rejection = rejected.clone();
-    let sid = sid.to_owned();
-    let save_error = save_error.to_owned();
-    let failure = save_error.clone();
-    let reporter = owner.clone();
+    let destinations = Destinations::default();
+    let rejected = Arc::new(AtomicBool::new(false));
     let held = HeldLogin {
-        backend: db.clone(),
+        backend: Arc::downgrade(&backend),
         _session: session,
         provider: provider.to_owned(),
+        render: login_renderer(state, &backend, destinations.clone(), value, write),
         destinations,
-        rejected: Box::new(move || {
-            rejection.store(true, std::sync::atomic::Ordering::SeqCst);
-            if let Some(owner) = reporter.upgrade() {
-                owner.oauth.set_error(&sid, &failure);
-            }
-        }),
-        render: Box::new(move |current| {
-            let output = Arc::new(Mutex::new(None));
-            let result = output.clone();
-            let render_error = Arc::new(Mutex::new(None));
-            let captured_error = render_error.clone();
-            let resolved = resolved.clone();
-            let db = db.clone();
-            let expected = expected.clone();
-            let current = current.clone();
-            {
-                let mut captured = expected.lock().unwrap_or_else(PoisonError::into_inner);
-                if captured.is_none() {
-                    *captured = Some(
-                        db.upgrade()
-                            .ok_or_else(|| anyhow::Error::new(LoginRejected))?
-                            .login_sources(&current)?,
-                    );
-                }
-            }
-            let render_dir = PrivateLoginRender::new()?;
-            db.upgrade()
-                .ok_or_else(|| anyhow::Error::new(LoginRejected))?
-                .hydrate_login_render(&current, &render_dir.0)?;
-            let save: LoginSave = Arc::new(move |paths, write| {
-                let db = db.upgrade().ok_or("login owner stopped")?;
-                let documents = db
-                    .render_login(
-                        &current,
-                        paths,
-                        &mut expected.lock().unwrap_or_else(PoisonError::into_inner),
-                        &mut resolved.lock().unwrap_or_else(PoisonError::into_inner),
-                        write,
-                    )
-                    .map_err(|error| {
-                        let message = format!("{error:#}");
-                        *captured_error.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
-                        message
-                    })?;
-                *result.lock().unwrap_or_else(PoisonError::into_inner) = Some(documents);
-                Ok(())
-            });
-            assert!(!owner.upgrade().is_some_and(|s| s.login_panic), "injected login panic");
-            if let Err(error) = write(render_dir.0.clone(), value.clone(), save) {
-                return Err(render_error
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take()
-                    .unwrap_or_else(|| login_render_error(error)));
-            }
-            let documents = output
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take()
-                .ok_or_else(|| anyhow::Error::new(LoginRejected))?;
-            Ok(documents)
-        }),
+        rejected: report_rejection(state, sid, save_error, rejected.clone()),
     };
     // Transfer ownership before locks, hydration or provider merge/write effects.
     state.config_store().hold_login(held);
-    let saved = async {
-        let (worker, admitted) = (state.clone(), backend.clone());
-        let admission = save_blocking(state, move || {
-            let admission = {
-                let _disk = worker.disk.lock().unwrap_or_else(PoisonError::into_inner);
-                admitted.admit_work()
-            };
-            anyhow::ensure!(!rejected.load(std::sync::atomic::Ordering::SeqCst), LoginRejected);
-            Ok(admission)
-        })
-        .await?;
-        // The result committed at admission, so the cache repair never gives up on a busy
-        // document: it waits for that lock alone, off `disk` and the store, so the refresh
-        // holding it can commit, then repairs again. Shutdown stops the wait; the stored
-        // credential stays, and `CredentialDb::initialize` restores every cache file at
-        // the next start.
-        loop {
-            let (worker, repairing) = (state.clone(), backend.clone());
-            let busy = save_blocking(state, move || {
-                let _disk = worker.disk.lock().unwrap_or_else(PoisonError::into_inner);
-                repairing.repair_cache()
-            })
-            .await?;
-            let Some(busy) = busy else { break };
-            #[cfg(test)]
-            crate::testing::installation_effects::run(
-                &busy,
-                crate::testing::installation_effects::Stage::LoginRepairBusy,
-            )?;
-            tokio::select! {
-                biased;
-                _ = state.stopping.cancelled() => break,
-                lock = state.rt.lock_codex_file(&busy) => {
-                    let lock = lock.map_err(anyhow::Error::msg)?;
-                    ck_provider::codex_siwc_bind::unlock(&lock).map_err(anyhow::Error::msg)?;
-                }
-            }
-        }
-        admission?;
-        state.credential_changes.notify_one();
-        Ok::<_, anyhow::Error>(())
-    };
-    match saved.await {
+    match store_held_login(state, backend, rejected).await {
         Ok(()) => Outcome::Saved(saving),
         Err(_) => Outcome::Failed(save_error.to_owned()),
     }
+}
+
+/// What a held login runs when the store refuses it: it marks `rejected`, which stops
+/// the save, and puts `message` on the session.
+fn report_rejection(
+    state: &Arc<Management>,
+    sid: &str,
+    message: &str,
+    rejected: Arc<AtomicBool>,
+) -> Box<dyn Fn() + Send + Sync> {
+    let reporter = Arc::downgrade(state);
+    let sid = sid.to_owned();
+    let message = message.to_owned();
+    Box::new(move || {
+        rejected.store(true, Ordering::SeqCst);
+        if let Some(owner) = reporter.upgrade() {
+            owner.oauth.set_error(&sid, &message);
+        }
+    })
+}
+
+/// Renders the provider's result over the current documents in a private directory,
+/// as often as the store asks.
+fn login_renderer<T: Clone + Send + Sync + 'static>(
+    state: &Arc<Management>,
+    backend: &Arc<CredentialDb>,
+    resolved: Destinations,
+    value: T,
+    write: impl Fn(PathBuf, T, LoginSave) -> Result<PathBuf, String> + Send + Sync + 'static,
+) -> Box<LoginRenderer> {
+    let owner = Arc::downgrade(state);
+    let db = Arc::downgrade(backend);
+    let expected = Sources::default();
+    Box::new(move |current| {
+        let output = Arc::new(Mutex::new(None));
+        let render_error = Arc::new(Mutex::new(None));
+        let current = current.clone();
+        capture_sources(&db, &current, &expected)?;
+        let render_dir = PrivateLoginRender::new()?;
+        db.upgrade()
+            .ok_or_else(|| anyhow::Error::new(LoginRejected))?
+            .hydrate_login_render(&current, &render_dir.0)?;
+        let save = capturing_save(
+            db.clone(),
+            current,
+            expected.clone(),
+            resolved.clone(),
+            output.clone(),
+            render_error.clone(),
+        );
+        assert!(!owner.upgrade().is_some_and(|s| s.login_panic), "injected login panic");
+        if let Err(error) = write(render_dir.0.clone(), value.clone(), save) {
+            return Err(render_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .unwrap_or_else(|| login_render_error(error)));
+        }
+        let documents = output
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or_else(|| anyhow::Error::new(LoginRejected))?;
+        Ok(documents)
+    })
+}
+
+/// Records the sources of the first render, which every later one is held to.
+fn capture_sources(db: &Weak<CredentialDb>, current: &config_store::State, expected: &Sources) -> anyhow::Result<()> {
+    let mut captured = expected.lock().unwrap_or_else(PoisonError::into_inner);
+    if captured.is_none() {
+        *captured = Some(
+            db.upgrade()
+                .ok_or_else(|| anyhow::Error::new(LoginRejected))?
+                .login_sources(current)?,
+        );
+    }
+    Ok(())
+}
+
+/// The [`LoginSave`] of one render: the store runs the provider's writer, and the
+/// written bytes land in `output`, a refusal in `render_error`.
+fn capturing_save(
+    db: Weak<CredentialDb>,
+    current: config_store::State,
+    expected: Sources,
+    resolved: Destinations,
+    output: Arc<Mutex<Option<Documents>>>,
+    render_error: Arc<Mutex<Option<anyhow::Error>>>,
+) -> LoginSave {
+    Arc::new(move |paths, write| {
+        let db = db.upgrade().ok_or("login owner stopped")?;
+        let documents = db
+            .render_login(
+                &current,
+                paths,
+                &mut expected.lock().unwrap_or_else(PoisonError::into_inner),
+                &mut resolved.lock().unwrap_or_else(PoisonError::into_inner),
+                write,
+            )
+            .map_err(|error| {
+                let message = format!("{error:#}");
+                *render_error.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+                message
+            })?;
+        *output.lock().unwrap_or_else(PoisonError::into_inner) = Some(documents);
+        Ok(())
+    })
+}
+
+/// Commits the held login, then rewrites the cache files from the stored credentials.
+async fn store_held_login(
+    state: &Arc<Management>,
+    backend: Arc<CredentialDb>,
+    rejected: Arc<AtomicBool>,
+) -> anyhow::Result<()> {
+    let (worker, admitted) = (state.clone(), backend.clone());
+    let admission = save_blocking(state, move || {
+        let admission = {
+            let _disk = worker.disk.lock().unwrap_or_else(PoisonError::into_inner);
+            admitted.admit_work()
+        };
+        anyhow::ensure!(!rejected.load(Ordering::SeqCst), LoginRejected);
+        Ok(admission)
+    })
+    .await?;
+    repair_login_cache(state, &backend).await?;
+    admission?;
+    state.credential_changes.notify_one();
+    Ok(())
+}
+
+/// The result committed at admission, so the cache repair never gives up on a busy
+/// document: it waits for that lock alone, off `disk` and the store, so the refresh
+/// holding it can commit, then repairs again. Shutdown stops the wait; the stored
+/// credential stays, and `CredentialDb::initialize` restores every cache file at
+/// the next start.
+async fn repair_login_cache(state: &Arc<Management>, backend: &Arc<CredentialDb>) -> anyhow::Result<()> {
+    loop {
+        let (worker, repairing) = (state.clone(), backend.clone());
+        let busy = save_blocking(state, move || {
+            let _disk = worker.disk.lock().unwrap_or_else(PoisonError::into_inner);
+            repairing.repair_cache()
+        })
+        .await?;
+        let Some(busy) = busy else { break };
+        #[cfg(test)]
+        crate::testing::installation_effects::run(&busy, crate::testing::installation_effects::Stage::LoginRepairBusy)?;
+        tokio::select! {
+            biased;
+            _ = state.stopping.cancelled() => break,
+            lock = state.rt.lock_codex_file(&busy) => {
+                let lock = lock.map_err(anyhow::Error::msg)?;
+                ck_provider::codex_siwc_bind::unlock(&lock).map_err(anyhow::Error::msg)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Runs one step of a login save on the blocking pool, where `disk` may be taken.

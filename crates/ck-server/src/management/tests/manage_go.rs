@@ -122,6 +122,8 @@ mod echo;
 mod moved;
 #[path = "manage_go/probes.rs"]
 mod probes;
+#[path = "manage_go/replay.rs"]
+mod replay;
 #[path = "manage_go/routes.rs"]
 mod routes;
 #[path = "manage_go/synthesizers.rs"]

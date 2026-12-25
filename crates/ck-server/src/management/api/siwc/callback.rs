@@ -7,7 +7,7 @@ use ck_provider::codex_siwc::REDIRECT_URI;
 
 use super::auth_files::Query;
 use super::commit::{commit, fail_session};
-use super::{CallbackRequest, Management, Refused};
+use super::{CallbackRequest, Flow, Management, Refused};
 
 /// The scheme, host and path of an already-parsed callback URL, as Go compares them,
 /// or `None` when it carries user info.
@@ -33,74 +33,16 @@ pub(in super::super) fn callback(
     req: &CallbackRequest,
     query: Option<&Query>,
 ) -> Option<Result<(), Refused>> {
-    let invalid = |message| Some(Err(Refused::Invalid(message)));
-    let two_answers = || Some(Err(Refused::Unknown));
-    let mut sid = req.state.trim().to_owned();
-    let redirect_raw = req.redirect_url.trim();
-    let mut redirect = None;
-    if !redirect_raw.is_empty() {
-        if ck_config::go_url::parse(redirect_raw).is_none() {
-            return invalid("invalid redirect_url");
-        }
-        let q = Query::parse(Some(
-            redirect_raw
-                .split('#')
-                .next()
-                .and_then(|u| u.split_once('?'))
-                .map(|(_, q)| q.to_owned())
-                .unwrap_or_default(),
-        ));
-        if !super::oauth::agree(&mut sid, q.first("state")) {
-            return two_answers();
-        }
-        redirect = Some(q);
-    }
+    let (sid, redirect) = match addressed_state(req) {
+        Ok(addressed) => addressed,
+        Err(refused) => return Some(Err(refused)),
+    };
     // One that has ended or has its answer is refused as any other state is.
     let flow = state.oauth.siwc(&sid).filter(|_| state.oauth.waits(&sid))?;
-    let (mut code, mut client_id, mut error) = (
-        req.code.trim().to_owned(),
-        req.client_id.trim().to_owned(),
-        req.error.trim().to_owned(),
-    );
-    if let Some(q) = &redirect
-        && !(super::oauth::agree(&mut code, q.first("code"))
-            && super::oauth::agree(&mut client_id, q.first("client_id"))
-            && super::oauth::agree(&mut error, q.first("error")))
-    {
-        return two_answers();
-    }
-    let conflicting = || invalid("conflicting callback parameters");
-    if let Some(q) = query
-        && ["provider", "state", "code", "client_id", "error"]
-            .iter()
-            .any(|k| q.all(k).len() > 1)
-    {
-        return conflicting();
-    }
-    let provider = req.provider.trim();
-    if !provider.is_empty() && super::oauth::normalize_callback_provider(provider).as_deref() != Some("codex") {
-        return invalid("provider does not match state");
-    }
-    if let Some(q) = &redirect {
-        let expected = Some((
-            "http".to_owned(),
-            "127.0.0.1:1455".to_owned(),
-            "/auth/callback".to_owned(),
-        ));
-        let fragment = redirect_raw.split_once('#').is_some_and(|(_, f)| !f.is_empty());
-        if fragment || callback_target(redirect_raw) != expected {
-            return invalid("unexpected SIWC callback URL");
-        }
-        if ["state", "code", "client_id", "error"]
-            .iter()
-            .any(|k| q.all(k).len() > 1)
-        {
-            return conflicting();
-        }
-    }
-    if error.is_empty() && (code.is_empty() || client_id.is_empty()) {
-        return invalid("SIWC callback requires code and client_id");
-    }
+    let (code, client_id, error) = match grant_answer(req, query, redirect.as_ref()) {
+        Ok(answer) => answer,
+        Err(refused) => return Some(Err(refused)),
+    };
     if !state.oauth.begin_siwc(&sid, &flow) {
         return Some(Err(Refused::Ended(
             "SIWC session is no longer accepting callbacks".into(),
@@ -111,71 +53,166 @@ pub(in super::super) fn callback(
         fail_session(state, &sid, &flow, "SIWC authorization was denied or failed");
         return Some(Ok(()));
     }
+    spawn_exchange(state, sid, &flow, code, client_id);
+    Some(Ok(()))
+}
+
+/// The state the callback answers, which its body and `redirect_url` must agree on,
+/// and the query of that URL.
+fn addressed_state(req: &CallbackRequest) -> Result<(String, Option<Query>), Refused> {
+    let mut sid = req.state.trim().to_owned();
+    let redirect_raw = req.redirect_url.trim();
+    if redirect_raw.is_empty() {
+        return Ok((sid, None));
+    }
+    if ck_config::go_url::parse(redirect_raw).is_none() {
+        return Err(Refused::Invalid("invalid redirect_url"));
+    }
+    let q = Query::parse(Some(
+        redirect_raw
+            .split('#')
+            .next()
+            .and_then(|u| u.split_once('?'))
+            .map(|(_, q)| q.to_owned())
+            .unwrap_or_default(),
+    ));
+    if !super::oauth::agree(&mut sid, q.first("state")) {
+        return Err(Refused::Unknown);
+    }
+    Ok((sid, Some(q)))
+}
+
+/// The code, client id and error the callback carries, once its body, `redirect_url`
+/// and `query` form one well-formed answer.
+fn grant_answer(
+    req: &CallbackRequest,
+    query: Option<&Query>,
+    redirect: Option<&Query>,
+) -> Result<(String, String, String), Refused> {
+    let (mut code, mut client_id, mut error) = (
+        req.code.trim().to_owned(),
+        req.client_id.trim().to_owned(),
+        req.error.trim().to_owned(),
+    );
+    if let Some(q) = redirect
+        && !(super::oauth::agree(&mut code, q.first("code"))
+            && super::oauth::agree(&mut client_id, q.first("client_id"))
+            && super::oauth::agree(&mut error, q.first("error")))
+    {
+        return Err(Refused::Unknown);
+    }
+    let conflicting = Refused::Invalid("conflicting callback parameters");
+    if let Some(q) = query
+        && ["provider", "state", "code", "client_id", "error"]
+            .iter()
+            .any(|k| q.all(k).len() > 1)
+    {
+        return Err(conflicting);
+    }
+    let provider = req.provider.trim();
+    if !provider.is_empty() && super::oauth::normalize_callback_provider(provider).as_deref() != Some("codex") {
+        return Err(Refused::Invalid("provider does not match state"));
+    }
+    if let Some(q) = redirect {
+        let expected = Some((
+            "http".to_owned(),
+            "127.0.0.1:1455".to_owned(),
+            "/auth/callback".to_owned(),
+        ));
+        let redirect_raw = req.redirect_url.trim();
+        let fragment = redirect_raw.split_once('#').is_some_and(|(_, f)| !f.is_empty());
+        if fragment || callback_target(redirect_raw) != expected {
+            return Err(Refused::Invalid("unexpected SIWC callback URL"));
+        }
+        if ["state", "code", "client_id", "error"]
+            .iter()
+            .any(|k| q.all(k).len() > 1)
+        {
+            return Err(conflicting);
+        }
+    }
+    if error.is_empty() && (code.is_empty() || client_id.is_empty()) {
+        return Err(Refused::Invalid("SIWC callback requires code and client_id"));
+    }
+    Ok((code, client_id, error))
+}
+
+/// Runs [`exchange`] among the server's tasks, where the flow can abort it; a panic
+/// in it fails the sign-in.
+fn spawn_exchange(state: &Arc<Management>, sid: String, flow: &Arc<Flow>, code: String, client_id: String) {
     let (worker, task_flow) = (state.clone(), flow.clone());
     let (guard, guard_sid, guard_flow) = (state.clone(), sid.clone(), flow.clone());
     // Logged in place of the state, which is a secret.
     let id = state.oauth.id_of(&sid);
-    let commit_id = id.clone();
-    let work = async move {
-        if !super::oauth::admit_grant_work(&worker).await {
-            return fail_session(&worker, &sid, &task_flow, "credential recovery required");
-        }
-        if !worker.oauth.siwc_is_pending(&sid, &task_flow) {
-            return;
-        }
-        let oauth = match &worker.login_base {
-            Some(base) => ck_provider::codex_oauth::CodexOAuth::new(super::oauth::login_client(&worker))
-                .with_siwc_token_url(&format!("{base}/api/accounts/oauth/token")),
-            None => ck_provider::codex_oauth::CodexOAuth::new(super::oauth::login_client(&worker)),
-        };
-        let exchange = oauth.exchange_siwc(
-            &code,
-            &client_id,
-            REDIRECT_URI,
-            &task_flow.device_id,
-            &task_flow.verifier,
-        );
-        // Past the deadline the session has expired: nothing to report.
-        let Ok(tokens) = tokio::time::timeout_at(task_flow.deadline.into(), exchange).await else {
-            return;
-        };
-        // The credential's preparation lock, which every outer token refresh holds from
-        // its read to its commit: the binding lands before or after a refresh, so it
-        // never makes a rotated outer token stale (Go keeps both through its mutation
-        // gate). Owned and moved into the commit, so a cancel that aborts this task while
-        // the commit runs does not release it.
-        let lock = worker.rt.store().prepare_lock(&task_flow.target_id);
-        let Ok(prepared) = tokio::time::timeout_at(task_flow.deadline.into(), lock.lock_owned()).await else {
-            return;
-        };
-        let tokens = tokens.ok();
-        let (waiting_sid, waiting_flow) = (sid.clone(), task_flow.clone());
-        let ended = super::auth_files::with_codex_lock(&worker, move |state, lock| {
-            let _prepared = &prepared;
-            // The commit runs on a blocking thread, outside the worker's panic catch.
-            let committed = catch_unwind(AssertUnwindSafe(|| {
-                commit(state, &sid, &task_flow, tokens.as_ref(), lock)
-            }));
-            committed.unwrap_or_else(|_| {
-                tracing::error!("codex SIWC commit panicked; sign-in {commit_id} failed");
-                fail_session(state, &sid, &task_flow, super::oauth::PANIC_MESSAGE);
-                Ok(())
-            })
-        })
-        .await;
-        // The wait for the file's lock failed; a claimed commit would keep the session.
-        if ended.is_err() {
-            let message = "Failed to save SIWC binding; the target may have changed";
-            fail_session(&worker, &waiting_sid, &waiting_flow, message);
-        }
-    };
+    let work = exchange(worker, sid, task_flow, code, client_id, id.clone());
     let task = state.work.spawn(async move {
         if super::oauth::panicked(&id, "codex SIWC", work).await {
             fail_session(&guard, &guard_sid, &guard_flow, super::oauth::PANIC_MESSAGE);
         }
     });
     *flow.exchange.lock().unwrap_or_else(PoisonError::into_inner) = Some(task.abort_handle());
-    Some(Ok(()))
+}
+
+/// Exchanges the code and commits the tokens to the bound credential.
+async fn exchange(
+    worker: Arc<Management>,
+    sid: String,
+    task_flow: Arc<Flow>,
+    code: String,
+    client_id: String,
+    commit_id: String,
+) {
+    if !super::oauth::admit_grant_work(&worker).await {
+        return fail_session(&worker, &sid, &task_flow, "credential recovery required");
+    }
+    if !worker.oauth.siwc_is_pending(&sid, &task_flow) {
+        return;
+    }
+    let oauth = match &worker.login_base {
+        Some(base) => ck_provider::codex_oauth::CodexOAuth::new(super::oauth::login_client(&worker))
+            .with_siwc_token_url(&format!("{base}/api/accounts/oauth/token")),
+        None => ck_provider::codex_oauth::CodexOAuth::new(super::oauth::login_client(&worker)),
+    };
+    let exchange = oauth.exchange_siwc(
+        &code,
+        &client_id,
+        REDIRECT_URI,
+        &task_flow.device_id,
+        &task_flow.verifier,
+    );
+    // Past the deadline the session has expired: nothing to report.
+    let Ok(tokens) = tokio::time::timeout_at(task_flow.deadline.into(), exchange).await else {
+        return;
+    };
+    // The credential's preparation lock, which every outer token refresh holds from
+    // its read to its commit: the binding lands before or after a refresh, so it
+    // never makes a rotated outer token stale (Go keeps both through its mutation
+    // gate). Owned and moved into the commit, so a cancel that aborts this task while
+    // the commit runs does not release it.
+    let lock = worker.rt.store().prepare_lock(&task_flow.target_id);
+    let Ok(prepared) = tokio::time::timeout_at(task_flow.deadline.into(), lock.lock_owned()).await else {
+        return;
+    };
+    let tokens = tokens.ok();
+    let (waiting_sid, waiting_flow) = (sid.clone(), task_flow.clone());
+    let ended = super::auth_files::with_codex_lock(&worker, move |state, lock| {
+        let _prepared = &prepared;
+        // The commit runs on a blocking thread, outside the worker's panic catch.
+        let committed = catch_unwind(AssertUnwindSafe(|| {
+            commit(state, &sid, &task_flow, tokens.as_ref(), lock)
+        }));
+        committed.unwrap_or_else(|_| {
+            tracing::error!("codex SIWC commit panicked; sign-in {commit_id} failed");
+            fail_session(state, &sid, &task_flow, super::oauth::PANIC_MESSAGE);
+            Ok(())
+        })
+    })
+    .await;
+    // The wait for the file's lock failed; a claimed commit would keep the session.
+    if ended.is_err() {
+        let message = "Failed to save SIWC binding; the target may have changed";
+        fail_session(&worker, &waiting_sid, &waiting_flow, message);
+    }
 }
 
 #[cfg(test)]

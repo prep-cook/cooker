@@ -1,12 +1,9 @@
 //! Credential management, replayed step by step.
 
 use super::*;
-use ck_provider::claude::ClaudeExecutor;
-use ck_provider::executors::Executors;
 
-use crate::management::api::{Management, Options};
+use super::replay::Replay;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 const TIMES: &[&str] = &[
     "observed_at",
@@ -79,300 +76,227 @@ async fn go_credential_management_replay() {
         if matches!(name, "dashboard_probes" | "oauth_sessions") {
             continue;
         }
-        let log_files = scenario["log_files"].as_array();
-        let dir = std::env::temp_dir().join(format!("cooker-creds-{name}-{}", std::process::id()));
-        let root = dir.join("fixture-root");
-        let auth = root.join("auth");
-        std::fs::create_dir_all(&auth).unwrap();
-        for (file, body) in scenario["auth_files"].as_object().unwrap() {
-            std::fs::write(auth.join(file), body.as_str().unwrap()).unwrap();
-        }
-        let log_dir = root.join("logs");
-        for file in log_files.into_iter().flatten() {
-            std::fs::create_dir_all(&log_dir).unwrap();
-            put_log(&log_dir, file, false);
-        }
-        let yaml = scenario["yaml"]
-            .as_str()
-            .unwrap()
-            .replace("$HASH", &hash)
-            .replace("$AUTH", &auth.display().to_string());
-        let store = Arc::new(ConfigStore::memory_with(&crate::testing::without_auth_dir(&yaml)));
-        let mut cfg = store.load().unwrap().config;
-        cfg.auth_dir = auth.clone();
-        let scan = credentials::scan_auth_dir(&cfg);
-        let mut loaded = scan.credentials;
-        loaded.extend(credentials::from_config(&cfg));
-        let rt = crate::testing::management_runtime(
-            cfg.clone(),
-            loaded,
-            Executors {
-                claude: ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
-                codex: Default::default(),
-                devices: Default::default(),
-                openai: Default::default(),
-                google: Default::default(),
-            },
-        );
-        // As the binary records what it loaded.
-        rt.store()
-            .note_loaded(&rt.store().credential_backend().scan(&rt.config()).unwrap().read);
-        // Runtime-only credentials, registered as the `/v1/ws` relay does.
-        for id in scenario["runtime_auths"].as_array().into_iter().flatten() {
-            let id = id.as_str().unwrap();
-            assert!(rt.store().add_runtime(Credential::relay_session(id)));
-            // Go seeds a fileless auth's index from its ID.
-            let added = rt.store().get(id).unwrap();
-            assert_eq!(
-                json!(credentials::auth_index(&added)),
-                scenario["indexes"][id],
-                "{name}: auth_index"
-            );
-        }
-        let options = Options {
-            management_password: Some(String::new()),
-            log_dir: Some(log_dir.clone()),
-            // Go parsed log line timestamps in UTC: the generator runs with TZ=UTC.
-            log_zone: chrono::FixedOffset::east_opt(0),
-            ..Options::default()
-        };
-        // Empty retention of this scenario's own, so log downloads fall back to the recorded files.
-        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
-            .create(root.join("observations"))
-            .unwrap();
-        let retention = crate::observability::capture::dispatcher::Dispatcher::fixture(&root, &rt.config());
-        assert!(rt.observation.set(retention).is_ok());
-        let state = Management::with_options(rt.clone(), store.clone(), options);
-        let (base, server) = super::access::serve(state).await;
-        // index -> name, for each side.
-        let go_names: HashMap<String, String> = scenario["indexes"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(n, i)| (i.as_str().unwrap().to_owned(), n.clone()))
-            .collect();
-        let rust_name = |c: &ck_provider::credential::Credential| match &c.source {
-            Source::File(p) => p.file_name().unwrap().to_string_lossy().into_owned(),
-            Source::Config { .. } | Source::Runtime => c.id.clone(),
-        };
-        let mut rust_names: HashMap<String, String> = rt
-            .store()
-            .snapshot()
-            .iter()
-            .map(|c| (credentials::auth_index(c), rust_name(c)))
-            .collect();
-        // Go's generator keeps the last config credential it registered.
-        let cfg_id = rt
-            .store()
-            .snapshot()
-            .iter()
-            .rfind(|c| matches!(c.source, Source::Config { .. }))
-            .map(|c| c.id.clone())
-            .unwrap_or_default();
-        let (echo_url, echo_server) = if scenario["echo"] == true {
-            let (url, handle) = echo::serve().await;
-            (url, Some(handle))
-        } else {
-            ("http://echo.invalid".to_owned(), None)
-        };
-        let resolve = |text: &str, names: &HashMap<String, String>| {
-            let mut text = text.replace("$ECHO", &echo_url).replace("$CFGID", &cfg_id);
-            for (index, name) in names {
-                text = text.replace(&format!("$INDEX({name})"), index);
-            }
-            text
-        };
-        let mut last_cursor = "no-cursor".to_owned();
+        let mut replay = Replay::start(scenario, &hash).await;
         for (i, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
             let at = format!("{name}[{i}] {} {}", step["method"], step["path"]);
             let step = &pin_pending_steps(step.clone(), name, i, &at);
-            if let Some(ms) = step["sleep_ms"].as_u64() {
-                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-            }
-            if let Some(file) = step.get("append_log") {
-                put_log(&log_dir, file, true);
-            }
-            let method: wreq::Method = step["method"].as_str().unwrap().parse().unwrap();
-            let req_path = resolve(step["path"].as_str().unwrap(), &rust_names).replace("$CURSOR", &last_cursor);
-            let sent = resolve(step["body"].as_str().unwrap_or_default(), &rust_names);
-            let moved = moved::Server { base: &base, rt: &rt };
-            let show = |answer: &Value, go: bool| {
-                let answer = answer.to_string();
-                let answer = answer.replace(&rt.config().auth_dir.display().to_string(), "/fixture-root/auth");
-                let names = if go { &go_names } else { &rust_names };
-                normalize(&serde_json::from_str(&answer).unwrap(), names)
-            };
-            let method_name = step["method"].as_str().unwrap();
-            if moved::send(&moved, (method_name, &req_path), sent.clone(), step, &at, show).await {
-                // Uploaded credentials get indexes on both sides.
-                for c in rt.store().snapshot().iter() {
-                    rust_names
-                        .entry(credentials::auth_index(c))
-                        .or_insert_with(|| rust_name(c));
-                }
-            } else {
-                let probe = step["path"] == "/requests/api-call";
-                let (method, url, moved) = super::admin_v0::target(method, &base, &req_path);
-                let mut req = client
-                    .request(method, url)
-                    .header("X-Test-Peer", "127.0.0.1:1")
-                    .bearer_auth("fake-secret")
-                    .body(recorded_body(probe, &sent));
-                if let Some(ct) = step["content_type"].as_str() {
-                    req = req.header("Content-Type", ct);
-                }
-                let res = req.send().await.unwrap();
-                let status = res.status().as_u16();
-                let headers: HashMap<String, String> = ["Content-Type", "Content-Disposition"]
-                    .iter()
-                    .filter_map(|h| Some((h.to_string(), res.headers().get(*h)?.to_str().ok()?.to_owned())))
-                    .collect();
-                let body = res
-                    .text()
-                    .await
-                    .unwrap()
-                    .replace(&rt.config().auth_dir.display().to_string(), "/fixture-root/auth")
-                    .replace(&root.display().to_string(), "/fixture-root")
-                    .replace(&echo_url, "$ECHO");
-                let mut body = super::admin_v0::recorded(moved && !probe && step["raw_response"].is_null(), body);
-                assert_eq!(status, step["status"], "{at}: {body}");
-                if probe && status >= 400 {
-                    body = as_go_error(&body, &step["response"], &at);
-                }
-                // New credentials (uploads) get indexes on both sides.
-                for c in rt.store().snapshot().iter() {
-                    rust_names
-                        .entry(credentials::auth_index(c))
-                        .or_insert_with(|| rust_name(c));
-                }
-                if let Some(raw) = step["raw_response"].as_str() {
-                    assert_eq!(body, raw, "{at}");
-                    let want = step["resp_headers"].as_object().unwrap();
-                    for (h, v) in want {
-                        // Go types `.log` from the host's MIME database; the fixture
-                        // host (Linux) maps it to text/x-log, macOS has no entry.
-                        if h == "Content-Type" && v == "text/x-log; charset=utf-8" && !cfg!(target_os = "linux") {
-                            continue;
-                        }
-                        assert_eq!(headers.get(h).map(String::as_str), v.as_str(), "{at}: header {h}");
-                    }
-                } else {
-                    let got: Value = serde_json::from_str(&body).unwrap();
-                    // gin's exact bytes wherever the values agree exactly; key order always.
-                    if let Some(raw) = step["raw_json"].as_str() {
-                        // `recent_requests` labels are the last twenty 10-minute windows of
-                        // the wall clock, so a response carrying them equals Go's recording
-                        // only when the test runs in the window it was recorded in
-                        // (api_call_and_usage[28], GET /observability/usage/api-keys, at
-                        // 06:18 UTC). They are compared normalized below, never as bytes.
-                        if got == step["response"] && !raw.contains(r#""recent_requests":"#) {
-                            assert_eq!(body, raw, "{at}: bytes");
-                            bytes_compared += 1;
-                        }
-                        let go_raw: Value = serde_json::from_str(raw).unwrap();
-                        same_key_order(&go_raw, &got, &at).unwrap();
-                    }
-                    if let Some(cursor) = got["next-cursor"].as_str().filter(|c| !c.is_empty()) {
-                        last_cursor = cursor.to_owned();
-                    }
-                    // Log routes compare exactly: sizes, mtimes and cursors are fixed.
-                    if req_path.starts_with("/observability/logs") {
-                        assert_eq!(got, step["response"], "{at}");
-                    }
-                    let mut want = normalize(&step["response"], &go_names);
-                    let mut got = normalize(&got, &rust_names);
-                    // api-call relays the upstream's own Date header.
-                    for v in [&mut want, &mut got] {
-                        if let Some(h) = v.get_mut("header").and_then(Value::as_object_mut) {
-                            h.remove("Date");
-                        }
-                    }
-                    if req_path == "/observability/usage/api-keys" {
-                        // Translate each Go identity to the corresponding live index;
-                        // comparing full maps detects swapped or missing counters.
-                        let live = rt.store().snapshot();
-                        for (provider, keys) in want.as_object_mut().unwrap() {
-                            let mut indexed = serde_json::Map::new();
-                            for (key, counters) in keys.as_object().unwrap() {
-                                let credential = live
-                                    .iter()
-                                    .find(|c| {
-                                        let attr =
-                                            |name: &str| c.attributes.get(name).map(String::as_str).unwrap_or_default();
-                                        let family = if attr("compat_name").is_empty() {
-                                            c.provider.as_str()
-                                        } else {
-                                            attr("compat_name")
-                                        };
-                                        family.eq_ignore_ascii_case(provider)
-                                            && format!("{}|{}", attr("base_url"), attr("api_key")) == *key
-                                    })
-                                    .unwrap_or_else(|| panic!("{at}: usage identity has no live credential"));
-                                assert!(
-                                    indexed
-                                        .insert(credentials::auth_index(credential), counters.clone())
-                                        .is_none()
-                                );
-                            }
-                            *keys = Value::Object(indexed);
-                        }
-                    }
-                    drop_later_models(&mut got);
-                    assert_eq!(got, want, "{at}");
-                }
-            }
-            // Canonical credential documents, read as Go's float64 JSON values.
-            let mut files = serde_json::Map::new();
-            for (path, data) in rt.store().credential_backend().documents().unwrap() {
-                let v = ck_provider::json::GoValue::parse_f64(&data)
-                    .and_then(|v| serde_json::from_slice::<Value>(&v.marshal()).ok())
-                    .unwrap_or_else(|| json!(format!("raw:{}", String::from_utf8_lossy(&data))));
-                files.insert(path.file_name().unwrap().to_string_lossy().into_owned(), v);
-            }
-            assert_eq!(
-                go_numbers(&Value::Object(files)),
-                go_numbers(&step["files"]),
-                "{at}: auth dir"
-            );
-            if let Some(want) = step.get("log_dir") {
-                let mut logs = serde_json::Map::new();
-                for entry in std::fs::read_dir(&log_dir).unwrap() {
-                    let entry = entry.unwrap();
-                    let text = std::fs::read_to_string(entry.path()).unwrap();
-                    logs.insert(entry.file_name().to_string_lossy().into_owned(), text.into());
-                }
-                assert_eq!(&Value::Object(logs), want, "{at}: log dir");
-            }
-            for (file, raw) in step["raw_files"].as_object().into_iter().flatten() {
-                let got = String::from_utf8(
-                    rt.store()
-                        .credential_backend()
-                        .read(&rt.config().auth_dir.join(file))
-                        .unwrap()
-                        .unwrap(),
-                )
-                .unwrap();
-                assert_eq!(Some(got.as_str()), raw.as_str(), "{at}: bytes of {file}");
-            }
-            // Config effects, compared through the credentials they synthesize.
-            let rust_config = serde_json::to_value(store.load().unwrap().config.document).unwrap();
-            assert_eq!(
-                config_credentials(&rust_config),
-                config_credentials(&step["config"]),
-                "{at}: config API keys"
-            );
+            replay.prepare(step).await;
+            bytes_compared += usize::from(replay_step(&mut replay, &client, step, &at).await);
+            assert_effects(&replay, step, &at);
             compared += 1;
         }
-        server.abort();
-        if let Some(echo) = echo_server {
-            echo.abort();
-        }
-        let _ = std::fs::remove_dir_all(&dir);
+        replay.stop();
     }
     assert_eq!(compared, 186);
     eprintln!("credentials: {bytes_compared} of {compared} steps compared byte for byte");
     // The requests of the credential routes are answered under /admin/v0: `moved` compares them.
     assert_eq!(bytes_compared, 42, "steps compared byte for byte");
+}
+
+/// Sends one recorded step and holds the answer to Go's; true when its bytes matched too.
+async fn replay_step(replay: &mut Replay, client: &wreq::Client, step: &Value, at: &str) -> bool {
+    let method: wreq::Method = step["method"].as_str().unwrap().parse().unwrap();
+    let req_path = replay
+        .resolve(step["path"].as_str().unwrap())
+        .replace("$CURSOR", &replay.last_cursor);
+    let sent = replay.resolve(step["body"].as_str().unwrap_or_default());
+    let moved = moved::Server {
+        base: &replay.base,
+        rt: &replay.rt,
+    };
+    let show = |answer: &Value, go: bool| {
+        let answer = answer.to_string();
+        let answer = answer.replace(&replay.rt.config().auth_dir.display().to_string(), "/fixture-root/auth");
+        let names = if go { &replay.go_names } else { &replay.rust_names };
+        normalize(&serde_json::from_str(&answer).unwrap(), names)
+    };
+    let method_name = step["method"].as_str().unwrap();
+    if moved::send(&moved, (method_name, &req_path), sent.clone(), step, at, show).await {
+        // Uploaded credentials get indexes on both sides.
+        replay.index_new();
+        return false;
+    }
+    let (headers, body) = send_recorded(replay, client, step, (method, &req_path), &sent, at).await;
+    // New credentials (uploads) get indexes on both sides.
+    replay.index_new();
+    match step["raw_response"].as_str() {
+        Some(raw) => {
+            assert_raw(&body, raw, &headers, step, at);
+            false
+        }
+        None => assert_answer(replay, &req_path, &body, step, at),
+    }
+}
+
+/// Sends a step under the path that answers it now, and returns the compared headers and
+/// the body in the recording's terms.
+async fn send_recorded(
+    replay: &Replay,
+    client: &wreq::Client,
+    step: &Value,
+    (method, req_path): (wreq::Method, &str),
+    sent: &str,
+    at: &str,
+) -> (HashMap<String, String>, String) {
+    let probe = step["path"] == "/requests/api-call";
+    let (method, url, moved) = super::admin_v0::target(method, &replay.base, req_path);
+    let mut req = client
+        .request(method, url)
+        .header("X-Test-Peer", "127.0.0.1:1")
+        .bearer_auth("fake-secret")
+        .body(recorded_body(probe, sent));
+    if let Some(ct) = step["content_type"].as_str() {
+        req = req.header("Content-Type", ct);
+    }
+    let res = req.send().await.unwrap();
+    let status = res.status().as_u16();
+    let headers: HashMap<String, String> = ["Content-Type", "Content-Disposition"]
+        .iter()
+        .filter_map(|h| Some((h.to_string(), res.headers().get(*h)?.to_str().ok()?.to_owned())))
+        .collect();
+    let body = res
+        .text()
+        .await
+        .unwrap()
+        .replace(&replay.rt.config().auth_dir.display().to_string(), "/fixture-root/auth")
+        .replace(&replay.root.display().to_string(), "/fixture-root")
+        .replace(&replay.echo_url, "$ECHO");
+    let mut body = super::admin_v0::recorded(moved && !probe && step["raw_response"].is_null(), body);
+    assert_eq!(status, step["status"], "{at}: {body}");
+    if probe && status >= 400 {
+        body = as_go_error(&body, &step["response"], at);
+    }
+    (headers, body)
+}
+
+/// A recorded non-JSON answer: its bytes and headers.
+fn assert_raw(body: &str, raw: &str, headers: &HashMap<String, String>, step: &Value, at: &str) {
+    assert_eq!(body, raw, "{at}");
+    let want = step["resp_headers"].as_object().unwrap();
+    for (h, v) in want {
+        // Go types `.log` from the host's MIME database; the fixture
+        // host (Linux) maps it to text/x-log, macOS has no entry.
+        if h == "Content-Type" && v == "text/x-log; charset=utf-8" && !cfg!(target_os = "linux") {
+            continue;
+        }
+        assert_eq!(headers.get(h).map(String::as_str), v.as_str(), "{at}: header {h}");
+    }
+}
+
+/// A recorded JSON answer; true when its bytes were compared as well.
+fn assert_answer(replay: &mut Replay, req_path: &str, body: &str, step: &Value, at: &str) -> bool {
+    let got: Value = serde_json::from_str(body).unwrap();
+    let mut bytes_compared = false;
+    // gin's exact bytes wherever the values agree exactly; key order always.
+    if let Some(raw) = step["raw_json"].as_str() {
+        // `recent_requests` labels are the last twenty 10-minute windows of
+        // the wall clock, so a response carrying them equals Go's recording
+        // only when the test runs in the window it was recorded in
+        // (api_call_and_usage[28], GET /observability/usage/api-keys, at
+        // 06:18 UTC). They are compared normalized below, never as bytes.
+        if got == step["response"] && !raw.contains(r#""recent_requests":"#) {
+            assert_eq!(body, raw, "{at}: bytes");
+            bytes_compared = true;
+        }
+        let go_raw: Value = serde_json::from_str(raw).unwrap();
+        same_key_order(&go_raw, &got, at).unwrap();
+    }
+    if let Some(cursor) = got["next-cursor"].as_str().filter(|c| !c.is_empty()) {
+        replay.last_cursor = cursor.to_owned();
+    }
+    // Log routes compare exactly: sizes, mtimes and cursors are fixed.
+    if req_path.starts_with("/observability/logs") {
+        assert_eq!(got, step["response"], "{at}");
+    }
+    let mut want = normalize(&step["response"], &replay.go_names);
+    let mut got = normalize(&got, &replay.rust_names);
+    // api-call relays the upstream's own Date header.
+    for v in [&mut want, &mut got] {
+        if let Some(h) = v.get_mut("header").and_then(Value::as_object_mut) {
+            h.remove("Date");
+        }
+    }
+    if req_path == "/observability/usage/api-keys" {
+        key_by_live_index(&mut want, &replay.rt, at);
+    }
+    drop_later_models(&mut got);
+    assert_eq!(got, want, "{at}");
+    bytes_compared
+}
+
+/// Translates each Go usage identity to the corresponding live index; comparing full
+/// maps detects swapped or missing counters.
+fn key_by_live_index(want: &mut Value, rt: &crate::Runtime, at: &str) {
+    let live = rt.store().snapshot();
+    for (provider, keys) in want.as_object_mut().unwrap() {
+        let mut indexed = serde_json::Map::new();
+        for (key, counters) in keys.as_object().unwrap() {
+            let credential = live
+                .iter()
+                .find(|c| {
+                    let attr = |name: &str| c.attributes.get(name).map(String::as_str).unwrap_or_default();
+                    let family = if attr("compat_name").is_empty() {
+                        c.provider.as_str()
+                    } else {
+                        attr("compat_name")
+                    };
+                    family.eq_ignore_ascii_case(provider) && format!("{}|{}", attr("base_url"), attr("api_key")) == *key
+                })
+                .unwrap_or_else(|| panic!("{at}: usage identity has no live credential"));
+            assert!(
+                indexed
+                    .insert(credentials::auth_index(credential), counters.clone())
+                    .is_none()
+            );
+        }
+        *keys = Value::Object(indexed);
+    }
+}
+
+/// What a step left behind: credential documents, log files and config credentials.
+fn assert_effects(replay: &Replay, step: &Value, at: &str) {
+    // Canonical credential documents, read as Go's float64 JSON values.
+    let mut files = serde_json::Map::new();
+    for (path, data) in replay.rt.store().credential_backend().documents().unwrap() {
+        let v = ck_provider::json::GoValue::parse_f64(&data)
+            .and_then(|v| serde_json::from_slice::<Value>(&v.marshal()).ok())
+            .unwrap_or_else(|| json!(format!("raw:{}", String::from_utf8_lossy(&data))));
+        files.insert(path.file_name().unwrap().to_string_lossy().into_owned(), v);
+    }
+    assert_eq!(
+        go_numbers(&Value::Object(files)),
+        go_numbers(&step["files"]),
+        "{at}: auth dir"
+    );
+    if let Some(want) = step.get("log_dir") {
+        let mut logs = serde_json::Map::new();
+        for entry in std::fs::read_dir(&replay.log_dir).unwrap() {
+            let entry = entry.unwrap();
+            let text = std::fs::read_to_string(entry.path()).unwrap();
+            logs.insert(entry.file_name().to_string_lossy().into_owned(), text.into());
+        }
+        assert_eq!(&Value::Object(logs), want, "{at}: log dir");
+    }
+    for (file, raw) in step["raw_files"].as_object().into_iter().flatten() {
+        let got = String::from_utf8(
+            replay
+                .rt
+                .store()
+                .credential_backend()
+                .read(&replay.rt.config().auth_dir.join(file))
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(Some(got.as_str()), raw.as_str(), "{at}: bytes of {file}");
+    }
+    // Config effects, compared through the credentials they synthesize.
+    let rust_config = serde_json::to_value(replay.store.load().unwrap().config.document).unwrap();
+    assert_eq!(
+        config_credentials(&rust_config),
+        config_credentials(&step["config"]),
+        "{at}: config API keys"
+    );
 }
 
 /// Pending v8.0.35 drift outside the config saver. Each pin names its scenario and
@@ -452,23 +376,6 @@ fn pin_pending_steps(mut step: Value, name: &str, i: usize, at: &str) -> Value {
         files.retain(|name, _| name.ends_with(".json"));
     }
     step
-}
-
-/// Writes or appends a fixture log file and sets Go's fixed mtime
-/// (`logEpoch + mtime` seconds).
-fn put_log(dir: &std::path::Path, file: &Value, append: bool) {
-    use std::io::Write;
-    let path = dir.join(file["name"].as_str().unwrap());
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .append(append)
-        .truncate(!append)
-        .open(&path)
-        .unwrap();
-    f.write_all(file["text"].as_str().unwrap().as_bytes()).unwrap();
-    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + file["mtime"].as_u64().unwrap());
-    f.set_modified(at).unwrap();
 }
 
 /// Removes the catalog entries the Go recording predates from every list of models or model ids.
