@@ -23,7 +23,7 @@ impl Management {
     }
 
     /// [`Self::commit_with`] for a caller already holding `disk`.
-    pub(crate) fn commit_locked(
+    fn commit_locked(
         &self,
         _disk: &std::sync::MutexGuard<'_, ()>,
         write: impl FnOnce(&ConfigStore) -> Result<Committed, CommitError>,
