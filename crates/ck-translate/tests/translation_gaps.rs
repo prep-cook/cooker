@@ -419,16 +419,13 @@ fn a_tool_call_brings_no_empty_message_item() {
                 .as_array()
                 .or(last["output"].as_array())
                 .unwrap();
-            let place = done.iter().position(|item| item["type"] == "function_call");
-            // Only the case with a hosted search has items before its call.
-            let expected = if input.contains("web_search") {
-                done.len() - 1
-            } else {
-                0
-            };
+            // The client's call comes last: only a hosted search stands before it.
+            let is_call = |item: &Value| item["type"] == "function_call" && item["name"] == "f";
+            let place = done.iter().position(is_call);
+            let expected = done.len() - 1;
             assert_eq!(place, Some(expected), "{protocol} {upstream:?} {mode:?} {done:?}");
             for record in &records {
-                if record["item"]["type"] == "function_call" {
+                if is_call(&record["item"]) {
                     assert_eq!(
                         record["output_index"], expected,
                         "{protocol} {upstream:?} {mode:?} {record}"
