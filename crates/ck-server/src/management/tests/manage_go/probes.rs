@@ -34,17 +34,7 @@ async fn dashboard_probes_are_rejected_without_side_effects() {
     let store = Arc::new(ConfigStore::memory_with(&crate::testing::without_auth_dir(&yaml)));
     let mut cfg = store.load().unwrap().config;
     cfg.auth_dir = auth.clone();
-    let rt = crate::testing::management_runtime(
-        cfg.clone(),
-        credentials::load(&cfg),
-        Executors {
-            claude: ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
-            codex: Default::default(),
-            devices: Default::default(),
-            openai: Default::default(),
-            google: Default::default(),
-        },
-    );
+    let rt = staged_runtime(&cfg);
     let options = Options {
         management_password: Some(String::new()),
         ..Options::default()
@@ -52,12 +42,7 @@ async fn dashboard_probes_are_rejected_without_side_effects() {
     let before_config = store.load().unwrap().config.document;
     let (base, server) = super::access::serve(Management::with_options(rt.clone(), store.clone(), options)).await;
     let before = rt.store().credential_backend().documents().unwrap();
-    let creds_before: Vec<(String, u64)> = rt
-        .store()
-        .snapshot()
-        .iter()
-        .map(|c| (c.id.clone(), c.revision))
-        .collect();
+    let creds_before = credential_revisions(&rt);
     let client = wreq::Client::new();
     let mut implemented = 0usize;
     // The sign-ins moved to `/admin/v0`, where a probe is refused as well.
@@ -88,17 +73,36 @@ async fn dashboard_probes_are_rejected_without_side_effects() {
             before_config,
             "{at}: probe changed config"
         );
-        let creds_now: Vec<(String, u64)> = rt
-            .store()
-            .snapshot()
-            .iter()
-            .map(|c| (c.id.clone(), c.revision))
-            .collect();
-        assert_eq!(creds_now, creds_before, "{at}: probe changed credentials");
+        assert_eq!(
+            credential_revisions(&rt),
+            creds_before,
+            "{at}: probe changed credentials"
+        );
     }
     assert_eq!(implemented, 9);
     server.abort();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A runtime over the staged credentials, with no reachable Claude upstream.
+fn staged_runtime(cfg: &Config) -> Arc<crate::Runtime> {
+    crate::testing::management_runtime(
+        cfg.clone(),
+        credentials::load(cfg),
+        Executors {
+            claude: ClaudeExecutor::new("http://127.0.0.1:1").unwrap(),
+            codex: Default::default(),
+            devices: Default::default(),
+            openai: Default::default(),
+            google: Default::default(),
+        },
+    )
+}
+
+/// Each running credential with its revision.
+fn credential_revisions(rt: &crate::Runtime) -> Vec<(String, u64)> {
+    let snapshot = rt.store().snapshot();
+    snapshot.iter().map(|c| (c.id.clone(), c.revision)).collect()
 }
 
 /// Sends one probe and holds the answer to Go's.

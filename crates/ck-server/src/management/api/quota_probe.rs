@@ -24,6 +24,15 @@ mod types;
 /// ponytail: Go reads the probe answer without a bound; the API-call limit applies.
 const MAX_BODY: usize = 64 << 20;
 
+/// The HTTP request a probe names, ready to send.
+struct ProbeRequest {
+    method: String,
+    wire_method: axum::http::Method,
+    url: String,
+    headers: GoHeaders,
+    data: String,
+}
+
 /// Go `executeQuotaProbe`: `None` when the probe is not usable (no URL, or a request Go
 /// cannot build), else the quota or the error to report.
 pub(super) async fn execute(
@@ -31,6 +40,19 @@ pub(super) async fn execute(
     auth: &Credential,
     probe: &Map<String, Value>,
 ) -> Option<Result<QuotaFetchResponse, String>> {
+    let request = match probe_request(auth, probe)? {
+        Ok(request) => request,
+        Err(e) => return Some(Err(e)),
+    };
+    let mapping = probe.get("mapping").and_then(Value::as_object);
+    Some(match send_probe(state, auth, request).await {
+        Ok((date, status, raw)) => read_answer(date, status, &raw, mapping),
+        Err(e) => Err(e),
+    })
+}
+
+/// The probe's request with the credential's token in place of `$TOKEN$`.
+fn probe_request(auth: &Credential, probe: &Map<String, Value>) -> Option<Result<ProbeRequest, String>> {
     let text = |key: &str| probe.get(key).and_then(Value::as_str).unwrap_or_default();
     let mut url = text("url").trim().to_owned();
     if url.is_empty() {
@@ -70,7 +92,6 @@ pub(super) async fn execute(
     let Ok(wire_method) = axum::http::Method::from_bytes(method.as_bytes()) else {
         return None;
     };
-    let fail = |e: String| Some(Err(e));
     // req.Header.Set for each string value: canonical names, the last value wins.
     let mut header = gojson::Header::new();
     for (key, value) in headers.into_iter().flatten() {
@@ -85,12 +106,22 @@ pub(super) async fn execute(
     }
     // client.Do refuses what Go's transport would not send, before dialing.
     if let Err(cause) = http::go_preflight(&url, &parsed, &header) {
-        return fail(format!(
+        return Some(Err(format!(
             "probe request failed: {}",
             http::go_url_error_text(&method, &url, &cause)
-        ));
+        )));
     }
-    // Go's request writer takes Host from the URL and frames the body itself.
+    Some(Ok(ProbeRequest {
+        headers: wire_headers(header),
+        method,
+        wire_method,
+        url,
+        data,
+    }))
+}
+
+/// Go's request writer takes Host from the URL and frames the body itself.
+fn wire_headers(header: gojson::Header) -> GoHeaders {
     let mut go_headers = GoHeaders::new();
     for (name, values) in header {
         if !matches!(
@@ -102,10 +133,20 @@ pub(super) async fn execute(
             }
         }
     }
+    go_headers
+}
+
+/// Sends the request over the credential's transport: the answer's `Date`, status
+/// and whole body.
+async fn send_probe(
+    state: &Management,
+    auth: &Credential,
+    request: ProbeRequest,
+) -> Result<(Option<String>, u16, Vec<u8>), String> {
     let Some(client) = super::api_call::client_for(state, Some(auth), "") else {
-        return fail("probe request failed: no transport".into());
+        return Err("probe request failed: no transport".into());
     };
-    let body = (!data.is_empty()).then(|| Bytes::from(data));
+    let body = (!request.data.is_empty()).then(|| Bytes::from(request.data));
     let sent = proxy::send_request_raw(
         &|_| {
             Ok(Route {
@@ -113,9 +154,9 @@ pub(super) async fn execute(
                 order: None,
             })
         },
-        wire_method,
-        &url,
-        go_headers,
+        request.wire_method,
+        &request.url,
+        request.headers,
         body,
         None,
     )
@@ -123,7 +164,10 @@ pub(super) async fn execute(
     let upstream = match sent {
         Ok(u) => u,
         Err(e) => {
-            return fail(format!("probe request failed: {}", http::go_url_error(&method, e)));
+            return Err(format!(
+                "probe request failed: {}",
+                http::go_url_error(&request.method, e)
+            ));
         }
     };
     let date = upstream
@@ -137,22 +181,33 @@ pub(super) async fn execute(
     while let Some(chunk) = body.next().await {
         match chunk {
             Ok(chunk) if raw.len() + chunk.len() <= MAX_BODY => raw.extend_from_slice(&chunk),
-            Ok(_) => return fail("read probe response: response too large".into()),
-            Err(e) => return fail(format!("read probe response: {}", http::go_read_error_text(&e))),
+            Ok(_) => return Err("read probe response: response too large".into()),
+            Err(e) => return Err(format!("read probe response: {}", http::go_read_error_text(&e))),
         }
     }
+    Ok((date, status, raw))
+}
+
+/// The quota in the probe's answer: through `mapping` when the probe declares one, else
+/// read as the normalized shape.
+fn read_answer(
+    date: Option<String>,
+    status: u16,
+    raw: &[u8],
+    mapping: Option<&Map<String, Value>>,
+) -> Result<QuotaFetchResponse, String> {
     if !(200..300).contains(&status) {
-        return fail(format!(
+        return Err(format!(
             "probe returned status {status}: {}",
-            String::from_utf8_lossy(&raw)
+            String::from_utf8_lossy(raw)
         ));
     }
-    if gojson::parse(&raw).is_err() {
-        return fail("upstream probe response is not valid JSON".into());
+    if gojson::parse(raw).is_err() {
+        return Err("upstream probe response is not valid JSON".into());
     }
     let offset = date.and_then(|d| server_offset_ms(&d)).unwrap_or(0);
-    if let Some(mapping) = probe.get("mapping").and_then(Value::as_object) {
-        return Some(match map_response(&raw, mapping) {
+    if let Some(mapping) = mapping {
+        return match map_response(raw, mapping) {
             Ok(mut out) => {
                 if out.server_time_offset_ms == 0 {
                     out.server_time_offset_ms = offset;
@@ -160,15 +215,15 @@ pub(super) async fn execute(
                 Ok(out)
             }
             Err(e) => Err(format!("probe response mapping failed: {e}")),
-        });
+        };
     }
-    if let Some(mut out) = normalized_response(&raw) {
+    if let Some(mut out) = normalized_response(raw) {
         if out.server_time_offset_ms == 0 {
             out.server_time_offset_ms = offset;
         }
-        return Some(Ok(out));
+        return Ok(out);
     }
-    fail("upstream probe response does not match normalized quota shape or declared mapping".into())
+    Err("upstream probe response does not match normalized quota shape or declared mapping".into())
 }
 
 /// `http.ParseTime(date).Sub(time.Now()).Milliseconds()`.

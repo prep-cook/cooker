@@ -253,6 +253,54 @@ async fn credential_batch_waits_for_a_held_document_lock_and_rechecks_its_source
     }
 }
 
+/// Sends `update` beside each refused deletion: neither source nor the database changes.
+async fn refused_deletions_change_nothing(f: &Fixture, update: &Value, hash: &str, seed: &[u8]) {
+    let before = std::fs::read(f.state.config_store().path().unwrap()).unwrap();
+    for (bad, status) in [
+        (json!({"name":"b.json","if_match":"00".repeat(32)}), 412),
+        (json!({"name":"../outside.json","if_match":hash}), 400),
+        (json!({"name":"a.json","if_match":hash}), 400),
+        (json!({"name":"b.json"}), 428),
+    ] {
+        let response = f
+            .request(wreq::Method::POST, "/admin/v0/credential-sources/batch")
+            .json(&json!({"documents":[update],"deletions":[bad]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(download_credential(f, "a.json").await, seed);
+        assert_eq!(download_credential(f, "b.json").await, seed);
+        assert_eq!(std::fs::read(f.state.config_store().path().unwrap()).unwrap(), before);
+    }
+}
+
+/// Deletes the only source left, once: the same captured deletion is refused after.
+async fn delete_last_source_once(f: &Fixture, held: &[u8]) {
+    use sha2::Digest as _;
+    let remove_last = json!({"deletions":[{"name":"a.json","if_match":format!("{:x}",sha2::Sha256::digest(held))}]});
+    let response = f
+        .request(wreq::Method::POST, "/admin/v0/credential-sources/batch")
+        .json(&remove_last)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let receipt: Value = response.json().await.unwrap();
+    assert_eq!(receipt["saved"], 0);
+    assert_eq!(receipt["deleted"], 1);
+    assert_eq!(
+        f.request(wreq::Method::POST, "/admin/v0/credential-sources/batch")
+            .json(&remove_last)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        412,
+        "a captured deletion cannot succeed after the source is gone"
+    );
+}
+
 #[tokio::test]
 async fn credential_batch_saves_and_deletes_atomically_with_raw_source_conditions() {
     use sha2::Digest as _;
@@ -267,7 +315,6 @@ async fn credential_batch_saves_and_deletes_atomically_with_raw_source_condition
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
-    let before = std::fs::read(f.state.config_store().path().unwrap()).unwrap();
     let head = f.head();
     let removed_path = f.rt.config().auth_dir.join("b.json");
     assert!(f.rt.store().snapshot().iter().any(
@@ -277,23 +324,7 @@ async fn credential_batch_saves_and_deletes_atomically_with_raw_source_condition
     let mut update = batch_document("a.json", replacement);
     update["if_match"] = hash.clone().into();
     let deletion = json!({"name":"b.json","if_match":hash});
-    for (bad, status) in [
-        (json!({"name":"b.json","if_match":"00".repeat(32)}), 412),
-        (json!({"name":"../outside.json","if_match":hash}), 400),
-        (json!({"name":"a.json","if_match":hash}), 400),
-        (json!({"name":"b.json"}), 428),
-    ] {
-        let response = f
-            .request(wreq::Method::POST, "/admin/v0/credential-sources/batch")
-            .json(&json!({"documents":[update],"deletions":[bad]}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), status);
-        assert_eq!(download_credential(&f, "a.json").await, seed);
-        assert_eq!(download_credential(&f, "b.json").await, seed);
-        assert_eq!(std::fs::read(f.state.config_store().path().unwrap()).unwrap(), before);
-    }
+    refused_deletions_change_nothing(&f, &update, &hash, seed).await;
     let blocked = crate::testing::block_checkpoint_install(f.state.config_store());
     let response = f
         .request(wreq::Method::POST, "/admin/v0/credential-sources/batch")
@@ -343,30 +374,8 @@ async fn credential_batch_saves_and_deletes_atomically_with_raw_source_condition
     let db = crate::store::credential_store::CredentialDb::initialize(store.clone()).unwrap();
     assert_eq!(db.read(&db.auth_dir().join("a.json")).unwrap().unwrap(), replacement);
     assert!(db.read(&db.auth_dir().join("b.json")).unwrap().is_none());
-    let remove_last =
-        json!({"deletions":[{"name":"a.json","if_match":format!("{:x}",sha2::Sha256::digest(replacement))}]});
-    let response = f
-        .request(wreq::Method::POST, "/admin/v0/credential-sources/batch")
-        .json(&remove_last)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let receipt: Value = response.json().await.unwrap();
-    assert_eq!(receipt["saved"], 0);
-    assert_eq!(receipt["deleted"], 1);
-    assert_eq!(
-        f.request(wreq::Method::POST, "/admin/v0/credential-sources/batch")
-            .json(&remove_last)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        412,
-        "a captured deletion cannot succeed after the source is gone"
-    );
+    delete_last_source_once(&f, replacement).await;
 }
-
 #[tokio::test]
 async fn credential_batch_rejects_a_later_invalid_or_conflicting_document_without_partial_writes() {
     let f = Fixture::new("credential-batch-rejected", false).await;

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use ck_provider::login_store::{LoginSave, save_login};
 
+use super::super::sessions::Callback;
 use super::super::{
     CALLBACK_WAIT, Management, admit_grant_work, cancelled, fail_session, login_client, next_callback, random_state,
     save_if_pending, settle, spawn_login, start_failed,
@@ -43,14 +44,8 @@ pub(super) async fn start_devin(state: Arc<Management>) -> Result<StartedSignIn,
                 fail_session(&worker, &flow, message);
             }
         };
-        if cb.state != flow {
-            return fail("State code error");
-        }
-        if !cb.error.is_empty() {
-            return fail("Devin authorization denied");
-        }
-        if cb.code.trim().is_empty() {
-            return fail("Missing authorization code");
+        if let Some(message) = callback_refusal(&cb, &flow) {
+            return fail(message);
         }
         if !admit_grant_work(&worker).await {
             return fail("credential recovery required");
@@ -92,4 +87,18 @@ pub(super) async fn start_devin(state: Arc<Management>) -> Result<StartedSignIn,
         settle(&worker, &flow, outcome).await;
     });
     Ok(StartedSignIn::new(id, "devin", "browser", url))
+}
+
+/// Why the callback cannot be exchanged: Go's checks, in its order and words.
+fn callback_refusal(cb: &Callback, flow: &str) -> Option<&'static str> {
+    if cb.state != flow {
+        return Some("State code error");
+    }
+    if !cb.error.is_empty() {
+        return Some("Devin authorization denied");
+    }
+    if cb.code.trim().is_empty() {
+        return Some("Missing authorization code");
+    }
+    None
 }

@@ -50,14 +50,15 @@ async fn admin_auth_failures_use_the_admin_error_contract_and_expose_revisions()
     .await;
 }
 
+const PARSER_SECRET: &str = "parser-secret-must-not-be-serialized";
+
 #[tokio::test]
-async fn errors_never_echo_parser_or_database_messages_and_keep_safe_locations() {
+async fn resource_errors_name_the_resource_and_location_without_echoing_the_value() {
     let f = Fixture::new("safe-errors", false).await;
-    let parser_secret = "parser-secret-must-not-be-serialized";
     let response = rejected(
         f.write(wreq::Method::PUT, "/admin/v0/config/resources/setting/server")
             .await
-            .json(&json!({"spec": {"port": parser_secret}}))
+            .json(&json!({"spec": {"port": PARSER_SECRET}}))
             .send()
             .await
             .unwrap(),
@@ -65,7 +66,7 @@ async fn errors_never_echo_parser_or_database_messages_and_keep_safe_locations()
         "invalid_config",
     )
     .await;
-    assert!(!response.to_string().contains(parser_secret));
+    assert!(!response.to_string().contains(PARSER_SECRET));
     assert_eq!(response["resource"], "setting/server");
     let response = rejected(
         f.write(wreq::Method::PUT, "/admin/v0/config/resources/provider/missing-secret")
@@ -98,6 +99,11 @@ async fn errors_never_echo_parser_or_database_messages_and_keep_safe_locations()
     .await;
     assert_eq!(response["resource"], "client-key/missing-secret");
     assert_eq!(response["pointer"], "/key");
+}
+
+#[tokio::test]
+async fn changed_destination_errors_point_at_every_bound_secret_without_echoing_it() {
+    let f = Fixture::new("safe-destination-errors", false).await;
     let response = f.write(wreq::Method::PUT, "/admin/v0/config/resources/provider/destination-bound")
         .await
         .json(&json!({"spec": {"type": "claude", "base-url": "http://127.0.0.1:1",
@@ -127,12 +133,17 @@ async fn errors_never_echo_parser_or_database_messages_and_keep_safe_locations()
     assert!(pointers.contains(&response["pointer"]));
     assert!(!response.to_string().contains("destination-header-secret"));
     assert!(!response.to_string().contains("destination-key-secret"));
+}
+
+#[tokio::test]
+async fn request_errors_never_echo_the_rejected_input() {
+    let f = Fixture::new("safe-request-errors", false).await;
     let (tag, _) = f.export().await;
     let response = rejected(
         f.request(wreq::Method::POST, "/admin/v0/config/import")
             .header("if-match", &tag)
             .header("content-type", "application/yaml")
-            .body(format!("server:\n  port: '{parser_secret}'\n"))
+            .body(format!("server:\n  port: '{PARSER_SECRET}'\n"))
             .send()
             .await
             .unwrap(),
@@ -140,11 +151,11 @@ async fn errors_never_echo_parser_or_database_messages_and_keep_safe_locations()
         "invalid_config",
     )
     .await;
-    assert!(!response.to_string().contains(parser_secret));
+    assert!(!response.to_string().contains(PARSER_SECRET));
     let response = rejected(
         f.write(wreq::Method::POST, "/admin/v0/config/apply")
             .await
-            .json(&json!({"ops": [], "do-not-echo-this-secret": parser_secret}))
+            .json(&json!({"ops": [], "do-not-echo-this-secret": PARSER_SECRET}))
             .send()
             .await
             .unwrap(),
@@ -152,7 +163,7 @@ async fn errors_never_echo_parser_or_database_messages_and_keep_safe_locations()
         "invalid_body",
     )
     .await;
-    assert!(!response.to_string().contains(parser_secret));
+    assert!(!response.to_string().contains(PARSER_SECRET));
     rejected(
         f.write(wreq::Method::POST, "/admin/v0/config/apply?dry_run=not-a-bool")
             .await
@@ -173,6 +184,11 @@ async fn errors_never_echo_parser_or_database_messages_and_keep_safe_locations()
         "invalid_path",
     )
     .await;
+}
+
+#[tokio::test]
+async fn store_failures_never_echo_the_database_message() {
+    let f = Fixture::new("safe-store-errors", false).await;
     let head = f.head();
     let _blocked = crate::testing::block_checkpoint_install(f.state.config_store());
     let response = rejected(

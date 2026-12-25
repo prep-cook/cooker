@@ -134,12 +134,8 @@ async fn readers_keep_the_previous_complete_view_during_a_slow_mutation() {
     assert_ne!(new_tag, tag);
 }
 
-#[tokio::test]
-async fn successful_config_restore_reports_restart_without_restoring_revoked_credentials() {
-    use sha2::Digest as _;
-    let f = Fixture::new("restore-domain-and-restart", false).await;
-    let name = "revoked-before-config-restore.json";
-    let raw = br#"{"type":"claude","disabled":true,"access_token":"fake-revoked-credential","opaque":{"keep":true}}"#;
+/// Saves a credential source and returns the path the running credential is read from.
+async fn save_loaded_credential(f: &Fixture, name: &str, raw: &[u8]) -> std::path::PathBuf {
     let saved = f
         .request(wreq::Method::POST, "/admin/v0/credential-sources/batch")
         .json(&json!({"documents":[new_document(name, raw)]}))
@@ -147,28 +143,16 @@ async fn successful_config_restore_reports_restart_without_restoring_revoked_cre
         .await
         .unwrap();
     assert_eq!(saved.status(), 200);
-    assert_eq!(download_credential(&f, name).await, raw);
+    assert_eq!(download_credential(f, name).await, raw);
     let credential_path = f.rt.config().auth_dir.join(name);
     assert!(f.rt.store().snapshot().iter().any(|credential| matches!(
         &credential.source, ck_provider::credential::Source::File(path) if path == &credential_path
     )));
+    credential_path
+}
 
-    let response = f
-        .write(wreq::Method::PATCH, "/admin/v0/config/resources/setting/routing")
-        .await
-        .json(&json!({"retry":{"request-retry":8}}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let body = response.json::<Value>().await.unwrap();
-    assert_eq!(body["restart_required"], false);
-    assert_eq!(body["written"], true);
-    let baseline = f.head();
-    assert_eq!(body["revision"], baseline);
-    let startup_port = f.rt.config().port;
-    let changed_port = if startup_port == 8318 { 8319 } else { 8318 };
-
+/// Changes the listening port, dry run first: both answers report the restart.
+async fn preview_then_change_port(f: &Fixture, changed_port: u16, baseline: u64, startup_port: u16) {
     let response = f
         .write(
             wreq::Method::PATCH,
@@ -201,7 +185,10 @@ async fn successful_config_restore_reports_restart_without_restoring_revoked_cre
     assert_eq!(body["written"], true);
     assert_eq!(body["revision"], f.head());
     assert_eq!(f.rt.config().port, changed_port);
+}
 
+async fn delete_credential(f: &Fixture, name: &str, raw: &[u8]) {
+    use sha2::Digest as _;
     let deleted = f
         .request(wreq::Method::POST, "/admin/v0/credential-sources/batch")
         .json(&json!({"deletions":[{"name":name,"if_match":format!("{:x}",sha2::Sha256::digest(raw))}]}))
@@ -217,6 +204,48 @@ async fn successful_config_restore_reports_restart_without_restoring_revoked_cre
             .status(),
         404
     );
+}
+
+/// A copy of the database opens with the restored configuration and without the
+/// revoked document.
+fn assert_copy_holds_restored_config(f: &Fixture, name: &str, startup_port: u16) {
+    let copy = f.dir.join("restored-config-only.db");
+    std::fs::copy(f.state.config_store().path().unwrap(), &copy).unwrap();
+    let restored = Arc::new(crate::testing::config_store(&copy).unwrap());
+    let db = crate::store::credential_store::CredentialDb::initialize(restored.clone()).unwrap();
+    assert!(db.read(&db.auth_dir().join(name)).unwrap().is_none());
+    assert_eq!(restored.load().unwrap().config.port, startup_port);
+    assert_eq!(restored.load().unwrap().config.routing.retry.request_retry, 8);
+    drop(db);
+    drop(restored);
+}
+
+#[tokio::test]
+async fn successful_config_restore_reports_restart_without_restoring_revoked_credentials() {
+    let f = Fixture::new("restore-domain-and-restart", false).await;
+    let name = "revoked-before-config-restore.json";
+    let raw = br#"{"type":"claude","disabled":true,"access_token":"fake-revoked-credential","opaque":{"keep":true}}"#;
+    let credential_path = save_loaded_credential(&f, name, raw).await;
+
+    let response = f
+        .write(wreq::Method::PATCH, "/admin/v0/config/resources/setting/routing")
+        .await
+        .json(&json!({"retry":{"request-retry":8}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = response.json::<Value>().await.unwrap();
+    assert_eq!(body["restart_required"], false);
+    assert_eq!(body["written"], true);
+    let baseline = f.head();
+    assert_eq!(body["revision"], baseline);
+    let startup_port = f.rt.config().port;
+    let changed_port = if startup_port == 8318 { 8319 } else { 8318 };
+
+    preview_then_change_port(&f, changed_port, baseline, startup_port).await;
+
+    delete_credential(&f, name, raw).await;
     let (current_tag, _) = f.export().await;
     let response = f
         .request(
@@ -250,15 +279,7 @@ async fn successful_config_restore_reports_restart_without_restoring_revoked_cre
         )),
         "configuration restore re-admitted the revoked credential"
     );
-    let copy = f.dir.join("restored-config-only.db");
-    std::fs::copy(f.state.config_store().path().unwrap(), &copy).unwrap();
-    let restored = Arc::new(crate::testing::config_store(&copy).unwrap());
-    let db = crate::store::credential_store::CredentialDb::initialize(restored.clone()).unwrap();
-    assert!(db.read(&db.auth_dir().join(name)).unwrap().is_none());
-    assert_eq!(restored.load().unwrap().config.port, startup_port);
-    assert_eq!(restored.load().unwrap().config.routing.retry.request_retry, 8);
-    drop(db);
-    drop(restored);
+    assert_copy_holds_restored_config(&f, name, startup_port);
     f.rt.clone().finish_shutdown().await.unwrap();
 }
 

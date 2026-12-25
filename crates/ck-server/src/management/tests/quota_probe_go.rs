@@ -30,91 +30,98 @@ struct Upstream {
 
 impl Upstream {
     async fn start(&self, routes: Value) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         *self.base.lock().unwrap() = format!("http://{}", listener.local_addr().unwrap());
         let seen = self.seen.clone();
         tokio::spawn(async move {
             loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
+                let Ok((stream, _)) = listener.accept().await else {
                     return;
                 };
-                let (routes, seen) = (routes.clone(), seen.clone());
-                tokio::spawn(async move {
-                    let mut buf = Vec::new();
-                    let head_end = loop {
-                        let mut chunk = [0u8; 4096];
-                        let n = stream.read(&mut chunk).await.unwrap_or(0);
-                        if n == 0 {
-                            return;
-                        }
-                        buf.extend_from_slice(&chunk[..n]);
-                        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            break i;
-                        }
-                    };
-                    let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
-                    let mut lines = head.split("\r\n");
-                    let mut request_line = lines.next().unwrap().split(' ');
-                    let (method, uri) = (
-                        request_line.next().unwrap().to_owned(),
-                        request_line.next().unwrap().to_owned(),
-                    );
-                    let mut header = serde_json::Map::new();
-                    let mut length = 0usize;
-                    let mut host = String::new();
-                    for line in lines {
-                        let (name, value) = line.split_once(':').unwrap();
-                        let name = ck_provider::proxy::canonical_header(name.trim());
-                        let value = value.trim().to_owned();
-                        if name == "Content-Length" {
-                            length = value.parse().unwrap();
-                            continue;
-                        }
-                        if name == "Host" {
-                            host = value;
-                            continue;
-                        }
-                        header
-                            .entry(name)
-                            .or_insert_with(|| Value::Array(Vec::new()))
-                            .as_array_mut()
-                            .unwrap()
-                            .push(value.into());
-                    }
-                    let mut body = buf[head_end + 4..].to_vec();
-                    while body.len() < length {
-                        let mut chunk = [0u8; 4096];
-                        let n = stream.read(&mut chunk).await.unwrap_or(0);
-                        if n == 0 {
-                            break;
-                        }
-                        body.extend_from_slice(&chunk[..n]);
-                    }
-                    let path = uri.split('?').next().unwrap_or_default().to_owned();
-                    seen.lock().unwrap().push(serde_json::json!({
-                        "method": method, "uri": uri, "host": host, "header": header, "body": String::from_utf8_lossy(&body),
-                    }));
-                    let route = &routes[path.as_str()];
-                    let (status, text) = match route["Status"].as_u64() {
-                        Some(s) => (s, route["Body"].as_str().unwrap_or_default().to_owned()),
-                        None => (404, String::new()),
-                    };
-                    let mut response = format!(
-                        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n",
-                        text.len()
-                    );
-                    if let Some(location) = route["Location"].as_str().filter(|l| !l.is_empty()) {
-                        response.push_str(&format!("Location: {location}\r\n"));
-                    }
-                    response.push_str("\r\n");
-                    response.push_str(&text);
-                    let _ = stream.write_all(response.as_bytes()).await;
-                    let _ = stream.shutdown().await;
-                });
+                tokio::spawn(answer(stream, routes.clone(), seen.clone()));
             }
         });
     }
+}
+
+/// Records one request and answers it by its path.
+async fn answer(mut stream: tokio::net::TcpStream, routes: Value, seen: Arc<std::sync::Mutex<Vec<Value>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buf = Vec::new();
+    let head_end = loop {
+        let mut chunk = [0u8; 4096];
+        let n = stream.read(&mut chunk).await.unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let mut request_line = lines.next().unwrap().split(' ');
+    let (method, uri) = (
+        request_line.next().unwrap().to_owned(),
+        request_line.next().unwrap().to_owned(),
+    );
+    let mut header = serde_json::Map::new();
+    let mut length = 0usize;
+    let mut host = String::new();
+    for line in lines {
+        let (name, value) = line.split_once(':').unwrap();
+        let name = ck_provider::proxy::canonical_header(name.trim());
+        let value = value.trim().to_owned();
+        if name == "Content-Length" {
+            length = value.parse().unwrap();
+            continue;
+        }
+        if name == "Host" {
+            host = value;
+            continue;
+        }
+        header
+            .entry(name)
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .unwrap()
+            .push(value.into());
+    }
+    let mut body = buf[head_end + 4..].to_vec();
+    while body.len() < length {
+        let mut chunk = [0u8; 4096];
+        let n = stream.read(&mut chunk).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    let path = uri.split('?').next().unwrap_or_default().to_owned();
+    seen.lock().unwrap().push(serde_json::json!({
+        "method": method, "uri": uri, "host": host, "header": header, "body": String::from_utf8_lossy(&body),
+    }));
+    let response = response_for(&routes[path.as_str()]);
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+/// The route's recorded status, `Location` and body; 404 for a path without one.
+fn response_for(route: &Value) -> String {
+    let (status, text) = match route["Status"].as_u64() {
+        Some(s) => (s, route["Body"].as_str().unwrap_or_default().to_owned()),
+        None => (404, String::new()),
+    };
+    let mut response = format!(
+        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n",
+        text.len()
+    );
+    if let Some(location) = route["Location"].as_str().filter(|l| !l.is_empty()) {
+        response.push_str(&format!("Location: {location}\r\n"));
+    }
+    response.push_str("\r\n");
+    response.push_str(&text);
+    response
 }
 
 struct Dirs {
@@ -194,6 +201,38 @@ async fn reset_quota(client: &wreq::Client, base: &str) -> u16 {
     answer.status().as_u16()
 }
 
+/// Sends one recorded request and returns the answer in the recording's shape.
+async fn http_step(client: &wreq::Client, base: &str, dirs: &Dirs, args: &Value, i: usize) -> Value {
+    let method = wreq::Method::from_bytes(args["method"].as_str().unwrap().as_bytes()).unwrap();
+    let body = dirs.placeholders(args["body"].as_str().unwrap_or_default());
+    let res = client
+        .request(
+            method,
+            format!("{base}{}", dirs.placeholders(args["path"].as_str().unwrap())),
+        )
+        .header("Authorization", "Bearer fake-secret")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    let status = res.status().as_u16();
+    let content_type = res
+        .headers()
+        .get("content-type")
+        .map(|v| v.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    let version = res.headers().contains_key("x-ck-version");
+    let text = res.text().await.unwrap();
+    // A probe URL carries the credential's token after substitution.
+    assert!(!text.contains("sk-review-secret"), "step {i}: {text}");
+    serde_json::json!({
+        "status": status,
+        "content_type": content_type,
+        "body": dirs.normalize(&text),
+        "version_headers": version,
+    })
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quota_probe_fetch_matches_go() {
     let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/quota_probe_go.json")).unwrap();
@@ -237,36 +276,7 @@ async fn quota_probe_fetch_matches_go() {
                 assert_eq!(reset_quota(&client, &base).await, 404, "step {i}");
                 continue;
             }
-            "http" => {
-                let method = wreq::Method::from_bytes(args["method"].as_str().unwrap().as_bytes()).unwrap();
-                let body = dirs.placeholders(args["body"].as_str().unwrap_or_default());
-                let res = client
-                    .request(
-                        method,
-                        format!("{base}{}", dirs.placeholders(args["path"].as_str().unwrap())),
-                    )
-                    .header("Authorization", "Bearer fake-secret")
-                    .body(body)
-                    .send()
-                    .await
-                    .unwrap();
-                let status = res.status().as_u16();
-                let content_type = res
-                    .headers()
-                    .get("content-type")
-                    .map(|v| v.to_str().unwrap().to_owned())
-                    .unwrap_or_default();
-                let version = res.headers().contains_key("x-ck-version");
-                let text = res.text().await.unwrap();
-                // A probe URL carries the credential's token after substitution.
-                assert!(!text.contains("sk-review-secret"), "step {i}: {text}");
-                serde_json::json!({
-                    "status": status,
-                    "content_type": content_type,
-                    "body": dirs.normalize(&text),
-                    "version_headers": version,
-                })
-            }
+            "http" => http_step(&client, &base, &dirs, args, i).await,
             other => panic!("unknown step {other}"),
         };
         if step["result"] != got {

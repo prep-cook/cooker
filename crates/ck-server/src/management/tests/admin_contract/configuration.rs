@@ -185,9 +185,9 @@ async fn resource_creation_takes_only_the_absence_condition() {
 }
 
 #[tokio::test]
-async fn collection_replacements_require_atomic_global_preconditions() {
+async fn collection_replacements_require_a_concrete_precondition() {
     let f = Fixture::new("collection", false).await;
-    let (old_tag, backup) = f.export().await;
+    let (_, backup) = f.export().await;
     let initial = f.head();
     for path in [
         "/admin/v0/config/import".to_owned(),
@@ -222,6 +222,19 @@ async fn collection_replacements_require_atomic_global_preconditions() {
         )
         .await;
     }
+}
+
+/// A collection exported before another client changed it.
+struct StaleExport {
+    tag: String,
+    backup: Value,
+    exported: u64,
+    current: u64,
+}
+
+async fn change_after_export(f: &Fixture) -> StaleExport {
+    let (tag, backup) = f.export().await;
+    let exported = f.head();
     // A different client changes the owner's state after the export.
     let response = f
         .write(wreq::Method::PATCH, "/admin/v0/config/resources/setting/routing")
@@ -232,7 +245,24 @@ async fn collection_replacements_require_atomic_global_preconditions() {
         .unwrap();
     assert_eq!(response.status(), 200);
     let current = f.head();
-    assert!(current > initial);
+    assert!(current > exported);
+    StaleExport {
+        tag,
+        backup,
+        exported,
+        current,
+    }
+}
+
+#[tokio::test]
+async fn collection_replacements_refuse_a_stale_precondition_and_change_nothing() {
+    let f = Fixture::new("collection-stale", false).await;
+    let StaleExport {
+        tag: old_tag,
+        backup,
+        exported: initial,
+        current,
+    } = change_after_export(&f).await;
     for path in [
         "/admin/v0/config/import".to_owned(),
         "/admin/v0/config/import?dry_run=true".to_owned(),
@@ -273,6 +303,17 @@ async fn collection_replacements_require_atomic_global_preconditions() {
         "precondition_failed",
     )
     .await;
+}
+
+#[tokio::test]
+async fn collection_replacements_apply_under_the_current_precondition() {
+    let f = Fixture::new("collection-current", false).await;
+    let StaleExport {
+        backup,
+        exported: initial,
+        current,
+        ..
+    } = change_after_export(&f).await;
     let current_tag = format!("\"{current}\"");
     let response = f
         .request(wreq::Method::POST, "/admin/v0/config/import?dry_run=true")
@@ -317,6 +358,12 @@ async fn collection_replacements_require_atomic_global_preconditions() {
     assert_eq!(body["revision"], head);
     assert_eq!(head, current + 1);
     assert_eq!(f.rt.config().routing.retry.request_retry, 3);
+}
+
+#[tokio::test]
+async fn an_uninitialized_collection_requires_revision_zero() {
+    let f = Fixture::new("collection-backup", false).await;
+    let (_, backup) = f.export().await;
     // Even an uninitialized destination requires its concrete revision 0 rather
     // than a wildcard that says nothing about the snapshot being replaced.
     // Use the existing explicit environment-secret port: clearing canonical
