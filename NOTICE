@@ -18,3 +18,7 @@ Copyright (c) 2025.9-present Router-For.ME
 LICENSE-MIT holds the MIT License text, which covers those portions.
 
 THIRD-PARTY-NOTICES lists the other third-party software in the binary and its licenses.
+
+The word in docs/img/logo.svg and docs/img/logo-dark.svg uses letter shapes of
+Monoton, Copyright (c) 2011 by vernon adams (vern@newtypography.co.uk), SIL
+Open Font License 1.1. No font file is included.

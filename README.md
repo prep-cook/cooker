@@ -1,4 +1,9 @@
-# cooker
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/logo-dark.svg">
+    <img src="docs/img/logo.svg" alt="cooker" height="64">
+  </picture>
+</h1>
 
 cooker is an AI gateway for routing requests to upstream providers and scheduling credentials.
 
