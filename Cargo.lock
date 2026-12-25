@@ -2278,9 +2278,9 @@ dependencies = [
 
 [[package]]
 name = "nostd-multipart"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ded17c46cc8ed2f41d364590c08eed7bb1ccc71a84fbb5ebdaf60c83b61f7f6"
+checksum = "e8f946724d49880c32e36d775c439ef2ff84406d11f761cdfc5c577b07a5d3c7"
 
 [[package]]
 name = "nu-ansi-term"
@@ -4058,9 +4058,9 @@ dependencies = [
 
 [[package]]
 name = "uuid"
-version = "1.26.1"
+version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ef6dac1e96601b4fb3acccccff2139741fcb757cb9a36089bf5be91cfb285ce"
+checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",

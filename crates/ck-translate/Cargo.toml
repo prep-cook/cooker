@@ -9,7 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 base64 = "0.22"
-nostd-multipart = "=0.1.1"
+nostd-multipart = "=0.1.2"
 sha2 = "0.10"
 ck-provider = { path = "../ck-provider" }
 ck-stream.workspace = true
