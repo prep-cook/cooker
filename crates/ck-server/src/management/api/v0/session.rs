@@ -74,6 +74,13 @@ fn open(state: &Management, cfg: &Config, parts: &Parts, from: &Caller, lifetime
     signed(cookies::set_cookie(&id, path, lifetime, secure))
 }
 
+/// Why a request that only the dashboard's own script may send is refused: a host name that is
+/// not listed, another origin, or no dashboard header.
+fn not_the_dashboard(cfg: &Config, parts: &Parts, from: &Caller) -> Option<&'static str> {
+    unlisted_host(cfg, &parts.headers, &parts.uri, from.trusted_proxy)
+        .or_else(|| cookies::refusal(&parts.headers, &parts.uri, from.trusted_proxy))
+}
+
 /// How long the session of a sign-in lasts, and where the browser sends its cookie.
 #[derive(serde::Deserialize, Default, utoipa::ToSchema)]
 #[serde(default)]
@@ -170,9 +177,7 @@ pub(super) async fn check(State(state): State<Arc<Management>>, req: Request) ->
     let (parts, _) = req.into_parts();
     let from = caller(&state, &parts);
     let cfg = state.rt.config();
-    let refused = unlisted_host(&cfg, &parts.headers, &parts.uri, from.trusted_proxy)
-        .or_else(|| cookies::refusal(&parts.headers, &parts.uri, from.trusted_proxy));
-    if let Some(refused) = refused {
+    if let Some(refused) = not_the_dashboard(&cfg, &parts, &from) {
         return answer(denied(&state, StatusCode::FORBIDDEN, refused));
     }
     let ids = cookie_ids(&parts.headers);
@@ -204,7 +209,7 @@ pub(super) async fn check(State(state): State<Arc<Management>>, req: Request) ->
 pub(super) async fn revoke(State(state): State<Arc<Management>>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
     let from = caller(&state, &parts);
-    if let Some(refused) = cookies::refusal(&parts.headers, &parts.uri, from.trusted_proxy) {
+    if let Some(refused) = not_the_dashboard(&state.rt.config(), &parts, &from) {
         return answer(denied(&state, StatusCode::FORBIDDEN, refused));
     }
     let path = end(&state, &parts).unwrap_or_else(|| "/".into());
