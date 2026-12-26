@@ -43,8 +43,9 @@ pub struct Egress<F: FnMut(&'static str, u64)> {
     /// `response.created` is owed: it waits for the source's own creation snapshot, or for the
     /// first event that needs a created response before it.
     owed: bool,
-    /// Sources without native Responses lifecycle events need a synthesized progress event.
-    synthesize_progress: bool,
+    /// The source is no Responses upstream: it has no lifecycle events or response snapshot, so
+    /// progress is synthesized and response members come from its canonical records.
+    foreign: bool,
     /// What the client sees instead of the source's values.
     shown: Shown,
 }
@@ -104,7 +105,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             audio: Table::new(owner)?,
             pending: None,
             owed: false,
-            synthesize_progress: false,
+            foreign: false,
             shown: Shown::default(),
         })
     }
