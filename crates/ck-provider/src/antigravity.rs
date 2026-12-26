@@ -225,23 +225,45 @@ pub(crate) fn terms_violation(status: u16, body: &[u8]) -> bool {
         })
 }
 
-/// What one attempt sends: the translated request Go hands its response translator,
-/// and the body actually posted.
+/// The envelope member the payload rules are relative to.
+const RULE_ROOT: &str = "request";
+
+/// What the `default` payload rules read of `translated`, taken before anything edits it
+/// and handed to [`barrier`]; empty without such rules.
+fn rule_original(cfg: &Config, translated: &[u8]) -> Vec<u8> {
+    crate::payload::Rules::of(cfg)
+        .baseline(RULE_ROOT, translated)
+        .unwrap_or_default()
+}
+
+/// Whether anything after the send reads the translated request: the Claude and
+/// Responses response translators, and grounding resolution for those clients. The
+/// other Antigravity response translators read only the client's request.
+fn reads_translated(req: &ExecRequest) -> bool {
+    [req.source_format, req.response_format]
+        .iter()
+        .any(|format| matches!(format, Format::Claude | Format::OpenAIResponse))
+}
+
 /// Go's Antigravity payload finalizer: rules relative to the `request` envelope.
 fn barrier<'a>(model: &'a str, original: &'a [u8]) -> Barrier<'a> {
     Barrier {
         executor: PROVIDER,
         model,
         protocol: Format::Antigravity.as_str(),
-        root: "request",
+        root: RULE_ROOT,
         original,
     }
 }
 
+/// One attempt's request.
 struct Prepared {
+    /// The translated request for the response side; empty when [`reads_translated`]
+    /// says nothing there reads it.
     translated: Vec<u8>,
+    /// The body to post, before its envelope.
     body: Vec<u8>,
-    /// The payload-rule baseline: the translated original request.
+    /// [`rule_original`] of the translated original request.
     rule_original: Vec<u8>,
     /// The replay ledger entry the request read (`antigravityReasoningReplayScope`).
     replay: replay::Scope,

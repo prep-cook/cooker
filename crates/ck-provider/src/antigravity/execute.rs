@@ -88,8 +88,7 @@ impl AntigravityExecutor {
         envelope_stream: bool,
     ) -> Result<Prepared, ExecError> {
         let (from, to) = (req.source_format, Format::Antigravity);
-        let validated = ag::validate_request_signatures(model, from, gemini::original_request(req));
-        req.body = Bytes::from(validated);
+        req.body = ag::validate_request_signatures(model, from, gemini::original_request(req));
         let resolved = gemini::resolved(req);
         // Go translates the original request once: it is both the payload-rule baseline
         // and, after thinking, the working body.
@@ -97,8 +96,8 @@ impl AntigravityExecutor {
         // ensureAccessToken's credits lookup, after a translation refusal would have
         // returned (Go f51624aa); every execute path prepares exactly once.
         self.maybe_refresh_credits(credential, cfg);
-        let mut translated =
-            gemini::apply_thinking(req, original_translated.clone(), from, to, PROVIDER, resolved.as_ref())?;
+        let rule_original = rule_original(cfg, &original_translated);
+        let mut translated = gemini::apply_thinking(req, original_translated, from, to, PROVIDER, resolved.as_ref())?;
         if let Some(matcher) = self.matcher(cfg) {
             translated = ag::obfuscate_system_instruction(translated, |text| matcher.obfuscate(text));
         }
@@ -107,18 +106,22 @@ impl AntigravityExecutor {
             gj::delete(&mut translated, "request.stream");
         }
         req.usage.request(to, &translated);
-        let mut body = translated.clone();
-        if credits::requested(credential, cfg)
-            && let Some(with_credits) = credits::inject(&translated)
-        {
-            body = with_credits;
-        }
+        let with_credits = credits::requested(credential, cfg)
+            .then(|| credits::inject(&translated))
+            .flatten();
+        // The envelope rewrites what is sent, so a response side that reads the
+        // translation needs a buffer of its own.
+        let (translated, body) = match (reads_translated(req), with_credits) {
+            (true, Some(body)) => (translated, body),
+            (true, None) => (translated.clone(), translated),
+            (false, body) => (Vec::new(), body.unwrap_or(translated)),
+        };
         let (body, replay) = replay::prepare(req, model, body).map_err(|e| gemini::status_err(400, e))?;
         let body = ag::ensure_boundary_user_content(model, body);
         Ok(Prepared {
             translated,
             body,
-            rule_original: original_translated,
+            rule_original,
             replay,
         })
     }
