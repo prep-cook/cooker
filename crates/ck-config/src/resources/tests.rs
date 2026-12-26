@@ -264,7 +264,7 @@ fn resources_that_cannot_compile_are_named() {
 }
 
 #[test]
-fn legacy_and_mixed_oauth_scopes_survive_import_and_unrelated_edits() {
+fn oauth_only_scopes_survive_import_and_unrelated_edits() {
     let source = "oauth:\n  providers:\n    codex:\n      header-defaults: {user-agent: scoped-agent}\n      chatgpt-keep-alive: true\n";
     let original = Config::parse(source).unwrap();
     let resources = import_yaml(source, &[]).unwrap();

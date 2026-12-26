@@ -131,10 +131,8 @@ pub(super) async fn call(
         Err(ShapeError::Invalid(message)) => return fail(400, &message),
         Err(ShapeError::NilMap) => return panic_response(),
     };
-    let relay = match relay {
-        Ok(Some(relay)) => relay,
-        Ok(None) => return no_relay(realtime),
-        Err(message) => return fail(503, &message),
+    let Some(relay) = relay else {
+        return no_relay(realtime);
     };
     let selection_headers = principal.selection_headers(&headers);
     let lease = match select_oauth(&rt, &principal.routing, None, &selection_headers, &body, None) {

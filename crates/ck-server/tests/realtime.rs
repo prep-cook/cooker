@@ -18,7 +18,6 @@
 //! - media_test.go: TestPionMediaRelayBridgesAudioAndDataChannel, TestIsPublicRemoteIP.
 //! - websocket_test.go: TestHandleDirectWebsocketRejectsClientSecretModelMismatch,
 //!   TestHandleDirectWebsocketAppliesClientSecretSession, TestHandleDirectWebsocketRelaysStandardRealtimeFrames.
-//! - internal/config/codex_live_test.go: TestCodexLiveMediaRelayConfigMigratesLegacyPrivateIPSetting.
 //!
 //! Not reproduced: the Home dispatch cases (no Home selection in ck-server yet), request
 //! logging (TestHeadersForLoggingRedactsAttestation; no request-log writer yet),

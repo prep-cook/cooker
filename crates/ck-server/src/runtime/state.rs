@@ -32,7 +32,7 @@ use crate::store::credential_store::CredentialDb;
 /// An OAuth provider redirect received on the main listener.
 #[derive(Clone)]
 pub struct OAuthCallback {
-    /// `anthropic`, `codex`, `antigravity` or `devin`.
+    /// `claude`, `codex`, `antigravity` or `devin`.
     pub provider: &'static str,
     pub state: String,
     pub code: String,

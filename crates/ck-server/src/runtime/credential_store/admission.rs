@@ -16,7 +16,7 @@ use super::{
 /// `json.Marshal` of the decoded map; `None` when it is not a JSON object. For
 /// `refresh_write`, Go `refreshLocked`'s write after a grant: the document must be a
 /// non-empty object and keys stay as written. Otherwise Go `PersistCodexAuthFile`'s: any
-/// object, legacy keys renamed (Go `NormalizeCredentialMetadata`).
+/// object, hyphenated keys renamed (Go `NormalizeCredentialMetadata`).
 pub(super) fn codex_patched(
     bytes: &[u8],
     patch: &ck_provider::codex_refresh::RefreshPatch,
@@ -31,12 +31,12 @@ pub(super) fn codex_patched(
     let mut doc = GoValue::parse_f64(bytes)?.into_object().ok()?;
     patch.apply(&target, &mut doc);
     if !refresh_write {
-        let legacy: Vec<String> = doc
+        let hyphenated: Vec<String> = doc
             .keys()
             .filter(|k| ck_provider::credential::canonical_metadata_key(k) != k.as_str())
             .cloned()
             .collect();
-        for key in legacy {
+        for key in hyphenated {
             let value = doc.remove(&key).expect("listed above");
             doc.entry(ck_provider::credential::canonical_metadata_key(&key).to_owned())
                 .or_insert(value);
@@ -109,7 +109,7 @@ impl CredentialStore {
     /// `registered`. When the credential version moved or the credentials changed since
     /// `original` and no refreshed partition still holds a version `patch` may be applied
     /// over (Go `CanApplyTo`), the refresh is discarded with no side effect. Otherwise
-    /// `patch` is applied to the file as it is now, written with legacy keys renamed (Go
+    /// `patch` is applied to the file as it is now, written with hyphenated keys renamed (Go
     /// `PersistCodexAuthFile`), and that document published as the credential's
     /// metadata, with its proxy, its time is recorded as [`Self::apply_refresh`] records it,
     /// and new tokens clear unauthorized cooldowns. Blocking.

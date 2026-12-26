@@ -94,19 +94,6 @@ fn config_models_compare_names_with_go_fold() {
 }
 
 #[test]
-fn durations_follow_go_parse_duration() {
-    assert_eq!(go_duration("1m30s"), Some(Duration::from_secs(90)));
-    assert_eq!(go_duration("1.5s"), Some(Duration::from_millis(1500)));
-    assert_eq!(go_duration("45"), Some(Duration::from_secs(45)));
-    assert_eq!(go_duration("off"), None);
-    assert_eq!(go_duration("soon"), None);
-    assert_eq!(go_duration("+2s"), Some(Duration::from_secs(2)));
-    assert_eq!(go_duration("3\u{3bc}s"), Some(Duration::from_micros(3)));
-    assert_eq!(go_duration("-1s"), None);
-    assert_eq!(go_duration("+15"), Some(Duration::from_secs(15)));
-}
-
-#[test]
 fn rationals_compare_like_big_rat() {
     assert_eq!(rational("8"), rational("8.0"));
     assert_eq!(rational("8"), rational("0.8e1"));

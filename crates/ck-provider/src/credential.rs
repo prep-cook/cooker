@@ -161,8 +161,8 @@ impl MetadataPatch {
     }
 }
 
-/// Go `CanonicalCredentialMetadataKey`: the metadata key a legacy hyphenated
-/// spelling is stored under.
+/// Go `CanonicalCredentialMetadataKey`: the metadata key that a hyphenated spelling, as
+/// account files of other tools have it, is stored under.
 pub fn canonical_metadata_key(key: &str) -> &str {
     match key {
         "api-key" => "api_key",
@@ -186,7 +186,7 @@ mod tests {
     use super::canonical_metadata_key;
 
     #[test]
-    fn legacy_hyphenated_metadata_keys_map_to_their_canonical_names() {
+    fn hyphenated_metadata_keys_map_to_their_canonical_names() {
         assert_eq!(canonical_metadata_key("base-url"), "base_url");
         assert_eq!(canonical_metadata_key("tool-prefix-disabled"), "tool_prefix_disabled");
         assert_eq!(canonical_metadata_key("base_url"), "base_url");

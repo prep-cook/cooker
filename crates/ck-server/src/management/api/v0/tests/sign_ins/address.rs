@@ -38,3 +38,20 @@ async fn a_sign_in_opens_the_recorded_address() {
     }
     assert_eq!(compared, 2);
 }
+
+#[tokio::test]
+async fn a_claude_sign_in_is_answered_on_its_registered_address_and_by_its_name() {
+    let server = offline();
+    for way in ["registered", "api"] {
+        let started = server.start("claude").await;
+        let status = if way == "registered" {
+            let answer = format!("/anthropic/callback?state={}&error=access_denied", started.state);
+            server.open(Method::GET, &answer, "").await.0
+        } else {
+            let body = json!({"state": started.state, "provider": "claude", "error": "access_denied"});
+            server.open(Method::POST, CALLBACK, &body.to_string()).await.0
+        };
+        assert_eq!(status, 200, "{way}");
+        assert_eq!(server.ended(&started.path).await["error"], "Bad request", "{way}");
+    }
+}

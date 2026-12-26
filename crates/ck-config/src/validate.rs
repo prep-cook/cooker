@@ -287,16 +287,27 @@ pub fn usable_proxy(raw: &str) -> bool {
             })
 }
 
-/// `upstream.codex.stream-bootstrap-timeout`: a Go duration, bare seconds or an off word.
-/// `Some(None)` is off; `None` is unreadable, which leaves the default (off).
+/// `upstream.codex.stream-bootstrap-timeout`: a value that cannot be read would leave the
+/// timeout off without saying so.
+pub(super) fn codex_bootstrap_timeout(upstream: Option<&Value>) -> Result<()> {
+    let codex = upstream.and_then(|u| u.get("codex"));
+    if stream_bootstrap_timeout(&text(codex, "stream-bootstrap-timeout", "")).is_some() {
+        return Ok(());
+    }
+    let error = anyhow::anyhow!(
+        "upstream.codex.stream-bootstrap-timeout must be a duration such as 10s, a number of seconds or off"
+    );
+    Err(ValidationPath::at(
+        error,
+        "/upstream/codex/stream-bootstrap-timeout".to_owned(),
+    ))
+}
+
+/// A Go duration, bare seconds or `off`. `Some(None)` is off, as is unset; `None` is
+/// unreadable.
 pub fn stream_bootstrap_timeout(raw: &str) -> Option<Option<Duration>> {
     let raw = raw.trim();
-    if raw.is_empty()
-        || raw == "0"
-        || ["none", "unlimited", "disabled", "off", "never"]
-            .iter()
-            .any(|w| raw.eq_ignore_ascii_case(w))
-    {
+    if raw.is_empty() || raw == "0" || raw.eq_ignore_ascii_case("off") {
         return Some(None);
     }
     if let Some(nanos) = parse_duration(raw).filter(|n| *n >= 0) {

@@ -9,7 +9,7 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::gostr::GoStr;
 use crate::validate::parse_duration;
-use crate::{go_bool, go_int, go_string, lookup};
+use crate::{ValidationPath, go_bool, go_int, go_string, lookup};
 
 /// The configured in-tier strategy (old `Strategy` plus `Random`). ck-data-control maps it
 /// exhaustively onto ck-quota's own `Strategy`.
@@ -21,7 +21,7 @@ pub enum Strategy {
     RoundRobin,
     FillFirst,
     WeightedRoundRobin,
-    /// cooker addition (`soonest-reset`, alias `reset-first`).
+    /// cooker addition (`soonest-reset`).
     SoonestReset,
 }
 
@@ -95,7 +95,7 @@ pub struct Target {
 /// Raw config values (old `RawRouting`); `session_affinity` is now `Option` (unset = on).
 #[derive(Default)]
 pub struct RawRouting<'a> {
-    pub strategy: &'a str,
+    pub strategy: Strategy,
     pub force_model_prefix: bool,
     pub session_affinity: Option<bool>,
     pub session_affinity_ttl: &'a str,
@@ -109,9 +109,26 @@ pub struct RawRouting<'a> {
     pub max_trusted_cooldown: &'a str,
 }
 
-/// Old `normalize`. Changes: an unset or blank strategy and the new
-/// `random` are `Random` (was `SoonestReset`); an unset `session-affinity` is on. The
-/// subagents setting is kept as configured (unset = true), independent of ordinary affinity.
+/// `routing.strategy` in any case, unset or blank being random. Any other word is refused,
+/// so that a mistyped one does not silently choose accounts another way.
+pub(crate) fn strategy(raw: &str) -> anyhow::Result<Strategy> {
+    Ok(match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "random" => Strategy::Random,
+        "round-robin" => Strategy::RoundRobin,
+        "fill-first" => Strategy::FillFirst,
+        "weighted-round-robin" => Strategy::WeightedRoundRobin,
+        "soonest-reset" => Strategy::SoonestReset,
+        _ => {
+            let error = anyhow::anyhow!(
+                "routing.strategy must be random, round-robin, fill-first, weighted-round-robin or soonest-reset"
+            );
+            return Err(ValidationPath::at(error, "/routing/strategy".to_owned()));
+        }
+    })
+}
+
+/// Old `normalize`. Changes: an unset `session-affinity` is on. The subagents setting is kept
+/// as configured (unset = true), independent of ordinary affinity.
 pub fn normalize(raw: RawRouting<'_>) -> Routing {
     let ttl = parse_duration(raw.session_affinity_ttl.trim())
         .filter(|d| *d > 0)
@@ -120,13 +137,7 @@ pub fn normalize(raw: RawRouting<'_>) -> Routing {
     let session_affinity = raw.session_affinity.unwrap_or(true);
     let mut warnings = Vec::new();
     Routing {
-        strategy: match raw.strategy.trim().to_ascii_lowercase().as_str() {
-            "" | "random" => Strategy::Random,
-            "weighted-round-robin" | "weightedroundrobin" | "wrr" => Strategy::WeightedRoundRobin,
-            "fill-first" | "fillfirst" | "ff" => Strategy::FillFirst,
-            "soonest-reset" | "soonestreset" | "reset-first" | "resetfirst" => Strategy::SoonestReset,
-            _ => Strategy::RoundRobin,
-        },
+        strategy: raw.strategy,
         force_model_prefix: raw.force_model_prefix,
         session_affinity,
         session_affinity_ttl: ttl,
@@ -256,11 +267,11 @@ fn string_at(root: &Mapping, path: &str) -> String {
 /// (2026-11-19), which the typed `RoutingConfig` cannot tell from false.
 pub(crate) fn read(document: &Value) -> anyhow::Result<Routing> {
     let root = document.as_mapping().expect("the document is a mapping");
-    let strategy = string_at(root, "routing.strategy");
+    let strategy = strategy(&string_at(root, "routing.strategy"))?;
     let ttl = string_at(root, "routing.session-affinity-ttl");
     let trusted = string_at(root, "routing.cooldown.max-trusted-cooldown");
     let mut routing = normalize(RawRouting {
-        strategy: &strategy,
+        strategy,
         force_model_prefix: bool_at(root, "routing.force-model-prefix")?.unwrap_or(false),
         session_affinity: bool_at(root, "routing.session-affinity")?,
         session_affinity_ttl: &ttl,

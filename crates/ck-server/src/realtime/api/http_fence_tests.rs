@@ -28,28 +28,43 @@ fn post_suspended(rt: &Arc<Runtime>, live: Arc<Live>, uri: &str, body: Body) -> 
     tokio::spawn(async move { app.oneshot(request).await.unwrap() })
 }
 
+/// A build without the relay answers both calls alike; the relay build tells them apart.
 #[tokio::test]
 async fn realtime_call_keeps_admitted_relay_config_during_body() {
+    const NO_RELAY: &str = concat!(
+        r#"{"error":"WebRTC calls are not available on this server; "#,
+        r#"connect over the Realtime WebSocket instead"}"#,
+    );
     let (proxy, live, seen, rt) = start_runtime(None, 201, None, "access: {api-keys: [original]}").await;
     let (body, waiting, resume) = suspended_body();
-    let call = post_suspended(&rt, live, "/v1/live?model=gpt-realtime", body);
+    let call = post_suspended(&rt, live.clone(), "/v1/live?model=gpt-realtime", body);
     tokio::time::timeout(Duration::from_secs(2), waiting)
         .await
         .unwrap()
         .unwrap();
     let mut changed = ck_config::Config::parse(concat!(
         "access: {api-keys: [replacement]}\n",
-        "oauth: {providers: {codex: {live-media-relay: {enabled: true, allow-private-remote-ips: true, disable-private-remote-ips: true}}}}\n",
-    )).unwrap();
+        "oauth: {providers: {codex: {live-media-relay: {enabled: true, max-sessions: 1}}}}\n",
+    ))
+    .unwrap();
     changed.auth_dir = rt.config().auth_dir.clone();
-    assert!(super::super::super::relay::RelayConfig::from_config(&changed).is_err());
     assert!(rt.publish_config(changed));
     resume.send(()).unwrap();
-    assert_eq!(
-        call.await.unwrap().status().as_u16(),
-        501,
-        "old relay config was disabled"
-    );
+    let old = call.await.unwrap();
+    assert_eq!(old.status().as_u16(), 501, "old relay config was disabled");
+    let body = axum::body::to_bytes(old.into_body(), 4096).await.unwrap();
+    assert_eq!(body, NO_RELAY.as_bytes());
+    // With the only session taken, the enabled relay refuses before it reads the offer.
+    #[cfg(feature = "media-relay")]
+    let _occupied = {
+        assert!(live.relays.current(&rt.config()).is_some());
+        live.relays.take_test_slot().unwrap()
+    };
+    let expected = if cfg!(feature = "media-relay") {
+        (502, r#"{"error":"Codex live media relay capacity exhausted"}"#)
+    } else {
+        (501, NO_RELAY)
+    };
     let response = wreq::Client::new()
         .post(format!("{proxy}/v1/live?model=gpt-realtime"))
         .bearer_auth("replacement")
@@ -58,11 +73,8 @@ async fn realtime_call_keeps_admitted_relay_config_during_body() {
         .send()
         .await
         .unwrap();
-    assert_eq!(
-        response.status().as_u16(),
-        503,
-        "a new request sees the invalid relay config"
-    );
+    let status = response.status().as_u16();
+    assert_eq!((status, response.text().await.unwrap().as_str()), expected);
     assert!(seen.lock().unwrap().is_empty());
 }
 
@@ -108,7 +120,7 @@ async fn realtime_older_offer_cannot_raise_published_relay_limit() {
         )
     }
     let (proxy, live, seen, rt) = start_runtime(None, 201, None, &limit(2)).await;
-    assert!(live.relays.current(&rt.config()).unwrap().is_some());
+    assert!(live.relays.current(&rt.config()).is_some());
     let occupied = live.relays.take_test_slot().unwrap();
     let (body, waiting, resume) = suspended_body();
     let old = post_suspended(&rt, live.clone(), "/v1/live?model=gpt-realtime", body);

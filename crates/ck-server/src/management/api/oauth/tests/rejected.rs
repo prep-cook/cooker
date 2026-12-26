@@ -72,14 +72,14 @@ async fn terminal_builtin_login_missing_claude_account_does_not_block_writers() 
     let original = br#"{"type":"claude","email":"existing@example.test","access_token":"R0","opaque":"keep"}"#;
     db.save(&path, original).unwrap();
     state.publish((*state.rt.config()).clone(), None);
-    state.oauth.register("missing-account", "anthropic");
+    state.oauth.register("missing-account", "claude");
     let mut patch = ck_provider::credential::MetadataPatch::default();
     patch.set.insert("access_token".into(), "discarded-login".into());
     patch.set.insert("email".into(), "".into());
     let outcome = save_if_pending(
         &state,
         "missing-account",
-        "anthropic",
+        "claude",
         patch,
         |dir, patch, save| {
             ck_provider::claude_login::ManagedLogin::save(&dir, patch, Some(&save)).map_err(|error| exec_text(&error))

@@ -428,7 +428,7 @@ fn initial_binding_wins_over_a_racing_volatile_publication() {
         let publishing = start.clone();
         let publisher = std::thread::spawn(move || {
             publishing.wait();
-            race.publish_config(Config::parse("routing: {strategy: wrr}\n").unwrap())
+            race.publish_config(Config::parse("routing: {strategy: weighted-round-robin}\n").unwrap())
         });
         start.wait();
         let management = crate::management::api::Management::new(rt.clone(), store.clone());

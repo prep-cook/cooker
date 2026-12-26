@@ -1,6 +1,7 @@
 //! Starting a sign-in (Go `StartOAuthV8`), one module per provider.
 
 use ck_config::gostr::GoStr;
+use ck_provider::kimi_auth::{DOMAIN_AI, DOMAIN_COM};
 use std::sync::Arc;
 
 use super::admin::AdminError;
@@ -39,15 +40,17 @@ pub(in super::super) async fn start(
         "codex" => start_codex(state, webui).await,
         "antigravity" => start_antigravity(state, webui).await,
         "kimi" => {
-            let domain = domain.map(|domain| domain.trim().to_owned());
-            let domain = domain.filter(|domain| !domain.is_empty());
-            start_kimi(
-                state,
-                domain.unwrap_or_else(|| ck_provider::kimi_auth::DOMAIN_COM.to_owned()),
-            )
-            .await
+            let domain = match domain.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+                "" | DOMAIN_COM => DOMAIN_COM,
+                DOMAIN_AI => DOMAIN_AI,
+                _ => {
+                    let detail = "domain must be kimi.com or kimi.ai";
+                    return Err(AdminError::new(&state, 400, "invalid_value", detail));
+                }
+            };
+            start_kimi(state, domain).await
         }
-        "kimi-ai" => start_kimi(state, ck_provider::kimi_auth::DOMAIN_AI.to_owned()).await,
+        "kimi-ai" => start_kimi(state, DOMAIN_AI).await,
         "meta" => start_meta(state).await,
         "xai" => start_xai(state).await,
         "devin" => start_devin(state).await,

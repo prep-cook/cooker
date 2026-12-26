@@ -10,13 +10,13 @@ use super::super::{
 use super::{AdminError, StartedSignIn, device_started};
 
 /// Go `requestKimiTokenWithDomain`.
-pub(super) async fn start_kimi(state: Arc<Management>, domain: String) -> Result<StartedSignIn, AdminError> {
-    use ck_provider::kimi_auth::{DeviceFlow, is_ai_domain, login_record, write_login};
-    let provider = if is_ai_domain(&domain) { "kimi-ai" } else { "kimi" };
+pub(super) async fn start_kimi(state: Arc<Management>, domain: &'static str) -> Result<StartedSignIn, AdminError> {
+    use ck_provider::kimi_auth::{DOMAIN_AI, DeviceFlow, login_record, write_login};
+    let provider = if domain == DOMAIN_AI { "kimi-ai" } else { "kimi" };
     let Some(sid) = random_state() else {
         return Err(start_failed(&state, "failed to generate state parameter"));
     };
-    let mut flow = DeviceFlow::new(login_client(&state), &domain, "");
+    let mut flow = DeviceFlow::new(login_client(&state), domain, "");
     if let Some(base) = &state.login_base {
         flow = flow.with_oauth_host(base);
     }
@@ -45,14 +45,12 @@ pub(super) async fn start_kimi(state: Arc<Management>, domain: String) -> Result
         };
         let outcome = match polled {
             Ok(tokens) => {
-                let mut record = login_record(
+                let record = login_record(
                     provider,
                     &tokens,
                     flow.device_id(),
                     chrono::Utc::now().timestamp_millis(),
                 );
-                // Go records the requested domain as given.
-                record.metadata.insert("domain".into(), domain.clone().into());
                 let write = |dir: PathBuf, record: ck_provider::kimi_auth::LoginRecord, save: LoginSave| {
                     let path = dir.join(&record.file_name);
                     save_login(Some(&save), &[path], || {

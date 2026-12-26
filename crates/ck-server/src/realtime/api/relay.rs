@@ -72,9 +72,8 @@ pub(crate) trait MediaSession: Send + Sync {
     }
 }
 
-/// The relay for new calls: `None` when disabled, `Err` with Go's message when it could
-/// not be built.
-pub(crate) type CurrentRelay = Result<Option<Arc<dyn MediaRelay>>, String>;
+/// The relay for new calls: `None` when disabled, and in a build without one.
+pub(crate) type CurrentRelay = Option<Arc<dyn MediaRelay>>;
 
 /// A relayed call's `oai-events` data channel as its live session drives it. Each peer's
 /// messages arrive in order, text and binary apart; a channel the peer closed ends with
@@ -150,14 +149,13 @@ impl RelayConfig {
         }
     }
 
-    /// Reads the section; the legacy `allow-private-remote-ips` is the inverse of
-    /// `disable-private-remote-ips`, and setting both is Go's config error.
-    pub fn from_config(cfg: &Config) -> Result<Self, String> {
+    /// Reads the section.
+    pub fn from_config(cfg: &Config) -> Self {
         let section = ["oauth", "providers", "codex", "live-media-relay"]
             .iter()
             .try_fold(&cfg.document, |node, key| node.get(*key));
         let Some(section) = section.filter(|s| !s.is_null()) else {
-            return Ok(Self::default());
+            return Self::default();
         };
         let get = |key: &str| section.get(key).filter(|v| !v.is_null());
         let boolean = |key: &str| get(key).and_then(Value::as_bool);
@@ -172,19 +170,6 @@ impl RelayConfig {
                 .and_then(Value::as_u64)
                 .and_then(|p| u16::try_from(p).ok())
                 .unwrap_or(0)
-        };
-        let disable_private_remote_ips = match (
-            boolean("allow-private-remote-ips"),
-            boolean("disable-private-remote-ips"),
-        ) {
-            (Some(_), Some(_)) => {
-                return Err(
-                    "codex.live-media-relay cannot set both allow-private-remote-ips and disable-private-remote-ips"
-                        .into(),
-                );
-            }
-            (Some(allow), None) => !allow,
-            (None, disable) => disable.unwrap_or(false),
         };
         let ice_servers = get("ice-servers")
             .and_then(Value::as_sequence)
@@ -203,15 +188,15 @@ impl RelayConfig {
                     .collect()
             })
             .unwrap_or_default();
-        Ok(Self {
+        Self {
             enabled: boolean("enabled").unwrap_or(false),
             max_sessions: get("max-sessions").and_then(Value::as_i64).unwrap_or(0),
-            disable_private_remote_ips,
+            disable_private_remote_ips: boolean("disable-private-remote-ips").unwrap_or(false),
             public_ip: get("public-ip").map(text).unwrap_or_default(),
             udp_port_min: port("udp-port-min"),
             udp_port_max: port("udp-port-max"),
             ice_servers,
-        })
+        }
     }
 }
 
@@ -261,7 +246,7 @@ pub(crate) struct Relays {
 
 #[derive(Clone)]
 struct Current {
-    config: Result<RelayConfig, String>,
+    config: RelayConfig,
     relay: CurrentRelay,
 }
 
@@ -271,8 +256,7 @@ impl Relays {
         self.limiter.acquire()
     }
 
-    /// The relay to use for a new call: `None` when disabled, `Err` with Go's message when
-    /// it could not be built (every call then answers 503).
+    /// The relay to use for a new call.
     pub fn current(&self, cfg: &Config) -> CurrentRelay {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.current_locked(state, cfg)
@@ -281,7 +265,7 @@ impl Relays {
     fn current_locked(&self, mut state: std::sync::MutexGuard<'_, Option<Current>>, cfg: &Config) -> CurrentRelay {
         #[cfg(any(test, feature = "testing"))]
         if let Some(fixed) = &self.fixed {
-            return Ok(Some(fixed.clone()));
+            return Some(fixed.clone());
         }
         let config = RelayConfig::from_config(cfg);
         if let Some(current) = state.as_ref()
@@ -289,9 +273,9 @@ impl Relays {
         {
             return current.relay.clone();
         }
-        let relay = config.clone().and_then(|c| self.build(&c));
+        let relay = self.build(&config);
         let reloaded = state.is_some();
-        if relay.is_ok() && (reloaded || config.as_ref().is_ok_and(|c| c.enabled)) {
+        if reloaded || config.enabled {
             tracing::info!(
                 reloaded,
                 "codex live media relay configured; changes apply to new sessions"
@@ -307,10 +291,10 @@ impl Relays {
     #[cfg(feature = "media-relay")]
     fn build(&self, config: &RelayConfig) -> CurrentRelay {
         if !config.enabled {
-            return Ok(None);
+            return None;
         }
         self.limiter.set_limit(config.max_sessions());
-        super::media::Relay::new(config, self.limiter.clone()).map(|r| Some(Arc::new(r) as Arc<dyn MediaRelay>))
+        Some(Arc::new(super::media::Relay::new(config, self.limiter.clone())))
     }
 
     /// Default builds carry no WebRTC stack: an enabled relay is reported once per
@@ -323,7 +307,7 @@ impl Relays {
             );
         }
         let _ = &self.limiter;
-        Ok(None)
+        None
     }
 }
 
@@ -363,23 +347,16 @@ mod tests {
     }
 
     #[test]
-    fn config_reads_section_and_legacy_private_ip_setting() {
+    fn config_reads_section() {
         let c = RelayConfig::from_config(&cfg(
-            "oauth:\n  providers:\n    codex:\n      live-media-relay:\n        enabled: true\n        max-sessions: 2\n        public-ip: 203.0.113.9\n        udp-port-min: 40000\n        udp-port-max: 40010\n        allow-private-remote-ips: false\n        ice-servers:\n          - urls: [\"turn:turn.example:3478\"]\n            username: u\n            credential: c\n",
-        ))
-        .unwrap();
+            "oauth:\n  providers:\n    codex:\n      live-media-relay:\n        enabled: true\n        max-sessions: 2\n        public-ip: 203.0.113.9\n        udp-port-min: 40000\n        udp-port-max: 40010\n        disable-private-remote-ips: true\n        ice-servers:\n          - urls: [\"turn:turn.example:3478\"]\n            username: u\n            credential: c\n",
+        ));
         assert!(c.enabled && c.disable_private_remote_ips);
         assert_eq!((c.max_sessions(), c.udp_port_min, c.udp_port_max), (2, 40000, 40010));
         assert_eq!(c.public_ip, "203.0.113.9");
         assert_eq!(c.ice_servers[0].urls, ["turn:turn.example:3478"]);
-        assert_eq!(RelayConfig::from_config(&cfg("{}")).unwrap(), RelayConfig::default());
+        assert_eq!(RelayConfig::from_config(&cfg("{}")), RelayConfig::default());
         assert_eq!(RelayConfig::default().max_sessions(), 32);
-        assert!(
-            RelayConfig::from_config(&cfg(
-                "oauth:\n  providers:\n    codex:\n      live-media-relay:\n        allow-private-remote-ips: true\n        disable-private-remote-ips: true\n"
-            ))
-            .is_err()
-        );
     }
 
     /// Go `TestHandlerUpdatesMediaRelayConfig`: an unrelated config change keeps the relay,
@@ -389,20 +366,19 @@ mod tests {
     fn relay_is_rebuilt_only_when_its_section_changes() {
         let relays = Relays::default();
         let enabled = "oauth:\n  providers:\n    codex:\n      live-media-relay:\n        enabled: true\n        max-sessions: 1\n";
-        let first = relays.current(&cfg(enabled)).unwrap().expect("enabled");
+        let first = relays.current(&cfg(enabled)).expect("enabled");
         let unrelated = format!(
             "{enabled}observability:\n  logs:\n    debug: true\nrequests:\n  proxy-url: http://new-proxy.example\n"
         );
-        let same = relays.current(&cfg(&unrelated)).unwrap().unwrap();
+        let same = relays.current(&cfg(&unrelated)).unwrap();
         assert!(Arc::ptr_eq(&first, &same), "unrelated change kept the relay");
         let changed = relays
             .current(&cfg(
                 "oauth:\n  providers:\n    codex:\n      live-media-relay:\n        enabled: true\n        max-sessions: 2\n",
             ))
-            .unwrap()
             .unwrap();
         assert!(!Arc::ptr_eq(&first, &changed), "relay change rebuilt it");
-        assert!(relays.current(&cfg("{}")).unwrap().is_none(), "disabled");
+        assert!(relays.current(&cfg("{}")).is_none(), "disabled");
     }
 
     /// Without the feature an enabled relay is not a config error; calls answer 501.
@@ -411,7 +387,7 @@ mod tests {
     fn builds_without_the_relay_have_none() {
         let relays = Relays::default();
         let enabled = cfg("oauth:\n  providers:\n    codex:\n      live-media-relay:\n        enabled: true\n");
-        assert!(relays.current(&enabled).unwrap().is_none());
+        assert!(relays.current(&enabled).is_none());
     }
 
     #[test]

@@ -239,7 +239,7 @@ fn rules_are_ordered_status_and_body_matches_with_canonical_precedence() {
         serde_json::json!({"request_retry":0, "request-retry":5,
             "disable_cooling":false,"disable-cooling":true}),
     );
-    assert_canonical_keys_precede_legacy(&p, &c);
+    assert_underscore_keys_precede_hyphenated(&p, &c);
     let p = compat_entry_policy();
     for scope in [FailureScope::Request, FailureScope::Transport] {
         let mut s = Scheduler::default();
@@ -254,23 +254,23 @@ fn rules_are_ordered_status_and_body_matches_with_canonical_precedence() {
     }
 }
 
-/// `c` carries both spellings of each override.
-fn assert_canonical_keys_precede_legacy(p: &Policy, c: &Credential) {
+/// `c` carries both spellings of each override; account files of other tools use either.
+fn assert_underscore_keys_precede_hyphenated(p: &Policy, c: &Credential) {
     assert_eq!(p.retry_limit(c), 0);
     assert!(!p.cooling_disabled(c));
-    let legacy = cred(
-        "legacy",
+    let hyphenated = cred(
+        "hyphenated",
         serde_json::json!({"request_retry":null,"request-retry":2,
             "disable_cooling":"TrUe","disable-cooling":1}),
     );
     assert_eq!(
-        p.retry_limit(&legacy),
+        p.retry_limit(&hyphenated),
         2,
-        "invalid canonical override permits legacy fallback"
+        "an invalid underscore override permits the hyphenated one"
     );
     assert!(
-        p.cooling_disabled(&legacy),
-        "Go ParseBool rejects mixed case; numeric legacy accepted"
+        p.cooling_disabled(&hyphenated),
+        "Go ParseBool rejects mixed case; a numeric hyphenated value is accepted"
     );
     assert!(!p.cooling_disabled(&cred("numeric", serde_json::json!({"disable_cooling":0}))));
     assert_eq!(

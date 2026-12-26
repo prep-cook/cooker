@@ -16,7 +16,7 @@ pub(in super::super) async fn start_claude(state: Arc<Management>, webui: bool) 
         Ok(l) => l,
         Err(_) => return Err(start_failed(&state, "failed to generate PKCE codes")),
     };
-    let id = state.oauth.register(&login.state, "anthropic");
+    let id = state.oauth.register(&login.state, "claude");
     let forwarder = if webui {
         match start_forwarder(&state, ANTHROPIC_CALLBACK_PORT, "/anthropic/callback").await {
             Ok(listener) => Some(listener),
@@ -28,8 +28,8 @@ pub(in super::super) async fn start_claude(state: Arc<Management>, webui: bool) 
     let (url, sid) = (login.url.clone(), login.state.clone());
     let worker = state.clone();
     let forwarder = forwarder.map(|listener| (ANTHROPIC_CALLBACK_PORT, listener));
-    spawn_login(&state, &sid, "anthropic", forwarder, async move {
-        if let Some(code) = wait_for_callback(&worker, &login.state, "anthropic", "Bad request").await {
+    spawn_login(&state, &sid, "claude", forwarder, async move {
+        if let Some(code) = wait_for_callback(&worker, &login.state, "claude", "Bad request").await {
             if !admit_grant_work(&worker).await {
                 return fail_session(&worker, &login.state, "credential recovery required");
             }
@@ -53,7 +53,7 @@ pub(in super::super) async fn start_claude(state: Arc<Management>, webui: bool) 
                     save_if_pending(
                         &worker,
                         &login.state,
-                        "anthropic",
+                        "claude",
                         patch,
                         write,
                         "Failed to save authentication tokens",

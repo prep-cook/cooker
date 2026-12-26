@@ -40,16 +40,12 @@ fn read_config(file: &Path) -> anyhow::Result<String> {
 /// The resources of an export or a config file, whose client keys keep the ids `current` has for
 /// them; also whether it was an export, which states its ids itself.
 fn import_config(text: &str, current: &[resources::Resource]) -> anyhow::Result<(Vec<resources::Resource>, bool)> {
-    let file = || Ok((resources::import_file(text, current)?, false));
-    if text.trim_start().starts_with('{') {
-        // YAML also allows flow mappings, so retain that syntax when this is not
-        // a versioned JSON export. Unknown export fields fail both strict parsers.
-        match resources::import_json(text) {
-            Ok(resources) => Ok((resources, true)),
-            Err(json_error) => file().or(Err(json_error.into())),
-        }
+    // A JSON object that states a format is an export, whose own error stands. Anything else
+    // is a config file (YAML also has flow mappings), whose reader names the setting.
+    if serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| v.get("format").is_some()) {
+        Ok((resources::import_json(text)?, true))
     } else {
-        file()
+        Ok((resources::import_file(text, current)?, false))
     }
 }
 
@@ -254,6 +250,59 @@ mod tests {
                 "{error}"
             );
             assert!(!error.contains("fake-repeated"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_strategy_word_is_checked_at_first_start_and_at_import() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("config.yaml");
+        let read = |word: &str| {
+            std::fs::write(&file, format!("routing: {{strategy: {word}}}\n")).unwrap();
+            let db = temp.path().join(format!("{word}-started.db"));
+            let started = crate::load_config(&db, &file, cooker::FirstImport::Required).map(|_| ());
+            let imported = import(&temp.path().join(format!("{word}-imported.db")), &file, None, "");
+            [started, imported]
+        };
+        for word in [
+            "random",
+            "round-robin",
+            "fill-first",
+            "weighted-round-robin",
+            "soonest-reset",
+        ] {
+            for accepted in read(word) {
+                accepted.unwrap();
+            }
+        }
+        for word in ["reset-first", "sticky"] {
+            for refused in read(word) {
+                let error = format!("{:#}", refused.unwrap_err());
+                assert!(error.contains("routing.strategy must be "), "{word}: {error}");
+            }
+            assert!(!temp.path().join(format!("{word}-imported.db")).exists());
+        }
+        // A flow mapping begins as an export does; its refusal still names the setting.
+        std::fs::write(&file, "{routing: {strategy: wrr}}\n").unwrap();
+        let refused = import(&temp.path().join("flow.db"), &file, None, "").unwrap_err();
+        let error = format!("{refused:#}");
+        assert!(error.contains("routing.strategy must be "), "{error}");
+    }
+
+    #[test]
+    fn an_unreadable_bootstrap_timeout_neither_starts_nor_imports() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("config.yaml");
+        std::fs::write(&file, "upstream:\n  codex:\n    stream-bootstrap-timeout: never\n").unwrap();
+        let db = temp.path().join("started.db");
+        let started = crate::load_config(&db, &file, cooker::FirstImport::Required).map(|_| ());
+        let imported = import(&temp.path().join("imported.db"), &file, None, "");
+        for refused in [started, imported] {
+            let error = format!("{:#}", refused.unwrap_err());
+            assert!(
+                error.contains("upstream.codex.stream-bootstrap-timeout must be "),
+                "{error}"
+            );
         }
     }
 
