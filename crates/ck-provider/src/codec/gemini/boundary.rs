@@ -9,6 +9,8 @@ pub mod request_schema;
 
 pub mod response;
 
+pub(in crate::codec) use request_foreign::reasoning_signature;
+
 use crate::boundary::{is, mapped, member, string};
 use crate::codec::table::Table;
 use crate::codec::{

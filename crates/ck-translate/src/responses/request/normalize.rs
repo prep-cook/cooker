@@ -1,5 +1,6 @@
 mod original;
 
+use super::super::opaque::{self, SIGNS_PREVIOUS};
 use super::super::{is, move_field, string};
 use super::PROVEN;
 use ck_provider::codec::{
@@ -130,8 +131,16 @@ fn normalize_input(
                 original,
                 index: doc.children(messages)?.count() as u64,
                 replays: 0,
+                late: false,
             };
-            while let Some(item) = doc.node(input)?.first {
+            while let Some(first) = doc.node(input)?.first {
+                // A signature that follows its call goes ahead of it, where every other one is.
+                let late = match doc.node(first)?.next {
+                    Some(next) if signs_previous(doc, first, next)? => Some(next),
+                    _ => None,
+                };
+                items.late = late.is_some();
+                let item = late.unwrap_or(first);
                 doc.detach(input, item)?;
                 normalize_item(doc, owner, item, &mut items)?;
                 items.index += 1;
@@ -141,6 +150,18 @@ fn normalize_input(
         }
     }
     Ok(())
+}
+/// Whether reasoning item `next` holds the signature of `item`, the call before it.
+fn signs_previous(doc: &Document, item: usize, next: usize) -> Result<bool> {
+    if !is(doc, item, "type", "function_call")? && !is(doc, item, "type", "custom_tool_call")? {
+        return Ok(false);
+    }
+    match doc.member(next, "encrypted_content")? {
+        Some(data) if is(doc, next, "type", "reasoning")? && !matches!(doc.node(data)?.value, Value::Null) => {
+            opaque::opens_with(doc, data, SIGNS_PREVIOUS)
+        }
+        _ => Ok(false),
+    }
 }
 /// Maps the generation options to canonical fields and keeps the rest as provider parameters.
 fn normalize_options(doc: &mut Document, x: usize, original: usize) -> Result<()> {
@@ -277,6 +298,8 @@ struct Items {
     index: u64,
     /// Number of `x_ck.replay` entries recorded so far.
     replays: u64,
+    /// Whether the item was taken ahead of the call before it, which it signs.
+    late: bool,
 }
 fn normalize_item(doc: &mut Document, owner: &mut Writer, item: usize, items: &mut Items) -> Result<()> {
     let Items { messages, original, .. } = *items;
@@ -404,7 +427,7 @@ fn normalize_reasoning(doc: &mut Document, owner: &mut Writer, item: usize, item
     let carried = match doc.member(item, "encrypted_content")? {
         Some(data) if is(doc, item, "type", "compaction")? => {
             string(doc, data)?;
-            super::super::opaque::read_carrier(doc, owner, data)?
+            opaque::read_carrier(doc, owner, data)?
         }
         _ => None,
     };
@@ -417,15 +440,30 @@ fn normalize_reasoning(doc: &mut Document, owner: &mut Writer, item: usize, item
         doc.rename(block, "value")?;
         doc.append(part, block)?;
     } else if let Some(data) = doc.remove(item, "encrypted_content")? {
-        replay_encrypted(doc, item, content, data, items)?;
+        string(doc, data)?;
+        let marked = if is(doc, item, "type", "reasoning")? {
+            opaque::read_call_signature(doc, owner, data)?
+        } else {
+            None
+        };
+        match marked {
+            // The call it signs is gone, and it may sign no other.
+            Some((SIGNS_PREVIOUS, _)) if !items.late => {}
+            Some((_, signature)) => {
+                let entry = replay_encrypted(doc, item, content, signature, items)?;
+                doc.set(entry, "signs_call", Value::Bool(true))?;
+            }
+            None => {
+                replay_encrypted(doc, item, content, data, items)?;
+            }
+        }
     }
     preserve_unknown(doc, original, item, &["role", "content"])?;
     Ok(())
 }
 /// Records encrypted reasoning `data` of the item's message in `x_ck.replay` and marks its
-/// place in `content` with an encrypted part.
-fn replay_encrypted(doc: &mut Document, item: usize, content: usize, data: usize, items: &mut Items) -> Result<()> {
-    string(doc, data)?;
+/// place in `content` with an encrypted part. Returns the entry.
+fn replay_encrypted(doc: &mut Document, item: usize, content: usize, data: usize, items: &mut Items) -> Result<usize> {
     let replay = match doc.member(items.x, "replay")? {
         Some(r) => r,
         None => doc.set(items.x, "replay", Value::Array)?,
@@ -458,7 +496,7 @@ fn replay_encrypted(doc: &mut Document, item: usize, content: usize, data: usize
     doc.append(content, part)?;
     doc.set(part, "type", Value::Text("encrypted"))?;
     doc.set(part, "replay_index", Value::Unsigned(replay_index))?;
-    Ok(())
+    Ok(entry)
 }
 fn normalize_message(doc: &mut Document, item: usize, messages: usize, original: usize) -> Result<()> {
     doc.append(messages, item)?;

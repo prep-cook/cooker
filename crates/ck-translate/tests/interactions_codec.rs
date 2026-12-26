@@ -379,8 +379,8 @@ request claude equal: 174\n\
 request gemini both_refuse: 1\n\
 request gemini both_refuse_client: 5\n\
 request gemini client_refuses: 38\n\
-request gemini differs: 2\n\
-request gemini equal: 124\n\
+request gemini differs: 3\n\
+request gemini equal: 123\n\
 request openai both_refuse: 6\n\
 request openai both_refuse_client: 1\n\
 request openai client_refuses: 93\n\
@@ -426,6 +426,10 @@ fn system_turn_body(id: &str) -> Option<Value> {
 
 /// Request cases whose body differs from Go's, with the reason each is accepted.
 const ACCEPTED_REQUEST_DIFFERENCES: &[(&str, &str)] = &[
+    (
+        "gemini/15:130",
+        "a Gemini client's signed thought: Go sent its text alone; the egress sends its signature too",
+    ),
     (
         "gemini-interactions/config/thinking:148",
         "generationConfig keys holding sjson path syntax (`a.b`, `xY*z`): Go's sjson nested `a.b` \

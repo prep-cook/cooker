@@ -18,6 +18,8 @@ mod media;
 mod quota;
 #[path = "gemini/regressions.rs"]
 mod regressions;
+#[path = "gemini/replay.rs"]
+mod replay;
 #[path = "gemini/rereview.rs"]
 mod rereview;
 #[path = "gemini/roundtrip.rs"]

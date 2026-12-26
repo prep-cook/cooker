@@ -104,12 +104,13 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
     }
 
     /// Moves the signature of the unannounced message of `at`, if it holds one, to a completed
-    /// reasoning item ahead of what it signs: the message has nothing to show, and the client
-    /// would get an empty part only to keep the signature.
+    /// reasoning item: the message has nothing to show, and the client would get an empty part only
+    /// to keep the signature. `mark` says which call it signs, if it signs one.
     pub(super) fn signature_item(
         &mut self,
         owner: &mut Writer,
         at: At,
+        mark: Option<&'static str>,
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
         let Some(signature) = self.document.member(at.item, "encrypted_content")? else {
@@ -117,8 +118,10 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         };
         let (item, index) = self.add_reasoning(owner, at, output)?;
         let doc = &mut self.document;
-        doc.detach(at.item, signature)?;
-        doc.append(item, signature)?;
+        if let Some(mark) = mark {
+            doc.set(item, "encrypted_content", Value::Text(mark))?;
+        }
+        append_fragment(doc, item, "encrypted_content", signature)?;
         doc.set(item, "status", Value::Text("completed"))?;
         let payload = encode::scratch(owner, |e| {
             e.bytes(b",\"output_index\":")?;

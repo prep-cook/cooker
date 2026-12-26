@@ -439,10 +439,8 @@ fn only_a_model_turn_gets_a_replayed_message_signature() {
     // Protobuf field 2 holding field 1, the form of a Gemini thought signature.
     let content = json!([text("hi")]);
     let message = |role: &str| json!({"type":"message","role":role,"content":content,"encrypted_content":"EgMKAQE="});
-    // A reasoning item signs the model turn behind it, so one ahead of a user message signs none.
-    let reasoning = json!({"type":"reasoning","summary":[],"encrypted_content":"EgMKAQE="});
     let input = json!({"model":"gm-model",
-        "input":[message("developer"), reasoning, message("user"), message("developer")]});
+        "input":[message("developer"), message("user"), message("developer")]});
     let got = codex(&input).unwrap().to_string();
     assert!(!got.contains("thoughtSignature"), "{got}");
 }

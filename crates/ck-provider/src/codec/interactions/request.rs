@@ -5,8 +5,9 @@
 //! `function_result`), `stream`, `system_instruction`, `generation_config`, `tools` and the
 //! session fields. Where the old pairs wrote a member differently for each client protocol,
 //! the egress follows the pair of the request's `x_ck.original_protocol`, so each client keeps
-//! the upstream request it had (semantic equivalence). Thinking
-//! signatures are not sent, as the pairs never sent them.
+//! the upstream request it had (semantic equivalence). A Gemini signature goes back in a
+//! `thought` step: with the thought it signs, or ahead of the call it signs. A signed text has
+//! no such place, and other providers' signatures are not sent.
 
 use super::tools::{self as declarations, Identities};
 use crate::boundary::is;

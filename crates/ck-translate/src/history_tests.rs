@@ -58,6 +58,17 @@ fn history_returns_to_its_producer_unchanged() {
             ]}]),
         ),
         (
+            Source::Gemini,
+            GEMINI_A,
+            To::Interactions,
+            json!([
+                {"type": "thought", "signature": "GSIG==", "content": [{"type": "text", "text": "think"}]},
+                {"type": "model_output", "content": [{"type": "text", "text": "hi"}]},
+                {"type": "thought", "signature": "G2=="},
+                {"type": "function_call", "name": "f", "arguments": {"a": 1}, "call_id": "t2"}
+            ]),
+        ),
+        (
             Source::Chat,
             CODEX_A,
             To::Chat,
@@ -75,6 +86,20 @@ fn history_returns_to_its_producer_unchanged() {
         }
         assert_eq!(history(&outputs[0], to), expected, "{source:?} -> {to:?}");
         assert_eq!(outputs[0], outputs[1], "{source:?}: 1-byte feed");
+    }
+}
+
+/// A signature behind the text returns to its account, and leaves no empty text for another.
+#[test]
+fn a_trailing_gemini_signature_stays_a_part_of_its_own() {
+    let rig = Rig::new();
+    let signed = json!([{"role": "model", "parts": [{"text": "hi"}, {"text": "", "thoughtSignature": "TSIG=="}]}]);
+    let plain = json!([{"role": "assistant", "content": [{"type": "text", "text": "hi"}]}]);
+    for (producer, to, sent) in [(GEMINI_A, To::Gemini, signed), (CLAUDE_A, To::Anthropic, plain)] {
+        let turns = [(Source::GeminiTrailing, GEMINI_A)];
+        let (mut owner, mut doc, media) = rig.history(json!("q"), &turns, usize::MAX);
+        let out = attempt(&mut owner, &mut doc, &media, producer, to).unwrap();
+        assert_eq!(history(&out, to), sent);
     }
 }
 

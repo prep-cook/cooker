@@ -11,16 +11,16 @@ use serde_json::{Value, json};
 use std::task::Poll;
 
 #[derive(Clone, Copy)]
-enum Client {
+pub(super) enum Client {
     Messages,
     Responses,
     Chat,
     Gemini,
 }
 
-struct Run {
+pub(super) struct Run {
     /// What the client got for each upstream chunk, then at the end of the upstream stream.
-    steps: Vec<String>,
+    pub(super) steps: Vec<String>,
     /// Each canonical record's name and data.
     canonical: Vec<(String, Value)>,
 }
@@ -100,7 +100,7 @@ fn run<I: ResponseIngress>(
     Run { steps, canonical }
 }
 
-fn upstream(client: Client, mode: BodyMode, chunks: &[Value], cut: bool) -> Run {
+pub(super) fn upstream(client: Client, mode: BodyMode, chunks: &[Value], cut: bool) -> Run {
     let chunks: Vec<Vec<u8>> = chunks
         .iter()
         .map(|chunk| match mode {
@@ -121,10 +121,10 @@ fn upstream(client: Client, mode: BodyMode, chunks: &[Value], cut: bool) -> Run 
     run(client, mode, ingress, &chunks, cut)
 }
 
-fn chunk(parts: Value) -> Value {
+pub(super) fn chunk(parts: Value) -> Value {
     json!({"candidates":[{"content":{"role":"model","parts":parts}}],"responseId":"r1","modelVersion":"gemini-x"})
 }
-fn finish() -> Value {
+pub(super) fn finish() -> Value {
     json!({"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}],
         "usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":5,"totalTokenCount":8},
         "responseId":"r1","modelVersion":"gemini-x"})
@@ -304,7 +304,7 @@ fn a_part_with_other_members_takes_its_own_block() {
             .iter()
             .filter(|(name, _)| name == "x_ck.block.start")
             .count();
-        assert_eq!(starts, 5);
+        assert_eq!(starts, 6);
         let got = run.steps.concat();
         for part in [
             r#"{"text":"b","vendor":1}"#,
@@ -368,7 +368,7 @@ fn a_cut_ends_as_a_chat_upstreams_cut_does() {
 /// The Responses output items of the client bytes `got`, after checking that a stream names each
 /// item's place in the final output, adds and completes it once, completes a reasoning item
 /// before it adds the next one and completes it as the final output has it.
-fn output_items(got: &str, mode: BodyMode) -> Vec<Value> {
+pub(super) fn output_items(got: &str, mode: BodyMode) -> Vec<Value> {
     if matches!(mode, BodyMode::Buffered) {
         let body: Value = serde_json::from_str(got).unwrap();
         return body["output"].as_array().unwrap().clone();
@@ -446,7 +446,7 @@ fn an_empty_message_does_not_take_the_signature_of_the_next_call() {
     let call = |id: &str| json!({"type":"function_call","call_id":id,"name":"lookup","arguments":"{}"});
     let output = [
         call("a"),
-        json!({"type":"reasoning","summary":[],"encrypted_content":"EgMKAQE="}),
+        json!({"type":"reasoning","summary":[],"encrypted_content":"ck.signs-next-call.v1.EgMKAQE="}),
         json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":""}]}),
         call("b"),
     ];
@@ -499,15 +499,15 @@ fn a_signature_without_text_is_a_reasoning_item_that_replays_on_its_part() {
         (
             json!([{"thought":true,"thoughtSignature":signature}, call("c1")]),
             "reasoning function_call",
-            json!([signature]),
+            json!([signature, marker]),
         ),
-        // Nothing follows these two, so there is no part to replay them on.
-        (json!([signed(json!({"text":""}))]), "reasoning", json!([])),
-        (json!([{"thoughtSignature":signature}]), "reasoning", json!([])),
+        // These sign no call either, so each goes back as a part of its own.
+        (json!([signed(json!({"text":""}))]), "reasoning", json!([signature])),
+        (json!([{"thoughtSignature":signature}]), "reasoning", json!([signature])),
         (
             json!([{"thoughtSignature":signature,"thought":false}]),
             "reasoning",
-            json!([]),
+            json!([signature]),
         ),
     ] {
         for mode in [BodyMode::Streaming, BodyMode::Buffered] {
@@ -519,7 +519,8 @@ fn a_signature_without_text_is_a_reasoning_item_that_replays_on_its_part() {
             for item in &output {
                 match item["type"].as_str().unwrap() {
                     "reasoning" => {
-                        assert_eq!(item["encrypted_content"], signature, "{item}");
+                        let carried = item["encrypted_content"].as_str().unwrap();
+                        assert!(carried.ends_with(signature), "{item}");
                         assert_eq!(item["summary"], json!([]), "{item}");
                     }
                     "message" => assert_eq!(item["content"][0]["text"], "a", "{item}"),

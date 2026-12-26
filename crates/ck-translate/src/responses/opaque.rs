@@ -12,6 +12,13 @@ use ck_provider::codec::{
 /// Standard and URL-safe base64 have no `.`, so it cannot open an OpenAI value.
 const CARRIER: &str = "ck.anthropic-compaction.v1.";
 
+/// Marks before the signature in the `encrypted_content` of a reasoning item that signs a call: the
+/// call behind the item, or the one before it when the signature came after the call was shown.
+/// Clients return this member unchanged, but may drop an item's id or its empty text. A signature
+/// without a mark signs its own item.
+pub(super) const SIGNS_NEXT: &str = "ck.signs-next-call.v1.";
+pub(super) const SIGNS_PREVIOUS: &str = "ck.signs-previous-call.v1.";
+
 /// Writes a Responses source's unknown event as that native event. A JSON object event carries
 /// `sequence` as its `sequence_number`, so the client's numbering stays contiguous.
 pub(super) fn write(doc: &Document, sequence: u64, e: &mut Encoder<'_, '_>) -> Result<()> {
@@ -121,6 +128,44 @@ pub(super) fn write_carrier(block: &ScratchLease, e: &mut Encoder<'_, '_>) -> Re
     }
     e.bytes(CARRIER.as_bytes())?;
     e.bytes(URL_SAFE_NO_PAD.encode(bytes).as_bytes())
+}
+
+/// Whether string `value` starts with `prefix`.
+pub(super) fn opens_with(doc: &Document, value: usize, prefix: &str) -> Result<bool> {
+    let mut chars = doc.chars(value)?;
+    for expected in prefix.chars() {
+        if chars.next_scalar()? != Some(expected) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The mark of string `value` and the signature behind it, imported into `doc`; `None` for a
+/// value without a mark.
+pub(super) fn read_call_signature(
+    doc: &mut Document,
+    owner: &mut Writer,
+    value: usize,
+) -> Result<Option<(&'static str, usize)>> {
+    for mark in [SIGNS_NEXT, SIGNS_PREVIOUS] {
+        if !opens_with(doc, value, mark)? {
+            continue;
+        }
+        let lease = encode::scratch(owner, |e| {
+            let mut chars = doc.chars(value)?;
+            for _ in mark.chars() {
+                chars.next_scalar()?;
+            }
+            e.bytes(b"\"")?;
+            while let Some(c) = chars.next_scalar()? {
+                e.escaped(c.encode_utf8(&mut [0; 4]))?;
+            }
+            e.bytes(b"\"")
+        })?;
+        return Ok(Some((mark, doc.import_json(owner, lease)?)));
+    }
+    Ok(None)
 }
 
 /// The native block a carrier string `value` holds, imported into `doc`; `None` for any value

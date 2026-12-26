@@ -65,21 +65,9 @@ fn gemini_signature(doc: &Document, value: usize) -> Result<bool> {
     }
     Ok(is_recognized_gemini_signature(text.as_bytes(), BlockKind::Unknown))
 }
-/// The signature of a reasoning item a Responses client replays with nothing but its encrypted
-/// content, which is how a signature no shown part could hold reached it.
-pub(super) fn carried_signature(doc: &Document, message: usize) -> Result<Option<usize>> {
-    let Some(content) = doc.member(message, "content")? else {
-        return Ok(None);
-    };
-    if !matches!(doc.node(content)?.value, Value::Array) {
-        return Ok(None);
-    }
-    let Some(part) = doc.node(content)?.first else {
-        return Ok(None);
-    };
-    if doc.node(part)?.next.is_some() || !is(doc, part, "type", "encrypted")? {
-        return Ok(None);
-    }
+/// The Gemini signature of a reasoning item a Responses client replays. Stored history names its
+/// producer instead and binds a signature to its part.
+pub(in crate::codec) fn reasoning_signature(doc: &Document, message: usize) -> Result<Option<usize>> {
     for entry in doc.origins(message)? {
         if is(doc, entry, "kind", "responses_encrypted")? && doc.member(entry, "producer")?.is_none() {
             let value = doc.required(entry, "signature")?;
@@ -87,6 +75,82 @@ pub(super) fn carried_signature(doc: &Document, message: usize) -> Result<Option
         }
     }
     Ok(None)
+}
+/// The part of a replayed reasoning item that its Gemini signature signs, with the signature: the
+/// last readable one, else the encrypted part, which is then sent as an empty text. None when the
+/// signature goes on the call behind the item.
+pub(super) fn signed_reasoning(doc: &Document, message: usize) -> Result<Option<(usize, usize)>> {
+    let Some(signature) = reasoning_signature(doc, message)? else {
+        return Ok(None);
+    };
+    let mut signed = None;
+    for part in doc.children(doc.required(message, "content")?)? {
+        if signed.is_none() || !is(doc, part, "type", "encrypted")? {
+            signed = Some(part);
+        }
+    }
+    Ok(match signed {
+        Some(part) if is(doc, part, "type", "encrypted")? && signs_call(doc, message)? => None,
+        signed => signed.map(|part| (part, signature)),
+    })
+}
+/// Whether reasoning item `message`, which holds a signature and no text, signs the call behind
+/// it: the item says so, since a thought without text may stand before an unsigned call. Only what
+/// is not sent may stand between the two, and a second signature takes the call for itself.
+fn signs_call(doc: &Document, message: usize) -> Result<bool> {
+    let mut marked = false;
+    for entry in doc.origins(message)? {
+        marked |= doc.member(entry, "signs_call")?.is_some();
+    }
+    if !marked {
+        return Ok(false);
+    }
+    let mut next = doc.node(message)?.next;
+    while let Some(n) = next {
+        if !is(doc, n, "role", "assistant")? {
+            return Ok(false);
+        }
+        if has_calls(doc, n)? {
+            return Ok(true);
+        }
+        if reasoning_signature(doc, n)?.is_some() || !blank(doc, n)? {
+            return Ok(false);
+        }
+        next = doc.node(n)?.next;
+    }
+    Ok(false)
+}
+pub(super) fn has_calls(doc: &Document, message: usize) -> Result<bool> {
+    let calls = doc.member(message, "tool_calls")?;
+    Ok(calls
+        .map(|c| doc.node(c))
+        .transpose()?
+        .is_some_and(|c| c.first.is_some()))
+}
+/// Whether `message` has no call, no signature and no content but empty text.
+pub(super) fn empty(doc: &Document, message: usize) -> Result<bool> {
+    Ok(!has_calls(doc, message)?
+        && signed_reasoning(doc, message)?.is_none()
+        && message_signature(doc, message)?.is_none()
+        && blank(doc, message)?)
+}
+/// Whether the content of `message` is nothing but empty text and parts Gemini has no place for.
+fn blank(doc: &Document, message: usize) -> Result<bool> {
+    let Some(content) = doc.member(message, "content")? else {
+        return Ok(true);
+    };
+    if !matches!(doc.node(content)?.value, Value::Array) {
+        return Ok(doc.chars(content)?.next_scalar()?.is_none());
+    }
+    for part in doc.children(content)? {
+        if unsent(doc, part)? {
+            continue;
+        }
+        if !is(doc, part, "type", "text")? || doc.chars(doc.required(part, "text")?)?.next_scalar()?.is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 /// The signature a Responses client replays on an assistant message item, with the text part it
 /// signs: the message's last. Only a model turn carries a signature.
@@ -115,10 +179,30 @@ pub(super) fn message_signature(doc: &Document, message: usize) -> Result<Option
     }
     Ok(None)
 }
-/// Whether `part` of another protocol's message is not sent: reasoning without a Gemini
-/// signature, the billing line of a system prompt, and a Responses client's `additional_tools`,
-/// which go to `tools`, and `web_search_call`, whose findings are in the answer behind it.
-pub(super) fn omitted_part(doc: &Document, part: usize) -> Result<bool> {
+/// The message that holds content part `part`.
+fn message_of(doc: &Document, part: usize) -> Result<Option<usize>> {
+    match doc.node(part)?.parent {
+        Some(content) => Ok(doc.node(content)?.parent),
+        None => Ok(None),
+    }
+}
+/// Whether `part` of another protocol's message is not sent: what [`unsent`] names, except the
+/// text of a reasoning item with a Gemini signature, or its encrypted part when it has no text.
+/// `signed` is what [`signed_reasoning`] finds in the message of `part`.
+pub(super) fn omitted_part(doc: &Document, part: usize, signed: Option<(usize, usize)>) -> Result<bool> {
+    if !unsent(doc, part)? {
+        return Ok(false);
+    }
+    Ok(match signed {
+        Some((signed, _)) => signed != part && is(doc, part, "type", "encrypted")?,
+        None => true,
+    })
+}
+/// Whether Gemini has no place for `part` of another protocol's message: reasoning no Gemini
+/// signature is bound to, the billing line of a system prompt, and a Responses client's
+/// `additional_tools`, which go to `tools`, and `web_search_call`, whose findings are in the
+/// answer behind it.
+fn unsent(doc: &Document, part: usize) -> Result<bool> {
     if gemini_source(doc)? {
         return Ok(false);
     }
@@ -131,11 +215,7 @@ pub(super) fn omitted_part(doc: &Document, part: usize) -> Result<bool> {
         let item = doc.required(part, "value")?;
         return Ok(kind_is(doc, item, "additional_tools")? || kind_is(doc, item, "web_search_call")?);
     }
-    let message = match doc.node(part)?.parent {
-        Some(content) => doc.node(content)?.parent,
-        None => None,
-    };
-    Ok(match (message, doc.member(part, "text")?) {
+    Ok(match (message_of(doc, part)?, doc.member(part, "text")?) {
         (Some(message), Some(text)) => {
             system(doc, message)? && source(doc, "anthropic")? && starts_with(doc, text, BILLING)?
         }
@@ -147,12 +227,7 @@ pub(super) fn omitted(doc: &Document, message: usize) -> Result<bool> {
     let Some(role) = doc.member(message, "role")? else {
         return Ok(false);
     };
-    if gemini_source(doc)? || doc.string_is(role, "tool")? {
-        return Ok(false);
-    }
-    if let Some(calls) = doc.member(message, "tool_calls")?
-        && doc.node(calls)?.first.is_some()
-    {
+    if gemini_source(doc)? || doc.string_is(role, "tool")? || has_calls(doc, message)? {
         return Ok(false);
     }
     match doc.member(message, "content")? {
@@ -162,8 +237,9 @@ pub(super) fn omitted(doc: &Document, message: usize) -> Result<bool> {
                 && (doc.node(content)?.first.is_some()
                     || doc.string_is(role, "assistant")? && source(doc, "responses")?) =>
         {
+            let signed = signed_reasoning(doc, message)?;
             for part in doc.children(content)? {
-                if !omitted_part(doc, part)? {
+                if !omitted_part(doc, part, signed)? {
                     return Ok(false);
                 }
             }
