@@ -164,9 +164,6 @@ use Kind::*;
 pub trait Overlay: Send + Sync {
     /// A registered model by public ID, preferring `provider`'s registration.
     fn lookup(&self, id: &str, provider: Option<&str>) -> Option<ModelInfo>;
-    /// The model one credential registered under `model` (config model entries carry
-    /// display names, context limits, thinking and `is_compat`).
-    fn for_credential(&self, credential_id: &str, model: &str) -> Option<ModelInfo>;
     /// Go `GetAvailableModelsByProvider`: the models `provider`'s credentials currently
     /// serve (translators read Antigravity's `supports_web_search` from them). Defaults
     /// to none.
@@ -249,12 +246,6 @@ pub fn available_models_by_provider(provider: &str) -> Vec<ModelInfo> {
 /// registry.
 pub fn available_models() -> Vec<ModelInfo> {
     overlay().map(|o| o.available()).unwrap_or_default()
-}
-
-/// The model info resolved for one credential and model (Go attaches this to the
-/// execution request), when the registry is installed and the credential registered it.
-pub fn credential_model(credential_id: &str, model: &str) -> Option<ModelInfo> {
-    overlay().and_then(|o| o.for_credential(credential_id, model))
 }
 
 #[cfg(test)]

@@ -136,6 +136,7 @@ impl VideoJobs {
 
     /// A poll's admission to `caller`'s live `kind` job, which restarts its expiry; `None` when
     /// the job is not theirs, of the other kind, expired or unknown.
+    #[cfg(test)]
     pub(crate) fn admit(&self, caller: &Caller, kind: JobKind, job: &str) -> Option<Admission> {
         self.admit_matching(caller, kind, job, |_| true)
     }
@@ -164,19 +165,6 @@ impl VideoJobs {
             jobs: self.clone(),
             key,
         })
-    }
-}
-
-#[cfg(test)]
-impl VideoJobs {
-    /// Records `job` as `caller` created it on no particular credential, as a create's response
-    /// does.
-    pub(crate) fn created(&self, caller: &Caller, job: &str) -> Option<Admission> {
-        let binding = JobBinding {
-            credential: String::new(),
-            model: String::new(),
-        };
-        self.reserve(caller, JobKind::Video, binding)?.created(job)
     }
 }
 
@@ -240,6 +228,7 @@ pub(crate) struct Admission {
 impl Admission {
     /// Claims the job's charge for a report recorded where nothing can fail: true only for the
     /// first settlement that finds the job uncharged, which marks it charged.
+    #[cfg(test)]
     pub(crate) fn settle(&self) -> bool {
         self.settle_with(|| Ok::<_, std::convert::Infallible>(()))
             .unwrap_or_else(|never| match never {})

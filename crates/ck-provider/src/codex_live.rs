@@ -328,27 +328,6 @@ fn logged_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
     out
 }
 
-/// `callResponseHeaders`: what request logs keep of a live upstream response.
-pub fn call_response_headers(headers: &HeaderMap) -> Vec<(String, String)> {
-    [
-        "Content-Type",
-        "Location",
-        "Retry-After",
-        "X-Request-Id",
-        "OpenAI-Request-Id",
-    ]
-    .iter()
-    .flat_map(|name| {
-        headers.get_all(*name).iter().map(move |v| {
-            (
-                canonical_header(name),
-                String::from_utf8_lossy(v.as_bytes()).into_owned(),
-            )
-        })
-    })
-    .collect()
-}
-
 impl CodexExecutor {
     /// Test hook: where live calls, sidebands and hangups go.
     pub fn with_live_endpoints(mut self, call_url: impl Into<String>, api_base: impl Into<String>) -> Self {

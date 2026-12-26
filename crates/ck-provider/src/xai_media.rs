@@ -5,8 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::credential::Credential;
-use crate::exec::{Caller, ExecError, ExecRequest, FailureScope};
+use crate::exec::{Caller, ExecError, FailureScope};
 use crate::gostr::GoStr;
 use crate::json as gj;
 use bytes::Bytes;
@@ -24,8 +23,8 @@ use crate::media_exec::{self, MediaIngress};
 use crate::openai_compat_http::{self as wire, GoHeaders};
 use crate::types::{Attempt, Request, Streams, Upstream};
 use crate::xai::{
-    PROVIDER, XaiExecutor, capture_request, chat_base_url, compact_base_url, creds, endpoint, fail_if_canceled,
-    path_escape, request_headers, scoped, track_first_byte,
+    PROVIDER, XaiExecutor, chat_base_url, compact_base_url, creds, endpoint, path_escape, request_headers, scoped,
+    track_first_byte,
 };
 use crate::xai_events::XaiIngress;
 use crate::xai_exec;
@@ -33,9 +32,9 @@ use crate::xai_response::{self as response, text};
 
 mod jobs;
 use jobs::JobLedger;
-pub(crate) use jobs::{Admission, jobs_full, unknown_job};
 #[cfg(test)]
-pub(crate) use jobs::{JOB_CAPACITY, Slot};
+pub(crate) use jobs::Slot;
+pub(crate) use jobs::{Admission, jobs_full, unknown_job};
 pub use jobs::{JobBinding, JobKind, VideoJobs};
 mod image_jobs;
 mod speech;
@@ -53,26 +52,6 @@ const VIDEOS_GENERATIONS: &str = "/videos/generations";
 const VIDEOS_EDITS: &str = "/videos/edits";
 const VIDEOS_EXTENSIONS: &str = "/videos/extensions";
 
-/// The usage members accounting records from an image or video body: the charge, and every
-/// token count the server's Responses usage reader records (xAI images and videos reference).
-const BILLED: &[&str] = &[
-    "usage.cost_in_usd_ticks",
-    "usage.cost_in_nano_usd",
-    "usage.prompt_tokens",
-    "usage.input_tokens",
-    "usage.completion_tokens",
-    "usage.output_tokens",
-    "usage.total_tokens",
-    "usage.prompt_tokens_details.cached_tokens",
-    "usage.input_tokens_details.cached_tokens",
-    "usage.prompt_tokens_details.cache_write_tokens",
-    "usage.prompt_tokens_details.cache_creation_tokens",
-    "usage.input_tokens_details.cache_write_tokens",
-    "usage.input_tokens_details.cache_creation_tokens",
-    "usage.completion_tokens_details.reasoning_tokens",
-    "usage.output_tokens_details.reasoning_tokens",
-];
-
 /// The limit of one video job body; the video itself is a separate download.
 const VIDEO_LIMIT: u64 = 1 << 20;
 
@@ -87,60 +66,6 @@ pub(crate) fn check(view: RequestView<'_>, media: Media) -> codec::Result<()> {
             Some(action) => video::check_request(view.document, action, video::Dialect::Xai),
             None => Err(codec::Error::Unsupported),
         },
-    }
-}
-
-/// Whether `body` reports a billed value: an integer, zero included, in one of [`BILLED`]. An
-/// absent, null, non-integer or empty usage reports nothing, so it does not spend a job's charge.
-pub(crate) fn reports_usage(body: &[u8]) -> bool {
-    BILLED.iter().any(|path| {
-        let value = gj::get(body, path);
-        let raw = std::str::from_utf8(value.raw()).unwrap_or_default();
-        value.kind == gj::Kind::Number && (raw.parse::<u64>().is_ok() || raw.parse::<i64>().is_ok())
-    })
-}
-
-impl XaiExecutor {
-    /// One request whose whole response body is read: captured, timed and canceled like
-    /// every xAI call. `logged` is what the capture records as the body; without it the
-    /// sent body, or an empty GET, is recorded.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn send_buffered(
-        &self,
-        credential: &Credential,
-        req: &ExecRequest,
-        cfg: &Config,
-        method: wreq::Method,
-        url: &str,
-        headers: GoHeaders,
-        body: Option<Vec<u8>>,
-        logged: Option<&[u8]>,
-    ) -> Result<(u16, HeaderMap, Bytes), ExecError> {
-        let client = self.clients.for_credential(credential, cfg);
-        let route = |_: &url::Url| {
-            Ok(crate::proxy::Route {
-                client: client.clone(),
-                order: None,
-            })
-        };
-        let capture = capture_request(
-            req,
-            credential,
-            method.as_str(),
-            url,
-            &headers,
-            logged.unwrap_or_else(|| body.as_deref().unwrap_or_default()),
-        );
-        req.usage.round_trip_started();
-        let send = crate::proxy::send_request(&route, method, url, headers, body.map(Bytes::from), None);
-        let upstream = fail_if_canceled(&req.usage, send).await;
-        capture.sent(&upstream);
-        let upstream = track_first_byte(upstream?, &req.usage);
-        let status = upstream.status;
-        let headers = upstream.headers.clone();
-        let data = fail_if_canceled(&req.usage, wire::read_all(upstream)).await;
-        capture.read(&data);
-        Ok((status, headers, data?))
     }
 }
 

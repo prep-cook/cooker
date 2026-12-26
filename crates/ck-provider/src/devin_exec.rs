@@ -29,8 +29,6 @@ use crate::types::{Attempt, Body, Counted, Execute, Request, Streams, Upstream};
 use bytes::Bytes;
 use futures_util::StreamExt;
 
-pub use crate::devin::PROVIDER;
-
 impl Execute for DevinExecutor {
     type Capability = InteractionsCapability;
     type Ingress = Ingress;

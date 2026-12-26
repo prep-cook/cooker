@@ -42,9 +42,6 @@ const DETAILS: [&str; 6] = [
 ];
 
 impl Usage {
-    pub fn seen(&self) -> bool {
-        self.seen
-    }
     /// xAI deferred replies also use the Responses spelling for some Chat usage fields.
     pub(crate) fn update_deferred_chat(&mut self, doc: &Document, usage: usize) -> Result<bool> {
         let mut next = *self;

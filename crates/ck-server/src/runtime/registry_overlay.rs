@@ -21,11 +21,6 @@ impl registry::Overlay for Overlay {
         self.0.upgrade()?.registry().info(id, provider).map(|s| s.to_info())
     }
 
-    fn for_credential(&self, credential_id: &str, model: &str) -> Option<ModelInfo> {
-        let registry = self.0.upgrade()?.registry();
-        registry.client_model(credential_id, model).map(|s| s.to_info())
-    }
-
     fn available_by_provider(&self, provider: &str) -> Vec<ModelInfo> {
         let Some(rt) = self.0.upgrade() else {
             return Vec::new();

@@ -165,7 +165,6 @@ pub mod wire_codex_client;
 pub mod wsrelay;
 pub mod xai;
 pub mod xai_auth;
-pub mod xai_deferred;
 pub mod xai_events;
 pub mod xai_exec;
 pub mod xai_media;

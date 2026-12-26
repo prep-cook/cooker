@@ -85,35 +85,11 @@ pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 pub(crate) use execute::capability as contract_capability;
 /// The message of the executor's own 404 for a thread continuation whose state is gone.
 pub use execute::{ClaudeIngress, DESTINATION};
-pub use thread::NOT_FOUND as THREAD_NOT_FOUND;
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Advertised in `CLIProxyAPI/<version>` when a caller-owned request has no User-Agent.
 pub(crate) const PROXY_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use crate::proxy::Hooks;
-
-/// The fields of a `"type": "claude"` credential this executor needs.
-pub struct ClaudeView<'a> {
-    pub access_token: &'a str,
-    pub email: &'a str,
-}
-
-impl<'a> ClaudeView<'a> {
-    pub fn new(credential: &'a Credential) -> Result<Self, ExecError> {
-        let access_token = credential
-            .attributes
-            .get("api_key")
-            .map(String::as_str)
-            .filter(|t| !t.is_empty())
-            .or_else(|| credential.str("access_token"))
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| ExecError::local(401, FailureScope::Credential, "claude credential has no access_token"))?;
-        Ok(Self {
-            access_token,
-            email: credential.str("email").unwrap_or_default(),
-        })
-    }
-}
 
 /// The first-party Anthropic transport.
 enum Native {
@@ -395,12 +371,6 @@ fn identity_seed(credential: &Credential) -> String {
     } else {
         format!("auth-id|{id}")
     }
-}
-
-/// `upstream.claude.tool-search` (Go `ClientToolSearchEnabled`), for translations outside
-/// this executor that Go reads it in.
-pub fn tool_search_enabled(cfg: &Config) -> bool {
-    Settings::from_config(cfg).tool_search
 }
 
 /// `ClaudeExecutor.SupportsNativeToolSearch` under `cfg` (the Codex catalog's

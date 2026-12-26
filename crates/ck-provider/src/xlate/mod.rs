@@ -109,7 +109,6 @@ mod openai_interactions;
 mod openai_interactions_response;
 mod openai_responses;
 mod openai_responses_response;
-pub mod realtime;
 mod replay_cache;
 
 mod responses_interactions;

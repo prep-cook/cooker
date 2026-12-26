@@ -19,7 +19,7 @@
 
 use ck_config::gostr::GoStr;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use crate::credential::Credential;
 use crate::exec::{ExecError, FailureScope, UpstreamStage, UsageSink};
@@ -56,11 +56,6 @@ use origin::*;
 
 /// Bounded like Go's executor transport caches.
 pub(crate) const CACHE_CAPACITY: usize = 64;
-
-pub use crate::upstream::transport_text;
-
-/// Shared handle for executors: Go clients plus the hooks used to build them.
-pub type SharedGoClients = Arc<GoClients>;
 
 #[cfg(test)]
 mod tests;

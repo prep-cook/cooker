@@ -29,19 +29,6 @@ pub struct SanitizeReport {
     pub decisions: Vec<Decision>,
 }
 
-/// `SanitizeClaudeMessagesSignaturesForModel`.
-pub fn sanitize_claude_messages_signatures_for_model(payload: &[u8], target_model: &str) -> (Vec<u8>, SanitizeReport) {
-    sanitize_claude_messages_signatures_for_target(
-        payload,
-        &ClaudeMessagesSanitizeOptions {
-            target_provider: super::provider_from_model_name(target_model),
-            target_model: target_model.into(),
-            drop_empty_messages: true,
-            ..Default::default()
-        },
-    )
-}
-
 /// `SanitizeClaudeMessagesForClaudeUpstream`; `None` when the payload is unchanged.
 pub fn sanitize_claude_messages_for_claude_upstream(
     payload: &[u8],

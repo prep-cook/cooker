@@ -27,7 +27,6 @@ use ck_config::Config;
 use ck_quota::upstream::Windows;
 
 pub use xai_media::{JobBinding, JobKind};
-pub use xai_ws::websockets_enabled;
 
 /// The `alt` marker the deferred Chat route puts on a poll (X11).
 pub const DEFERRED_CHAT_POLL: &str = "chat/deferred-completion";
@@ -322,19 +321,6 @@ impl Executors {
     /// finds a video job's.
     pub fn chat_binding(&self, caller: &crate::exec::Caller, job: &str) -> Option<JobBinding> {
         self.openai.xai.jobs.binding(caller, JobKind::Chat, job)
-    }
-
-    /// A deferred xAI Chat create or poll (X11); only xAI serves it.
-    pub async fn deferred_chat(
-        &self,
-        credential: &Credential,
-        req: ExecRequest,
-        cfg: &Config,
-    ) -> Result<ExecResponse, ExecError> {
-        match credential.provider.as_str() {
-            xai::PROVIDER => self.openai.xai.deferred_chat(credential, req, cfg).await,
-            other => Err(no_executor(other)),
-        }
     }
 
     /// Releases everything executors hold for session `id`.
