@@ -82,8 +82,8 @@ fn only_a_config_without_key_and_host_listens_on_loopback() {
 }
 
 /// `Config::parse` runs the schema check without `reject_unknown`: a setting the schema does
-/// not know is kept in the document and ignored, including ones an earlier version refused;
-/// only a native API-key group refuses an unknown field.
+/// not know is kept in the document and ignored; only a native API-key group refuses an
+/// unknown field.
 #[test]
 fn unknown_settings_are_ignored_at_load() {
     for yaml in [
@@ -241,7 +241,7 @@ fn native_flag(value: &str) -> Result<bool, impl std::fmt::Display + std::fmt::D
     })
 }
 
-/// The native continuation switches (2026-11-20):
+/// The native continuation switches:
 /// `responses.native-continuation-exclude` (absent, null or `[]` excludes nothing, `["*"]`
 /// everything, otherwise provider keys, real models or `provider/model`, lowercased, by Go
 /// `matchWildcard`) and an entry's `native-continuation: false`.

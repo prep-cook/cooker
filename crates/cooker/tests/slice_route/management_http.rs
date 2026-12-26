@@ -1,4 +1,4 @@
-//! The actual cooker listener mounts the baseline management session boundary.
+//! The actual cooker listener mounts the management session boundary.
 
 use std::io::Write as _;
 use std::net::TcpStream;

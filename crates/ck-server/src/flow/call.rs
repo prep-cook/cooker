@@ -83,10 +83,10 @@ pub(super) struct Call {
     pub(super) began: Instant,
     /// The HTTP request's arrival, for the usage record.
     pub(super) origin: Arc<crate::observability::api::Clock>,
-    /// The authenticated client, for the executors' request context (old `call.caller`).
+    /// The authenticated client, for the executors' request context.
     pub(super) access: Caller,
     /// The client's request headers and decoded body, as the executors' request context
-    /// reads them (old `Call::headers`, `Call::body`).
+    /// reads them.
     pub(super) headers: HeaderMap,
     pub(super) body: Bytes,
 }

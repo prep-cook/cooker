@@ -276,7 +276,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
     }
 
     /// Appends one compact output item. An Anthropic compaction block becomes a native
-    /// `compaction` item whose `encrypted_content` carries the block unchanged (Settled 71),
+    /// `compaction` item whose `encrypted_content` carries the block unchanged,
     /// so the client can send it back; any other protocol's opaque item is refused.
     pub(super) fn compact(&mut self, owner: &mut Writer, node: usize) -> Result<()> {
         let doc = &mut self.document;

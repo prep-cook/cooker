@@ -55,7 +55,7 @@ fn excluded_provider_tier_is_empty() {
     }
 }
 
-/// Configured strategies outside `load-balancers` keep their old behaviour.
+/// Configured strategies apply outside `load-balancers`.
 #[test]
 fn explicit_round_robin_rotates_and_unset_is_random() {
     let w = World::new(&with_routing(
@@ -75,7 +75,7 @@ fn explicit_round_robin_rotates_and_unset_is_random() {
     assert_eq!(routing.strategy, Configured::Random);
 }
 
-/// Old `ready`'s failure shape: every account quota-cooling answers like a cooldown.
+/// Every account quota-cooling answers like a cooldown.
 #[test]
 fn exhausted_candidates_answer_with_the_cooldown_shape() {
     let w = World::new(TWO_KEYS);

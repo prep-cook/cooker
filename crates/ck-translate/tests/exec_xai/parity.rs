@@ -85,7 +85,7 @@ const LEFT_OUT: &[(&str, &str)] = &[
     ("usage_done_ignored_execute", "Go buffered-path quirk"),
     // A folded namespace holding the patch tool, recorded with minimal events (no response
     // id or status, call items without arguments): the ingress refuses the stream (502).
-    // Not isolated further; the bridge-handled dispatcher path is left as the old path has it.
+    // Not isolated further; the bridge-handled dispatcher path is left as the `execute` path has it.
     ("apply_patch_folded_namespace_execute", "minimal events refused"),
     ("apply_patch_folded_namespace_stream", "minimal events refused"),
 ];

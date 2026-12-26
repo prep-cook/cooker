@@ -258,7 +258,7 @@ fn observe_parsed(merged: &mut Merged, format: crate::format::Format, payload: &
 }
 
 /// Usage members billed in their own unit rather than in tokens: Meta segmentation's images and
-/// video frames, the `responses` rows of ck-server's `usage_snapshot::DIMENSIONS`.
+/// video frames, the `responses` rows of `usage_snapshot::DIMENSIONS`.
 const BILLED_UNITS: [&str; 2] = ["images_processed", "video_frames_processed"];
 
 /// The usage reports a [`BILLED_UNITS`] count the usage record keeps (an unsigned integer). Such

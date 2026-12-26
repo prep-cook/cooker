@@ -67,7 +67,7 @@ impl CaptureObserver for Observed {
     }
 }
 
-/// Generation and compact report the body each sent upstream, in the format the old path
+/// Generation and compact report the body each sent upstream, in the format the `execute` path
 /// names (Codex for generation, Responses for compact), and capture their exchange.
 #[tokio::test]
 async fn request_side_facts_reach_the_usage_sink_and_response_usage_does_not() {

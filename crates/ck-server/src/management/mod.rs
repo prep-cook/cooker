@@ -3,6 +3,6 @@
 pub mod api;
 pub mod watching;
 
-// Baseline management HTTP suites use this crate's test-only Runtime fixtures.
+// The management HTTP suites use this crate's test-only Runtime fixtures.
 #[cfg(test)]
 mod tests;

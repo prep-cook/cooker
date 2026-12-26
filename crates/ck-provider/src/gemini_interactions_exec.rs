@@ -3,7 +3,7 @@
 //! the Devin executor.
 //!
 //! The request goes through the Interactions request egress
-//! (`codec::interactions`), then the steps the old body builder applied after its pair:
+//! (`codec::interactions`), then the steps that follow pair translation:
 //! the pair registry's thinking-summary step, the upstream model, the thinking suffix, the
 //! input-id repair and the payload rules.
 
@@ -206,7 +206,7 @@ impl GeminiInteractions<'_> {
 /// The Interactions upload of a generation: the
 /// request egress, the pair registry's summary step, the model suffix's thinking (the Gemini
 /// applier family), the input-id repair, then the payload rules. The egress writes `stream`
-/// already, so the old arm's `stream` step has nothing to change.
+/// already, so there is no separate `stream` step.
 fn upload(
     call: &Call<'_>,
     request: &Request<'_>,

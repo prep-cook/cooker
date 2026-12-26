@@ -17,7 +17,7 @@ pub use position::{Position, Record};
 pub use publication::{Lease, MetadataPermit, Read, Reader, Reservation, ScratchLease, ScratchReservation, Writer};
 pub use request::RequestFieldView;
 
-/// Logical frame size (Settled 81): four pages on 4 KiB-page hosts, one on 16 KiB-page hosts.
+/// Logical frame size: four pages on 4 KiB-page hosts, one on 16 KiB-page hosts.
 // ponytail: on 64 KiB-page hosts a frame is sub-page; the pool maps, backs and punches by
 // the host page, so decay reclaims only whole pages of free frames. Upgrade path: size
 // frames from the host page at startup if those hosts matter.
@@ -28,7 +28,7 @@ pub enum Terminal {
     Done,
     /// The client cancelled the exchange explicitly.
     Cancelled,
-    /// The client of a live session or Responses WebSocket turn disconnected (Settled 55, 56).
+    /// The client of a live session or Responses WebSocket turn disconnected.
     ClientDisconnected,
     Shutdown,
     UpstreamError,

@@ -109,8 +109,8 @@ struct Stored {
     spec: Json,
 }
 
-/// The plain texts with a secret or a card number that `state` and its history hold, stored
-/// before such text was refused. The history alone misses a text it keeps as `$secret`.
+/// The plain texts with a secret or a card number that `state` and its history hold. The
+/// history alone misses a text it keeps as `$secret`.
 pub(super) fn sensitive_texts(state: &State) -> std::collections::HashSet<String> {
     let texts = |r: &Resource| -> Vec<String> {
         resources::sensitive_text(r)

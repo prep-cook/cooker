@@ -27,7 +27,7 @@ impl Capability for ResponsesCapability {
 }
 
 /// Responses semantics for the Antigravity steps, the only destination that reads Antigravity's
-/// encrypted reasoning (Settled 62).
+/// encrypted reasoning.
 pub struct AntigravityCapability;
 impl Capability for AntigravityCapability {
     fn destination(&self) -> &'static str {
@@ -42,12 +42,12 @@ impl Capability for AntigravityCapability {
 pub(crate) const ANTIGRAVITY: &str = "antigravity";
 
 /// The member the Antigravity egress sets on a reasoning item a producer tag proves this
-/// account's own: stored history `codec::provenance::admit` admitted (Settled 73). The egress
+/// account's own: stored history `codec::provenance::admit` admitted. The egress
 /// never writes a client's own member of this name.
 pub const PROVEN: &str = "_ck_proven";
 
 /// Canonical, snake_case and camelCase names refused by the xAI Responses transport.
-/// Shared with the legacy executor so translation cannot silently discard a constraint.
+/// Shared with `xai_request` so translation cannot silently discard a constraint.
 pub const XAI_REFUSED_CONTROLS: &[(&str, &str, &str)] = &[
     ("n", "candidate_count", "candidateCount"),
     ("seed", "seed", "seed"),

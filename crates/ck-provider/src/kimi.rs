@@ -3,7 +3,7 @@
 //! Credential endpoints distinguish Platform from Coding. Platform preserves native model
 //! IDs and uses `/anthropic/v1/messages`; Coding retains its model aliases and `/coding` base.
 //! Chat and Responses use the execution contract (`kimi_exec`). Responses custom tools stay
-//! native; the legacy entry point follows the same policy until dispatch removes that arm.
+//! native; the `execute` entry point follows the same policy.
 //! Messages delegates to Claude with Kimi-owned endpoint, nonce, model and reasoning replay.
 
 use std::collections::VecDeque;

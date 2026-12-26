@@ -1,5 +1,5 @@
 //! Live-session messages (Realtime, Live, WebRTC sideband): the read-only projector and
-//! validator contract (Settled 55).
+//! validator contract.
 //!
 //! Every message, media or control, is forwarded as received in one ordered loop with its
 //! opcode and payload bytes unchanged. A [`Projector`] only reads it: it never re-encodes a

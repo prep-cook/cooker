@@ -117,9 +117,8 @@ pub struct DeviceExecutors {
 }
 
 /// The execution contract's selector. Each provider unit
-/// adds its arm to all four methods, calling `pipeline` with its `Execute` implementation,
-/// and deletes its arm from the old methods below. A provider without an arm here is not
-/// converted: `destination` answers `None`, and the server takes the old path before fencing.
+/// adds its arm to all four methods, calling `pipeline` with its `Execute` implementation.
+/// A provider without an arm here has no destination: `destination` answers `None`.
 impl Executors {
     pub fn destination(&self, attempt: &types::Attempt<'_>) -> Option<&'static str> {
         match attempt.credential.provider.as_str() {
@@ -279,7 +278,6 @@ impl Executors {
         cfg: &Config,
     ) -> Result<ExecResponse, ExecError> {
         match credential.provider.as_str() {
-            // The old route.
             "claude" => self.claude.execute(credential, req, cfg).await,
             "codex" => self.codex.execute(credential, req, cfg).await,
             p if kimi::PROVIDERS.contains(&p) => self.devices.kimi.execute(&self.claude, credential, req, cfg).await,

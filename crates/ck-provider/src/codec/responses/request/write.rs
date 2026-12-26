@@ -266,7 +266,7 @@ fn write_message(
         let thought = any_part(doc, content, true)?;
         let reasoning = native || (thought && !foreign::request(doc)?);
         let provenance = provenance(doc, message, content, replay)?;
-        // Settled 62: reasoning no producer vouches for, in a form only Antigravity reads, is left
+        // Reasoning no producer vouches for, in a form only Antigravity reads, is left
         // out at every other destination.
         if reasoning && (destination == ANTIGRAVITY || provenance != Provenance::AntigravityForm) {
             separate(first, e)?;

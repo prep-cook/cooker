@@ -165,7 +165,7 @@ async fn an_upstream_refusal_fails_the_attempt() {
 }
 
 /// A count is refused as a destination without a token-counting endpoint: nothing goes
-/// upstream, not even a token exchange (owner tokenizer removal).
+/// upstream, not even a token exchange.
 #[tokio::test]
 async fn a_count_is_refused() {
     let streams = Streams::new();
@@ -179,7 +179,7 @@ async fn a_count_is_refused() {
 }
 
 /// The model suffix's thinking applies; a relay compatibility entry that happens to share the
-/// provider's name does not, as on the old route.
+/// provider's name does not.
 #[tokio::test]
 async fn the_route_applies_thinking_without_relay_compatibility() {
     let streams = Streams::new();

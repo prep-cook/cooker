@@ -1,4 +1,4 @@
-//! Old-generation media and pre-commitment behaviours, asserted through the shipped listener.
+//! Media and pre-commitment behaviours, asserted through the shipped listener.
 
 use std::time::{Duration, Instant};
 

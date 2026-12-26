@@ -517,7 +517,7 @@ fn shape(doc: &Document, parent: usize, expected: &str) -> Result<bool> {
 }
 /// Writes the members bound to `parent` that only Anthropic reads: Anthropic-source original
 /// fields and the Anthropic isolated map. Another protocol's original fields never reach an
-/// Anthropic upstream (owner ruling Q3, 2026-11-16).
+/// Anthropic upstream.
 fn originals(doc: &Document, parent: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
     let x = doc.required(doc.root(), "x_ck")?;
     // Provenance bound to this node, not the whole list.

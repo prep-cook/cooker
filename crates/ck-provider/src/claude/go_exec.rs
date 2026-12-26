@@ -34,7 +34,7 @@ use inputs::{intercepted_hosts, recorded_credential, recorded_request, replies, 
 mod verdict;
 use verdict::{compare_masked, go_outcome, rust_outcome, sent_exchanges};
 
-/// Owner ruling: Go's Chat and Gemini to Claude translators send a guessed `max_tokens`
+/// Go's Chat and Gemini to Claude translators send a guessed `max_tokens`
 /// (32000, 64000 or the pinned model's) when the `client` body sets no limit; Rust sends the
 /// `model-catalog` default, the registered limit or a payload default rule's, else none.
 pub(crate) fn guesses_max_tokens(source: Format, client: &[u8]) -> bool {

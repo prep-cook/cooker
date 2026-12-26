@@ -1,11 +1,11 @@
-//! The native continuation switches cooker adds (2026-11-20).
+//! The native continuation switches cooker adds.
 
 use anyhow::bail;
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::gostr::GoStr;
 
-/// `responses.native-continuation-exclude`, lowercased (2026-11-20; the shape is
+/// `responses.native-continuation-exclude`, lowercased (the shape is
 /// the pi extension's `responseCheckpointExclude`). Absent, null or `[]` excludes
 /// nothing; each member must be a string (`true`/`false` or a number is refused; an unquoted
 /// `no` or `off` is text to yaml.v3 and to this reader, so it is a pattern).

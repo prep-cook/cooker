@@ -76,8 +76,7 @@ struct Table {
 /// admitted poll settles against. The table holds at most `capacity` jobs and pending creates.
 // ponytail: process memory, so a job created before a restart cannot be polled through cooker.
 // No store on this path outlives the process: the usage queue is in memory, and SQLite holds
-// configuration and credentials only. A durable job ledger (F06-1) lifts this; its store awaits
-// an owner decision.
+// configuration and credentials only. A durable job ledger lifts this.
 #[derive(Clone)]
 pub struct VideoJobs {
     table: Arc<Mutex<Table>>,

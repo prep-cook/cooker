@@ -302,7 +302,7 @@ async fn allowed_hosts_open_management_to_a_site_and_a_name_at_once() {
         "{error}"
     );
 
-    // A client's own preflight is answered as before.
+    // A client's own preflight is answered.
     let asking = [
         ("origin", "https://panel.example"),
         ("access-control-request-method", "POST"),

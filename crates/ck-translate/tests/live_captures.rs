@@ -1,4 +1,4 @@
-//! Regressions from real upstream captures (2026-11-15 live tests). Each fixture under
+//! Regressions from real upstream captures. Each fixture under
 //! `fixtures/live/` is a recorded response body; the Responses stream drops one trailing blank line.
 
 #[path = "live_captures/chat.rs"]

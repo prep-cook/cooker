@@ -1,6 +1,6 @@
-//! What the Antigravity pairs (`antigravity_*`, owner ruling 68-70: Antigravity keeps its pair
-//! conversions as adapter internals) need from the other pair files, moved here verbatim. Each
-//! source file re-exports its moved items.
+//! What the Antigravity pairs (`antigravity_*`, Antigravity keeps its pair
+//! conversions as adapter internals) need from the other pair files. Each
+//! source file re-exports these items.
 
 pub(crate) mod claude_responses;
 pub(crate) mod claude_responses_response;
@@ -23,7 +23,7 @@ pub(crate) fn report_buffered_usage(client: crate::format::Format, answer: &mut 
 
 #[cfg(test)]
 mod tests {
-    /// The Antigravity pairs and what they moved here.
+    /// The Antigravity pairs and the items they keep here.
     const SOURCES: [(&str, &str); 15] = [
         ("antigravity_chat.rs", include_str!("../antigravity_chat.rs")),
         (

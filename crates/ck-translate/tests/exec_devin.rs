@@ -1,12 +1,12 @@
-//! The Devin executor on the contract arm, against the recorded Go executor fixtures its old arm
-//! passed (`ck-provider/tests/device_fixtures/devin`, `ck-provider/src/devin_tests.rs`
+//! The Devin executor on the contract arm, against the recorded Go executor fixtures
+//! (`ck-provider/tests/device_fixtures/devin`, `ck-provider/src/devin_tests.rs`
 //! `EXECUTOR_FIXTURES`): a Chat, Anthropic or Gemini client's request through the Interactions
 //! request egress and the Devin steps to `GetChatMessage`, the Connect frames through the
 //! Interactions response ingress and the client's egress. The upstream request is compared by
-//! its bytes (the protobuf frame, with the per-request random field masked as the old test
-//! does) and its headers; the client output by meaning.
+//! its bytes (the protobuf frame, with the per-request random field masked)
+//! and its headers; the client output by meaning.
 //!
-//! Fixtures whose client is an Interactions client stay on the old test: `/v1beta/interactions`
+//! Fixtures whose client is an Interactions client are not run here: `/v1beta/interactions`
 //! answers 501 (no Interactions client ingress), and the Devin steps the contract arm runs are
 //! the same native transport those fixtures drive with an Interactions body.
 

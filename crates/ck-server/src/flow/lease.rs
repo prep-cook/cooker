@@ -38,7 +38,7 @@ impl From<Selected> for LeaseResult {
 /// attempts go back through the selector under the execution-state key.
 pub(crate) struct Lease {
     control: Arc<DataControl>,
-    /// The credential store, which records the result's store half (old `record_model`).
+    /// The credential store, which records the result's store half.
     store: Arc<crate::runtime::credential_store::CredentialStore>,
     pub(super) routed: Arc<Routed>,
     pub(super) candidate: Arc<ProviderCandidate>,
@@ -126,7 +126,7 @@ impl Lease {
     }
 
     /// Records an intermediate outcome for one model of an alias pool without ending the
-    /// lease (old `Lease::note`).
+    /// lease.
     pub(super) fn note(&self, model: &str, result: &LeaseResult) {
         let outcome = &result.outcome;
         #[cfg(test)]

@@ -368,7 +368,7 @@ async fn an_uninitialized_collection_requires_revision_zero() {
     // Even an uninitialized destination requires its concrete revision 0 rather
     // than a wildcard that says nothing about the snapshot being replaced.
     // Use the existing explicit environment-secret port: clearing canonical
-    // resources now correctly removes the config secret from the running view.
+    // resources removes the config secret from the running view.
     let empty = Fixture::with_management_password("uninitialized", false, KEY.into()).await;
     crate::testing::database_execute(
         empty.state.config_store(),

@@ -1,5 +1,5 @@
 //! [`Fallback`]: the catalog fallback over registered models, for the client listings
-//! (`/v1/models` projections and the Codex client catalog). Owner decisions 2026-11-20:
+//! (`/v1/models` projections and the Codex client catalog):
 //!
 //! - **Priority.** User `metadata` overrides > the registry row (`@self`) > the external
 //!   chain entries, in chain order. The default chain puts `@self` first; a user-written

@@ -83,11 +83,10 @@ fn normalization_matches_go_runtime_not_example_config() {
     assert_eq!(policy.request_retry, 0);
     assert_eq!(policy.max_retry_credentials, 0);
     assert_eq!(policy.max_retry_interval, Duration::ZERO);
-    // Unset affinity is on, so an unset-affinity `subagents: false` now applies.
+    // Unset affinity is on, so an unset-affinity `subagents: false` applies.
     assert!(!policy.session_affinity_subagents, "unset affinity is on");
     assert!(policy.session_affinity, "unset affinity is on");
-    // Review fix (2026-11-19): was "ignored when affinity disabled" (forced true); the
-    // configured false is kept for `load-balancers` routes, which stay sticky.
+    // The configured false is kept for `load-balancers` routes, which stay sticky.
     assert!(
         !normalize(RawRouting {
             session_affinity: Some(false),
@@ -270,7 +269,7 @@ fn load_balancer_shapes_and_targets_are_checked() {
             "load-balancers: [{name: fast, targets: [up-x/fast]}]\n",
             "no openai-compatibility entry",
         ),
-        // `up-c` has no base-url: ignored like the old SanitizeOpenAICompatibility.
+        // `up-c` has no base-url: ignored, as by Go `SanitizeOpenAICompatibility`.
         (
             "load-balancers: [{name: fast, targets: [up-c/fast]}]\n",
             "no openai-compatibility entry",
@@ -309,7 +308,7 @@ fn unset_routing_is_random_and_sticky() {
     assert_eq!(r.max_trusted_cooldown, DEFAULT_TRUSTED_COOLDOWN);
 }
 
-// Review fixes (2026-11-19): Go `strings.EqualFold` is Unicode *simple* folding:
+// Go `strings.EqualFold` is Unicode *simple* folding:
 // ß is not s, İ is not i, ı is not I; K, k and the Kelvin
 // sign K are one orbit, as are Σ, σ and ς.
 #[test]
@@ -351,7 +350,7 @@ fn load_balancer_targets_match_entry_names_by_simple_folding() {
     assert!(lbs("load-balancers: [{name: fast, targets: [ß/fast, İ/fast, ı/fast]}]\n").is_ok());
 }
 
-// Review fixes: routing booleans take yaml.v3's YAML 1.1 spellings (ck-config `go_bool`)
+// Routing booleans take yaml.v3's YAML 1.1 spellings (ck-config `go_bool`)
 // and refuse anything else.
 #[test]
 fn routing_booleans_take_the_yaml_1_1_spellings() {
@@ -392,7 +391,7 @@ fn routing_booleans_take_the_yaml_1_1_spellings() {
     }
 }
 
-// Review fixes: `session-affinity-subagents` keeps its configured value when ordinary
+// `session-affinity-subagents` keeps its configured value when ordinary
 // affinity is off, because `load-balancers` routes stay sticky and read it.
 #[test]
 fn subagent_setting_survives_ordinary_affinity_off() {

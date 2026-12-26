@@ -1,5 +1,5 @@
-//! Responses history projection (as cut by the owner on 2026-11-15: no cooker envelope,
-//! provider signatures pass through unchanged).
+//! Responses history projection: no cooker envelope; provider signatures pass through
+//! unchanged.
 //!
 //! [`project`] appends one stored canonical response to a Responses client's canonical request
 //! as input messages, one per output item: text, readable reasoning and summaries, tool calls

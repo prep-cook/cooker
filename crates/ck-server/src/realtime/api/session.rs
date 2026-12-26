@@ -4,7 +4,7 @@
 //! metadata projection (`ck_translate::realtime`), and this module supplies the client side,
 //! its liveness, the end log and the usage.
 //!
-//! - Liveness (Settled 58): a ping every `realtime.ping-interval-seconds`; the session ends
+//! - Liveness: a ping every `realtime.ping-interval-seconds`; the session ends
 //!   when no pong arrived for `realtime.read-timeout-seconds` (only a pong extends it) or one
 //!   write blocks past `realtime.write-timeout-seconds`. Pings from the client are answered by
 //!   the transport.

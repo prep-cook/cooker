@@ -383,7 +383,7 @@ async fn answer(rt: &Runtime, view: &ck_data_control::View, caller: Caller, text
     }
 }
 pub enum Refused {
-    /// `conversation` is not served (owner ruling).
+    /// `conversation` is not served.
     Conversation,
     /// `previous_response_id` names nothing this caller may continue.
     NotFound,

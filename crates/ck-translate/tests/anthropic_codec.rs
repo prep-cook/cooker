@@ -515,7 +515,7 @@ fn first_party_streams_report_the_same_counts_under_the_merge() {
 }
 #[test]
 fn message_stop_without_a_stop_reason_completes_the_message() {
-    // The old route relayed such a stream as complete; no usage is made up for it.
+    // A relay could pass such a stream as complete; no usage is made up for it.
     let mut rows = stream();
     rows.remove(12);
     rows[0]["message"].as_object_mut().unwrap().remove("usage");

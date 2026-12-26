@@ -8,7 +8,7 @@
 //! prompt cache key, the input ids, and the payload rules last. Generation always streams
 //! upstream, as the backend requires; the client's own `stream` only picks Go's rule set.
 //! Upstream events pass through the Codex event rules (`codex_events`) into the Responses
-//! response ingress. The HTTP transport, headers and quota snapshots are the old path's
+//! response ingress. The HTTP transport, headers and quota snapshots are the `execute` path's
 //! (`CodexExecutor::open`, `codex_request::http_headers`). A Responses WebSocket turn
 //! (`codex_ws::turns`) shapes its frame here too, for [`Call::Websocket`].
 
@@ -192,7 +192,7 @@ impl CodexExecutor {
         })
     }
 
-    /// Posts a shaped body with the old path's headers and transport. A non-2xx answer is
+    /// Posts a shaped body with the `execute` path's headers and transport. A non-2xx answer is
     /// the attempt's failure, classified as Go does. The request-side facts and the upstream
     /// exchange go to `usage`; response usage is the canonical stream's. The transport
     /// takes `body.text`, which is left empty.
@@ -456,7 +456,7 @@ impl<'r> Shape<'r> {
     }
 
     /// The prompt cache key, the input ids and the payload rules; a WebSocket body gets the
-    /// SIWC WebSocket rules between the last two, as the old WebSocket path applies them.
+    /// SIWC WebSocket rules between the last two, as the `execute` WebSocket path applies them.
     fn finish(
         &self,
         view: &View<'_>,
@@ -529,7 +529,7 @@ pub(crate) fn streaming(doc: &Document) -> codec::Result<bool> {
 }
 
 /// The request-side usage facts of a body sent upstream: the body, for the reasoning
-/// effort (as the old path reports it: Codex for generation, Responses for compact), and
+/// effort (as the `execute` path reports it: Codex for generation, Responses for compact), and
 /// the model the upstream is expected to serve.
 pub(crate) fn report(usage: &UsageSink, generate: bool, body: &str) {
     if !usage.enabled() {

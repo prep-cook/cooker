@@ -2,7 +2,7 @@
 //! request document is encoded back to Codex search JSON by the search codec, sent with the
 //! Alpha Search headers, and the answer streams through the search ingress into one
 //! `operation` record. An upstream refusal is the attempt's failure, so the next candidate
-//! is tried; the old route's pass-through of the upstream status is gone with its handler.
+//! is tried; the upstream's body is not passed through.
 
 use crate::codec::RequestEgress;
 use crate::codec::search;

@@ -128,7 +128,7 @@ async fn another_version_or_several_are_refused_with_406() {
             assert!(!headers.contains_key("x-ck-version"), "{path}");
         }
     }
-    // The version itself, and no header at all, are served as before.
+    // The version itself, and no header at all, are served.
     for versions in [&[API_VERSION][..], &[]] {
         let (status, _, body) = call(&on.app, Method::GET, LATEST, Some(KEY), versions).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{versions:?} {body}");

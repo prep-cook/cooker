@@ -124,7 +124,7 @@ async fn terminal_builtin_login_missing_claude_account_does_not_block_writers() 
 async fn terminal_builtin_login_invalid_xai_weight_does_not_block_writers() {
     let (root, state, db) = sqlite_state("terminal-xai");
     let path = db.auth_dir().join("xai-w.json");
-    // The legacy import and ordinary raw-document writer both preserve this
+    // The import and ordinary raw-document writer both preserve this
     // source even though synthesis rejects its metadata weight.
     let original = br#"{"type":"xai","weight":1000001,"access_token":"R0"}"#;
     db.save(&path, original).unwrap();

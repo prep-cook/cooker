@@ -21,7 +21,7 @@ pub fn scenario(name: &str) -> Value {
         .clone()
 }
 
-/// The client body `name` recorded from the old route.
+/// The recorded client body `name`.
 pub fn recorded_output(name: &str) -> Value {
     serde_json::from_str(scenario(name)["output"].as_str().unwrap()).unwrap()
 }

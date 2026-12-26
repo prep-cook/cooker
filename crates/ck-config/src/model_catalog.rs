@@ -8,7 +8,7 @@
 //! Only `default-max-tokens` exists: the `max_tokens` an Anthropic Messages destination
 //! sends for a request that carries no limit. An override beats the registry's
 //! `max_completion_tokens`; with neither, no value resolves and the candidate is skipped
-//! (owner ruling), never filled with a guess.
+//! rather than filled with a guess.
 
 use serde_yaml_ng::Value;
 

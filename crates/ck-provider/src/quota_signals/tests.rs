@@ -4,10 +4,10 @@ use super::*;
 use ck_quota::upstream::{Choice, CoolingRules, Member, Strategy, Upstream};
 use std::time::Instant;
 
-// The old test credential, `Ranks` closure and `pick_ranked`, rebuilt over ck-quota's
+// A test credential, `Ranks` closure and `pick_ranked` over ck-quota's
 // public seam: `Upstream::acquire(Choice::Fresh)` with each member's windows snapshot.
-// Old `pick_ranked` neither re-checked availability nor reserved a probe; with no
-// cooldown recorded in these tests both are no-ops, so the picks are the same.
+// With no cooldown recorded in these tests, the availability re-check and the probe
+// reservation are no-ops, so only the ranking decides the picks.
 struct Cred {
     id: String,
     snapshot: Windows,

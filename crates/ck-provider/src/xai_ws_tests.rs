@@ -109,7 +109,7 @@ fn pool_failures_read_as_xai_failures() {
 }
 
 /// TestBuildXAIWebsocketRequestBodySetsStoreAndKeepsPromptCacheKey without its `store: true`
-/// (owner ruling), and the payload rules (868e137) running on the frame after its
+/// (nothing asks xAI to store a response unless a rule does), and the payload rules (868e137) running on the frame after its
 /// WebSocket fields, with only the type set after them.
 #[test]
 fn request_frame_sets_its_fields_then_runs_the_rules() {

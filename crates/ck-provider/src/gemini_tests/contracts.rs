@@ -47,7 +47,7 @@ fn boundary_user_turns_match_go() {
 }
 
 /// `TranslateStreamWithClaudeInputTokens` with a transform-less upstream: chunks pass
-/// through; the first `message_start` keeps the upstream's count, else 0 (owner decision E1:
+/// through; the first `message_start` keeps the upstream's count, else 0 (there is
 /// no local estimate, so Go's estimated `out` is not expected).
 #[test]
 fn claude_input_tokens_keep_the_upstream_count() {

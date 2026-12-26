@@ -82,7 +82,7 @@ async fn unrestorable_tool_alias_publishes_no_tokens() {
 /// claude_executor_stream.go): native Execute publishes, translated Execute and
 /// ExecuteStream require usage (no EnsurePublished), the TTFT marks bracket the round
 /// trip, a renamed upstream model is reported, and a refused `responses/compact` reports
-/// nothing (owner question 7).
+/// nothing.
 #[tokio::test]
 async fn usage_reports_follow_go_reporter_calls() {
     let base = usage_upstream().await;

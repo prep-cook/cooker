@@ -32,7 +32,7 @@ pub(super) fn note(clock: &Clock, target: &Target, answered: Option<u16>, status
     });
 }
 
-/// The baseline `Providers::name`: configured entry, or `type/file` for a login.
+/// The entry's name: configured entry, or `type/file` for a login.
 pub(super) fn entry_name(candidate: &ProviderCandidate) -> &str {
     let index = usize::from(!matches!(
         candidate.credential.source,

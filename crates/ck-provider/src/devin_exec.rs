@@ -1,16 +1,16 @@
 //! The Devin executor over the internal stream.
 //!
 //! The request goes through the Interactions request egress
-//! (`codec::interactions`) and the pair registry's thinking-summary step, which is what the old
-//! arm's `translate_request` to Interactions did. The Devin steps then run on that Interactions
+//! (`codec::interactions`) and the pair registry's thinking-summary step, which is what
+//! `translate_request` to Interactions does. The Devin steps then run on that Interactions
 //! body as they do for an Interactions client (after request conversion): the chat-model
 //! parse, the user-turn check, the protobuf build, the sensitive-word matcher, the payload
 //! rules on the protobuf's JSON view, the Connect headers and the request log. The Connect frames come back as
 //! Interactions events (a stream) or one Interactions response (buffered), which the
 //! Interactions response ingress decodes into the canonical stream.
 //!
-//! Devin has no token-counting endpoint (the old arm answered a length estimate, the local count
-//! the owner removed): a count is refused. Interactions has no compact.
+//! Devin has no token-counting endpoint, and a length estimate is not a count: a count is
+//! refused. Interactions has no compact.
 
 use std::sync::Arc;
 
@@ -52,7 +52,7 @@ impl Execute for DevinExecutor {
         };
         let protocol = source(doc).map_err(encoding)?;
         let requested_model = crate::gemini_exec::requested_model(doc).map_err(encoding)?;
-        // The old arm's `translate_request(client, Interactions)`: the pair with `ctx.model` the
+        // `translate_request(client, Interactions)`: the pair with `ctx.model` the
         // attempt's model, then the summary step on the client's original body.
         let egress = Egress {
             model: attempt.model,

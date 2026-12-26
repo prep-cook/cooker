@@ -1,4 +1,4 @@
-//! The items of `openai_claude` the Antigravity pairs reach (owner ruling 68-70: Antigravity keeps
+//! The items of `openai_claude` the Antigravity pairs reach (Antigravity keeps
 //! its pair conversions as adapter internals).
 
 /// common.ClaudeInputTokensJSON (Go's ClaudeTokenCount).

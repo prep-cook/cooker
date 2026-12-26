@@ -1,4 +1,4 @@
-//! GLM effort fidelity on the legacy and execution-contract paths.
+//! GLM effort fidelity on the `execute` and execution-contract paths.
 mod support;
 
 use bytes::Bytes;

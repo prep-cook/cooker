@@ -49,7 +49,7 @@ fn growth_reuse_and_exact_cap() {
     let capacity = EXTENT + 24;
     let pool = Pool::open(&directory.0, capacity, 3, 2, 0).unwrap();
     assert_eq!(pool.capacity(), capacity);
-    // Owner ruling (2026-11-16): a pool opens with 1 MiB backed.
+    // A pool opens with 1 MiB backed.
     assert_eq!(pool.backed_frames() as usize * FRAME_BYTES, 1 << 20);
     let mut allocated = Vec::new();
     for n in 0..capacity {

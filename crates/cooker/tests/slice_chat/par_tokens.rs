@@ -1,6 +1,5 @@
 //! Token counts per provider, the usage record and the charge of the client key, through the shipped
-//! listener with a loopback upstream. Every expected number is what the earlier version
-//! recorded for the same upstream body.
+//! listener with a loopback upstream. Every expected number follows from the upstream body.
 
 use std::time::{Duration, Instant};
 
@@ -438,7 +437,7 @@ fn interactions_usage_is_read_where_the_old_reader_found_it() {
             total,
         ));
     }
-    // The earlier version did not serve Responses requests on this family.
+    // Responses requests on this family are not covered here.
     cases.retain(|case| case.path != RESPONSES);
     check(cases);
 }
@@ -481,7 +480,7 @@ fn interactions_tool_use_tokens_are_input() {
             ])
         };
         let mut both = every_client(&label, "interactions", "gemini-3-pro", reply, &tokens, 56);
-        // The earlier version did not serve Responses requests on this family.
+        // Responses requests on this family are not covered here.
         both.retain(|case| case.path != RESPONSES);
         for case in &mut both {
             case.told = match case.path {

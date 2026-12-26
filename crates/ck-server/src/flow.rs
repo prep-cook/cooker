@@ -24,11 +24,10 @@
 //! The client's completion waits for the in-memory debit of the attempt that committed:
 //! its finalizer opens that attempt's settlement gate once data control
 //! settled it, and delivery passes that gate before it encodes the response's `done` record
-//! (the `[DONE]` frame, or the whole buffered body), as the old `Replay` passed the index
-//! publication's gate. Ordinary content never waits, the gate never waits for the quota file,
-//! and the usage reader never waits for the client, so there is no cycle. An attempt that
-//! failed before commitment reports its outcome only after its settlement (old
-//! `settle_spawn`), and its result goes back to selection before the next pick.
+//! (the `[DONE]` frame, or the whole buffered body). Ordinary content never waits, the gate
+//! never waits for the quota file, and the usage reader never waits for the client, so there
+//! is no cycle. An attempt that failed before commitment reports its outcome only after its
+//! settlement, and its result goes back to selection before the next pick.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -135,7 +134,7 @@ use serve::serve;
 pub(crate) use streams::Streams;
 use streams::{Upload, rebuild};
 
-/// The old handler's `stream` and `model` peek: only `"stream": true` streams, and a model
+/// The `stream` and `model` peek: only `"stream": true` streams, and a model
 /// that is not a string routes as the empty name.
 fn local_id() -> LocalId {
     LocalId::new(&uuid::Uuid::new_v4().simple().to_string()).expect("32 ASCII digits")

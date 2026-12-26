@@ -2,7 +2,7 @@ use super::*;
 
 /// Every recorded CLIProxyAPI exchange, in recording order: the base set, minus the
 /// scenarios v8.0.35 re-recorded under the same name, then the v8.0.27 and v8.0.35 sets
-/// (the composition `antigravity::tests` replays on the old path).
+/// (the composition `antigravity::tests` replays on the `execute` path).
 fn recorded() -> Vec<Value> {
     let set = |raw: &str| -> Vec<Value> {
         let fixture: Value = serde_json::from_str(raw).unwrap();
@@ -145,7 +145,7 @@ fn assert_client_output(name: &str, delivered: &str, s: &Value) {
         recorded.push_str(chunk.as_str().unwrap());
     }
     let delivered = &normalize(delivered);
-    // Ruling 68: a Claude model's signature reaches the client as the upstream sent it, where
+    // A Claude model's signature reaches the client as the upstream sent it, where
     // CLIProxyAPI decodes it; Gemini models keep CLIProxyAPI's carriers.
     let signatures = if s["model"].as_str().unwrap().contains("claude") {
         strings(s["upstream"]["body"].as_str().unwrap(), &["thoughtSignature"])
@@ -313,7 +313,7 @@ const DEVIATIONS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Recorded exchanges this harness cannot drive, with the old-path test that replays them.
+/// Recorded exchanges this harness cannot drive, with the `execute`-path test that replays them.
 const NOT_REPLAYED: &[(&str, &str)] = &[
     (
         "execute_in_short_cooldown",
@@ -359,7 +359,7 @@ fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
 /// Every recorded CLIProxyAPI exchange, run through the selector's Antigravity arm in
 /// recording order: the upstream request, the refusal or the canonical usage, and what the
 /// client receives. This covers every client protocol, credits, refusals, token counts,
-/// compaction (ruling 70) and the replay ledger's turns (ruling 69).
+/// compaction and the replay ledger's turns.
 #[tokio::test]
 async fn every_recorded_exchange_matches_cliproxyapi() {
     let (mut failures, mut deviated) = (Vec::new(), 0);

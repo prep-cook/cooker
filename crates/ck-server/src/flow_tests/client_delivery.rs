@@ -145,8 +145,8 @@ async fn rest(delivery: &mut Delivery, pending: &mut std::collections::VecDeque<
 
 const CONTENT: &[u8] = b"data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hel\"},\"finish_reason\":null}]}\n\n";
 
-/// Old `stream_pipeline` row "a producer failure ready with the first output does not
-/// commit": content and the failure are both published before delivery starts.
+/// A producer failure ready with the first output does not commit: content and the
+/// failure are both published before delivery starts.
 #[tokio::test]
 async fn content_published_before_a_failure_does_not_commit() {
     let fixture = Fixture::new();

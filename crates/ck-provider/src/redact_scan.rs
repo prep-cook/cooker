@@ -1,13 +1,13 @@
 //! The word rule behind [`super::bytes`], [`super::write`] and
-//! [`super::Pieces`]. It parses no URL structure, so it fails closed by construction
-//! (owner ruling): a word that may hold a credential prints as
+//! [`super::Pieces`]. It parses no URL structure, so it fails closed by construction.
+//! A word that may hold a credential prints as
 //! [`UNPRINTABLE`] whole.
 
 use super::UNPRINTABLE;
 use std::io::{self, Write};
 
 /// The longest word held back. A longer word prints as [`UNPRINTABLE`] and the rest of
-/// it is dropped, on every path (owner ruling, 2026-11-16).
+/// it is dropped, on every path.
 pub(super) const HOLD: usize = 1 << 20;
 
 /// The most [`write`] takes at once.

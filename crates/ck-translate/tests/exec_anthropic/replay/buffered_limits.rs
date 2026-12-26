@@ -4,7 +4,7 @@ use super::*;
 
 /// A buffered turn behind a large envelope (here 9 MiB of legal whitespace) is still cached:
 /// only its `content` counts against the cache's limit (`validClaudeThinkingReplayContent`), as
-/// on the old route, which read `content` out of the whole body.
+/// on the `execute` path, which reads `content` out of the whole body.
 #[tokio::test]
 async fn a_buffered_turn_behind_a_large_envelope_is_still_cached() {
     let mut padded = " ".repeat((9 << 20) + 1);
@@ -23,7 +23,7 @@ async fn a_buffered_turn_behind_a_large_envelope_is_still_cached() {
 
 /// A buffered turn whose `content` is past the cache's limit is not cached. A replayable one
 /// leaves the turns cached before it; any other clears them, as every unreplayable answer does
-/// (the old route's `store`, which read `content` out of the whole body).
+/// (the `execute` path's `store`, which reads `content` out of the whole body).
 #[tokio::test]
 async fn a_buffered_turn_past_the_content_limit_is_stored_as_the_old_route_stored_it() {
     let filler = json!({"type": "text", "text": "x".repeat(9 << 20)});

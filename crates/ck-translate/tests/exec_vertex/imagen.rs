@@ -1,7 +1,7 @@
 //! Imagen models on the contract arm: a service account's buffered
 //! generation sends Imagen's own `predict` body. A native Gemini client keeps the legacy
 //! reply envelope. Other Imagen generation sends a Gemini upload to `predict`. The
-//! upstream bytes are the old route's (`vertex_go.json` `sa_imagen_*`, `key_imagen_*`).
+//! upstream bytes are those of `vertex_go.json` `sa_imagen_*` and `key_imagen_*`.
 
 use super::*;
 
@@ -37,7 +37,7 @@ async fn imagen_models_run_on_the_contract_arm() {
 }
 
 /// Imagen's own body, read from the Gemini upload, at `predict`; the answer reaches the
-/// client as the old route's Gemini response (`sa_imagen_predict`'s output: two images, `STOP`,
+/// client as a Gemini response (`sa_imagen_predict`'s output: two images, `STOP`,
 /// zero usage). The Chat client fixture only supplies the prompt; the actual native Gemini
 /// HTTP test supplies the additional Imagen options and checks the exact response envelope.
 #[tokio::test]
@@ -71,7 +71,7 @@ async fn a_service_account_sends_imagen_format_to_predict() {
     let mut native =
         gemini::egress::Egress::new(&mut owner, id, Operation::Generate, BodyMode::Buffered, |_| {}).unwrap();
     let mut native: Value = serde_json::from_str(&deliver(&streams, &mut owner, &mut native)).unwrap();
-    // The Gemini egress numbers every candidate; the old route's converted answer did not.
+    // The Gemini egress numbers every candidate; the recorded answer does not.
     assert_eq!(native["candidates"][0]["index"].take(), json!(0));
     native["candidates"][0].as_object_mut().unwrap().remove("index");
     let golden = recorded_output("sa_imagen_predict");

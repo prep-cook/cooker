@@ -48,7 +48,7 @@ pub(super) async fn handle_input(
             .expect("inference routes capture a snapshot in client-key middleware"),
         Input::Socket { .. } => rt.routing_snapshot(),
     };
-    // Step 1: the client key `require_client_key` matched, in the old candidate order
+    // Step 1: the client key `require_client_key` matched, in its candidate order
     // (`crate::net::access`). Its value selects the record; with open access every caller is
     // `Open`. A socket's turn is checked like a new request.
     let record = match snapshot.view.resolve(caller.principal.as_bytes()) {

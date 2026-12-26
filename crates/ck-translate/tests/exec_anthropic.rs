@@ -76,7 +76,7 @@ impl Fixture {
         }
     }
 
-    /// `body` through the old route, read to its end: the selector's old arm
+    /// `body` through the `execute` path, read to its end: the selector's arm
     /// (`Executors::execute`) when `selector`, else `ClaudeExecutor::execute` itself.
     async fn old_route(&self, body: &[u8], selector: bool) {
         let req = self.old_request(body, OldOperation::Generate, UsageSink::default());
@@ -92,7 +92,7 @@ impl Fixture {
         }
     }
 
-    /// The old route's request for an Anthropic client's `body`.
+    /// The `execute` request for an Anthropic client's `body`.
     fn old_request(&self, body: &[u8], operation: OldOperation, usage: UsageSink) -> ExecRequest {
         let value: Value = serde_json::from_slice(body).unwrap();
         let exchange = &self.exchange;
@@ -271,8 +271,8 @@ async fn anthropic_requests_reach_the_upstream_as_the_old_route_sent_them() {
 
         Fixture::new(&old, SONNET).old_route(&body, false).await;
         let ((new_body, new), (old_body, old)) = (sent(&new), sent(&old));
-        // The egress writes members in its own order; every member and value is the old
-        // route's, its cache markers included (owner question 14).
+        // The egress writes members in its own order; every member and value is the `execute`
+        // path's, its cache markers included.
         assert_eq!(new_body, old_body);
         assert_eq!(new_body["metadata"], client["metadata"]);
         assert_eq!(new.path, "/v1/messages?beta=true");

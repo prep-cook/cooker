@@ -135,8 +135,8 @@ fn registered_wire_uses_api_key_resolution_precedence() {
     let requested = ["Σ(high)", "Σ(low)"];
     let wires = requested.map(|model| registry::execution_models(&HashMap::new(), credential, model).0);
     assert_eq!(wires, [["one(high)"], ["two(low)"]]);
-    // Both lookups formerly folded the same base, so they could never return
-    // different rows in this registry, regardless of its hash iteration order.
+    // Both lookups folding the same base could never return different rows in this registry,
+    // regardless of its hash iteration order.
     let admissions = [
         (requested[0], ["one(high)", "two(high)"]),
         (requested[1], ["one(low)", "two(low)"]),

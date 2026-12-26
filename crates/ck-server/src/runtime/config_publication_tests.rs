@@ -65,7 +65,7 @@ async fn selector_problems_are_logged_on_construction_and_publish() {
     );
 }
 
-/// Old `publish_config`: a request's snapshot taken before a publication keeps its view and
+/// Publication: a request's snapshot taken before a publication keeps its view and
 /// rules; subscribers get every publication in order; a runtime bound to a persistent owner
 /// refuses the volatile port without effects.
 #[tokio::test]
