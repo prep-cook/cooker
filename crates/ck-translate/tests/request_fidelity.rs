@@ -222,10 +222,11 @@ fn gm_parallel(calls: &[(&str, &str)]) -> Value {
         .iter()
         .map(|(id, name)| json!({"functionResponse":{"name":name,"id":id,"response":{"result":format!("out {id}")}}}))
         .collect();
-    let calls: Vec<Value> = calls
+    let mut calls: Vec<Value> = calls
         .iter()
-        .map(|(id, name)| json!({"functionCall":{"name":name,"id":id,"args":{}},"thoughtSignature":"skip_thought_signature_validator"}))
+        .map(|(id, name)| json!({"functionCall":{"name":name,"id":id,"args":{}}}))
         .collect();
+    calls[0]["thoughtSignature"] = "skip_thought_signature_validator".into();
     json!([{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":calls},{"role":"user","parts":results}])
 }
 
@@ -293,8 +294,7 @@ fn responses_outputs_reach_gemini_in_call_order() {
             {"role":"model","parts":[
                 {"functionCall":{"name":"weather","id":"a","args":{"city":"Paris"}},
                  "thoughtSignature":"skip_thought_signature_validator"},
-                {"functionCall":{"name":"weather","id":"b","args":{"city":"London"}},
-                 "thoughtSignature":"skip_thought_signature_validator"}]},
+                {"functionCall":{"name":"weather","id":"b","args":{"city":"London"}}}]},
             {"role":"user","parts":[
                 {"functionResponse":{"name":"weather","id":"a","response":{"result":"Paris: sun"}}},
                 {"functionResponse":{"name":"weather","id":"b","response":{"result":"London: rain"}}}]}])

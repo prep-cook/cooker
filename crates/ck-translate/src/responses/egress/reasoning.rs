@@ -10,7 +10,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         (kind, node, item): (Kind, usize, usize),
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
-        if self.pending == Some(item) && says(&self.document, kind, node, item)? {
+        if self.pending == Some(item) && says(&self.document, kind, node)? {
             self.announce(owner, output)?;
         }
         Ok(())
@@ -90,9 +90,48 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         )
     }
 
-    /// Splits reasoning block `at` out of its message item into its own reasoning item, placed
-    /// before a message that has not been announced yet, and publishes its added event.
+    /// Splits reasoning block `at` out of its message item into its own reasoning item, which
+    /// takes the block's later records.
     pub(super) fn reasoning_item(
+        &mut self,
+        owner: &mut Writer,
+        at: At,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<(usize, u64)> {
+        let (item, index) = self.add_reasoning(owner, at, output)?;
+        self.document.bind_origin(item, at.x, Some(REASONING_ITEM))?;
+        Ok((item, index))
+    }
+
+    /// Moves the signature of the unannounced message of `at`, if it holds one, to a completed
+    /// reasoning item ahead of what it signs: the message has nothing to show, and the client
+    /// would get an empty part only to keep the signature.
+    pub(super) fn signature_item(
+        &mut self,
+        owner: &mut Writer,
+        at: At,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<()> {
+        let Some(signature) = self.document.member(at.item, "encrypted_content")? else {
+            return Ok(());
+        };
+        let (item, index) = self.add_reasoning(owner, at, output)?;
+        let doc = &mut self.document;
+        doc.detach(at.item, signature)?;
+        doc.append(item, signature)?;
+        doc.set(item, "status", Value::Text("completed"))?;
+        let payload = encode::scratch(owner, |e| {
+            e.bytes(b",\"output_index\":")?;
+            e.unsigned(index)?;
+            e.bytes(b",\"item\":")?;
+            write_item(doc, item, e)
+        })?;
+        self.emit(owner, "response.output_item.done", |e| write_lease(&payload, e), output)
+    }
+
+    /// Appends a reasoning item for block `at`, placed before a message that has not been
+    /// announced yet, and publishes its added event.
+    fn add_reasoning(
         &mut self,
         owner: &mut Writer,
         at: At,
@@ -117,7 +156,6 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         doc.set(item, "type", Value::Text("reasoning"))?;
         doc.set(item, "status", Value::Text("in_progress"))?;
         doc.set(item, "summary", Value::Array)?;
-        doc.bind_origin(item, at.x, Some(REASONING_ITEM))?;
         if self.pending == Some(at.item) {
             doc.detach(output_node, at.item)?;
             doc.append(output_node, at.item)?;
@@ -139,11 +177,11 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
     }
 }
 
-/// Whether event `node` gives the message item `item` something to show. A call or reasoning
-/// split out of it, a dropped redacted block, the block of a call without a signature and a text
-/// or refusal part that is still empty do not; Responses egress refuses media inside a message
+/// Whether event `node` gives its message item something to show. A call or reasoning split
+/// out of it, a dropped redacted block, the block of a call or of a signature alone and a text or
+/// refusal part that is still empty do not; Responses egress refuses media inside a message
 /// item.
-fn says(doc: &Document, kind: Kind, node: usize, item: usize) -> Result<bool> {
+fn says(doc: &Document, kind: Kind, node: usize) -> Result<bool> {
     Ok(match kind {
         Kind::BlockStart => {
             !reasoning(doc, node)?
@@ -154,8 +192,6 @@ fn says(doc: &Document, kind: Kind, node: usize, item: usize) -> Result<bool> {
         }
         Kind::Chunk => delta_says(doc, node)?,
         Kind::Annotation => true,
-        // The message of a signed call keeps the signature even without text.
-        Kind::BlockEnd => doc.member(item, "encrypted_content")?.is_some(),
         _ => false,
     })
 }

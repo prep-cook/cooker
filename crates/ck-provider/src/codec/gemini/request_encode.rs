@@ -64,9 +64,12 @@ fn contents(view: RequestView<'_>, tools: &ClientTools, e: &mut Encoder<'_, '_>)
     // waiting for the results it stands before.
     let (mut run, mut results, mut open) = (None, false, false);
     let (mut leading, mut pending) = (true, None);
+    // The signature a replayed reasoning item holds for the model part after it.
+    let mut carried = None;
     let mut system_run = SystemRun::default();
     for message in doc.children(messages)? {
         if omitted(doc, message)? {
+            carried = foreign::carried_signature(doc, message)?.or(carried);
             continue;
         }
         leading &= super::request_schema::system(doc, message)?;
@@ -78,6 +81,13 @@ fn contents(view: RequestView<'_>, tools: &ClientTools, e: &mut Encoder<'_, '_>)
             continue;
         }
         let tool = super::is(doc, message, "role", "tool")?;
+        let model = super::is(doc, message, "role", "assistant")?;
+        // An empty message in an open turn is left out, so the signature waits for the next one.
+        let signature = if open && empty(doc, message)? {
+            None
+        } else {
+            carried.take().filter(|_| model)
+        };
         if results && !tool {
             e.bytes(b"]}")?;
             write_deferred(view, pending.take(), Some(message), tools, e)?;
@@ -90,7 +100,7 @@ fn contents(view: RequestView<'_>, tools: &ClientTools, e: &mut Encoder<'_, '_>)
             function_results(view, message, run, tools, e)?;
         } else if !tool {
             let joined = open;
-            open = write_message(view, message, run, joined, tools, e)?;
+            open = write_message(view, message, run, joined, signature, tools, e)?;
             if !joined {
                 run = Some(message);
             }
@@ -120,7 +130,7 @@ fn system_instruction(view: RequestView<'_>, tools: &ClientTools, e: &mut Encode
             head(doc, message, true, e)?;
             head_of = Some(message);
         }
-        write_parts(view, message, None, &mut first, tools, e)?;
+        write_parts(view, message, None, &mut first, None, tools, e)?;
     }
     if let Some(message) = head_of {
         e.bytes(b"]")?;
@@ -143,7 +153,7 @@ fn write_deferred(
     {
         if !omitted(view.document, message)? && system_run.deferred(view.document, message)? {
             e.bytes(b",")?;
-            write_message(view, message, None, false, tools, e)?;
+            write_message(view, message, None, false, None, tools, e)?;
         }
         next = view.document.node(message)?.next;
     }
@@ -257,13 +267,15 @@ fn comma(first: &mut bool, e: &mut Encoder<'_, '_>) -> Result<()> {
     Ok(())
 }
 /// Writes a content turn, or with `joined` adds the parts to the open one; `previous` is the
-/// first message of the open turn, or else of the model turn its tool results answer. Returns
-/// whether the next message joins this turn.
+/// first message of the open turn, or else of the model turn its tool results answer, and
+/// `signature` a replayed one for the first part. Returns whether the next message joins this
+/// turn.
 fn write_message(
     view: RequestView<'_>,
     message: usize,
     previous: Option<usize>,
     joined: bool,
+    signature: Option<usize>,
     tools: &ClientTools,
     e: &mut Encoder<'_, '_>,
 ) -> Result<bool> {
@@ -273,7 +285,7 @@ fn write_message(
     }
     let mut first = !joined;
     if !(joined && empty(doc, message)?) {
-        write_parts(view, message, previous, &mut first, tools, e)?;
+        write_parts(view, message, previous, &mut first, signature, tools, e)?;
     }
     let start = previous.filter(|_| joined).unwrap_or(message);
     if super::request_schema::next_in_turn(doc, start, message)?.is_some() {
@@ -311,16 +323,20 @@ fn empty(doc: &Document, message: usize) -> Result<bool> {
     }
     Ok(true)
 }
-/// Writes a message's parts into the open turn.
+/// Writes a message's parts into the open turn; `carried` signs the first of them.
 fn write_parts(
     view: RequestView<'_>,
     message: usize,
     previous: Option<usize>,
     first: &mut bool,
+    mut carried: Option<usize>,
     tools: &ClientTools,
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
     let doc = view.document;
+    // A message that joins an open turn follows that turn's calls, so only one that opens a turn
+    // holds its first call.
+    let mut opens = *first;
     // A null content beside tool calls carries no text.
     let content = match doc.member(message, "content")? {
         Some(n) if matches!(doc.node(n)?.value, Value::Null) => None,
@@ -335,9 +351,10 @@ fn write_parts(
                 continue;
             }
             comma(first, e)?;
-            write_part(view, part, Some(entry), tools, e)?;
+            write_part(view, part, Some(entry), None, false, tools, e)?;
         }
     }
+    let own = foreign::message_signature(doc, message)?;
     if let Some(content) = content {
         if matches!(doc.node(content)?.value, Value::Array) {
             // A block of results is written at its first part, ordered by call.
@@ -353,13 +370,19 @@ fn write_parts(
                 if result {
                     function_results(view, part, previous, tools, e)?;
                 } else {
-                    write_part(view, part, None, tools, e)?;
+                    let replayed = carried.take();
+                    let own = own.and_then(|(text, signature)| (text == part).then_some(signature));
+                    write_part(view, part, None, own.or(replayed), false, tools, e)?;
                 }
             }
         } else {
             comma(first, e)?;
             e.bytes(b"{\"text\":")?;
             doc.write(content, e)?;
+            if let Some(signature) = carried.take() {
+                e.bytes(b",\"thoughtSignature\":")?;
+                doc.write(signature, e)?;
+            }
             e.bytes(b"}")?;
         }
     }
@@ -369,7 +392,7 @@ fn write_parts(
                 continue;
             }
             comma(first, e)?;
-            write_part(view, call, None, tools, e)?;
+            write_part(view, call, None, carried.take(), std::mem::take(&mut opens), tools, e)?;
         }
     }
     Ok(())
@@ -400,6 +423,8 @@ fn write_part(
     view: RequestView<'_>,
     part: usize,
     order: Option<usize>,
+    replayed: Option<usize>,
+    first_call: bool,
     tools: &ClientTools,
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
@@ -434,22 +459,7 @@ fn write_part(
     } else {
         media(view, part, e)?;
     }
-    // Gemini 3 refuses a call without a signature; another protocol's call that carries none
-    // takes Google's marker for that.
-    if call && !foreign::gemini_source(doc)? && super::origin(doc, part, "signature")?.is_none() {
-        comma(&mut first, e)?;
-        e.bytes(b"\"thoughtSignature\":\"skip_thought_signature_validator\"")?;
-    }
-    for entry in doc.origins(part)? {
-        if doc
-            .origin(entry)?
-            .is_some_and(|(_, carrier)| carrier == Some("signature"))
-        {
-            comma(&mut first, e)?;
-            e.bytes(b"\"thoughtSignature\":")?;
-            doc.write(doc.required(entry, "signature")?, e)?;
-        }
-    }
+    thought_signature(doc, part, first_call, replayed, &mut first, e)?;
     // Original members are comma-prefixed; an empty native part needs a separate first member.
     for entry in doc.origins(part)? {
         if doc.origin(entry)?.is_some_and(|(_, carrier)| carrier.is_none())
@@ -469,6 +479,42 @@ fn write_part(
         }
     }
     e.bytes(b"}")
+}
+/// Writes the part's `thoughtSignature`: the one the server bound to it, else one the client
+/// replays. Gemini 3 refuses a turn whose first call has no signature; such a call of another
+/// protocol takes Google's marker, which is valid on no later call.
+fn thought_signature(
+    doc: &Document,
+    part: usize,
+    first_call: bool,
+    replayed: Option<usize>,
+    first: &mut bool,
+    e: &mut Encoder<'_, '_>,
+) -> Result<()> {
+    let mut bound = false;
+    for entry in doc.origins(part)? {
+        if doc
+            .origin(entry)?
+            .is_some_and(|(_, carrier)| carrier == Some("signature"))
+        {
+            bound = true;
+            comma(first, e)?;
+            e.bytes(b"\"thoughtSignature\":")?;
+            doc.write(doc.required(entry, "signature")?, e)?;
+        }
+    }
+    if bound {
+        return Ok(());
+    }
+    if let Some(signature) = replayed {
+        comma(first, e)?;
+        e.bytes(b"\"thoughtSignature\":")?;
+        doc.write(signature, e)?;
+    } else if first_call && !foreign::gemini_source(doc)? {
+        comma(first, e)?;
+        e.bytes(b"\"thoughtSignature\":\"skip_thought_signature_validator\"")?;
+    }
+    Ok(())
 }
 /// Writes `"inlineData":{...}` from a registered payload or `"fileData":{...}` from a URI.
 fn media(view: RequestView<'_>, part: usize, e: &mut Encoder<'_, '_>) -> Result<()> {

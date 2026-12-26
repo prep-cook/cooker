@@ -306,7 +306,8 @@ fn redacted(doc: &Document, node: usize) -> Result<bool> {
             .member(node, "attributes")?
             .map_or(Ok(false), |attributes| is(doc, attributes, "type", "redacted"))?)
 }
-/// Whether block start `node` holds only a call, which has its own item.
+/// Whether block start `node` gives its message no part: a call, which has its own item, or a
+/// signature alone.
 fn call_only(doc: &Document, node: usize) -> Result<bool> {
     Ok(doc.member(doc.required(node, "x_ck")?, "call_only")?.is_some())
 }

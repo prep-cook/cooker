@@ -7,6 +7,7 @@ use crate::codec::{
     document::{Document, Value},
     encode::{self, Encoder},
 };
+use crate::signature::{BlockKind, MAX_GEMINI_THOUGHT_SIGNATURE_LEN, is_recognized_gemini_signature};
 
 /// Tool types a provider runs itself; Gemini has no form for them, so they leave the list.
 const HOSTED: &[&str] = &[
@@ -37,6 +38,82 @@ fn starts_with(doc: &Document, node: usize, prefix: &str) -> Result<bool> {
         }
     }
     Ok(true)
+}
+/// Whether a client's replayed `value` is a Gemini thought signature. It carries no producer
+/// tag, so only its own form says which provider made it.
+fn gemini_signature(doc: &Document, value: usize) -> Result<bool> {
+    if !matches!(doc.node(value)?.value, Value::String(_)) {
+        return Ok(false);
+    }
+    let mut chars = doc.chars(value)?;
+    // Base64 of protobuf field 2 starts with `E`; other providers' blobs are not copied out.
+    if chars.next_scalar()? != Some('E') {
+        return Ok(false);
+    }
+    // The validator's limit, checked before there is a copy to refuse.
+    let mut length = 1;
+    while let Some(c) = chars.next_scalar()? {
+        length += c.len_utf8();
+        if length > MAX_GEMINI_THOUGHT_SIGNATURE_LEN {
+            return Ok(false);
+        }
+    }
+    let mut text = String::with_capacity(length);
+    let mut chars = doc.chars(value)?;
+    while let Some(c) = chars.next_scalar()? {
+        text.push(c);
+    }
+    Ok(is_recognized_gemini_signature(text.as_bytes(), BlockKind::Unknown))
+}
+/// The signature of a reasoning item a Responses client replays with nothing but its encrypted
+/// content, which is how a signature no shown part could hold reached it.
+pub(super) fn carried_signature(doc: &Document, message: usize) -> Result<Option<usize>> {
+    let Some(content) = doc.member(message, "content")? else {
+        return Ok(None);
+    };
+    if !matches!(doc.node(content)?.value, Value::Array) {
+        return Ok(None);
+    }
+    let Some(part) = doc.node(content)?.first else {
+        return Ok(None);
+    };
+    if doc.node(part)?.next.is_some() || !is(doc, part, "type", "encrypted")? {
+        return Ok(None);
+    }
+    for entry in doc.origins(message)? {
+        if is(doc, entry, "kind", "responses_encrypted")? && doc.member(entry, "producer")?.is_none() {
+            let value = doc.required(entry, "signature")?;
+            return Ok(gemini_signature(doc, value)?.then_some(value));
+        }
+    }
+    Ok(None)
+}
+/// The signature a Responses client replays on an assistant message item, with the text part it
+/// signs: the message's last. Only a model turn carries a signature.
+pub(super) fn message_signature(doc: &Document, message: usize) -> Result<Option<(usize, usize)>> {
+    if !is(doc, message, "role", "assistant")? {
+        return Ok(None);
+    }
+    for entry in doc.origins(message)? {
+        if is(doc, entry, "protocol", "responses")?
+            && is(doc, entry, "pointer", "/encrypted_content")?
+            && let Some(value) = doc.member(entry, "value")?
+            && gemini_signature(doc, value)?
+        {
+            let mut last = None;
+            if let Some(content) = doc.member(message, "content")?
+                && matches!(doc.node(content)?.value, Value::Array)
+            {
+                for part in doc.children(content)? {
+                    if is(doc, part, "type", "text")? {
+                        last = Some(part);
+                    }
+                }
+            }
+            return Ok(last.map(|part| (part, value)));
+        }
+    }
+    Ok(None)
 }
 /// Whether `part` of another protocol's message is not sent: reasoning without a Gemini
 /// signature, the billing line of a system prompt, and a Responses client's `additional_tools`,

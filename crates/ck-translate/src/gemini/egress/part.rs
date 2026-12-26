@@ -168,6 +168,11 @@ impl Egress {
             take(doc, offset, id, call, "id")?;
         }
         entry.arguments = Some(doc.add(None, Value::Fragments)?);
+        // A Gemini source sends a call's signature ahead of it; the part lists it after.
+        if let Some(signature) = doc.member(doc.root(), "thoughtSignature")? {
+            doc.detach(doc.root(), signature)?;
+            doc.append(doc.root(), signature)?;
+        }
         Ok(())
     }
     /// Opens the part of a call outside any block (Chat and Responses sources) at the call's

@@ -365,40 +365,231 @@ fn a_cut_ends_as_a_chat_upstreams_cut_does() {
     );
 }
 
-/// A call's signature stays on a message item of its own; an unsigned call has none.
-#[test]
-fn a_call_has_a_message_item_only_for_its_signature() {
-    let call = json!({"functionCall":{"id":"c1","name":"lookup","args":{}}});
-    let mut signed = call.clone();
-    signed["thoughtSignature"] = "c2ln".into();
-    for (part, expected) in [
-        (call, vec!["function_call", "message"]),
-        (signed, vec!["message", "function_call", "message"]),
-    ] {
-        let chunks = [chunk(json!([part, {"text":"a"}])), finish()];
-        let got = upstream(Client::Responses, BodyMode::Streaming, &chunks, false)
-            .steps
-            .concat();
-        let events: Vec<Value> = got
-            .lines()
-            .filter_map(|line| line.strip_prefix("data: "))
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        let output = events.last().unwrap()["response"]["output"].as_array().unwrap().clone();
-        let types: Vec<&str> = output.iter().map(|item| item["type"].as_str().unwrap()).collect();
-        assert_eq!(types, expected);
-        // Every event names its item's place in the final output.
-        for event in &events {
-            let id = event["item"]["id"].as_str().or(event["item_id"].as_str());
-            if let Some(id) = id {
-                assert_eq!(
-                    output[event["output_index"].as_u64().unwrap() as usize]["id"],
-                    id,
-                    "{got}"
-                );
-            }
-        }
-        let signature = (output.len() == 3).then_some("c2ln");
-        assert_eq!(output[0]["encrypted_content"].as_str(), signature);
+/// The Responses output items of the client bytes `got`, after checking that a stream names each
+/// item's place in the final output, adds and completes it once, completes a reasoning item
+/// before it adds the next one and completes it as the final output has it.
+fn output_items(got: &str, mode: BodyMode) -> Vec<Value> {
+    if matches!(mode, BodyMode::Buffered) {
+        let body: Value = serde_json::from_str(got).unwrap();
+        return body["output"].as_array().unwrap().clone();
     }
+    let events: Vec<Value> = got
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let output = events.last().unwrap()["response"]["output"].as_array().unwrap().clone();
+    for event in &events {
+        let id = event["item"]["id"].as_str().or(event["item_id"].as_str());
+        if let Some(id) = id {
+            assert_eq!(
+                output[event["output_index"].as_u64().unwrap() as usize]["id"],
+                id,
+                "{got}"
+            );
+        }
+    }
+    for item in &output {
+        for name in ["response.output_item.added", "response.output_item.done"] {
+            let count = events
+                .iter()
+                .filter(|e| e["type"] == name && e["item"]["id"] == item["id"])
+                .count();
+            assert_eq!(count, 1, "{name} of {item} in {got}");
+        }
+    }
+    let at = |name: &str, item: &Value| {
+        events
+            .iter()
+            .position(|e| e["type"] == name && e["item"]["id"] == item["id"])
+            .unwrap()
+    };
+    for pair in output.windows(2).filter(|pair| pair[0]["type"] == "reasoning") {
+        let added = at("response.output_item.added", &pair[0]);
+        let done = at("response.output_item.done", &pair[0]);
+        let next = at("response.output_item.added", &pair[1]);
+        assert!(added < done && done < next, "{got}");
+    }
+    for item in output.iter().filter(|item| item["type"] == "reasoning") {
+        assert_eq!(events[at("response.output_item.done", item)]["item"], *item, "{got}");
+    }
+    output
+}
+
+fn item_types(output: &[Value]) -> String {
+    let types: Vec<&str> = output.iter().map(|item| item["type"].as_str().unwrap()).collect();
+    types.join(" ")
+}
+
+/// The signature of each model part Gemini gets when a Codex client replays `output`.
+fn replayed(output: &[Value]) -> Vec<Value> {
+    let user = json!({"type":"message","role":"user","content":[{"type":"input_text","text":"go"}]});
+    let mut input = vec![user];
+    input.extend_from_slice(output);
+    for item in output.iter().filter(|item| item["type"] == "function_call") {
+        input.push(json!({"type":"function_call_output","call_id":item["call_id"],"output":"ok"}));
+    }
+    let request = super::clients::codex(&json!({"model":"gm-model","input":input})).unwrap();
+    request["contents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|turn| turn["role"] == "model")
+        .flat_map(|turn| turn["parts"].as_array().unwrap())
+        .map(|part| part["thoughtSignature"].clone())
+        .collect()
+}
+
+/// An empty message between a reasoning item and the call it signs is left out; the signature is not.
+#[test]
+fn an_empty_message_does_not_take_the_signature_of_the_next_call() {
+    let call = |id: &str| json!({"type":"function_call","call_id":id,"name":"lookup","arguments":"{}"});
+    let output = [
+        call("a"),
+        json!({"type":"reasoning","summary":[],"encrypted_content":"EgMKAQE="}),
+        json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":""}]}),
+        call("b"),
+    ];
+    assert_eq!(
+        replayed(&output),
+        [json!("skip_thought_signature_validator"), json!("EgMKAQE=")]
+    );
+}
+
+/// No call leaves a message item with an empty part behind: a signature no shown part can hold
+/// is a reasoning item ahead of what it signs, and the client's replay returns it there.
+#[test]
+fn a_signature_without_text_is_a_reasoning_item_that_replays_on_its_part() {
+    // Protobuf field 2 holding field 1, the form of a Gemini thought signature.
+    let signature = "EgMKAQE=";
+    let marker = "skip_thought_signature_validator";
+    let call = |id: &str| json!({"functionCall":{"id":id,"name":"lookup","args":{}}});
+    let signed = |mut part: Value| {
+        part["thoughtSignature"] = signature.into();
+        part
+    };
+    let text = json!({"text":"a"});
+    for (parts, types, sent) in [
+        (
+            json!([call("c1"), text]),
+            "function_call message",
+            json!([marker, null]),
+        ),
+        (
+            json!([signed(call("c1"))]),
+            "reasoning function_call",
+            json!([signature]),
+        ),
+        (
+            json!([call("c1"), call("c2")]),
+            "function_call function_call",
+            json!([marker, null]),
+        ),
+        (
+            json!([signed(call("c1")), call("c2")]),
+            "reasoning function_call function_call",
+            json!([signature, null]),
+        ),
+        (
+            json!([text, signed(call("c1"))]),
+            "message reasoning function_call",
+            json!([null, signature]),
+        ),
+        (json!([signed(text.clone())]), "message", json!([signature])),
+        (
+            json!([{"thought":true,"thoughtSignature":signature}, call("c1")]),
+            "reasoning function_call",
+            json!([signature]),
+        ),
+        // Nothing follows these two, so there is no part to replay them on.
+        (json!([signed(json!({"text":""}))]), "reasoning", json!([])),
+        (json!([{"thoughtSignature":signature}]), "reasoning", json!([])),
+        (
+            json!([{"thoughtSignature":signature,"thought":false}]),
+            "reasoning",
+            json!([]),
+        ),
+    ] {
+        for mode in [BodyMode::Streaming, BodyMode::Buffered] {
+            let mut answer = finish();
+            answer["candidates"][0]["content"]["parts"] = parts.clone();
+            let got = upstream(Client::Responses, mode, &[answer], false).steps.concat();
+            let output = output_items(&got, mode);
+            assert_eq!(item_types(&output), types, "{parts}");
+            for item in &output {
+                match item["type"].as_str().unwrap() {
+                    "reasoning" => {
+                        assert_eq!(item["encrypted_content"], signature, "{item}");
+                        assert_eq!(item["summary"], json!([]), "{item}");
+                    }
+                    "message" => assert_eq!(item["content"][0]["text"], "a", "{item}"),
+                    _ => assert!(item.get("encrypted_content").is_none(), "{item}"),
+                }
+            }
+            assert_eq!(json!(replayed(&output)), sent, "{parts}");
+        }
+    }
+}
+
+/// The reasoning item stays ahead of its call when visible text comes in the finish chunk.
+#[test]
+fn a_signed_call_keeps_its_place_before_text_that_arrives_with_the_finish() {
+    let signature = "EgMKAQE=";
+    let call = json!({"functionCall":{"id":"c1","name":"lookup","args":{}},"thoughtSignature":signature});
+    let mut last = finish();
+    last["candidates"][0]["content"]["parts"] = json!([{"text":"a"}]);
+    let chunks = [chunk(json!([call])), last];
+    let got = upstream(Client::Responses, BodyMode::Streaming, &chunks, false)
+        .steps
+        .concat();
+    let output = output_items(&got, BodyMode::Streaming);
+    assert_eq!(item_types(&output), "reasoning function_call message", "{got}");
+    assert_eq!(replayed(&output), [json!(signature), Value::Null]);
+}
+
+/// A Gemini client's part lists a signed call before its signature, although the signature
+/// record travels ahead of the call.
+#[test]
+fn a_gemini_client_gets_a_calls_signature_after_the_call() {
+    let part = json!({"functionCall":{"id":"c1","name":"lookup","args":{}},"thoughtSignature":"c2ln"});
+    for mode in [BodyMode::Streaming, BodyMode::Buffered] {
+        let mut answer = finish();
+        answer["candidates"][0]["content"]["parts"] = json!([part]);
+        let got = upstream(Client::Gemini, mode, &[answer], false).steps.concat();
+        let call = got.find(r#""functionCall""#).unwrap();
+        assert!(call < got.find(r#""thoughtSignature""#).unwrap(), "{got}");
+    }
+}
+
+/// An Interactions source's calls and thoughts leave no message item behind either.
+#[test]
+fn an_interactions_call_and_thought_leave_no_message_item() {
+    let chunks: Vec<Vec<u8>> = [
+        json!({"event_type":"step.start","index":0,"step":{"type":"thought"}}),
+        json!({"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":{"type":"text","text":"plan"}}}),
+        json!({"event_type":"step.stop","index":0}),
+        json!({"event_type":"step.start","index":1,"step":{"type":"function_call","id":"c1","name":"lookup"}}),
+        json!({"event_type":"step.delta","index":1,"delta":{"type":"arguments_delta","arguments":"{}"}}),
+        json!({"event_type":"step.stop","index":1}),
+        json!({"event_type":"interaction.completed","interaction":{"id":"int_1","status":"completed",
+            "usage":{"total_input_tokens":3,"total_output_tokens":2,"total_tokens":5}}}),
+    ]
+    .iter()
+    .map(|event| format!("data: {event}\n\n").into_bytes())
+    .collect();
+    let ingress = |m: &mut Mapped| {
+        codec::interactions::response::Ingress::new(
+            &mut m.writer,
+            identity(Direction::Response),
+            Operation::Generate,
+            BodyMode::Streaming,
+            1024 * 1024,
+        )
+        .unwrap()
+    };
+    let got = run(Client::Responses, BodyMode::Streaming, ingress, &chunks, false)
+        .steps
+        .concat();
+    let output = output_items(&got, BodyMode::Streaming);
+    assert_eq!(item_types(&output), "reasoning function_call", "{got}");
 }

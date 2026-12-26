@@ -21,6 +21,10 @@ fn message(text: &str) -> Value {
 fn gm_call(id: &str) -> Value {
     json!({"functionCall":{"name":"f","id":id,"args":{}},"thoughtSignature":"skip_thought_signature_validator"})
 }
+/// A call behind its turn's first one, which takes no marker.
+fn gm_later_call(id: &str) -> Value {
+    json!({"functionCall":{"name":"f","id":id,"args":{}}})
+}
 fn gm_result(id: &str) -> Value {
     json!({"functionResponse":{"name":"f","id":id,"response":{"result":"ok"}}})
 }
@@ -157,15 +161,15 @@ fn calls_and_messages_before_the_outputs_are_one_gemini_turn() {
     for (items, parts) in [
         (
             vec![call("a"), message("between"), call("b")],
-            json!([gm_call("a"), {"text":"between"}, gm_call("b")]),
+            json!([gm_call("a"), {"text":"between"}, gm_later_call("b")]),
         ),
         (
             vec![call("a"), message(""), message(""), call("b"), message("")],
-            json!([gm_call("a"), gm_call("b")]),
+            json!([gm_call("a"), gm_later_call("b")]),
         ),
         (
             vec![call("a"), call("b"), message("one"), message("two")],
-            json!([gm_call("a"), gm_call("b"), {"text":"one"}, {"text":"two"}]),
+            json!([gm_call("a"), gm_later_call("b"), {"text":"one"}, {"text":"two"}]),
         ),
     ] {
         for outputs in [["a", "b"], ["b", "a"]] {
