@@ -8,7 +8,7 @@ use ck_provider::codec::{
     encode::{self, Encoder},
 };
 
-/// The prefix of an `encrypted_content` that carries an Anthropic compaction block.
+/// The prefix of an `encrypted_content` that carries an Anthropic compaction block (Settled 71).
 /// Standard and URL-safe base64 have no `.`, so it cannot open an OpenAI value.
 const CARRIER: &str = "ck.anthropic-compaction.v1.";
 

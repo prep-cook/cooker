@@ -16,7 +16,7 @@ use ck_provider::codec::{
 };
 use ck_provider::usage_snapshot::CanonicalUsage;
 
-/// The server event carrying an input audio transcription's own usage.
+/// The server event carrying an input audio transcription's own usage (owner ruling).
 const TRANSCRIPTION_COMPLETED: &str = "conversation.item.input_audio_transcription.completed";
 
 /// `x_ck.source.ids` members: the root id, else the id of the object the event carries.

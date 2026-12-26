@@ -6,7 +6,7 @@ use crate::{
 };
 
 pub const MAX_POOL_BYTES: usize = 4 * 1024 * 1024 * 1024;
-/// 256 MiB per exchange.
+/// 256 MiB per exchange (Settled 41).
 pub const MAX_STREAM_FRAMES: u32 = 16_384;
 const HEAP_HEADROOM: usize = 64 * 1024 * 1024;
 

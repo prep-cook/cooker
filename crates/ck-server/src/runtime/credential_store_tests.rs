@@ -52,7 +52,7 @@ fn test_store(credentials: Vec<Credential>) -> Arc<CredentialStore> {
     store_over(credentials, backend)
 }
 
-/// A store over an empty configuration.
+/// Old `CredentialStore::new(credentials, backend)` for an empty configuration.
 fn store_over(
     credentials: Vec<Credential>,
     backend: Arc<crate::store::credential_store::CredentialDb>,

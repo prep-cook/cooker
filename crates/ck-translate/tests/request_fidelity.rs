@@ -1,5 +1,5 @@
-//! A translated request keeps every constraint the client set, or is refused as
-//! Unsupported.
+//! Review findings: a translated request keeps every constraint the client set, or
+//! is refused as Unsupported. Inputs are the reviewer's.
 #[allow(dead_code)]
 #[path = "overreach/harness.rs"]
 mod harness;

@@ -137,8 +137,8 @@ fn ws_url(http_url: &str) -> Result<String, ExecError> {
 
 /// `buildXAIWebsocketRequestBody`: every turn is a `response.create`; the payload rules
 /// (`rules`) see the WebSocket fields, then the type is fixed again. The shaped body's
-/// `store: false` stays unless a payload rule sets another value: no turn continues from a
-/// response stored at xAI, so Go's `store: true` would only keep the turn's data there.
+/// `store: false` stays (owner ruling, 2026-11-16): no turn continues from a response
+/// stored at xAI, so Go's `store: true` would only keep the turn's data there.
 fn request_frame(body: Vec<u8>, rules: impl FnOnce(Vec<u8>) -> Vec<u8>) -> Vec<u8> {
     let mut out = body;
     gj::set_str(&mut out, "type", "response.create");

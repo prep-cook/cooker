@@ -328,7 +328,7 @@ fn check(client: Format, upstream: Format, f: &Value, bytes: bool, tool_search: 
     errors
 }
 
-/// Go's Chat and Gemini to Claude request translators send a guessed
+/// Owner ruling: Go's Chat and Gemini to Claude request translators send a guessed
 /// `max_tokens` (32000, 64000 or the registry's) when the client set no limit. Rust sends
 /// none; the Claude executor fills the `model-catalog` default or the registered limit.
 fn invents_max_tokens(client: Format, upstream: Format, f: &Value, bytes: bool) -> bool {
@@ -356,7 +356,7 @@ const SUPERSEDED: &[(&str, &str)] = &[(
          the same fixture recorded at v8.0.35 matches",
 )];
 
-/// Fixtures whose Go output is deliberately not reproduced, with the reason. Every listed fixture
+/// Fixtures whose Go output an owner ruling replaced, with the ruling. Every listed fixture
 /// must still fail, so an entry cannot outlive the difference it records.
 const RULED: &[(&str, &[&str], &str)] = &[
     (

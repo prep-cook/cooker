@@ -305,7 +305,7 @@ pub(super) fn capture_cache(doc: &mut Document, owner: &mut Writer, value: usize
         return Err(Error::Schema);
     }
     // `cache_control` is Anthropic's member: it goes to the Anthropic isolated map, which only
-    // Anthropic request egress reads.
+    // Anthropic request egress reads (owner ruling Q3, 2026-11-16).
     let list = isolated_list(doc, "anthropic", "cache_control")?;
     entry(doc, owner, value, list, "value")
 }

@@ -43,18 +43,18 @@ struct Inner {
     affinity: affinity::Cache,
     lcp: lcp::Matcher,
     /// The installed configuration's routing: what [`Selector::configure`] compares a
-    /// publication with, and the live affinity switch. Everything else
+    /// publication with, and the live affinity switch (old `affinity_off`). Everything else
     /// a selection or result reads comes from its own request's [`Selection::routing`].
     routing: Routing,
 }
 
-/// Session affinity under the request's
+/// Old `Scheduler::affinity`: session affinity under the request's
 /// routing, unless the installed one has since turned it off.
 fn affinity(inner: &Inner, routing: &Routing) -> bool {
     routing.session_affinity && inner.routing.session_affinity
 }
 
-/// The cooling rules of a configuration's `routing` (the fields ck-quota reads).
+/// The cooling rules of a configuration's `routing` (the old `Policy` fields ck-quota reads).
 pub fn cooling_rules(routing: &Routing) -> CoolingRules {
     CoolingRules {
         transient_error_cooldown_seconds: routing.transient_error_cooldown_seconds,
@@ -62,7 +62,7 @@ pub fn cooling_rules(routing: &Routing) -> CoolingRules {
     }
 }
 
-/// The credential the session is bound to, or its parent's. A
+/// The credential the session is bound to, or its parent's (old `pick_legacy`). A
 /// binding selection refreshes its own key.
 fn bound_credential(
     cache: &mut affinity::Cache,
@@ -139,13 +139,14 @@ impl Selector {
         &self.upstream
     }
 
-    /// Inspection for the runtime tests: the installed routing.
+    /// Inspection for the migrated runtime tests (old `Runtime::policy()`): the
+    /// installed routing.
     #[doc(hidden)]
     pub fn routing(&self) -> Routing {
         self.lock().routing.clone()
     }
 
-    /// A change of strategy or affinity settings restarts the rotation
+    /// Old `configure`: a change of strategy or affinity settings restarts the rotation
     /// (ck-quota `reset_rotation`), the bindings and the matcher; cooldowns stay.
     pub fn configure(&self, next: Routing) {
         let mut inner = self.lock();
@@ -165,7 +166,8 @@ impl Selector {
         inner.routing = next;
     }
 
-    /// Picks a candidate, in one `Selector` lock with one `Upstream::acquire`.
+    /// Picks a candidate (old `ready` + `pick_session` + `reserve_probe` + `dispatch`,
+    /// in one `Selector` lock with one `Upstream::acquire`).
     pub fn pick(
         &self,
         selection: Selection<'_>,
@@ -216,7 +218,7 @@ impl Selector {
             retry_after: None,
             cause: None,
         };
-        // The LCP binding of a request without an explicit session.
+        // Old `pick_session`: the LCP binding of a request without an explicit session.
         if let Some(request) = selection.lcp.filter(|_| bindings) {
             let namespace = request.namespace(&route.model);
             let found = lcp.find_for_selection(&namespace, request.prepared(), now, bind);
@@ -235,7 +237,7 @@ impl Selector {
             }
             return Ok(picked);
         }
-        // The binding of an explicit session.
+        // Old `pick_legacy`.
         let Some(keys) = bindings.then(|| session_keys(route, selection.session)).flatten() else {
             let got = fresh().ok_or_else(unavailable)?;
             return Ok(picked(candidates, got, Pick::Fresh, None));
@@ -266,7 +268,7 @@ impl Selector {
         now: Instant,
     ) -> Result<Vec<usize>, AcquireError> {
         let (routing, route) = (selection.routing, selection.route);
-        // The eligibility filter.
+        // Old `ready`'s eligibility filter.
         let eligible: Vec<usize> = (0..candidates.len())
             .filter(|i| {
                 let c = candidates[*i];
@@ -305,7 +307,7 @@ impl Selector {
         bind_dispatch(&mut self.lock(), selection, picked, now);
     }
 
-    /// After the tiers: the highest tier with a ready candidate goes to
+    /// Old `pick_unbound` after the tiers: the highest tier with a ready candidate goes to
     /// `Upstream::acquire`.
     fn fresh(
         &self,
@@ -332,25 +334,25 @@ impl Selector {
         None
     }
 
-    /// A new upstream dispatch of `picked`: stamped right before each send, so a cooldown
-    /// recorded earlier is older than this attempt, and the attempt's success may clear it (Go
+    /// A new upstream dispatch of `picked` (old `Lease::redispatch`): stamped right before
+    /// each send, so a cooldown recorded before it no longer predates the attempt (Go
     /// `nextExecutionSeq` per dispatch).
     pub fn redispatch(&self, picked: &mut Picked) {
         let _inner = self.lock();
         picked.seq = self.upstream.dispatch();
     }
 
-    /// Whether one execution-state key is blocked: a live cooldown on `model` or on the
+    /// Old runtime `blocked` for one execution-state key: a live cooldown on `model` or on the
     /// whole credential, or rejected tokens. OAuth grant blocks are not part of this check.
     pub fn blocked(&self, candidate: &dyn Candidate, model: &str, now: Instant) -> bool {
         let _inner = self.lock();
         self.upstream.cooling(candidate.id(), model, now) || self.upstream.tokens_rejected(candidate as &dyn Member)
     }
 
-    /// How long until another retry round
+    /// Old `retry_wait`: how long until another retry round
     /// may start, or `None` when no candidate gets one or the wait exceeds
-    /// `max-retry-interval`. `candidates` are the request's,
-    /// `attempted` the credentials this round sent to, `routing` the request's.
+    /// `max-retry-interval`. `candidates` are the request's (old `admission` over the
+    /// store), `attempted` the credentials this round sent to, `routing` the request's.
     pub fn retry_wait(
         &self,
         routing: &Routing,
@@ -385,8 +387,8 @@ impl Selector {
         (wait <= routing.max_retry_interval).then_some(wait)
     }
 
-    /// The upstream's first deliverable response: frees the probe the pick reserved, unless
-    /// the credential changed.
+    /// The upstream's first deliverable response (old `Lease::accepted` /
+    /// `accept_probe`): frees the probe the pick reserved, unless the credential changed.
     pub fn accepted(&self, picked: &Picked, candidate: &dyn Candidate, now: Instant) {
         let _inner = self.lock();
         if candidate.id() != picked.id || candidate.revision() != picked.revision {
@@ -396,9 +398,9 @@ impl Selector {
             .accept_probe_picked(&picked.id, &picked.model, picked.generation, now);
     }
 
-    /// Records one attempt's result: first ck-quota's transition
-    /// with the candidate's cooling switch and the request's
-    /// cooling rules, then the bindings, in one `Selector` lock. A
+    /// Records one attempt's result (old `record_model`): first ck-quota's transition
+    /// (old `record_dispatched`) with the candidate's cooling switch and the request's
+    /// cooling rules, then the bindings (old `session_result`), in one `Selector` lock. A
     /// result for a credential edited or re-created since the pick is ignored.
     pub fn record(
         &self,
@@ -425,7 +427,7 @@ impl Selector {
         session_result(&mut inner, selection, &picked.id, outcome, picked.lcp.as_ref(), now);
     }
 
-    /// The binding half of [`Self::record`] alone, for a result
+    /// The binding half of [`Self::record`] alone (old `session_result`), for a result
     /// that must not change availability, and for replaying Go's selector goldens.
     pub fn session_result(
         &self,
@@ -439,7 +441,7 @@ impl Selector {
         session_result(&mut inner, selection, id, outcome, lcp, now);
     }
 
-    /// Inspection for the scheduler tests (they assert on the matcher
+    /// Inspection for the migrated scheduler tests (they assert on the matcher
     /// and binding cache directly); not part of the selection seam.
     #[doc(hidden)]
     pub fn lcp_find(&self, namespace: &str, prepared: &lcp::Prepared, now: Instant) -> Option<lcp::Match> {
@@ -456,7 +458,7 @@ impl Selector {
         self.lock().affinity.is_empty()
     }
 
-    /// The credential's bindings go, then its cooldowns and probes; returns
+    /// Old `reset`: the credential's bindings go, then its cooldowns and probes; returns
     /// the models that were cooling.
     pub fn reset(&self, id: &str) -> Vec<String> {
         let mut inner = self.lock();
@@ -465,7 +467,7 @@ impl Selector {
         self.upstream.reset(id)
     }
 
-    /// Keeps the bindings and quota state of `ids`.
+    /// Old `reconcile`: keeps the bindings and quota state of `ids`.
     pub fn reconcile(&self, ids: &[&str]) {
         let mut inner = self.lock();
         inner.affinity.retain(|id| ids.contains(&id));
@@ -473,7 +475,7 @@ impl Selector {
         self.upstream.reconcile(ids);
     }
 
-    /// Not wired: drops the cooldowns of candidates that are
+    /// Old `clear_disabled` (not wired): drops the cooldowns of candidates that are
     /// disabled or have cooling disabled.
     pub fn clear_disabled(&self, candidates: &[&dyn Candidate]) -> bool {
         let _inner = self.lock();
@@ -485,7 +487,7 @@ impl Selector {
     }
 }
 
-/// Success refreshes the session's bindings to this credential, a
+/// Old `session_result`: success refreshes the session's bindings to this credential, a
 /// failure that cools releases them; request-scoped and transport failures leave them.
 /// It reads only `Failure.action.cooldown`, not the cooling switch.
 fn session_result(
@@ -539,7 +541,7 @@ fn session_result(
 }
 
 /// The in-tier strategy a route uses. A `load-balancers`
-/// route is always random; any other route maps the configured
+/// route is always random (owner 2026-11-19); any other route maps the configured
 /// value exhaustively, so a new variant on either side fails to compile.
 pub fn strategy(load_balancer: bool, configured: Configured) -> Strategy {
     if load_balancer {

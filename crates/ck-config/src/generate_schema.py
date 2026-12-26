@@ -81,9 +81,9 @@ source = (reference / "internal/config/config_v8.go").read_text()
 prefixes = source.split("prefixes := []configPath{", 1)[1].split("var out", 1)[0]
 for old, current in re.findall(r'\{"([^"]+)", "([^"]+)"\}', prefixes):
     put(current, take(old))
-# No credential lease settings: there is no Home mode.
+# Home mode's credential lease settings were removed with Home mode.
 schema["fields"].pop("credentials")
-# No plugins: extending the gateway means changing its source.
+# Plugins were removed; extending the gateway means changing its source.
 schema["fields"].pop("plugins")
 # cooker keeps credentials in the database; nothing reads a credential directory setting.
 schema["fields"]["oauth"]["fields"].pop("auth-dir")
@@ -128,8 +128,7 @@ realtime = ["ping-interval-seconds", "read-timeout-seconds", "write-timeout-seco
 schema["fields"]["realtime"] = {"fields": {key: "int" for key in realtime}}
 schema["fields"].pop("home", None)
 # cooker additions: the settings of a client key, which is plain text without them,
-# per-route load-balancers and the native continuation switches.
-# The exclude list is opaque per item: its reader refuses a non-string member
+# per-route load-balancers (2026-11-19) and the native continuation switches (2026-11-20). The exclude list is opaque per item: its reader refuses a non-string member
 # with the item's path. `responses.ignore-client-store-false` is opaque too: a YAML boolean
 # counts and any other value reads as false.
 schema["fields"]["access"]["fields"]["api-keys"] = {"list": {"or": "string", "fields": {
@@ -142,12 +141,12 @@ for family in schema["fields"]["api-keys"]["fields"].values():
     family["list"]["fields"]["disabled"] = "bool"
 for family in ["openai-compatibility", "xai"]:
     schema["fields"]["api-keys"]["fields"][family]["list"]["fields"]["native-continuation"] = "bool"
-# cooker addition: the catalog fallback's AI-gateway `metadata` block. Rule overrides
-# are opaque here; `metadata::check` types every override field.
+# cooker addition: the catalog fallback's AI-gateway `metadata` block (owner decisions
+# 2026-11-20). Rule overrides are opaque here; `metadata::check` types every override field.
 schema["fields"]["metadata"] = {"fields": {"chain": {"list": "string"}, "models": {"list": {"fields": {"match": "string", "chain": {"list": "string"}, "overrides": "opaque"}}}}}
-# cooker addition: the web sites and host names management accepts.
+# cooker addition: the web sites and host names management accepts (owner decision 2026-12-24).
 put("management.allowed-hosts", {"list": "string"})
-# cooker addition: the address on which the dashboard signs in with passkeys.
+# cooker addition: the address on which the dashboard signs in with passkeys (2026-12-25).
 put("management.passkey-origin", "string")
 # Nothing reads these Go settings, so accepting one would let a user set it to no effect.
 for path in ["quota-exceeded", "routing.session-affinity-rebind-on", "client.codex.web-search-result-cache",

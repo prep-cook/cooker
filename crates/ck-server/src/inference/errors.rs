@@ -1,4 +1,4 @@
-//! Protocol-specific errors before HTTP commitment and within SSE writers.
+//! Protocol-specific errors before HTTP commitment and within legacy SSE writers.
 
 use axum::http::header;
 use axum::response::Response;
@@ -249,7 +249,7 @@ pub fn quota(reason: ck_quota::Refusal) -> Response {
 }
 
 /// No request ID is free (data control's live set is full): 503 `server_busy`, distinct
-/// from the quota refusals.
+/// from the quota refusals (owner decision 2026-11-19).
 pub fn busy() -> Response {
     coded(
         503,
@@ -272,7 +272,7 @@ mod tests {
         );
     }
 
-    // The cooldown body, byte for byte.
+    // The cooldown body, byte for byte as the earlier service answered it.
     #[test]
     fn a_cooldown_body_matches_the_old_service() {
         let failure = Failure::Cooldown {

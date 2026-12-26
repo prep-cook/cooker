@@ -101,7 +101,7 @@ async fn executor_scenarios_match_go() {
     .await;
 }
 
-/// 6fecc6e scenarios with payload rules: the rules run once, last (868e137), and
+/// 6fecc6e scenarios with payload rules: the rules now run once, last (868e137), and
 /// the v8.0.35 fixture holds Go's answer.
 const FOLLOWS_V8_0_35: &[&str] = &[
     "payload-model-to-fable",
@@ -113,8 +113,8 @@ const FOLLOWS_V8_0_35: &[&str] = &[
 ];
 
 /// Requests without payload rules that cloaking turns into a probe or a helper, or out
-/// of one, and image-tool stripping and `prompt_cache_options` handling, which run
-/// after cloaking.
+/// of one, and image-tool stripping and `prompt_cache_options` handling, which now run
+/// after cloaking. cooker before 868e137 sent each of these differently.
 const NO_RULES_V8_0_35: &[&str] = &[
     "noroles-quota-probe-with-system",
     "noroles-legacy-title-helper",
@@ -154,8 +154,8 @@ async fn v8_0_35_payload_barrier_scenarios_match_go() {
     scenarios_match_go(fixture, "v8.0.35", |_| true).await;
 }
 
-/// 6fecc6e scenarios whose outcome follows Go v8.0.27: the v8.0.27 fixture runs
-/// each of them again and holds the executor's answer.
+/// 6fecc6e scenarios whose outcome now follows Go v8.0.27: the v8.0.27 fixture runs
+/// each of them again and holds the answer the executor gives now.
 const FOLLOWS_V8_0_27: &[&str] = &[
     // 8080967: a reset past the seven-day window is a billing boundary, not a retry hint.
     "oauth-unified-429",
@@ -291,7 +291,7 @@ fn scenario_credential(dir: &Path, run: &str, name: &str, scenario: &Value) -> (
         // The file name is the credential ID that keys the process-wide continuity
         // store. One name per run keeps a run's date pins and prompt IDs to itself:
         // the 6fecc6e and v8.0.27 fixtures send the same requests on different
-        // dates, and whichever ran first would pin its date for the other.
+        // dates, and whichever ran first used to pin its date for the other.
         std::fs::write(dir.join("auth").join(format!("fixture-{run}.json")), auth).unwrap();
     }
     let mut cfg = Config::parse(&text).unwrap();

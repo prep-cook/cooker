@@ -1,9 +1,9 @@
-//! Anthropic native compaction.
+//! Anthropic native compaction (owner ruling).
 //!
 //! On-demand compaction is a Messages request with `"compaction":{"type":"summarize"}`; the
 //! answer is one signed `compaction` block. The canonical document carries that block as an
 //! opaque Anthropic part, which only the Anthropic request egress writes and every other
-//! destination refuses. Replaying it unchanged is the only accepted form: an
+//! destination refuses (owner ruling). Replaying it unchanged is the only accepted form: an
 //! edited block fails upstream with `compaction_content_mismatch`.
 use super::is;
 use crate::codec::{

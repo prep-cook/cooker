@@ -389,8 +389,8 @@ impl Config {
     }
 }
 
-// The accessors below are a second view that ck-data-control, ck-server's flow,
-// ck-provider's candidates and cooker read. A follow-up moves those callers to the
+// The accessors below are the older view that ck-data-control, ck-server's flow,
+// ck-provider's candidates and cooker still read. A follow-up moves those callers to the
 // fields above and deletes this block and the fragment reader.
 
 /// `server` ([`Config::server`]).

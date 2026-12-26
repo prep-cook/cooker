@@ -367,7 +367,7 @@ impl<'r> Call<'r> {
     }
 
     /// The request-side usage facts: the shaped body before the payload rules,
-    /// for the reasoning effort, as the `execute` path reports it, and the model xAI should serve.
+    /// for the reasoning effort, as the old path reports it, and the model xAI should serve.
     pub(crate) fn report(&self, body: &[u8]) {
         let usage = self.request.client.usage;
         usage.request_for(xai::PROVIDER, body);
@@ -394,7 +394,7 @@ impl<'r> Call<'r> {
         )
     }
 
-    /// The `execute` path's headers: `applyXAIChatHeaders` for generation, `applyXAIHeaders` for a
+    /// The old path's headers: `applyXAIChatHeaders` for generation, `applyXAIHeaders` for a
     /// compact.
     fn headers(&self, session: &str, stream: bool, chat: bool) -> GoHeaders {
         let (token, _) = xai::creds(self.attempt.credential);

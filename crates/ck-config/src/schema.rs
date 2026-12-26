@@ -344,7 +344,7 @@ pub(super) fn zero_at(doc: &mut Value, path: &str) {
 ///
 /// ponytail: the validator refuses a number (`has an invalid type`): Go parses its
 /// source text, so `1` is `true` but `0x1` and `1.0` are errors, and the parsed value
-/// does not tell those apart.
+/// no longer tells those apart.
 fn image_mode(value: &Value) -> Result<Value, String> {
     let text = match value {
         Value::Null => return Ok(Value::Bool(false)),

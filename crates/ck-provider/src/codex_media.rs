@@ -3,7 +3,7 @@
 //! ("direct"), any other becomes a
 //! Responses request that forces the `image_generation` tool on the images main model. The
 //! images codec encodes both bodies from this destination's fence; the executor adds what the
-//! `execute` path adds (the direct model, the prompt cache key, the tool body's thinking and Codex
+//! old path adds (the direct model, the prompt cache key, the tool body's thinking and Codex
 //! rules) and the payload rules last. The answer streams through the images ingress, which
 //! publishes the main model's usage and the tool's under its `tool:<model>` scope.
 

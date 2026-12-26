@@ -1,4 +1,6 @@
 //! Helpers shared by the native protocol boundary codecs (Anthropic, Responses, Gemini).
+//!
+//! Test-only inclusion, like the protocol modules, until the framework owner registers them.
 
 use crate::codec::{
     Error, Result,

@@ -37,7 +37,7 @@ impl ExecError {
     }
 }
 
-/// Test stand-in for an attempt's outcome.
+/// Test stand-in for the old `runtime::state::Outcome`.
 #[derive(Debug, Clone)]
 enum Outcome {
     Success,
@@ -45,7 +45,7 @@ enum Outcome {
     Failure(ExecError),
 }
 
-/// The cooldown policy the tests set, with the defaults.
+/// The cooldown half of the old `Policy` the tests set, with the old defaults.
 #[derive(Debug, Clone, Copy)]
 struct Policy {
     max_trusted_cooldown: Duration,
@@ -73,7 +73,7 @@ impl Policy {
 }
 
 /// The classifier for the plain-text errors of
-/// these tests, with no request-scoped rules and cooling enabled.
+/// these tests, with no request-scoped rules and cooling enabled (old `Policy::default`).
 /// JSON bodies need the full classifier and are refused here; ck-provider owns it.
 mod go_classify {
     use super::{ExecError, FailureScope};
@@ -299,7 +299,7 @@ fn tag<'a>(creds: &[&'a Cred]) -> Vec<&'a Cred> {
     creds.to_vec()
 }
 
-/// The request selection fields the picks read.
+/// The old test `Selection` fields the picks read.
 struct Selection {
     provider: String,
     model: String,
@@ -313,12 +313,12 @@ fn selection(model: &str) -> Selection {
 }
 
 impl State {
-    /// Records a result without a pick.
+    /// Old test-only `record`.
     fn record(&mut self, c: &str, model: &str, outcome: &Outcome, policy: &Policy, now: Instant) {
         self.record_picked(c, model, outcome, policy, self.generation, now);
     }
 
-    /// Records a result for a picked attempt.
+    /// Old test-only `record_picked`.
     fn record_picked(&mut self, c: &str, model: &str, outcome: &Outcome, policy: &Policy, picked: u32, now: Instant) {
         self.record_dispatched_t(c, model, outcome, policy, picked, 0, now);
     }
@@ -338,7 +338,7 @@ impl State {
         self.record_dispatched(c, model, &outcome.observed(), &policy.rules(), picked, seq, now);
     }
 
-    /// A pick for one provider and no session: the
+    /// Old test-only `pick` for one provider and no session: the
     /// unbound pick over one tier.
     fn pick<'a>(
         &mut self,

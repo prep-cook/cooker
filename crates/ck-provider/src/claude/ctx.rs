@@ -50,8 +50,8 @@ pub(super) struct Ctx<'a> {
     /// `upstreamRequestLogProvider`: the provider request logs name.
     pub(super) log_provider: &'static str,
     /// An execution contract request the cloak and the Claude Code identity leave alone
-    /// (`execute.rs`): the fence refuses what the `execute` path rewrites. A request they
-    /// shape is prepared as on the `execute` path.
+    /// (`execute.rs`): the fence refuses what the old path rewrote. A request they shape is
+    /// prepared as on the old path.
     pub(super) contract: bool,
     /// The contract request's fence before a second send ([`crate::types::Request::with_resend_fence`]).
     pub(super) resend: Option<&'a (dyn Fn() -> bool + Sync)>,
@@ -274,9 +274,9 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    /// Whether the content normalizers run: on the `execute` path, and on the contract path
-    /// for a request the cloak or the Claude Code identity shapes, which is prepared as
-    /// the `execute` path prepares it. Any other contract request goes upstream as the fence
+    /// Whether the old content normalizers run: on the old path, and on the contract path for
+    /// a request the cloak or the Claude Code identity shapes, which is prepared
+    /// as the old path prepares it. Any other contract request goes upstream as the fence
     /// accepted it, and the official API judges the rest: no forced-tool or sampling rewrite,
     /// no signature sanitizing, no proxy-owned prefix recovery and no Kimi attribution
     /// stripping. The cache rewrites, which change only the caller's cost, run on both.
@@ -285,7 +285,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// Native GLM API-key Messages keeps its own effort precedence. Cloaked requests keep
-    /// the `execute` path's normalizer; other contract requests run it only for a model suffix.
+    /// the legacy normalizer; other contract requests run it only for a model suffix.
     pub(crate) fn legacy_thinking(&self, req: &Input<'_>) -> bool {
         let (model, suffix) = crate::thinking::split_suffix(req.model);
         if suffix.is_none()
@@ -422,7 +422,7 @@ impl<'a> Ctx<'a> {
         );
     }
 
-    /// `ensureModelMaxTokens` without its 1024 fallback: no guessed limit is sent.
+    /// `ensureModelMaxTokens` without its 1024 fallback (owner ruling).
     pub(super) fn ensure_max_tokens(&self, body: String) -> String {
         default_max_tokens(body, || execute::max_tokens_for(&self.catalog, &self.base_model))
     }

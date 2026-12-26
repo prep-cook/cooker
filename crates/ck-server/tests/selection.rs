@@ -362,8 +362,8 @@ fn bare_and_prefixed_routes_keep_separate_rotation_cursors() {
 
 // ---- Scheduler tests over the real selector ----
 //
-// `old` wraps the real `Selector`, `Upstream` and `ProviderCandidate` in the `Scheduler`,
-// `Policy` and `Selection` these tests use.
+// `old` rebuilds `Scheduler`, `Policy` and `Selection` over the real `Selector`, `Upstream` and
+// `ProviderCandidate`.
 #[path = "selection/old.rs"]
 mod old;
 

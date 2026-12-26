@@ -21,7 +21,7 @@ pub use admit::{Admission, Producer, admit, attached, compaction, drop_foreign, 
 pub const BOUND_LISTS: [&str; 5] = ["original", "replay", "tools", "chat_legacy_calls", "anthropic_order"];
 
 /// Bound lists inside `x_ck.isolated`, as (provider, list). A provider's isolated map holds its
-/// own members that other protocols cannot express: only that
+/// own members that other protocols cannot express (owner ruling Q3, 2026-11-16): only that
 /// provider's request egress reads it, and no other destination writes or refuses it.
 pub const ISOLATED_LISTS: [(&str, &str); 2] = [("anthropic", "cache_control"), ("xai", "parameters")];
 
@@ -434,7 +434,7 @@ const GEMINI_SIGNATURE: &str = "signature";
 
 /// Whether replay `entry` is a Gemini signature tagged with the account that produced it. Only
 /// such an entry may name [`GEMINI_SIGNATURE`]: admission returns it to that account alone and
-/// withholds it from every other.
+/// withholds it from every other (Settled 73).
 fn produced_gemini_signature(doc: &Document, entry: usize) -> Result<bool> {
     let Some(kind) = doc.member(entry, "kind")? else {
         return Ok(false);

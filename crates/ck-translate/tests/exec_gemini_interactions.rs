@@ -96,8 +96,8 @@ fn meaning(values: &[Value]) -> Value {
             }
         }
         if text.is_empty() {
-            // The recorded streaming answer delivers the text as deltas and has an empty output
-            // list in its completed event.
+            // The legacy streaming egress delivered the text as deltas but emitted an
+            // empty output list in its completed event.
             for value in values.iter().filter(|v| v["type"] == "response.output_text.delta") {
                 text.push_str(value["delta"].as_str().unwrap_or(""));
             }
@@ -358,8 +358,8 @@ async fn deliver_response(
         "responses" => {
             let mut egress = support::responses_egress(out_stream, operation, mode).unwrap();
             if !stream {
-                // The buffered Responses recording names the attempt model; request
-                // logs see the canonical model the upstream actually served.
+                // The buffered old Responses pair preferred the attempt model; request
+                // logs still see the canonical model the upstream actually served.
                 egress.show_model(model);
             }
             deliver(egress, out_stream, reader).await
@@ -405,9 +405,9 @@ async fn public_clients_reach_the_interactions_upstream() {
                     .or_insert_with(|| if v == &json!(0) { v.clone() } else { Value::Null });
             }
         }
-        // The canonical output includes thought tokens, so a Chat client's
+        // Owner decision 2026-11-21: the canonical output includes thought tokens, so a Chat client's
         // `completion_tokens` is 22 + 4 = 26 where Go's Chat pair wrote 22 alone. Prompt,
-        // total, reasoning and cached counts are equal; the quota debit (total 39) is the same.
+        // total, reasoning and cached counts are equal; the quota debit (total 39) is unchanged.
         let mut go = go;
         if name == "usage_openai_stream_interactions" {
             assert_eq!(go["usage"]["completion_tokens"], json!(22));
@@ -570,8 +570,8 @@ async fn a_count_goes_to_gemini_count_tokens() {
     assert_eq!(captured[0].header("api-revision"), None);
     assert_eq!(captured[0].header("x-static"), Some("static-int"));
     assert_eq!(values(&output.unwrap())[0]["totalTokens"], 5);
-    // The recorded count fixture started with a native Interactions body and holds no Gemini
-    // contents. This Gemini client supplies its actual Gemini contents.
+    // The recorded count fixture started with a native Interactions body, whose old route
+    // sent no Gemini contents. This Gemini client supplies its actual Gemini contents.
     assert_eq!(upload(&captured)["contents"][0]["parts"][0]["text"], "hi");
 }
 

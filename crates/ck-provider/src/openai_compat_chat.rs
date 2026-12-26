@@ -1,7 +1,6 @@
 use super::*;
 
-/// The `execute` path's Chat Completions transport, also used by Vertex's endpoints/openapi
-/// route.
+/// The legacy Chat transport, also used by Vertex's endpoints/openapi route.
 pub(crate) async fn chat_with(
     client: &wreq::Client,
     credential: &Credential,

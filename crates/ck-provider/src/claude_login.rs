@@ -223,7 +223,7 @@ fn ssh_tunnel_instructions(port: u16, ip: &str, in_container: bool) -> String {
 }
 
 /// A login error. Its text can quote the callback's `error` and `error_description`
-/// or a pasted URL, so every URL in it is redacted.
+/// or a pasted URL, so every URL in it is redacted (owner ruling).
 fn login_error(message: impl Into<String>) -> ExecError {
     let message = message.into();
     ExecError::local(

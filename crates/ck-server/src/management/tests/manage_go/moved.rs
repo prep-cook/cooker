@@ -143,7 +143,7 @@ pub(super) async fn send(
     let go = step["status"].as_u64().unwrap() as u16;
     let sent: Value = serde_json::from_str(&body).unwrap_or_default();
     let named = || sent["name"].as_str().map(str::to_owned);
-    // A request that names no credential has no path of its own.
+    // A request that names no credential has no path of its own any more.
     let bare = async |tail: String| {
         let path = format!("/credentials/{tail}");
         server.call(method, &path, &[], String::new()).await
@@ -216,7 +216,7 @@ async fn list(server: &Server<'_>, path: &str, step: &Value, at: &str, show: imp
             .await
     };
     if query(path, "type").is_some() || go == 400 {
-        // An unknown filter such as `type` is refused; so are the page numbers.
+        // An unknown filter, as `type` always was, is refused now; so are the page numbers.
         let tail = &path["/credentials".len()..];
         assert_eq!(get(tail.to_owned()).await.status, 400, "{at}");
         return;
@@ -365,7 +365,7 @@ async fn edit(server: &Server<'_>, toggle: bool, body: &str, step: &Value, at: &
         );
     } else if !sent["auth_index"].is_string() {
         // A step with an index that disagrees with the name is left out: the path names one
-        // credential, so there is no such request.
+        // credential, so there is no such request any more.
         let id = named.unwrap_or_else(|| "claude-a.json".into());
         let edit = without_name(body, &id);
         let got = server.write("PATCH", &id, edit).await;

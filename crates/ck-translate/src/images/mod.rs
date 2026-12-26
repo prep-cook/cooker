@@ -7,7 +7,7 @@ pub use response_egress::{Delivery, Dropped, Egress, Format};
 use ck_provider::codec::{self, Media, Operation, OwnedRequest, event::Identity, media::Registry};
 use ck_stream::Writer;
 
-/// Decode the Images JSON request and publish it for shared attempt replay.
+/// Decode the baseline Images JSON request and publish it for shared attempt replay.
 pub fn request(owner: &mut Writer, identity: Identity, mode: Mode, body: &[u8]) -> codec::Result<OwnedRequest> {
     let mut decoder = Decoder::new(owner, mode, body.len().max(1) as u64).map_err(|failure| failure.error)?;
     decoder.advance(owner, body).map_err(|failure| failure.error)?;

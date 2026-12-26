@@ -1,6 +1,6 @@
 //! The Meta executor under the execution contract, against a local upstream: the request
 //! every client protocol puts on the wire, the canonical response every client egress accepts,
-//! the local count, the requests that keep the `execute` path, and failures before and after the
+//! the local count, the requests that keep the old route, and failures before and after the
 //! upstream answered.
 
 mod support;
@@ -30,7 +30,7 @@ use serde_json::Value;
 use support::upstream::{Captured, Reply, StreamUpstream};
 use support::{Exchange, Streams, fence, identity};
 
-/// Every client protocol goes upstream as the Responses request Meta takes, with the `execute` path's
+/// Every client protocol goes upstream as the Responses request Meta takes, with the old path's
 /// headers; its egress accepts the canonical response, streamed and buffered.
 #[tokio::test]
 async fn every_client_protocol_goes_out_as_meta_and_comes_back() {
@@ -79,7 +79,7 @@ async fn every_client_protocol_goes_out_as_meta_and_comes_back() {
     }
 }
 
-/// The `execute` path's upload for a Responses client: request, then read its response, returned.
+/// The old path's upload for a Responses client: request, then read its response, returned.
 async fn old_path(exchange: &Exchange, body: &[u8], stream: bool) -> Vec<u8> {
     old_path_from(exchange, body, stream, Format::OpenAIResponse).await
 }
@@ -134,7 +134,7 @@ fn wire_headers(captured: &Captured) -> Vec<(String, String)> {
 
 const RICH: &str = r#"{"model":"client-model","stream":STREAM,"instructions":"be brief","input":[{"type":"message","role":"system","content":[{"type":"input_text","text":"rules"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"hi","prompt_cache_breakpoint":{"ttl":"5m"}}]},{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":"found"},{"type":"reasoning","id":"rs_1","summary":[],"content":[{"type":"reasoning_text","text":"thought"}]}],"tools":[{"type":"function","name":"lookup","description":"Look up","parameters":{"type":"object","properties":{"q":{"type":"string"},"n":{"type":"integer"}}}},{"type":"web_search","search_content_types":["text"]},{"type":"custom","name":"grep","description":"Search"},{"type":"function","name":"exec_command","description":"Run","parameters":{"type":"object","properties":{"timeout_ms":{"type":"number"}}}}],"tool_choice":"auto","max_output_tokens":100,"temperature":0.5,"reasoning":{"effort":"high","summary":"auto"},"store":true,"service_tier":"fast","prompt_cache_key":"pk-1","text":{"verbosity":"low"},"user":"u1","safety_identifier":"s1","client_metadata":{"x-codex-window-id":"w1"}}"#;
 
-/// A Responses client's request reaches Meta as the `execute` path sends it: a JSON-equal body and the
+/// A Responses client's request reaches Meta as the old path sent it: a JSON-equal body and the
 /// same headers, streamed and buffered, with Meta's own edits applied.
 #[tokio::test]
 async fn a_responses_client_matches_the_old_path() {
@@ -184,7 +184,7 @@ async fn a_responses_client_matches_the_old_path() {
     }
 }
 
-/// String input and string message content reach Meta as the `execute` path sends them: a Responses
+/// String input and string message content reach Meta as the old path sent them: a Responses
 /// client's string `input`, however long, as one `input_text` part and its own messages as
 /// sent, a one-message untyped array included; every other client's string content as one
 /// text part (`output_text` for the assistant).
@@ -268,7 +268,7 @@ async fn suffix_thinking_reaches_the_upload() {
 }
 
 /// A count is refused as a destination without a token-counting endpoint: nothing is sent,
-/// and the `execute` path refuses the same Anthropic request the same way.
+/// and the old path refuses the same Anthropic request the same way (owner tokenizer removal).
 #[tokio::test]
 async fn a_count_is_refused_as_on_the_old_path() {
     let body = br#"{"model":"client-model","system":"be brief","messages":[{"role":"user","content":"hi"}]}"#;

@@ -1,4 +1,5 @@
-//! What the credential operations send and take. Most fields are in alphabetical order.
+//! What the credential operations send and take. Fields are in alphabetical order where the
+//! old listing sorted them.
 
 use std::collections::BTreeMap;
 

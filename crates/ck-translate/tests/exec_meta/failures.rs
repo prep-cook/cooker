@@ -280,7 +280,7 @@ impl CaptureObserver for Observed {
 }
 
 /// Request-side facts and the captured exchange reach the usage sink, never a
-/// `response_*` call. As on the `execute` path, a streaming client's first byte is only the round
+/// `response_*` call. As on the old path, a streaming client's first byte is only the round
 /// trip's packet, and a buffered client's is its first byte.
 #[tokio::test]
 async fn request_side_facts_reach_the_usage_sink_and_response_usage_does_not() {

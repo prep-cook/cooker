@@ -479,7 +479,7 @@ fn usage_is_read_once_per_response_and_per_transcription() {
                 ),
             ],
         ),
-        // A transcription's token usage is its own scope.
+        // A transcription's token usage is its own scope (owner ruling).
         (
             transcription(
                 json!({"type":"tokens","input_tokens":14,"output_tokens":3,"total_tokens":17,

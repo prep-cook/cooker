@@ -94,7 +94,7 @@ fn pick(
         .pick(selection, candidates, std::time::Instant::now())
 }
 
-/// A request selects under the `routing` of the
+/// Old `Lease::policy`: a request selects under the `routing` of the
 /// view it took. A publication that excludes its only provider, or lowers
 /// `request-retry`, changes later requests only.
 #[tokio::test]
@@ -163,7 +163,7 @@ async fn a_request_keeps_its_strategy() {
     assert!(new.iter().any(|id| *id != new[0]), "round-robin rotates: {new:?}");
 }
 
-/// A publication that turns session
+/// Old `affinity_off`: a publication that turns session
 /// affinity off stops bindings for requests already running; everything else they read
 /// stays theirs.
 #[tokio::test]
@@ -236,7 +236,7 @@ async fn affinity_pick_and_result_use_the_requests_ttl() {
     }
 }
 
-/// A result applies the
+/// Old `Lease::policy` passed to `record_dispatched`: a result applies the
 /// cooling rules of its request's view, not a later publication's.
 #[tokio::test]
 async fn a_result_cools_under_its_own_routing() {
@@ -281,7 +281,8 @@ async fn a_result_cools_under_its_own_routing() {
     }
 }
 
-/// The wait before another round reads the request's `request-retry`, not a later one.
+/// Old `retry_wait(&selection, &policy, ..)`: the
+/// wait before another round reads the request's `request-retry`, not a later one.
 #[tokio::test]
 async fn the_retry_wait_reads_the_requests_routing() {
     let memory = Memory::with(&[]);
@@ -306,7 +307,7 @@ async fn the_retry_wait_reads_the_requests_routing() {
     assert_eq!(wait(&after), None);
 }
 
-/// A bound session keeps its credential, and a subagent without a
+/// Old `pick_legacy`: a bound session keeps its credential, and a subagent without a
 /// binding of its own takes its parent's.
 #[tokio::test]
 async fn a_bound_session_and_its_subagent_keep_the_credential() {
@@ -337,7 +338,7 @@ async fn a_bound_session_and_its_subagent_keep_the_credential() {
     );
 }
 
-/// A disabled candidate is never picked.
+/// Old `ready`'s eligibility filter: a disabled candidate is never picked.
 #[tokio::test]
 async fn a_disabled_candidate_is_not_picked() {
     let memory = Memory::with(&[]);

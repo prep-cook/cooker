@@ -214,7 +214,7 @@ pub fn assert_error(reply: &Response, status: u16, code: &str) {
     assert_eq!(value["error"]["code"], json!(code), "{value}");
 }
 
-/// The local 401: OpenAI envelope, `authentication_error`, the message, null code.
+/// The old local 401: OpenAI envelope, `authentication_error`, the old message, null code.
 pub fn assert_unauthorized(reply: &Response, message: &str) {
     assert_eq!(reply.status, 401, "{}", reply.body);
     let value = reply.json();

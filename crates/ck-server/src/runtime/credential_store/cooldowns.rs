@@ -9,8 +9,8 @@ use ck_utils::cooldown;
 
 use super::{CredentialStore, registration::credentials_changed};
 
-/// A ck-quota upstream record as the ck-utils cooldown store saves it (the two match field
-/// for field).
+/// A ck-quota upstream record as the ck-utils cooldown store saves it (both are the
+/// baseline `cooldown_store::Record`, field for field).
 fn stored(record: ck_quota::upstream::Record) -> cooldown::Record {
     let ck_quota::upstream::Record {
         provider,

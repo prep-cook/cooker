@@ -391,7 +391,7 @@ fn rate_limited(scope: FailureScope) -> ExecError {
     error
 }
 
-/// A Codex 401 that cools the credential schedules a background refresh
+/// Old `record_model`: a Codex 401 that cools the credential schedules a background refresh
 /// of the rejected revision; another provider's 401 does not (it refreshes inline).
 #[test]
 fn a_codex_401_marks_its_revision_for_a_background_refresh() {
@@ -475,7 +475,7 @@ fn only_a_result_that_changes_cooldowns_persists_them() {
     );
 }
 
-/// A credential removed from the set takes its upstream state
+/// Old `scheduler.reconcile`: a credential removed from the set takes its upstream state
 /// with it, so the same ID added again starts without the removed one's cooldown.
 #[test]
 fn a_removed_credential_forgets_its_cooldown() {

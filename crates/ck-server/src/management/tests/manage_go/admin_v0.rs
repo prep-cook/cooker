@@ -1,4 +1,4 @@
-//! The recorded Go steps served under `/admin/v0`: each is sent to its route there,
+//! The recorded Go steps whose routes moved to `/admin/v0`: each is sent to its new route,
 //! and the answer is put back into the recorded shape before it is compared.
 
 use std::collections::BTreeMap;

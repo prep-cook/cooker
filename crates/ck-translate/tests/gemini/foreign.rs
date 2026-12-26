@@ -1,5 +1,5 @@
 //! Gemini and Responses requests bound for Chat or Anthropic, and Chat reasoning bound for
-//! Gemini.
+//! Gemini, from the 2026-11-15 live tests.
 use super::*;
 use ck_provider::codec::anthropic::request::AnthropicCapability;
 

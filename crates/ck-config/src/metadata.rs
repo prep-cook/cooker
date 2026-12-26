@@ -2,7 +2,7 @@
 // expandChain) and src/metadata-config.ts (parseMetadataConfigValue), as AI-gateway
 // services/routing/model-catalog reads its `metadata` block.
 //! `metadata`: the catalog fallback's source chain and per-model rules, AI-gateway's block
-//! with its names and shapes.
+//! with its names and shapes (owner decisions 2026-11-20).
 //!
 //! ```yaml
 //! metadata:
@@ -111,8 +111,8 @@ pub enum ChainEntry {
 }
 
 /// The root chain when `metadata.chain` is absent: the registry row first, so the fallback
-/// only fills what the provider registry leaves unknown (pi and AI-gateway put `@self`
-/// last).
+/// only fills what the provider registry leaves unknown (owner decision 2026-11-20; pi and
+/// AI-gateway put `@self` last).
 pub const DEFAULT_CHAIN: [&str; 3] = [
     "@self",
     "models.dev/@creator/api_key",

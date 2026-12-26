@@ -1,12 +1,12 @@
-//! The end of a Kimi Chat stream: a body that ends cleanly without `[DONE]` is completed
-//! with a synthetic one.
+//! The end of a Kimi Chat stream: the old path completed a body that ended without `[DONE]`
+//! by translating a synthetic one.
 
 use bytes::Bytes;
 use futures_util::StreamExt;
 
 use crate::types::Body;
 
-/// A Chat stream with a synthetic `[DONE]` after a clean end at an event boundary.
+/// A Chat stream with the old path's synthetic `[DONE]` after a clean end at an event boundary.
 /// A body that ends inside an event gets none, so the ingress fails it; an upstream `[DONE]` has
 /// ended the stream before the producer reads further, and a read error ends the body.
 pub(crate) fn completed(body: Body) -> Body {

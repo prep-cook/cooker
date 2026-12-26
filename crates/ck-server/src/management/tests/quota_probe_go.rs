@@ -4,8 +4,8 @@
 //! that the `reset-quota` route is gone, checking every response and every request the probe
 //! sent to the local upstream.
 //!
-//! The fixture is a slice of a Go recording at 6fecc6e: its upstream routes, credentials,
-//! plugin-free config and the steps those
+//! The fixture is a slice of the Go recording made by the removed plugin-route generator
+//! at 6fecc6e: its upstream routes, credentials, plugin-free config and the steps those
 //! credentials answered. No plugin handled them, so the slice needs no generator; edit the
 //! fixture by hand when the contract changes. Its fetch steps hold the same quotas and
 //! texts in the shape of `/admin/v0`. Replay drops the recorded `oauth.auth-dir`
@@ -194,7 +194,7 @@ async fn start(dirs: &Dirs, yaml: &str) -> String {
 }
 
 /// The recorded bodies of this route have no usable `auth_index`. The credential is part of the
-/// path, so nothing takes such a body.
+/// path now, so nothing takes such a body.
 async fn reset_quota(client: &wreq::Client, base: &str) -> u16 {
     let old = client.post(format!("{base}/v0/management/reset-quota"));
     let answer = old.bearer_auth("fake-secret").send().await.unwrap();

@@ -1,5 +1,5 @@
 //! A key request on the contract path sends the client's thinking and effort as written, with
-//! only the operator's model-name thinking suffix applied, and keeps the `execute` path's cache
+//! only the operator's model-name thinking suffix applied, and keeps the old route's cache
 //! rewrites. Requests the cloak shapes are in `cloak.rs`.
 
 use super::*;
@@ -30,7 +30,7 @@ async fn a_key_request_keeps_disabled_thinking_with_effort() {
     assert_eq!(sent["output_config"], json!({"effort": "low"}));
 }
 
-/// `body` on a key with `model` through the `execute` path; returns the upstream body.
+/// `body` on a key with `model` through the old route; returns the upstream body.
 async fn old(model: &str, body: &Value) -> Value {
     let upstream = StreamUpstream::start([Reply::json(MESSAGE)]).await;
     Fixture::new(&upstream, model)
@@ -92,8 +92,8 @@ fn marked_block(text: &str, ttl: &str) -> Value {
     json!({"type": "text", "text": text, "cache_control": {"type": "ephemeral", "ttl": ttl}})
 }
 
-/// The cache rewrites change only the caller's cost, so a key request gets the `execute`
-/// path's: markers where the client set none, at most four, with one-hour writes first.
+/// The cache rewrites change only the caller's cost, so a key request gets the old route's
+/// (owner question 14): markers where the client set none, at most four, with one-hour writes first.
 #[tokio::test]
 async fn a_key_request_gets_the_old_routes_cache_rewrites() {
     let plain = json!({"model": SONNET, "max_tokens": 1024, "system": "Be brief.",
@@ -138,7 +138,7 @@ async fn a_key_request_sends_history_and_signed_thinking_unchanged() {
 }
 
 /// A plain key on a Kimi origin keeps the caller's system text, even one that starts like
-/// Claude Code's billing block; only the `execute` path strips that attribution.
+/// Claude Code's billing block; only the old route strips that attribution.
 #[tokio::test]
 async fn a_kimi_origin_keeps_the_callers_system_text() {
     let text = "x-anthropic-billing-header: preserve this caller text";

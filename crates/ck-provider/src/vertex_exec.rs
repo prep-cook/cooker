@@ -9,7 +9,7 @@
 //! OpenAI-compatible `endpoints/openapi` route through the relay executor's Chat generation and
 //! local count. Neither route has a native compact.
 //!
-//! Imagen models generate at `predict`: a service account's
+//! Imagen models generate at `predict`, as the old route sent them: a service account's
 //! buffered generation in Imagen's own request format (the prompt and options read from the
 //! Gemini upload), any other Imagen generation (an API key, or a streamed one) the Gemini
 //! upload. `predict` answers one JSON body. For a Gemini client, keep its native
@@ -202,8 +202,8 @@ impl VertexExecutor {
         let upload = copy(&egress.encode(&request.validated(), streams.request).map_err(encoding)?)?;
         let (body, method) = match (count, stream) {
             (true, _) => (count_body(&call, upload), Method::CountTokens),
-            // Imagen's own body, read from the Gemini upload; the defaults check that body
-            // before the rules run.
+            // Imagen's own body, read from the Gemini upload as the old route read its
+            // translated body; the defaults check that body before the rules run.
             (false, false) if imagen_wire => {
                 let body = vertex::imagen_request(&upload)?;
                 let baseline = call.baseline("", &body);

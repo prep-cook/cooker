@@ -4,33 +4,33 @@ use ck_config::routing::{Providers, eq_fold};
 
 use super::{Candidate, RouteMatch};
 
-/// Matches a selector over the candidate's names: an `api-keys` entry name,
+/// Old `Providers::matches` over the candidate's selector names: an `api-keys` entry name,
 /// and for a login file its type and `type/file` forms, compared like Go `EqualFold`.
 fn matches(selector: &str, c: &dyn Candidate) -> bool {
     c.selector_names().iter().any(|n| eq_fold(n, selector))
 }
 
-/// Whether any `exclude` selector matches the candidate.
+/// Old `Providers::excludes`.
 pub fn excludes(providers: &Providers, c: &dyn Candidate) -> bool {
     providers.exclude.iter().any(|s| matches(s, c))
 }
 
-/// The exclusions for direct names: a model named with the candidate's prefix
-/// (`provider-a/model`) still reaches it.
+/// Old `Providers::excludes_direct`: a model named with the candidate's prefix
+/// (`provider-a/model`) still reaches it (old `strip_prefix(model, c).len() == model.len()`).
 pub fn excludes_direct(providers: &Providers, c: &dyn Candidate, model: &str) -> bool {
     let prefix = c.prefix();
     let named = !prefix.is_empty() && !model.is_empty() && model.starts_with(&format!("{prefix}/"));
     excludes(providers, c) && !named
 }
 
-/// The global `routing.providers` for a request that names `model`, without a model
-/// router. A `load-balancers` route keeps the global exclusions too; its name has no
-/// `/`, so no prefix can name around them.
+/// Old `Providers::out_of_scope` without a model router: the global
+/// `routing.providers` for a request that names `model`. A `load-balancers` route keeps the
+/// global exclusions too; its name has no `/`, so no prefix can name around them.
 pub fn out_of_scope(providers: &Providers, c: &dyn Candidate, model: &str) -> bool {
     excludes_direct(providers, c, model)
 }
 
-/// Listed tiers outrank every unlisted candidate, which keeps its
+/// Old `Providers::rank`: listed tiers outrank every unlisted candidate, which keeps its
 /// `priority`.
 pub fn rank(providers: &Providers, c: &dyn Candidate) -> (bool, i64) {
     match providers
@@ -45,7 +45,8 @@ pub fn rank(providers: &Providers, c: &dyn Candidate) -> (bool, i64) {
 
 /// The tiers of `candidates` (indexes into it), best first. A `load-balancers` route has
 /// one tier per target, left to right, each holding the candidates of that target's entry;
-/// any other route groups by [`rank`], highest first.
+/// any other route groups by [`rank`], highest first (old `pick_unbound` takes the
+/// highest).
 pub fn tiers(route: &RouteMatch, providers: &Providers, candidates: &[&dyn Candidate]) -> Vec<Vec<usize>> {
     if let Some(targets) = &route.load_balancer {
         return targets
@@ -129,8 +130,8 @@ mod tests {
         }
     }
 
-    // Selectors match like Go `strings.EqualFold` (simple folding), never through Rust's
-    // full case expansions.
+    // Review fixes (2026-11-19): selectors match like Go `strings.EqualFold` (simple
+    // folding), never through Rust's full case expansions.
     #[test]
     fn selectors_match_by_simple_folding() {
         let (_, providers) = {

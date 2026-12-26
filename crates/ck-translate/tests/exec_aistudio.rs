@@ -1,8 +1,8 @@
 //! The AI Studio contract arm against the historical Go relay recordings
 //! (`ck-provider/tests/fixtures/aistudio_go.json`, `aistudio_go_v8.0.35.json`), replayed by a
-//! scripted browser session: every client protocol's request reaches the browser as Go's
-//! relay sent it (transport fields exact, the body JSON-equal), and the client sees what
-//! Go answered, compared by meaning (text, stop reason, usage) since its bytes
+//! scripted browser session: every client protocol's request reaches the browser as the old
+//! route relayed it (transport fields exact, the body JSON-equal), and the client sees what
+//! the old route answered, compared by meaning (text, stop reason, usage) since its bytes now
 //! come from the client egress. Failures keep their status and message.
 
 #[path = "support/attempt_quota.rs"]
@@ -40,7 +40,7 @@ const LIMIT: u64 = 1 << 20;
 const MULTI_EVENT_CHAT: &str = "stream_openai_two_events_one_chunk";
 
 /// The recorded scenarios, the v8.0.35 recordings replacing their base ones, plus the
-/// generated Gemini variants (native request fields follow the client).
+/// baseline test's generated Gemini variants (native request fields follow the client).
 fn scenarios() -> Vec<Value> {
     let mut base: Value = serde_json::from_str(FIXTURE).unwrap();
     let newer: Value = serde_json::from_str(FIXTURE_V8_0_35).unwrap();
@@ -207,7 +207,7 @@ async fn run<I: RequestIngress>(
     let settled = (response.allocator(), streams.reader(response.id()));
     let attempt = exchange.attempt();
     if operation(s) == Operation::Compact {
-        // The executor fixture supplies the model outside the payload. The HTTP
+        // The old executor fixture supplies the model outside the payload. The HTTP
         // Responses ingress needs both fields to test the same refusal at the executor.
         let mut compact: Value = serde_json::from_slice(body).unwrap();
         compact["model"] = s["model"].clone();
@@ -342,7 +342,7 @@ async fn run_relay_scenarios(accept: impl Fn(&str) -> bool) -> usize {
     let mut ran = 0;
     for s in &scenarios() {
         let name = s["name"].as_str().unwrap();
-        // Go's Codex-format callers have no client protocol on the contract arm.
+        // The old route's Codex-format callers have no client protocol on the contract arm.
         if s["source"] == "codex" || !accept(name) {
             continue;
         }

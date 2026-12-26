@@ -16,9 +16,9 @@ pub(super) struct Run<'a> {
     pub(super) router_tokens: Option<usize>,
     pub(super) upload: &'a Arc<Upload>,
     pub(super) call: &'a Arc<Call>,
-    /// The configuration this request runs with.
+    /// The configuration this request runs with (old `run`'s `cfg`).
     pub(super) config: Arc<Config>,
-    /// The provider rules of the same publication.
+    /// The provider rules of the same publication (old `run`'s `policy`).
     pub(super) rules: Arc<Rules>,
     /// The model registry of that configuration and the credential set.
     pub(super) registry: Arc<Registry>,
@@ -28,23 +28,23 @@ pub(super) struct Run<'a> {
     pub(super) candidates: Arc<[Arc<ProviderCandidate>]>,
     pub(super) credentials: Option<Arc<Vec<Arc<ck_provider::credential::Credential>>>>,
     pub(super) epoch: u64,
-    /// The derived session of the request.
+    /// The derived session of the request (old `ExecRequest::derived_session`).
     pub(super) derived_session: Option<String>,
-    /// The OAuth alias table of the request's configuration.
+    /// The OAuth alias table of the request's configuration (old `aliases`).
     pub(super) aliases: &'a HashMap<String, Vec<registry::OAuthAlias>>,
     /// The codec request ID of every stream of the request.
     pub(super) request_id: LocalId,
     pub(super) include_usage: bool,
     /// The client's document until an attempt takes it; later attempts rebuild it from the
-    /// request stream.
+    /// request stream (old `rebuild`).
     pub(super) owned: Option<OwnedRequest>,
     pub(super) turn: Option<Turn>,
     pub(super) cancel: Option<CancellationToken>,
     /// The last attempt's number.
     pub(super) number: u32,
-    /// The entry of the last selected candidate.
+    /// The entry of the last selected candidate (old `Trace::routed_provider`).
     pub(super) selected: Option<String>,
-    /// The trace ID of the last selected credential.
+    /// The trace ID of the last selected credential (old `Trace::header`).
     pub(super) trace: Option<HeaderValue>,
 }
 

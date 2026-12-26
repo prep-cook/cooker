@@ -92,10 +92,10 @@ pub(crate) struct Rejections {
 
 pub struct CredentialStore {
     inner: RwLock<Inner>,
-    /// The provider rules of the installed configuration (the per-account cooling switch);
-    /// the runtime replaces them on every publication.
+    /// The provider rules of the installed configuration (the per-account cooling switch of
+    /// the old `Policy`); the runtime replaces them on every publication.
     pub(crate) rules: RwLock<Arc<Rules>>,
-    /// Selection and upstream state: the store resets, reconciles and
+    /// Selection and upstream state (old `scheduler`): the store resets, reconciles and
     /// persists through it, and never selects.
     control: Arc<DataControl>,
     #[cfg(test)]
@@ -411,7 +411,7 @@ impl CredentialStore {
         self.inner.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The selection bindings and upstream state keep
+    /// Old `scheduler.reconcile(&creds)`: the selection bindings and upstream state keep
     /// only the credentials still in the set.
     fn reconcile_selection(&self, creds: &[Arc<Credential>]) {
         let ids: Vec<&str> = creds.iter().map(|c| c.id.as_str()).collect();

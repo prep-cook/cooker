@@ -11,11 +11,11 @@ use crate::gostr::GoStr;
 use crate::validate::parse_duration;
 use crate::{ValidationPath, go_bool, go_int, go_string, lookup};
 
-/// The configured in-tier strategy. ck-data-control maps it
+/// The configured in-tier strategy (old `Strategy` plus `Random`). ck-data-control maps it
 /// exhaustively onto ck-quota's own `Strategy`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Strategy {
-    /// Unset is random, uniform in the tier.
+    /// Unset is random, uniform in the tier (owner 2026-11-19).
     #[default]
     Random,
     RoundRobin,
@@ -25,8 +25,8 @@ pub enum Strategy {
     SoonestReset,
 }
 
-/// The routing view, without the cooldown policy of `CoolingRules` and the error rules
-/// of ck-provider.
+/// The routing view (old `Policy` without the cooldown policy of `CoolingRules` and the
+/// error rules of ck-provider).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Routing {
@@ -54,8 +54,8 @@ pub struct Routing {
     pub force_model_prefix: bool,
     /// routing.providers.
     pub providers: Providers,
-    /// What reading would log (an unreadable `max-trusted-cooldown`). ck-config does not log;
-    /// the assembly layer does.
+    /// What the old code logged while reading (an unreadable `max-trusted-cooldown`, a
+    /// selector listed twice). ck-config does not log; the assembly layer does.
     pub warnings: Vec<String>,
 }
 
@@ -65,8 +65,8 @@ impl Default for Routing {
     }
 }
 
-/// `routing.providers` without the credential names, which ck-data-control matches:
-/// `exclude`, then `order` tiers top down, each listing its selectors.
+/// `routing.providers` (old `Providers` without the credential names, which ck-data-control
+/// matches): `exclude`, then `order` tiers top down, each listing its selectors.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Providers {
@@ -92,7 +92,7 @@ pub struct Target {
     pub model: String,
 }
 
-/// Raw config values; `session_affinity` is an `Option` (unset = on).
+/// Raw config values (old `RawRouting`); `session_affinity` is now `Option` (unset = on).
 #[derive(Default)]
 pub struct RawRouting<'a> {
     pub strategy: Strategy,
@@ -144,8 +144,9 @@ pub fn normalize(raw: RawRouting<'_>) -> Routing {
         force_model_prefix: raw.force_model_prefix,
         session_affinity,
         session_affinity_ttl: ttl,
-        // The configured value, independent of ordinary affinity: the always-sticky
-        // `load-balancers` routes read it with ordinary affinity off.
+        // Review fix: the configured value, independent of ordinary affinity. Old formula
+        // `!session_affinity || subagents.unwrap_or(true)`: with ordinary affinity off nothing
+        // read it; the always-sticky `load-balancers` routes do.
         session_affinity_subagents: raw.session_affinity_subagents.unwrap_or(true),
         request_retry: raw.request_retry.max(0) as usize,
         max_retry_credentials: raw.max_retry_credentials.max(0) as usize,
@@ -164,7 +165,7 @@ pub const DEFAULT_TRUSTED_COOLDOWN: Duration = Duration::from_secs(3600);
 /// `max-trusted-cooldown`: a Go duration (`"90m"`) or a bare number of seconds. Empty
 /// means the one-hour default and zero or negative turns the bound off; a positive value
 /// is at least Go's 10 s quota floor. An unreadable value keeps the default and adds a
-/// warning, which the assembly layer logs each time it installs that configuration.
+/// warning (old: logged once per value; there is no reload here, so once).
 fn trusted_cooldown(raw: &str, warnings: &mut Vec<String>) -> Duration {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -196,7 +197,7 @@ pub(crate) fn readable_cooldown(raw: &str) -> bool {
     warnings.is_empty()
 }
 
-/// `exclude` and `order` of a `providers` block, and the
+/// Old `provider_policy::parse`: `exclude` and `order` of a `providers` block, and the
 /// selectors `order` lists twice (their first tier applies). Selector matching is
 /// case-insensitive (Go `EqualFold`), applied by ck-data-control; here a repeat is found
 /// with [`eq_fold`].
@@ -262,11 +263,11 @@ fn string_at(root: &Mapping, path: &str) -> String {
     lookup(root, path).map(go_string).unwrap_or_default()
 }
 
-/// Reads `routing` from the decoded document,
+/// Reads `routing` (old `From<&RoutingConfig> for Policy`) from the decoded document,
 /// which the schema has already type-checked and whose YAML 1.1 booleans
 /// `coerce_typed_scalars` has already turned into booleans. `session-affinity` and
-/// `session-affinity-subagents` are read with their presence: unset affinity means on,
-/// which the typed `RoutingConfig` cannot tell from false.
+/// `session-affinity-subagents` are read with their presence: unset affinity means on
+/// (2026-11-19), which the typed `RoutingConfig` cannot tell from false.
 pub(crate) fn read(document: &Value) -> anyhow::Result<Routing> {
     let root = document.as_mapping().expect("the document is a mapping");
     let strategy = strategy(&string_at(root, "routing.strategy"))?;
@@ -296,9 +297,9 @@ pub(crate) fn read(document: &Value) -> anyhow::Result<Routing> {
 }
 
 /// The `openai-compatibility` entries a load-balancer target may name: the entries with a
-/// `base-url`, by name (an unnamed entry is
+/// `base-url` (old `openai_compat` skips the others), by name (an unnamed entry is
 /// `openai-compatibility`), each with the model ids it exposes without its prefix: each
-/// model's alias, else its name.
+/// model's alias, else its name (old `compat_models` ids before `apply_prefix`).
 fn compat_entries(root: &Mapping) -> Vec<(String, Vec<String>)> {
     let Some(Value::Sequence(entries)) = lookup(root, "api-keys.openai-compatibility") else {
         return Vec::new();

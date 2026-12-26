@@ -293,6 +293,13 @@ impl XaiExecutor {
         }
     }
 
+    /// Takes `address` for a public one in the check of a video's address (tests run the upstream
+    /// on loopback).
+    pub fn taking_for_public(mut self, address: std::net::IpAddr) -> Self {
+        self.clients = self.clients.taking_for_public(address);
+        self
+    }
+
     /// The executor with a video job table that holds at most `capacity` jobs and pending creates
     /// (the default is 4096).
     pub fn with_video_capacity(mut self, capacity: usize) -> Self {

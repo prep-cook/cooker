@@ -40,7 +40,7 @@ fn normalized(owner: &mut ck_stream::Writer, json: &str) -> Option<serde_json::V
     Some(serde_json::from_slice(&bytes).unwrap())
 }
 
-/// Items normalize as the `execute` path normalizes their raw bytes, up to JSON equality.
+/// Items normalize as the old route normalizes their raw bytes, up to JSON equality.
 #[test]
 fn items_normalize_as_raw_items_do() {
     let (pool, directory) = pool();
@@ -89,7 +89,7 @@ fn items_normalize_as_raw_items_do() {
 }
 
 /// Calls whose `call_id`, `name` and `status` are each, in turn, every kind of JSON value
-/// but a string: the `execute` path reads them as Go's `Result.String()` does.
+/// but a string: the old route reads them as Go's `Result.String()` does.
 fn scalar_items() -> Vec<String> {
     let values = [
         "77",

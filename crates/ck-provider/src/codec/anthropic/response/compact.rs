@@ -3,7 +3,7 @@ use super::*;
 impl State {
     /// Publishes Anthropic's answer to an on-demand compaction: `stop_reason: "compaction"` and
     /// exactly one `compaction` block. The canonical compact event carries the block unchanged
-    /// as an opaque Anthropic item, since Anthropic refuses an edited one.
+    /// as an opaque Anthropic item (owner ruling), since Anthropic refuses an edited one.
     pub(super) fn compaction(&mut self, owner: &mut Writer, doc: &Document, root: usize) -> Result<()> {
         if !is(doc, root, "stop_reason", "compaction")? {
             return Err(Error::Schema);

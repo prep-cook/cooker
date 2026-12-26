@@ -363,7 +363,8 @@ impl Stream {
             gj::set_int(&mut delta, "usage.cache_read_input_tokens", self.cached_tokens);
         }
         if self.reported_usage {
-            // Only the counts the upstream sent, whether the stream completes or is cut.
+            // Only the counts the upstream sent, whether the stream completes or is cut
+            // (owner ruling P7-4-1, 2026-11-16).
             let mut usage = self.sent.usage();
             if self.web_search_requests > 0 {
                 gj::set_int(

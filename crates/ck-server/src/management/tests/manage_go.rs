@@ -1,12 +1,13 @@
 //! Replays expectations recorded from the pinned Go reference
 //! (tests/reference/manage/main.go -> tests/fixtures/manage_go.json).
 //! The recording is untouched; replay drops its `oauth.auth-dir` line (`without_auth_dir`) and
-//! stages the recorded credentials in `Config::auth_dir`, since there is no such setting.
+//! stages the recorded credentials in `Config::auth_dir`, since the setting no longer exists.
 //! Where Go answers an empty 404 because no management key exists, replay expects
-//! cooker's 403 naming CK_MANAGEMENT_PASSWORD: a deliberate divergence from Go.
+//! cooker's 403 naming CK_MANAGEMENT_PASSWORD: a deliberate divergence from Go
+//! (owner ruling 2026-11-13).
 //! Go also sends and exposes `X-CPA-SUPPORT-PLUGIN`; cooker has no plugins, so replay
 //! drops that header from the recorded answers and from their CORS exposure list: a
-//! deliberate divergence.
+//! deliberate divergence (owner ruling 2026-11-13, plugin removal).
 use std::collections::{BTreeMap, HashSet};
 use std::net::SocketAddr;
 use std::path::Path;

@@ -74,7 +74,7 @@ fn go_responses_requests_preserve_sampling_roles_and_unknowns() {
             }
             let input = parsed.unwrap();
             let Ok(encoded) = result else {
-                // Recorded malformed tool arguments and unlinked results fail the fence.
+                // Historical malformed tool arguments and unlinked results now fail the fence.
                 assert!(
                     invalid_history(&input),
                     "{group}/{} unexpectedly failed: {:?}",
@@ -167,7 +167,7 @@ fn unique_keys(raw: &str) -> bool {
     true
 }
 
-/// True when a recorded request carries history the fence refuses: malformed tool
+/// True when a recorded request carries history the fence now refuses: malformed tool
 /// arguments, unlinked or malformed tool outputs, or an invalid content part.
 fn invalid_history(input: &Value) -> bool {
     input["input"].as_array().is_some_and(|items| {

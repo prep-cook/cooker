@@ -207,7 +207,7 @@ fn enable_thinking_summary(raw: &[u8], out: Vec<u8>) -> Vec<u8> {
 
 /// rewriteOpenAIResponsesReasoningForAntigravityClaude: for Claude models, the n-th
 /// thought part takes the n-th reasoning item's valid Claude signature as the client holds it
-/// (no double-layer rewrite, only the legacy `<group>#` prefix comes off); thought
+/// (Settled 68: no double-layer rewrite, only the legacy `<group>#` prefix comes off); thought
 /// parts without one, or without text, are dropped. A change re-marshals the whole document
 /// the way `json.Unmarshal` into `map[string]any` and `json.Marshal` do.
 fn rewrite_claude_reasoning(model: &str, raw: &[u8], gemini: Vec<u8>) -> Vec<u8> {
@@ -311,7 +311,7 @@ fn rewrite_claude_reasoning(model: &str, raw: &[u8], gemini: Vec<u8>) -> Vec<u8>
     GoValue::Object(root).marshal()
 }
 
-/// Where provenance allows it, a Claude model's function call takes the
+/// By owner ruling, where provenance allows it: a Claude model's function call takes the
 /// signature of the proven reasoning item the Gemini Responses pairing binds to it, with the
 /// bytes that item holds. `sources` names that item for each function call part, in order, by
 /// the `_ck_proven` identity the egress gave it; calls sharing a call ID and items holding one

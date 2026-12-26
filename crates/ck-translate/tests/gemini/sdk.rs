@@ -1,5 +1,5 @@
-//! Request bodies built by the official SDKs (anthropic, openai, google-genai): each must
-//! translate as the official API would read it.
+//! Request bodies built by the official SDKs (anthropic, openai, google-genai), from the
+//! 2026-11-15 offline SDK check: each must translate as the official API would read it.
 use super::*;
 use ck_provider::codec::anthropic::request::AnthropicCapability;
 

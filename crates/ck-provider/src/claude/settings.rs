@@ -1,7 +1,7 @@
 //! The Claude slice of `config.yaml`, read from the presence-preserving document.
 //!
 //! The shared `upstream.claude` settings apply to OAuth and API-key credentials alike
-//! (Go v8.0.35 52d5507d).
+//! (Go v8.0.35 52d5507d); their older spellings are already moved there.
 
 use ck_config::Config;
 use ck_config::gostr::GoStr;

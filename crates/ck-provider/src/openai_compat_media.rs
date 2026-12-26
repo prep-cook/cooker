@@ -32,7 +32,7 @@ pub(crate) fn edit_destination<'a>(
 }
 
 /// An image generation or edit on `route`: a generation as JSON, an edit as [`edit_destination`]
-/// picks, each with the upstream model and the `execute` path's stream member
+/// picks, each with the upstream model and the old path's stream member
 /// (`prepareOpenAICompatImagesPayload`), then the payload rules.
 pub(crate) async fn images(
     attempt: &Attempt<'_>,

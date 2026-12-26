@@ -160,7 +160,7 @@ impl Registry {
     pub fn len(&self) -> usize {
         self.entries.len()
     }
-    /// Beside the public [`Registry::len`] (ck-translate reads it); clippy
+    /// Beside the now-public [`Registry::len`] (ck-translate reads it); clippy
     /// `len_without_is_empty`.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()

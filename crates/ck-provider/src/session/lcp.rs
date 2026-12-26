@@ -268,8 +268,8 @@ fn sparse_sample(value: &[u8], limit: usize) -> Vec<u8> {
     out
 }
 
-/// Go `PrepareExt`: what a request contributes to matching (a free function because
-/// [`Prepared`] belongs to ck-data-control).
+/// Go `PrepareExt`: what a request contributes to matching (old `Prepared::new`, a free
+/// function now that [`Prepared`] belongs to ck-data-control).
 pub fn prepare(turns: &[Turn]) -> Prepared {
     let kept = turns.len().min(MAX_TURNS);
     let fingerprints: Vec<Fingerprint> = turns[..kept].iter().map(fingerprint).collect();
@@ -303,7 +303,7 @@ fn environment_digest(turns: &[Turn], digest_of: impl Fn(usize) -> Fingerprint) 
     any.then(|| hash.finalize().into())
 }
 
-/// What a request without an explicit session brings to selection.
+/// What a request without an explicit session brings to selection (old `Request::new`).
 /// `None` when Go skips the matcher: an anonymous caller (no caller scope) or no
 /// usable turns (empty, or system turns only). Also `None` for a body nested deeper
 /// than [`MAX_NESTING`], which Go walks on its growable stack: extraction recurses

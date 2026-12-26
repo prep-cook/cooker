@@ -327,7 +327,7 @@ fn reported_failed_attempt_and_fallback_each_publish_once() {
     assert_eq!(records[0]["request_id"], records[1]["request_id"]);
     assert_ne!(records[0]["execution_id"], records[1]["execution_id"]);
     assert_eq!(records[0]["failed"], true);
-    assert_eq!(records[0]["fail"]["status_code"], 500); // The export for transport faults (no upstream status).
+    assert_eq!(records[0]["fail"]["status_code"], 500); // Baseline export for transport faults (no upstream status).
     assert_eq!(records[1]["failed"], false);
     assert_eq!(records[1]["dimensions"]["input_audio_tokens"], 2);
     assert!(records[1]["tokens"].get("input_audio_tokens").is_none());

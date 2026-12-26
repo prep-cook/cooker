@@ -1,4 +1,4 @@
-// The harness below builds `Policy`, `Outcome` and `Scheduler` stand-ins over
+// The harness below rebuilds the old `Policy`, `Outcome` and `Scheduler` stand-ins over
 // `Rules`, `classify` and ck-quota's `Upstream`. The Go fixture is
 // tests/fixtures/server_go_cooldown.json.
 
@@ -70,7 +70,7 @@ enum Outcome {
     Failure(ExecError),
 }
 
-/// The scheduler of these tests: `record` is classify, then the cooldown transition with
+/// Old `Scheduler` for these tests: `record` is classify, then the cooldown transition with
 /// the account's switch (what `Selector::record` does), at the current generation.
 #[derive(Default)]
 struct Scheduler(Option<Upstream>);
@@ -96,7 +96,7 @@ impl Scheduler {
     }
 }
 
-/// The policy of a config without `routing`/`oauth` settings.
+/// Old `management::api::policy(&cfg)` for a config without `routing`/`oauth` settings.
 fn config_policy() -> Policy {
     Policy::default()
 }
@@ -144,7 +144,7 @@ fn weight_parsing_and_admission_match_baseline() {
 
 /// Go matches openai-compatibility groups by `EqualFold` against the credential's
 /// compat name, provider key and provider (`resolveOpenAICompatConfig`), where σ and ς
-/// are equal. Group `ΟΣ` registers `openai-compatible-οσ` (Go `strings.ToLower`),
+/// are equal. Group `ΟΣ` now registers `openai-compatible-οσ` (Go `strings.ToLower`),
 /// and the earlier group `openai-compatible-ος` still supplies its proxy and its
 /// disable-cooling setting.
 #[test]
@@ -535,7 +535,7 @@ fn a_load_balancer_target_reaches_a_prefixed_entry_under_force_model_prefix() {
     assert_eq!(seen, [("up-a", "fast", "fast"), ("up-b", "team-b/fast", "fast")]);
 }
 
-// `problems`
+// Old `Providers::problems`
 // knows every `api-keys` family's entry names and every login file, reports a disabled
 // entry like an absent one, reads every `model-routers` block, and reports a selector an
 // `order` lists twice.

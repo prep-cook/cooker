@@ -182,7 +182,7 @@ fn soonest_reset_never_moves_a_session_pin() {
 
 #[test]
 fn default_strategy_stays_round_robin_and_ignores_resets() {
-    // The configured default is random; an explicit round-robin keeps
+    // The configured default is random (owner 2026-11-19); an explicit round-robin keeps
     // alternating and ignores resets.
     assert_eq!(ck_config::routing::Routing::default().strategy, Strategy::Random);
     let round_robin = Policy {
