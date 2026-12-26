@@ -175,3 +175,28 @@ async fn the_hold_is_bounded() {
     let late = held(&[CREATED, OVERLOADED], Some(std::time::Duration::ZERO)).await;
     assert_eq!(late.0.concat(), CREATED);
 }
+
+/// A line that arrives whole is processed where it was received. With room for the output
+/// already made, a copy of the line would be the only allocation of its size.
+#[test]
+fn a_complete_line_is_not_copied_on_the_way_in() {
+    let (store, directory) = store(4);
+    let writer = store.create().unwrap();
+    let backend = Backend::Codex {
+        model_level_cooling: false,
+    };
+    let mut events = Events::new(writer.allocator(), false, backend, None);
+    let event = DELTA.replace("hi", &"x".repeat(1 << 16));
+    events.out.push_back(Piece::Text(Vec::with_capacity(2 * event.len())));
+    let before = crate::alloc_count::bytes();
+    events.push(event.as_bytes()).unwrap();
+    let spent = crate::alloc_count::bytes() - before;
+    assert!(
+        spent < event.len() / 2,
+        "{spent} bytes for a {} byte event",
+        event.len()
+    );
+    assert_eq!(drain(&mut events), event.as_bytes());
+    drop((events, writer, store));
+    std::fs::remove_dir_all(&directory).ok();
+}

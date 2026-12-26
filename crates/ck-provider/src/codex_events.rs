@@ -213,15 +213,14 @@ impl Events {
                 self.line.extend_from_slice(chunk);
                 return Ok(());
             };
-            let physical = if self.line.is_empty() {
-                chunk[..end].to_vec()
+            if self.line.is_empty() {
+                self.physical(&chunk[..end])?;
             } else {
                 let mut line = std::mem::take(&mut self.line);
                 line.extend_from_slice(&chunk[..end]);
-                line
-            };
+                self.physical(&line)?;
+            }
             chunk = &chunk[end + 1..];
-            self.physical(&physical)?;
         }
         Ok(())
     }
@@ -287,11 +286,11 @@ impl Events {
 
     /// Go's rules on one data payload, in Go's order; queues the line it becomes.
     fn payload(&mut self, payload: &str) -> Result<(), ExecError> {
+        let kind = gjson::get(payload, "type");
         let failure = match self.backend {
-            Backend::Codex { model_level_cooling } => self.codex_failure(payload, model_level_cooling),
+            Backend::Codex { model_level_cooling } => self.codex_failure(kind.str(), payload, model_level_cooling),
             Backend::Meta => crate::meta::stream_event_error(payload.as_bytes()),
         };
-        let kind = gjson::get(payload, "type");
         if let Some(error) = failure {
             // The classified failure is the error, whatever patch call it cuts off.
             self.bridge = None;
@@ -300,7 +299,7 @@ impl Events {
             self.failed(failed.then(|| payload.to_owned()));
             return Err(error);
         }
-        self.show(payload);
+        self.show(kind.str(), payload);
         match kind.str() {
             "response.output_item.done" => self.collect(payload)?,
             kind @ ("response.completed" | "response.incomplete") => {
@@ -313,8 +312,8 @@ impl Events {
     }
 
     /// Classify Codex failure events without changing incomplete terminals.
-    fn codex_failure(&mut self, payload: &str, model_level_cooling: bool) -> Option<ExecError> {
-        let (error, body) = response::terminal_failure(payload, model_level_cooling)?;
+    fn codex_failure(&mut self, kind: &str, payload: &str, model_level_cooling: bool) -> Option<ExecError> {
+        let (error, body) = response::terminal_failure(kind, payload, model_level_cooling)?;
         if let Some((cache, scope)) = &self.replay {
             crate::codex_replay::clear_on_invalid_signature(cache, scope, error.status, body.as_bytes());
         }

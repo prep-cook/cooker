@@ -7,6 +7,7 @@
 //! failure before the relay finished becomes Go's `unexpected EOF`; the unterminated line
 //! and event it cut are dropped.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -20,6 +21,10 @@ use crate::rawjson;
 /// Go `bufio.Scanner` buffer limit (50 MB).
 pub(super) const MAX_LINE: usize = 52_428_800;
 
+/// The largest buffer kept from one event to the next. A larger one is released, so an idle
+/// stream does not hold the size of its largest event.
+const KEPT_BUFFER: usize = 64 * 1024;
+
 /// `observeClaudeStreamLine`.
 fn observe(line: &[u8], message_id: &mut String, completed: &mut bool) {
     let line = line.trim_ascii();
@@ -29,39 +34,37 @@ fn observe(line: &[u8], message_id: &mut String, completed: &mut bool) {
     let Ok(payload) = std::str::from_utf8(payload.trim_ascii()) else {
         return;
     };
-    if !rawjson::valid(payload) {
-        return;
-    }
+    // The ingress parses every event, so only the two types read here are validated.
     match rawjson::get(payload, "type").str() {
-        "message_start" => {
+        "message_start" if rawjson::valid(payload) => {
             let id = rawjson::string(payload, "message.id");
             if !id.trim().is_empty() {
                 *message_id = id.trim().to_owned();
             }
         }
-        "message_stop" => *completed = true,
+        "message_stop" if rawjson::valid(payload) => *completed = true,
         _ => {}
     }
 }
 
 /// `reverseRemapOAuthToolNamesFromStreamLine` on one raw line.
-pub(crate) fn restore_line(line: &[u8], reverse: &Reverse) -> Result<Vec<u8>, String> {
+pub(crate) fn restore_line<'a>(line: &'a [u8], reverse: &Reverse) -> Result<Cow<'a, [u8]>, String> {
     if reverse.is_empty() {
-        return Ok(line.to_vec());
+        return Ok(Cow::Borrowed(line));
     }
     let trimmed = line.trim_ascii();
     if trimmed.is_empty() || trimmed == b"[DONE]" || trimmed.starts_with(b"event:") {
-        return Ok(line.to_vec());
+        return Ok(Cow::Borrowed(line));
     }
     let is_data = trimmed.starts_with(b"data:");
     let payload = if is_data { trimmed[5..].trim_ascii() } else { trimmed };
     let Ok(payload) = std::str::from_utf8(payload) else {
-        return Ok(line.to_vec());
+        return Ok(Cow::Borrowed(line));
     };
     Ok(match alias::restore_event_payload(payload, reverse)? {
-        Some(updated) if is_data => [b"data: ".as_slice(), updated.as_bytes()].concat(),
-        Some(updated) => updated.into_bytes(),
-        None => line.to_vec(),
+        Some(updated) if is_data => Cow::Owned([b"data: ".as_slice(), updated.as_bytes()].concat()),
+        Some(updated) => Cow::Owned(updated.into_bytes()),
+        None => Cow::Borrowed(line),
     })
 }
 
@@ -140,8 +143,14 @@ impl Relay {
 
     fn flush(&mut self) {
         if !self.event.is_empty() {
-            let event = std::mem::take(&mut self.event).freeze();
-            self.ready.push_back(Ok(event));
+            // `split` keeps the spare capacity for the next event; a large buffer goes with
+            // its event instead.
+            let event = if self.event.capacity() > KEPT_BUFFER {
+                std::mem::take(&mut self.event)
+            } else {
+                self.event.split()
+            };
+            self.ready.push_back(Ok(event.freeze()));
         }
     }
 
@@ -170,8 +179,13 @@ impl Relay {
     }
 
     fn chunk(&mut self, chunk: &[u8]) {
+        // What is left of earlier chunks was already searched and holds no newline.
+        let mut searched = self.line.len();
         self.line.extend_from_slice(chunk);
-        while let Some(pos) = self.line.iter().position(|b| *b == b'\n') {
+        let held = self.line.capacity();
+        while let Some(found) = self.line[searched..].iter().position(|b| *b == b'\n') {
+            let pos = searched + found;
+            searched = 0;
             // bufio.Scanner holds at most MAX_LINE bytes: the line and its newline must fit.
             if pos + 1 > MAX_LINE {
                 self.fail(super::plain_error("bufio.Scanner: token too long"));
@@ -188,6 +202,10 @@ impl Relay {
         }
         if self.line.len() > MAX_LINE {
             self.fail(super::plain_error("bufio.Scanner: token too long"));
+        }
+        // A large buffer with little left in it: copy the rest out and release it.
+        if held > KEPT_BUFFER && self.line.len() < held / 2 {
+            self.line = BytesMut::from(&self.line[..]);
         }
     }
 

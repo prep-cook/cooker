@@ -1,9 +1,14 @@
 //! Resume cursors and client body units.
 
+use std::io::Write as _;
+
 use bytes::Bytes;
 use ck_stream::ScratchLease;
 
 use super::Framing;
+
+/// Room for the longest cursor field and blank line that end an event.
+const ID_BYTES: usize = "id: v1.e.18446744073709551615\n\n".len();
 
 /// A position in a client response body. Cursors hold positions only, never identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +95,7 @@ impl Units {
     }
 
     /// Appends the deliverable client bytes of one egress output to `out`.
-    pub fn push(&mut self, output: &ScratchLease, out: &mut Vec<Bytes>) -> Result<(), ck_stream::Error> {
+    pub fn push(&mut self, output: &ScratchLease, out: &mut impl Extend<Bytes>) -> Result<(), ck_stream::Error> {
         let mut offset = 0;
         while offset < output.len() {
             let chunk = output.chunk(offset)?;
@@ -100,7 +105,7 @@ impl Units {
             } else {
                 let skip = self.after.saturating_sub(self.produced).min(chunk.len() as u64) as usize;
                 if skip < chunk.len() {
-                    out.push(Bytes::copy_from_slice(&chunk[skip..]));
+                    out.extend([Bytes::copy_from_slice(&chunk[skip..])]);
                 }
                 self.produced += chunk.len() as u64;
             }
@@ -108,7 +113,7 @@ impl Units {
         Ok(())
     }
 
-    fn events_chunk(&mut self, chunk: &[u8], out: &mut Vec<Bytes>) {
+    fn events_chunk(&mut self, chunk: &[u8], out: &mut impl Extend<Bytes>) {
         let mut start = 0;
         for (i, &byte) in chunk.iter().enumerate() {
             let ends = byte == b'\n' && self.newline;
@@ -119,13 +124,15 @@ impl Units {
             // The event's blank line: its last field is the cursor after it.
             self.produced += 1;
             if self.produced > self.after {
-                out.push(Bytes::copy_from_slice(&chunk[start..i]));
-                out.push(Bytes::from(format!("id: v1.e.{}\n\n", self.produced)));
+                let mut event = Vec::with_capacity(i - start + ID_BYTES);
+                event.extend_from_slice(&chunk[start..i]);
+                write!(event, "id: {}\n\n", Cursor::Events(self.produced)).expect("a vector takes every write");
+                out.extend([Bytes::from(event)]);
             }
             start = i + 1;
         }
         if start < chunk.len() && self.produced >= self.after {
-            out.push(Bytes::copy_from_slice(&chunk[start..]));
+            out.extend([Bytes::copy_from_slice(&chunk[start..])]);
         }
     }
 }
@@ -155,5 +162,17 @@ mod tests {
         assert_eq!(Cursor::Events(7).to_string(), "v1.e.7");
         assert!(Cursor::Bytes(0).fits(Framing::JsonArray) && !Cursor::Bytes(0).fits(Framing::Sse));
         assert!(Cursor::Bytes(3).fits(Framing::Json) && !Cursor::Events(3).fits(Framing::Json));
+    }
+
+    /// An event that arrives whole goes out in one piece with its cursor; one that is cut goes out
+    /// as it arrives, and the events before the cursor are dropped.
+    #[test]
+    fn an_event_and_its_cursor_are_one_piece() {
+        let mut units = Units::new(Framing::Sse, Cursor::Events(1));
+        let mut out = Vec::new();
+        units.events_chunk(b"data: a\n\ndata: b\n\ndata: c", &mut out);
+        units.events_chunk(b"\n\n", &mut out);
+        let want: [&[u8]; 3] = [b"data: b\nid: v1.e.2\n\n", b"data: c", b"\nid: v1.e.3\n\n"];
+        assert_eq!(out, want);
     }
 }

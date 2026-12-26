@@ -242,7 +242,7 @@ impl ClaudeExecutor {
                         }
                         // ObserveResponseModel and ObserveClaudeStream, before restore.
                         req.usage.response_line(Format::Claude, line);
-                        out.extend(stream::restore_line(line, &reverse).map_err(|m| {
+                        out.extend_from_slice(&stream::restore_line(line, &reverse).map_err(|m| {
                             let error =
                                 plain_error(format!("restore Claude OAuth tool name from streaming response: {m}"));
                             capture_error(capture, &error);

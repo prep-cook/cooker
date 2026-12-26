@@ -346,8 +346,9 @@ pub(crate) fn top_level_error_body(event: &str) -> Option<String> {
 }
 
 /// `codexTerminalFailureBody`: the error object of an `error` or `response.failed` event.
-pub(crate) fn terminal_failure_body(event: &str) -> Option<String> {
-    let body = match gjson::get(event, "type").str() {
+/// `kind` is the event's `type`, which the caller has read.
+pub(crate) fn terminal_failure_body(kind: &str, event: &str) -> Option<String> {
+    let body = match kind {
         "error" => error_body(event, "error")
             .or_else(|| error_body(event, "body.error"))
             .or_else(|| top_level_error_body(event)),
@@ -397,8 +398,8 @@ fn terminal_status(body: &str) -> u16 {
 
 /// `codexTerminalFailureErrWithCooling`: an in-stream failure event as an error, with the
 /// body it was built from.
-pub(crate) fn terminal_failure(event: &str, model_level_cooling: bool) -> Option<(ExecError, String)> {
-    let body = terminal_failure_body(event)?;
+pub(crate) fn terminal_failure(kind: &str, event: &str, model_level_cooling: bool) -> Option<(ExecError, String)> {
+    let body = terminal_failure_body(kind, event)?;
     let stream_handled = context_length(&body)
         || is_usage_limit(&body)
         || is_capacity(&body)
@@ -432,8 +433,9 @@ pub(crate) fn bootstrap_overload(body: &str) -> ExecError {
     status_error(503, body.as_bytes(), HeaderMap::new(), false)
 }
 
-/// `isCodexBootstrapBufferableEvent`: frames that show the client nothing yet.
-pub(crate) fn bufferable(payload: &str) -> bool {
+/// `isCodexBootstrapBufferableEvent`: frames that show the client nothing yet. `kind` is the
+/// payload's `type`.
+pub(crate) fn bufferable(kind: &str, payload: &str) -> bool {
     if payload.trim().is_empty() {
         return true;
     }
@@ -452,7 +454,7 @@ pub(crate) fn bufferable(payload: &str) -> bool {
             _ => false,
         }
     };
-    match gjson::get(payload, "type").str() {
+    match kind {
         "response.created" | "response.in_progress" | "codex.rate_limits" | "codex.response.metadata" | "keepalive" => {
             true
         }

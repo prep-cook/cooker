@@ -341,6 +341,14 @@ pub async fn read(mut stream: Writer, mut reader: Reader) -> (Usage, ResponseFac
     let mut usage = Usage::default();
     let mut facts = ResponseFacts::default();
     while let Some(Read::Record(lease)) = reader.next().await {
+        // Only these kinds state usage or a response fact; the others need no parse.
+        let kind = lease.record().kind;
+        if ![Kind::Usage, Kind::ResponseStart, Kind::Chunk]
+            .iter()
+            .any(|&read| read as u32 == kind)
+        {
+            continue;
+        }
         let observed = internal::decode(&mut stream, lease).and_then(|(kind, doc)| match kind {
             Kind::Usage => observe(&doc, &mut usage),
             Kind::ResponseStart => text(&doc, "model").map(|model| {
