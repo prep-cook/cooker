@@ -6,6 +6,7 @@ use ck_provider::codec::{
     document::{Document, Value},
     encode::{self, Encoder},
     event::Kind,
+    pieces::Pieces,
 };
 use ck_stream::{ScratchLease, Writer};
 
@@ -78,7 +79,7 @@ impl Egress {
                 if let Some(function) = event.member(call, "function")?
                     && let Some(arguments) = event.member(function, "arguments")?
                 {
-                    return self.arguments(event, arguments);
+                    return self.arguments(owner, &event, arguments);
                 }
             }
         }
@@ -97,7 +98,8 @@ impl Egress {
         value: impl Fn(&mut Encoder<'_, '_>) -> Result<()>,
     ) -> Result<()> {
         if let Some(candidate) = self.choices[slot].node {
-            return set_copy(owner, self.body.as_mut().ok_or(Error::Schema)?, candidate, name, value);
+            let body = self.body.as_mut().ok_or(Error::Schema)?;
+            return set_latest(owner, &mut self.latest, body, (candidate, name), value);
         }
         let choice = &self.choices[slot];
         if !choice.finished
@@ -128,7 +130,7 @@ impl Egress {
     ) -> Result<()> {
         if let Some(body) = &mut self.body {
             let root = body.root();
-            return set_copy(owner, body, root, name, value);
+            return set_latest(owner, &mut self.latest, body, (root, name), value);
         }
         let value = named(owner, name, value)?;
         self.top = Some(merged(owner, self.top.as_ref(), &value, value.root(), &[])?);
@@ -375,19 +377,22 @@ fn named(owner: &mut Writer, name: &str, value: impl Fn(&mut Encoder<'_, '_>) ->
         e.bytes(b"}")
     })
 }
-/// Replaces member `name` of `parent` with a copy of the JSON `value` writes.
-fn set_copy(
+/// Makes the JSON that `value` writes the last member of `parent`, in place of an earlier `name`.
+/// A source may send one with every piece, so only the latest is kept.
+fn set_latest(
     owner: &mut Writer,
-    doc: &mut Document,
-    parent: usize,
-    name: &'static str,
+    latest: &mut Pieces,
+    body: &mut Document,
+    (parent, name): (usize, &'static str),
     value: impl Fn(&mut Encoder<'_, '_>) -> Result<()>,
 ) -> Result<()> {
-    let raw = encode::scratch(owner, value)?;
-    let copy = doc.import_json(owner, raw)?;
-    doc.remove(parent, name)?;
-    doc.rename(copy, name)?;
-    doc.append(parent, copy)
+    let node = match body.remove(parent, name)? {
+        Some(node) => node,
+        None => body.add(None, Value::Null)?,
+    };
+    body.rename(node, name)?;
+    body.append(parent, node)?;
+    latest.replace(owner, node, value)
 }
 /// Projects a canonical usage snapshot onto `usageMetadata`. Candidates exclude thoughts.
 fn project_usage(event: &Document, usage: usize, e: &mut Encoder<'_, '_>) -> Result<()> {

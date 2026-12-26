@@ -97,24 +97,27 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         Ok(())
     }
 
-    /// Absorbs a canonical record. A chunk's root `model`, and a foreign source's `service_tier`,
-    /// replace the response's; its `id` does not replace the exchange id.
-    pub(super) fn absorb(&mut self, kind: Kind, incoming: Document) -> Result<usize> {
-        let node = self.document.absorb(incoming)?;
-        if kind != Kind::Chunk {
-            return Ok(node);
-        }
+    /// Takes a chunk's root `model`, and a foreign source's `service_tier`, when they differ from
+    /// the response's; its `id` does not replace the exchange id.
+    pub(super) fn chunk_members(&mut self, owner: &mut Writer, chunk: &Document) -> Result<()> {
         // A Responses source's snapshot has its own tier, which may be a later `null`.
         let tier = self.foreign.then_some("service_tier");
         let doc = &mut self.document;
         let root = doc.root();
         for name in ["model"].into_iter().chain(tier) {
-            if let Some(value) = doc.member(node, name)? {
-                let target = doc.set(root, name, Value::Null)?;
-                doc.transplant(target, value)?;
+            let Some(value) = chunk.member(chunk.root(), name)? else {
+                continue;
+            };
+            if let Some(held) = doc.member(root, name)?
+                && equal(doc, held, chunk, value)?
+            {
+                continue;
             }
+            let value = doc.absorb(super::super::mapped(owner, |e| chunk.write(value, e))?)?;
+            let target = doc.set(root, name, Value::Null)?;
+            doc.transplant(target, value)?;
         }
-        Ok(node)
+        Ok(())
     }
 
     /// Publishes the owed `response.created` with the response as it stands. Every event other
@@ -190,7 +193,8 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         Ok(())
     }
 
-    /// Restores native response fields, or writes or drops an unknown event.
+    /// Restores native response fields, or writes or drops an unknown event. Only the fields read
+    /// or replace a string that is still arriving: a source may send an unknown event per piece.
     pub(super) fn opaque(
         &mut self,
         owner: &mut Writer,
@@ -208,6 +212,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
                 _ => false,
             };
             let doc = &mut self.document;
+            self.strings.complete(owner, doc)?;
             let node = doc.absorb(incoming)?;
             let value = doc.required(node, "value")?;
             super::super::opaque::preserve_carrier_collision(doc, value)?;
@@ -260,13 +265,14 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
     }
 
     /// Stores the usage object: the native value when the source was Responses, otherwise the
-    /// Responses projection of the canonical snapshot.
-    pub(super) fn usage(&mut self, node: usize) -> Result<()> {
+    /// Responses projection of the canonical snapshot. A source may send one with every piece, so
+    /// only the latest is kept.
+    pub(super) fn usage(&mut self, owner: &mut Writer, mut incoming: Document) -> Result<()> {
+        let usage = incoming.required(incoming.root(), "usage")?;
+        let value = super::super::usage::project(&mut incoming, usage)?;
         let doc = &mut self.document;
-        let usage = doc.required(node, "usage")?;
-        let value = super::super::usage::project(doc, usage)?;
         let target = doc.set(doc.root(), "usage", Value::Null)?;
-        doc.transplant(target, value)
+        self.strings.replace(owner, target, |e| incoming.write(value, e))
     }
 
     /// Appends one compact output item. An Anthropic compaction block becomes a native

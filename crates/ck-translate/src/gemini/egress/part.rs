@@ -1,11 +1,12 @@
 //! Native parts: one open document per canonical block, written out when the block ends.
 
-use super::{Diagnostic, Egress, Table, local, mapped, native};
+use super::{Diagnostic, Egress, Table, block::Block, local, mapped, native};
 use ck_provider::codec::{
     Error, Result,
     document::{Document, Value},
     encode,
     event::{Kind, LocalId},
+    pieces::Pieces,
 };
 use ck_stream::{ScratchLease, Writer};
 
@@ -39,6 +40,7 @@ impl Egress {
             index,
             choice,
             document,
+            strings: Pieces::new(owner)?,
             arguments: None,
             media: None,
             thought,
@@ -71,26 +73,23 @@ impl Egress {
         entry.arrival = self.arrival;
         entry.thought |= reasoning;
         entry.held = self.body.is_none();
-        let doc = &mut entry.document;
-        let root = doc.root();
         if reasoning {
-            doc.set(root, "thought", Value::Bool(true))?;
+            let root = entry.document.root();
+            entry.document.set(root, "thought", Value::Bool(true))?;
         }
-        let target = match doc.member(root, "text")? {
-            Some(node) => node,
-            None => doc.set(root, "text", Value::Fragments)?,
-        };
-        move_absorbed(doc, event, text, target)?;
+        entry.add(owner, event, "text", text, self.body.is_some())?;
         if ends {
             self.end_part(owner, block, output)?;
         }
         Ok(())
     }
-    pub(super) fn arguments(&mut self, event: Document, fragment: usize) -> Result<()> {
-        let block = self.block(&event)?;
+    /// Collects a piece of a call's arguments, which a streamed answer also gives whole.
+    pub(super) fn arguments(&mut self, owner: &mut Writer, event: &Document, fragment: usize) -> Result<()> {
+        let block = self.block(event)?;
         let entry = &mut self.blocks[block];
         let target = entry.arguments.ok_or(Error::Schema)?;
-        move_absorbed(&mut entry.document, event, fragment, target)
+        let part = &mut entry.document;
+        entry.strings.add(owner, part, target, (event, fragment))
     }
     pub(super) fn signature(
         &mut self,
@@ -106,13 +105,7 @@ impl Egress {
         let fragment = event.required(root, "fragment")?;
         let block = self.block(&event)?;
         let ends = ends_part(&event)?;
-        let doc = &mut self.blocks[block].document;
-        let part = doc.root();
-        let target = match doc.member(part, "thoughtSignature")? {
-            Some(node) => node,
-            None => doc.set(part, "thoughtSignature", Value::Fragments)?,
-        };
-        move_absorbed(doc, event, fragment, target)?;
+        self.blocks[block].add(owner, event, "thoughtSignature", fragment, self.body.is_some())?;
         if ends {
             self.end_part(owner, block, output)?;
         }
@@ -129,6 +122,7 @@ impl Egress {
         if self.body.is_none() {
             return self.write_part(owner, block, output);
         }
+        self.blocks[block].complete(owner)?;
         let document = std::mem::replace(&mut self.blocks[block].document, empty_part(owner, false)?);
         self.blocks[block].split = true;
         self.append_part(self.blocks[block].choice, document)
@@ -195,6 +189,7 @@ impl Egress {
             index,
             choice,
             document: empty_part(owner, false)?,
+            strings: Pieces::new(owner)?,
             arguments: None,
             media: None,
             thought: false,
@@ -285,6 +280,7 @@ impl Egress {
             }
             let doc = &self.blocks[other].document;
             if doc.node(doc.root())?.first.is_some() {
+                self.blocks[other].complete(owner)?;
                 let document = std::mem::replace(&mut self.blocks[other].document, empty_part(owner, false)?);
                 self.blocks[other].split = true;
                 self.append_part(choice, document)?;
@@ -296,6 +292,7 @@ impl Egress {
         let block = self.block(event)?;
         let entry = &mut self.blocks[block];
         let arguments = entry.arguments.take().ok_or(Error::Schema)?;
+        entry.complete(owner)?;
         let doc = &mut entry.document;
         if doc.node(arguments)?.first.is_none() {
             return Ok(());
@@ -376,6 +373,7 @@ impl Egress {
             self.blocks.swap_remove(block);
             return Ok(());
         }
+        self.blocks[block].complete(owner)?;
         let Block {
             choice,
             document,
@@ -488,25 +486,6 @@ pub(super) struct Parked {
     /// When the part's content, or the call, arrived.
     arrival: u64,
 }
-pub(super) struct Block {
-    pub(super) item: LocalId,
-    pub(super) index: u64,
-    pub(super) choice: u64,
-    /// The native part under construction, at the document root.
-    pub(super) document: Document,
-    pub(super) arguments: Option<usize>,
-    pub(super) media: Option<usize>,
-    pub(super) thought: bool,
-    /// A streamed part holds its latest text until more text, its signature or its end arrives.
-    pub(super) held: bool,
-    /// A buffered part whose content so far was written ahead of a tool call outside any block,
-    /// or at the end of one native part of several.
-    pub(super) split: bool,
-    /// The buffered placeholder a call outside any block fills when it ends.
-    pub(super) slot: Option<usize>,
-    /// When the held text arrived.
-    pub(super) arrival: u64,
-}
 /// A record's block: its `item_id` and `block_index`, or for a call outside any block (Chat
 /// and Responses sources) its `tool_call_id` with an index no block uses.
 fn key(event: &Document) -> Result<(LocalId, u64)> {
@@ -546,7 +525,7 @@ fn take(doc: &mut Document, offset: usize, value: usize, target: usize, name: &'
     doc.append(target, node)
 }
 /// Moves record node `value` into `doc` as the last child of `target`.
-fn move_absorbed(doc: &mut Document, event: Document, value: usize, target: usize) -> Result<()> {
+pub(super) fn move_absorbed(doc: &mut Document, event: Document, value: usize, target: usize) -> Result<()> {
     let node = value.checked_add(absorb(doc, event)?).ok_or(Error::Limit)?;
     doc.detach(doc.node(node)?.parent.ok_or(Error::Schema)?, node)?;
     doc.append(target, node)

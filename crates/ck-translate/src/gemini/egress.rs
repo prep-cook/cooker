@@ -1,6 +1,7 @@
 //! Gemini response egress. Each open part keeps its own small document, so a streamed response
 //! holds only its open parts; a buffered response also keeps the body it returns at `done`.
 
+mod block;
 mod candidate;
 mod imagen;
 mod part;
@@ -13,6 +14,7 @@ use ck_provider::codec::{
     encode::{self, Encoder},
     event::{Identity, Kind, LocalId},
     internal,
+    pieces::Pieces,
 };
 use ck_stream::{Lease, ScratchLease, Writer};
 use render::{candidate, fields, identity_fields, merged};
@@ -31,11 +33,13 @@ pub struct Egress {
     identity: Option<Document>,
     /// The buffered response body; streamed output writes each record as it completes.
     body: Option<Document>,
+    /// The latest value of each member of `body` that a later record replaces.
+    latest: Pieces,
     /// Streamed response members (usage, prompt feedback, extras), written with the last record.
     top: Option<Document>,
     choices: Table<Choice>,
     /// Open parts only; a part leaves the table when its block ends.
-    blocks: Table<part::Block>,
+    blocks: Table<block::Block>,
     /// Streamed parts queued behind a call outside any block until that call ends.
     parked: Table<part::Parked>,
     /// Server calls have no client-executed Gemini function carrier.
@@ -118,6 +122,7 @@ impl Egress {
                 Framing::Json => Some(mapped(owner, |e| e.bytes(b"{\"candidates\":[]}"))?),
                 Framing::Sse | Framing::JsonArray => None,
             },
+            latest: Pieces::new(owner)?,
             top: None,
             choices: Table::new(owner)?,
             blocks: Table::new(owner)?,
@@ -398,10 +403,11 @@ impl Egress {
         }
         match self.framing {
             Framing::Json => {
-                let body = self.body.take().ok_or(Error::Schema)?;
+                let mut body = self.body.take().ok_or(Error::Schema)?;
                 if self.operation == Operation::CountTokens {
                     self.emit(owner, output, |e| body.write(body.root(), e))?;
                 } else {
+                    self.latest.complete(owner, &mut body)?;
                     self.record(owner, output, |first, e| fields(&body, body.root(), &[], first, e))?;
                 }
             }

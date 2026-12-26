@@ -27,7 +27,6 @@ fn crates/ck-provider/src/claude/tests.rs::messages_responses_record_the_quota_s
 fn crates/ck-provider/src/codec/chat/request_write.rs::write_request 81
 fn crates/ck-provider/src/codec/images/request_multipart.rs::form_body 87
 fn crates/ck-provider/src/codec/images/response.rs::State::image 140
-fn crates/ck-provider/src/codec/responses/response/item.rs::State::add_item 81
 fn crates/ck-provider/src/codex_live.rs::CodexExecutor::live_websocket 91
 fn crates/ck-provider/src/codex_live_tests.rs::shaping_matches_go 181
 fn crates/ck-provider/src/codex_quota.rs::event_headers 81
@@ -199,7 +198,6 @@ fn crates/ck-translate/src/history_tests.rs::expansion_puts_the_stored_turn_befo
 fn crates/ck-translate/src/history_tests.rs::provider_members_reach_only_their_producer 281
 fn crates/ck-translate/src/images/request_form.rs::Form::write 91
 fn crates/ck-translate/src/images/response_egress.rs::Egress::record 118
-fn crates/ck-translate/src/responses/egress.rs::Egress::process 88
 fn crates/ck-translate/tests/anthropic/compaction.rs::a_compaction_block_is_accepted_only_where_anthropic_reads_it_and_replays_first 112
 fn crates/ck-translate/tests/exec_antigravity.rs::an_upstream_answer_publishes_its_outcome_and_reported_usage 199
 fn crates/ck-translate/tests/exec_media.rs::media_answers_become_canonical_records_with_scoped_usage 144

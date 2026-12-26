@@ -150,6 +150,25 @@ fn tool_and_legacy_extensions_keep_native_parent_and_source_pointer() {
     );
 }
 
+/// Only a message's `tool_calls` are merged by index. A list of that name elsewhere is an
+/// extension whose elements need no `index`, and grows like any other array.
+#[test]
+fn an_extension_named_tool_calls_is_no_list_of_calls() {
+    let chunk = |note: &str, finish: Value| {
+        let calls = json!([{"note":note}]);
+        let chunk = json!({"id":"r","model":"m","created":1,"tool_calls":calls,
+            "choices":[{"index":0,"delta":{"content":note},"tool_calls":calls,"finish_reason":finish}]});
+        format!("data: {chunk}\n\n")
+    };
+    let wire = chunk("a", Value::Null) + &chunk("b", json!("stop")) + "data: [DONE]\n\n";
+    let (output, _) = response(wire.as_bytes(), codec::BodyMode::Streaming, codec::BodyMode::Buffered);
+    let output: Value = serde_json::from_slice(&output).unwrap();
+    let expected = json!([{"note":"a"},{"note":"b"}]);
+    assert_eq!(output["tool_calls"], expected);
+    assert_eq!(output["choices"][0]["tool_calls"], expected);
+    assert_eq!(output["choices"][0]["message"]["content"], "ab");
+}
+
 #[test]
 fn opaque_multiline_text_keeps_one_sse_record_including_final_empty_line() {
     for tail in ["", "data: \n"] {

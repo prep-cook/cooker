@@ -1,14 +1,16 @@
 //! The text of a whole upstream answer, short or long, reaches every client exactly once,
 //! whatever the two protocols, the client's mode and the size of the network reads.
 
+#[path = "long_answers/pieces.rs"]
+mod pieces;
 #[path = "support/mod.rs"]
 mod support;
 
 use ck_provider::codec::{
-    BodyMode, Operation, ResponseEgress, ResponseIngress, anthropic, chat, event::Direction, gemini, interactions,
-    responses,
+    self, BodyMode, Operation, ResponseEgress, ResponseIngress, anthropic, chat, event::Direction, gemini,
+    interactions, responses,
 };
-use ck_stream::{Read, Writer};
+use ck_stream::{Lease, Read, ScratchLease, Writer};
 use serde_json::{Value, json};
 use std::task::Poll;
 use support::{Streams, identity, responses_egress};
@@ -114,57 +116,72 @@ fn body(upstream: Upstream, field: Field, long: &str) -> Option<String> {
     Some(body.to_string().replace('🎉', "\\ud83c\\udf89"))
 }
 
-/// Publishes the whole answer `input` in reads of `read` bytes.
-fn publish(streams: &Streams, writer: &mut Writer, upstream: Upstream, input: &str, read: usize) {
-    fn feed(mut ingress: impl ResponseIngress, writer: &mut Writer, input: &str, read: usize) {
-        for bytes in input.as_bytes().chunks(read) {
-            ingress.advance(writer, bytes).unwrap();
-        }
-        ingress.finish(writer).unwrap();
-    }
-    let (identity, operation, mode) = (identity(Direction::Response), Operation::Generate, BodyMode::Buffered);
+/// The ingress of a response of `upstream`.
+fn ingress(streams: &Streams, writer: &mut Writer, upstream: Upstream, mode: BodyMode) -> Box<dyn ResponseIngress> {
+    let (identity, operation) = (identity(Direction::Response), Operation::Generate);
     match upstream {
         Upstream::Chat => {
             let ingress = chat::response::Ingress::new(writer, &streams.store, identity, operation, mode, LIMIT);
-            feed(ingress.unwrap(), writer, input, read);
+            Box::new(ingress.unwrap())
         }
         Upstream::Anthropic => {
-            let ingress = anthropic::response::Ingress::new(writer, identity, operation, mode, LIMIT);
-            feed(ingress.unwrap(), writer, input, read);
+            Box::new(anthropic::response::Ingress::new(writer, identity, operation, mode, LIMIT).unwrap())
         }
-        Upstream::Gemini => {
-            let ingress = gemini::response::Ingress::new(writer, identity, operation, mode, LIMIT);
-            feed(ingress.unwrap(), writer, input, read);
-        }
+        Upstream::Gemini => Box::new(gemini::response::Ingress::new(writer, identity, operation, mode, LIMIT).unwrap()),
         Upstream::Responses => {
-            let ingress = responses::response::Ingress::new(writer, identity, operation, mode, LIMIT);
-            feed(ingress.unwrap(), writer, input, read);
+            Box::new(responses::response::Ingress::new(writer, identity, operation, mode, LIMIT).unwrap())
         }
         Upstream::Interactions => {
-            let ingress = interactions::response::Ingress::new(writer, identity, operation, mode, LIMIT);
-            feed(ingress.unwrap(), writer, input, read);
+            Box::new(interactions::response::Ingress::new(writer, identity, operation, mode, LIMIT).unwrap())
         }
     }
+}
+
+/// Publishes the whole answer `input` in reads of `read` bytes.
+fn publish(streams: &Streams, writer: &mut Writer, upstream: Upstream, input: &str, read: usize) {
+    let mut ingress = ingress(streams, writer, upstream, BodyMode::Buffered);
+    for bytes in input.as_bytes().chunks(read) {
+        ingress.advance(writer, bytes).unwrap();
+    }
+    ingress.finish(writer).unwrap();
+}
+
+/// Appends the bytes of `part`, a piece of an egress's output, to `output`.
+fn copy(part: &ScratchLease, output: &mut Vec<u8>) -> codec::Result<()> {
+    let mut taken = 0;
+    while taken < part.len() {
+        let chunk = part.chunk(taken)?;
+        output.extend_from_slice(chunk);
+        taken += chunk.len();
+    }
+    Ok(())
 }
 
 /// The JSON values `client` receives of the published answer: the whole body, or the data of
 /// each event.
 fn received(streams: &Streams, writer: &mut Writer, client: Client, mode: BodyMode) -> Vec<Value> {
-    fn drain(mut egress: impl ResponseEgress, streams: &Streams, writer: &mut Writer) -> String {
-        let mut reader = streams.reader(writer.id());
+    let mut reader = streams.reader(writer.id());
+    delivered(writer, client, mode, &mut |_| match reader.try_next() {
+        Poll::Ready(Some(Read::Record(lease))) => Some(lease),
+        _ => None,
+    })
+}
+
+/// [`received`], of the records that `next` hands over one by one.
+fn delivered(
+    writer: &mut Writer,
+    client: Client,
+    mode: BodyMode,
+    next: &mut dyn FnMut(&mut Writer) -> Option<Lease>,
+) -> Vec<Value> {
+    fn drain(
+        mut egress: impl ResponseEgress,
+        writer: &mut Writer,
+        next: &mut dyn FnMut(&mut Writer) -> Option<Lease>,
+    ) -> String {
         let mut output = Vec::new();
-        while let Poll::Ready(Some(Read::Record(lease))) = reader.try_next() {
-            egress
-                .advance(writer, lease, |part| {
-                    let mut taken = 0;
-                    while taken < part.len() {
-                        let chunk = part.chunk(taken)?;
-                        output.extend_from_slice(chunk);
-                        taken += chunk.len();
-                    }
-                    Ok(())
-                })
-                .unwrap();
+        while let Some(lease) = next(writer) {
+            egress.advance(writer, lease, |part| copy(&part, &mut output)).unwrap();
         }
         egress.finish().unwrap();
         String::from_utf8(output).unwrap()
@@ -173,19 +190,19 @@ fn received(streams: &Streams, writer: &mut Writer, client: Client, mode: BodyMo
     let output = match client {
         Client::Chat => {
             let egress = ck_translate::chat::egress::Egress::new(writer, identity, operation, mode, true, |_| {});
-            drain(egress.unwrap(), streams, writer)
+            drain(egress.unwrap(), writer, next)
         }
         Client::Anthropic => {
             let egress = ck_translate::anthropic::egress::Egress::new(writer, identity, operation, mode, |_| {});
-            drain(egress.unwrap(), streams, writer)
+            drain(egress.unwrap(), writer, next)
         }
         Client::Gemini => {
             let egress = ck_translate::gemini::egress::Egress::new(writer, identity, operation, mode, |_| {});
-            drain(egress.unwrap(), streams, writer)
+            drain(egress.unwrap(), writer, next)
         }
         Client::Responses => {
             let egress = responses_egress(writer, operation, mode);
-            drain(egress.unwrap(), streams, writer)
+            drain(egress.unwrap(), writer, next)
         }
     };
     if mode == BodyMode::Buffered {
@@ -320,7 +337,7 @@ fn a_flush_between_two_reads_of_a_whole_chat_answer_splits_no_character() {
     let (identity, operation, mode) = (identity(Direction::Response), Operation::Generate, BodyMode::Buffered);
     let ingress = chat::response::Ingress::new(&mut writer, &streams.store, identity, operation, mode, LIMIT);
     let mut ingress = ingress.unwrap();
-    for bytes in input.as_bytes().chunks(41) {
+    for bytes in input.as_bytes().chunks(13) {
         ingress.advance(&mut writer, bytes).unwrap();
         ingress.flush(&mut writer).unwrap();
     }

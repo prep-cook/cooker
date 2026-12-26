@@ -29,6 +29,7 @@ mod snapshot;
 mod tool;
 #[path = "response_validate.rs"]
 mod validate;
+pub(super) use snapshot::{exact, indexed, matching_member};
 
 pub struct Ingress {
     owner: u64,
