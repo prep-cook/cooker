@@ -51,9 +51,9 @@ impl Events {
     }
 
     /// Keeps the hold for a payload without content; any other releases what is held.
-    pub(super) fn show(&mut self, payload: &str) {
+    pub(super) fn show(&mut self, kind: &str, payload: &str) {
         let Some(hold) = &mut self.hold else { return };
-        if gjson::get(payload, "type").str() != "response.metadata" && !bufferable(payload) {
+        if kind != "response.metadata" && !bufferable(kind, payload) {
             self.hold = None;
             return;
         }

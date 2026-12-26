@@ -92,7 +92,7 @@ impl Delivery {
         }
     }
 
-    pub(super) fn advance(&mut self, lease: ck_stream::Lease, out: &mut Vec<Bytes>) -> codec::Result<()> {
+    pub(super) fn advance(&mut self, lease: ck_stream::Lease, out: &mut impl Extend<Bytes>) -> codec::Result<()> {
         let Self {
             handle,
             egress,
@@ -120,7 +120,7 @@ impl Delivery {
             while bytes.len() < output.len() {
                 bytes.extend_from_slice(output.chunk(bytes.len()).map_err(codec::Error::Storage)?);
             }
-            out.push(Bytes::from(bytes));
+            out.extend([Bytes::from(bytes)]);
             Ok(())
         })
     }
@@ -157,10 +157,7 @@ impl Delivery {
                     // A terminal record's frame (`[DONE]`, the error frame) is the body's
                     // last bytes.
                     self.wait_for_terminal(lease.record().kind).await;
-                    let mut out = Vec::new();
-                    let advanced = self.advance(lease, &mut out);
-                    pending.extend(out);
-                    if advanced.is_err() {
+                    if self.advance(lease, pending).is_err() {
                         self.ended = Some(false);
                     }
                 }

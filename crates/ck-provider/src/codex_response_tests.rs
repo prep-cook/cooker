@@ -39,7 +39,7 @@ fn a_turn_rate_limit_with_nothing_left_to_wait_still_states_a_hint() {
 fn a_turn_rate_limit_event_under_body_error_keeps_its_hint() {
     let event =
         r#"{"type":"error","body":{"headers":{"retry-after":"30"},"error":{"code":"turn_rate_limit_exceeded"}}}"#;
-    let (got, _) = terminal_failure(event, false).expect("a failure");
+    let (got, _) = terminal_failure("error", event, false).expect("a failure");
     assert_eq!((got.status, got.scope), (429, FailureScope::Model));
     let wait = got.retry_after.expect("retry hint");
     assert!((29..=30).contains(&wait.as_secs()), "{wait:?}");
@@ -51,7 +51,8 @@ fn an_events_error_headers_stay_out_of_the_body() {
         r#"{"type":"error","error":{"code":"x","message":"m","headers":{"Authorization":"Bearer fixture"}}}"#,
         r#"{"type":"response.failed","response":{"error":{"code":"x","message":"m","headers":{"Authorization":"Bearer fixture"}}}}"#,
     ] {
-        let (error, _) = terminal_failure(event, false).expect("a failure");
+        let kind = gjson::get(event, "type");
+        let (error, _) = terminal_failure(kind.str(), event, false).expect("a failure");
         let body = String::from_utf8_lossy(&error.body);
         assert_eq!(body, r#"{"error":{"code":"x","message":"m"}}"#, "{event}");
     }

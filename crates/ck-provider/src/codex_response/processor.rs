@@ -286,29 +286,31 @@ impl Processor {
             self.usage
                 .response_line(crate::format::Format::Codex, payload.as_bytes());
         }
-        if let Some((error, body)) = terminal_failure(&payload, self.model_level_cooling) {
+        let kind = gjson::get(&payload, "type");
+        if let Some((error, body)) = terminal_failure(kind.str(), &payload, self.model_level_cooling) {
             self.replay_failure(error.status, &body);
             return Err((error, body));
         }
-        let handshake = bufferable(&payload);
-        let mut payload = payload.into_owned();
-        let mut terminal = false;
-        match gjson::get(&payload, "type").str() {
+        let handshake = bufferable(kind.str(), &payload);
+        // Set for a terminal event: whether the response is incomplete.
+        let mut ending = None;
+        match kind.str() {
             "response.output_item.done" => self.items.collect(&payload),
-            kind @ ("response.completed" | "response.incomplete") => {
-                let incomplete = kind == "response.incomplete";
-                terminal = true;
-                if !self.preserve_native {
-                    payload = self.items.patch(payload);
-                }
-                if !incomplete {
-                    self.replay_completed(&payload);
-                }
-                self.completed = Some(payload.clone());
-            }
+            "response.completed" => ending = Some(false),
+            "response.incomplete" => ending = Some(true),
             _ => {}
         }
-        Ok((payload, handshake, terminal))
+        let mut payload = payload.into_owned();
+        if let Some(incomplete) = ending {
+            if !self.preserve_native {
+                payload = self.items.patch(payload);
+            }
+            if !incomplete {
+                self.replay_completed(&payload);
+            }
+            self.completed = Some(payload.clone());
+        }
+        Ok((payload, handshake, ending.is_some()))
     }
 
     /// Buffered (`Execute`) handling of one event's data payloads: always patches output.
@@ -337,11 +339,12 @@ impl Processor {
                     self.usage
                         .response_line(crate::format::Format::Codex, payload.as_bytes());
                 }
-                if let Some((error, body)) = terminal_failure(payload, self.model_level_cooling) {
+                let kind = gjson::get(payload, "type");
+                if let Some((error, body)) = terminal_failure(kind.str(), payload, self.model_level_cooling) {
                     self.replay_failure(error.status, &body);
                     return Err(error);
                 }
-                match gjson::get(payload, "type").str() {
+                match kind.str() {
                     "response.output_item.done" => self.items.collect(payload),
                     kind @ ("response.completed" | "response.incomplete") => {
                         let completed = self.items.patch(payload.to_owned());

@@ -223,11 +223,12 @@ pub(crate) fn restore_response(body: &str, reverse: &Reverse) -> Result<String, 
 /// `reverseRemapOAuthToolNamesFromStreamLine` for one `data:` payload. Returns the
 /// rewritten JSON payload when a name changed.
 pub(crate) fn restore_event_payload(payload: &str, reverse: &Reverse) -> Result<Option<String>, String> {
-    if reverse.is_empty() || !rawjson::valid(payload) {
+    if reverse.is_empty() {
         return Ok(None);
     }
+    // Most events have no content block, so the member is looked up before the payload is validated.
     let block = rawjson::get(payload, "content_block");
-    if !block.exists() {
+    if !block.exists() || !rawjson::valid(payload) {
         return Ok(None);
     }
     let resolver = Resolver::new(reverse);

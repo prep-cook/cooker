@@ -230,3 +230,82 @@ async fn every_upstream_line_is_reported_before_alias_restore() {
         ]
     );
 }
+
+/// How the body is cut into chunks changes nothing, and a `message_stop` payload that is not
+/// valid JSON does not complete the stream.
+#[tokio::test]
+async fn chunk_cuts_change_nothing_and_an_invalid_stop_completes_nothing() {
+    const BODY: &[u8] = b"data: {\"type\":\"message_stop\"\n\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}\r\n\r\ndata: {\"type\":\"message_stop\"}\n\ndata: {}\n\n";
+    for step in [1, 2, 7, BODY.len()] {
+        let done = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let seen = done.clone();
+        let out: Vec<_> = relay(
+            chunks(BODY.chunks(step).map(Ok).collect()),
+            Arc::default(),
+            Box::new(move |id| *seen.lock().unwrap() = Some(id)),
+            Default::default(),
+            Default::default(),
+        )
+        .map(Result::unwrap)
+        .collect()
+        .await;
+        assert_eq!(
+            out,
+            [
+                Bytes::from_static(b"data: {\"type\":\"message_stop\"\n\n"),
+                Bytes::from_static(b"data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}\n\n"),
+                Bytes::from_static(b"data: {\"type\":\"message_stop\"}\n\n"),
+            ],
+            "chunks of {step}"
+        );
+        assert_eq!(done.lock().unwrap().as_deref(), Some("m"), "chunks of {step}");
+    }
+}
+
+/// A large event's buffers leave with it: the relay holds neither while the stream idles.
+#[test]
+fn a_large_event_takes_its_buffers_with_it() {
+    let mut relay = Relay {
+        body: chunks(vec![]),
+        reverse: Arc::default(),
+        line: BytesMut::new(),
+        event: BytesMut::new(),
+        ready: VecDeque::new(),
+        message_id: String::new(),
+        completed: false,
+        finished: false,
+        eager_terminal: false,
+        done: None,
+        usage: None,
+        capture: Default::default(),
+    };
+    let large = format!("data: {}\n\n", "x".repeat(2 * KEPT_BUFFER));
+    relay.chunk(large.as_bytes());
+    let event = relay.ready.pop_front().unwrap().unwrap();
+    assert_eq!(event, large.as_bytes());
+    assert!(event.is_unique(), "the event buffer is still shared with the relay");
+    drop(event);
+    // A buffer still held would be taken up again by the next bytes.
+    relay.chunk(b"data");
+    assert!(relay.line.capacity() <= KEPT_BUFFER, "{}", relay.line.capacity());
+}
+
+/// A line that needs no restore is handed on where it was read, not as a copy.
+#[test]
+fn an_unchanged_line_is_not_copied() {
+    let mut reverse = Reverse::new();
+    reverse.insert("mcp__virt__word_other".into(), "other".into());
+    for line in [
+        &b"event: content_block_delta"[..],
+        b"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}",
+        b"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
+        b"",
+    ] {
+        let restored = restore_line(line, &reverse).unwrap();
+        assert!(
+            matches!(restored, Cow::Borrowed(same) if std::ptr::eq(same, line)),
+            "{}",
+            String::from_utf8_lossy(line)
+        );
+    }
+}

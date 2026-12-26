@@ -135,10 +135,15 @@ async fn replay(test: &str, record: &Value) -> Result<Verdict, String> {
             }
         }
         "restore_line" => {
-            let got = stream::restore_line(&bytes(field("line")).unwrap(), &reverse(field("reverse")));
+            let line = bytes(field("line")).unwrap();
+            let got = stream::restore_line(&line, &reverse(field("reverse")));
             match field("error").as_str() {
                 Some(error) => check("error", &got.err(), &Some(error.to_owned())),
-                None => check("line", &String::from_utf8(got?).unwrap(), &text(field("out"))),
+                None => check(
+                    "line",
+                    &String::from_utf8(got?.into_owned()).unwrap(),
+                    &text(field("out")),
+                ),
             }
         }
         "parse_alias" => {
