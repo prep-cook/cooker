@@ -236,7 +236,7 @@ async fn an_added_passkey_signs_in_without_the_key() {
         .post(SIGN_IN_OPTIONS, json!({"remember": true, "path": "/router/"}))
         .await;
     let cookie = begun.headers[header::SET_COOKIE].to_str().unwrap().to_owned();
-    let attributes = "; Path=/router/; Max-Age=300; HttpOnly; SameSite=Strict; Secure";
+    let attributes = "; Path=/router/admin/v0; Max-Age=300; HttpOnly; SameSite=Strict; Secure";
     assert!(cookie.starts_with("cooker_passkey=") && cookie.ends_with(attributes));
     let credential = device.get(&begun.body["public_key"], ORIGIN);
     let answer = json!({"ceremony_id": begun.body["ceremony_id"], "credential": credential});
@@ -244,7 +244,7 @@ async fn an_added_passkey_signs_in_without_the_key() {
     assert_eq!(opened.status, 204, "{}", opened.body);
     let mut cookies = opened.headers.get_all(header::SET_COOKIE).iter();
     let cookie = cookies.next().unwrap().to_str().unwrap();
-    let attributes = "; Path=/router/; Max-Age=2592000; HttpOnly; SameSite=Strict; Secure";
+    let attributes = "; Path=/router/admin/v0; Max-Age=2592000; HttpOnly; SameSite=Strict; Secure";
     assert!(cookie.starts_with("cooker_session=") && cookie.ends_with(attributes));
     assert_eq!(browser.cookies.len(), 1, "the cookie of the attempt is cleared");
     assert_eq!(browser.session().await, 204);

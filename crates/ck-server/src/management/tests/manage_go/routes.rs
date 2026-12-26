@@ -64,6 +64,11 @@ fn expected_step(scenario: &Value, i: usize) -> Value {
             r#"{"error":"management key not set: start the server with CK_MANAGEMENT_PASSWORD"}"#.into();
         step["resp_headers"] = refusal["resp_headers"].clone();
     }
+    if step["path"] == "/v0/management/unknown" {
+        // Go kept this path behind its guard, whose headers it recorded. It has no route here, so
+        // it is answered as the unknown path of the first step.
+        step["resp_headers"] = scenario["steps"][0]["resp_headers"].clone();
+    }
     if step["path"] == "/v8/management/credentials/status" && step["method"] == "PATCH" {
         // The route is `PATCH` of the credential now, behind the same guard.
         step["path"] = "/admin/v0/credentials/a.json".into();

@@ -185,7 +185,7 @@ async fn paths_and_methods_without_a_route_use_the_common_schema() {
     assert!(!unkeyed.headers().contains_key("x-ck-published-revision"));
     super::rejected(unkeyed, 404, "unknown_route").await;
     // Other routes keep their answers and get no id.
-    let other = f.request(Method::GET, "/v8/management/nothing").send().await.unwrap();
+    let other = f.request(Method::GET, "/nothing").send().await.unwrap();
     assert!(!other.headers().contains_key("x-request-id"));
     assert_eq!(other.text().await.unwrap(), "");
 }

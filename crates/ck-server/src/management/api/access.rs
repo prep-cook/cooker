@@ -333,10 +333,6 @@ pub(super) fn version_headers(headers: &mut HeaderMap) {
     }
 }
 
-pub(crate) fn not_found() -> Response {
-    StatusCode::NOT_FOUND.into_response()
-}
-
 pub(crate) async fn owned(State(state): State<Arc<Management>>, req: Request, next: Next) -> Response {
     let Some(_operation) = state.enter() else {
         return if crate::observability::api::is_admin_path(req.uri().path()) {
@@ -359,19 +355,15 @@ pub(crate) async fn owned(State(state): State<Arc<Management>>, req: Request, ne
 /// empty 404, which reads as a wrong URL; this names the setting that turns the API on.
 const KEY_NOT_SET: &str = "management key not set: start the server with CK_MANAGEMENT_PASSWORD";
 
-fn key_not_set(state: &Management, path: &str) -> Response {
-    if crate::observability::api::is_admin_path(path) {
-        denied(state, StatusCode::FORBIDDEN, KEY_NOT_SET)
-    } else {
-        json_error(StatusCode::FORBIDDEN, KEY_NOT_SET)
-    }
+fn key_not_set(state: &Management) -> Response {
+    denied(state, StatusCode::FORBIDDEN, KEY_NOT_SET)
 }
 
 /// Availability alone (the sign-in callback and the dashboard's session, which checks a
 /// credential itself).
 pub(crate) async fn available(State(state): State<Arc<Management>>, req: Request, next: Next) -> Response {
     if !state.access.available() {
-        return key_not_set(&state, req.uri().path());
+        return key_not_set(&state);
     }
     next.run(req).await
 }
@@ -379,7 +371,7 @@ pub(crate) async fn available(State(state): State<Arc<Management>>, req: Request
 /// Availability plus `Handler.Middleware`, applied per matched route and method.
 pub(crate) async fn guard(State(state): State<Arc<Management>>, req: Request, next: Next) -> Response {
     if !state.access.available() {
-        let mut response = key_not_set(&state, req.uri().path());
+        let mut response = key_not_set(&state);
         version_headers(response.headers_mut());
         return response;
     }
@@ -388,7 +380,6 @@ pub(crate) async fn guard(State(state): State<Arc<Management>>, req: Request, ne
     let local = ip == "127.0.0.1" || ip == "::1";
     let provided = provided_key(req.headers()).to_vec();
     let cfg = state.rt.config();
-    let admin = crate::observability::api::is_admin_path(req.uri().path());
     // A key decides on its own, as before sessions existed; the cookie counts only without one.
     let ids: Vec<String> = if provided.is_empty() {
         super::session::cookie_ids(req.headers())
@@ -423,8 +414,7 @@ pub(crate) async fn guard(State(state): State<Arc<Management>>, req: Request, ne
             no_store(response.headers_mut());
             response
         }
-        Err((status, message)) if admin => denied(&state, status, &message),
-        Err((status, message)) => json_error(status, &message),
+        Err((status, message)) => denied(&state, status, &message),
     };
     version_headers(response.headers_mut());
     response
@@ -454,14 +444,14 @@ pub(crate) struct Cors;
 pub async fn cors(mut req: Request, next: Next) -> Response {
     req.extensions_mut().insert(Cors);
     let preflight = req.method() == Method::OPTIONS;
-    let names_key = preflight && management_path(req.uri().path());
+    let names_key = preflight && req.uri().path().starts_with("/admin/v0/");
     let mut response = if preflight {
         StatusCode::NO_CONTENT.into_response()
     } else {
         next.run(req).await
     };
     if response.status() == StatusCode::NOT_FOUND {
-        // axum adds `Allow` to method fallbacks; gin's NoRoute 404 has none.
+        // axum adds `Allow` to method fallbacks; a 404 names no methods.
         response.headers_mut().remove(header::ALLOW);
     }
     cors_headers(&mut response);
@@ -474,12 +464,6 @@ pub async fn cors(mut req: Request, next: Next) -> Response {
             .insert(header::ACCESS_CONTROL_ALLOW_HEADERS, allowed);
     }
     response
-}
-
-fn management_path(path: &str) -> bool {
-    ["/admin/v0/", "/v8/management/", "/v0/management/"]
-        .iter()
-        .any(|prefix| path.starts_with(prefix))
 }
 
 /// The inner request-log snapshot must see CORS headers before axum framing.

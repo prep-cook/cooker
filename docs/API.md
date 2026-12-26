@@ -25,7 +25,7 @@ The dashboard exchanges the management key for a session cookie, so that the bro
 
 | Route | Who may call it | Request | Answer | Refusals to handle |
 |---|---|---|---|---|
-| `POST /admin/v0/session` | A holder of the management key, as a bearer key; a cookie does not count. | Optional JSON `{"remember": true, "path": "/router/"}`, at most 4096 bytes. `path` is the cookie's `Path`, `/` by default. | `204` and `Set-Cookie: cooker_session=...` | `400 invalid_body`, `401`, `403`, `409 key_changed` (sign in again) |
+| `POST /admin/v0/session` | A holder of the management key, as a bearer key; a cookie does not count. | Optional JSON `{"remember": true, "path": "/router/"}`, at most 4096 bytes. `path` is the directory the dashboard is served from, `/` by default; the browser sends the cookie only below its `admin/v0`. | `204` and `Set-Cookie: cooker_session=...` | `400 invalid_body`, `401`, `403`, `409 key_changed` (sign in again) |
 | `GET /admin/v0/session` | The cookie with `X-Ck-Dashboard`. A key is ignored. | None. | `204` while the session is live. | `401`, `403` |
 | `DELETE /admin/v0/session` | A same-origin request with `X-Ck-Dashboard`; no live session is needed. | None. | `204`, and the cookie is cleared. | `403` |
 

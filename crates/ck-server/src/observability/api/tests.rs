@@ -334,7 +334,7 @@ async fn a_credential_id_is_not_in_the_access_log() {
     for path in [
         "/admin/v0/probes",
         "/admin/v0/config/import",
-        "/v8/management/credentials/a.json",
+        "/elsewhere/credentials/a.json",
     ] {
         let line = logged(&mut app, path).await;
         assert!(line.contains(&format!("\"{path}\"")), "{line}");

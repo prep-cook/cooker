@@ -303,10 +303,6 @@ async fn only_listed_sites_and_names_reach_a_key_or_session_check() {
                 assert!(body.contains("management.allowed-hosts"), "{name}: {body}");
                 assert!(!body.contains(".example"), "{name} repeats the host: {body}");
             }
-            // An unknown path is behind the same guard.
-            let unknown = "/v0/management/no-such-route";
-            let (status, _) = server.send(server.peer(case.proxy), "GET", unknown, &headers).await;
-            assert_eq!(status, if want == 200 { 404 } else { want }, "{name}, unknown path");
         }
         // Signing in, resuming and signing out follow the cookie's rule: the dashboard's own
         // origin only. An accepted sign-out names no live session; a refused one names it, and

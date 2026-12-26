@@ -222,33 +222,10 @@ async fn json_of(server: &Served, method: Method, path: &str, status: u16) -> Va
 }
 
 #[tokio::test]
-async fn the_old_forms_are_gone_and_the_drain_takes_only_by_post() {
-    // The logs exist, so that a route that came back would answer 200.
-    let server = queued_with(Logs::Kept);
-    let moved = [
-        (Method::GET, "/v8/management/observability/logs"),
-        (Method::DELETE, "/v8/management/observability/logs"),
-        (Method::GET, "/v8/management/observability/logs/errors"),
-        (
-            Method::GET,
-            &format!("/v8/management/observability/logs/errors/{ERROR_LOG}"),
-        ),
-        (Method::GET, "/v8/management/observability/logs/requests/cccc3333"),
-        (Method::GET, "/v8/management/observability/usage/api-keys"),
-        (Method::GET, "/v8/management/observability/usage/queue"),
-        (Method::GET, "/v0/management/logs"),
-        (Method::DELETE, "/v0/management/logs"),
-        (Method::GET, "/v0/management/request-error-logs"),
-        (Method::GET, &format!("/v0/management/request-error-logs/{ERROR_LOG}")),
-        (Method::GET, "/v0/management/request-log-by-id/cccc3333"),
-        (Method::GET, "/v0/management/api-key-usage"),
-        (Method::GET, "/v0/management/usage-queue"),
-        (Method::GET, DRAIN),
-    ];
-    for (method, path) in moved {
-        let (status, _, body) = server.call(method.clone(), path, Some(KEY)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {body}");
-    }
+async fn the_queue_is_drained_only_by_post() {
+    let server = queued_with(Logs::Absent);
+    let (status, _, body) = server.call(Method::GET, DRAIN, Some(KEY)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     let first = json_of(&server, Method::POST, DRAIN, 200).await;
     assert_eq!(
         first,

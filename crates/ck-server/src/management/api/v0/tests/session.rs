@@ -1,6 +1,5 @@
-//! `/admin/v0/session` through the served router: the cookie, the lock-out, what a refused
-//! request leaves alone, and that the old route is gone. A failed assertion prints no cookie
-//! and no key.
+//! `/admin/v0/session` through the served router: the cookie, the lock-out, and what a refused
+//! request leaves alone. A failed assertion prints no cookie and no key.
 
 use axum::http::HeaderMap;
 
@@ -68,14 +67,19 @@ fn sent_with(path: &str, target: &str) -> bool {
 }
 
 #[tokio::test]
-async fn the_cookie_is_private_and_reaches_every_management_prefix() {
+async fn the_cookie_is_private_and_reaches_the_management_api_alone() {
     let server = server();
     let key = bearer(KEY);
     let key = [("authorization", key.as_str())];
     for (body, prefix, path, age) in [
-        ("", "", "/", 7),
-        (r#"{"path":"/"}"#, "", "/", 7),
-        (r#"{"remember":true,"path":"/router/"}"#, "/router", "/router/", 30),
+        ("", "", "/admin/v0", 7),
+        (r#"{"path":"/"}"#, "", "/admin/v0", 7),
+        (
+            r#"{"remember":true,"path":"/router/"}"#,
+            "/router",
+            "/router/admin/v0",
+            30,
+        ),
     ] {
         let sign_in = || request(Method::POST, SESSION, &key, body);
         let (status, headers, error) = send(&server, sign_in()).await;
@@ -89,8 +93,16 @@ async fn the_cookie_is_private_and_reaches_every_management_prefix() {
             attributes,
             format!("Path={path}; Max-Age={age}; HttpOnly; SameSite=Strict")
         );
-        for target in [SESSION, "/admin/v0/config/apply", CREDENTIALS] {
+        for target in [
+            SESSION,
+            "/admin/v0/session/passkey/finish",
+            "/admin/v0/passkeys",
+            CREDENTIALS,
+        ] {
             assert!(sent_with(path, &format!("{prefix}{target}")), "{path} {target}");
+        }
+        for target in ["/management.html", "/admin", "/v1/models"] {
+            assert!(!sent_with(path, &format!("{prefix}{target}")), "{path} {target}");
         }
 
         // Over HTTPS both the sign-in and the sign-out say `Secure`; the path stays the session's.
@@ -106,12 +118,10 @@ async fn the_cookie_is_private_and_reaches_every_management_prefix() {
         let cleared = format!("cooker_session=; Path={path}; Max-Age=0; HttpOnly; SameSite=Strict; Secure");
         assert!(cookie(&headers) == cleared, "{path}");
     }
-    // `/router/` does not reach a neighbour on the same host.
-    assert!(!sent_with("/router/", "/other/admin/v0/session"));
 }
 
 #[tokio::test]
-async fn one_session_opens_every_prefix_until_it_is_signed_out_or_replaced() {
+async fn one_session_opens_every_area_until_it_is_signed_out_or_replaced() {
     let server = server();
     let first = sign_in(&server).await;
     let dashboard = [("cookie", first.as_str()), DASHBOARD];
@@ -240,28 +250,4 @@ async fn wrong_keys_count_with_the_guard_and_a_correct_one_resets_them() {
         assert_eq!((status, &error["code"]), (403, &json!("forbidden")), "{path}");
         assert!(error["detail"].as_str().unwrap().starts_with("IP banned"), "{error}");
     }
-}
-
-#[tokio::test]
-async fn the_old_session_routes_are_gone() {
-    let server = server();
-    let (key, live) = (bearer(KEY), sign_in(&server).await);
-    let credentials: [Headers; 2] = [&[("authorization", &key)], &[("cookie", &live), DASHBOARD]];
-    for path in [
-        "/v8/management/session",
-        "/v0/management/session",
-        "/admin/v1/session",
-        "/admin/session",
-        "/session",
-    ] {
-        for method in [Method::GET, Method::POST, Method::DELETE] {
-            for headers in credentials {
-                let (status, answered, _) = send(&server, request(method.clone(), path, headers, "")).await;
-                assert_eq!(status, 404, "{method} {path}");
-                assert!(!answered.contains_key(header::SET_COOKIE), "{method} {path}");
-            }
-        }
-    }
-    let dashboard = [("cookie", live.as_str()), DASHBOARD];
-    assert_eq!(status(&server, Method::GET, SESSION, &dashboard).await, 204);
 }

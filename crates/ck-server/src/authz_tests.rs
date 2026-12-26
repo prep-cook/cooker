@@ -249,7 +249,7 @@ fn routes(app: &Router, served: &Router, management: &Router) -> Vec<Route> {
     assert!(!routes.iter().any(taken), "a route has the literal segment {PARAMETER}");
     for (path, refusal) in [
         ("/authz-unregistered", NO_CLIENT_KEY),
-        ("/v0/management/authz-unregistered", NO_MANAGEMENT_KEY),
+        ("/admin/v0/authz-unregistered", NO_MANAGEMENT_KEY),
     ] {
         routes.push(Route {
             path: path.into(),
