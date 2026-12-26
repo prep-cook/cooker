@@ -3,7 +3,7 @@
   "info": {
     "title": "Cooker management API",
     "description": "The `/admin/v0` operations. EXPERIMENTAL.",
-    "version": "0.10"
+    "version": "0.11"
   },
   "paths": {
     "/admin": {
@@ -3868,7 +3868,7 @@
           "usage"
         ],
         "summary": "Usage per upstream key",
-        "description": "How many requests each configured upstream API key served and failed.",
+        "description": "How many requests each configured upstream API key served and failed, and the cooldowns\nthat keep it out of service.",
         "operationId": "getUpstreamKeyUsage",
         "parameters": [
           {
@@ -3937,6 +3937,80 @@
           }
         }
       }
+    },
+    "/admin/v0/usage/upstream-keys/{provider}/{auth_index}/cooldown/reset": {
+      "post": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "End the cooldowns of an upstream key",
+        "description": "Lets an upstream API key and its models be chosen again. Needs no precondition: it ends\nwaiting in memory and changes no document.",
+        "operationId": "resetUpstreamKeyCooldown",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Its `provider`, as the report writes it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "auth_index",
+            "in": "path",
+            "description": "Its `auth_index`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What the reset covered.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CooldownReset"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3992,7 +4066,7 @@
         "type": "string",
         "description": "The version of `/admin/v0`: `0.N`.",
         "enum": [
-          "0.10"
+          "0.11"
         ]
       },
       "BatchResult": {
@@ -6316,18 +6390,26 @@
       },
       "UpstreamKeyUsage": {
         "type": "object",
-        "description": "The requests of one upstream API key since the server started.",
+        "description": "One upstream API key: its requests since the server started, and its cooldowns.",
         "required": [
           "provider",
           "auth_index",
           "success",
           "failed",
-          "recent_requests"
+          "recent_requests",
+          "cooldowns"
         ],
         "properties": {
           "auth_index": {
             "type": "string",
             "description": "Index of the key, as `auth_index` in the list of credentials. Not the key itself."
+          },
+          "cooldowns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Cooldown"
+            },
+            "description": "Why the server does not choose the key now, and until when; empty when nothing holds it\nback. One of scope `model` holds back that model alone."
           },
           "failed": {
             "type": "integer",

@@ -2,8 +2,7 @@
 use super::*;
 
 impl ConfigStore {
-    /// Replaces everything with the resources of the config file `text`; a client key the
-    /// file repeats is stored once.
+    /// Replaces everything with the resources of the config file `text`.
     pub fn import_yaml(&self, text: &str, actor: &str, message: &str) -> Result<Committed, CommitError> {
         let resources = resources::import_file(text).map_err(|e| match e.downcast::<Fault>() {
             Ok(fault) => CommitError::refused(fault),

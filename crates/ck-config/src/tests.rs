@@ -76,8 +76,8 @@ fn worker_threads_is_a_known_int() {
 }
 
 #[test]
-fn client_keys_are_trimmed_and_deduplicated() {
-    let cfg = Config::parse("server: {host: 127.0.0.1, port: 9000}\naccess: {api-keys: [' a ', a, '', b]}\n").unwrap();
+fn client_keys_are_trimmed_and_empty_ones_dropped() {
+    let cfg = Config::parse("server: {host: 127.0.0.1, port: 9000}\naccess: {api-keys: [' a ', '', b]}\n").unwrap();
     assert_eq!((cfg.host.as_str(), cfg.port), ("127.0.0.1", 9000));
     assert_eq!(cfg.api_keys, ["a", "b"]);
 }

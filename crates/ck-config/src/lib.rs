@@ -287,6 +287,7 @@ impl Config {
         let mut routing = routing;
         routing.retry.max_retry_credentials = routing.retry.max_retry_credentials.max(0);
         validate::allowed_hosts(canonical.get("management"))?;
+        validate::requests_proxy(canonical.get("requests"))?;
         let management = decode_section::<ManagementConfig>(canonical, "management")?;
         let host = string_or_empty(lookup(&root, "server.host"), "server.host")?;
         let port = match lookup(&root, "server.port") {
@@ -317,7 +318,10 @@ impl Config {
         realtime::Realtime::read(document.value().get("realtime"))?;
         upstream_timeouts::UpstreamTimeouts::read(document.value())?;
         let oauth_only = schema::oauth_only_paths(&Value::Mapping(root.clone()));
-        let api_keys = normalize_keys(api_keys);
+        validate::client_keys(&api_keys)?;
+        let api_keys: Vec<String> = (api_keys.iter().map(|key| key.trim().to_owned()))
+            .filter(|key| !key.is_empty())
+            .collect();
         let control_keys = control::control_keys(&root, &api_keys)?;
         let quota_directory = control::quota_directory(&root, &control_keys)?;
         let policy = routing::read(document.value())?;
@@ -528,19 +532,11 @@ fn string_or_empty(value: Option<&Value>, name: &str) -> anyhow::Result<String> 
     }
 }
 
-fn normalize_keys(keys: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(keys.len());
-    for key in keys {
-        let key = key.trim();
-        if !key.is_empty() && !out.iter().any(|k| k == key) {
-            out.push(key.to_owned());
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod control_tests;
+
+#[cfg(test)]
+mod startup_tests;
 
 #[cfg(test)]
 mod tests;

@@ -80,7 +80,7 @@ fn runtime_times(state: &Management, c: &Credential) -> (SystemTime, SystemTime)
 }
 
 /// Go `newCooldownView` over the scheduler's cooldown state.
-fn cooldown_view(cd: &ck_quota::upstream::CooldownState) -> Cooldown {
+pub(in crate::management::api) fn cooldown_view(cd: &ck_quota::upstream::CooldownState) -> Cooldown {
     let from_now = |wait| go_time(chrono::DateTime::<chrono::Utc>::from(SystemTime::now() + wait));
     let credential_quota = cd.model.is_empty() && cd.quota;
     let reason = if credential_quota {

@@ -2,9 +2,9 @@ use super::*;
 use crate::Config;
 use serde_json::json;
 
-/// Fields the Go config-diff fixture sets on a family whose current schema does
-/// not have them: (what the document sets, family header, field). Strict import
-/// rejects these documents on purpose; `go_only_fields_are_rejected_not_dropped`
+/// What the Go config-diff fixture sets that the current schema or reader refuses:
+/// (what the document sets, section header, field). Strict import rejects these
+/// documents on purpose; `go_only_fields_are_rejected_not_dropped`
 /// pins that, and every other fixture document must load.
 const GO_ONLY: &[(&str, &str, &str)] = &[
     ("claude keys carry no websockets", "\n  claude:\n", "websockets:"),
@@ -17,6 +17,7 @@ const GO_ONLY: &[(&str, &str, &str)] = &[
     ("vertex keys carry no websockets", "\n  vertex:\n", "websockets:"),
     ("vertex models carry no is-compat", "\n  vertex:\n", "is-compat:"),
     ("the AI Studio relay has no ws-auth switch", "aistudio:", "ws-auth:"),
+    ("a client key is listed once", "access:", "[fixture-one, fixture-one]"),
 ];
 
 fn go_only(text: &str) -> Option<&'static str> {

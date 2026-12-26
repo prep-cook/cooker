@@ -481,15 +481,19 @@ pub(crate) async fn reset_cooldown(
     CredentialId(id): CredentialId,
 ) -> Result<Json<CooldownReset>, AdminError> {
     let target = held(&state, &id)?;
-    let mut models = state.rt.store().reset_cooldowns(&id);
-    if models.is_empty() {
-        // Go falls back to the models registered for the credential.
-        models = auth_files::models_for(&state, &target)
-            .into_iter()
-            .map(|m| m.id)
-            .collect();
-    }
+    let models = end_cooldowns(&state, &target);
     Ok(Json(CooldownReset { models }))
+}
+
+/// Ends the cooldowns of `target`; returns what [`CooldownReset::models`] names.
+pub(super) fn end_cooldowns(state: &Management, target: &Held) -> Vec<String> {
+    let models = state.rt.store().reset_cooldowns(&target.id);
+    if !models.is_empty() {
+        return models;
+    }
+    // Go falls back to the models registered for the credential.
+    let registered = auth_files::models_for(state, target);
+    registered.into_iter().map(|m| m.id).collect()
 }
 
 /// Model definitions

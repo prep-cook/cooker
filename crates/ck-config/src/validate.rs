@@ -3,6 +3,7 @@
 //! decoding (internal/registry/catalog_config.go). Messages are Go's. [`allowed_hosts`] is
 //! cooker's own.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -30,6 +31,34 @@ pub(super) fn allowed_hosts(management: Option<&Value>) -> Result<()> {
                  router.example or router.example:8443, without a scheme, path or wildcard"
             );
             return Err(ValidationPath::at(error, format!("/management/allowed-hosts/{i}")));
+        }
+    }
+    Ok(())
+}
+
+/// `requests.proxy-url`: a value the proxy client cannot open would only fail each request.
+pub(super) fn requests_proxy(requests: Option<&Value>) -> Result<()> {
+    if usable_proxy(&text(requests, "proxy-url", "")) {
+        return Ok(());
+    }
+    let error = anyhow::anyhow!(
+        "requests.proxy-url must be empty, direct, none, or an http, https, socks5 or socks5h URL with a host"
+    );
+    Err(ValidationPath::at(error, "/requests/proxy-url".to_owned()))
+}
+
+/// `access.api-keys`: each value once, compared trimmed as the server reads it. The message
+/// names positions, never a key.
+pub(super) fn client_keys(keys: &[String]) -> Result<()> {
+    let mut first = HashMap::new();
+    for (i, key) in keys.iter().enumerate() {
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(j) = first.insert(key, i) {
+            let error = anyhow::anyhow!("access.api-keys[{i}] repeats access.api-keys[{j}]; list each key once");
+            return Err(ValidationPath::at(error, format!("/access/api-keys/{i}")));
         }
     }
     Ok(())

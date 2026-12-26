@@ -454,8 +454,8 @@ fn is_span(text: &str) -> bool {
     text.split_once('-').is_some_and(|(from, to)| time(from) && time(to))
 }
 
-/// Replaces what differs between runs or releases: ids, times, versions, the temporary
-/// directory and what is derived from it.
+/// Replaces what differs between runs or releases: ids, times, release versions, the temporary
+/// directory and what is derived from it. The API version stays as served.
 fn fix(value: &mut Value) {
     match value {
         Value::String(text) => {
@@ -477,10 +477,6 @@ fn fix(value: &mut Value) {
                 *text = "v1.2.3".to_owned();
             } else if let Some(address) = url::Url::parse(text).ok().filter(|address| address.query().is_some()) {
                 *text = unrandomized(address);
-            } else if text == API_VERSION {
-                *text = "0.1".to_owned();
-            } else {
-                *text = text.replace(&format!("Ck-API-Version {API_VERSION}"), "Ck-API-Version 0.1");
             }
         }
         Value::Array(items) => items.iter_mut().for_each(fix),

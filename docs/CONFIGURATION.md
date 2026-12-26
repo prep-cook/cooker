@@ -194,7 +194,7 @@ observability:
 
 | Setting | What it does |
 |---|---|
-| `api-keys` | The client keys that your tools send, as `Authorization: Bearer <key>`, `x-api-key`, `x-goog-api-key` or `?key=`. Keep at least one key here or in `control-keys`: when both lists are empty, anyone who can reach the server can use it. |
+| `api-keys` | The client keys that your tools send, as `Authorization: Bearer <key>`, `x-api-key`, `x-goog-api-key` or `?key=`. Keep at least one key here or in `control-keys`: when both lists are empty, anyone who can reach the server can use it. List each key once; a repeated one is refused. |
 
 ### Control keys (token quotas)
 
@@ -275,6 +275,8 @@ api-keys:
 ```
 
 `base-url`, `models` and the other settings that the keys share belong in the entry, beside `keys`.
+
+`disabled: true` on an entry of any provider switches it off: its keys serve no new request, and a model that only they served leaves the model list. Requests already running finish.
 
 The Interactions API (`/v1beta/interactions`) is not available yet and answers 501, so `interactions: true` on a `vertex` key, and `"interactions"` or `"native_interactions"` in a Vertex service-account file, have no effect.
 
@@ -367,7 +369,7 @@ The history behind `previous_response_id` is held in process memory and expires 
 
 | Setting | What it does |
 |---|---|
-| `proxy-url` | An outbound proxy for every upstream request, such as `socks5://127.0.0.1:1080` or `http://proxy:3128`. A single account can use its own proxy instead; see [per-account proxies](MULTI-ACCOUNT.md#per-account-proxies-and-request-shaping). |
+| `proxy-url` | An outbound proxy for every upstream request, such as `socks5://127.0.0.1:1080` or `http://proxy:3128`. The value is empty, `direct`, `none`, or an `http`, `https`, `socks5` or `socks5h` URL with a host; anything else is refused. A single account can use its own proxy instead; see [per-account proxies](MULTI-ACCOUNT.md#per-account-proxies-and-request-shaping). |
 | `tls-handshake-timeout-seconds` | The seconds a new connection to `api.anthropic.com` (Claude) or `chatgpt.com` (Codex) may take to become ready. A server that accepts the connection but never answers the TLS handshake then fails the attempt, and request retry can engage. The default `0` waits indefinitely. The setting never limits a request once connected. In cooker it also covers the DNS lookup, the TCP connect and a proxy's CONNECT, which Go leaves unbounded. |
 | `upstream-timeouts.header-seconds` | Seconds one upstream attempt may wait for the response headers, counted from the attempt's start; default 600. A non-streaming answer arrives with its headers, so this also bounds a whole non-streaming generation; Anthropic directs requests expected to run past 10 minutes to streaming. |
 | `upstream-timeouts.idle-seconds` | Seconds an upstream response body may go without sending a chunk; default 300, Codex CLI's own stream idle timeout. A reasoning model that streams nothing while it thinks must answer within it. |

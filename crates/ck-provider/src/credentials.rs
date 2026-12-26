@@ -163,3 +163,7 @@ struct Key {
 #[cfg(test)]
 #[path = "credentials_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "credentials_switch_tests.rs"]
+mod switch_tests;

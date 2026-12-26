@@ -11,6 +11,8 @@ const KEY: &str = "a tagged or aliased mapping key in the config file is not sup
 const MERGE: &str = "yaml: map merge requires map or sequence of maps as the value";
 const QUOTED_MERGE: &str = "a quoted << mapping key in the config file is not supported";
 const ANCHOR: &str = "a YAML anchor name is defined more than once in the config file";
+const PROXY: &str =
+    "requests.proxy-url must be empty, direct, none, or an http, https, socks5 or socks5h URL with a host";
 const REFUSED: &[(&str, &str)] = &[
     ("not UTF-8", "a !!binary value in the config file is not UTF-8 text"),
     ("redefined anchor around a binary secret", ANCHOR),
@@ -38,6 +40,9 @@ const REFUSED: &[(&str, &str)] = &[
     // yaml.v3 skips a merge source a key already set shadows; the merge checks run anyway.
     ("shadowed merge of an aliased sequence", MERGE),
     ("shadowed scalar merge", MERGE),
+    // cooker refuses a proxy it cannot open; these two put other text there.
+    ("aliased custom-tagged secret", PROXY),
+    ("aliased binary secret", PROXY),
 ];
 
 #[test]

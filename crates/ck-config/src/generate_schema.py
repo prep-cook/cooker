@@ -136,6 +136,9 @@ schema["fields"]["access"]["fields"]["control-keys"] = {"list": {"fields": {"ref
 schema["fields"]["quota"] = {"fields": {"directory": "string"}}
 schema["fields"]["load-balancers"] = {"list": {"fields": {"name": "string", "targets": {"list": "string"}}}}
 schema["fields"]["responses"] = {"fields": {"native-continuation-exclude": {"list": "opaque"}, "ignore-client-store-false": "opaque"}}
+# cooker addition: Go switches only OpenAI-compatible groups off; cooker every group.
+for family in schema["fields"]["api-keys"]["fields"].values():
+    family["list"]["fields"]["disabled"] = "bool"
 for family in ["openai-compatibility", "xai"]:
     schema["fields"]["api-keys"]["fields"][family]["list"]["fields"]["native-continuation"] = "bool"
 # cooker addition: the catalog fallback's AI-gateway `metadata` block (owner decisions

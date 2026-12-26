@@ -1,4 +1,5 @@
-//! What a write may not add, although a stored configuration that holds it still loads.
+//! What a write may not add. A value that the reader does not refuse itself still loads from a
+//! stored configuration.
 
 use std::collections::{HashMap, HashSet};
 

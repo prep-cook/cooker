@@ -10,6 +10,9 @@ const LOGS: &str = "/admin/v0/logs";
 const ERRORS: &str = "/admin/v0/logs/errors";
 const KEYS: &str = "/admin/v0/usage/upstream-keys";
 const DRAIN: &str = "/admin/v0/usage/queue/drain";
+/// The key of `acme` in [`CONFIG`], by its `auth_index`.
+const RESET: &str = "/admin/v0/usage/upstream-keys/acme/afaf0abdc85ec85c/cooldown/reset";
+const NO_KEY: &str = "/admin/v0/usage/upstream-keys/acme/0000000000000000/cooldown/reset";
 /// The newest of the three error logs.
 const ERROR_LOG: &str = "error-v1-chat-2026-01-03T000000-cccc3333.log";
 const ERROR_LOG_PATH: &str = "/admin/v0/logs/errors/error-v1-chat-2026-01-03T000000-cccc3333.log";
@@ -167,6 +170,8 @@ pub(super) const LOGS_USAGE: &[Case] = &[
         "/admin/v0/usage/upstream-keys?provider=acme",
         kept,
     ),
+    case("resetUpstreamKeyCooldown", 200, RESET, kept),
+    case("resetUpstreamKeyCooldown", 404, NO_KEY, kept),
     case("drainUsageQueue", 200, DRAIN, queued),
     case("drainUsageQueue", 400, "/admin/v0/usage/queue/drain?count=0", queued),
 ];

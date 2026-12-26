@@ -37,7 +37,7 @@ mod usage;
 
 /// N of `Ck-API-Version: 0.N`, which is also the document's `info.version`. Every change to
 /// `api/openapi.json` raises it; tools/changelog.py checks that.
-pub const API_VERSION: &str = "0.10";
+pub const API_VERSION: &str = "0.11";
 /// The header that names [`API_VERSION`], in answers and in requests.
 pub const API_VERSION_HEADER: &str = "ck-api-version";
 
@@ -226,6 +226,7 @@ fn operations(
         .routes(routes!(logs::download_error_log).map(&guard))
         .routes(routes!(logs::download_request_log).map(&guard))
         .routes(routes!(usage::upstream_key_usage).map(&guard))
+        .routes(routes!(usage::reset_upstream_key_cooldown).map(&guard))
         .routes(routes!(usage::drain_usage_queue).map(&guard))
         .routes(routes!(quota::fetch_credential_quota).map(&guard))
         .routes(routes!(quota_probes::create_probe).map(&guard))

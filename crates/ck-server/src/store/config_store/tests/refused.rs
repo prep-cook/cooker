@@ -28,9 +28,7 @@ fn a_database_holding_refused_values_opens_and_takes_edits() {
     ];
     store.commit(&first, "test", "", false).unwrap();
     drop(store);
-    rewrite(&path, "requests", json!({"proxy-url": "not a url"}));
     rewrite(&path, "routing", json!({"session-affinity-ttl": "soon"}));
-    rewrite(&path, "two", json!({"key": "fake-client-one"}));
     rewrite(&path, "three", json!({"key": "fake client"}));
 
     let store = ConfigStore::open(&path).unwrap();
@@ -40,8 +38,8 @@ fn a_database_holding_refused_values_opens_and_takes_edits() {
         put("setting", "server", json!({"port": 8317})),
         put(
             "setting",
-            "requests",
-            json!({"proxy-url": "not a url", "passthrough-headers": true}),
+            "routing",
+            json!({"session-affinity-ttl": "soon", "session-affinity": true}),
         ),
         put("client-key", "four", json!({"key": "fake-client-four"})),
     ];
@@ -70,11 +68,35 @@ fn a_database_holding_refused_values_opens_and_takes_edits() {
 fn a_first_import_takes_refused_values() {
     let dir = tempfile::tempdir().unwrap();
     let store = ConfigStore::open(&dir.path().join("config.db")).unwrap();
-    let file = "requests: {proxy-url: not a url}\naccess: {api-keys: ['fake-client-key ']}\n";
+    let file = "routing: {session-affinity-ttl: soon}\naccess: {api-keys: ['fake-client-key ']}\n";
     store.import_yaml(file, "import", "").unwrap();
     let port = put("setting", "server", json!({"port": 8317}));
     store.commit(&[port], "test", "", false).unwrap();
     let moved = put("setting", "requests", json!({"proxy-url": "still not a url"}));
     let error = store.commit(&[moved], "test", "", false).unwrap_err();
     assert_eq!((error.status, error.code), (400, "invalid_value"));
+}
+
+#[test]
+fn a_stored_bad_proxy_or_repeated_key_is_refused_at_load() {
+    let cases = [
+        ("requests", json!({"proxy-url": "not a url"}), "requests.proxy-url must"),
+        ("two", json!({"key": "fake-client-one"}), "repeats access.api-keys[0]"),
+    ];
+    for (id, spec, said) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.db");
+        let store = ConfigStore::open(&path).unwrap();
+        let first = [
+            put("setting", "requests", json!({"proxy-url": "direct"})),
+            put("client-key", "one", json!({"key": "fake-client-one"})),
+            put("client-key", "two", json!({"key": "fake-client-two"})),
+        ];
+        store.commit(&first, "test", "", false).unwrap();
+        drop(store);
+        rewrite(&path, id, spec);
+
+        let fault = ConfigStore::open(&path).unwrap().load().err().expect(id);
+        assert!(fault.message.contains(said), "{}", fault.message);
+    }
 }

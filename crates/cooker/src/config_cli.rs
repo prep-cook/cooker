@@ -227,16 +227,21 @@ mod tests {
     }
 
     #[test]
-    fn a_file_with_a_repeated_client_key_starts_and_imports() {
+    fn a_file_with_a_repeated_client_key_neither_starts_nor_imports() {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("config.yaml");
         std::fs::write(&file, "access:\n  api-keys: [fake-repeated, fake-repeated]\n").unwrap();
         let db = temp.path().join("started.db");
-        let (store, config) = crate::load_config(&db, &file, cooker::FirstImport::Required).unwrap();
-        assert_eq!(config.api_keys, ["fake-repeated"]);
-        let (_, stored) = store.snapshot().unwrap();
-        assert_eq!(stored.iter().filter(|r| r.kind.name() == "client-key").count(), 1);
-        import(&temp.path().join("imported.db"), &file, None, "").unwrap();
+        let started = crate::load_config(&db, &file, cooker::FirstImport::Required).map(|_| ());
+        let imported = import(&temp.path().join("imported.db"), &file, None, "").map(|_| ());
+        for refused in [started, imported] {
+            let error = format!("{:#}", refused.unwrap_err());
+            assert!(
+                error.contains("access.api-keys[1] repeats access.api-keys[0]"),
+                "{error}"
+            );
+            assert!(!error.contains("fake-repeated"), "{error}");
+        }
     }
 
     #[test]
