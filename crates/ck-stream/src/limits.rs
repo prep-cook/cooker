@@ -35,7 +35,7 @@ impl Config {
             startup_reserve_bytes: None,
             max_frames: None,
             max_event_bytes: 1024 * 1024,
-            // Owner number (docs/OPEN-QUESTIONS.md, Settled 48): Codex-style requests carry
+            // Codex-style requests carry
             // hundreds of tool rounds, and 1 MiB held about 73 Chat rounds.
             max_metadata_bytes: 8 * 1024 * 1024,
             cache_ttl: Duration::from_secs(3600),

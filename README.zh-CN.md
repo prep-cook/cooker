@@ -25,10 +25,12 @@ cooker 接收来自编程工具和 SDK 的请求，选择一个可为该模型�
 
 - **客户端：** 支持 OpenAI、Anthropic 和 Gemini 协议，适用于 Claude Code、Codex CLI、Gemini CLI、OpenCode、Cursor 和 Zed 等工具。参见[客户端设置](docs/CLIENTS.md)。
 - **账号：** 登录 Claude、Codex、Antigravity、Kimi、xAI、Devin 或 Meta，或添加 Vertex AI。
-- **API 密钥：** Claude、Codex、Gemini、Vertex AI、xAI 和兼容 OpenAI 的服务。
+- **API 密钥：** Claude、Codex、Gemini、Vertex AI、xAI、Meta 和兼容 OpenAI 的服务。
+- **客户端密钥：** 每个密钥都可以设置到期时间、token 上限，或停用。参见[客户端密钥的限制](docs/CONFIGURATION.md#limits-of-a-client-key)。
 - **路由：** 五种策略、会话粘性，以及账号达到限额后的冷却。参见[多个账号](docs/MULTI-ACCOUNT.md)。
 - **模型：** 别名、排除模型，以及更改请求字段的规则。
 - **管理：** gnocchi 管理页和 `/admin/v0` 下的[管理 API](docs/API.md)。
+- **通行密钥：** 用指纹、面部或设备 PIN 登录管理页。参见[用通行密钥登录](docs/GETTING-STARTED.md#sign-in-with-a-passkey)。
 
 ## 安装
 
