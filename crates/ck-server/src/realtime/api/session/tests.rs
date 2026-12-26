@@ -46,10 +46,9 @@ async fn realtime_disconnect_during_write_settles_buffered_usage_after_partial_p
 }
 
 async fn fixture() -> (Arc<Runtime>, Credential) {
-    let config = ck_config::Config::parse(
-        "quota: {directory: fixture-quota}\naccess: {control-keys: [{ref: pending, key: fixture-key}]}\n",
-    )
-    .unwrap();
+    let config =
+        ck_config::Config::parse("access: {api-keys: [{key: fixture-key, limit: {tokens: 100, reset: never}}]}\n")
+            .unwrap();
     let credential = Credential::from_file(
         std::path::Path::new("/fake"),
         std::path::Path::new("/fake/codex.json"),
@@ -69,7 +68,7 @@ async fn fixture() -> (Arc<Runtime>, Credential) {
 async fn settles_buffered_usage(usage_fits: bool) {
     use futures_util::stream;
     let (rt, credential) = fixture().await;
-    let request = Arc::new(rt.control.admit(KeyRecord::Control("pending")).unwrap());
+    let request = Arc::new(rt.control.admit(KeyRecord::Key("key-1")).unwrap());
     let mut session = open(&rt, "rt_pending", &request.id().to_string(), Events::Realtime, None).unwrap();
     let held = session.hold();
     let buffered = r#"{"type":"response.done","response":{"id":"buffered","status":"completed","status_details":{"reason":"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr","error":{"type":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","code":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}},"usage":{"output_tokens":2}}}"#;
@@ -125,14 +124,14 @@ async fn settles_buffered_usage(usage_fits: bool) {
         hangup: CancellationToken::new(),
     };
     let log = settle_log(opened, ended, held).await;
-    assert_eq!(rt.control.quota().balance("pending"), Some(98));
+    assert_eq!(rt.control.quota().standing("key-1").unwrap().used, 2);
     assert_eq!(unpublished, !usage_fits);
     assert!(log.contains("cause=\"client_gone\""), "{log}");
     assert!(
         log.contains("buffered_projection_failure=Some(StorageExhausted)"),
         "{log}"
     );
-    assert_eq!(rt.control.quota().revisions().live, 2);
+    assert_eq!(rt.control.quota().revisions().live, 1);
     assert_eq!(rt.streams().used_frames(), 0);
 }
 

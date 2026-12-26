@@ -256,35 +256,19 @@ async fn a_401_after_the_socket_client_left_is_recorded_and_not_retried() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_answered_attempt_is_charged() {
-    struct Records;
-    impl ck_quota::Store for Records {
-        fn load(&self) -> std::io::Result<Option<ck_quota::Snapshot>> {
-            let records = [("demo".to_owned(), ck_quota::Record { remaining: 100 })].into();
-            Ok(Some(ck_quota::Snapshot {
-                format: ck_quota::FORMAT,
-                revision: 1,
-                records,
-            }))
-        }
-        fn save(&self, _: &ck_quota::Snapshot) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     for provider in PROVIDERS {
         let mut f = provider.disk(false, 1000).await;
         let mut config =
-            Config::parse("access:\n  control-keys: [{ref: demo, key: client-key}]\nquota: {directory: /unused}\n")
-                .unwrap();
+            Config::parse("access: {api-keys: [{key: client-key, limit: {tokens: 100, reset: never}}]}\n").unwrap();
         config.auth_dir = f.backend.auth_dir();
-        let (quota, _writer) = ck_quota::start(Arc::new(Records), Arc::new(ck_quota::TokioClock))
-            .await
-            .unwrap();
+        let counts = Arc::new(crate::testing::Counts::default());
+        let (quota, _writer) = ck_quota::start(counts, Arc::new(ck_quota::TokioClock)).await.unwrap();
         let control = DataControl::new(Arc::new(config), quota.clone(), RequestIds::new(16));
         rebuild(&mut f, Arc::new(control));
         let (status, body) = joined(provider.send(&f.rt).await).await;
         assert_eq!(status, 200, "{}: {body}", provider.id);
         assert_eq!(seen(&f), provider.bearers(&[provider.old, provider.new]));
-        assert_eq!(quota.balance("demo"), Some(98), "{}", provider.id);
+        assert_eq!(quota.standing("key-1").unwrap().used, 2, "{}", provider.id);
     }
 }
 

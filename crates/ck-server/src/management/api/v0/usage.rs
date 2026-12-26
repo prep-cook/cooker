@@ -1,4 +1,4 @@
-//! `GET /admin/v0/usage/upstream-keys`, the reset of an upstream key's cooldowns and
+//! `GET /admin/v0/usage/client-keys` and `GET /admin/v0/usage/upstream-keys`, the reset of an upstream key's cooldowns and
 //! `POST /admin/v0/usage/queue/drain` (Go api_key_usage.go, usage.go).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,6 +8,7 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::response::Json;
 use ck_config::gostr::GoStr;
+use ck_data_control::Denied;
 use ck_provider::credential::Credential as Held;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,6 +21,74 @@ use crate::management::api::Management;
 use crate::management::api::admin::{AdminError, extract::AdminQuery};
 use crate::management::api::auth_files::{UsageBucket, auth_kind, cooldown_view, recent_requests};
 use crate::management::api::logs::Refusal;
+
+/// Where one client key stands.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ClientKeyUsage {
+    /// Id of its `client-key` resource. Not the key itself.
+    id: String,
+    /// Input and output tokens used in the current period; null without a limit, as such a key
+    /// is not counted.
+    used: Option<u64>,
+    /// Tokens the key may use in a period; null for no limit.
+    limit: Option<u64>,
+    /// When the count starts anew; null for never.
+    resets_at: Option<String>,
+    /// `ready`, `limit_reached`, `expired` or `disabled`: whether a new request with the key is
+    /// served, and if not, why.
+    state: &'static str,
+}
+
+/// What the client keys used.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ClientKeys {
+    /// One entry per client key, in the order of the configuration.
+    client_keys: Vec<ClientKeyUsage>,
+    /// `next`: the following page, while there is one.
+    links: Vec<Link>,
+}
+
+/// Usage per client key
+///
+/// How many tokens each client key with a limit used, and whether the server serves the key.
+/// Answered from memory.
+#[utoipa::path(
+    get,
+    path = "/admin/v0/usage/client-keys",
+    operation_id = "getClientKeyUsage",
+    tag = "usage",
+    params(PageQuery),
+    responses(
+        (status = 200, description = "The counts.", body = ClientKeys,
+            headers(("X-Request-Id" = String, description = "Id of this request, also in the access log."))),
+        (status = 400, response = Errors),
+    ),
+)]
+pub(super) async fn client_key_usage(
+    State(state): State<Arc<Management>>,
+    AdminQuery(query): AdminQuery<PageQuery>,
+) -> Result<Json<ClientKeys>, AdminError> {
+    let now = chrono::Utc::now();
+    let config = state.rt.config();
+    let keys = config.client_keys.iter().map(|key| {
+        let standing = state.rt.control.quota().standing(&key.id);
+        ClientKeyUsage {
+            id: key.id.clone(),
+            used: standing.map(|s| s.used),
+            limit: standing.map(|s| s.limit),
+            resets_at: standing.and_then(|s| Some(s.resets_at?.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))),
+            state: match ck_data_control::denied(key, now) {
+                Some(Denied::Disabled) => "disabled",
+                Some(_) => "expired",
+                None if standing.is_some_and(|s| s.reached()) => "limit_reached",
+                None => "ready",
+            },
+        }
+    });
+    let (client_keys, links) = page(keys.collect(), &query, "client-keys", |key| key.id.clone())
+        .map_err(|refusal| refused(&state, refusal))?;
+    Ok(Json(ClientKeys { client_keys, links }))
+}
 
 /// One upstream API key: its requests since the server started, and its cooldowns.
 #[derive(Serialize, ToSchema)]

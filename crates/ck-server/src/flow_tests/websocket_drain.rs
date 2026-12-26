@@ -1,12 +1,12 @@
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use ck_quota::Store as _;
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 
-use super::chat_rejection::{QuotaFile, configured_quota_runtime, start_owner_chat};
+use super::chat_rejection::{configured_quota_runtime, start_owner_chat};
 use super::*;
+use crate::testing::Counts;
 
 const EVENTS: [&str; 4] = [
     r#"{"type":"response.created","sequence_number":0,"response":{"id":"up_1","object":"response","created_at":1,"model":"gpt-5.4","status":"in_progress","output":[]}}"#,
@@ -49,7 +49,7 @@ async fn serve(
 
 struct Departed {
     _dir: tempfile::TempDir,
-    file: Arc<QuotaFile>,
+    counts: Arc<Counts>,
     writer: ck_quota::Writer,
     rt: Arc<Runtime>,
     server: tokio::task::JoinHandle<std::io::Result<()>>,
@@ -93,7 +93,7 @@ async fn begun(
         "api-keys:\n  codex:\n    - {{base-url: 'http://{base}/v1', models: [{{name: gpt-5.4, alias: fast}}], keys: [{{api-key: key-a, websockets: {websockets}}}]}}\n"
     );
     let dir = tempfile::tempdir().unwrap();
-    let (file, _, writer, rt) = configured_quota_runtime(&dir, &entries, "codex").await;
+    let (counts, writer, rt) = configured_quota_runtime(&dir, &entries, "codex").await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(axum::serve(listener, crate::routes::router(rt.clone())).into_future());
@@ -125,7 +125,7 @@ async fn begun(
     }
     let turn = Departed {
         _dir: dir,
-        file,
+        counts,
         writer,
         rt,
         server,
@@ -177,11 +177,64 @@ async fn a_departed_clients_turn_is_read_for_thirty_seconds() {
     assert_eq!(outcomes(), [Selected::Cancelled]);
     turn.server.abort();
     turn.writer.shutdown().await.unwrap();
-    assert_eq!(turn.file.load().unwrap().unwrap().records["demo"].remaining, 100);
+    assert_eq!(turn.counts.used("key-2"), 0);
 }
 
 /// The client leaves before the first deliverable event: the credential's lease stays with
 /// the turn until upstream ends it, and takes its outcome.
+/// The key is checked again at every turn; the turn under way when it changes goes on.
+#[tokio::test]
+async fn a_later_turn_is_refused_once_the_key_is_off_expired_or_at_its_limit() {
+    const OPENED: &[&str] = &[EVENTS[0]];
+    let (seen, frames) = mpsc::unbounded_channel();
+    let end = Arc::<tokio::sync::Notify>::default();
+    let app = socket_upstream(OPENED, end.clone(), seen);
+    let (mut client, mut turn) = begun(app, true, frames, false).await;
+    let rt = turn.rt.clone();
+    let change = |edit: &dyn Fn(&mut ck_config::ClientKey)| {
+        let mut config = (*rt.config()).clone();
+        edit(&mut config.client_keys[1]);
+        assert!(rt.publish_config(config));
+    };
+    let create =
+        || tungstenite::Message::text(r#"{"type":"response.create","model":"fast","input":"hi","store":false}"#);
+    change(&|key| key.disabled = true);
+    end.notify_one();
+    received(&mut client, "response.completed").await;
+    client.send(create()).await.unwrap();
+    received(&mut client, "API key is disabled").await;
+    change(&|key| {
+        key.disabled = false;
+        key.expires_at = Some(chrono::DateTime::UNIX_EPOCH);
+    });
+    client.send(create()).await.unwrap();
+    received(&mut client, "API key has expired").await;
+    // The first turn used 8 tokens.
+    let limit = |tokens| {
+        change(&|key| {
+            key.expires_at = None;
+            key.limit.as_mut().unwrap().tokens = tokens;
+        });
+    };
+    limit(8);
+    client.send(create()).await.unwrap();
+    received(&mut client, "insufficient_quota").await;
+    assert!(turn.frames.try_recv().is_err(), "a refused turn reached upstream");
+    limit(9);
+    client.send(create()).await.unwrap();
+    let sent = tokio::time::timeout(Duration::from_secs(5), turn.frames.recv()).await;
+    assert_eq!(sent.unwrap().unwrap(), "response.create");
+}
+
+/// Reads until a frame contains `text`.
+async fn received(client: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>, text: &str) {
+    let mut frame = String::new();
+    while !frame.contains(text) {
+        let next = tokio::time::timeout(Duration::from_secs(5), client.next()).await;
+        frame = next.expect(text).unwrap().unwrap().into_text().unwrap().to_string();
+    }
+}
+
 #[tokio::test]
 async fn a_departed_clients_lease_is_held_until_upstream_ends_the_turn() {
     let (seen, frames) = mpsc::unbounded_channel();
@@ -195,7 +248,7 @@ async fn a_departed_clients_lease_is_held_until_upstream_ends_the_turn() {
     assert_eq!(outcomes(), [Selected::Success]);
     turn.server.abort();
     turn.writer.shutdown().await.unwrap();
-    assert_eq!(turn.file.load().unwrap().unwrap().records["demo"].remaining, 92);
+    assert_eq!(turn.counts.used("key-2"), 8);
 }
 
 /// Over HTTP the limit covers the wait for the response headers and the body together.
@@ -231,7 +284,7 @@ async fn a_departed_clients_http_turn_has_one_limit() {
     );
     turn.server.abort();
     turn.writer.shutdown().await.unwrap();
-    assert_eq!(turn.file.load().unwrap().unwrap().records["demo"].remaining, 100);
+    assert_eq!(turn.counts.used("key-2"), 0);
 }
 
 /// An HTTP upstream that reports each request, then sends no response headers.
@@ -272,7 +325,7 @@ async fn a_shutdown_is_not_a_failure_of_the_credential() {
         assert!(turn.rt.cooldowns(credential).is_empty(), "{case}");
         turn.server.abort();
         turn.writer.shutdown().await.unwrap();
-        assert_eq!(turn.file.load().unwrap().unwrap().records["demo"].remaining, 100);
+        assert_eq!(turn.counts.used("key-2"), 0);
     }
 }
 
@@ -326,7 +379,7 @@ async fn a_shutdown_cuts_an_http_stream_only_at_its_limit() {
     let mut entries = two_entries(&base, &base);
     entries.truncate(entries.find("    - {name: up-b").unwrap());
     let dir = tempfile::tempdir().unwrap();
-    let (file, _, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
+    let (counts, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
     let body = r#"{"model":"up-model","stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
     let (mut client, server) = start_owner_chat(&rt, body).await;
     let mut seen = Vec::new();
@@ -347,5 +400,5 @@ async fn a_shutdown_cuts_an_http_stream_only_at_its_limit() {
     assert!(!rest.contains("[DONE]") && !rest.ends_with("0\r\n\r\n"), "{rest}");
     server.abort();
     writer.shutdown().await.unwrap();
-    assert_eq!(file.load().unwrap().unwrap().records["demo"].remaining, 93);
+    assert_eq!(counts.used("key-2"), 7);
 }

@@ -1,16 +1,21 @@
-//! Control-key token balances: the only owner of the quota algorithm.
+//! The token counts of the client keys that have a limit: the only owner of the quota algorithm.
 //!
-//! A balance belongs to a control-key record reference, never to a key value or a person.
-//! Admission needs a balance above zero and no storage fault; it estimates nothing and
-//! reserves nothing. Each admitted attempt gets a [`Scope`] that settles at most once with
-//! the upstream's last reported usage, saturating at zero; no usage charges zero and is
-//! marked unreported. Settling only touches memory: one owned background writer saves the
-//! whole image through the injected [`Store`], in `spawn_blocking`, one save at a time, so
-//! responses never wait for the disk. A failed save pauses admission until a retry with
-//! 1 to 30 s backoff succeeds. This crate does no file I/O itself.
+//! A count belongs to a client key's id, never to its value or a person. [`Quota::configure`]
+//! says which keys are limited; a key without a limit is neither counted nor held up by the
+//! store. Admission needs a count below the limit and no storage fault; it estimates nothing
+//! and reserves nothing. Each admitted attempt gets a [`Scope`] that settles at most once with
+//! the upstream's last reported usage, so requests under way may pass the limit; no usage
+//! charges zero and is marked unreported. A count starts anew with its [`period`], when it is
+//! read or charged. Settling only touches memory: one owned background writer saves the whole
+//! image through the injected [`Store`], in `spawn_blocking`, one save at a time and a few
+//! seconds apart, so responses never wait for the disk; a crash loses what was counted since
+//! the last save. A failed save pauses admission until a retry with 1 to 30 s backoff
+//! succeeds. This crate does no file I/O itself.
 
+pub mod period;
 pub mod upstream;
 
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -21,47 +26,92 @@ use std::time::Duration;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
-/// The saved image's format version.
-pub const FORMAT: u32 = 1;
+pub use period::Reset;
 
+/// A save rewrites the whole database behind the lock that credential refreshes wait for, so
+/// the charges of this long after one go into the next together.
+const SAVE_EVERY: Duration = Duration::from_secs(5);
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(30);
 
-/// The whole saved image: `{"format":1,"revision":7,"records":{"demo":{"remaining":93}}}`.
-/// It holds record references and balances only, no key values or identities.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Snapshot {
-    pub format: u32,
-    pub revision: u64,
-    pub records: BTreeMap<String, Record>,
-}
+/// The whole saved image: the count of every limited key that used anything, by key id. It
+/// holds no key values or identities. A key without a record has used nothing.
+pub type Image = BTreeMap<String, Record>;
 
-/// One control-key record's balance.
+/// What one key used in its current period.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
-    pub remaining: u64,
+    pub used: u64,
+    /// The kind of period `used` was counted in: a count is worth nothing in another.
+    pub reset: Reset,
+    /// The first day of that period, in the server's local time; `None` when it never ends.
+    pub since: Option<NaiveDate>,
+}
+
+impl Record {
+    fn new(reset: Reset, today: NaiveDate) -> Record {
+        Record {
+            used: 0,
+            reset,
+            since: reset.start(today),
+        }
+    }
+
+    /// Starts anew once a later period began. A clock that went back changes nothing.
+    fn roll(&mut self, today: NaiveDate) {
+        if self.reset.start(today) > self.since {
+            *self = Record::new(self.reset, today);
+        }
+    }
+}
+
+/// The limit of one key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    pub tokens: u64,
+    pub reset: Reset,
+}
+
+/// Where a limited key stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standing {
+    pub used: u64,
+    pub limit: u64,
+    /// When the count starts anew; `None` for a limit that never resets.
+    pub resets_at: Option<DateTime<Utc>>,
+}
+
+impl Standing {
+    pub fn reached(&self) -> bool {
+        self.used >= self.limit
+    }
 }
 
 /// The persistence seam the assembly layer implements (with ck-utils). Both calls block and
 /// run on blocking threads.
 pub trait Store: Send + Sync + 'static {
-    /// The last saved image; `None` when nothing was ever saved.
-    fn load(&self) -> io::Result<Option<Snapshot>>;
+    /// The last saved image; empty when nothing was ever saved.
+    fn load(&self) -> io::Result<Image>;
     /// Replaces the saved image durably; an error means it may not be durable.
-    fn save(&self, snapshot: &Snapshot) -> io::Result<()>;
+    fn save(&self, image: &Image) -> io::Result<()>;
 }
 
-/// Time for the writer's retry backoff, injectable so tests never sleep.
+/// Time for the periods and the writer's retry backoff, injectable so tests never sleep.
 pub trait Clock: Send + Sync + 'static {
+    /// The date in the server's local time.
+    fn today(&self) -> NaiveDate;
     fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }
 
-/// Tokio's timer.
+/// The system's clock and Tokio's timer.
 pub struct TokioClock;
 
 impl Clock for TokioClock {
+    fn today(&self) -> NaiveDate {
+        Local::now().date_naive()
+    }
+
     fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         Box::pin(tokio::time::sleep(duration))
     }
@@ -75,12 +125,12 @@ pub struct Usage {
     pub output: Option<u64>,
 }
 
-/// What a settlement deducts.
+/// What a settlement counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Charge {
     /// Upstream-reported tokens.
     Reported(u64),
-    /// No usage was reported: nothing is deducted, and this is not a reported zero.
+    /// No usage was reported: nothing is counted, and this is not a reported zero.
     Unreported,
 }
 
@@ -96,7 +146,7 @@ impl Charge {
         }
     }
 
-    /// Tokens deducted.
+    /// Tokens counted.
     pub fn tokens(self) -> u64 {
         match self {
             Charge::Reported(tokens) => tokens,
@@ -105,12 +155,10 @@ impl Charge {
     }
 }
 
-/// Why admission is refused. Status codes (2026-11-18): `NotInitialized` 403
-/// `quota_not_initialized`, `Exhausted` 429 `insufficient_quota`, `StorageUnavailable` 503
+/// Why admission is refused: `Exhausted` is 429 `insufficient_quota`, `StorageUnavailable` 503
 /// `quota_storage_unavailable`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    NotInitialized,
     Exhausted,
     StorageUnavailable,
 }
@@ -120,12 +168,13 @@ pub enum Refusal {
 #[derive(Debug)]
 pub struct Scope {
     record: String,
+    serial: u64,
     usage: Option<Usage>,
     settled: bool,
 }
 
 impl Scope {
-    /// The control-key record reference.
+    /// The id of the client key.
     pub fn record(&self) -> &str {
         &self.record
     }
@@ -136,18 +185,19 @@ impl Scope {
     }
 }
 
-/// An admitted request. Only [`Quota::admit`] checks the balance and the
+/// An admitted request. Only [`Quota::admit`] checks the count and the
 /// save state; [`Admission::scope`] mints a fresh scope for every attempt of the admitted
 /// request without checking either again, so a fallback attempt still runs after an earlier
-/// attempt drained the balance or a save failed: admitted work continues. Not
+/// attempt reached the limit or a save failed: admitted work continues. Not
 /// `Clone`: one admission per request.
 #[derive(Debug)]
 pub struct Admission {
     record: String,
+    serial: u64,
 }
 
 impl Admission {
-    /// The control-key record reference.
+    /// The id of the client key.
     pub fn record(&self) -> &str {
         &self.record
     }
@@ -156,6 +206,7 @@ impl Admission {
     pub fn scope(&self) -> Scope {
         Scope {
             record: self.record.clone(),
+            serial: self.serial,
             usage: None,
             settled: false,
         }
@@ -165,24 +216,17 @@ impl Admission {
 /// A settled scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settlement {
+    /// What was added to the count: zero when the count the attempt was admitted under is gone.
     pub charge: Charge,
-    pub remaining: u64,
-    pub live_revision: u64,
+    pub used: u64,
 }
 
-/// Why a settlement deducted nothing.
+/// The scope was already settled; nothing changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SettleError {
-    /// The scope was already settled.
-    AlreadySettled,
-    /// The live revision is `u64::MAX`, so the debit cannot be recorded as a new image.
-    /// Nothing changed; admission stays paused and shutdown reports [`Unsaved`].
-    RevisionExhausted,
-}
+pub struct AlreadySettled;
 
-const REVISION_EXHAUSTED: &str = "quota revision exhausted; the image cannot record another change";
-
-/// In-memory and saved revisions: `saved` advances only after a whole save succeeds.
+/// Changes in memory and in the last save, counted from the start of the process: `saved`
+/// advances only after a whole save succeeds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Revisions {
     pub live: u64,
@@ -210,17 +254,31 @@ pub struct Writer {
 }
 
 struct Inner {
+    clock: Arc<dyn Clock>,
     state: Mutex<State>,
     dirty: Notify,
 }
 
+/// What only memory holds of a limited key.
+#[derive(Clone, Copy)]
+struct Counted {
+    tokens: u64,
+    /// Which count this is: an id that lost its limit and has one again has another count,
+    /// which a request admitted before must not be charged to.
+    serial: u64,
+}
+
+#[derive(Default)]
 struct State {
-    records: HashMap<String, u64>,
+    /// The count of every limited key.
+    records: BTreeMap<String, Record>,
+    /// The same keys' limits.
+    limits: HashMap<String, Counted>,
+    /// The last serial given to a count.
+    serials: u64,
     live: u64,
     saved: u64,
     fault: Option<String>,
-    /// A debit was refused because no revision was left; never cleared by a save.
-    exhausted: bool,
 }
 
 impl Inner {
@@ -229,19 +287,17 @@ impl Inner {
     }
 
     /// The whole image when memory is ahead of the last successful save.
-    fn pending(&self) -> Option<Snapshot> {
+    fn pending(&self) -> Option<(u64, Image)> {
         let state = self.lock();
-        (state.live > state.saved).then(|| state.snapshot())
+        (state.live > state.saved).then(|| (state.live, state.image()))
     }
 
-    /// A save of `snapshot` succeeded. Only the saved revision moves: memory may already be
-    /// newer than the image and is never set back to it.
-    fn saved(&self, snapshot: &Snapshot) {
+    /// A save of revision `saved` succeeded, so the store works again. Only the saved revision
+    /// moves: memory may already be newer than the image and is never set back to it.
+    fn saved(&self, saved: u64) {
         let mut state = self.lock();
-        state.saved = state.saved.max(snapshot.revision);
-        if state.saved >= state.live && !state.exhausted {
-            state.fault = None;
-        }
+        state.saved = saved;
+        state.fault = None;
     }
 
     fn faulted(&self, error: &io::Error) {
@@ -258,7 +314,7 @@ impl Inner {
 
     fn unsaved(&self) -> Option<Unsaved> {
         let state = self.lock();
-        (state.saved < state.live || state.exhausted).then(|| Unsaved {
+        (state.saved < state.live).then(|| Unsaved {
             revisions: Revisions {
                 live: state.live,
                 saved: state.saved,
@@ -269,59 +325,28 @@ impl Inner {
 }
 
 impl State {
-    fn restore(snapshot: Option<Snapshot>) -> io::Result<State> {
-        let Some(snapshot) = snapshot else {
-            return Ok(State {
-                records: HashMap::new(),
-                live: 0,
-                saved: 0,
-                fault: None,
-                exhausted: false,
-            });
-        };
-        if snapshot.format != FORMAT {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("unsupported quota format {}", snapshot.format),
-            ));
-        }
-        let records = snapshot
-            .records
-            .into_iter()
-            .map(|(record, value)| (record, value.remaining))
-            .collect();
-        Ok(State {
-            records,
-            live: snapshot.revision,
-            saved: snapshot.revision,
-            fault: None,
-            exhausted: false,
-        })
-    }
-
-    fn snapshot(&self) -> Snapshot {
-        let records = self
-            .records
-            .iter()
-            .map(|(record, &remaining)| (record.clone(), Record { remaining }))
-            .collect();
-        Snapshot {
-            format: FORMAT,
-            revision: self.live,
-            records,
-        }
+    fn image(&self) -> Image {
+        (self.records.iter())
+            .filter(|(_, record)| record.used > 0)
+            .map(|(id, record)| (id.clone(), *record))
+            .collect()
     }
 }
 
-/// Loads the saved image (on a blocking thread) and starts the writer. A file that does not
-/// load, or has another format, is an error: it never comes back as a fresh or full state.
+/// Loads the saved image (on a blocking thread) and starts the writer. An image that does not
+/// load is an error: it never comes back as a fresh one. No key has a limit until
+/// [`Quota::configure`] names it.
 pub async fn start(store: Arc<dyn Store>, clock: Arc<dyn Clock>) -> io::Result<(Quota, Writer)> {
     let loader = store.clone();
-    let snapshot = tokio::task::spawn_blocking(move || loader.load())
+    let records = tokio::task::spawn_blocking(move || loader.load())
         .await
         .map_err(io::Error::other)??;
     let inner = Arc::new(Inner {
-        state: Mutex::new(State::restore(snapshot)?),
+        clock: clock.clone(),
+        state: Mutex::new(State {
+            records,
+            ..State::default()
+        }),
         dirty: Notify::new(),
     });
     let (stop, stopped) = watch::channel(false);
@@ -329,8 +354,9 @@ pub async fn start(store: Arc<dyn Store>, clock: Arc<dyn Clock>) -> io::Result<(
     Ok((Quota { inner: inner.clone() }, Writer { stop, task, inner }))
 }
 
-/// The single writer: saves the latest whole image whenever memory is ahead, one blocking
-/// save at a time; after a failure waits 1, 2, 4 ... 30 s before saving the latest image again.
+/// The single writer: saves the latest whole image when memory is ahead, one blocking save at
+/// a time. After a save it waits [`SAVE_EVERY`], after a failure 1, 2, 4 ... 30 s, before
+/// saving the latest image again; a stop cuts either wait short.
 async fn write(
     inner: Arc<Inner>,
     store: Arc<dyn Store>,
@@ -341,7 +367,7 @@ async fn write(
     let stopping = |stopped: &watch::Receiver<bool>| *stopped.borrow() || stopped.has_changed().is_err();
     let mut delay = FIRST_RETRY;
     loop {
-        let Some(snapshot) = inner.pending() else {
+        let Some((revision, image)) = inner.pending() else {
             if stopping(&stopped) {
                 return Ok(());
             }
@@ -353,13 +379,19 @@ async fn write(
         };
         let saver = store.clone();
         // Not cancellable once started: shutdown awaits it.
-        let saved = tokio::task::spawn_blocking(move || saver.save(&snapshot).map(|()| snapshot))
+        let saved = tokio::task::spawn_blocking(move || saver.save(&image))
             .await
             .unwrap_or_else(|error| Err(io::Error::other(error)));
         match saved {
-            Ok(snapshot) => {
-                inner.saved(&snapshot);
+            Ok(()) => {
+                inner.saved(revision);
                 delay = FIRST_RETRY;
+                if !stopping(&stopped) {
+                    tokio::select! {
+                        () = clock.sleep(SAVE_EVERY) => {}
+                        _ = stopped.changed() => {}
+                    }
+                }
             }
             Err(error) => {
                 inner.faulted(&error);
@@ -376,121 +408,106 @@ async fn write(
     }
 }
 
-/// Offline `quota init`: creates `record` with `tokens`, saved before returning. An existing
-/// record is `AlreadyExists`; an image that does not load is never replaced.
-pub fn initialize(store: &dyn Store, record: &str, tokens: u64) -> io::Result<()> {
-    save_change(store, record, |current| {
-        if current.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("quota record {record} already exists"),
-            ));
-        }
-        Ok(tokens)
-    })
-}
-
-/// An explicit change to an initialized offline quota record.
-#[derive(Clone, Copy)]
-pub enum Update {
-    TopUp(u64),
-    Reset(u64),
-}
-
-/// Changes an existing balance while the caller owns the store, saving before returning.
-pub fn update(store: &dyn Store, record: &str, update: Update) -> io::Result<()> {
-    save_change(store, record, |current| {
-        let current = current.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("quota record {record} is not initialized"),
-            )
-        })?;
-        match update {
-            Update::TopUp(tokens) => current
-                .checked_add(tokens)
-                .ok_or_else(|| io::Error::other("quota balance exhausted; top-up would overflow")),
-            Update::Reset(tokens) => Ok(tokens),
-        }
-    })
-}
-
-fn save_change(
-    store: &dyn Store,
-    record: &str,
-    balance: impl FnOnce(Option<u64>) -> io::Result<u64>,
-) -> io::Result<()> {
-    let mut state = State::restore(store.load()?)?;
-    let remaining = balance(state.records.get(record).copied())?;
-    state.live = state
-        .live
-        .checked_add(1)
-        .ok_or_else(|| io::Error::other(REVISION_EXHAUSTED))?;
-    state.records.insert(record.to_owned(), remaining);
-    store.save(&state.snapshot())
-}
-
 impl Quota {
-    /// Early admission for an enabled control-key record. Each attempt's scope comes from
-    /// [`Admission::scope`].
-    pub fn admit(&self, record: &str) -> Result<Admission, Refusal> {
-        let state = self.inner.lock();
-        // At revision u64::MAX no debit can be recorded, so nothing is admitted to incur one.
-        if state.fault.is_some() || state.live == u64::MAX {
-            return Err(Refusal::StorageUnavailable);
-        }
-        match state.records.get(record) {
-            None => Err(Refusal::NotInitialized),
-            Some(0) => Err(Refusal::Exhausted),
-            Some(_) => Ok(Admission {
-                record: record.to_owned(),
-            }),
-        }
-    }
-
-    /// Deducts the scope's last observed usage from memory, once, saturating at zero, and
-    /// wakes the writer. Does not wait for any save. Admission is never revoked by it.
-    pub fn settle(&self, scope: &mut Scope) -> Result<Settlement, SettleError> {
-        if scope.settled {
-            return Err(SettleError::AlreadySettled);
-        }
-        let charge = Charge::of(scope.usage);
+    /// Installs the limits in force. A key keeps its count while its limit has the same kind of
+    /// period; a new limit, or one with another period, starts at zero, and the count of a key
+    /// without one goes away.
+    pub fn configure(&self, limits: impl IntoIterator<Item = (String, Limit)>) {
+        let today = self.inner.clock.today();
         let mut state = self.inner.lock();
-        let current = state.records.get(&scope.record).copied();
-        let remaining = current.map_or(0, |balance| balance.saturating_sub(charge.tokens()));
-        let changed = current.is_some_and(|balance| balance != remaining);
-        // The revision must advance before anything changes; at u64::MAX nothing does.
-        let live = if changed {
-            match state.live.checked_add(1) {
-                Some(next) => next,
+        let before = state.image();
+        let mut held = std::mem::take(&mut state.records);
+        let known = std::mem::take(&mut state.limits);
+        for (id, limit) in limits {
+            let serial = match known.get(&id) {
+                Some(known) => known.serial,
                 None => {
-                    state.exhausted = true;
-                    state.fault = Some(REVISION_EXHAUSTED.to_owned());
-                    return Err(SettleError::RevisionExhausted);
+                    state.serials += 1;
+                    state.serials
                 }
-            }
-        } else {
-            state.live
-        };
-        if let Some(balance) = state.records.get_mut(&scope.record) {
-            *balance = remaining;
+            };
+            let record = (held.remove(&id))
+                .filter(|record| record.reset == limit.reset)
+                .unwrap_or_else(|| Record::new(limit.reset, today));
+            state.records.insert(id.clone(), record);
+            let tokens = limit.tokens;
+            state.limits.insert(id, Counted { tokens, serial });
         }
-        state.live = live;
-        drop(state);
-        scope.settled = true;
-        if changed {
+        if state.image() != before {
+            state.live += 1;
+            drop(state);
             self.inner.dirty.notify_one();
         }
-        Ok(Settlement {
-            charge,
-            remaining,
-            live_revision: live,
-        })
     }
 
-    /// The current in-memory balance.
-    pub fn balance(&self, record: &str) -> Option<u64> {
-        self.inner.lock().records.get(record).copied()
+    /// Early admission of the client key `id`; `None` when it has no limit. Each attempt's
+    /// scope comes from [`Admission::scope`].
+    pub fn admit(&self, id: &str) -> Result<Option<Admission>, Refusal> {
+        let Some((standing, serial)) = self.read(id) else {
+            return Ok(None);
+        };
+        if self.fault().is_some() {
+            return Err(Refusal::StorageUnavailable);
+        }
+        if standing.reached() {
+            return Err(Refusal::Exhausted);
+        }
+        Ok(Some(Admission {
+            record: id.to_owned(),
+            serial,
+        }))
+    }
+
+    /// Adds the scope's last observed usage to the key's count in the period of now, once, and
+    /// wakes the writer. Does not wait for any save. Admission is never revoked by it. A key
+    /// that lost its limit meanwhile is charged nothing, also when its id has a limit again.
+    pub fn settle(&self, scope: &mut Scope) -> Result<Settlement, AlreadySettled> {
+        if std::mem::replace(&mut scope.settled, true) {
+            return Err(AlreadySettled);
+        }
+        let charge = Charge::of(scope.usage);
+        let today = self.inner.clock.today();
+        let mut state = self.inner.lock();
+        let same = (state.limits.get(&scope.record)).is_some_and(|counted| counted.serial == scope.serial);
+        let Some(record) = state.records.get_mut(&scope.record).filter(|_| same) else {
+            return Ok(Settlement {
+                charge: Charge::Reported(0),
+                used: 0,
+            });
+        };
+        record.roll(today);
+        record.used = record.used.saturating_add(charge.tokens());
+        let used = record.used;
+        if charge.tokens() > 0 {
+            state.live += 1;
+            drop(state);
+            self.inner.dirty.notify_one();
+        }
+        Ok(Settlement { charge, used })
+    }
+
+    /// Where the key `id` stands now, from memory; `None` when it has no limit.
+    pub fn standing(&self, id: &str) -> Option<Standing> {
+        self.read(id).map(|(standing, _)| standing)
+    }
+
+    /// The standing of the key `id` and the serial of its count, read together.
+    fn read(&self, id: &str) -> Option<(Standing, u64)> {
+        let today = self.inner.clock.today();
+        let mut state = self.inner.lock();
+        let Counted { tokens, serial } = *state.limits.get(id)?;
+        let record = state.records.get_mut(id)?;
+        record.roll(today);
+        let Record { used, reset, since } = *record;
+        drop(state);
+        let standing = Standing {
+            used,
+            limit: tokens,
+            resets_at: since
+                .and_then(|since| reset.next(since))
+                .map(|day| period::begins(&Local, day)),
+        };
+        Some((standing, serial))
     }
 
     /// The live and saved revisions.
@@ -516,7 +533,7 @@ impl Writer {
             })
         });
         finished?;
-        // A debit after the writer's last save is not durable either.
+        // A charge after the writer's last save is not durable either.
         self.inner.unsaved().map_or(Ok(()), Err)
     }
 }

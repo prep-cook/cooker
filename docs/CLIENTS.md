@@ -370,7 +370,7 @@ xAI keeps a completed result for 24 hours and releases it once. Cooker never ret
 
 A client that closes its connection stops the request. What happens to the upstream request depends on the client key:
 
-- A key with a quota (`access.control-keys`): cooker reads the upstream on for at most 30 seconds, because many upstreams report usage only at the end. It stops as soon as the answer is complete and charges the reported usage. After 30 seconds it closes the upstream request and charges the usage reported so far, which may be nothing.
+- A key with a [limit](CONFIGURATION.md#limits-of-a-client-key): cooker reads the upstream on for at most 30 seconds, because many upstreams report usage only at the end. It stops as soon as the answer is complete and charges the reported usage. After 30 seconds it closes the upstream request and charges the usage reported so far, which may be nothing.
 - Any other key, or no key: cooker closes the upstream request at once.
 
 A request that was not sent upstream yet is not sent. A token count, which has no usage to charge, and the question a model router asks its judge stop at once for every key.

@@ -72,13 +72,7 @@ fn route(retry_round: usize) -> select::RouteMatch {
 }
 
 fn with_routing(routing: &str) -> Arc<Config> {
-    Arc::new(
-        Config::parse(&CONFIG.replace(
-            "quota: {directory: /q}\n",
-            &format!("quota: {{directory: /q}}\n{routing}"),
-        ))
-        .unwrap(),
-    )
+    Arc::new(Config::parse(&format!("{CONFIG}{routing}")).unwrap())
 }
 
 fn pick(

@@ -86,11 +86,12 @@ fn binary_scalars_decode_like_go() {
         };
         let doc = &config.document;
         let text = |v: Option<&serde_yaml_ng::Value>| v.and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+        let keys: Vec<_> = config.client_keys.iter().map(|k| &k.key).collect();
         let got = serde_json::json!({
             "secret_key": config.management.secret_key,
             "proxy_url": text(doc.get("requests").and_then(|r| r.get("proxy-url"))),
             "port": config.port,
-            "api_keys": (!config.api_keys.is_empty()).then_some(&config.api_keys),
+            "api_keys": (!keys.is_empty()).then_some(&keys),
         });
         for field in ["secret_key", "proxy_url", "port", "api_keys"] {
             if got[field] != case[field] {

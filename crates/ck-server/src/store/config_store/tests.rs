@@ -5,6 +5,7 @@ use serde_json::json;
 
 mod database;
 mod encoding;
+mod key_usage;
 mod masking;
 mod operation_resources;
 mod ordered;
@@ -216,7 +217,8 @@ fn moves_reorder_list_entries() {
         if_rev: None,
     };
     let done = store.commit(&[mv], "t", "", false).unwrap();
-    assert_eq!(done.config.api_keys, ["ck-c", "ck-a", "ck-b"]);
+    let keys: Vec<_> = done.config.client_keys.iter().map(|k| k.key.as_str()).collect();
+    assert_eq!(keys, ["ck-c", "ck-a", "ck-b"]);
 }
 
 #[test]

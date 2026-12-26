@@ -5,14 +5,13 @@
 //!    [`View::requires_key`] and [`View::resolve`] turn a presented key value into a
 //!    [`KeyRecord`] (the 401 cases stay in the access boundary, which knows headers).
 //! 2. [`DataControl::admit`] claims a [`RequestId`] and runs early admission before any body
-//!    byte is read: an enabled control-key record needs a balance above zero, no storage
-//!    fault and an initialized record ([`Refusal`]); legacy keys are admitted as before. The
-//!    admission is checked here only.
+//!    byte is read: a client key with a limit needs a count below it and no storage fault
+//!    ([`Refusal`]); any other is admitted. The admission is checked here only.
 //! 3. The flow matches the route ([`select::RouteMatch`]), builds the candidates and picks
 //!    one through [`DataControl::selector`].
 //! 4. [`DataControl::attempt`] binds attempt `#n` to its target and output and issues its
 //!    opaque [`Completion`], whose scope the request's admission mints without a second
-//!    balance or storage check.
+//!    limit or storage check.
 //! 5. After the producer ended and the attempt's service-owned finalizer read the last usage
 //!    snapshot, [`DataControl::complete`] settles it in memory, once, without waiting for any
 //!    save, and returns the [`Outcome`] with a hold of the request. The finalizer then
@@ -28,9 +27,10 @@ use std::sync::Arc;
 
 use std::sync::{Mutex, PoisonError, RwLock};
 
-use ck_config::{Config, UpstreamTimeouts};
+use chrono::{DateTime, Utc};
+use ck_config::{ClientKey, Config, UpstreamTimeouts};
 use ck_quota::upstream::Upstream;
-use ck_quota::{Admission, Charge, Quota, Refusal, Revisions, Scope, SettleError, Settlement, Usage};
+use ck_quota::{Admission, AlreadySettled, Charge, Limit, Quota, Refusal, Reset, Revisions, Scope, Settlement, Usage};
 
 pub mod continuation;
 pub mod lcp;
@@ -51,29 +51,39 @@ pub struct DataControl {
 }
 
 /// One immutable configuration version: the config and the key map built from its
-/// `access` lists. A request resolves its key and reads its config from the view it took,
+/// `access.api-keys`. A request resolves its key and reads its config from the view it took,
 /// so a later [`DataControl::configure`] never changes a request already running.
 pub struct View {
     config: Arc<Config>,
-    keys: HashMap<Box<[u8]>, Slot>,
-}
-
-#[derive(Clone, Copy)]
-enum Slot {
-    Legacy,
-    /// Index into `access.control-keys`.
-    Control(usize),
+    /// Indexes into the config's client keys, by key value.
+    keys: HashMap<Box<[u8]>, usize>,
 }
 
 /// The data-control record a presented key selects. A key is a record, not an identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyRecord<'a> {
-    /// No key list is configured: anyone may call, without quota.
+    /// No client key is configured: anyone may call.
     Open,
-    /// An `access.api-keys` key: original admission, no quota.
-    Legacy,
-    /// An `access.control-keys` key, by its record reference.
-    Control(&'a str),
+    /// A client key, by the id of its resource.
+    Key(&'a str),
+}
+
+impl<'a> KeyRecord<'a> {
+    /// The id of the client key; `None` for open access.
+    pub fn id(self) -> Option<&'a str> {
+        match self {
+            KeyRecord::Open => None,
+            KeyRecord::Key(id) => Some(id),
+        }
+    }
+}
+
+/// Why a presented key value opens nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Denied {
+    Unknown,
+    Disabled,
+    Expired,
 }
 
 /// Why a request was refused before any body byte was read.
@@ -81,7 +91,7 @@ pub enum KeyRecord<'a> {
 pub enum Refused {
     /// No request ID is free.
     Busy(IdsExhausted),
-    /// Quota admission refused the control-key record. The request's hold is kept so the
+    /// Quota admission refused the client key. The request's hold is kept so the
     /// refusal can be logged under its ID; dropping it returns the ID.
     Quota { request: RequestHold, reason: Refusal },
 }
@@ -90,8 +100,10 @@ pub enum Refused {
 #[derive(Debug)]
 pub struct RequestContext {
     request: RequestHold,
-    /// The early admission of a control-key record: every attempt mints its own scope from
-    /// it without a second balance or storage check.
+    /// The id of the client key; `None` for open access.
+    key: Option<String>,
+    /// The early admission of a key with a limit: every attempt mints its own scope from it
+    /// without a second limit or storage check.
     admission: Option<Admission>,
     /// The client request body, once its stream exists. The session and LCP keys the
     /// attempts select with are the request's [`select::Routed`].
@@ -171,27 +183,19 @@ pub struct Completion {
 pub struct Outcome {
     /// The request's hold, released when this outcome drops (after logging).
     pub request: RequestHold,
-    /// The control-key record reference; `None` for legacy and open access.
-    pub record: Option<String>,
-    /// What the last usage snapshot charges. Only control-key records deduct it.
+    /// What the last usage snapshot charges. Only a key with a limit counts it.
     pub charge: Charge,
-    /// The in-memory settlement of a control-key record; `None` when nothing has quota.
-    pub settlement: Option<Result<Settlement, SettleError>>,
+    /// The in-memory settlement of a key with a limit; `None` without one.
+    pub settlement: Option<Result<Settlement, AlreadySettled>>,
     /// The quota revisions right after settling; the saved one may lag.
     pub revisions: Revisions,
 }
 
 impl View {
     fn new(config: Arc<Config>) -> View {
-        let access = config.access();
-        let mut keys = HashMap::with_capacity(access.api_keys.len() + access.control_keys.len());
-        for key in &access.api_keys {
-            keys.insert(key.as_bytes().into(), Slot::Legacy);
-        }
-        // ck-config refuses a key value in both lists, so nothing is overwritten here.
-        for (index, key) in access.control_keys.iter().enumerate() {
-            keys.insert(key.key.as_bytes().into(), Slot::Control(index));
-        }
+        let keys = (config.client_keys.iter().enumerate())
+            .map(|(index, key)| (key.key.as_bytes().into(), index))
+            .collect();
         View { config, keys }
     }
 
@@ -199,22 +203,56 @@ impl View {
         &self.config
     }
 
-    /// Whether a key must be presented: false only when both key lists are empty.
+    /// Whether a key must be presented: false only when no client key is configured.
     pub fn requires_key(&self) -> bool {
         !self.config.open_access()
     }
 
-    /// The record a presented key value selects; `None` for an unknown value. With
-    /// [`View::requires_key`] false every caller is [`KeyRecord::Open`].
-    pub fn resolve(&self, value: &[u8]) -> Option<KeyRecord<'_>> {
-        if !self.requires_key() {
-            return Some(KeyRecord::Open);
-        }
-        Some(match *self.keys.get(value)? {
-            Slot::Legacy => KeyRecord::Legacy,
-            Slot::Control(index) => KeyRecord::Control(&self.config.control_keys[index].reference),
-        })
+    /// The record a presented key value opens now. With [`View::requires_key`] false every
+    /// caller is [`KeyRecord::Open`]; a key that is off or past its time never is.
+    pub fn resolve(&self, value: &[u8]) -> Result<KeyRecord<'_>, Denied> {
+        self.resolve_at(value, Utc::now())
     }
+
+    fn resolve_at(&self, value: &[u8], now: DateTime<Utc>) -> Result<KeyRecord<'_>, Denied> {
+        if !self.requires_key() {
+            return Ok(KeyRecord::Open);
+        }
+        let key = self.key(value).ok_or(Denied::Unknown)?;
+        match denied(key, now) {
+            Some(denied) => Err(denied),
+            None => Ok(KeyRecord::Key(&key.id)),
+        }
+    }
+
+    /// The client key with this value, whether or not it opens anything.
+    pub fn key(&self, value: &[u8]) -> Option<&ClientKey> {
+        Some(&self.config.client_keys[*self.keys.get(value)?])
+    }
+}
+
+/// Why `key` opens nothing at `now`: `Disabled` before `Expired`, from the instant of its
+/// expiry on.
+pub fn denied(key: &ClientKey, now: DateTime<Utc>) -> Option<Denied> {
+    if key.disabled {
+        return Some(Denied::Disabled);
+    }
+    key.expires_at.is_some_and(|at| at <= now).then_some(Denied::Expired)
+}
+
+/// What the ledger holds the client keys of `config` to.
+fn limits(config: &Config) -> impl Iterator<Item = (String, Limit)> + '_ {
+    config.client_keys.iter().filter_map(|key| {
+        let limit = key.limit?;
+        let reset = match limit.reset {
+            ck_config::Reset::Never => Reset::Never,
+            ck_config::Reset::Day => Reset::Day,
+            ck_config::Reset::Week => Reset::Week,
+            ck_config::Reset::Month => Reset::Month,
+        };
+        let tokens = limit.tokens;
+        Some((key.id.clone(), Limit { tokens, reset }))
+    })
 }
 
 impl DataControl {
@@ -224,6 +262,7 @@ impl DataControl {
             fastrand::Rng::new(),
         ));
         let selector = select::Selector::new(config.routing().clone(), upstream);
+        quota.configure(limits(&config));
         DataControl {
             view: RwLock::new(Arc::new(View::new(config))),
             quota,
@@ -240,12 +279,9 @@ impl DataControl {
 
     /// Installs a published configuration (old `install_config_and_policy`'s config swap and
     /// `publish_policy`): the key map is rebuilt
-    /// from its `access` lists, and the selector and upstream state take its `routing` as the
+    /// from its client keys, the ledger takes their limits, and the selector and upstream state take its `routing` as the
     /// installed one. Requests already running keep the view they took, select and record
-    /// their results under that view's `routing`, and keep their admission: a control key
-    /// the new view no longer lists still settles its in-flight attempts to its own quota
-    /// record, and a ref the new view lists without a quota record is refused at admission
-    /// like any uninitialized record. The quota state is not touched.
+    /// their results under that view's `routing`, and keep their admission.
     pub fn configure(&self, config: Arc<Config>) {
         let view = Arc::new(View::new(config));
         let mut current = self.view.write().unwrap_or_else(PoisonError::into_inner);
@@ -253,21 +289,20 @@ impl DataControl {
             .upstream()
             .set_rules(select::cooling_rules(view.config.routing()));
         self.selector.configure(view.config.routing().clone());
+        self.quota.configure(limits(&view.config));
         *current = view;
     }
 
     /// Claims the request ID, then early admission: before the body is read.
     pub fn admit(&self, key: KeyRecord<'_>) -> Result<RequestContext, Refused> {
         let request = self.ids.claim().map_err(Refused::Busy)?;
-        let admission = match key {
-            KeyRecord::Open | KeyRecord::Legacy => None,
-            KeyRecord::Control(record) => match self.quota.admit(record) {
-                Ok(admission) => Some(admission),
-                Err(reason) => return Err(Refused::Quota { request, reason }),
-            },
+        let admission = match key.id().map(|id| self.quota.admit(id)).transpose() {
+            Ok(admission) => admission.flatten(),
+            Err(reason) => return Err(Refused::Quota { request, reason }),
         };
         Ok(RequestContext {
             request,
+            key: key.id().map(str::to_owned),
             admission,
             input: None,
         })
@@ -279,9 +314,9 @@ impl DataControl {
     }
 
     /// Binds attempt `number` of an admitted request to `target` and `output`, with a fresh
-    /// [`Completion`] whose scope the request's admission mints: neither the balance nor the
+    /// [`Completion`] whose scope the request's admission mints: neither the limit nor the
     /// storage state is checked again, so a fallback still runs after an earlier attempt
-    /// drained the balance or a save failed.
+    /// reached the limit or a save failed.
     pub fn attempt<T>(&self, request: &RequestContext, number: u32, target: T, output: DataRef) -> Attempt<T> {
         self.attempt_under(request, request, number, target, output)
     }
@@ -290,12 +325,13 @@ impl DataControl {
     pub fn private_exchange(&self) -> Result<RequestContext, IdsExhausted> {
         Ok(RequestContext {
             request: self.ids.claim()?,
+            key: None,
             admission: None,
             input: None,
         })
     }
 
-    /// Binds execution to one identity and explicitly derives debit authority from the admission.
+    /// Binds execution to one identity and explicitly derives what is charged from the admission.
     pub fn attempt_under<T>(
         &self,
         execution: &RequestContext,
@@ -342,31 +378,25 @@ impl DataControl {
     }
 
     /// Settles an attempt with the last cumulative usage snapshot, `None` when the upstream
-    /// reported none. Memory only: it never waits for the quota file, so the
+    /// reported none. Memory only: it never waits for the store, so the
     /// client's completion gate may open as soon as it returns.
     pub fn complete(&self, completion: Completion, usage: Option<Usage>) -> Outcome {
         let Completion { request, scope } = completion;
-        let (record, charge, settlement) = match scope {
-            None => (None, Charge::of(usage), None),
-            Some(mut scope) => {
-                if let Some(usage) = usage {
-                    scope.observe(usage);
-                }
-                let settlement = self.quota.settle(&mut scope);
-                let charge = settlement.map_or_else(|_| Charge::of(usage), |s| s.charge);
-                (Some(scope.record().to_owned()), charge, Some(settlement))
+        let settlement = scope.map(|mut scope| {
+            if let Some(usage) = usage {
+                scope.observe(usage);
             }
-        };
+            self.quota.settle(&mut scope)
+        });
         Outcome {
             request,
-            record,
-            charge,
+            charge: Charge::of(usage),
             settlement,
             revisions: self.quota.revisions(),
         }
     }
 
-    /// The quota state, for balances and revisions in logs and tests.
+    /// The quota state, for counts and revisions.
     pub fn quota(&self) -> &Quota {
         &self.quota
     }
@@ -391,9 +421,14 @@ impl RequestContext {
         &self.request
     }
 
-    /// The control-key record reference; `None` for legacy and open access.
+    /// The id of the client key; `None` for open access.
     pub fn record(&self) -> Option<&str> {
-        self.admission.as_ref().map(Admission::record)
+        self.key.as_deref()
+    }
+
+    /// Whether what the request uses counts towards a limit.
+    pub fn limited(&self) -> bool {
+        self.admission.is_some()
     }
 }
 

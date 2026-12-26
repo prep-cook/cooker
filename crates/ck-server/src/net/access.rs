@@ -1,13 +1,12 @@
-// `authenticate` asks data control whether a value is a configured key (`access.api-keys` or
-// `access.control-keys`, which `DataControl::resolve` maps to its record). Authentication and
-// routing use the same request snapshot.
+// `authenticate` asks data control whether a value is a client key that is on and not past its
+// time. Authentication and routing use the same request snapshot.
 //! Client-key auth, matching CLIProxyAPI's config access provider
 //! (internal/access/config_access/provider.go, sdk/access/manager.go).
 //!
 //! Candidates, in order: `Authorization` (bearer token or the raw value), `X-Goog-Api-Key`,
 //! `X-Api-Key`, then the first `key` and `auth_token` query values. Comparison is on raw
-//! bytes, like Go strings. With no keys configured the provider is unregistered and
-//! access is open.
+//! bytes, like Go strings. The first candidate that is a configured key decides, also when that
+//! key is disabled or expired. With no keys configured access is open.
 
 use std::sync::Arc;
 
@@ -15,6 +14,7 @@ use axum::extract::{Request, State};
 use axum::http::HeaderMap;
 use axum::middleware::Next;
 use axum::response::Response;
+use ck_data_control::Denied;
 use ck_provider::exec::Caller;
 
 use crate::runtime::state::Runtime;
@@ -42,8 +42,8 @@ pub(crate) fn client_caller(
     headers: &HeaderMap,
     query: &str,
 ) -> Result<Caller, &'static str> {
-    let known = |value: &[u8]| view.resolve(value).is_some();
-    let keys: Option<KeyCheck<'_>> = view.requires_key().then_some(&known);
+    let check = |value: &[u8]| view.resolve(value).map(|_| ());
+    let keys: Option<KeyCheck<'_>> = view.requires_key().then_some(&check);
     let caller = authenticate(keys, headers, query)?;
     Ok(if keys.is_none() {
         caller
@@ -55,17 +55,26 @@ pub(crate) fn client_caller(
     })
 }
 
-/// Whether a presented value is one of the configured client keys.
-pub(crate) type KeyCheck<'a> = &'a dyn Fn(&[u8]) -> bool;
+/// Whether a presented value is a client key that opens the server.
+pub(crate) type KeyCheck<'a> = &'a dyn Fn(&[u8]) -> Result<(), Denied>;
 
-/// `keys` is `None` when no client key is configured (access is open), else whether a
-/// presented value is one of them.
+/// The 401 message of a value that opens nothing.
+pub(crate) fn refusal(denied: Denied) -> &'static str {
+    match denied {
+        Denied::Unknown => "Invalid API key",
+        Denied::Disabled => "API key is disabled",
+        Denied::Expired => "API key has expired",
+    }
+}
+
+/// `keys` is `None` when no client key is configured (access is open), else the check of a
+/// presented value.
 pub(crate) fn authenticate(
     keys: Option<KeyCheck<'_>>,
     headers: &HeaderMap,
     query: &str,
 ) -> Result<Caller, &'static str> {
-    let Some(known) = keys else {
+    let Some(check) = keys else {
         return Ok(Caller {
             principal: String::new(),
             source: "",
@@ -88,18 +97,24 @@ pub(crate) fn authenticate(
     if authorization.is_empty() && candidates[1..].iter().all(|(v, _)| v.is_empty()) {
         return Err("Missing API key");
     }
-    candidates
-        .into_iter()
-        .filter(|(value, _)| !value.is_empty())
-        .find_map(|(value, source)| {
-            let principal = std::str::from_utf8(value).ok().filter(|_| known(value))?;
-            Some(Caller {
-                principal: principal.to_owned(),
-                source,
-                provider: String::new(),
-            })
-        })
-        .ok_or("Invalid API key")
+    for (value, source) in candidates.into_iter().filter(|(value, _)| !value.is_empty()) {
+        // A configured key is text.
+        let Ok(principal) = std::str::from_utf8(value) else {
+            continue;
+        };
+        match check(value) {
+            Err(Denied::Unknown) => {}
+            Err(denied) => return Err(refusal(denied)),
+            Ok(()) => {
+                return Ok(Caller {
+                    principal: principal.to_owned(),
+                    source,
+                    provider: String::new(),
+                });
+            }
+        }
+    }
+    Err(refusal(Denied::Unknown))
 }
 
 /// Go's extractBearerToken: "Bearer x" yields "x"; anything else is used verbatim.
@@ -200,8 +215,11 @@ mod tests {
         for (k, v) in headers {
             map.insert(*k, v.parse().unwrap());
         }
-        let known = |value: &[u8]| keys.iter().any(|k| k.as_bytes() == value);
-        let keys: Option<KeyCheck<'_>> = (!keys.is_empty()).then_some(&known);
+        let check = |value: &[u8]| {
+            let known = keys.iter().any(|k| k.as_bytes() == value);
+            known.then_some(()).ok_or(Denied::Unknown)
+        };
+        let keys: Option<KeyCheck<'_>> = (!keys.is_empty()).then_some(&check);
         authenticate(keys, &map, query)
     }
 
@@ -285,6 +303,65 @@ mod tests {
         let caller = auth("", &[("x-api-key", "nope"), ("x-goog-api-key", "good")]).unwrap();
         assert_eq!((caller.principal.as_str(), caller.source), ("good", "x-goog-api-key"));
         assert_eq!(auth_with(&[], "", &[]).unwrap().principal, "", "no keys means open");
+    }
+
+    /// Every place a client can send its key in.
+    fn places(key: &str) -> [(HeaderMap, String); 5] {
+        let header = |name: &'static str, value: String| {
+            let headers = HeaderMap::from_iter([(name.parse().unwrap(), value.parse().unwrap())]);
+            (headers, String::new())
+        };
+        [
+            header("authorization", format!("Bearer {key}")),
+            header("x-goog-api-key", key.to_owned()),
+            header("x-api-key", key.to_owned()),
+            (HeaderMap::new(), format!("key={key}")),
+            (HeaderMap::new(), format!("auth_token={key}")),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_disabled_or_expired_key_is_refused_wherever_it_is_sent() {
+        let rt = crate::testing::runtime(
+            "access:\n  api-keys:\n    - {key: fake-off, disabled: true, expires-at: '2020-01-01T00:00:00Z'}\n    \
+             - {key: fake-old, expires-at: '2020-01-01T00:00:00Z'}\n    \
+             - {key: fake-good, disabled: false, expires-at: '2999-01-01T00:00:00Z'}\n",
+        )
+        .await;
+        let view = rt.routing_snapshot().view;
+        for (key, answer) in [
+            ("fake-good", None),
+            ("fake-off", Some("API key is disabled")),
+            ("fake-old", Some("API key has expired")),
+            ("fake-other", Some("Invalid API key")),
+        ] {
+            for (headers, query) in places(key) {
+                let caller = client_caller(&view, &headers, &query);
+                assert_eq!(caller.err(), answer, "{key} {headers:?} {query}");
+            }
+        }
+        // The key that was found first decides; a good one in a later place does not help it.
+        let (headers, _) = &places("fake-off")[0];
+        assert_eq!(
+            client_caller(&view, headers, "key=fake-good").err(),
+            Some("API key is disabled")
+        );
+        let (headers, _) = &places("fake-other")[0];
+        assert!(client_caller(&view, headers, "key=fake-good").is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_server_whose_keys_are_all_off_is_not_open() {
+        for keys in [
+            "{key: fake-off, disabled: true}",
+            "{key: fake-old, expires-at: '2020-01-01T00:00:00Z'}",
+        ] {
+            let rt = crate::testing::runtime(&format!("access: {{api-keys: [{keys}]}}\n")).await;
+            let view = rt.routing_snapshot().view;
+            let answer = |headers: &HeaderMap| client_caller(&view, headers, "").err();
+            assert_eq!(answer(&HeaderMap::new()), Some("Missing API key"));
+            assert_eq!(answer(&places("fake-other")[0].0), Some("Invalid API key"));
+        }
     }
 
     /// Two known keys in different candidates select the earlier candidate's

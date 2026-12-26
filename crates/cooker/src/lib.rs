@@ -1,25 +1,20 @@
-//! The assembly layer: reads the config file, adapts ck-utils' [`JsonFile`]
-//! to ck-quota's [`Store`], builds data control and the HTTP boundary (ck-server), and owns
-//! the start and shutdown order: listener stop, in-flight finalizers ([`serve`]), then the
-//! quota writer ([`Assembly::shutdown`]).
+//! The assembly layer: reads the config, builds data control and the HTTP boundary (ck-server),
+//! and owns the start and shutdown order: listener stop, in-flight finalizers ([`serve`]), then
+//! the quota writer ([`Assembly::shutdown`]).
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use ck_config::Config;
 use ck_data_control::{DataControl, RequestIds};
-use ck_quota::{Snapshot, Store, TokioClock, Unsaved, Writer};
+use ck_quota::{Store, TokioClock, Unsaved, Writer};
 use ck_server::store::config_store::ConfigStore;
 use ck_server::store::credential_store::CredentialDb;
-use ck_utils::{AlreadyOwned, JsonFile};
 
 pub mod discovery;
-
-/// The quota image's file name inside `quota.directory`; its lock is `quota.json.lock`.
-pub const QUOTA_FILE: &str = "quota.json";
 
 /// Test seam of the e2e suite (crates/cooker/tests/slice_chat.rs): while the file this
 /// variable names exists, the quota writer does not start a save; a running save finishes.
@@ -72,8 +67,7 @@ pub enum FirstImport {
 }
 
 /// Opens the one config authority and imports YAML only before its first revision.
-/// A required import that is missing fails before a new database file is created
-/// A relative `quota.directory` resolves against the config file's directory.
+/// A required import that is missing fails before a new database file is created.
 pub fn load_config(db: &Path, config_file: &Path, first: FirstImport) -> anyhow::Result<(Arc<ConfigStore>, Config)> {
     let cloud = matches!(first, FirstImport::Cloud);
     let default_config = || format!("server:\n  port: {}\n", ck_config::DEFAULT_PORT);
@@ -109,134 +103,28 @@ pub fn load_config(db: &Path, config_file: &Path, first: FirstImport) -> anyhow:
     let loaded = store
         .load()
         .map_err(|e| anyhow::anyhow!("load config database {}: {e}", db.display()))?;
-    Ok((store, beside(loaded.config, config_file)))
+    Ok((store, loaded.config))
 }
 
-/// ck-config keeps `quota.directory` as written; a relative one is beside the config file.
-fn beside(mut config: Config, config_file: &Path) -> Config {
-    let dir = std::path::absolute(config_file)
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."));
-    if let Some(directory) = config.quota_directory.as_mut()
-        && directory.is_relative()
-    {
-        *directory = dir.join(&*directory);
-    }
-    config
+/// Holds every save while the file `gate` exists ([`SAVE_GATE_ENV`]).
+#[cfg(debug_assertions)]
+struct Gated {
+    store: Arc<ConfigStore>,
+    gate: PathBuf,
 }
 
-/// `<quota.directory>/quota.json` owned through `quota.json.lock` for this value's lifetime.
-pub struct QuotaFile {
-    file: JsonFile,
-    #[cfg(debug_assertions)]
-    gate: Option<PathBuf>,
-}
-
-impl QuotaFile {
-    /// Takes the lock without waiting: another owner is an error that names the directory.
-    pub fn open(directory: &Path) -> anyhow::Result<QuotaFile> {
-        let file = JsonFile::open(directory, QUOTA_FILE).map_err(|error| {
-            if error.get_ref().is_some_and(|inner| inner.is::<AlreadyOwned>()) {
-                anyhow::anyhow!(
-                    "quota directory {} is owned by another cooker process (is the service running?)",
-                    directory.display()
-                )
-            } else {
-                anyhow::Error::new(error).context(format!("open quota directory {}", directory.display()))
-            }
-        })?;
-        Ok(QuotaFile {
-            file,
-            #[cfg(debug_assertions)]
-            gate: None,
-        })
+#[cfg(debug_assertions)]
+impl Store for Gated {
+    fn load(&self) -> io::Result<ck_quota::Image> {
+        Store::load(&*self.store)
     }
 
-    /// Holds every save while `gate` exists ([`SAVE_GATE_ENV`]).
-    #[cfg(debug_assertions)]
-    pub fn with_save_gate(mut self, gate: Option<PathBuf>) -> QuotaFile {
-        self.gate = gate;
-        self
-    }
-
-    pub fn path(&self) -> &Path {
-        self.file.path()
-    }
-}
-
-impl Store for QuotaFile {
-    fn load(&self) -> io::Result<Option<Snapshot>> {
-        self.file.load()
-    }
-
-    fn save(&self, snapshot: &Snapshot) -> io::Result<()> {
-        #[cfg(debug_assertions)]
-        if let Some(gate) = &self.gate {
-            while gate.try_exists().unwrap_or(false) {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
+    fn save(&self, image: &ck_quota::Image) -> io::Result<()> {
+        while self.gate.try_exists().unwrap_or(false) {
+            std::thread::sleep(Duration::from_millis(10));
         }
-        self.file.save(snapshot)
+        Store::save(&*self.store, image)
     }
-}
-
-/// The store without `quota.directory`: there are no control keys, so nothing is ever
-/// debited and nothing saved.
-struct NoQuota;
-
-impl Store for NoQuota {
-    fn load(&self) -> io::Result<Option<Snapshot>> {
-        Ok(None)
-    }
-
-    fn save(&self, _: &Snapshot) -> io::Result<()> {
-        Err(io::Error::other("no quota.directory is configured"))
-    }
-}
-
-/// Creates the quota record while the caller owns the configuration returned by [`load_config`].
-pub fn quota_init(config: &Config, reference: &str, tokens: u64) -> anyhow::Result<PathBuf> {
-    let file = open_quota_record(config, reference)?;
-    ck_quota::initialize(&file, reference, tokens).map_err(|error| match error.kind() {
-        io::ErrorKind::AlreadyExists => anyhow::anyhow!(
-            "quota record {reference} already exists in {}; use quota top-up or quota reset",
-            file.path().display()
-        ),
-        _ => anyhow::Error::new(error).context(format!("initialize {}", file.path().display())),
-    })?;
-    Ok(file.path().to_owned())
-}
-
-/// Changes an initialized record with both the config and quota files owned until the save completes.
-pub fn quota_update(
-    db: &Path,
-    config_file: &Path,
-    reference: &str,
-    update: ck_quota::Update,
-) -> anyhow::Result<PathBuf> {
-    // The service can own its startup quota path even after publishing a different path.
-    let store = ConfigStore::open_existing(db).with_context(|| format!("own config database {}", db.display()))?;
-    let loaded = store
-        .load()
-        .map_err(|e| anyhow::anyhow!("load config database {}: {e}", db.display()))?;
-    let config = beside(loaded.config, config_file);
-    let file = open_quota_record(&config, reference)?;
-    ck_quota::update(&file, reference, update).with_context(|| format!("update {}", file.path().display()))?;
-    Ok(file.path().to_owned())
-}
-
-fn open_quota_record(config: &Config, reference: &str) -> anyhow::Result<QuotaFile> {
-    if !config
-        .access()
-        .control_keys
-        .iter()
-        .any(|key| key.reference == reference)
-    {
-        bail!("{reference} is not a ref in access.control-keys");
-    }
-    let directory = config.quota_directory().context("quota.directory is not configured")?;
-    QuotaFile::open(directory)
 }
 
 /// The assembled modules of a running service.
@@ -245,30 +133,29 @@ pub struct Assembly {
     writer: Writer,
 }
 
-/// Takes the quota lock, loads the last saved image (refusing a corrupt or unknown one),
-/// starts the single writer and builds data control. Call inside a Tokio runtime.
-pub async fn assemble(config: Arc<Config>) -> anyhow::Result<Assembly> {
-    let store: Arc<dyn Store> = match config.quota_directory() {
-        Some(directory) => Arc::new(QuotaFile::open(directory)?),
-        None => Arc::new(NoQuota),
-    };
+/// Loads what the client keys used (refusing records it cannot read), starts the single writer
+/// and builds data control. Call inside a Tokio runtime.
+pub async fn assemble(config: Arc<Config>, store: Arc<ConfigStore>) -> anyhow::Result<Assembly> {
     start(config, store).await
 }
 
 /// [`assemble`] with the e2e suite's save gate ([`SAVE_GATE_ENV`]). Debug builds only.
 #[cfg(debug_assertions)]
-pub async fn assemble_gated(config: Arc<Config>, save_gate: Option<PathBuf>) -> anyhow::Result<Assembly> {
-    let store: Arc<dyn Store> = match config.quota_directory() {
-        Some(directory) => Arc::new(QuotaFile::open(directory)?.with_save_gate(save_gate)),
-        None => Arc::new(NoQuota),
-    };
-    start(config, store).await
+pub async fn assemble_gated(
+    config: Arc<Config>,
+    store: Arc<ConfigStore>,
+    save_gate: Option<PathBuf>,
+) -> anyhow::Result<Assembly> {
+    match save_gate {
+        Some(gate) => start(config, Arc::new(Gated { store, gate })).await,
+        None => start(config, store).await,
+    }
 }
 
 async fn start(config: Arc<Config>, store: Arc<dyn Store>) -> anyhow::Result<Assembly> {
     let (quota, writer) = ck_quota::start(store, Arc::new(TokioClock))
         .await
-        .context("load the quota file")?;
+        .context("load the usage of the client keys")?;
     let control = Arc::new(DataControl::new(
         config,
         quota,
@@ -279,9 +166,9 @@ async fn start(config: Arc<Config>, store: Arc<dyn Store>) -> anyhow::Result<Ass
 
 impl Assembly {
     /// The last step of shutdown, after admission stopped and in-flight work settled: drains
-    /// the quota writer, including a running blocking save, then releases the file lock.
-    /// `Unsaved` when the latest image is not durable. The writer task owns the store, so
-    /// the lock is released only after its last save returned.
+    /// the quota writer, including a running blocking save. `Unsaved` when the latest image is
+    /// not durable. The writer task holds the store, so the database is given up only after its
+    /// last save returned.
     pub async fn shutdown(self) -> Result<(), Unsaved> {
         self.writer.shutdown().await
     }

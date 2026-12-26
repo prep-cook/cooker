@@ -127,7 +127,7 @@ fn rounds() -> [String; 2] {
 #[test]
 fn conversation_without_session_header_binds_by_prefix() {
     let routing = "routing:\n  strategy: round-robin\n  session-affinity: true\n";
-    // A control key: both rounds reach the same target although round-robin would move on.
+    // Both rounds reach the same target although round-robin would move on.
     let (a, b) = (Mock::start(vec![]), Mock::start(vec![]));
     let service = serve(&two(routing, &a, &b), 1000);
     let mut hits = Vec::new();

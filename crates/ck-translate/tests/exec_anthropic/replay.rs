@@ -512,7 +512,7 @@ async fn settled_usage(
 }
 
 /// A later explicit 0 never erases a count the upstream reported earlier: the
-/// settlement reads every reported token, and the quota deducts them
+/// settlement reads every reported token, and the count takes them
 /// once.
 #[tokio::test]
 async fn a_later_zero_keeps_the_reported_counts_and_is_charged_once() {
@@ -546,12 +546,8 @@ async fn a_later_zero_keeps_the_reported_counts_and_is_charged_once() {
     assert_eq!(usage.total_tokens, Some(17));
 
     // ck-server's flow settles the attempt with these three numbers.
-    let store = Arc::new(Saved::default());
-    ck_quota::initialize(&*store, "demo", 100).unwrap();
-    let (quota, writer) = ck_quota::start(store.clone(), Arc::new(ck_quota::TokioClock))
-        .await
-        .unwrap();
-    let admission = quota.admit("demo").unwrap();
+    let (quota, writer) = attempt_quota::limited_to_100().await;
+    let admission = quota.admit("demo").unwrap().unwrap();
     let mut scope = admission.scope();
     scope.observe(ck_quota::Usage {
         total: usage.total_tokens,
@@ -560,23 +556,8 @@ async fn a_later_zero_keeps_the_reported_counts_and_is_charged_once() {
     });
     let settled = quota.settle(&mut scope).unwrap();
     assert_eq!(settled.charge, ck_quota::Charge::Reported(17));
-    assert_eq!(settled.remaining, 83);
-    assert_eq!(quota.settle(&mut scope), Err(ck_quota::SettleError::AlreadySettled));
-    assert_eq!(quota.balance("demo"), Some(83));
+    assert_eq!(settled.used, 17);
+    assert_eq!(quota.settle(&mut scope), Err(ck_quota::AlreadySettled));
+    assert_eq!(quota.standing("demo").unwrap().used, 17);
     writer.shutdown().await.unwrap();
-}
-
-/// An in-memory quota image.
-#[derive(Default)]
-struct Saved(Mutex<Option<ck_quota::Snapshot>>);
-
-impl ck_quota::Store for Saved {
-    fn load(&self) -> std::io::Result<Option<ck_quota::Snapshot>> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-
-    fn save(&self, snapshot: &ck_quota::Snapshot) -> std::io::Result<()> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
-    }
 }

@@ -88,7 +88,7 @@ impl Server {
         let mut config = store.load().unwrap().config;
         config.auth_dir = db.auth_dir();
         let credentials = ck_provider::credentials::from_config(&config);
-        let assembly = cooker::assemble(Arc::new(config)).await.unwrap();
+        let assembly = cooker::assemble(Arc::new(config), store.clone()).await.unwrap();
         let streams = ck_stream::Store::open(ck_stream::Config::new(dir.path().join("streams"))).unwrap();
         let runtime = Runtime::new(assembly.control.clone(), streams, credentials, db).unwrap();
         ck_server::install_registry(&runtime);

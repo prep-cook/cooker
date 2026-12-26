@@ -127,13 +127,13 @@ put("requests.upstream-timeouts", {"fields": {key: "int" for key in ["header-sec
 realtime = ["ping-interval-seconds", "read-timeout-seconds", "write-timeout-seconds", "max-sockets-per-key"]
 schema["fields"]["realtime"] = {"fields": {key: "int" for key in realtime}}
 schema["fields"].pop("home", None)
-# cooker additions: quota-limited control keys and their directory (owner decisions
-# 2026-11-18), per-route load-balancers (2026-11-19) and the native continuation switches
-# (2026-11-20). The exclude list is opaque per item: its reader refuses a non-string member
+# cooker additions: the settings of a client key, which is plain text without them,
+# per-route load-balancers (2026-11-19) and the native continuation switches (2026-11-20). The exclude list is opaque per item: its reader refuses a non-string member
 # with the item's path. `responses.ignore-client-store-false` is opaque too: a YAML boolean
 # counts and any other value reads as false.
-schema["fields"]["access"]["fields"]["control-keys"] = {"list": {"fields": {"ref": "string", "key": "string"}}}
-schema["fields"]["quota"] = {"fields": {"directory": "string"}}
+schema["fields"]["access"]["fields"]["api-keys"] = {"list": {"or": "string", "fields": {
+    "key": "string", "disabled": "bool", "expires-at": "string",
+    "limit": {"fields": {"tokens": "int", "reset": "string"}}}}}
 schema["fields"]["load-balancers"] = {"list": {"fields": {"name": "string", "targets": {"list": "string"}}}}
 schema["fields"]["responses"] = {"fields": {"native-continuation-exclude": {"list": "opaque"}, "ignore-client-store-false": "opaque"}}
 # cooker addition: Go switches only OpenAI-compatible groups off; cooker every group.

@@ -1,6 +1,5 @@
 use super::*;
-use ck_quota::{Clock, Record, Snapshot, Store};
-use std::collections::BTreeMap;
+use ck_quota::{Clock, Image, Record, Store};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -8,12 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-const CONFIG: &str = "access:\n  api-keys: [legacy-key]\n  control-keys:\n    - {ref: demo, key: demo-key}\n    - {ref: empty, key: empty-key}\n    - {ref: other, key: other-key}\nquota: {directory: /q}\napi-keys:\n  openai-compatibility:\n    - name: mock\n      base-url: http://127.0.0.1:9/v1\n      keys: [{api-key: sk-up}]\n      models: [{name: up-model, alias: fast}]\n";
+/// `key-1` has no limit, `key-2` one of 10 tokens and `key-3` one of 5.
+const CONFIG: &str = "access:\n  api-keys:\n    - plain-key\n    - {key: demo-key, limit: {tokens: 10, reset: never}}\n    - {key: full-key, limit: {tokens: 5, reset: never}}\napi-keys:\n  openai-compatibility:\n    - name: mock\n      base-url: http://127.0.0.1:9/v1\n      keys: [{api-key: sk-up}]\n      models: [{name: up-model, alias: fast}]\n";
 
 /// An in-memory image whose saves can fail or wait at a gate.
 #[derive(Default)]
 struct Memory {
-    image: Mutex<Option<Snapshot>>,
+    image: Mutex<Image>,
     fail: AtomicBool,
     closed: Mutex<bool>,
     opened: Condvar,
@@ -22,15 +22,19 @@ struct Memory {
 impl Memory {
     fn with(records: &[(&str, u64)]) -> Arc<Memory> {
         let memory = Memory::default();
-        *memory.image.lock().unwrap() = Some(Snapshot {
-            format: ck_quota::FORMAT,
-            revision: 1,
-            records: records
-                .iter()
-                .map(|&(name, remaining)| (name.to_owned(), Record { remaining }))
-                .collect::<BTreeMap<_, _>>(),
-        });
+        let record = |used| Record {
+            used,
+            reset: Reset::Never,
+            since: None,
+        };
+        *memory.image.lock().unwrap() = (records.iter())
+            .map(|&(id, used)| (id.to_owned(), record(used)))
+            .collect();
         Arc::new(memory)
+    }
+
+    fn saved_use(&self, id: &str) -> Option<u64> {
+        self.image.lock().unwrap().get(id).map(|record| record.used)
     }
 
     fn close_gate(&self) {
@@ -44,11 +48,11 @@ impl Memory {
 }
 
 impl Store for Memory {
-    fn load(&self) -> io::Result<Option<Snapshot>> {
+    fn load(&self) -> io::Result<Image> {
         Ok(self.image.lock().unwrap().clone())
     }
 
-    fn save(&self, snapshot: &Snapshot) -> io::Result<()> {
+    fn save(&self, image: &Image) -> io::Result<()> {
         let mut closed = self.closed.lock().unwrap();
         while *closed {
             closed = self.opened.wait(closed).unwrap();
@@ -56,7 +60,7 @@ impl Store for Memory {
         if self.fail.load(Ordering::SeqCst) {
             return Err(io::Error::other("injected save failure"));
         }
-        *self.image.lock().unwrap() = Some(snapshot.clone());
+        *self.image.lock().unwrap() = image.clone();
         Ok(())
     }
 }
@@ -65,6 +69,10 @@ impl Store for Memory {
 struct Instant;
 
 impl Clock for Instant {
+    fn today(&self) -> chrono::NaiveDate {
+        chrono::Local::now().date_naive()
+    }
+
     fn sleep(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         Box::pin(std::future::pending())
     }
@@ -106,70 +114,78 @@ fn refusal(result: Result<RequestContext, Refused>) -> Refusal {
     }
 }
 
-async fn wait_saved(control: &DataControl) {
-    for _ in 0..500 {
-        let revisions = control.quota().revisions();
-        if revisions.saved == revisions.live {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("never saved: {:?}", control.quota().revisions());
+fn used(control: &DataControl, id: &str) -> Option<u64> {
+    control.quota().standing(id).map(|standing| standing.used)
 }
 
 #[tokio::test]
 async fn keys_resolve_to_records_not_identities() {
-    let memory = Memory::with(&[("demo", 10)]);
-    let (control, _writer) = control(&memory).await;
-    assert!(control.view().requires_key());
-    assert_eq!(control.view().resolve(b"demo-key"), Some(KeyRecord::Control("demo")));
-    assert_eq!(control.view().resolve(b"legacy-key"), Some(KeyRecord::Legacy));
-    assert_eq!(control.view().resolve(b"demo"), None);
-    assert_eq!(control.view().resolve(b""), None);
+    let (control, _writer) = control(&Arc::default()).await;
+    let view = control.view();
+    assert!(view.requires_key());
+    assert_eq!(view.resolve(b"demo-key"), Ok(KeyRecord::Key("key-2")));
+    assert_eq!(view.resolve(b"plain-key"), Ok(KeyRecord::Key("key-1")));
+    assert_eq!(view.resolve(b"key-2"), Err(Denied::Unknown));
+    assert_eq!(view.resolve(b""), Err(Denied::Unknown));
+}
+
+async fn with_config(text: &str) -> DataControl {
+    let config = Arc::new(Config::parse(text).unwrap());
+    let (quota, _writer) = ck_quota::start(Memory::with(&[]), Arc::new(Instant)).await.unwrap();
+    DataControl::new(config, quota, RequestIds::new(4))
 }
 
 #[tokio::test]
-async fn without_key_lists_everyone_is_open() {
-    let config = Config::parse(
-        "api-keys: {openai-compatibility: [{base-url: http://u, keys: [{api-key: k}], models: [{name: m}]}]}\n",
-    )
-    .unwrap();
-    let (quota, _writer) = ck_quota::start(Memory::with(&[]), Arc::new(Instant)).await.unwrap();
-    let control = DataControl::new(Arc::new(config), quota, RequestIds::new(4));
+async fn without_client_keys_everyone_is_open() {
+    let control = with_config("").await;
     assert!(!control.view().requires_key());
-    assert_eq!(control.view().resolve(b"anything"), Some(KeyRecord::Open));
+    assert_eq!(control.view().resolve(b"anything"), Ok(KeyRecord::Open));
     assert!(control.admit(KeyRecord::Open).unwrap().record().is_none());
 }
 
-/// A zero balance is refused at admission.
+/// Neither every key off nor every key past its time opens the server.
 #[tokio::test]
-async fn admission_checks_the_balance() {
-    let memory = Memory::with(&[("demo", 10), ("empty", 0)]);
-    let (control, _writer) = control(&memory).await;
-    assert_eq!(refusal(control.admit(KeyRecord::Control("empty"))), Refusal::Exhausted);
-    let admitted = control.admit(KeyRecord::Control("demo")).unwrap();
-    assert_eq!(admitted.record(), Some("demo"));
+async fn keys_that_are_all_disabled_or_expired_do_not_open_access() {
+    let off = "{key: off, disabled: true, expires-at: 2001-01-01T00:00:00Z}";
+    let past = "{key: past, expires-at: 2001-01-01T00:00:00Z}";
+    let control = with_config(&format!("access: {{api-keys: [{off}, {past}]}}\n")).await;
+    let view = control.view();
+    assert!(view.requires_key());
+    assert_eq!(view.resolve(b"off"), Err(Denied::Disabled), "off before past its time");
+    assert_eq!(view.resolve(b"past"), Err(Denied::Expired));
+    assert_eq!(view.resolve(b"other"), Err(Denied::Unknown));
+    assert_eq!(view.resolve(b""), Err(Denied::Unknown));
 }
 
-/// A configured record that was never initialized is refused, not unlimited.
 #[tokio::test]
-async fn an_uninitialized_record_is_refused() {
-    let memory = Memory::with(&[("demo", 10)]);
-    let (control, _writer) = control(&memory).await;
-    assert_eq!(
-        refusal(control.admit(KeyRecord::Control("other"))),
-        Refusal::NotInitialized
-    );
+async fn a_key_expires_at_its_instant() {
+    let control = with_config("access: {api-keys: [{key: k, expires-at: 2027-01-31T08:00:00+08:00}]}\n").await;
+    let view = control.view();
+    let at = |now: &str| view.resolve_at(b"k", now.parse().unwrap());
+    assert_eq!(at("2027-01-30T23:59:59.999Z"), Ok(KeyRecord::Key("key-1")));
+    assert_eq!(at("2027-01-31T00:00:00Z"), Err(Denied::Expired));
+    assert_eq!(at("2027-01-31T00:00:01Z"), Err(Denied::Expired));
 }
 
-/// A storage fault pauses admission of quota records, not of legacy keys, and
+#[tokio::test]
+async fn admission_checks_the_limit() {
+    let memory = Memory::with(&[("key-2", 9), ("key-3", 5)]);
+    let (control, _writer) = control(&memory).await;
+    assert_eq!(refusal(control.admit(KeyRecord::Key("key-3"))), Refusal::Exhausted);
+    let admitted = control.admit(KeyRecord::Key("key-2")).unwrap();
+    assert_eq!((admitted.record(), admitted.limited()), (Some("key-2"), true));
+    let admitted = control.admit(KeyRecord::Key("key-1")).unwrap();
+    assert_eq!((admitted.record(), admitted.limited()), (Some("key-1"), false));
+}
+
+/// A storage fault pauses admission of keys with a limit, not of others, and
 /// a successful retry resumes it.
 #[tokio::test]
 async fn a_storage_fault_pauses_quota_admission() {
-    let memory = Memory::with(&[("demo", 10)]);
+    let memory = Memory::with(&[]);
     let (control, _writer) = control(&memory).await;
     memory.fail.store(true, Ordering::SeqCst);
-    let attempt = bind(&control, control.admit(KeyRecord::Control("demo")).unwrap());
+    let attempt = bind(&control, control.admit(KeyRecord::Key("key-2")).unwrap());
     let outcome = control.complete(attempt.completion, Some(usage(3)));
     assert_eq!(outcome.charge, Charge::Reported(3));
     for _ in 0..500 {
@@ -179,17 +195,17 @@ async fn a_storage_fault_pauses_quota_admission() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(
-        refusal(control.admit(KeyRecord::Control("demo"))),
+        refusal(control.admit(KeyRecord::Key("key-2"))),
         Refusal::StorageUnavailable
     );
-    assert!(control.admit(KeyRecord::Legacy).is_ok());
+    assert!(control.admit(KeyRecord::Key("key-1")).is_ok());
 }
 
 #[tokio::test]
 async fn a_refusal_keeps_the_request_id_until_it_is_dropped() {
-    let memory = Memory::with(&[("empty", 0)]);
+    let memory = Memory::with(&[("key-3", 5)]);
     let (control, _writer) = control(&memory).await;
-    let refused = control.admit(KeyRecord::Control("empty")).unwrap_err();
+    let refused = control.admit(KeyRecord::Key("key-3")).unwrap_err();
     assert_eq!(control.request_ids().live(), 1);
     drop(refused);
     assert_eq!(control.request_ids().live(), 0);
@@ -200,13 +216,13 @@ async fn a_full_request_id_set_refuses_admission() {
     let config = Arc::new(Config::parse(CONFIG).unwrap());
     let (quota, _writer) = ck_quota::start(Memory::with(&[]), Arc::new(Instant)).await.unwrap();
     let control = DataControl::new(config, quota, RequestIds::new(1));
-    let first = control.admit(KeyRecord::Legacy).unwrap();
+    let first = control.admit(KeyRecord::Key("key-1")).unwrap();
     assert!(matches!(
-        control.admit(KeyRecord::Legacy),
+        control.admit(KeyRecord::Key("key-1")),
         Err(Refused::Busy(IdsExhausted))
     ));
     drop(first);
-    assert!(control.admit(KeyRecord::Legacy).is_ok());
+    assert!(control.admit(KeyRecord::Key("key-1")).is_ok());
 }
 
 /// Three attempts of one request are numbered 1, 2, 3, share its
@@ -214,88 +230,83 @@ async fn a_full_request_id_set_refuses_admission() {
 /// holder is gone.
 #[tokio::test]
 async fn attempts_share_the_request_and_each_settles_its_own_scope() {
-    let memory = Memory::with(&[("demo", 10)]);
+    let memory = Memory::with(&[]);
     let (control, _writer) = control(&memory).await;
-    let request = control.admit(KeyRecord::Control("demo")).unwrap();
+    let request = control.admit(KeyRecord::Key("key-2")).unwrap();
     let id = request.id();
     let attempts: Vec<Attempt<()>> = (1..=3).map(|n| control.attempt(&request, n, (), output(n))).collect();
     drop(request);
     for (n, attempt) in attempts.iter().enumerate() {
         assert_eq!((attempt.number, attempt.request.id()), (n as u32 + 1, id));
     }
-    let mut remaining = Vec::new();
+    let mut counts = Vec::new();
     for attempt in attempts {
         assert_eq!(control.request_ids().live(), 1, "held until the last attempt is done");
         let outcome = control.complete(attempt.completion, Some(usage(3)));
-        remaining.push(outcome.settlement.unwrap().unwrap().remaining);
+        counts.push(outcome.settlement.unwrap().unwrap().used);
     }
-    assert_eq!(remaining, [7, 4, 1], "each attempt charged once");
+    assert_eq!(counts, [3, 6, 9], "each attempt charged once");
     assert_eq!(control.request_ids().live(), 0);
 }
 
 #[tokio::test]
 async fn completion_settles_the_reported_usage_once_and_releases_the_id() {
-    let memory = Memory::with(&[("demo", 10)]);
+    let memory = Memory::with(&[]);
     let (control, writer) = control(&memory).await;
-    let request = control.admit(KeyRecord::Control("demo")).unwrap();
+    let request = control.admit(KeyRecord::Key("key-2")).unwrap();
     let id = request.id();
     let attempt = bind(&control, request);
     assert_eq!((attempt.number, attempt.request.id()), (1, id));
     drop(attempt.request);
     assert_eq!(control.request_ids().live(), 1, "the completion still holds the ID");
     let outcome = control.complete(attempt.completion, Some(usage(7)));
-    assert_eq!(outcome.record.as_deref(), Some("demo"));
     assert_eq!(outcome.charge, Charge::Reported(7));
-    let settlement = outcome.settlement.unwrap().unwrap();
-    assert_eq!((settlement.remaining, settlement.live_revision), (3, 2));
-    assert_eq!(control.quota().balance("demo"), Some(3));
+    assert_eq!(outcome.settlement.unwrap().unwrap().used, 7);
+    assert_eq!(used(&control, "key-2"), Some(7));
     assert_eq!(outcome.request.id(), id);
     drop(outcome);
     assert_eq!(control.request_ids().live(), 0);
     writer.shutdown().await.unwrap();
-    assert_eq!(
-        memory.image.lock().unwrap().as_ref().unwrap().records["demo"].remaining,
-        3
-    );
+    assert_eq!(memory.saved_use("key-2"), Some(7));
 }
 
 /// No usage charges nothing and is marked unreported.
 #[tokio::test]
 async fn missing_usage_charges_zero_and_is_unreported() {
-    let memory = Memory::with(&[("demo", 10)]);
+    let memory = Memory::with(&[]);
     let (control, _writer) = control(&memory).await;
-    let attempt = bind(&control, control.admit(KeyRecord::Control("demo")).unwrap());
+    let attempt = bind(&control, control.admit(KeyRecord::Key("key-2")).unwrap());
     let outcome = control.complete(attempt.completion, None);
     assert_eq!(outcome.charge, Charge::Unreported);
     assert_eq!(outcome.settlement.unwrap().unwrap().charge, Charge::Unreported);
-    assert_eq!(control.quota().balance("demo"), Some(10));
+    assert_eq!(used(&control, "key-2"), Some(0));
     assert_eq!(
         control.quota().revisions().live,
-        1,
+        0,
         "nothing changed, so no new revision"
     );
 }
 
 #[tokio::test]
-async fn legacy_keys_are_never_charged() {
-    let memory = Memory::with(&[("demo", 10)]);
+async fn keys_without_a_limit_are_never_counted() {
+    let memory = Memory::with(&[]);
     let (control, _writer) = control(&memory).await;
-    let attempt = bind(&control, control.admit(KeyRecord::Legacy).unwrap());
+    let attempt = bind(&control, control.admit(KeyRecord::Key("key-1")).unwrap());
     let outcome = control.complete(attempt.completion, Some(usage(4)));
-    assert_eq!((outcome.record, outcome.charge), (None, Charge::Reported(4)));
+    assert_eq!(outcome.charge, Charge::Reported(4));
     assert!(outcome.settlement.is_none());
-    assert_eq!(control.quota().balance("demo"), Some(10));
-    assert_eq!(control.quota().revisions().live, 1);
+    assert_eq!(used(&control, "key-1"), None);
+    assert_eq!(control.quota().revisions().live, 0);
 }
 
 /// Completing does not wait for the save; the next admission sees the new
-/// in-memory balance while the saved revision lags, and catches up once the save runs.
+/// in-memory count while the saved revision lags, and a stop saves what is left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn completion_does_not_wait_for_a_blocked_save() {
-    let memory = Memory::with(&[("demo", 10)]);
+    let memory = Memory::with(&[]);
     let (control, writer) = control(&memory).await;
     memory.close_gate();
-    let attempt = bind(&control, control.admit(KeyRecord::Control("demo")).unwrap());
+    let attempt = bind(&control, control.admit(KeyRecord::Key("key-2")).unwrap());
     let completion = attempt.completion;
     let completed = std::thread::scope(|scope| {
         let (sent, received) = std::sync::mpsc::channel();
@@ -308,18 +319,14 @@ async fn completion_does_not_wait_for_a_blocked_save() {
         }
         completed.expect("completion waited for the save")
     });
-    assert_eq!(completed.revisions, Revisions { live: 2, saved: 1 });
-    let second = bind(&control, control.admit(KeyRecord::Control("demo")).unwrap());
+    assert_eq!(completed.revisions, Revisions { live: 1, saved: 0 });
+    let second = bind(&control, control.admit(KeyRecord::Key("key-2")).unwrap());
     let outcome = control.complete(second.completion, Some(usage(5)));
-    assert_eq!(outcome.settlement.unwrap().unwrap().remaining, 1);
+    assert_eq!(outcome.settlement.unwrap().unwrap().used, 9);
     assert!(control.quota().revisions().saved < control.quota().revisions().live);
     memory.open_gate();
-    wait_saved(&control).await;
     writer.shutdown().await.unwrap();
-    assert_eq!(
-        memory.image.lock().unwrap().as_ref().unwrap().records["demo"].remaining,
-        1
-    );
+    assert_eq!(memory.saved_use("key-2"), Some(9));
 }
 
 /// Go `nextModelPoolOffset` (conductor_models.go): per-key cursor, no advance for
@@ -347,57 +354,53 @@ async fn pool_offsets_rotate_per_key_like_go() {
     assert_eq!(control.next_pool_offset("d", 3), 1);
 }
 
-/// `CONFIG` without the `demo` control key and with a new `fresh` one.
-const SWAPPED: &str = "access:\n  api-keys: [legacy-key]\n  control-keys:\n    - {ref: empty, key: empty-key}\n    - {ref: other, key: other-key}\n    - {ref: fresh, key: fresh-key}\nquota: {directory: /q}\napi-keys:\n  openai-compatibility:\n    - name: mock\n      base-url: http://127.0.0.1:9/v1\n      keys: [{api-key: sk-up}]\n      models: [{name: up-model, alias: fast}]\n";
+/// `CONFIG` with only its key without a limit.
+const SWAPPED: &str = "access:\n  api-keys: [plain-key]\napi-keys:\n  openai-compatibility:\n    - name: mock\n      base-url: http://127.0.0.1:9/v1\n      keys: [{api-key: sk-up}]\n      models: [{name: up-model, alias: fast}]\n";
 
 /// A request admitted before a configuration swap keeps the view it
 /// took and its admission to the end; the swap changes later requests only.
 #[tokio::test]
 async fn a_request_admitted_before_a_swap_keeps_its_view_and_admission() {
-    let memory = Memory::with(&[("demo", 100), ("other", 5)]);
-    let (control, _writer) = control(&memory).await;
+    let (control, _writer) = control(&Arc::default()).await;
     let view = control.view();
     let record = view.resolve(b"demo-key").unwrap();
-    assert_eq!(record, KeyRecord::Control("demo"));
     let request = control.admit(record).unwrap();
     control.configure(Arc::new(Config::parse(SWAPPED).unwrap()));
     // The request's own view still knows its key; the installed one does not.
-    assert_eq!(view.resolve(b"demo-key"), Some(KeyRecord::Control("demo")));
-    assert_eq!(control.view().resolve(b"demo-key"), None);
-    assert_eq!(request.record(), Some("demo"));
-    // A fallback attempt after the swap still mints its scope from the admission.
+    assert_eq!(view.resolve(b"demo-key"), Ok(record));
+    assert_eq!(control.view().resolve(b"demo-key"), Err(Denied::Unknown));
+    assert_eq!(request.record(), Some("key-2"));
+    // A fallback attempt after the swap still mints its scope from the admission; the count of
+    // the removed key is gone and stays gone.
     let attempt = control.attempt(&request, 2, (), output(2));
     let outcome = control.complete(attempt.completion, Some(usage(7)));
-    assert_eq!(outcome.record.as_deref(), Some("demo"));
-    assert_eq!(control.quota().balance("demo"), Some(93));
+    assert_eq!(outcome.settlement.unwrap().unwrap().charge, Charge::Reported(0));
+    assert_eq!(used(&control, "key-2"), None);
 }
 
-/// A control key a swap removes still gets the usage of its in-flight
-/// attempts settled to its own record.
+/// Enabled again, expiry moved or limit raised: the next request passes, its count kept.
 #[tokio::test]
-async fn a_control_key_removed_by_a_swap_settles_its_in_flight_usage() {
-    let memory = Memory::with(&[("demo", 100)]);
-    let (control, _writer) = control(&memory).await;
-    let attempt = bind(&control, control.admit(KeyRecord::Control("demo")).unwrap());
-    control.configure(Arc::new(Config::parse(SWAPPED).unwrap()));
-    let outcome = control.complete(attempt.completion, Some(usage(30)));
-    assert_eq!(outcome.record.as_deref(), Some("demo"));
-    assert!(matches!(outcome.settlement, Some(Ok(_))), "{:?}", outcome.settlement);
-    assert_eq!(control.quota().balance("demo"), Some(70));
-}
-
-/// A ref a swap newly lists without a quota record is refused at admission
-/// (403 quota_not_initialized); no balance is created for it.
-#[tokio::test]
-async fn a_newly_listed_ref_without_a_record_is_refused() {
-    let memory = Memory::with(&[("demo", 100)]);
-    let (control, _writer) = control(&memory).await;
-    control.configure(Arc::new(Config::parse(SWAPPED).unwrap()));
-    let view = control.view();
-    let record = view.resolve(b"fresh-key").unwrap();
-    assert_eq!(record, KeyRecord::Control("fresh"));
-    assert_eq!(refusal(control.admit(record)), Refusal::NotInitialized);
-    assert_eq!(control.quota().balance("fresh"), None);
+async fn a_changed_setting_holds_from_the_next_request_on() {
+    let control = with_config("access: {api-keys: [{key: k, limit: {tokens: 5, reset: never}}]}\n").await;
+    let attempt = bind(&control, control.admit(KeyRecord::Key("key-1")).unwrap());
+    drop(control.complete(attempt.completion, Some(usage(5))));
+    let set = |settings: &str| {
+        let text = format!("access: {{api-keys: [{{key: k, {settings}}}]}}\n");
+        control.configure(Arc::new(Config::parse(&text).unwrap()));
+        let view = control.view();
+        view.resolve(b"k").map(|record| control.admit(record).is_ok())
+    };
+    assert_eq!(set("limit: {tokens: 5, reset: never}"), Ok(false));
+    assert_eq!(set("limit: {tokens: 6, reset: never}"), Ok(true));
+    assert_eq!(set("limit: {tokens: 5, reset: never}"), Ok(false));
+    assert_eq!(
+        set("disabled: true, limit: {tokens: 6, reset: never}"),
+        Err(Denied::Disabled)
+    );
+    let past = "expires-at: 2001-01-01T00:00:00Z, limit: {tokens: 6, reset: never}";
+    assert_eq!(set(past), Err(Denied::Expired));
+    assert_eq!(set("limit: {tokens: 6, reset: never}"), Ok(true));
+    assert_eq!(used(&control, "key-1"), Some(5));
 }
 
 mod selection;

@@ -1,4 +1,4 @@
-//! Subprocess verification of configuration commands and independent quota state.
+//! Subprocess verification of configuration commands and the counts of client keys.
 
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -127,21 +127,19 @@ fn exports_keep_secrets_private(root: &Path) {
 }
 
 #[test]
-fn offline_roundtrip_keeps_secret_exports_private_and_never_changes_quota() {
+fn offline_roundtrip_keeps_secret_exports_private_and_never_changes_the_counts() {
     let dir = tempfile::tempdir_in("/var/tmp").unwrap();
     let root = dir.path();
-    let source = "server: {host: 127.0.0.1, port: 8317}\naccess:\n  control-keys: [{ref: demo, key: fixture-secret-cli}]\nquota: {directory: quota}\nupstream:\n  codex: {disable-codex-cloaking: true}\noauth:\n  providers:\n    codex: {chatgpt-keep-alive: true}\n";
+    let source = "server: {host: 127.0.0.1, port: 8317}\naccess:\n  api-keys: [{key: fixture-secret-cli, limit: {tokens: 41, reset: never}}]\nupstream:\n  codex: {disable-codex-cloaking: true}\noauth:\n  providers:\n    codex: {chatgpt-keep-alive: true}\n";
     std::fs::write(root.join("source.yaml"), source).unwrap();
     success(config(root, &["import", "source.yaml"]));
-    success(
-        cooker(root)
-            .args(["quota", "init", "--ref", "demo", "--tokens", "41"])
-            .output()
-            .unwrap(),
-    );
-    let quota_path = root.join("quota/quota.json");
-    let original_quota = std::fs::read(&quota_path).unwrap();
-    let quota_owner = ck_utils::JsonFile::open(&root.join("quota"), "quota.json").unwrap();
+    let record = ck_quota::Record {
+        used: 7,
+        reset: ck_quota::Reset::Never,
+        since: None,
+    };
+    let counts: ck_quota::Image = [("key-1".to_owned(), record)].into();
+    ck_quota::Store::save(&ConfigStore::open_existing(&root.join("cooker.db")).unwrap(), &counts).unwrap();
     exports_keep_secrets_private(root);
     refuses(
         config(root, &["export", "-o", "cooker.db", "--db", "cooker.db"]),
@@ -194,8 +192,9 @@ fn offline_roundtrip_keeps_secret_exports_private_and_never_changes_quota() {
             0o600
         );
     }
-    assert_eq!(std::fs::read(&quota_path).unwrap(), original_quota);
-    drop(quota_owner);
+    assert_eq!(ck_quota::Store::load(&owner).unwrap(), counts);
+    assert_eq!(ck_quota::Store::load(&backup_store).unwrap(), counts);
+    assert!(ck_quota::Store::load(&restored).unwrap().is_empty());
 }
 
 #[test]

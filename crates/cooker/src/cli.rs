@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use super::{
-    Args, Command, DiscoverArgs, FirstImport, Path, PathBuf, Quota, config_cli, discovery, dotenv, remote_tui, run,
-    runtime, tui_client_base_url,
+    Args, Command, DiscoverArgs, FirstImport, PathBuf, config_cli, discovery, dotenv, remote_tui, run, runtime,
+    tui_client_base_url,
 };
 use crate::login::{command_mode, online_command};
 use anyhow::Context;
@@ -48,7 +48,7 @@ pub(super) fn parse_args(
     use clap::{CommandFactory as _, FromArgMatches as _, error::ErrorKind, parser::ValueSource};
     let mut command = Args::command();
     let matches = command.try_get_matches_from_mut(raw)?;
-    // Config and quota take the global path and management options, not the server flags.
+    // Config commands take the global path and management options, not the server flags.
     if let Some((subcommand, _)) = matches.subcommand() {
         let conflicting_flag = command
             .get_arguments()
@@ -102,13 +102,6 @@ pub(super) fn cli() -> anyhow::Result<()> {
         Some(Command::Config { command }) => {
             return config_cli::run(&db, command, args.management_base_url.as_deref(), &args.password);
         }
-        Some(Command::Quota { command }) => {
-            anyhow::ensure!(
-                args.management_base_url.is_none() && args.password.is_empty(),
-                "management options require config import, provider login, TUI or serve"
-            );
-            return run_quota(command, &db, &config_file, first);
-        }
         None => {}
     }
     if tui_client {
@@ -135,28 +128,6 @@ pub(super) fn cli() -> anyhow::Result<()> {
         tracing::error!("{error:#}");
     }
     result
-}
-
-fn run_quota(command: Quota, db: &Path, config_file: &Path, first: FirstImport) -> anyhow::Result<()> {
-    use ck_quota::Update;
-
-    let (reference, amount, path) = match command {
-        Quota::Init { reference, tokens } => {
-            let (_owner, config) = load_config(db, config_file, first)?;
-            let path = cooker::quota_init(&config, &reference, tokens)?;
-            (reference, format!("created with {tokens} tokens"), path)
-        }
-        Quota::TopUp(args) => {
-            let path = cooker::quota_update(db, config_file, &args.reference, Update::TopUp(args.tokens))?;
-            (args.reference, format!("topped up by {} tokens", args.tokens), path)
-        }
-        Quota::Reset(args) => {
-            let path = cooker::quota_update(db, config_file, &args.reference, Update::Reset(args.tokens))?;
-            (args.reference, format!("reset to {} tokens", args.tokens), path)
-        }
-    };
-    println!("cooker: quota record {reference} {amount} in {}", path.display());
-    Ok(())
 }
 
 struct ClientModes {

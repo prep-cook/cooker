@@ -8,7 +8,7 @@ use axum::response::Response;
 
 use crate::Runtime;
 
-fn examples(keys: &[String]) -> Vec<&str> {
+fn examples<'a>(keys: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     let mut found = Vec::new();
     for key in keys {
         let key = crate::http::gojson::trim(key);
@@ -43,7 +43,7 @@ fn warning(keys: &[&str]) -> String {
 /// and putting them back reactivates it only if startup enabled it.
 pub fn router(rt: &Arc<Runtime>, app: axum::Router) -> axum::Router {
     let config = rt.config();
-    let keys = examples(&config.api_keys);
+    let keys = examples(config.client_keys.iter().map(|entry| entry.key.as_str()));
     if keys.is_empty() {
         return app;
     }
@@ -56,7 +56,7 @@ pub fn router(rt: &Arc<Runtime>, app: axum::Router) -> axum::Router {
 
 async fn guard(State(rt): State<Arc<Runtime>>, request: Request, next: Next) -> Response {
     let config = rt.config();
-    let keys = examples(&config.api_keys);
+    let keys = examples(config.client_keys.iter().map(|entry| entry.key.as_str()));
     if keys.is_empty() {
         return next.run(request).await;
     }
@@ -107,7 +107,7 @@ mod tests {
         for case in cases.as_array().unwrap() {
             let keys: Vec<String> = serde_json::from_value(case["keys"].clone()).unwrap();
             let expected: Vec<String> = serde_json::from_value(case["matches"].clone()).unwrap_or_default();
-            let found = examples(&keys);
+            let found = examples(keys.iter().map(String::as_str));
             assert_eq!(found, expected);
             assert_eq!(warning(&found), case["html"].as_str().unwrap());
         }

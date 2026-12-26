@@ -27,7 +27,7 @@ async fn serve_owns_the_pprof_listener() {
     let (listening, bound) = tokio::sync::oneshot::channel();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
-        let assembly = assemble(Arc::new(config.clone())).await.unwrap();
+        let assembly = assemble(Arc::new(config.clone()), store.clone()).await.unwrap();
         let options = ServeOptions {
             management: Default::default(),
             local_model: false,

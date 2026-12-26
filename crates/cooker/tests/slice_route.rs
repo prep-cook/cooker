@@ -4,7 +4,7 @@
 //! list.
 //!
 //! Like `slice_chat.rs`, every test drives a spawned `cooker` child process over HTTP and
-//! observes only HTTP, the request log and quota.json. The helpers are
+//! observes only HTTP, the request log and the published database. The helpers are
 //! `slice_chat.rs`'s, shared by module path. Each mock target is its own [`Mock`] on its own port.
 //!
 //! Observable surface these tests fix beyond `slice_chat.rs`:
@@ -39,7 +39,7 @@ use service::{Service, field, number, upstream_body};
 const BIN: &str = env!("CARGO_BIN_EXE_cooker");
 const SAVE_GATE_ENV: &str = "COOKER_TEST_SAVE_GATE";
 const CLIENT_KEY: &str = "demo-key";
-const UNINITIALIZED_KEY: &str = "other-key";
+const OTHER_KEY: &str = "other-key";
 const LEGACY_KEY: &str = "legacy-key";
 const UPSTREAM_KEY: &str = "sk-mock-upstream";
 const WAIT: Duration = Duration::from_secs(15);
@@ -102,10 +102,10 @@ fn two(routing: &str, a: &Mock, b: &Mock) -> String {
 const ORDER: &str = "routing:\n  providers:\n    order: [up-a, up-b]\n";
 const ROUND_ROBIN: &str = "routing:\n  strategy: round-robin\n";
 
-/// A service with the access section, `demo` initialized to `tokens` and `tail`.
+/// A service with the access section, a limit of `tokens` on [`CLIENT_KEY`] and `tail`.
 fn serve(tail: &str, tokens: u64) -> Service {
     let mut service = Service::configured(true, tail);
-    service.quota_init(tokens);
+    service.limit(CLIENT_KEY, tokens);
     service.start();
     service
 }
@@ -344,16 +344,15 @@ mod obs1_chat;
 
 #[test]
 fn slice_one_config_still_serves() {
-    // docs/examples/slice-1.yaml as written; only the three host-specific values (listen
-    // port, quota directory, mock address) are replaced so the test runs beside others.
+    // docs/examples/slice-1.yaml as written; only the two host-specific values (listen
+    // port, mock address) are replaced so the test runs beside others.
     let text =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/examples/slice-1.yaml")).unwrap();
     let mock = Mock::start(vec![sse(Some(7))]);
-    let mut service = Service::with_config(|port, data| {
+    let mut service = Service::with_config(|port| {
         let mut out = text.clone();
         for (from, to) in [
             ("port: 9100", format!("port: {port}")),
-            ("/var/tmp/cooker-slice1/data", data.display().to_string()),
             ("http://127.0.0.1:18081/v1", mock.base_url()),
         ] {
             assert_eq!(out.matches(from).count(), 1, "{from}");
@@ -361,11 +360,10 @@ fn slice_one_config_still_serves() {
         }
         out
     });
-    service.quota_init(100);
     service.start();
     assert_done(&service.post(CLIENT_KEY, &http::chat_with_usage()));
     assert_eq!(upstream_body(&mock.seen()[0])["model"], "up-model");
-    service.wait_remaining(93);
+    service.wait_remaining(1_000_000 - 7);
 }
 
 #[test]

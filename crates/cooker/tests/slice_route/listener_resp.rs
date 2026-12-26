@@ -63,13 +63,12 @@ fn start(mock: &Mock, secret: &str) -> Service {
 }
 
 fn start_with(secret: &str, tail: &str) -> Service {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: '{secret}'}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}]}}\nquota: {{directory: {}}}\n{tail}",
-            data.display(),
+            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: '{secret}'}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\n{tail}",
         )
     });
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     service
 }
@@ -91,7 +90,7 @@ fn resp_listener_uses_the_http_listener_and_the_single_usage_queue() {
     assert_eq!(line(&mut resp), "*1\r\n");
     let record = bulk(&mut resp);
     assert_eq!(record["tokens"]["total_tokens"], 7);
-    assert_eq!(record["control_ref"], "demo");
+    assert_eq!(record["api_key"], "key-1");
     assert!(!record.to_string().contains(CLIENT_KEY));
     // Existing privileged HTTP usage metadata includes the upstream account source.
     assert_eq!(record["source"], KEY_A);
@@ -122,7 +121,7 @@ fn resp_subscribers_receive_usage_instead_of_a_second_queue_record() {
     assert_eq!(reply.status, 200, "{}", reply.body);
     let record = message(&mut resp, "usage");
     assert_eq!(record["tokens"]["total_tokens"], 7);
-    assert_eq!(record["control_ref"], "demo");
+    assert_eq!(record["api_key"], "key-1");
     assert!(!record.to_string().contains(CLIENT_KEY));
     assert_eq!(record["source"], KEY_A);
     assert!(!service.log().contains(KEY_A));
@@ -256,13 +255,12 @@ fn kimi(mock: &Mock, priority: u8) -> String {
 
 /// A service whose only upstream is the Kimi file credential.
 fn start_kimi(mock: &Mock) -> Service {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: '{MANAGER}'}}\naccess: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}]}}\nquota: {{directory: {}}}\n",
-            data.display(),
+            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: '{MANAGER}'}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\n",
         )
     });
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     let database = service.root.join("cooker.db");
     let (store, _) = cooker::load_config(&database, &service.config, cooker::FirstImport::Required).unwrap();
     let db = ck_server::store::credential_store::CredentialDb::initialize(store).unwrap();

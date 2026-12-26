@@ -118,6 +118,11 @@ pub fn coerce_typed_scalars(value: &mut Value) {
     walk(value, &SCHEMA);
 }
 
+/// The scalar `schema` takes, on its own or in place of a mapping (`"or"`).
+fn scalar(schema: &Schema) -> Option<&str> {
+    schema.as_str().or_else(|| schema.get("or")?.as_str())
+}
+
 /// Whether the v8 path `keys` (a field or map key, or `None` for a list item, per step)
 /// is a Go `string`, which yaml.v3 decodes any plain scalar into as its text.
 pub(super) fn is_string(keys: &[Option<&str>]) -> bool {
@@ -131,7 +136,7 @@ pub(super) fn is_string(keys: &[Option<&str>]) -> bool {
         let Some(next) = next else { return false };
         schema = next;
     }
-    schema.get("optional").unwrap_or(schema).as_str() == Some("string")
+    scalar(schema.get("optional").unwrap_or(schema)) == Some("string")
 }
 
 /// Every struct section reached through fields alone, as a dotted path, parents first.
@@ -198,7 +203,7 @@ fn walk_at(value: &Value, schema: &Schema, path: &str, pointer: &str, strict: bo
         }
         return Ok(());
     }
-    if let Some(kind) = schema.as_str() {
+    if let Some(kind) = scalar(schema).filter(|_| schema.is_string() || !value.is_mapping()) {
         if kind == "image-mode" && !value.is_number() {
             return image_mode(value).map(drop).map_err(anyhow::Error::msg);
         }

@@ -80,7 +80,7 @@ fn two_compatible_targets_on_one_revision_select_only_the_requested_binding() {
 
 #[test]
 fn rejection_removes_only_the_exact_observation_of_the_requested_revision() {
-    let scope = HistoryScope::Control("owner".into());
+    let scope = HistoryScope::Key([1; 32]);
     let index = TestIndex::default();
     let text: Arc<str> = "same-synthetic-reference".into();
     let [x, y, new_y] = [key(1, 1), key(2, 1), key(2, 2)];
@@ -139,14 +139,8 @@ fn bindings_are_bounded_and_replacement_at_capacity_does_not_evict_a_sibling() {
 
 #[test]
 fn native_binding_access_checks_scope_before_expiry_and_never_resurrects_a_revision() {
-    let scope = HistoryScope::Legacy {
-        key: [1; 32],
-        source: "source",
-    };
-    let foreign = HistoryScope::Legacy {
-        key: [1; 32],
-        source: "other",
-    };
+    let scope = HistoryScope::Key([1; 32]);
+    let foreign = HistoryScope::Key([2; 32]);
     let index = TestIndex::default();
     let text: Arc<str> = "synthetic-retained-reference".into();
     let [x, y] = [key(1, 1), key(2, 1)];
@@ -182,8 +176,8 @@ fn native_binding_access_checks_scope_before_expiry_and_never_resurrects_a_revis
 
 #[test]
 fn guarded_native_bindings_reject_invalid_references_unpublished_and_socket_only_turns() {
-    let scope = HistoryScope::Control("owner".into());
-    let foreign = HistoryScope::Control("foreign".into());
+    let scope = HistoryScope::Key([1; 32]);
+    let foreign = HistoryScope::Key([3; 32]);
     let index = TestIndex::default();
     let text: Arc<str> = "fixture".into();
     let x = key(1, 1);

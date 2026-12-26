@@ -4,6 +4,7 @@ use std::io::Write as _;
 use std::net::TcpStream;
 use std::time::Duration;
 
+use super::CLIENT_KEY;
 use super::http::{Response, header, parse, post_to, read_message};
 use super::service::Service;
 
@@ -28,7 +29,7 @@ pub(super) fn request(port: u16, method: &str, path: &str, host: &str, headers: 
 
 #[test]
 fn management_sign_in_requires_a_same_origin_request_and_sets_a_private_cookie() {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, _| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!("server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {KEY}}}\n")
     });
     service.start();
@@ -73,19 +74,16 @@ fn management_sign_in_requires_a_same_origin_request_and_sets_a_private_cookie()
 }
 
 #[test]
-fn management_restore_changes_admitted_keys_but_not_quota_or_the_restart_authority() {
+fn management_restore_changes_admitted_keys_but_not_the_counts_or_the_restart_authority() {
     use serde_json::Value;
 
     const ADDED_KEY: &str = "new-client-fixture-key";
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {KEY}}}\naccess: {{control-keys: [{{ref: demo, key: test-control-key}}]}}\nquota: {{directory: {}}}\n",
-            data.display()
+            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {KEY}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\n",
         )
     });
-    service.quota_init(41);
-    let quota = service.data.join("quota.json");
-    let original_quota = std::fs::read(&quota).unwrap();
+    service.limit(CLIENT_KEY, 0);
     service.start();
     let host = format!("127.0.0.1:{}", service.port);
     let export = |service: &Service| {
@@ -130,13 +128,12 @@ fn management_restore_changes_admitted_keys_but_not_quota_or_the_restart_authori
     let (_, restored) = export(&service);
     assert!(restored > added);
     assert_eq!(get_status(&service), 401);
-    assert_eq!(std::fs::read(&quota).unwrap(), original_quota);
+    assert_eq!(service.used(CLIENT_KEY), 1);
     assert!(service.terminate().success(), "{}", service.log());
     service.start();
     assert_eq!(export(&service).1, restored);
     assert_eq!(get_status(&service), 401);
-    assert_eq!(service.remaining(), 41);
-    assert_eq!(std::fs::read(quota).unwrap(), original_quota);
+    assert_eq!(service.used(CLIENT_KEY), 1);
     for secret in [KEY, ADDED_KEY] {
         assert!(!service.log().contains(secret));
     }
@@ -160,36 +157,27 @@ fn config_revision(service: &Service) -> (String, u64) {
     )
 }
 
-fn put_setting(service: &Service, id: &str, spec: serde_json::Value) {
+const SECOND: &str = "fixture-second-key";
+
+/// Applies one change to the client key `key-1`: its new spec, or its deletion.
+fn change_key(service: &Service, spec: Option<serde_json::Value>) {
     let (etag, _) = config_revision(service);
-    let body = serde_json::json!({"ops": [{"op":"put", "kind":"setting", "id":id, "spec":spec}]});
+    let op = match spec {
+        Some(spec) => serde_json::json!({"op":"put", "kind":"client-key", "id":"key-1", "spec":spec}),
+        None => serde_json::json!({"op":"delete", "kind":"client-key", "id":"key-1"}),
+    };
     let response = post_to(
         service.port,
         "/admin/v0/config/apply",
         Some(KEY),
         &[("If-Match", &etag)],
-        &body.to_string(),
+        &serde_json::json!({"ops": [op]}).to_string(),
     );
     assert_eq!(response.status, 200, "{}", response.body);
 }
 
-fn restore_revision(service: &Service, revision: u64) {
-    let (etag, _) = config_revision(service);
-    let route = format!("/admin/v0/config/revisions/{revision}/restore");
-    let response = post_to(service.port, &route, Some(KEY), &[("If-Match", &etag)], "{}");
-    assert_eq!(response.status, 200, "{}", response.body);
-}
-
-fn grant(service: &Service, verb: &str, count: &str) -> std::process::Output {
-    std::process::Command::new(super::BIN)
-        .args(["quota", verb, "--config"])
-        .arg(&service.config)
-        .args(["--ref", "demo", "--tokens", count])
-        .output()
-        .unwrap()
-}
-
-fn service_with_held_quota_usage(original: &str, uninitialized: &str) -> (Service, super::mock::Mock) {
+/// A service whose key [`CLIENT_KEY`] has a limit of 19, over a reply that holds its usage back.
+fn service_with_held_usage() -> (Service, super::mock::Mock) {
     use super::mock::{Mock, Reply, chunk, usage_chunk};
 
     let mock = Mock::start(vec![Reply::Sse {
@@ -202,139 +190,64 @@ fn service_with_held_quota_usage(original: &str, uninitialized: &str) -> (Servic
         hold_before: Some(1),
         truncate: false,
     }]);
-    let service = Service::with_config(|port, data| {
+    let service = Service::with_config(|port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {KEY}}}\naccess:\n  api-keys: [fixture-legacy-key]\n  control-keys:\n    - {{ref: demo, key: {original}}}\n    - {{ref: other, key: {uninitialized}}}\nquota: {{directory: {}}}\n{}",
-            data.display(),
+            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {KEY}}}\naccess: {{api-keys: [{CLIENT_KEY}, {SECOND}]}}\n{}",
             super::upstreams(&[super::up_a(&mock)])
         )
     });
-    service.quota_init(41);
-    for (verb, amount) in [("top-up", "9"), ("reset", "19")] {
-        let out = grant(&service, verb, amount);
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        assert!(!out.stdout.is_empty());
-    }
+    service.limit(CLIENT_KEY, 19);
     (service, mock)
 }
 
+/// The count belongs to the resource: it stays over a new value and a restart, and a charge that
+/// was under way settles on it. It goes with the resource.
 #[test]
-fn control_ref_rotation_removal_and_restore_keep_the_in_flight_debit_across_restart() {
-    use super::http::assert_error;
-    use super::service::field;
+fn a_new_value_keeps_the_count_and_a_deletion_drops_it() {
     use serde_json::json;
 
-    const ORIGINAL: &str = "fixture-original-key";
     const ROTATED: &str = "fixture-rotated-key";
     const READDED: &str = "fixture-readded-key";
-    const UNINITIALIZED: &str = "fixture-uninitialized-key";
-    let (mut service, mock) = service_with_held_quota_usage(ORIGINAL, UNINITIALIZED);
-    let saved = service.quota();
-    assert_eq!((service.remaining(), service.revision()), (19, 3));
-    service.start();
-    let (_, original) = config_revision(&service);
-    assert_error(&service.post(UNINITIALIZED, "{}"), 403, "quota_not_initialized");
-    assert!(mock.seen().is_empty());
-    let access = |key: Option<&str>| {
-        let mut keys = vec![json!({"ref": "other", "key": UNINITIALIZED})];
-        if let Some(key) = key {
-            keys.insert(0, json!({"ref": "demo", "key": key}));
-        }
-        put_setting(&service, "access", json!({"control-keys": keys}));
+    let limited = |key: &str| Some(json!({"key": key, "limit": {"tokens": 19, "reset": "never"}}));
+    let ask = |port, key| {
+        std::thread::spawn(move || {
+            super::http::post(
+                port,
+                Some(key),
+                r#"{"model":"fast","stream":true,"messages":[{"role":"user","content":"hello"}]}"#,
+            )
+        })
     };
-    access(Some(ROTATED));
-    assert_eq!(service.post(ORIGINAL, "{}").status, 401);
-    assert_eq!(service.quota(), saved);
-    let port = service.port;
-    let request = std::thread::spawn(move || {
-        super::http::post(
-            port,
-            Some(ROTATED),
-            r#"{"model":"fast","stream":true,"messages":[{"role":"user","content":"hello"}]}"#,
-        )
-    });
+    let (mut service, mock) = service_with_held_usage();
+    service.start();
+    let request = ask(service.port, CLIENT_KEY);
     mock.wait_for_requests(1);
-    access(None);
-    assert_eq!(service.post(ROTATED, "{}").status, 401);
-    assert_eq!(service.quota(), saved);
+    change_key(&service, limited(ROTATED));
+    assert_eq!(service.post(CLIENT_KEY, "{}").status, 401);
+    assert_eq!(service.post(ROTATED, "{").status, 400);
     mock.release();
-    let response = request.join().unwrap();
-    assert_eq!(response.status, 200, "{}", response.body);
+    assert_eq!(request.join().unwrap().status, 200);
     service.wait_remaining(12);
-    let lines = service.wait_lines("demo", 1);
-    assert_eq!(
-        lines
-            .iter()
-            .filter(|line| field(line, "usage").as_deref() == Some("7"))
-            .count(),
-        1
-    );
-    assert_eq!(
-        lines
-            .iter()
-            .filter(|line| field(line, "charged").as_deref() == Some("7"))
-            .count(),
-        1
-    );
-    assert_eq!((service.remaining(), service.revision(), mock.seen().len()), (12, 4, 1));
-
-    let settled = service.quota();
-    access(Some(READDED));
-    assert_eq!(service.post(READDED, "{").status, 400);
-    restore_revision(&service, original);
-    assert_eq!(service.post(ORIGINAL, "{}").status, 401);
-    assert_eq!(service.post(ROTATED, "{}").status, 401);
-    assert_eq!(service.post(READDED, "{").status, 400);
-    assert_eq!(service.quota(), settled);
     assert!(service.terminate().success(), "{}", service.log());
     service.start();
+    assert_eq!(service.post(ROTATED, "{").status, 400);
+    assert_eq!(service.used(CLIENT_KEY), 7);
+
+    // The second request is held until the third arrives.
+    mock.rendezvous(3);
+    let request = ask(service.port, ROTATED);
+    mock.wait_for_requests(2);
+    change_key(&service, None);
+    assert_eq!(service.post(ROTATED, "{}").status, 401);
+    assert_eq!(service.used(CLIENT_KEY), 0);
+    assert_eq!(ask(service.port, SECOND).join().unwrap().status, 200);
+    assert_eq!(request.join().unwrap().status, 200);
+    service.wait_lines("demo", 2);
+    change_key(&service, limited(READDED));
     assert_eq!(service.post(READDED, "{").status, 400);
-    assert_eq!(service.post(ORIGINAL, "{}").status, 401);
-    assert_error(&service.post(UNINITIALIZED, "{}"), 403, "quota_not_initialized");
-    assert_eq!(mock.seen().len(), 1);
-    assert_eq!(service.quota(), settled);
     assert!(service.terminate().success(), "{}", service.log());
-    for secret in [KEY, ORIGINAL, ROTATED, READDED, UNINITIALIZED] {
+    assert_eq!(service.used(CLIENT_KEY), 0);
+    for secret in [KEY, CLIENT_KEY, ROTATED, READDED] {
         assert!(!service.log().contains(secret));
     }
-}
-
-#[test]
-fn quota_path_publication_and_restore_cannot_bypass_the_live_config_owner() {
-    use serde_json::json;
-
-    let mut service = Service::with_config(|port, data| {
-        format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {KEY}}}\naccess: {{control-keys: [{{ref: demo, key: fixture-demo-key}}]}}\nquota: {{directory: {}}}\n",
-            data.display()
-        )
-    });
-    service.quota_init(41);
-    let alternative = service.root.join("published-elsewhere");
-    let file = ck_utils::JsonFile::open(&alternative, "quota.json").unwrap();
-    let image = service.quota();
-    file.save(&image).unwrap();
-    let path = file.path().to_owned();
-    drop(file);
-    service.start();
-    let (_, original) = config_revision(&service);
-    put_setting(&service, "quota", json!({"directory": alternative}));
-    // Startup still owns its initial file; the newly published file is unlocked and initialized.
-    assert!(ck_utils::JsonFile::open(&service.data, "quota.json").is_err());
-    drop(ck_utils::JsonFile::open(&alternative, "quota.json").unwrap());
-    for verb in ["top-up", "reset"] {
-        let out = grant(&service, verb, "9");
-        assert!(!out.status.success(), "an offline grant bypassed the live config owner");
-        assert!(out.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("is already owned"));
-    }
-    restore_revision(&service, original);
-    assert!(service.terminate().success(), "{}", service.log());
-    let out = grant(&service, "top-up", "9");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!((service.remaining(), service.revision()), (50, 2));
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap()).unwrap(),
-        image
-    );
 }

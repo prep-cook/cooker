@@ -92,21 +92,6 @@ fn command_line_definition_is_valid() {
     assert!(parse_args(["cooker", "--vertex-import", "key.json", "config", "validate"]).is_err());
 }
 
-#[test]
-fn quota_init_and_serve_parse_as_the_e2e_suite_calls_them() {
-    let init = Args::try_parse_from([
-        "cooker", "quota", "init", "--config", "/c.yaml", "--ref", "demo", "--tokens", "100",
-    ])
-    .unwrap();
-    assert_eq!(init.config, "/c.yaml");
-    assert!(
-        matches!(init.command, Some(Command::Quota { command: Quota::Init { ref reference, tokens: 100 } }) if reference == "demo")
-    );
-    let serve = Args::try_parse_from(["cooker", "--config", "/c.yaml"]).unwrap();
-    assert!(serve.command.is_none());
-    assert!(Args::try_parse_from(["cooker", "quota", "init", "--ref", "demo", "--tokens", "-1"]).is_err());
-}
-
 #[tokio::test]
 async fn online_builtin_flows_wait_for_durable_save_and_preserve_source_fences() {
     online_login::run().await;

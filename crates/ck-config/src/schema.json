@@ -127,13 +127,18 @@
     "access": {
       "fields": {
         "api-keys": {
-          "list": "string"
-        },
-        "control-keys": {
           "list": {
+            "or": "string",
             "fields": {
-              "ref": "string",
-              "key": "string"
+              "key": "string",
+              "disabled": "bool",
+              "expires-at": "string",
+              "limit": {
+                "fields": {
+                  "tokens": "int",
+                  "reset": "string"
+                }
+              }
             }
           }
         }
@@ -1606,11 +1611,6 @@
         "read-timeout-seconds": "int",
         "write-timeout-seconds": "int",
         "max-sockets-per-key": "int"
-      }
-    },
-    "quota": {
-      "fields": {
-        "directory": "string"
       }
     },
     "load-balancers": {

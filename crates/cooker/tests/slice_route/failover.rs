@@ -68,7 +68,7 @@ fn storage_fault_after_admission_lets_the_fallback_finish() {
     let (a, b) = (Mock::start(vec![usage_then_reset()]), Mock::start(vec![held]));
     let service = serve(&two(ORDER, &a, &b), 100);
     // No fault yet: R1 is admitted; the save of its first attempt's charge then fails.
-    service.make_data_read_only(true);
+    service.make_root_read_only(true);
     let port = service.port;
     let r1 = thread::spawn(move || post_with(port, Some(CLIENT_KEY), &[], &body("fast", 0)));
     service.wait_probe(503, WAIT);
@@ -78,7 +78,7 @@ fn storage_fault_after_admission_lets_the_fallback_finish() {
     assert_done(&r1.join().unwrap());
     let lines = attempts(&service, 2);
     assert_eq!(charges(&lines), [3, 7], "{lines:?}");
-    service.make_data_read_only(false);
+    service.make_root_read_only(false);
     service.wait_probe(400, Duration::from_secs(40));
     service.wait_remaining(90);
 }
@@ -109,7 +109,7 @@ fn no_failover_after_commitment() {
     assert!(b.seen().is_empty(), "no failover after commitment");
     service.wait_remaining(97);
     thread::sleep(Duration::from_millis(500));
-    assert_eq!(service.revision(), 2, "A's usage settled once");
+    assert_eq!(service.revision(), 1, "A's usage settled once");
     assert_eq!(service.lines("demo").len(), 1, "one attempt");
 }
 

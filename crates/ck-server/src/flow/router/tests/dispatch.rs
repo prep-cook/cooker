@@ -28,7 +28,7 @@ async fn assert_implicit_affinity_refresh(sends: bool) {
         upstream.captured().iter().map(wire_model).collect::<Vec<_>>(),
         ["glm-5.3"]
     );
-    let lcp = session::lcp::lcp_request("openai", CHAT.as_bytes(), "synthetic-client").unwrap();
+    let lcp = session::lcp::lcp_request("openai", CHAT.as_bytes(), "key-1").unwrap();
     let namespace = lcp.namespace("top");
     let selector = rt.control.selector();
     let before = Instant::now();

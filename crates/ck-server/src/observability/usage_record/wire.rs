@@ -67,7 +67,6 @@ pub(super) struct Record {
     pub attempt: u32,
     pub target: String,
     pub selection: &'static str,
-    pub control_ref: Option<String>,
 }
 
 /// Where an attempt's time went, in milliseconds from when the server accepted the
@@ -366,9 +365,6 @@ fn write_routing(w: &mut Writer, record: &Record, client: &Client) {
     w.str("public_route", &record.alias);
     w.str("target", &record.target);
     w.str("selection", record.selection);
-    if let Some(reference) = &record.control_ref {
-        w.str("control_ref", reference);
-    }
     if let Some(cache) = &record.claude_cache {
         w.key("claude_cache");
         serde_json::to_writer(&mut w.0, cache).expect("cache telemetry contains only JSON primitives");

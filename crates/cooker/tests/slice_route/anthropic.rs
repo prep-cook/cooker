@@ -38,13 +38,12 @@ fn start(mock: &Mock) -> Service {
     ))
 }
 fn start_with(tail: &str) -> Service {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess:\n  control-keys:\n    - ref: demo\n      key: {CLIENT_KEY}\nquota:\n  directory: {}\n{tail}",
-            data.display(),
+            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess:\n  api-keys: [{CLIENT_KEY}]\n{tail}",
         )
     });
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     service
 }
@@ -168,8 +167,7 @@ fn assert_usage_record(records: &[serde_json::Value], line: &str) {
     assert_eq!(record["target"], format!("mock-claude/{MODEL}"));
     assert_eq!(record["attempt"], 1);
     assert_eq!(record["request_id"].as_str(), field(line, "request_id").as_deref());
-    assert_eq!(record["control_ref"], "demo");
-    assert_eq!(record["api_key"], "demo");
+    assert_eq!(record["api_key"], "key-1");
     assert!(record["response_headers"]["Content-Type"].is_array());
 }
 

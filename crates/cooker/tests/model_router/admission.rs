@@ -18,11 +18,11 @@ fn model_router_admission_survives_a_zero_balance_and_a_held_or_failed_save() {
             },
         ]);
         let mut service = setup(&mock, "");
-        service.quota_init(10);
+        service.limit(CLIENT_KEY, 10);
         import_and_restart(&mut service);
         let initial = service.revision();
         if fault {
-            service.make_data_read_only(true);
+            service.make_root_read_only(true);
         } else {
             service.block_saves();
         }
@@ -64,7 +64,7 @@ fn model_router_admission_survives_a_zero_balance_and_a_held_or_failed_save() {
             [4, 6, 4]
         );
         if fault {
-            service.make_data_read_only(false);
+            service.make_root_read_only(false);
         } else {
             service.allow_saves();
         }

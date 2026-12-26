@@ -1,6 +1,6 @@
 # Configuration
 
-SQLite is the sole durable authority for configuration and OAuth credentials. Select the database with `--db PATH`, then with `CK_DB`. If neither is set, the database is `cooker.db` beside the `--config` path, whose default is `config.yaml`. Control-key balances are a separate file under `quota.directory`; [Back up and restore](BACKUP-RESTORE.md) covers both. Use the same database path for the server, login commands and config commands. While the server runs, it owns that database. Change the database through the dashboard, the management API or `--management-base-url`, not through an offline command.
+SQLite is the sole durable authority for configuration and OAuth credentials. Select the database with `--db PATH`, then with `CK_DB`. If neither is set, the database is `cooker.db` beside the `--config` path, whose default is `config.yaml`. What client keys with a limit have used is kept in the same database; see [Back up and restore](BACKUP-RESTORE.md). Use the same database path for the server, login commands and config commands. While the server runs, it owns that database. Change the database through the dashboard, the management API or `--management-base-url`, not through an offline command.
 
 YAML is a first-import format, not a watched runtime file. A first start imports the selected `--config` file, or `./config.yaml` when the flag is absent. Later starts do not read it. Only the current layout is accepted. Pre-v8 keys such as `port`, `auth-dir` or `claude-api-key` are rejected as unknown settings. Import the configuration explicitly before starting the server:
 
@@ -16,7 +16,7 @@ An accepted command hands the new configuration view to its subscribers itself, 
 
 ## Config commands
 
-Without `--management-base-url`, these commands run offline. `config import` takes exclusive ownership, so a running service that uses the same database refuses it. While the service runs, `config validate`, `config export`, `config backup` and `config listener` read its published `--db` file without taking ownership. With no owner, they take ownership and may first republish a surviving working database over `--db`. Copying that file, or `config backup`, saves the SQLite database only, not control-key balances; for a complete backup, follow [Back up and restore](BACKUP-RESTORE.md).
+Without `--management-base-url`, these commands run offline. `config import` takes exclusive ownership, so a running service that uses the same database refuses it. While the service runs, `config validate`, `config export`, `config backup` and `config listener` read its published `--db` file without taking ownership. With no owner, they take ownership and may first republish a surviving working database over `--db`. To back up, follow [Back up and restore](BACKUP-RESTORE.md).
 
 ```sh
 cooker --db cooker.db config import config.yaml       # FILE=- reads stdin
@@ -67,7 +67,7 @@ SQLite's resource and global revisions are server-assigned values; a resource sp
 
 API export is redacted unless the request sets `?include_secrets=true`. A single resource read accepts the same parameter and reveals the secrets of that resource only, for a client that needs one secret-bearing setting. JSON imports require the export envelope with `format: "cooker-config"`, `version: 1`, an unsigned integer `revision` and `resources`. Send `application/json` for JSON (a charset parameter is accepted). Send `application/yaml`, `application/x-yaml`, `text/yaml`, `text/x-yaml` or `text/plain` for legacy YAML; unsupported media types return `415`. A redacted export is for review, not a complete disaster-recovery backup. The old v0/v8 config reads, raw YAML upload and per-setting configuration endpoints are deleted; no compatibility alias exists. Credential, login and other non-config management operations remain separate.
 
-The masking contract covers `/admin/v0/config` resource and configuration reads, revisions and effective config, credential-list API-key `account` values, and per-key usage. `GET /admin/v0/credential-sources?include_secrets=true` is an explicitly authorized plaintext credential-source interface (without the parameter it answers names and hashes only): bytes are base64 encoded, not encrypted. It is no-store and excluded from capture, like protected credential downloads. Management-key access still permits plaintext credential downloads (`GET /admin/v0/credentials/{id}/download`) and usage queue consumption (`POST /admin/v0/usage/queue/drain` and RESP). HTTP management requests send the key as `Authorization: Bearer <key>`; the RESP usage queue authenticates with `AUTH <management key>`, the only non-Bearer form. Queue records contain provider keys in `source` and client keys in `api_key`. Protect access to these interfaces.
+The masking contract covers `/admin/v0/config` resource and configuration reads, revisions and effective config, credential-list API-key `account` values, and per-key usage. `GET /admin/v0/credential-sources?include_secrets=true` is an explicitly authorized plaintext credential-source interface (without the parameter it answers names and hashes only): bytes are base64 encoded, not encrypted. It is no-store and excluded from capture, like protected credential downloads. Management-key access still permits plaintext credential downloads (`GET /admin/v0/credentials/{id}/download`) and usage queue consumption (`POST /admin/v0/usage/queue/drain` and RESP). HTTP management requests send the key as `Authorization: Bearer <key>`; the RESP usage queue authenticates with `AUTH <management key>`, the only non-Bearer form. Queue records contain provider keys in `source`, and name the client key in `api_key` by the id of its `client-key` resource, not by its value. Protect access to these interfaces.
 
 ### Errors
 
@@ -92,7 +92,7 @@ A secret or a card number in a plain text field is refused with `400` before any
 Checked fields:
 
 - the revision `message`, and a resource's `description` and `id`;
-- in a `spec`: `name`, `alias`, `display-name`, `prefix`, a control key's `ref`, the discovery `service-name`, and a provider key's `@id`. Headers, payload rules and metadata overrides are data and are skipped;
+- in a `spec`: `name`, `alias`, `display-name`, `prefix`, the discovery `service-name`, and a provider key's `@id`. Headers, payload rules and metadata overrides are data and are skipped;
 - the file name of an uploaded credential document, and the `project_id` that names an imported Vertex document;
 - the label of a dashboard passkey;
 - a credential's `note`, when it is set through the credential fields or is the top-level `note` of an uploaded or batch document. A note that is already stored passes until it changes.
@@ -145,7 +145,7 @@ Offline writes, including `config import` and local logins or Vertex imports, re
 
 cooker creates no shared `coordination.db` or other cross-database lock. Each database's guard is its only cross-process exclusion, so databases that share a temporary namespace publish independently. A `coordination.db` left by an older version is unused and may be deleted once no older version runs. PID markers and the old multi-handle registry are no longer ownership inputs and are not created. A settled owner removes its own working directory. Unresolved recovery checkpoints are retained, and incomplete cleanup is reported. Startup does not sweep another database's abandoned workspace. Keep the same temporary namespace to resume its surviving work. Changing TMPDIR cannot bypass a live owner, but it can deliberately select a cold start after the owner stops.
 
-**Copying the `--db` file backs up SQLite only, not control-key balances; for a complete backup, follow [Back up and restore](BACKUP-RESTORE.md).** A copy made while the service runs is a usable database: an in-progress copy reads one immutable published snapshot; concurrent writes replace its path rather than modify those bytes. The copy can reflect an older completed state, but never a partially written database. `config backup` remains available and encodes the accepted complete state into a new standalone SQLite database. Keep backups private, and stop all server and CLI users before you restore a snapshot. A SQLite backup includes credential state: an old backup can contain revoked tokens, and providers may have invalidated rotated refresh tokens. Configuration-history restore cannot revive those tokens. Logical deletion and SQLite secure-delete settings do not guarantee physical erasure from SSDs, snapshots, backups or the underlying disk.
+**To back up, copy the `--db` file as in [Back up and restore](BACKUP-RESTORE.md).** A copy made while the service runs is a usable database: an in-progress copy reads one immutable published snapshot; concurrent writes replace its path rather than modify those bytes. The copy can reflect an older completed state, but never a partially written database. `config backup` remains available and encodes the accepted complete state into a new standalone SQLite database. Keep backups private, and stop all server and CLI users before you restore a snapshot. A SQLite backup includes credential state: an old backup can contain revoked tokens, and providers may have invalidated rotated refresh tokens. Configuration-history restore cannot revive those tokens. Logical deletion and SQLite secure-delete settings do not guarantee physical erasure from SSDs, snapshots, backups or the underlying disk.
 
 A normal cold start seeds its temporary working database from the published snapshot. If a valid working database survived an abnormal exit, startup resumes it and synchronously republishes its contents before readiness. Once exclusive ownership is acquired, a missing, empty, uninitialized or corrupt temporary database falls back to the snapshot; stale PID files do not block that recovery. A supported initialized empty configuration remains valid recovery state. A valid newer unsupported schema is rejected without deleting its checkpoint or replacing the published snapshot, even when its tables are unknown to this build. A transaction committed to the working database but reported failed because publication failed can therefore reappear after resume. The published snapshot is the durable recovery source if the OS temporary directory is lost.
 
@@ -155,7 +155,7 @@ A normal cold start seeds its temporary working database from the published snap
 
 1. Stop every server and CLI process using the selected `--db` path.
 2. After the owner has stopped, make sure the old working database cannot resume. Either identify its exact `<TMPDIR>/cooker/<canonical-db-path-hash>` directory and remove only that stopped owner's directory, or configure a fresh private, trusted OS temporary directory for the next start. Keep that namespace on later starts; switching back can resume old working state. PID references alone do not prove that ownership is free. Never delete ownership guards or an active workspace.
-3. Copy the backup over the selected `--db` file (with control keys, restore the quota image from the same backup, as in [Back up and restore](BACKUP-RESTORE.md)), preserving the service user's ownership and private permissions (0600 on Unix).
+3. Copy the backup over the selected `--db` file, preserving the service user's ownership and private permissions (0600 on Unix).
 4. Start the server with the selected temporary namespace. With no old checkpoint in that namespace, the server seeds from the restored snapshot. Online imports use its management API; offline commands must wait for the service to stop and use the intended recovery namespace.
 
 ## A complete small import example
@@ -195,17 +195,36 @@ observability:
 
 | Setting | What it does |
 |---|---|
-| `api-keys` | The client keys that your tools send, as `Authorization: Bearer <key>`, `x-api-key`, `x-goog-api-key` or `?key=`. Keep at least one key here or in `control-keys`: when both lists are empty, anyone who can reach the server can use it. List each key once; a repeated one is refused. |
+| `api-keys` | The client keys that your tools send, as `Authorization: Bearer <key>`, `x-api-key`, `x-goog-api-key` or `?key=`. Keep at least one key here: when the list is empty, anyone who can reach the server can use it. A list whose keys are all disabled or expired is not empty, and the server then refuses everyone. List each key once; a repeated one is refused. An entry is the key itself, or a mapping, as below. |
 
-### Control keys (token quotas)
+### Limits of a client key
 
-`access.control-keys` lists client keys with a token balance; each entry has a `ref` (the name the balance is filed under) and a `key`. Both must be unique, and a `key` cannot also be in `access.api-keys`, which are never limited. `quota.directory` is then required and has no default. Create each record while cooker is stopped, then adjust it as in [Back up and restore](BACKUP-RESTORE.md):
+An entry of `access.api-keys` that has more than a key is a mapping. In the management API it is the `spec` of a `client-key`.
 
-```sh
-cooker quota init --db /path/to/cooker.db --config /path/to/config.yaml --ref demo --tokens 100000
+```yaml
+access:
+  api-keys:
+    - my-own-key
+    - key: key-of-a-friend
+      expires-at: "2027-01-01T00:00:00Z"
+      limit: {tokens: 1000000, reset: month}
 ```
 
-The balance follows the `ref`: changing the `key`, or removing and adding the entry again, grants nothing. A request is admitted while the balance is above zero. Nothing is estimated or reserved, so concurrent requests can use more than the balance holds, which then stops at zero. A refusal is 429 `insufficient_quota`, 403 `quota_not_initialized` or, when the balance cannot be saved, 503 `quota_storage_unavailable`.
+| Field | What it does |
+|---|---|
+| `key` | The key. |
+| `disabled` | `true` refuses the key, 401 `API key is disabled`. |
+| `expires-at` | From this instant on the key is refused, 401 `API key has expired`. An RFC 3339 time with its offset. |
+| `limit.tokens` | How many input and output tokens the key may use in a period. |
+| `limit.reset` | When the count starts anew: `never`, `day`, `week` (on Monday) or `month` (on the first), at midnight in the server's local time. |
+
+A changed entry applies to the next request, and to the next turn of an open WebSocket. A key that is enabled again, or gets a later expiry or a higher limit, works at once.
+
+The count is the usage that upstream reports, charged when the request ends, in the period of that moment. At the limit a new request gets 429 `insufficient_quota`. Nothing is estimated or reserved, so requests under way finish and can pass the limit. While a count cannot be saved, keys with a limit get 503 `quota_storage_unavailable`. A key without a limit is not counted.
+
+Counts are saved a few seconds after they change, and a normal stop saves them. A crash loses what was counted since the last save.
+
+The count belongs to the entry, not to the value of the key: a new `key` or another `limit.tokens` keeps it. Another `limit.reset` starts it anew, and removing the limit or the entry drops it. An imported file keeps the count of every key it still lists with the same `limit.reset`. `GET /admin/v0/usage/client-keys` shows what each key used.
 
 ## management
 
@@ -222,7 +241,7 @@ The balance follows the `ref`: changing the `key`, or removing and adding the en
 | Setting | What it does |
 |---|---|
 | `providers.codex.signin-with-chatgpt-identifier` | The agent name sent when binding Sign in with ChatGPT tokens to a Codex credential (`POST /admin/v0/sign-ins/siwc`); the value is `CLIProxyAPI` when empty. It is also the User-Agent prefix of the requests sent with a SIWC credential. |
-| `providers.aistudio.relay-keys` | The keys that may register an AI Studio browser relay at `/v1/ws`, sent like a client key (`Authorization: Bearer <key>`, `x-api-key`, `x-goog-api-key`, `?key=` or `?auth_token=`). Client keys from `access.api-keys` do not register a relay. When this list is empty or unset, or `access.api-keys` and `access.control-keys` are both empty, every registration is refused with 403. A registered browser serves requests for every client. Changing the list, or removing the last client key, ends every connected relay session; browsers then register again with a listed key. Ordinary admin reads and exports mask the keys. |
+| `providers.aistudio.relay-keys` | The keys that may register an AI Studio browser relay at `/v1/ws`, sent like a client key (`Authorization: Bearer <key>`, `x-api-key`, `x-goog-api-key`, `?key=` or `?auth_token=`). Client keys from `access.api-keys` do not register a relay. When this list is empty or unset, or `access.api-keys` is empty, every registration is refused with 403. A registered browser serves requests for every client. Changing the list, or removing the last client key, ends every connected relay session; browsers then register again with a listed key. Ordinary admin reads and exports mask the keys. |
 | `providers.codex.chatgpt-keep-alive` | `false` by default. `true` keeps up to 2 idle connections to `chatgpt.com` per proxy for 90 seconds, so Codex HTTP requests skip the TCP and TLS handshake. When off, every Codex request opens its own connection. A published change applies from the next request, without a restart. |
 
 The private `<canonical-db-path>.credentials` directory is a materialized credential cache and refresh-lock domain. It is not a supported edit or import source, and it is not an independent durable authority. Do not edit or share it: credential state loads from SQLite, and cache edits are not imported. Before a provider writer merges existing settings, the affected files are restored from SQLite under the storage transaction; writes, token refreshes and startup can replace cache bytes. The server does not watch files or poll the database. Configuration and credential changes take effect when the owning service commits them, from the dashboard, the management API or a `--management-base-url` command; an offline command cannot write a database that a running service owns. The service loads the database once at startup and opens SQLite again only to save a commit. Keep the directory private, alongside SQLite. Credential tables are excluded from config export, history and restore; only a full database backup includes them.

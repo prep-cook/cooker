@@ -230,27 +230,20 @@ fn coded(status: u16, kind: &str, code: &str, message: &str) -> Response {
     crate::http::respond::gin_json(status, openai_body(status, &Obj::new().raw("error", &detail).finish()))
 }
 
-/// Quota admission's refusal, before any body byte was read (owner decisions 2026-11-18:
-/// 429 `insufficient_quota`, 503 `quota_storage_unavailable`, 403 `quota_not_initialized`).
+/// Quota admission's refusal, before any body byte was read.
 pub fn quota(reason: ck_quota::Refusal) -> Response {
     match reason {
         ck_quota::Refusal::Exhausted => coded(
             429,
             "insufficient_quota",
             "insufficient_quota",
-            "The control key's token quota is exhausted.",
+            "The API key has reached its token limit.",
         ),
         ck_quota::Refusal::StorageUnavailable => coded(
             503,
             "server_error",
             "quota_storage_unavailable",
-            "Quota storage is unavailable; requests on quota-limited keys resume once it is saved again.",
-        ),
-        ck_quota::Refusal::NotInitialized => coded(
-            403,
-            "permission_error",
-            "quota_not_initialized",
-            "The control key's quota record is not initialized (cooker quota init).",
+            "Quota storage is unavailable; requests on keys with a token limit resume once it is saved again.",
         ),
     }
 }

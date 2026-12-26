@@ -8,6 +8,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ck-config = { path = "../ck-config" }
 ck-quota = { path = "../ck-quota" }
 fastrand = "2"

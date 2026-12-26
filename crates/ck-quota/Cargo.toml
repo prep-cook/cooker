@@ -1,6 +1,6 @@
 [package]
 name = "ck-quota"
-description = "Control-key token balances: admission, settlement and the single background saver."
+description = "Client-key token counts: admission, settlement and the single background saver."
 version.workspace = true
 publish.workspace = true
 edition.workspace = true
@@ -8,12 +8,13 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 serde.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 fastrand = "2"
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "test-util"] }
 
 [lints.clippy]
 # The Selector and Upstream locks are std mutexes; never held across .await.

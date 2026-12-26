@@ -31,7 +31,7 @@ const SAVE_GATE_ENV: &str = "COOKER_TEST_SAVE_GATE";
 const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const CLIENT_KEY: &str = "dummy-control-demo";
 const LEGACY_KEY: &str = "dummy-legacy-key";
-const UNINITIALIZED_KEY: &str = "dummy-control-other";
+const OTHER_KEY: &str = "dummy-control-other";
 const UPSTREAM_KEY: &str = "dummy-upstream-key";
 const MANAGEMENT_KEY: &str = "dummy-management-fixture";
 
@@ -120,15 +120,14 @@ fn json_answer(status: u16, body: &str) -> Answer {
 const MODEL: &str = "claude-sonnet-4-5-20250929";
 const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5-20250929","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"#;
 
-/// A started service with control-key admission, a funded quota and the management API.
+/// A started service with a limited client key and the management API.
 fn start(tail: &str, documents: &[(&str, Value)]) -> Service {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\naccess:\n  control-keys:\n    - ref: demo\n      key: {CLIENT_KEY}\nquota:\n  directory: {}\n{tail}",
-            data.display(),
+            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\naccess:\n  api-keys: [{CLIENT_KEY}]\n{tail}",
         )
     });
-    service.quota_init(1_000_000);
+    service.limit(CLIENT_KEY, 1_000_000);
     if !documents.is_empty() {
         let db_path = service.root.join("cooker.db");
         let (store, _) = cooker::load_config(&db_path, &service.config, cooker::FirstImport::Required).unwrap();

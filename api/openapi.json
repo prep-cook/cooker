@@ -3,7 +3,7 @@
   "info": {
     "title": "Cooker management API",
     "description": "The `/admin/v0` operations. EXPERIMENTAL.",
-    "version": "0.10"
+    "version": "0.11"
   },
   "paths": {
     "/admin": {
@@ -4279,6 +4279,82 @@
         }
       }
     },
+    "/admin/v0/usage/client-keys": {
+      "get": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "Usage per client key",
+        "description": "How many tokens each client key with a limit used, and whether the server serves the key.\nAnswered from memory.",
+        "operationId": "getClientKeyUsage",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most entries to answer, at least 1; all of them when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "marker",
+            "in": "query",
+            "description": "`marker` of a `next` link: answers the entries after that one.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The counts.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientKeys"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
     "/admin/v0/usage/queue/drain": {
       "post": {
         "tags": [
@@ -4555,7 +4631,7 @@
         "type": "string",
         "description": "The version of `/admin/v0`: `0.N`.",
         "enum": [
-          "0.10"
+          "0.11"
         ]
       },
       "BatchResult": {
@@ -4613,6 +4689,73 @@
           "success": {
             "type": "boolean",
             "description": "Always true."
+          }
+        }
+      },
+      "ClientKeyUsage": {
+        "type": "object",
+        "description": "Where one client key stands.",
+        "required": [
+          "id",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Id of its `client-key` resource. Not the key itself."
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Tokens the key may use in a period; null for no limit.",
+            "minimum": 0
+          },
+          "resets_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the count starts anew; null for never."
+          },
+          "state": {
+            "type": "string",
+            "description": "`ready`, `limit_reached`, `expired` or `disabled`: whether a new request with the key is\nserved, and if not, why."
+          },
+          "used": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Input and output tokens used in the current period; null without a limit, as such a key\nis not counted.",
+            "minimum": 0
+          }
+        }
+      },
+      "ClientKeys": {
+        "type": "object",
+        "description": "What the client keys used.",
+        "required": [
+          "client_keys",
+          "links"
+        ],
+        "properties": {
+          "client_keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClientKeyUsage"
+            },
+            "description": "One entry per client key, in the order of the configuration."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "description": "`next`: the following page, while there is one."
           }
         }
       },

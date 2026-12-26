@@ -44,18 +44,20 @@ impl std::fmt::Display for ImportError {
 
 impl std::error::Error for ImportError {}
 
-/// Imports the current layout; a field the schema does not know is an error.
-pub fn import_yaml(text: &str) -> anyhow::Result<Vec<Resource>> {
-    read_yaml(text, false)
+/// Imports the current layout; a field the schema does not know is an error. A client key that
+/// `current` holds keeps its id, and no other key takes that id: what is counted for a key is
+/// filed by it.
+pub fn import_yaml(text: &str, current: &[Resource]) -> anyhow::Result<Vec<Resource>> {
+    read_yaml(text, current, false)
 }
 
 /// [`import_yaml`] for a config file on disk, at a first start or the import command: the
 /// reader's own message stands where it names the field and what it takes.
-pub fn import_file(text: &str) -> anyhow::Result<Vec<Resource>> {
-    read_yaml(text, true)
+pub fn import_file(text: &str, current: &[Resource]) -> anyhow::Result<Vec<Resource>> {
+    read_yaml(text, current, true)
 }
 
-fn read_yaml(text: &str, file: bool) -> anyhow::Result<Vec<Resource>> {
+fn read_yaml(text: &str, current: &[Resource], file: bool) -> anyhow::Result<Vec<Resource>> {
     anyhow::ensure!(text.len() <= MAX_STATE_BYTES, "config exceeds size limit");
     let cfg = match Config::parse(text) {
         Ok(cfg) => cfg,
@@ -65,7 +67,8 @@ fn read_yaml(text: &str, file: bool) -> anyhow::Result<Vec<Resource>> {
     };
     let json = strip_read_annotations_at(serde_json::to_value(crate::AsJson(&cfg.document))?, &[]);
     crate::validate_config_fields(&serde_yaml_ng::to_value(&json)?, true)?;
-    let mut resources = split(&json, &[]).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let keys: Vec<Resource> = (current.iter().filter(|r| r.kind == Kind::ClientKey).cloned()).collect();
+    let mut resources = split(&json, &keys).map_err(|e| anyhow::anyhow!("{e}"))?;
     for r in &mut resources {
         resolve_secrets(r, None).map_err(|e| anyhow::anyhow!("{e}"))?;
         hash_management_key(r).map_err(|e| anyhow::anyhow!("{e}"))?;

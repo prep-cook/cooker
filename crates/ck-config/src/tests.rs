@@ -8,7 +8,7 @@ fn present_values_win_even_when_null_or_empty() {
     )
     .unwrap();
     assert_eq!((cfg.port, cfg.host.as_str()), (9100, ""));
-    assert!(cfg.api_keys.is_empty());
+    assert!(cfg.client_keys.is_empty());
     assert!(!cfg.management.allow_remote && cfg.management.disable_auto_update_panel);
 }
 
@@ -79,7 +79,7 @@ fn worker_threads_is_a_known_int() {
 fn client_keys_are_trimmed_and_empty_ones_dropped() {
     let cfg = Config::parse("server: {host: 127.0.0.1, port: 9000}\naccess: {api-keys: [' a ', '', b]}\n").unwrap();
     assert_eq!((cfg.host.as_str(), cfg.port), ("127.0.0.1", 9000));
-    assert_eq!(cfg.api_keys, ["a", "b"]);
+    assert_eq!(cfg.client_keys.iter().map(|k| &k.key).collect::<Vec<_>>(), ["a", "b"]);
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn image_generation_mode_reads_go_spellings() {
 #[test]
 fn v8_upstream_key_map_is_not_client_keys() {
     let cfg = Config::parse("api-keys:\n  claude:\n    - keys: [{api-key: fake-key}]\n").unwrap();
-    assert!(cfg.api_keys.is_empty());
+    assert!(cfg.client_keys.is_empty());
     for yaml in [
         "api-keys: {claude: [{api-key: fake-key}]}",
         "api-keys: {claude: null}",

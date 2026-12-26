@@ -15,6 +15,7 @@ fn artifact_rows(path: &Path) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
         "SELECT name,bytes,rev FROM credential_document ORDER BY name",
         "SELECT name,value FROM credential_meta ORDER BY name",
         "SELECT id,record FROM credential_cooldown ORDER BY id",
+        "SELECT id,record FROM client_key_usage ORDER BY id",
     ]
     .into_iter()
     .map(|sql| {
@@ -56,6 +57,27 @@ fn assert_standalone_private(path: &Path) {
     );
 }
 
+/// What is saved outside the configuration revisions.
+fn save_cooldown_and_count(store: &ConfigStore, db: &CredentialDb) {
+    Backend::save(
+        db,
+        vec![Record {
+            auth_id: "nested/raw.json".into(),
+            model: "fixture-model".into(),
+            reason: "quota".into(),
+            ..Default::default()
+        }],
+        SystemTime::now(),
+    )
+    .unwrap();
+    let used = ck_quota::Record {
+        used: 7,
+        reset: ck_quota::Reset::Never,
+        since: None,
+    };
+    ck_quota::Store::save(store, &[("key-1".to_owned(), used)].into()).unwrap();
+}
+
 #[test]
 fn complete_state_exports_without_any_previous_database_or_credential_cache() {
     let root = std::env::temp_dir().join(format!("cooker-encode-{}", uuid::Uuid::new_v4()));
@@ -65,7 +87,7 @@ fn complete_state_exports_without_any_previous_database_or_credential_cache() {
     let store = Arc::new(crate::testing::config_store(&source).unwrap());
     store
         .import_yaml(
-            "server: {port: 8911}\nupstream:\n  codex:\n    disable-codex-cloaking: true\n",
+            "server: {port: 8911}\naccess: {api-keys: [{key: ck-fixture, limit: {tokens: 9, reset: never}}]}\nupstream:\n  codex:\n    disable-codex-cloaking: true\n",
             "fixture",
             "first revision",
         )
@@ -98,17 +120,7 @@ fn complete_state_exports_without_any_previous_database_or_credential_cache() {
     db.save(&local, raw).unwrap();
     db.save(&external, b"{ \"type\": \"private\", \"external\": true }\n")
         .unwrap();
-    Backend::save(
-        db.as_ref(),
-        vec![Record {
-            auth_id: "nested/raw.json".into(),
-            model: "fixture-model".into(),
-            reason: "quota".into(),
-            ..Default::default()
-        }],
-        SystemTime::now(),
-    )
-    .unwrap();
+    save_cooldown_and_count(&store, &db);
     crate::testing::database_execute(
         &store,
         "INSERT INTO credential_meta(name,value) VALUES ('opaque-fixture-metadata','  exact metadata  ');",

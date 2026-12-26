@@ -93,7 +93,7 @@ pub(crate) fn publish(
     };
     let detail = Detail::canonical(owned, facts, owned_total);
     let (observed, auth_id) = (report.observed, report.credential.id.as_str());
-    let (mut record, client) = report.record(detail, facts, outcome);
+    let (mut record, client) = report.record(detail, facts);
     // A Claude stream that owed usage and ended without it, kept for its cache telemetry.
     let owed = || observed.is_some_and(|o| o.lock().usage_required);
     if usage.attempt().is_none() && !record.failed && record.claude_cache.is_some() && owed() {
@@ -117,7 +117,7 @@ pub(crate) fn publish(
 }
 
 impl AttemptReport<'_> {
-    fn record(self, detail: Detail, facts: &ResponseFacts, outcome: &Outcome) -> (Record, Client) {
+    fn record(self, detail: Detail, facts: &ResponseFacts) -> (Record, Client) {
         let client = self.client();
         let (provider, executor_type) = executor_identity(self.credential);
         let begin = chrono::Local::now() - chrono::TimeDelta::from_std(self.latency).unwrap_or_default();
@@ -157,7 +157,6 @@ impl AttemptReport<'_> {
             attempt: self.line.attempt,
             target: self.line.target.clone(),
             selection: self.line.selection,
-            control_ref: outcome.record.clone(),
             ..Record::default()
         };
         if let Some(observed) = self.observed {
@@ -188,9 +187,8 @@ impl AttemptReport<'_> {
 
     /// Who sent the request and from where.
     fn client(&self) -> Client {
-        // Existing legacy keys retain the privileged usage-export contract. New
-        // control keys are represented by their stable ref, not their secret.
-        let api_key = self.line.reference.as_deref().unwrap_or(&self.caller.principal);
+        // A client key is named by its id, never by its secret value.
+        let api_key = self.line.reference.as_deref().unwrap_or_default();
         let forwarded: Vec<_> = self.headers.get_all("x-forwarded-for").iter().map(text).collect();
         let agent = self.headers.get("user-agent").map(text).unwrap_or_default();
         Client {

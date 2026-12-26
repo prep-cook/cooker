@@ -15,17 +15,13 @@ fn start(xai: &Mock, other: &Mock) -> Service {
 }
 
 fn start_with_balance(xai: &Mock, other: &Mock, balance: u64) -> Service {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
             r#"server: {{host: 127.0.0.1, port: {port}}}
 management: {{secret-key: {MANAGER}}}
 observability: {{usage: {{usage-statistics-enabled: true}}}}
 access:
-  control-keys:
-    - {{ref: demo, key: {CLIENT_KEY}}}
-    - {{ref: other, key: {UNINITIALIZED_KEY}}}
-quota:
-  directory: {}
+  api-keys: [{CLIENT_KEY}, {OTHER_KEY}]
 routing:
   providers:
     order: [ordinary, native, alternate]
@@ -52,14 +48,13 @@ api-keys:
       keys: [{{api-key: alternate-key}}]
       models: [{{name: grok-4, alias: client-grok}}]
 "#,
-            data.display(),
             other.base_url(),
             xai.base_url(),
             other.base_url(),
         )
     });
-    service.quota_init(balance);
-    service.quota_init_for("other", 20);
+    service.limit(CLIENT_KEY, balance);
+    service.limit(OTHER_KEY, 20);
     service.start();
     assert!(service.root.join("cooker.db").is_file());
     service
@@ -105,7 +100,7 @@ fn assert_job_usage(port: u16) {
     assert_eq!(charged[0]["tokens"]["total_tokens"], 5);
     assert_eq!(charged[0]["endpoint"], "GET /v1/chat/deferred-completion/{request_id}");
     assert_eq!(charged[0]["target"], "native/grok-4");
-    assert_eq!(charged[0]["control_ref"], "demo");
+    assert_eq!(charged[0]["api_key"], "key-1");
 }
 
 #[test]
@@ -124,14 +119,14 @@ fn deferred_chat_http_pins_job_and_charges_concurrent_completions_once() {
     let created = http::post(port, Some(CLIENT_KEY), CREATE);
     assert_eq!((created.status, created.body.as_str()), (200, ACCEPTED));
     assert_eq!(service.remaining(), 100);
-    let denied = poll(port, POLL, UNINITIALIZED_KEY);
+    let denied = poll(port, POLL, OTHER_KEY);
     let unknown = poll(port, "/v1/chat/deferred-completion/unknown", CLIENT_KEY);
     let not_found = r#"{"error":{"message":"Deferred completion not found or expired.","type":"invalid_request_error","param":null,"code":null}}"#;
     assert_eq!((denied.status, denied.body.as_str()), (404, not_found));
     assert_eq!((unknown.status, unknown.body), (denied.status, denied.body));
     assert_eq!(poll(port, POLL, "invalid-key").status, 401);
     assert_eq!(xai.seen().len(), 1);
-    assert_eq!(service.quota()["records"]["other"]["remaining"], 20);
+    assert_eq!(service.remaining_of(OTHER_KEY), 20);
 
     let pending = poll(port, POLL, CLIENT_KEY);
     assert_eq!((pending.status, pending.body.as_str()), (202, ""));

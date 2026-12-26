@@ -35,7 +35,7 @@ fn start(mocks: &[&Mock]) -> Service {
             order.join(", ")
         ),
     );
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     service
 }
@@ -125,7 +125,7 @@ fn an_input_count_reads_the_stored_turn() {
             mock.base_url().trim_end_matches("/v1")
         ),
     );
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     let first = id_of(&post(&service, RESPONSES, &json!({"model":"fast","input":"hi"})));
     service.wait_remaining(93);

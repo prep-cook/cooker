@@ -430,11 +430,11 @@ async fn assert_structural_export(export: wreq::Response, route: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires isolated private /data, loopback, and the pinned Cooker binary"]
+#[ignore = "requires isolated private /data and loopback"]
 async fn mounted_call_and_hangup_structural_readback() {
     let mounted::Mounted {
         rt,
-        quota_dir,
+        store,
         epoch,
         proxy,
         mut ids,
@@ -446,21 +446,19 @@ async fn mounted_call_and_hangup_structural_readback() {
     let client = wreq::Client::new();
     assert_guarded_read_allowed(&client, &proxy).await;
     let quota = rt.control.quota();
-    assert_eq!(quota.balance("realtime-issuer"), Some(100));
+    assert_eq!(quota.standing("key-1").unwrap().used, 0);
     let revision = quota.revisions().live;
-    let quota_path = quota_dir.join("quota.json");
-    let initial_quota = std::fs::read(&quota_path).unwrap();
     deliver_call_and_hangup(&client, &proxy).await;
-    assert_eq!(quota.balance("realtime-issuer"), Some(100));
+    assert_eq!(quota.standing("key-1").unwrap().used, 0);
     assert_eq!(quota.revisions().live, revision);
     assert!(
         dispatcher.snapshot() == Some(epoch),
         "capture epoch changed during workflow"
     );
-    assert!(initial_quota == std::fs::read(&quota_path).unwrap());
+    assert!(ck_quota::Store::load(&*store).unwrap().is_empty());
     let ids = [ids.try_recv().unwrap(), ids.try_recv().unwrap()];
     assert!(ids[0] != ids[1] && ids.iter().all(|id| uuid::Uuid::parse_str(id).is_ok()));
-    eprintln!("WITNESS guarded read 200; delivered call 201 and pinned hangup 200; balance 100, revision unchanged");
+    eprintln!("WITNESS guarded read 200; delivered call 201 and pinned hangup 200; used 0, revision unchanged");
     let exports = read_back_exports(&client, &proxy, ids).await;
     assert!(
         dispatcher.snapshot() == Some(epoch),

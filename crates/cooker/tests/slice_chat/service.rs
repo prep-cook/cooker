@@ -10,21 +10,20 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use ck_server::store::config_store::ConfigStore;
 
 #[path = "../support/catalog_sources.rs"]
 mod catalog_sources_test;
 
 use super::http::{Response, post};
 use super::mock::{Mock, Seen};
-use super::{BIN, CLIENT_KEY, LEGACY_KEY, SAVE_GATE_ENV, UNINITIALIZED_KEY, UPSTREAM_KEY, WAIT};
+use super::{BIN, CLIENT_KEY, LEGACY_KEY, OTHER_KEY, SAVE_GATE_ENV, UPSTREAM_KEY, WAIT};
 
 pub static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
 pub struct Service {
     pub root: PathBuf,
     pub config: PathBuf,
-    pub data: PathBuf,
     pub gate: PathBuf,
     /// The port the running child announced; 0 before the first start.
     pub port: u16,
@@ -59,8 +58,8 @@ fn listens(pid: u32) -> bool {
 }
 
 impl Service {
-    /// A private directory with the test configuration: control keys `demo` and `other` (never
-    /// initialized), the legacy key, and one OpenAI-compatible upstream with alias `fast`.
+    /// A private directory with the test configuration: three client keys without a limit, and
+    /// one OpenAI-compatible upstream with alias `fast`.
     pub fn new(mock: &Mock) -> Service {
         Service::configured(
             true,
@@ -71,16 +70,14 @@ impl Service {
         )
     }
 
-    /// The `server` section, then (with `access`) the access and quota sections,
-    /// then `tail` (upstreams, routing, load balancers). Without `access` the service is
-    /// open: no key, no quota.
+    /// The `server` section, then (with `access`) the client keys, then `tail` (upstreams,
+    /// routing, load balancers). Without `access` the service is open.
     pub fn configured(access: bool, tail: &str) -> Service {
-        Service::with_config(|port, data| {
+        Service::with_config(|port| {
             let mut text = format!("server:\n  host: 127.0.0.1\n  port: {port}\n");
             if access {
                 text.push_str(&format!(
-                    "access:\n  api-keys: [{LEGACY_KEY}]\n  control-keys:\n    - ref: demo\n      key: {CLIENT_KEY}\n    - ref: other\n      key: {UNINITIALIZED_KEY}\nquota:\n  directory: {}\n",
-                    data.display()
+                    "access:\n  api-keys: [{LEGACY_KEY}, {CLIENT_KEY}, {OTHER_KEY}]\n"
                 ));
             }
             text.push_str(tail);
@@ -88,34 +85,31 @@ impl Service {
         })
     }
 
-    /// A private directory whose configuration `render` writes from the listen port and the
-    /// quota directory. The port is 0: the child picks its own when it binds, so no other
+    /// A private directory whose configuration `render` writes from the listen port.
+    /// The port is 0: the child picks its own when it binds, so no other
     /// listener can take it in between.
-    pub fn with_config(render: impl FnOnce(u16, &Path) -> String) -> Service {
+    pub fn with_config(render: impl FnOnce(u16) -> String) -> Service {
         Self::with_config_in(&std::env::temp_dir(), render)
     }
 
-    pub fn with_config_in(directory: &Path, render: impl FnOnce(u16, &Path) -> String) -> Service {
+    pub fn with_config_in(directory: &Path, render: impl FnOnce(u16) -> String) -> Service {
         let n = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
         let root = directory.join(format!("cooker-http-test-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         private_dir(&root);
-        let data = root.join("data");
-        private_dir(&data);
         // The stream pool opens under $XDG_RUNTIME_DIR/cooker; the test owns that directory
         // instead of borrowing the session's, which a container or CI runner may not set.
         private_dir(&root.join("runtime"));
         let config = root.join("config.yaml");
         std::fs::write(
             &config,
-            render(0, &data) + &catalog_sources_test::embedded_catalog_sources(&root),
+            render(0) + &catalog_sources_test::embedded_catalog_sources(&root),
         )
         .unwrap();
         let gate = root.join("save-gate");
         Service {
             root,
             config,
-            data,
             gate,
             port: 0,
             child: None,
@@ -124,35 +118,39 @@ impl Service {
         }
     }
 
-    pub fn quota_init(&self, tokens: u64) {
-        self.quota_init_for("demo", tokens);
+    /// Gives the client key `key` a limit of `tokens` that never resets, before the first start.
+    /// 0 stands for a limit already reached.
+    pub fn limit(&self, key: &str, tokens: u64) {
+        if tokens == 0 {
+            self.limit(key, 1);
+            let import = cooker::FirstImport::Required;
+            let (store, _) = cooker::load_config(&self.root.join("cooker.db"), &self.config, import).unwrap();
+            let record = ck_quota::Record {
+                used: 1,
+                reset: ck_quota::Reset::Never,
+                since: None,
+            };
+            ck_quota::Store::save(&*store, &[(self.client_key(key).id, record)].into()).unwrap();
+            return;
+        }
+        let mut config: serde_json::Value = serde_yaml_ng::from_str(&self.config_text()).unwrap();
+        let keys = config["access"]["api-keys"].as_array_mut().unwrap();
+        let entry = keys.iter_mut().find(|entry| **entry == *key).expect("a client key");
+        *entry = serde_json::json!({"key": key, "limit": {"tokens": tokens, "reset": "never"}});
+        std::fs::write(&self.config, serde_yaml_ng::to_string(&config).unwrap()).unwrap();
     }
 
-    pub fn quota_init_for(&self, reference: &str, tokens: u64) {
-        let mut child = Command::new(BIN)
-            .args(["quota", "init", "--config"])
-            .arg(&self.config)
-            .args(["--ref", reference, "--tokens", &tokens.to_string()])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        // Bounded: a command that does not exit fails the test instead of hanging the suite.
-        let deadline = Instant::now() + WAIT;
-        while child.try_wait().unwrap().is_none() {
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        let out = child.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "`cooker quota init` failed with {}: {}{}",
-            out.status,
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+    fn config_text(&self) -> String {
+        std::fs::read_to_string(&self.config).unwrap()
+    }
+
+    fn client_key(&self, key: &str) -> ck_config::ClientKey {
+        // A test may remove the file once it is imported.
+        let config = match self.config.exists() {
+            true => ck_config::Config::parse(&self.config_text()).unwrap(),
+            false => self.published().load().unwrap().config,
+        };
+        (config.client_keys.into_iter().find(|entry| entry.key == key)).expect("a client key")
     }
 
     pub fn start(&mut self) {
@@ -280,30 +278,40 @@ impl Service {
         let _ = std::fs::remove_file(&self.gate);
     }
 
-    pub fn quota(&self) -> Value {
-        let text = std::fs::read_to_string(self.data.join("quota.json")).expect("quota.json");
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"))
+    fn published(&self) -> ConfigStore {
+        ConfigStore::open_published(&self.root.join("cooker.db")).unwrap()
+    }
+
+    /// What the published database says the client key `key` used.
+    pub fn used(&self, key: &str) -> u64 {
+        let image = ck_quota::Store::load(&self.published()).unwrap();
+        image.get(&self.client_key(key).id).map_or(0, |record| record.used)
+    }
+
+    /// The limit of `key` less what it used.
+    pub fn remaining_of(&self, key: &str) -> u64 {
+        let limit = self.client_key(key).limit.expect("a limit");
+        limit.tokens.saturating_sub(self.used(key))
     }
 
     pub fn remaining(&self) -> u64 {
-        self.quota()["records"]["demo"]["remaining"]
-            .as_u64()
-            .expect("demo record")
+        self.remaining_of(CLIENT_KEY)
     }
 
+    /// How many charges the process logged, since each one is a revision of the counts.
     pub fn revision(&self) -> u64 {
-        self.quota()["revision"].as_u64().expect("revision")
+        let log = self.log();
+        let revisions = log.split("live_revision=").skip(1);
+        (revisions
+            .filter_map(|rest| rest.split_whitespace().next()?.parse().ok())
+            .max())
+        .unwrap_or(0)
     }
 
-    /// Waits until quota.json holds `remaining` for `demo`.
+    /// Waits until the published database leaves `remaining` to [`CLIENT_KEY`].
     pub fn wait_remaining(&self, remaining: u64) {
         let deadline = Instant::now() + WAIT;
-        while std::fs::read_to_string(self.data.join("quota.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| v["records"]["demo"]["remaining"].as_u64())
-            != Some(remaining)
-        {
+        while self.remaining() != remaining {
             assert!(
                 Instant::now() < deadline,
                 "remaining never became {remaining}:\n{}",
@@ -314,7 +322,7 @@ impl Service {
     }
 
     /// Probes admission without charging: an invalid body is a local 400 once admitted, and
-    /// a refusal (429/403/503) otherwise.
+    /// a refusal (429/503) otherwise.
     pub fn probe(&self) -> u16 {
         self.post(CLIENT_KEY, "{").status
     }
@@ -335,8 +343,9 @@ impl Service {
         strip_ansi(&self.log.lock().unwrap())
     }
 
-    /// Request log lines for one control-key record.
+    /// Request log lines of the client key [`CLIENT_KEY`], here `demo`, and any text after it.
     pub fn lines(&self, record: &str) -> Vec<String> {
+        let record = record.replacen("demo", &self.client_key(CLIENT_KEY).id, 1);
         let needle = format!("ref={record}");
         self.log()
             .lines()
@@ -365,12 +374,13 @@ impl Service {
         }
     }
 
-    pub fn make_data_read_only(&self, read_only: bool) {
+    /// Whether the database can be published: its directory is this one.
+    pub fn make_root_read_only(&self, read_only: bool) {
         let mode = if read_only { 0o500 } else { 0o700 };
-        std::fs::set_permissions(&self.data, std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(mode)).unwrap();
         if read_only {
             // A privileged runner ignores the mode, so the failure could not be simulated.
-            let probe = self.data.join(".probe");
+            let probe = self.root.join(".probe");
             assert!(
                 std::fs::write(&probe, b"").is_err(),
                 "the test runner can write a 0500 directory"
@@ -421,7 +431,7 @@ impl Drop for Service {
             let _ = child.kill();
             let _ = child.wait();
         }
-        let _ = std::fs::set_permissions(&self.data, std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o700));
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
@@ -457,15 +467,15 @@ pub fn number(line: &str, name: &str) -> u64 {
         .unwrap_or_else(|| panic!("no {name} in {line}"))
 }
 
-/// A service with `demo` initialized to `tokens` and running.
+/// A running service with a limit of `tokens` on [`CLIENT_KEY`].
 pub fn running(mock: &Mock, tokens: u64) -> Service {
     let mut service = Service::new(mock);
-    service.quota_init(tokens);
+    service.limit(CLIENT_KEY, tokens);
     service.start();
     service
 }
 
-pub fn upstream_body(seen: &Seen) -> Value {
+pub fn upstream_body(seen: &Seen) -> serde_json::Value {
     serde_json::from_str(&seen.body).unwrap_or_else(|e| panic!("{e}: {}", seen.body))
 }
 
@@ -497,7 +507,7 @@ mod tests {
 
     #[test]
     fn capture_pipe_keeps_request_lines_complete_and_separate() {
-        let service = Service::with_config(|_, _| String::new());
+        let service = Service::with_config(|_| format!("access: {{api-keys: [{CLIENT_KEY}]}}\n"));
         let (while_partial, after_unrelated, after_complete) = thread::scope(|scope| {
             let start_pipe = || {
                 let (send, fragments) = mpsc::channel();
@@ -513,17 +523,17 @@ mod tests {
             };
             let stdout = start_pipe();
             let stderr = start_pipe();
-            stdout(b"INFO request ref=demo request_id=0");
+            stdout(b"INFO request ref=key-1 request_id=0");
             let while_partial = service.lines("demo");
             stderr(b"WARN unrelated ");
             stderr(b"diagnostic\n");
             let after_unrelated = service.lines("demo");
             stdout(b"123 attempt=1\n");
             let after_complete = service.lines("demo");
-            stderr(b"INFO request ref=demo request_id=");
+            stderr(b"INFO request ref=key-1 request_id=");
             (while_partial, after_unrelated, after_complete)
         });
-        let request = "INFO request ref=demo request_id=0123 attempt=1";
+        let request = "INFO request ref=key-1 request_id=0123 attempt=1";
         assert_eq!(
             (while_partial, after_unrelated, after_complete, service.log()),
             (

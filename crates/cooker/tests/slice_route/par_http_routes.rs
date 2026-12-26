@@ -9,14 +9,13 @@ use crate::*;
 const MANAGEMENT_KEY: &str = "dummy-par-http-management";
 
 fn start(mock: &Mock, server: &str) -> Service {
-    let mut service = Service::with_config(|port, data| {
+    let mut service = Service::with_config(|port| {
         format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\n{server}management: {{secret-key: {MANAGEMENT_KEY}}}\naccess:\n  control-keys:\n    - ref: demo\n      key: {CLIENT_KEY}\nquota:\n  directory: {}\n{}",
-            data.display(),
+            "server:\n  host: 127.0.0.1\n  port: {port}\n{server}management: {{secret-key: {MANAGEMENT_KEY}}}\naccess:\n  api-keys: [{CLIENT_KEY}]\n{}",
             upstreams(&[up_a(mock)]),
         )
     });
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     service
 }
@@ -309,7 +308,7 @@ fn a_slow_routed_response_keeps_the_proof() {
         mock.base_url()
     );
     let mut service = Service::configured(true, &tail);
-    service.quota_init(1_000_000);
+    service.limit(CLIENT_KEY, 1_000_000);
     service.start();
     save_kimi_login(&service, port);
     let reply = http::post_to(

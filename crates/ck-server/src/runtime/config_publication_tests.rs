@@ -77,16 +77,16 @@ async fn publication_swaps_the_view_for_later_requests_only() {
     let mut next = Config::parse(&TEXT.replace("[legacy-key]", "[other-key]")).unwrap();
     next.auth_dir = rt.config().auth_dir.clone();
     assert!(rt.publish_config(next));
-    assert!(before.resolve(b"legacy-key").is_some());
+    assert!(before.resolve(b"legacy-key").is_ok());
     let (after, _) = rt.request_snapshot();
-    assert!(after.resolve(b"legacy-key").is_none());
-    assert!(after.resolve(b"other-key").is_some());
+    assert!(after.resolve(b"legacy-key").is_err());
+    assert!(after.resolve(b"other-key").is_ok());
     let change = changes.try_next().expect("the publication is delivered");
     assert_eq!(change.sequence, 1);
     assert!(Arc::ptr_eq(&change.config, after.config()));
     rt.bind_configuration(|| {});
     assert!(!rt.publish_config(Config::parse(TEXT).unwrap()));
-    assert!(rt.request_snapshot().0.resolve(b"other-key").is_some());
+    assert!(rt.request_snapshot().0.resolve(b"other-key").is_ok());
 }
 
 #[tokio::test]

@@ -21,7 +21,8 @@ pub async fn runtime_with_db(
         .unwrap();
     let streams = ck_stream::Store::open(ck_stream::Config::new(directory.path().to_path_buf())).unwrap();
     let config = Arc::new(config);
-    let assembly = cooker::assemble(config).await.unwrap();
+    let store = Arc::new(ConfigStore::open(&directory.path().join("usage.db")).unwrap());
+    let assembly = cooker::assemble(config, store).await.unwrap();
     let read = db
         .documents()
         .unwrap()

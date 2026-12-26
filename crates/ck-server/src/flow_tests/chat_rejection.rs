@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ck_quota::Store;
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;
 
@@ -9,38 +8,26 @@ use super::{
     BOOM, Config, DataControl, OWNER_RESULTS, OwnerFact, REPLY, Runtime, Selected, head, response_text, stream_upstream,
 };
 
+use crate::testing::Counts;
+
 const WAIT: Duration = Duration::from_secs(10);
 
-pub(super) struct QuotaFile(ck_utils::JsonFile);
-
-impl ck_quota::Store for QuotaFile {
-    fn load(&self) -> std::io::Result<Option<ck_quota::Snapshot>> {
-        self.0.load()
-    }
-    fn save(&self, snapshot: &ck_quota::Snapshot) -> std::io::Result<()> {
-        self.0.save(snapshot)
-    }
-}
-
+/// A runtime whose client key `demo-key` (`key-2`) has a limit of 100 tokens.
 pub(super) async fn configured_quota_runtime(
     dir: &tempfile::TempDir,
     entries: &str,
     providers: &str,
-) -> (Arc<QuotaFile>, ck_quota::Snapshot, ck_quota::Writer, Arc<Runtime>) {
+) -> (Arc<Counts>, ck_quota::Writer, Arc<Runtime>) {
     let db = crate::store::credential_store::CredentialDb::initialize(Arc::new(
         crate::testing::config_store(&dir.path().join("cooker.db")).unwrap(),
     ))
     .unwrap();
-    let file = Arc::new(QuotaFile(ck_utils::JsonFile::open(dir.path(), "quota.json").unwrap()));
-    ck_quota::initialize(&*file, "demo", 100).unwrap();
-    let seed = file.load().unwrap().unwrap();
-    assert_eq!(seed.records["demo"].remaining, 100);
-    let (quota, writer) = ck_quota::start(file.clone(), Arc::new(ck_quota::TokioClock))
+    let counts = Arc::new(Counts::default());
+    let (quota, writer) = ck_quota::start(counts.clone(), Arc::new(ck_quota::TokioClock))
         .await
         .unwrap();
     let mut config = Config::parse(&format!(
-        "{entries}access:\n  api-keys: [plain-key]\n  control-keys: [{{ref: demo, key: demo-key}}]\nquota: {{directory: '{}'}}\nrouting:\n  session-affinity: false\n  providers:\n    order: [{providers}]\n",
-        dir.path().display()
+        "{entries}access:\n  api-keys: [plain-key, {{key: demo-key, limit: {{tokens: 100, reset: never}}}}]\nrouting:\n  session-affinity: false\n  providers:\n    order: [{providers}]\n"
     ))
     .unwrap();
     config.auth_dir = db.auth_dir();
@@ -52,7 +39,7 @@ pub(super) async fn configured_quota_runtime(
     ));
     let streams = ck_stream::Store::open(ck_stream::Config::from_environment().unwrap()).unwrap();
     let rt = Runtime::new(control, streams, credentials, db).unwrap();
-    (file, seed, writer, rt)
+    (counts, writer, rt)
 }
 
 pub(super) fn charged_chat_reply() -> String {
@@ -97,17 +84,9 @@ pub(super) async fn assert_chat_success(client: &mut tokio::net::TcpStream, repl
     );
 }
 
-pub(super) async fn assert_durable_seven_token_debit(
-    file: &QuotaFile,
-    seed: &ck_quota::Snapshot,
-    writer: ck_quota::Writer,
-) {
+pub(super) async fn assert_seven_tokens_are_saved(counts: &Counts, writer: ck_quota::Writer) {
     writer.shutdown().await.unwrap();
-    let saved = file.load().unwrap().unwrap();
-    assert_eq!(
-        (saved.revision, saved.records["demo"].remaining),
-        (seed.revision + 1, 93)
-    );
+    assert_eq!(counts.used("key-2"), 7);
 }
 
 pub(super) fn assert_owner_429(fact: Option<&OwnerFact>) {
@@ -134,7 +113,7 @@ async fn chat_alias_retry_notes_provider_429_before_completing_success() {
         upstream.url()
     );
     let dir = tempfile::tempdir().unwrap();
-    let (file, seed, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
+    let (counts, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
     let body = r#"{"model":"pool","messages":[{"role":"user","content":"hi"}]}"#;
     let (mut client, server) = start_owner_chat(&rt, body).await;
     assert_chat_success(&mut client, &reply).await;
@@ -151,7 +130,7 @@ async fn chat_alias_retry_notes_provider_429_before_completing_success() {
         (first == "m1" && second == "m2") || (first == "m2" && second == "m1"),
         "upstream bodies did not select both configured pool models"
     );
-    assert_durable_seven_token_debit(&file, &seed, writer).await;
+    assert_seven_tokens_are_saved(&counts, writer).await;
     server.abort();
 
     let results = OWNER_RESULTS.with_borrow_mut(|probe| probe.take().unwrap());
@@ -176,7 +155,7 @@ async fn a_refused_attempt_is_settled_before_the_next_dispatch() {
         upstream.url()
     );
     let dir = tempfile::tempdir().unwrap();
-    let (_, _, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
+    let (_, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
     let gate = |field: &std::sync::Mutex<Option<crate::testing::DispatchGate>>| {
         let (ready, held) = oneshot::channel();
         let (resume, release) = oneshot::channel();

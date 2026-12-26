@@ -30,7 +30,7 @@ pub enum Kind {
     Setting,
     /// One entry of `api-keys.<type>`, with the family in `spec.type`.
     Provider,
-    /// One entry of `access.api-keys`, as `{"key": ...}`.
+    /// One entry of `access.api-keys`: its `key`, and what limits it.
     ClientKey,
     /// One entry of `model-routers`.
     Router,
@@ -237,13 +237,15 @@ pub fn check(r: &Resource) -> Result<(), Fault> {
             _ => fault(&format!("spec.type must be one of {}", FAMILIES.join(", "))),
         },
         Kind::ClientKey => match r.spec.get("key") {
-            Some(Json::String(k)) if !k.trim().is_empty() && r.spec.as_object().is_some_and(|m| m.len() == 1) => Ok(()),
-            _ => fault("spec must be {\"key\": \"<non-empty key>\"}"),
+            Some(Json::String(k)) if !k.trim().is_empty() => Ok(()),
+            _ => fault("spec.key must be a non-empty string"),
         },
         Kind::Router if !r.spec.is_object() => fault("spec must be an object"),
         _ => Ok(()),
     }
 }
 
+#[cfg(test)]
+mod client_key_tests;
 #[cfg(test)]
 mod tests;

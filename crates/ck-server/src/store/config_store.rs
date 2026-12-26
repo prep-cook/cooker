@@ -17,6 +17,7 @@
 mod commit;
 mod db;
 mod history;
+mod key_usage;
 mod notifications;
 mod passkeys;
 mod published;

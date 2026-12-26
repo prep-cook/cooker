@@ -34,7 +34,7 @@ fn connect_get(s: &Service, query: &str, key: Option<&str>, headers: &[(&str, &s
 fn finished_sse_resumes_with_the_exact_suffix_after_every_cursor() {
     let mock = Mock::start(vec![sse(Some(7))]);
     let mut service = Service::new(&mock);
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     let live = service.post(CLIENT_KEY, &http::chat_with_usage());
     assert_eq!(live.status, 200, "{}", live.body);
@@ -90,7 +90,7 @@ fn finished_sse_resumes_with_the_exact_suffix_after_every_cursor() {
 fn finished_json_resumes_with_the_exact_byte_suffix() {
     let mock = Mock::start(vec![mock::completion(7)]);
     let mut service = Service::new(&mock);
-    service.quota_init(7);
+    service.limit(CLIENT_KEY, 7);
     service.start();
     let live = service.post(CLIENT_KEY, &http::chat(false));
     assert_eq!(live.status, 200, "{}", live.body);
@@ -132,7 +132,7 @@ fn finished_json_resumes_with_the_exact_byte_suffix() {
 fn every_unusable_identity_gets_the_same_410() {
     let mock = Mock::start(vec![sse(Some(7)), sse(Some(7))]);
     let mut service = Service::new(&mock);
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     let live = service.post(CLIENT_KEY, &http::chat_with_usage());
     let id = header(&live.head, STREAM).unwrap();
@@ -144,7 +144,7 @@ fn every_unusable_identity_gets_the_same_410() {
     assert_eq!(gone.json()["error"]["type"], "stream.gone");
     for query in ["?after=bad", "?after=v1.e.0", "?after=v1.b.0", ""] {
         for (key, id) in [
-            (UNINITIALIZED_KEY, id.as_str()),
+            (OTHER_KEY, id.as_str()),
             (CLIENT_KEY, legacy_id.as_str()),
             (CLIENT_KEY, "not-an-id"),
             (CLIENT_KEY, &id.to_ascii_uppercase()),
@@ -152,13 +152,6 @@ fn every_unusable_identity_gets_the_same_410() {
             let reply = get(&service, query, Some(key), &[(STREAM, id)]);
             assert_eq!((reply.status, &reply.body), (410, &gone.body), "{id} {query}");
         }
-        let wrong_source = get(
-            &service,
-            query,
-            None,
-            &[(STREAM, &legacy_id), ("X-Api-Key", LEGACY_KEY)],
-        );
-        assert_eq!((wrong_source.status, wrong_source.body), (410, gone.body.clone()));
     }
     assert_eq!(get(&service, "?after=v1.e.0", None, &[(STREAM, &id)]).status, 401);
     assert_eq!(get(&service, "?after=v1.e.0", Some(CLIENT_KEY), &[]).status, 400);
@@ -212,7 +205,7 @@ fn live_resume_follows_the_producer_after_disconnect_without_another_debit() {
             upstreams(&[up_a(&mock)]),
         ),
     );
-    service.quota_init(7);
+    service.limit(CLIENT_KEY, 7);
     service.start();
     let mut live = TcpStream::connect(("127.0.0.1", service.port)).unwrap();
     live.set_read_timeout(Some(WAIT)).unwrap();

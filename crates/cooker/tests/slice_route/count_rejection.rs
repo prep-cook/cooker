@@ -17,13 +17,12 @@ fn service(first: &Mock, second: &Mock, later: &Later) -> Service {
         ),
         Later::Kimi(_) => String::new(),
     };
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: dummy-management-fixture}}\nobservability: {{logs: {{request-log: true}}}}\naccess:\n  control-keys:\n    - ref: demo\n      key: {CLIENT_KEY}\nquota:\n  directory: {}\n{google}",
-            data.display()
+            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: dummy-management-fixture}}\nobservability: {{logs: {{request-log: true}}}}\naccess:\n  api-keys: [{CLIENT_KEY}]\n{google}",
         )
     });
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     let (store, _) = cooker::load_config(
         &service.root.join("cooker.db"),
         &service.config,
@@ -58,7 +57,7 @@ fn selected(later: Later, expected: Option<(u64, u64)>) {
     };
     let second = Mock::start(vec![Reply::Json(status, ERROR.into())]);
     let service = service(&first, &second, &later);
-    let quota = || std::fs::read(service.data.join("quota.json")).unwrap();
+    let quota = || service.used(CLIENT_KEY);
     let before = quota();
     let response = http::post_to(
         service.port,

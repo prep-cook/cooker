@@ -1,4 +1,4 @@
-//! Codex Alpha Search through the built CLI: control keys, the credential policy and one
+//! Codex Alpha Search through the built CLI: client keys, the credential policy and one
 //! settlement.
 use super::*;
 
@@ -8,11 +8,10 @@ const SEARCH: &str = r#"{"id":"s-1","model":"searcher","query":"rust","prompt_ca
 
 /// `plain` comes first in the order but did not opt in to Alpha Search.
 fn start(plain: &Mock, admitted: &Mock) -> Service {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
             r#"server: {{host: 127.0.0.1, port: {port}}}
-quota: {{directory: {}}}
-access: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}]}}
+access: {{api-keys: [{CLIENT_KEY}]}}
 routing:
   strategy: round-robin
   providers: {{order: [plain, admitted]}}
@@ -27,18 +26,17 @@ api-keys:
       keys: [{{api-key: {KEY_B}, alpha-search: true}}]
       models: [{{name: gpt-5.5, alias: searcher}}]
 "#,
-            data.display(),
             plain.base_url(),
             admitted.base_url(),
         )
     });
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     service
 }
 
 #[test]
-fn a_search_needs_a_control_key_and_is_sent_and_settled_once() {
+fn a_search_needs_a_client_key_and_is_sent_and_settled_once() {
     for path in PATHS {
         let plain = Mock::start(vec![]);
         let admitted = Mock::start(vec![Reply::Json(200, RESULT.into())]);

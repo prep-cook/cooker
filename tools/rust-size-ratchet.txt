@@ -3,7 +3,7 @@ fn crates/ck-config/src/binary.rs::Walk::node 157
 fn crates/ck-config/src/binary/events.rs::events_with 152
 fn crates/ck-config/src/yaml/tests.rs::plain_timestamps_read_as_in_go 111
 fn crates/ck-config/src/yaml/tests.rs::underscore_numbers_read_as_in_go 120
-fn crates/ck-config/src/resources/document.rs::split 131
+fn crates/ck-config/src/resources/document.rs::split 129
 fn crates/ck-config/src/schema.rs::walk_at 97
 fn crates/ck-config/src/validate.rs::parse_duration 84
 fn crates/ck-data-control/src/lcp.rs::Matcher::bind_locked 93
@@ -192,9 +192,9 @@ fn crates/ck-server/src/observability/logging/tests.rs::log_file_replaces_only_s
 fn crates/ck-server/src/runtime/credential_store/writes.rs::CredentialStore::write_admitted 94
 fn crates/ck-server/src/runtime/credential_store/refresh.rs::rebase_patch 121
 fn crates/ck-server/src/store/config_store/commit.rs::apply 158
-fn crates/ck-server/src/store/config_store/tests/database.rs::wal_conflict_preserves_sidecars_and_recovers_opaque_state_after_close 99
+fn crates/ck-server/src/store/config_store/tests/database.rs::wal_conflict_preserves_sidecars_and_recovers_opaque_state_after_close 97
 fn crates/ck-server/src/store/config_store/tests/encoding.rs::cold_copies_stay_lossless_while_publications_compete 87
-fn crates/ck-server/src/store/config_store/tests/encoding.rs::complete_state_exports_without_any_previous_database_or_credential_cache 138
+fn crates/ck-server/src/store/config_store/tests/encoding.rs::complete_state_exports_without_any_previous_database_or_credential_cache 128
 fn crates/ck-translate/src/history_tests.rs::expansion_puts_the_stored_turn_before_the_new_input 100
 fn crates/ck-translate/src/history_tests.rs::provider_members_reach_only_their_producer 281
 fn crates/ck-translate/src/images/request_form.rs::Form::write 91

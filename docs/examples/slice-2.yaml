@@ -8,15 +8,14 @@ server:
   host: 127.0.0.1
   port: 9100
 access:
-  # Old form: no quota, original admission.
-  api-keys: [legacy-key]
-  # Quota-limited keys: the balance is filed under `ref`; the key value may change.
-  control-keys:
-    - ref: demo
-      key: demo-key
-quota:
-  # Required when control-keys is set; there is no default directory.
-  directory: /var/tmp/cooker-slice2/data
+  api-keys:
+    # Plain text: no limits.
+    - plain-key
+    # The tokens used are filed under the key's id; the key value may change.
+    - key: demo-key
+      limit:
+        tokens: 1000000
+        reset: month
 # `routing.strategy` and `routing.session-affinity` are left unset on purpose: unset means a
 # random pick within the tier and sticky sessions. Explicit values keep
 # the old behaviour, for example:

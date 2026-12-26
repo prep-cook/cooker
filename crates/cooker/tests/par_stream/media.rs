@@ -7,7 +7,7 @@ use serde_json::json;
 
 fn start(tail: &str) -> Service {
     let mut service = Service::configured(true, tail);
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     service
 }

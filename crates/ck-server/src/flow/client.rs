@@ -317,11 +317,12 @@ impl Protocol {
     ) -> bool {
         if self == Self::ImagePoll {
             let view = rt.control.view();
-            if crate::inference::images::disabled(view.config())
-                || !view
-                    .resolve(call.access.principal.as_bytes())
-                    .is_some_and(|record| super::responses_state::scope(record, &call.access) == call.scope)
-            {
+            // The key may be off or past its time by now: the request was admitted before.
+            let listed = match &call.reference {
+                Some(id) => (view.key(call.access.principal.as_bytes())).is_some_and(|key| key.id == *id),
+                None => !view.requires_key(),
+            };
+            if !listed || crate::inference::images::disabled(view.config()) {
                 return false;
             }
         }

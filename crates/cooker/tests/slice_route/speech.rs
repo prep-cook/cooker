@@ -5,17 +5,13 @@ const SPEECH: &str = "/v1/audio/speech";
 const TTS: &str = "/v1/tts";
 
 fn start(primary: &Mock, backup: &Mock) -> Service {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
             r#"server: {{host: 127.0.0.1, port: {port}}}
 management: {{secret-key: {MANAGER}}}
 observability: {{usage: {{usage-statistics-enabled: true}}}}
 access:
-  control-keys:
-    - {{ref: demo, key: {CLIENT_KEY}}}
-    - {{ref: other, key: {UNINITIALIZED_KEY}}}
-quota:
-  directory: {}
+  api-keys: [{CLIENT_KEY}, {OTHER_KEY}]
 routing:
   providers:
     order: [first, second]
@@ -32,13 +28,12 @@ api-keys:
       keys: [{{api-key: speech-second}}]
       models: [{{name: grok-tts}}, {{name: grok-voice-tts-1.0}}]
 "#,
-            data.display(),
             primary.base_url(),
             backup.base_url()
         )
     });
-    service.quota_init(100);
-    service.quota_init_for("other", 20);
+    service.limit(CLIENT_KEY, 100);
+    service.limit(OTHER_KEY, 20);
     service.start();
     service
 }
@@ -122,7 +117,7 @@ fn raw_audio_resumes_from_a_byte_cursor() {
         assert_eq!(initial.len(), 1, "{initial:?}");
         assert_eq!(initial[0]["endpoint"], format!("POST {path}"));
         assert_eq!(initial[0]["target"], "first/grok-tts");
-        assert_eq!(initial[0]["control_ref"], "demo");
+        assert_eq!(initial[0]["api_key"], "key-1");
         assert!(initial[0]["tokens"].get("total_tokens").is_none(), "{initial:?}");
         let get = |query: &str, key: &str, id: &str| {
             let path = format!("/v1/streams?after={query}");
@@ -145,7 +140,7 @@ fn raw_audio_resumes_from_a_byte_cursor() {
         }
         assert_eq!(status(&get("v1.e.1", CLIENT_KEY, &id).0), 400);
         assert_eq!(status(&get("v1.b.17", CLIENT_KEY, &id).0), 400);
-        let (head, foreign) = get("invalid", UNINITIALIZED_KEY, &id);
+        let (head, foreign) = get("invalid", OTHER_KEY, &id);
         assert_eq!(status(&head), 410);
         for wrong in ["bad-id", "00000000000000000000000000000000"] {
             let (head, missing) = get("invalid", CLIENT_KEY, wrong);
@@ -165,7 +160,7 @@ fn raw_audio_resumes_from_a_byte_cursor() {
     }
     assert!(backup.seen().is_empty());
     assert!(service.terminate().success());
-    assert_eq!((service.remaining(), service.revision()), (100, 2));
+    assert_eq!(service.remaining(), 100);
 }
 
 #[test]

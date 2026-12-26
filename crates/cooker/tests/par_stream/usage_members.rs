@@ -82,13 +82,12 @@ fn await_outcomes(service: &Service, successes: u64) {
 fn an_lcp_pick_names_the_session_and_its_fork() {
     let mock = Mock::start(vec![mock::completion(7)]);
     let base = mock.base_url();
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nrouting: {{session-affinity: true}}\nmanagement: {{secret-key: dummy-par-management}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}]}}\nquota: {{directory: {}}}\napi-keys:\n  openai-compatibility:\n    - name: up\n      base-url: {base}\n      keys: [{{api-key: {UPSTREAM_KEY}}}]\n      models: [{{name: up-model, alias: pub}}]\n",
-            data.display(),
+            "server: {{host: 127.0.0.1, port: {port}}}\nrouting: {{session-affinity: true}}\nmanagement: {{secret-key: dummy-par-management}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\napi-keys:\n  openai-compatibility:\n    - name: up\n      base-url: {base}\n      keys: [{{api-key: {UPSTREAM_KEY}}}]\n      models: [{{name: up-model, alias: pub}}]\n",
         )
     });
-    service.quota_init(1_000_000_000);
+    service.limit(CLIENT_KEY, 1_000_000_000);
     service.start();
     let said = |role: &str, text: &str| json!({"role":role,"content":text});
     let opening = [
@@ -177,13 +176,12 @@ fn records_carry_the_id_the_access_log_shows() {
     )]);
     let serving = Mock::start(vec![mock::completion(7), mock::completion(7)]);
     let (first, second) = (failing.base_url(), serving.base_url());
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nrouting: {{providers: {{order: [a, b]}}}}\nresponses: {{native-continuation-exclude: ['*']}}\nmanagement: {{secret-key: dummy-par-management}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}]}}\nquota: {{directory: {}}}\napi-keys:\n  openai-compatibility:\n    - name: a\n      base-url: {first}\n      keys: [{{api-key: {UPSTREAM_KEY}-a}}]\n      models: [{{name: up-model, alias: pub}}]\n    - name: b\n      base-url: {second}\n      keys: [{{api-key: {UPSTREAM_KEY}-b}}]\n      models: [{{name: up-model, alias: pub}}]\n",
-            data.display(),
+            "server: {{host: 127.0.0.1, port: {port}}}\nrouting: {{providers: {{order: [a, b]}}}}\nresponses: {{native-continuation-exclude: ['*']}}\nmanagement: {{secret-key: dummy-par-management}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\napi-keys:\n  openai-compatibility:\n    - name: a\n      base-url: {first}\n      keys: [{{api-key: {UPSTREAM_KEY}-a}}]\n      models: [{{name: up-model, alias: pub}}]\n    - name: b\n      base-url: {second}\n      keys: [{{api-key: {UPSTREAM_KEY}-b}}]\n      models: [{{name: up-model, alias: pub}}]\n",
         )
     });
-    service.quota_init(1_000_000_000);
+    service.limit(CLIENT_KEY, 1_000_000_000);
     service.start();
     let records = |count: usize| {
         let deadline = Instant::now() + WAIT;

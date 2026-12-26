@@ -26,6 +26,6 @@ const BIN: &str = env!("CARGO_BIN_EXE_cooker");
 const SAVE_GATE_ENV: &str = "COOKER_TEST_SAVE_GATE";
 const WAIT: Duration = Duration::from_secs(10);
 const CLIENT_KEY: &str = "dummy-par-client";
-const UNINITIALIZED_KEY: &str = "dummy-par-uninitialized";
+const OTHER_KEY: &str = "dummy-par-other";
 const LEGACY_KEY: &str = "dummy-par-legacy";
 const UPSTREAM_KEY: &str = "sk-par-upstream";

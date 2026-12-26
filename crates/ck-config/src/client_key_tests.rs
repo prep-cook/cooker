@@ -23,14 +23,14 @@ fn the_example_config_parses_into_the_runtime_view() {
         (cfg.host.as_str(), cfg.port, cfg.max_request_body_bytes()),
         ("127.0.0.1", 9100, Some(67_108_864))
     );
-    assert_eq!(cfg.api_keys, ["legacy-key"]);
-    let control = &cfg.control_keys;
-    assert_eq!(control.len(), 1);
-    assert_eq!(
-        (control[0].reference.as_str(), control[0].key.as_str()),
-        ("demo", "demo-key")
-    );
-    assert_eq!(cfg.quota_directory, Some(PathBuf::from("/var/tmp/cooker-slice1/data")));
+    let limit = TokenLimit {
+        tokens: 1_000_000,
+        reset: Reset::Month,
+    };
+    let keys: Vec<_> = (cfg.client_keys.iter())
+        .map(|key| (key.id.as_str(), key.key.as_str(), key.limit))
+        .collect();
+    assert_eq!(keys, [("key-1", "plain-key", None), ("key-2", "demo-key", Some(limit))]);
     let up = &cfg.document["api-keys"]["openai-compatibility"][0];
     assert_eq!(
         (
@@ -57,8 +57,9 @@ fn only_a_config_without_key_and_host_listens_on_loopback() {
         ("", false),
         ("access: {api-keys: []}\n", false),
         ("access: {api-keys: [k]}\n", true),
+        ("access: {api-keys: [{key: k, disabled: true}]}\n", true),
         (
-            "access: {control-keys: [{ref: r, key: k}]}\nquota: {directory: /var/tmp/q}\n",
+            "access: {api-keys: [{key: k, expires-at: 2001-01-01T00:00:00Z}]}\n",
             true,
         ),
     ];
@@ -87,8 +88,7 @@ fn only_a_config_without_key_and_host_listens_on_loopback() {
 fn unknown_settings_are_ignored_at_load() {
     for yaml in [
         "routing: {cooldown: {save-cooldown-status: true}}\n",
-        "access: {control-keys: [{ref: a, key: k, quota: 3}]}\nquota: {directory: /q}\n",
-        "quota: {directory: /q, file: x}\n",
+        "access: {api-keys: [{key: k, quota: 3}]}\n",
         "base: 1\n",
     ] {
         let cfg = with_upstream(yaml).unwrap();
@@ -103,106 +103,118 @@ fn unknown_settings_are_ignored_at_load() {
     );
 }
 
-#[test]
-fn control_keys_need_a_ref() {
-    let quota = "quota: {directory: /q}\n";
-    assert_eq!(
-        error(with_upstream(&format!(
-            "access: {{control-keys: [{{ref: ' ', key: k}}]}}\n{quota}"
-        ))),
-        "access.control-keys[0].ref must not be empty"
-    );
-    assert_eq!(
-        error(with_upstream(&format!(
-            "access: {{control-keys: [{{key: k}}]}}\n{quota}"
-        ))),
-        "access.control-keys[0].ref must not be empty"
-    );
+fn keys(entries: &str) -> anyhow::Result<Vec<ClientKey>> {
+    with_upstream(&format!("access: {{api-keys: {entries}}}\n")).map(|cfg| cfg.client_keys)
 }
 
 #[test]
-fn control_keys_need_a_key() {
-    assert_eq!(
-        error(with_upstream(
-            "access: {control-keys: [{ref: a, key: k}, {ref: b, key: ''}]}\nquota: {directory: /q}\n"
-        )),
-        "access.control-keys[1].key must not be empty"
-    );
-    assert_eq!(
-        error(with_upstream("access: {control-keys: [a]}\nquota: {directory: /q}\n")),
-        "config.access.control-keys[0] must be a mapping"
-    );
+fn a_key_is_plain_text_or_a_mapping_with_what_limits_it() {
+    let read = keys(
+        "[' plain ', {key: bare}, {key: off, disabled: yes}, \
+         {key: until, expires-at: 2027-01-31T08:30:00+08:00}, \
+         {key: capped, limit: {tokens: 5, reset: week}}, {key: on, disabled: false, expires-at: null}]",
+    )
+    .unwrap();
+    let plain = |id: &str, key: &str| ClientKey {
+        id: id.into(),
+        key: key.into(),
+        disabled: false,
+        expires_at: None,
+        limit: None,
+    };
+    let expected = [
+        plain("key-1", "plain"),
+        plain("key-2", "bare"),
+        ClientKey {
+            disabled: true,
+            ..plain("key-3", "off")
+        },
+        ClientKey {
+            expires_at: Some("2027-01-31T00:30:00Z".parse().unwrap()),
+            ..plain("key-4", "until")
+        },
+        ClientKey {
+            limit: Some(TokenLimit {
+                tokens: 5,
+                reset: Reset::Week,
+            }),
+            ..plain("key-5", "capped")
+        },
+        plain("key-6", "on"),
+    ];
+    assert_eq!(read, expected);
 }
 
 #[test]
-fn control_key_refs_are_unique() {
-    assert_eq!(
-        error(with_upstream(
-            "access: {control-keys: [{ref: a, key: k1}, {ref: ' a', key: k2}]}\nquota: {directory: /q}\n"
-        )),
-        "access.control-keys[1].ref repeats access.control-keys[0].ref (a)"
-    );
-}
-
-#[test]
-fn a_key_value_appears_once_within_the_control_keys() {
-    let err = error(with_upstream(
-        "access: {control-keys: [{ref: a, key: secret-1}, {ref: b, key: 'secret-1 '}]}\nquota: {directory: /q}\n",
-    ));
-    assert_eq!(
-        err,
-        "access.control-keys[1].key repeats the key value of access.control-keys[0]"
-    );
-    assert!(!err.contains("secret-1"));
-}
-
-#[test]
-fn a_key_value_appears_once_across_both_lists() {
-    let err = error(with_upstream(
-        "access: {api-keys: [' secret-2'], control-keys: [{ref: a, key: secret-2}]}\nquota: {directory: /q}\n",
-    ));
-    assert_eq!(err, "access.control-keys[0].key repeats a key value of access.api-keys");
-    assert!(!err.contains("secret-2"));
-}
-
-#[test]
-fn control_keys_need_a_quota_directory() {
-    for quota in ["", "quota: {}\n", "quota: {directory: null}\n"] {
-        assert_eq!(
-            error(with_upstream(&format!(
-                "access: {{control-keys: [{{ref: a, key: k}}]}}\n{quota}"
-            ))),
-            "quota.directory is required when access.control-keys is set; there is no default",
-            "{quota:?}"
-        );
+fn a_setting_of_a_key_with_a_bad_value_is_refused_at_its_field() {
+    for (entry, message, pointer) in [
+        ("{disabled: true}", "access.api-keys[1].key must not be empty", "/key"),
+        ("{key: ' '}", "access.api-keys[1].key must not be empty", "/key"),
+        (
+            "{key: 'first '}",
+            "access.api-keys[1].key repeats access.api-keys[0]; list each key once",
+            "/key",
+        ),
+        (
+            "{key: k, disabled: 1}",
+            "config.access.api-keys[1].disabled has an invalid type",
+            "/disabled",
+        ),
+        (
+            "{key: k, expires-at: 2027-01-31}",
+            "access.api-keys[1].expires-at must be an RFC 3339 time with its offset, such as 2027-01-31T00:00:00Z",
+            "/expires-at",
+        ),
+        (
+            "{key: k, expires-at: '2027-01-31T00:00:00'}",
+            "access.api-keys[1].expires-at must be an RFC 3339 time with its offset, such as 2027-01-31T00:00:00Z",
+            "/expires-at",
+        ),
+        (
+            "{key: k, limit: {tokens: 0, reset: day}}",
+            "access.api-keys[1].limit.tokens must be a positive integer",
+            "/limit/tokens",
+        ),
+        (
+            "{key: k, limit: {tokens: -1, reset: day}}",
+            "access.api-keys[1].limit.tokens must be a positive integer",
+            "/limit/tokens",
+        ),
+        (
+            "{key: k, limit: {reset: day}}",
+            "access.api-keys[1].limit.tokens must be a positive integer",
+            "/limit/tokens",
+        ),
+        (
+            "{key: k, limit: {tokens: 5}}",
+            "access.api-keys[1].limit.reset must be never, day, week or month",
+            "/limit/reset",
+        ),
+        (
+            "{key: k, limit: {tokens: 5, reset: year}}",
+            "access.api-keys[1].limit.reset must be never, day, week or month",
+            "/limit/reset",
+        ),
+        (
+            "{key: k, limit: null}",
+            "config.access.api-keys[1].limit must be a mapping",
+            "/limit",
+        ),
+        ("[k]", "config.access.api-keys[1] has an invalid type", ""),
+    ] {
+        let refused = keys(&format!("[first, {entry}]")).unwrap_err();
+        assert_eq!(refused.to_string(), message, "{entry}");
+        let at = refused.downcast_ref::<ValidationPath>().unwrap();
+        assert_eq!(at.pointer, format!("/access/api-keys/1{pointer}"), "{entry}");
     }
-    assert_eq!(
-        error(with_upstream(
-            "access: {control-keys: [{ref: a, key: k}]}\nquota: {directory: ' '}\n"
-        )),
-        "quota.directory must not be empty; there is no default"
-    );
-    // Without control keys nothing needs a directory.
-    assert!(with_upstream("access: {api-keys: [k]}\n").is_ok());
-}
-
-/// `quota.directory` stays as written; the assembly layer resolves a relative one against
-/// the config file's directory (cooker `load_config`).
-#[test]
-fn the_quota_directory_is_kept_as_written() {
-    let keys = "access: {control-keys: [{ref: a, key: k}]}\n";
-    let cfg = with_upstream(&format!("{keys}quota: {{directory: ' data '}}\n")).unwrap();
-    assert_eq!(cfg.quota_directory, Some(PathBuf::from("data")));
-    let cfg = with_upstream(&format!("{keys}quota: {{directory: /var/q}}\n")).unwrap();
-    assert_eq!(cfg.quota_directory, Some(PathBuf::from("/var/q")));
 }
 
 #[test]
 fn debug_output_has_no_key_values() {
     let cfg = parse(include_str!("../../../docs/examples/slice-1.yaml")).unwrap();
     let debug = format!("{cfg:?}");
-    assert!(debug.contains("demo"), "{debug}");
-    for secret in ["legacy-key", "demo-key", "sk-mock-upstream"] {
+    assert!(debug.contains("key-2"), "{debug}");
+    for secret in ["plain-key", "demo-key", "sk-mock-upstream"] {
         assert!(!debug.contains(secret), "{debug}");
     }
 }

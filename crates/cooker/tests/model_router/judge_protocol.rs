@@ -19,7 +19,7 @@ fn model_router_excluded_system_one_does_not_mask_metered_chat() {
         "grade",
         &judges,
     );
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     import_and_restart(&mut service);
     let start = service.revision();
     let reply = chat(&service, CLIENT_KEY, "smart");
@@ -63,7 +63,7 @@ fn model_router_non_compat_collision_uses_unmetered_system_one() {
     // without it the executor refuses every max_tokens-less body locally, judge or not.
     let catalog = "model-catalog:\n  - {match: '**', overrides: {default-max-tokens: 1024}}\n";
     let mut service = setup_with_judge(&answer, catalog, "grade", &judges);
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     import_and_restart(&mut service);
     let start = service.revision();
     let reply = chat(&service, CLIENT_KEY, "smart");
@@ -106,7 +106,7 @@ fn model_router_non_compat_mixed_case_prefix_has_no_judge_send_or_charge() {
     );
     let catalog = "model-catalog:\n  - {match: '**', overrides: {default-max-tokens: 1024}}\n";
     let mut service = setup_with_judge(&answer, catalog, "JEV/grade", &judges);
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     import_and_restart(&mut service);
     let start = service.revision();
     let reply = chat(&service, CLIENT_KEY, "smart");

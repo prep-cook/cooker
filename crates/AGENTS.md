@@ -9,7 +9,7 @@ Current crate responsibilities:
 
 - `crates/ck-stream`: shared mmap pool, positions, publication, reader leases and cache retention. No workspace dependencies or transport/provider work.
 - `crates/ck-config`: the `config.yaml` layout, decoding and validation.
-- `crates/ck-quota`: control-key token balances and the quota algorithm.
+- `crates/ck-quota`: the token counts of client keys with a limit, and the quota algorithm.
 - `crates/ck-data-control`: admission, request and attempt numbering and lightweight data references; it decides and drives no provider.
 - `crates/ck-utils`: SQLite and file storage adapters.
 - `crates/ck-provider`: protocol codecs, upstream adapters, provider normalization and normalized usage.
@@ -24,7 +24,7 @@ A workspace reorganization updates this list in the same PR.
 
 Add a dependency between crates only together with its actual use.
 
-A request's finalizer holds the attempt's guards until the producer ends and usage settles once; a client that disconnects releases its reader and cancels the attempt, before the first byte too, and the usage reported so far is charged. Only a background response and a request that carries `X-Ck-Stream-Cursor` run to the end without their client. After a client leaves a Responses WebSocket mid-turn, or an HTTP request of a control key, the upstream is drained for up to 30 seconds so its reported usage is charged. Retained response history and native bindings are scoped by control-key `ref`, or by key hash and key source; open access shares one scope. Only a full-history send publishes a native reference, and one response keeps at most 8 targets.
+A request's finalizer holds the attempt's guards until the producer ends and usage settles once; a client that disconnects releases its reader and cancels the attempt, before the first byte too, and the usage reported so far is charged. Only a background response and a request that carries `X-Ck-Stream-Cursor` run to the end without their client. After a client leaves a Responses WebSocket mid-turn, or an HTTP request of a key with a limit, the upstream is drained for up to 30 seconds so its reported usage is charged. Retained response history and native bindings are scoped by the SHA-256 of the client key's value, because ids are used again; open access shares one scope. Only a full-history send publishes a native reference, and one response keeps at most 8 targets.
 
 ### APIs and modularity
 

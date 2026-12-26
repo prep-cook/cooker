@@ -94,21 +94,18 @@ fn mock(steps: impl FnOnce(u16) -> Vec<(u16, Option<String>, &'static str)>) -> 
     (port, Mock { listener, worker })
 }
 
-fn source_with_quota(root: &Path) -> Vec<u8> {
-    std::fs::write(root.join("source.yaml"), "server: {port: 8318}\n").unwrap();
-    std::fs::create_dir(root.join("quota")).unwrap();
-    let quota = b"fixture-independent-quota\n".to_vec();
-    std::fs::write(root.join("quota/quota.json"), &quota).unwrap();
-    quota
+const SOURCE: &str = "server: {port: 8318}\n";
+
+fn write_source(root: &Path) {
+    std::fs::write(root.join("source.yaml"), SOURCE).unwrap();
 }
 
-fn assert_no_local_store(root: &Path, quota: &[u8]) {
+fn assert_no_local_store(root: &Path) {
     let files: std::collections::BTreeSet<_> = std::fs::read_dir(root)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(files, ["quota".to_owned(), "source.yaml".to_owned()].into());
-    assert_eq!(std::fs::read(root.join("quota/quota.json")).unwrap(), quota);
+    assert_eq!(files, ["source.yaml".to_owned()].into());
 }
 
 fn remote(root: &Path, base: &str) -> Command {
@@ -126,7 +123,7 @@ fn remote(root: &Path, base: &str) -> Command {
 }
 
 #[test]
-fn explicit_online_import_sends_versioned_document_and_exact_destination_revision() {
+fn explicit_online_import_sends_the_file_and_exact_destination_revision() {
     let (port, server) = mock(|_| {
         vec![
             (200, None, r#"{"revisions":[{"rev":17}]}"#),
@@ -134,7 +131,7 @@ fn explicit_online_import_sends_versioned_document_and_exact_destination_revisio
         ]
     });
     let dir = tempfile::tempdir_in("/var/tmp").unwrap();
-    let quota = source_with_quota(dir.path());
+    write_source(dir.path());
     let output = remote(dir.path(), &format!("  127.0.0.1:{port}///  "))
         .env("CK_MANAGEMENT_KEY", ENV_KEY)
         .args(["--password", KEY])
@@ -147,19 +144,10 @@ fn explicit_online_import_sends_versioned_document_and_exact_destination_revisio
     assert!(seen.iter().all(|req| req.header("authorization") == Some(AUTH)));
     assert_eq!(seen[0].header("if-match"), None);
     assert_eq!(seen[1].header("if-match"), Some("\"17\""));
-    assert_eq!(seen[1].header("content-type"), Some("application/json"));
-    let document: Value = serde_json::from_slice(&seen[1].body).unwrap();
-    assert_eq!(document["format"], "cooker-config");
-    assert_eq!(document["version"], 1);
-    assert_eq!(document["revision"], 0);
-    assert!(
-        document["resources"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["spec"]["port"] == 8318)
-    );
-    assert_no_local_store(dir.path(), &quota);
+    assert_eq!(seen[1].header("content-type"), Some("application/yaml"));
+    let sent = ck_config::Config::parse(std::str::from_utf8(&seen[1].body).unwrap()).unwrap();
+    assert_eq!(sent.port, 8318);
+    assert_no_local_store(dir.path());
 }
 
 #[test]
@@ -175,7 +163,7 @@ fn online_denial_and_stale_receipt_never_change_local_state_or_echo_secrets() {
     ] {
         let (port, server) = mock(|_| steps);
         let dir = tempfile::tempdir_in("/var/tmp").unwrap();
-        let quota = source_with_quota(dir.path());
+        write_source(dir.path());
         let output = remote(
             dir.path(),
             &format!("http://fixture-user:fixture-url-secret@127.0.0.1:{port}"),
@@ -197,7 +185,7 @@ fn online_denial_and_stale_receipt_never_change_local_state_or_echo_secrets() {
             assert_eq!(seen[1].line, IMPORT);
             assert_eq!(seen[1].header("if-match"), Some("\"0\""));
         }
-        assert_no_local_store(dir.path(), &quota);
+        assert_no_local_store(dir.path());
     }
 }
 
@@ -214,7 +202,7 @@ fn both_revision_read_and_import_refuse_redirects() {
             steps
         });
         let dir = tempfile::tempdir_in("/var/tmp").unwrap();
-        let quota = source_with_quota(dir.path());
+        write_source(dir.path());
         let output = remote(dir.path(), &format!("http://127.0.0.1:{port}"))
             .env("CK_MANAGEMENT_KEY", KEY)
             .output()
@@ -229,17 +217,17 @@ fn both_revision_read_and_import_refuse_redirects() {
             assert_eq!(seen[1].line, IMPORT);
             assert_eq!(seen[1].header("authorization"), Some(AUTH));
         }
-        assert_no_local_store(dir.path(), &quota);
+        assert_no_local_store(dir.path());
     }
 }
 
 #[test]
 fn an_explicit_blank_destination_is_not_an_offline_import() {
     let dir = tempfile::tempdir_in("/var/tmp").unwrap();
-    let quota = source_with_quota(dir.path());
+    write_source(dir.path());
     for invalid in ["", "   "] {
         refuses(remote(dir.path(), invalid).output().unwrap(), "invalid management URL");
-        assert_no_local_store(dir.path(), &quota);
+        assert_no_local_store(dir.path());
     }
 }
 
@@ -247,12 +235,12 @@ fn an_explicit_blank_destination_is_not_an_offline_import() {
 fn anonymous_noninteractive_import_needs_an_accepted_revision_receipt() {
     let (port, server) = mock(|_| vec![(200, None, r#"{"revisions":[]}"#), (202, None, r#"{"queued":true}"#)]);
     let dir = tempfile::tempdir_in("/var/tmp").unwrap();
-    let quota = source_with_quota(dir.path());
+    write_source(dir.path());
     let output = remote(dir.path(), &format!("http://127.0.0.1:{port}"))
         .output()
         .unwrap();
     assert!(output.stdout.is_empty());
     refuses(output, "configuration import response has no revision");
     assert!(server.finish().iter().all(|req| req.header("authorization").is_none()));
-    assert_no_local_store(dir.path(), &quota);
+    assert_no_local_store(dir.path());
 }

@@ -247,7 +247,6 @@ fn collection_rows(f: &Fixture, tag: &str, export: &Value, text: &str) -> Vec<Ro
     };
     let message = format!("?message={}", escaped(text));
     let honest = put("new", "");
-    let refs = json!([{"ref": text, "key": "gate-control"}]);
     vec![
         ("applied description", op(put("new", text)), "/description"),
         ("applied id", op(put(text, "")), "/id"),
@@ -260,11 +259,6 @@ fn collection_rows(f: &Fixture, tag: &str, export: &Value, text: &str) -> Vec<Ro
             "applied path",
             op(json!({"op": "set", "path": "/api-keys/claude/0/name", "value": text})),
             "/name",
-        ),
-        (
-            "control key ref",
-            op(json!({"op": "set", "path": "/access/control-keys", "value": refs})),
-            "/control-keys/0/ref",
         ),
         (
             "apply message",

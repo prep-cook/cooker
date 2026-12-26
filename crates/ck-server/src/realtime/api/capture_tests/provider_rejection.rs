@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const CALL: &str = "/v1/realtime/calls";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires isolated private /data, loopback, and the pinned Cooker binary"]
+#[ignore = "requires isolated private /data and loopback"]
 async fn mounted_provider_rejection_structural_readback() {
     let sends = Arc::new(AtomicUsize::new(0));
     let count = sends.clone();
@@ -22,8 +22,6 @@ async fn mounted_provider_rejection_structural_readback() {
     let mut service = mounted::start(upstream).await;
     let quota = service.rt.control.quota();
     let revision = quota.revisions();
-    let file = service.quota_dir.join("quota.json");
-    let image = std::fs::read(&file).unwrap();
     let client = wreq::Client::new();
     let call = client
         .post(format!("{}{CALL}", service.proxy))
@@ -36,11 +34,11 @@ async fn mounted_provider_rejection_structural_readback() {
     assert_eq!(call.status().as_u16(), 422);
     assert!(call.bytes().await.unwrap().as_ref() == b"synthetic rejection");
     assert_eq!(sends.load(Ordering::SeqCst), 1);
-    assert_eq!(quota.balance("realtime-issuer"), Some(100));
+    assert_eq!(quota.standing("key-1").unwrap().used, 0);
     assert_eq!(quota.revisions(), revision);
-    assert!(std::fs::read(&file).unwrap() == image);
+    assert!(ck_quota::Store::load(&*service.store).unwrap().is_empty());
     eprintln!(
-        "WITNESS POST {CALL} status=422 body=delivered provider_calls=1 balance=100 quota_image_and_revisions=unchanged"
+        "WITNESS POST {CALL} status=422 body=delivered provider_calls=1 used=0 quota_image_and_revisions=unchanged"
     );
     let id = service.ids.try_recv().unwrap();
     let url = format!("{}/admin/v0/logs/requests/{id}", service.proxy);

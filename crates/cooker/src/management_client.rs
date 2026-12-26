@@ -36,7 +36,8 @@ impl Client {
     }
 
     /// Read the revision and send one conditional write to the selected owner.
-    pub(crate) async fn import_config(&self, document: String) -> Result<u64> {
+    /// `export` says that `document` is a JSON export; else it is a config file.
+    pub(crate) async fn import_config(&self, document: String, export: bool) -> Result<u64> {
         let head = self.request("/admin/v0/config/revisions?limit=1", None).await?;
         let revisions = head
             .get("revisions")
@@ -49,7 +50,7 @@ impl Client {
                 .context("invalid configuration revision response")?,
             None => 0,
         };
-        self.request("/admin/v0/config/import", Some((revision, document)))
+        self.request("/admin/v0/config/import", Some((revision, document, export)))
             .await?
             .get("revision")
             .and_then(Value::as_u64)
@@ -74,16 +75,17 @@ impl Client {
         }
     }
 
-    async fn request(&self, path: &str, import: Option<(u64, String)>) -> Result<Value> {
+    async fn request(&self, path: &str, import: Option<(u64, String, bool)>) -> Result<Value> {
         let stage = if import.is_some() { "import" } else { "revisions" };
         let initial =
             Url::parse(&format!("{}{path}", self.base_url)).map_err(|_| anyhow::anyhow!("invalid management URL"))?;
         let exchange = async {
             let with_auth = !self.secret.is_empty();
-            let request = if let Some((revision, document)) = import {
+            let request = if let Some((revision, document, export)) = import {
+                let content = if export { "application/json" } else { "application/yaml" };
                 self.request_builder(Method::POST, initial, with_auth)
                     .header("If-Match", format!("\"{revision}\""))
-                    .header("Content-Type", "application/json")
+                    .header("Content-Type", content)
                     .body(document)
             } else {
                 self.request_builder(Method::GET, initial, with_auth)

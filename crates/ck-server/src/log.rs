@@ -1,8 +1,8 @@
 //! One log line per attempt:
-//! `key=value` fields with the request ID, the control-key record reference (never a key
+//! `key=value` fields with the request ID, the client key's id (never its
 //! value), the public route, the attempt number, how the candidate was selected (`sticky`,
 //! `fresh` or `rebind`), the target entry and upstream model, the status, the elapsed time,
-//! the usage or `unreported`, the deducted tokens and both quota revisions. Nothing a client
+//! the usage or `unreported`, the counted tokens and both quota revisions. Nothing a client
 //! or an upstream sent is written, so no key and no session can reach the log; the request
 //! ID is not a metric label. A request answered before any attempt has one line.
 

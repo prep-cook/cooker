@@ -231,7 +231,8 @@ pub(super) async fn import_config(
     } else {
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| AdminError::new(&state, 400, "invalid_body", "a config file must be UTF-8"))?;
-        resources::import_yaml(text).map_err(|e| match e.downcast::<Fault>() {
+        let (_, current) = state.config.snapshot().map_err(|_| AdminError::store(&state))?;
+        resources::import_yaml(text, &current).map_err(|e| match e.downcast::<Fault>() {
             Ok(fault) => fail(&state, &CommitError::refused(fault)),
             Err(_) => AdminError::new(&state, 422, "invalid_config", "invalid YAML configuration"),
         })?

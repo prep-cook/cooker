@@ -4,10 +4,11 @@ use super::*;
 impl ConfigStore {
     /// Replaces everything with the resources of the config file `text`.
     pub fn import_yaml(&self, text: &str, actor: &str, message: &str) -> Result<Committed, CommitError> {
-        let resources = resources::import_file(text).map_err(|e| match e.downcast::<Fault>() {
-            Ok(fault) => CommitError::refused(fault),
-            Err(e) => CommitError::new(422, "invalid_config", None, format!("{e:#}")),
-        })?;
+        let resources =
+            resources::import_file(text, &self.current().resources).map_err(|e| match e.downcast::<Fault>() {
+                Ok(fault) => CommitError::refused(fault),
+                Err(e) => CommitError::new(422, "invalid_config", None, format!("{e:#}")),
+            })?;
         self.replace(resources, actor, message, false)
     }
 
@@ -254,6 +255,7 @@ fn candidate(accepted: &State, resources: &[Resource], revision: Revision, shown
         .collect();
     history.sort_by(|a, b| (a.kind.name(), &a.id).cmp(&(b.kind.name(), &b.id)));
     candidate.changes.insert(rev, Arc::new(history));
+    key_usage::retain_counted(&mut candidate);
     candidate
 }
 

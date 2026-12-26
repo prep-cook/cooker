@@ -17,7 +17,7 @@ fn refused(text: &str) -> (String, String) {
 
 /// The code and pointer the API answers an import of `text` with.
 fn api_fault(text: &str) -> (Option<&'static str>, Option<String>) {
-    let fault: Fault = import_yaml(text).unwrap_err().downcast().expect("a fault");
+    let fault: Fault = import_yaml(text, &[]).unwrap_err().downcast().expect("a fault");
     (fault.code, fault.pointer)
 }
 
@@ -35,7 +35,7 @@ fn an_unusable_proxy_url_is_refused_without_its_value() {
             "requests.proxy-url must be empty, direct, none, or an http, https, socks5 or socks5h URL with a host"
         );
         assert_eq!(pointer, "/requests/proxy-url");
-        assert_eq!(import_file(&text).unwrap_err().to_string(), message);
+        assert_eq!(import_file(&text, &[]).unwrap_err().to_string(), message);
         assert_eq!(api_fault(&text), (Some("invalid_value"), Some("/proxy-url".to_owned())));
     }
     for proxy in ["", "direct", "none", "socks5h://u:p@127.0.0.1:1"] {
@@ -52,7 +52,7 @@ fn a_repeated_client_key_is_refused_by_position() {
         "access.api-keys[3] repeats access.api-keys[2]; list each key once"
     );
     assert_eq!(pointer, "/access/api-keys/3");
-    assert_eq!(import_file(text).unwrap_err().to_string(), message);
+    assert_eq!(import_file(text, &[]).unwrap_err().to_string(), message);
     let written = "access: {api-keys: [fake-secret, fake-secret]}\n";
     assert_eq!(api_fault(written), (Some("duplicate_key"), Some("/key".to_owned())));
     Config::parse("access: {api-keys: ['', ' ', fake-first, fake-second]}\n").unwrap();

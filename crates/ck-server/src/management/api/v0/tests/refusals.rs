@@ -188,11 +188,22 @@ async fn a_client_key_is_refused_when_taken_or_unreadable() {
         let answer = put(&server, "client-key", "two", json!({ "key": key })).await;
         assert_refused(answer, 400, "invalid_value", "/key", "fake");
     }
-    let access = |key: &str| json!({"control-keys": [{"ref": "team", "key": key}]});
-    let taken = put(&server, "setting", "access", access(LONG)).await;
-    assert_refused(taken, 409, "duplicate_key", "/control-keys/0/key", LONG);
-    let spaced = put(&server, "setting", "access", access("fake control key")).await;
-    assert_refused(spaced, 400, "invalid_value", "/control-keys/0/key", "fake");
+    for (member, value, pointer) in [
+        ("disabled", json!("maybe"), "/disabled"),
+        ("expires-at", json!("tomorrow"), "/expires-at"),
+        ("expires-at", json!("2026-12-31"), "/expires-at"),
+        ("limit", json!({"tokens": 0, "reset": "day"}), "/limit/tokens"),
+        ("limit", json!({"tokens": -1, "reset": "day"}), "/limit/tokens"),
+        ("limit", json!({"tokens": 5, "reset": "year"}), "/limit/reset"),
+        ("limit", json!({"tokens": 5}), "/limit/reset"),
+        ("limit", json!({"tokens": 5, "reset": "day", "left": 1}), "/limit/left"),
+        ("left", json!(1), "/left"),
+    ] {
+        let mut spec = json!({"key": "fake-limited-key"});
+        spec[member] = value;
+        let answer = put(&server, "client-key", "two", spec).await;
+        assert_refused(answer, 422, "invalid_config", pointer, "fake-limited-key");
+    }
 }
 
 #[tokio::test]
@@ -231,8 +242,7 @@ async fn apply_commits_nothing_when_one_operation_adds_a_bad_value() {
 #[tokio::test]
 async fn an_import_is_refused_like_a_write() {
     let server = server();
-    let control = "quota:\n  directory: /tmp/quota\naccess:\n  api-keys: [fake-shared-key]\n  control-keys:\n    \
-                   - {ref: team, key: fake-shared-key}\n";
+    let twice = "access:\n  api-keys:\n    - fake-shared-key\n    - {key: fake-shared-key, disabled: true}\n";
     let files = [
         (
             "requests:\n  proxy-url: not a url\n",
@@ -254,7 +264,7 @@ async fn an_import_is_refused_like_a_write() {
             "duplicate_key",
             "/key",
         ),
-        (control, 409, "duplicate_key", "/control-keys/0/key"),
+        (twice, 409, "duplicate_key", "/key"),
     ];
     for (file, status, code, pointer) in files {
         let answer = import(&server, "application/yaml", file.to_owned()).await;
