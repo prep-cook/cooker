@@ -58,11 +58,11 @@ fn quit() -> Step {
     }
 }
 
-/// Go `isLogsEnabledFromConfig`: on unless `logging-to-file` is a false bool.
+/// The server writes, and serves, log files only when `logging-to-file` is true.
 fn logs_enabled_from(cfg: &Object) -> bool {
     super::client::value_at(cfg, "observability/logs/logging-to-file")
         .and_then(Value::as_bool)
-        .unwrap_or(true)
+        .unwrap_or(false)
 }
 
 pub struct App {
@@ -484,4 +484,18 @@ pub fn status_text(width: u16) -> String {
     }
     let gap = content.saturating_sub(s::width(&left) + s::width(&right));
     format!(" {left}{}{right} ", " ".repeat(gap))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_logs_tab_needs_file_logging() {
+        let shown = |cfg: Value| logs_enabled_from(cfg.as_object().unwrap());
+        assert!(!shown(serde_json::json!({})));
+        assert!(shown(
+            serde_json::json!({"observability": {"logs": {"logging-to-file": true}}})
+        ));
+    }
 }

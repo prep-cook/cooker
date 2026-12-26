@@ -1,9 +1,8 @@
 //! Antigravity AI credits (antigravity_executor_credits.go and
 //! sdk/cliproxy/auth/antigravity_credits.go).
 //!
-//! With `quota-exceeded.antigravity-credits` (v8
-//! `oauth.providers.antigravity.antigravity-credits`) on, a Claude-model request whose
-//! normal rounds all failed on quota is retried once per Antigravity credential with
+//! With `oauth.providers.antigravity.antigravity-credits` on, a Claude-model request
+//! whose normal rounds all failed on quota is retried once per Antigravity credential with
 //! Google One AI credits enabled (`enabledCreditTypes`). The dispatcher picks the
 //! credentials from the per-credential hints kept here, which the executor learns from
 //! `loadCodeAssist` and from credits-exhausted rejections.

@@ -67,12 +67,6 @@ pub fn parse_config(cfg: &Object) -> Vec<Field> {
             Kind::Bool,
         ),
         ("Request Log", "observability/logs/request-log", Kind::Bool),
-        ("Switch Project on Quota", "quota-exceeded/switch-project", Kind::Bool),
-        (
-            "Switch Preview Model",
-            "quota-exceeded/switch-preview-model",
-            Kind::Bool,
-        ),
         ("Routing Strategy", "routing/strategy", Kind::Str),
     ];
     fields
@@ -81,12 +75,13 @@ pub fn parse_config(cfg: &Object) -> Vec<Field> {
             let value = super::client::value_at(cfg, path);
             let value = match kind {
                 Kind::Bool => value.and_then(Value::as_bool).unwrap_or(false).to_string(),
+                // Unset and negative both keep the default number of files.
+                Kind::Int if path == "observability/logs/error-logs-max-files" => value
+                    .and_then(Value::as_u64)
+                    .unwrap_or(ck_config::DEFAULT_ERROR_LOG_FILES as u64)
+                    .to_string(),
                 Kind::Int => value.and_then(Value::as_i64).unwrap_or(0).to_string(),
-                _ if path == "routing/strategy" => value
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("soonest-reset")
-                    .to_owned(),
+                _ if path == "routing/strategy" => strategy(cfg),
                 _ if path == "server/port" && value.is_none_or(Value::is_null) => ck_config::DEFAULT_PORT.to_string(),
                 _ => value
                     .map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string()))
@@ -102,11 +97,17 @@ pub fn parse_config(cfg: &Object) -> Vec<Field> {
         .collect()
 }
 
+/// The routing strategy to show: unset or blank is the server's default.
+pub(super) fn strategy(cfg: &Object) -> String {
+    super::client::value_at(cfg, "routing/strategy")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(ck_config::routing::DEFAULT_STRATEGY)
+        .to_owned()
+}
+
 /// Go `fieldSection`.
 fn section(path: &str) -> &'static str {
-    if path.starts_with("quota-exceeded/") {
-        return t("section_quota");
-    }
     if path.starts_with("routing/") {
         return t("section_routing");
     }
@@ -401,7 +402,8 @@ mod tests {
         assert_eq!(field("routing/retry/request-retry").value, "3");
         assert_eq!(field("routing/force-model-prefix").kind, Kind::Bool);
         assert_eq!(field("routing/force-model-prefix").value, "true");
-        assert_eq!(field("routing/strategy").value, "soonest-reset");
+        assert_eq!(field("routing/strategy").value, "random");
+        assert_eq!(field("observability/logs/error-logs-max-files").value, "10");
         assert_eq!(parse_config(&Object::new())[0].value, "8317", "an omitted port");
         // Every field the tab writes is a setting the server accepts.
         for field in &fields {

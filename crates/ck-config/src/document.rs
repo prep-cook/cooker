@@ -124,10 +124,10 @@ fn merge(dst: &mut Value, src: Value) {
 }
 
 /// Go `flattenV8`'s shape check: every struct section of the schema that is present
-/// must be a mapping. `routing`, `models` and the web search result cache may also be
-/// null, which decodes into their zero settings. `root` is the merge-expanded document.
+/// must be a mapping. `routing` and `models` may also be null, which decodes into their
+/// zero settings. `root` is the merge-expanded document.
 pub(super) fn shape_error(root: &Mapping) -> Option<String> {
-    const NULLABLE: [&str; 3] = ["routing", "models", "client.codex.web-search-result-cache"];
+    const NULLABLE: [&str; 2] = ["routing", "models"];
     super::schema::struct_paths()
         .iter()
         .find_map(|path| match lookup(root, path) {

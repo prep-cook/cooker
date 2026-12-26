@@ -9,7 +9,7 @@ async fn ordinary_http_reads_and_write_responses_mask_every_secret() {
         "provider-http-secret",
         "header-http-secret",
         "proxy-http-secret",
-        "github-http-secret",
+        "patched-http-secret",
         "relay-http-secret",
     ];
     for (path, body) in [(
@@ -25,16 +25,16 @@ async fn ordinary_http_reads_and_write_responses_mask_every_secret() {
     }
     for (method, path, body, secret) in [
         (
-            wreq::Method::PATCH,
-            "/admin/v0/config/resources/setting/server",
-            json!({"github-token": secrets[3]}),
-            secrets[3],
-        ),
-        (
             wreq::Method::PUT,
             "/admin/v0/config/resources/setting/oauth",
             json!({"spec": {"providers": {"aistudio": {"relay-keys": [secrets[4]]}}}}),
             secrets[4],
+        ),
+        (
+            wreq::Method::PATCH,
+            "/admin/v0/config/resources/setting/oauth",
+            json!({"providers": {"aistudio": {"relay-keys": [secrets[4], secrets[3]]}}}),
+            secrets[3],
         ),
     ] {
         let response = f.write(method, path).await.json(&body).send().await.unwrap();
@@ -85,9 +85,12 @@ async fn one_resource_can_be_read_with_its_secrets_without_the_full_export() {
         .unwrap();
     assert_eq!(response.status(), 200);
     let response = f
-        .write(wreq::Method::PATCH, "/admin/v0/config/resources/setting/server")
+        .write(
+            wreq::Method::PUT,
+            "/admin/v0/config/resources/setting/artificial-analysis",
+        )
         .await
-        .json(&json!({"github-token": "unrelated-resource-secret"}))
+        .json(&json!({"spec": {"api-key": "unrelated-resource-secret"}}))
         .send()
         .await
         .unwrap();

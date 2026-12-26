@@ -8,6 +8,7 @@
    "input": {
     "config": {
      "debug": true,
+     "usage-statistics-enabled": true,
      "logging-to-file": false,
      "proxy-url": "socks5://127.0.0.1:1080",
      "request-retry": 3,
@@ -94,7 +95,7 @@
    "locale": "en",
    "input": {
     "config": {
-     "usage-statistics-enabled": "yes"
+     "usage-statistics-enabled": true
     },
     "files": [
      {

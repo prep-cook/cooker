@@ -415,8 +415,7 @@ impl Successor {
 impl TurnControl {
     /// Writes a client's `response.steer` to the turn's socket as the old path does: a Sign
     /// in with ChatGPT credential drops its `configuration_update` items, then the payload
-    /// rules apply. The server checks the frame and forwards steering only under
-    /// `response-steering`.
+    /// rules apply. The server does not forward steering yet.
     pub async fn steer(&self, frame: &[u8]) -> Result<(), ExecError> {
         let payload = self.line.steer.apply(frame);
         self.line.steered.store(true, Ordering::Release);

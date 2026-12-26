@@ -26,9 +26,7 @@ func TestZZScalarSettings(t *testing.T) {
 	cases := []record{
 		{Name: "v8", YAML: `server:
   host: 1.50
-  github-token: 0x1F
   discovery: {service-name: 1.0, subtypes: [007], interfaces: {include: [0x1F], exclude: [true]}}
-management: {panel-github-repository: 2024}
 access: {api-keys: [0x1F, 1.50]}
 requests:
   payload:
@@ -37,7 +35,6 @@ oauth:
   auth-dir: 1.50
   model-alias: {claude: [{name: m1, alias: a1, display-name: 2024}]}
   request-scoped-errors: {claude: [{status: 400, match: [1.50], action: stop}]}
-  settings: {claude: [{name: 1.50, alias: 2.50}]}
   providers: {antigravity: {sensitive-words: [007]}}
 plugins: {store-sources: [1.50]}
 api-keys:
@@ -55,12 +52,10 @@ api-keys:
       models: [{name: om, alias: oa}]
 `, Checks: []check{
 			{Go: "host", Rust: "server.host"},
-			{Go: "github-token", Rust: "server.github-token"},
 			{Go: "discovery.service-name", Rust: "server.discovery.service-name"},
 			{Go: "discovery.subtypes.0", Rust: "server.discovery.subtypes.0"},
 			{Go: "discovery.interfaces.include.0", Rust: "server.discovery.interfaces.include.0"},
 			{Go: "discovery.interfaces.exclude.0", Rust: "server.discovery.interfaces.exclude.0"},
-			{Go: "remote-management.panel-github-repository", Rust: "management.panel-github-repository"},
 			{Go: "api-keys.0", Rust: "access.api-keys.0"},
 			{Go: "api-keys.1", Rust: "access.api-keys.1"},
 			{Go: "payload.filter.0.models.0.protocol", Rust: "requests.payload.filter.0.models.0.protocol"},
@@ -73,8 +68,6 @@ api-keys:
 			{Go: "auth-dir", Rust: "oauth.auth-dir"},
 			{Go: "oauth-model-alias.claude.0.display-name", Rust: "oauth.model-alias.claude.0.display-name"},
 			{Go: "oauth-request-scoped-errors.claude.0.match.0", Rust: "oauth.request-scoped-errors.claude.0.match.0"},
-			{Go: "oauth-settings.claude.0.name", Rust: "oauth.settings.claude.0.name"},
-			{Go: "oauth-settings.claude.0.alias", Rust: "oauth.settings.claude.0.alias"},
 			{Go: "antigravity.sensitive-words.0", Rust: "oauth.providers.antigravity.sensitive-words.0"},
 			{Go: "plugins.store-sources.0", Rust: "plugins.store-sources.0"},
 			{Go: "claude-api-key.0.prefix", Rust: "api-keys.claude.0.prefix"},
@@ -92,9 +85,6 @@ oauth:
 			{Go: "oauth-model-alias.codex.0.name", Rust: "oauth.model-alias.codex.0.name"},
 		}},
 		{Name: "v8.0.35-fields", YAML: `oauth: {providers: {codex: {signin-with-chatgpt-identifier: 1.50}}}
-client: {codex: {web-search-result-cache: {ttl: 007}}}
-routing: {session-affinity-rebind-on: 0x1F}
-upstream: {claude: {header-defaults: {anthropic-beta-append: [1.50], anthropic-beta-strip: [true]}}}
 api-keys:
   claude:
     - base-url: http://127.0.0.1:1
@@ -102,10 +92,6 @@ api-keys:
       keys: [{api-key: k}]
 `, Checks: []check{
 			{Go: "codex.signin-with-chatgpt-identifier", Rust: "oauth.providers.codex.signin-with-chatgpt-identifier"},
-			{Go: "client.codex.web-search-result-cache.ttl", Rust: "client.codex.web-search-result-cache.ttl"},
-			{Go: "routing.session-affinity-rebind-on", Rust: "routing.session-affinity-rebind-on"},
-			{Go: "claude-header-defaults.anthropic-beta-append.0", Rust: "upstream.claude.header-defaults.anthropic-beta-append.0"},
-			{Go: "claude-header-defaults.anthropic-beta-strip.0", Rust: "upstream.claude.header-defaults.anthropic-beta-strip.0"},
 			{Go: "claude-api-key.0.models.0.thinking.disable-type", Rust: "api-keys.claude.0.models.0.thinking.disable-type"},
 		}},
 	}

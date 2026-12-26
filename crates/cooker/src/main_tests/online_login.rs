@@ -223,7 +223,8 @@ async fn siwc_login_config(owner: &Owner<'_>) {
             document["oauth"]["providers"]["codex"]["signin-with-chatgpt-identifier"] =
                 serde_json::json!("owned-fixture");
             document["requests"]["proxy-url"] = serde_json::json!("http://fixture-user:fixture-password@127.0.0.1:9");
-            document["server"]["github-token"] = serde_json::json!("unneeded-server-secret");
+            document["artificial-analysis"] =
+                serde_json::json!({"url": "http://127.0.0.1:9", "api-key": "unneeded-server-secret"});
             Ok(())
         })
         .unwrap();

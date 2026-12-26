@@ -4,8 +4,8 @@
 target
 .git
 docs
-# ck-config tests embed the slice example (include_str!).
-!docs/examples/slice-1.yaml
+# ck-config tests embed the examples (include_str!).
+!docs/examples/*.yaml
 # The size gate measures every Rust file, wherever it lives (tools/check-rust-size.py).
 !docs/**/*.rs
 **/*.log

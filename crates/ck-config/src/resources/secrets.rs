@@ -10,7 +10,6 @@ fn secret_field(name: &str) -> bool {
         "api-key"
             | "key"
             | "secret-key"
-            | "github-token"
             | "credential"
             | "username"
             | "password"

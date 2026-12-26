@@ -14,6 +14,7 @@ const GO_ONLY: &[(&str, &str, &str)] = &[
         "\n  interactions:\n",
         "websockets:",
     ),
+    ("meta keys carry no websockets", "\n  meta:\n", "websockets:"),
     ("vertex keys carry no websockets", "\n  vertex:\n", "websockets:"),
     ("vertex models carry no is-compat", "\n  vertex:\n", "is-compat:"),
     ("the AI Studio relay has no ws-auth switch", "aistudio:", "ws-auth:"),
@@ -62,7 +63,6 @@ upstream:
   claude: {tool-search: true}
   codex:
     disable-codex-cloaking: true
-    response-steering: true
 api-keys:
   claude:
   - name: claude-1
@@ -166,8 +166,8 @@ fn removed_layouts_are_rejected_instead_of_dropped() {
         ("root auth-dir", "auth-dir: /tmp/a\n"),
         ("flat provider list", "gemini-api-key: [{api-key: k}]\n"),
         (
-            "codex steering under oauth",
-            "oauth: {providers: {codex: {response-steering: true}}}\n",
+            "shared codex setting under oauth",
+            "oauth: {providers: {codex: {model-level-cooling: true}}}\n",
         ),
     ] {
         assert!(import_yaml(text, &[]).is_err(), "{name} must be rejected: {text}");

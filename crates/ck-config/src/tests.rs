@@ -5,12 +5,12 @@ use std::time::Duration;
 fn present_values_win_even_when_null_or_empty() {
     let cfg = Config::parse(
         "server: {port: 9100, host: null}\naccess: {api-keys: []}\n\
-             management: {allow-remote: false, disable-auto-update-panel: true}\n",
+             management: {allow-remote: false, disable-control-panel: true}\n",
     )
     .unwrap();
     assert_eq!((cfg.port, cfg.host.as_str()), (9100, ""));
     assert!(cfg.client_keys.is_empty());
-    assert!(!cfg.management.allow_remote && cfg.management.disable_auto_update_panel);
+    assert!(!cfg.management.allow_remote && cfg.management.disable_control_panel);
 }
 
 /// Pre-v8 keys and historical v8 spellings are unknown settings to the strict check
@@ -174,7 +174,7 @@ fn routing_settings_decode_into_one_typed_view() {
 #[test]
 fn shared_upstream_settings_reach_both_views() {
     let keys = "api-keys: {codex: [{base-url: https://example.invalid, keys: [{api-key: test-key, disable-codex-cloaking: false}]}]}\n";
-    let codex = "{disable-codex-cloaking: true, stream-bootstrap-buffering: true, stream-bootstrap-timeout: 10s, orphan-delegation-compatibility: true, model-level-cooling: true, response-steering: true";
+    let codex = "{disable-codex-cloaking: true, stream-bootstrap-buffering: true, stream-bootstrap-timeout: 10s, orphan-delegation-compatibility: true, model-level-cooling: true";
     let headers = "{user-agent: client-agent, package-version: 1.2.3, runtime-version: v22.1.0, os: Linux, arch: arm64, timeout: '123', timezone: Asia/Shanghai, stabilize-device-profile: true}";
     let oauth = "oauth: {auth-auto-refresh-workers: 3, providers: {codex: {header-defaults: {user-agent: oauth-agent, beta-features: oauth-beta}}}}\n";
     let raw = format!(
@@ -261,5 +261,88 @@ fn stream_bootstrap_timeout_has_one_off_word() {
     assert_eq!(read("3\u{3bc}s"), Some(Duration::from_micros(3)));
     for unreadable in ["soon", "-1s"] {
         assert_eq!(stream_bootstrap_timeout(unreadable), None, "{unreadable}");
+    }
+}
+
+#[test]
+fn a_setting_nothing_reads_is_refused_by_name() {
+    let key = |family: &str, field: &str| {
+        format!("api-keys: {{{family}: [{{base-url: 'https://x.invalid', keys: [{{api-key: k, {field}: true}}]}}]}}\n")
+    };
+    let header = |field: &str| format!("upstream: {{claude: {{header-defaults: {{{field}: on}}}}}}\n");
+    let mut cases = vec![
+        (
+            "quota-exceeded: {switch-project: true}\n".to_owned(),
+            "quota-exceeded".to_owned(),
+        ),
+        (
+            "quota-exceeded: {switch-preview-model: true}\n".to_owned(),
+            "quota-exceeded".to_owned(),
+        ),
+    ];
+    for (yaml, path) in [
+        (
+            "routing: {session-affinity-rebind-on: x}\n",
+            "routing.session-affinity-rebind-on",
+        ),
+        (
+            "client: {codex: {web-search-result-cache: {}}}\n",
+            "client.codex.web-search-result-cache",
+        ),
+        ("server: {github-token: t}\n", "server.github-token"),
+        (
+            "management: {disable-auto-update-panel: true}\n",
+            "management.disable-auto-update-panel",
+        ),
+        (
+            "management: {panel-github-repository: x}\n",
+            "management.panel-github-repository",
+        ),
+        (
+            "multimedia: {video-result-auth-cache-ttl: 1h}\n",
+            "multimedia.video-result-auth-cache-ttl",
+        ),
+        ("oauth: {settings: {}}\n", "oauth.settings"),
+        (
+            "upstream: {codex: {response-steering: true}}\n",
+            "upstream.codex.response-steering",
+        ),
+        (
+            "upstream: {claude: {session-date-pin-days: 1}}\n",
+            "upstream.claude.session-date-pin-days",
+        ),
+    ] {
+        cases.push((yaml.to_owned(), path.to_owned()));
+    }
+    for field in [
+        "anthropic-beta-strip",
+        "anthropic-beta-append",
+        "inject-diagnostics",
+        "client-request-id",
+    ] {
+        cases.push((header(field), format!("upstream.claude.header-defaults.{field}")));
+    }
+    for (family, field) in [
+        ("claude", "experimental-cch-signing"),
+        ("meta", "alpha-search"),
+        ("meta", "disable-codex-cloaking"),
+        ("xai", "alpha-search"),
+        ("xai", "disable-codex-cloaking"),
+    ] {
+        cases.push((key(family, field), format!("api-keys.{family}[0].keys[0].{field}")));
+    }
+    for (yaml, path) in cases {
+        let error = resources::import_yaml(&yaml, &[]).unwrap_err();
+        assert_eq!(error.to_string(), format!("unknown setting config.{path}"), "{yaml}");
+    }
+}
+
+#[test]
+fn the_example_configurations_import() {
+    for text in [
+        include_str!("../../../docs/examples/slice-1.yaml"),
+        include_str!("../../../docs/examples/slice-2.yaml"),
+    ] {
+        resources::import_yaml(text, &[]).unwrap();
     }
 }

@@ -10,6 +10,7 @@
     "request-retry": 3,
     "proxy-url": "socks5://127.0.0.1:1080",
     "logging-to-file": false,
+    "usage-statistics-enabled": true,
     "routing": {
      "strategy": "fill-first"
     }
@@ -52,7 +53,7 @@
   "locale": "en",
   "input": {
    "config": {
-    "usage-statistics-enabled": "yes"
+    "usage-statistics-enabled": true
    },
    "files": [
     {

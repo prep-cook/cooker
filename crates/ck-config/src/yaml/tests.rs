@@ -81,8 +81,8 @@ oauth: {{excluded-models: {{c: [{numbers}]}}}}
 #[test]
 fn integers_beyond_64_bits_read_as_in_go() {
     let token = "123456789012345678901234567890";
-    let cfg = Config::parse(&format!("server:\n  github-token: {token}\n")).unwrap();
-    assert_eq!(cfg.document["server"]["github-token"].as_str(), Some(token));
+    let cfg = Config::parse(&format!("management:\n  base-url: {token}\n")).unwrap();
+    assert_eq!(cfg.document["management"]["base-url"].as_str(), Some(token));
     let any = yaml_value("x: [18446744073709551616, -9223372036854775809, 0x1FFFFFFFFFFFFFFFFF]\n").unwrap();
     let want: Vec<Value> = vec![
         1.8446744073709552e19.into(),
@@ -233,18 +233,18 @@ fn underscore_numbers_read_as_in_go() {
         yaml_value("x: 9223372036854775808\n").unwrap()["x"],
         Value::from(1u64 << 63)
     );
-    let cfg = Config::parse("server: {github-token: 0X1F}\nrouting: {retry: {request-retry: 0X1F}}\n").unwrap();
-    assert_eq!(cfg.document["server"]["github-token"].as_str(), Some("0X1F"));
+    let cfg = Config::parse("management: {base-url: 0X1F}\nrouting: {retry: {request-retry: 0X1F}}\n").unwrap();
+    assert_eq!(cfg.document["management"]["base-url"].as_str(), Some("0X1F"));
     assert_eq!(cfg.routing.retry.request_retry, 31);
     assert_eq!(yaml_value("007").unwrap(), Value::from(7));
     // A string setting keeps the text, an int setting gets the number, and a key
     // stays text, as yaml.v3 reads it into a string-keyed map.
     let cfg = Config::parse(
-        "server: {github-token: 1_000}\nrouting: {retry: {request-retry: 1_0}}\n\
+        "management: {base-url: 1_000}\nrouting: {retry: {request-retry: 1_0}}\n\
              oauth: {excluded-models: {1_0: [a], 007: [b]}}\n",
     )
     .unwrap();
-    assert_eq!(cfg.document["server"]["github-token"].as_str(), Some("1_000"));
+    assert_eq!(cfg.document["management"]["base-url"].as_str(), Some("1_000"));
     assert_eq!(cfg.routing.retry.request_retry, 10);
     assert!(cfg.document["oauth"]["excluded-models"].get("1_0").is_some());
     assert!(cfg.document["oauth"]["excluded-models"].get("007").is_some());
@@ -294,8 +294,8 @@ fn plain_timestamps_read_as_in_go() {
     assert!(text.contains("\n- 2001-12-14T00:00:00Z\n"), "{text}");
     assert_eq!(yaml_value(&text).unwrap(), any, "{text}");
     let cfg =
-        Config::parse("server: {github-token: 2001-12-14}\noauth: {excluded-models: {2001-12-14: [a]}}\n").unwrap();
-    assert_eq!(cfg.document["server"]["github-token"].as_str(), Some("2001-12-14"));
+        Config::parse("management: {base-url: 2001-12-14}\noauth: {excluded-models: {2001-12-14: [a]}}\n").unwrap();
+    assert_eq!(cfg.document["management"]["base-url"].as_str(), Some("2001-12-14"));
     assert!(cfg.document["oauth"]["excluded-models"].get("2001-12-14").is_some());
     // Folded over lines, under a `%TAG !` directive, and inside a local tag, which
     // Go's `any` prints as its value (all recorded with yaml.v3).
@@ -374,11 +374,11 @@ fn plain_timestamps_read_as_in_go() {
 #[test]
 fn a_leading_bom_is_skipped() {
     let cfg = Config::parse(
-        "\u{feff}server: {github-token: !!binary dG9r}\nrouting: {retry: {request-retry: 3}}\n\
+        "\u{feff}management: {base-url: !!binary dG9r}\nrouting: {retry: {request-retry: 3}}\n\
              x: [18446744073709551616, 007]\n",
     )
     .unwrap();
-    assert_eq!(cfg.document["server"]["github-token"].as_str(), Some("tok"));
+    assert_eq!(cfg.document["management"]["base-url"].as_str(), Some("tok"));
     assert_eq!(cfg.routing.retry.request_retry, 3);
     let x = yaml_value("\u{feff}a: b\nx: [18446744073709551616, 007]\n").unwrap();
     assert_eq!(x["x"], yaml_value("[1.8446744073709552e19, 7]").unwrap());

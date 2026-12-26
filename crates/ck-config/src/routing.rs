@@ -109,11 +109,14 @@ pub struct RawRouting<'a> {
     pub max_trusted_cooldown: &'a str,
 }
 
+/// What an unset or blank `routing.strategy` means.
+pub const DEFAULT_STRATEGY: &str = "random";
+
 /// `routing.strategy` in any case, unset or blank being random. Any other word is refused,
 /// so that a mistyped one does not silently choose accounts another way.
 pub(crate) fn strategy(raw: &str) -> anyhow::Result<Strategy> {
     Ok(match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "random" => Strategy::Random,
+        "" | DEFAULT_STRATEGY => Strategy::Random,
         "round-robin" => Strategy::RoundRobin,
         "fill-first" => Strategy::FillFirst,
         "weighted-round-robin" => Strategy::WeightedRoundRobin,
