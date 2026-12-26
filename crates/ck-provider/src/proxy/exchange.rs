@@ -3,7 +3,8 @@
 use super::*;
 
 /// One request and, with `follow_redirects`, the redirects it is answered with, as
-/// Go's `Client.Do`; without, the first answer, 3xx included. With `timing`, the
+/// Go's `Client.Do`, except that a request which carries a credential fails instead of
+/// leaving its origin; without, the first answer, 3xx included. With `timing`, the
 /// exchange reports its stages to the attempt's usage record ([`UpstreamStage`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn exchange(
@@ -37,6 +38,10 @@ pub(super) async fn exchange(
     }
     let routed = go.as_ref().map(|(_, target)| target.to_string());
     let initial = url::Url::parse(routed.as_deref().unwrap_or(url)).map_err(|_| invalid())?;
+    let user_info = match &go {
+        Some((url, _)) => url.basic_credentials().is_some(),
+        None => !initial.username().is_empty() || initial.password().is_some(),
+    };
     let explicit_referer = headers.get("Referer").map(str::to_owned);
     let mut current = initial.clone();
     // req.Host: the custom Host of the current hop, if any.
@@ -47,7 +52,6 @@ pub(super) async fn exchange(
     let has_body = body.is_some();
     let mut include_body = true;
     let body = body.unwrap_or_default();
-    let mut strip_sensitive = false;
     let mut hop_headers = headers.clone();
     let mut sent: u32 = 0;
     // Go's `Client.Timeout`: one deadline for every hop, taken before the first. Cost:
@@ -199,30 +203,18 @@ pub(super) async fn exchange(
                 method = wreq::Method::GET;
             }
         }
-        if !strip_sensitive && initial.host_str() != next.host_str() {
-            let (sub, parent) = (
-                next.host_str().unwrap_or_default(),
-                initial.host_str().unwrap_or_default(),
-            );
-            let subdomain = !sub.contains([':', '%'])
-                && sub.len() > parent.len()
-                && sub.ends_with(parent)
-                && sub.as_bytes()[sub.len() - parent.len() - 1] == b'.';
-            strip_sensitive = sub != parent && !subdomain;
+        // The next origin could read any credential the request carries.
+        if origin(&next) != origin(&initial) && (user_info || carries_credential(&initial, &headers)) {
+            return Err(local(
+                ExecError::local(
+                    502,
+                    FailureScope::Transport,
+                    "the upstream redirected a request with a credential to another origin",
+                ),
+                &hop_url,
+            ));
         }
         hop_headers = headers.clone();
-        if strip_sensitive {
-            for name in [
-                "Authorization",
-                "Www-Authenticate",
-                "Cookie",
-                "Cookie2",
-                "Proxy-Authorization",
-                "Proxy-Authenticate",
-            ] {
-                hop_headers.take(name);
-            }
-        }
         if !include_body {
             for name in [
                 "Content-Encoding",
@@ -289,6 +281,22 @@ pub(super) async fn exchange(
         headers,
         body,
     })
+}
+
+/// Whether a query parameter of `url` or a header holds a credential, by its name.
+fn carries_credential(url: &url::Url, headers: &GoHeaders) -> bool {
+    let holds = |name: &str, value: &str| {
+        let name = name.to_ascii_lowercase().replace('-', "_");
+        !value.is_empty()
+            && name != "idempotency_key"
+            && (ck_config::sensitive::name(&name)
+                || matches!(name.as_str(), "key" | "cookie" | "cookie2")
+                || ["_key", "_auth", "_authorization"]
+                    .iter()
+                    .any(|end| name.ends_with(end)))
+    };
+    url.query_pairs().any(|(name, value)| holds(&name, &value))
+        || headers.pairs().iter().any(|(name, value)| holds(name, value))
 }
 
 // ---- exchange timings ------------------------------------------------------------

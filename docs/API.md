@@ -161,7 +161,7 @@ curl -X POST -H "Authorization: Bearer $CK_MANAGEMENT_KEY" \
 
 These routes send a request to a provider from the server, with a credential's token and proxy. They take the key or a dashboard session. Neither stores anything.
 
-`POST /admin/v0/probes` sends an HTTP request to any host, follows up to ten redirects and answers what the last server sent. The JSON body names `method` and an absolute `url`, and optionally `header` (an object of strings), `data`, `auth_index` and `proxy_url` (`direct` or a proxy URL). `$TOKEN$` in a header value or in `data` is replaced by the token of the credential that `auth_index` names. The answer is `200` with `status_code`, `header` and `body`, whatever that status is. The request has 60 seconds.
+`POST /admin/v0/probes` sends an HTTP request to any host, follows up to ten redirects and answers what the last server sent. A request that carries a credential is not redirected to another scheme, host or port and fails with `502 request_failed`: one with `Authorization`, `Cookie` or a header named as a key, token or secret, with a query parameter named so (`key`, `api_key`, `access_token`, `token`), or with user info in the URL. The JSON body names `method` and an absolute `url`, and optionally `header` (an object of strings), `data`, `auth_index` and `proxy_url` (`direct` or a proxy URL). `$TOKEN$` in a header value or in `data` is replaced by the token of the credential that `auth_index` names. The answer is `200` with `status_code`, `header` and `body`, whatever that status is. The request has 60 seconds.
 
 | Status and code | Cause |
 |---|---|

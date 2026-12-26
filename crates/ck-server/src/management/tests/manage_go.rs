@@ -31,16 +31,16 @@ fn strings(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn first_header<'a>(headers: &'a Value, name: &str) -> Option<&'a [u8]> {
-    headers
-        .as_object()?
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))?
-        .1
-        .as_array()?
-        .first()?
-        .as_str()
-        .map(str::as_bytes)
+fn header_values<'a>(headers: &'a Value, name: &str) -> Vec<&'a [u8]> {
+    let found = headers
+        .as_object()
+        .and_then(|headers| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)));
+    let values = found.and_then(|(_, values)| values.as_array());
+    values
+        .into_iter()
+        .flatten()
+        .map(|v| v.as_str().unwrap().as_bytes())
+        .collect()
 }
 
 // Access policy still follows these recordings; admin failures have a typed envelope.

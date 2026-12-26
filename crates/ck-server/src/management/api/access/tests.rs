@@ -42,14 +42,15 @@ fn failures_only_expire_through_the_hourly_purge() {
         Config::parse("management:\n  secret-key: '$2a$04$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n")
             .unwrap();
     let access = Access::new(&cfg, super::super::Options::default());
+    let fail = |ip: &str| assert!(access.place(ip).is_ok(), "{ip} is banned");
     for _ in 0..4 {
-        access.fail("203.0.113.9");
+        fail("203.0.113.9");
     }
-    access.fail("203.0.113.10");
+    fail("203.0.113.10");
     for _ in 0..5 {
-        access.fail("198.51.100.1");
+        fail("198.51.100.1");
     }
-    let count = |ip: &str| access.attempts().by_ip.get(ip).map(|a| a.count);
+    let count = |ip: &str| access.attempts().by_ip.get(ip).map(|a| a.failed);
     // A purge within two hours of the last failure keeps every record.
     access.purge_stale(Instant::now() + MAX_IDLE - Duration::from_secs(60));
     assert_eq!(count("203.0.113.9"), Some(4));
@@ -64,9 +65,59 @@ fn failures_only_expire_through_the_hourly_purge() {
         "banned until +30m"
     );
     // The forgiven client starts a fresh count: no ban on its next failure.
-    access.fail("203.0.113.9");
+    fail("203.0.113.9");
     assert_eq!(count("203.0.113.9"), Some(1));
     assert!(access.attempts().by_ip["203.0.113.9"].blocked_until.is_none());
+}
+
+/// Wrong keys that arrive together get no more hashes than the ban allows, and a caller who
+/// leaves before the answer has used its attempt.
+#[tokio::test]
+async fn attempts_in_flight_count_toward_the_ban() {
+    use futures_util::FutureExt as _;
+    let work = tokio_util::task::TaskTracker::new();
+    let hash = bcrypt::hash("fake-secret", 4).unwrap();
+    let cfg = Config::parse(&format!("management:\n  secret-key: '{hash}'\n")).unwrap();
+    let options = super::super::Options {
+        management_password: Some(String::new()),
+        ..Default::default()
+    };
+    let access = Access::new(&cfg, options);
+    let attempt = |ip, key: &'static [u8]| access.authenticate(&cfg, ip, true, key, &work);
+
+    let together = futures_util::future::join_all((0..20).map(|_| attempt("127.0.0.1", b"wrong"))).await;
+    let answered = |status: StatusCode| together.iter().filter(|r| r.as_ref().unwrap_err().0 == status).count();
+    assert_eq!(answered(StatusCode::UNAUTHORIZED), 5);
+    assert_eq!(answered(StatusCode::FORBIDDEN), 15);
+
+    for _ in 0..5 {
+        // One poll starts the hash; then the caller is gone.
+        let _ = attempt("::1", b"wrong").now_or_never();
+    }
+    let banned = attempt("::1", b"fake-secret").await.unwrap_err();
+    assert_eq!(banned.0, StatusCode::FORBIDDEN);
+}
+
+/// A right key clears the failures before it, and any number of requests may bring it at once.
+#[tokio::test]
+async fn a_right_key_is_never_banned_for_its_own_attempts() {
+    let work = tokio_util::task::TaskTracker::new();
+    let hash = bcrypt::hash("fake-secret", 4).unwrap();
+    let cfg = Config::parse(&format!("management:\n  secret-key: '{hash}'\n")).unwrap();
+    let options = super::super::Options {
+        management_password: Some(String::new()),
+        ..Default::default()
+    };
+    let access = Access::new(&cfg, options);
+    let attempt = |key: &'static [u8]| access.authenticate(&cfg, "127.0.0.1", true, key, &work);
+    for _ in 0..2 {
+        for _ in 0..4 {
+            assert_eq!(attempt(b"wrong").await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+        }
+        for answer in futures_util::future::join_all((0..20).map(|_| attempt(b"fake-secret"))).await {
+            answer.unwrap();
+        }
+    }
 }
 
 /// Without a configured secret, Go refuses even the local password. The standalone

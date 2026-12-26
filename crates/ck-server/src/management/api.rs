@@ -436,7 +436,13 @@ async fn panel(State(state): State<Arc<Management>>, OriginalUri(uri): OriginalU
         Bytes::from_static(bytes)
     };
     let mut response = (
-        [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")],
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "no-cache"),
+            // Another site must not frame the page and have the operator click in it.
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
         body,
     )
         .into_response();

@@ -50,6 +50,17 @@ async fn the_management_page_matches_the_build() {
     }
 }
 
+/// No page may frame the dashboard, and a browser takes its files for the type they name.
+#[tokio::test]
+async fn the_dashboard_refuses_frames_and_type_guessing() {
+    let (_rt, state) = states();
+    let request = Request::get("/management.html").body(Body::empty()).unwrap();
+    let response = management::router(state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-security-policy"], "frame-ancestors 'none'");
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+}
+
 #[test]
 fn package_metadata_is_not_embedded() {
     let metadata = |name: &&&str| matches!(**name, "/manifest.json" | "/licenses.json");

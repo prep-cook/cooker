@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// Recorded cases that stop here where Go goes on, with the hops sent before and the error.
+/// A Host header that wreq would write without Go's port is refused, and so is a request
+/// with a credential that is redirected to another origin.
+const REFUSED: &[(&str, usize, &str)] = &[
+    ("get-empty-then-default-port-location-exact", 1, "invalid"),
+    ("get-default-port-source-exact", 0, "invalid"),
+    ("get-cross-host-strips-credentials", 1, "another origin"),
+    ("get-user-info-hops-exact", 2, "another origin"),
+    ("get-user-info-cross-host-location-exact", 1, "another origin"),
+];
+
 /// Go's `http.Client` redirect hops for GET and POST (tests/reference/proxy/main.go),
 /// replayed through [`request`] against the same scripted servers.
 #[tokio::test]
@@ -80,13 +91,6 @@ async fn redirects_follow_go_http_client() {
     let cases = fixture["redirects"].as_array().unwrap();
     // Go's net/url builds every hop; Rust does with exact_target, and normalizes
     // otherwise, which only dot segments, escaping and malformed targets tell apart.
-    // cooker refuses a hop whose Host header wreq would write without Go's port
-    // (DIFFERENCES "Model catalog reads"): the hops before it go out, then the
-    // request fails.
-    const REFUSED: &[(&str, usize)] = &[
-        ("get-empty-then-default-port-location-exact", 1),
-        ("get-default-port-source-exact", 0),
-    ];
     // Goes to port 80, which a test cannot listen on; `go_url` tests cover its
     // Host and Referer.
     const PORT_80: &str = "get-empty-port-source-exact";
@@ -133,7 +137,7 @@ async fn redirects_follow_go_http_client() {
             (None, Some(user)) => format!("http://{user}@{main_addr}{start}"),
             (None, None) => format!("{base}{start}"),
         };
-        let refused = REFUSED.iter().find(|(n, _)| case["name"] == *n).map(|(_, sent)| *sent);
+        let refused = REFUSED.iter().find(|(n, ..)| case["name"] == *n);
         let result = request(
             &default_client(),
             method,
@@ -148,11 +152,11 @@ async fn redirects_follow_go_http_client() {
                 assert!(refused.is_none(), "{name}: not refused");
                 assert_eq!(u64::from(upstream.status), case["status"].as_u64().unwrap(), "{name}");
             }
-            // A refusal names the URL invalid; reaching for port 80 fails differently.
-            Err(e) if refused.is_some() => {
-                assert!(String::from_utf8_lossy(&e.body).contains("invalid"), "{name}: {e:?}")
-            }
-            Err(_) => assert!(case["error"].as_bool().unwrap(), "{name}: unexpected error"),
+            // The refusal's own text: reaching for port 80 fails differently.
+            Err(e) => match refused {
+                Some((_, _, text)) => assert!(String::from_utf8_lossy(&e.body).contains(text), "{name}: {e:?}"),
+                None => assert!(case["error"].as_bool().unwrap(), "{name}: unexpected error"),
+            },
         }
         let got: Vec<serde_json::Value> = hops
             .lock()
@@ -171,7 +175,113 @@ async fn redirects_follow_go_http_client() {
             })
             .collect();
         let want = case["hops"].as_array().unwrap();
-        assert_eq!(&got, &want[..refused.unwrap_or(want.len())], "{name}");
+        let sent = refused.map_or(want.len(), |(_, sent, _)| *sent);
+        assert_eq!(&got, &want[..sent], "{name}");
+    }
+}
+
+/// A server that redirects `/same`, `/port`, `/host` and `/scheme` to `/target` on its own or
+/// another origin, and records the headers and the body of the requests that reach a target.
+async fn redirecting() -> (SocketAddr, Arc<Mutex<Vec<(HeaderMap, Bytes)>>>) {
+    use axum::response::IntoResponse;
+    let main = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (addr, other) = (main.local_addr().unwrap(), second.local_addr().unwrap());
+    let reached: Arc<Mutex<Vec<(HeaderMap, Bytes)>>> = Arc::default();
+    for listener in [main, second] {
+        let reached = reached.clone();
+        let app = axum::Router::new().fallback(move |uri: http::Uri, headers: HeaderMap, body: Bytes| {
+            let reached = reached.clone();
+            async move {
+                let location = match uri.path() {
+                    "/same" => format!("http://{addr}/target"),
+                    "/port" => format!("http://{other}/target"),
+                    "/host" => format!("http://localhost:{}/target", addr.port()),
+                    "/scheme" => format!("https://{addr}/target"),
+                    _ => {
+                        reached.lock().unwrap().push((headers, body));
+                        return "done".into_response();
+                    }
+                };
+                (
+                    http::StatusCode::TEMPORARY_REDIRECT,
+                    [(http::header::LOCATION, location)],
+                )
+                    .into_response()
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    }
+    (addr, reached)
+}
+
+/// A request with a credential, wherever it holds it, is not redirected to another scheme,
+/// host or port; within its origin the credential goes along. One without goes anywhere, with
+/// its body.
+#[tokio::test]
+async fn a_credential_never_leaves_its_origin() {
+    const SECRET: &str = "sk-review-secret";
+    let (addr, reached) = redirecting().await;
+    let client = default_client();
+    let headers = [
+        "Authorization",
+        "X-Api-Key",
+        "X-Goog-Api-Key",
+        "Api-Key",
+        "Cookie",
+        "X-Relay-Key",
+    ];
+    let queries = [
+        "?key=",
+        "?page=2&api_key=",
+        "?access_token=",
+        "?token=",
+        "?client-secret=",
+    ];
+    let kinds = headers
+        .map(|name| (name, String::new(), String::new()))
+        .into_iter()
+        .chain([("", format!("u:{SECRET}@"), String::new())])
+        .chain(queries.map(|query| ("", String::new(), format!("{query}{SECRET}"))));
+    let send = |path: &str, exact: bool, (name, user, query): (&str, String, String), body: Option<&'static str>| {
+        let mut headers = GoHeaders::new();
+        headers.set("Accept", "application/json");
+        headers.set("X-Session-Id", "s-1");
+        if !name.is_empty() {
+            headers.set(name, SECRET);
+        }
+        if exact {
+            headers.exact_target();
+        }
+        let method = body.map_or(wreq::Method::GET, |_| wreq::Method::POST);
+        let (client, url) = (client.clone(), format!("http://{user}{addr}{path}{query}"));
+        async move { request(&client, method, &url, headers, body.map(Bytes::from), None).await }
+    };
+    for kind in kinds {
+        for exact in [false, true] {
+            let name = format!("{kind:?} (exact: {exact})");
+            for path in ["/port", "/host", "/scheme"] {
+                let error = send(path, exact, kind.clone(), None).await.err().expect(&name);
+                let text = String::from_utf8_lossy(&error.body).into_owned();
+                assert_eq!((error.status, error.scope), (502, FailureScope::Transport), "{name}");
+                assert!(text.contains("another origin"), "{name}: {text}");
+                assert!(!text.contains(SECRET), "{name}: {text}");
+                assert!(reached.lock().unwrap().is_empty(), "{name}: {path} was followed");
+            }
+            let same = send("/same", exact, kind.clone(), None).await.unwrap();
+            assert_eq!(same.status, 200, "{name}");
+            let seen = std::mem::take(&mut *reached.lock().unwrap());
+            assert_eq!(seen.len(), 1, "{name}");
+            assert!(kind.0.is_empty() || seen[0].0[kind.0] == SECRET, "{name}: {seen:?}");
+        }
+    }
+    for (path, exact) in [("/port", false), ("/port", true), ("/host", false), ("/host", true)] {
+        let plain = ("", String::new(), "?page=2&key=".to_owned());
+        let upstream = send(path, exact, plain, Some("{}")).await.unwrap();
+        assert_eq!(upstream.status, 200, "{path} (exact: {exact})");
+        let seen = std::mem::take(&mut *reached.lock().unwrap());
+        assert_eq!(seen.len(), 1, "{path} (exact: {exact})");
+        assert_eq!(seen[0].1, "{}", "{path} (exact: {exact})");
     }
 }
 

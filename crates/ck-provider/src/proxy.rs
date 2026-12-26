@@ -7,8 +7,8 @@
 //!   Go's standard-transport proxy rules (empty inherits environment proxies, `direct`
 //!   and `none` bypass them). An unusable URL sends nothing: its requests fail.
 //! - [`send`] and [`GoHeaders`]: one exchange the way `http.Client.Do` performs it:
-//!   HTTP/1.1 header line order, custom Host, manual redirects with Referer and
-//!   credential stripping, and transparent gzip only when Go would have asked for it.
+//!   HTTP/1.1 header line order, custom Host, manual redirects with Referer that take no
+//!   credential to another origin, and transparent gzip only when Go would have asked for it.
 //! - [`lines`]: `bufio.Scanner` line semantics for event streams.
 //!
 //! Claude's first-party Node/OpenSSL profile lives in tls.rs; it uses [`Proxy`] and
