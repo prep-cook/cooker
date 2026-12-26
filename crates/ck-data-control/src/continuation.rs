@@ -311,9 +311,10 @@ impl<H: Retained, C> Index<H, C> {
         }
     }
 
-    pub fn release(&self, id: ResponseId) {
+    /// Gives up the place of a turn, which is then never published. `false` if it already is.
+    pub fn release(&self, id: ResponseId) -> bool {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(slots) = slots.as_mut() else { return };
+        let Some(slots) = slots.as_mut() else { return true };
         match slots.entries.get_mut(&id) {
             Some(Slot::Reserved) => {
                 slots.entries.remove(&id);
@@ -322,8 +323,10 @@ impl<H: Retained, C> Index<H, C> {
                 bg.info.state = Phase::Failed;
                 bg.cancel = None;
             }
+            Some(Slot::Published(_)) => return false,
             _ => {}
         }
+        true
     }
 
     pub fn resource(&self, owner: &HistoryScope, id: ResponseId, action: Action) -> Option<Resource<H, C>> {
@@ -500,6 +503,27 @@ mod tests {
         assert!(index.lookup(&owner, latest, Some(&pin)).is_none());
         assert!(index.lookup(&owner, late, Some(&pin)).is_none());
         assert!(index.slots.lock().unwrap().as_ref().unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn a_released_turn_keeps_the_one_before_it_and_a_published_turn_stays() {
+        let index: Index<Turn, ()> = Index::default();
+        let owner = HistoryScope::Open;
+        let pin = SocketKey::default();
+        let [first, released, published] = [(); 3].map(|()| ResponseId::random());
+        let publish = |id| index.fill(id, owner.clone(), Turn, false, Some(&pin), None);
+        let kept = |id| index.lookup(&owner, id, Some(&pin)).is_some();
+        for id in [first, released] {
+            assert!(index.reserve(4, id, false));
+        }
+        publish(first);
+        assert!(index.release(released));
+        publish(released);
+        assert!(kept(first) && !kept(released));
+        assert!(index.reserve(4, published, false));
+        publish(published);
+        assert!(!index.release(published));
+        assert!(kept(published) && !kept(first));
     }
 
     #[test]

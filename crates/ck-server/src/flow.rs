@@ -97,9 +97,10 @@ pub(crate) mod resume;
 mod router;
 mod serve;
 mod streams;
+pub(crate) mod warm_up;
 pub(crate) mod websocket;
 
-use crate::inference::responses_state::{self, Publication, StoredTurn, Turn};
+use crate::inference::responses_state::{self, Claim, Publication, StoredTurn, Turn};
 use ck_data_control::continuation::HistoryScope;
 use ck_provider::codec::provenance;
 use client::Egress;

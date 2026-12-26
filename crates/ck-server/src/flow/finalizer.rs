@@ -78,9 +78,9 @@ struct Progress<'a> {
     invocation: Option<Invocation<'a>>,
     /// When the wait for the usage of a departed client's attempt ends.
     drain_until: Option<tokio::time::Instant>,
-    /// That wait ran out and cut the attempt: its answer never ended, so it is not kept, even
-    /// where a socket's turn has no error.
-    cut_at_limit: bool,
+    /// The attempt was cut once that wait ran out, or at once where there is none: its answer never
+    /// ended, so it is not kept, even where a socket's turn has no error.
+    cut: bool,
     /// The status of the response a producer read.
     answered: Option<u16>,
     reported_headers: Option<Vec<(String, Vec<String>)>>,
@@ -104,7 +104,7 @@ impl Progress<'_> {
             logical: None,
             invocation: None,
             drain_until: None,
-            cut_at_limit: false,
+            cut: false,
             answered: None,
             reported_headers: None,
             native_exchange: None,
@@ -213,7 +213,7 @@ impl Finalizer {
         usage_record::publish(this.rt.usage_queue(), report, &usage, &facts, &settled, debit_scope);
         this.record(target, &result, debit, &settled, &seen);
         if let Some(publication) = publication {
-            publication.ended(result.is_ok() && !seen.cut_at_limit, binding);
+            publication.ended(result.is_ok() && !seen.cut, binding);
         }
         // The debit is in memory: the client may finish, and a failed attempt may answer.
         gate.send_replace(true);

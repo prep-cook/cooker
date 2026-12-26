@@ -1,5 +1,6 @@
 //! Responses WebSocket framing over the same Flow as HTTP Responses.
 
+mod interrupt;
 mod requests;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Input, Protocol, SocketTurn, handle_input};
 use crate::runtime::state::Runtime;
+use interrupt::{Reply, Running};
 use requests::{APPEND, CREATE, delete, error_payload, sanitize_error_text, set_raw};
 
 const TURN_STATE: &str = "x-codex-turn-state";
@@ -67,6 +69,7 @@ pub(crate) async fn upgrade(
         path,
         pin: Arc::default(),
         execution,
+        running: Running::default(),
         origin: crate::observability::api::current_clock(),
     };
     let mut response =
@@ -139,6 +142,7 @@ struct Connection {
     path: &'static str,
     pin: Arc<SocketKey>,
     execution: Arc<ExecutionSession>,
+    running: Running,
     /// The upgrade request's arrival, for each turn's usage record.
     origin: Arc<crate::observability::api::Clock>,
 }
@@ -206,7 +210,7 @@ impl Connection {
             counts: Arc::default(),
         };
         let (turns, mut waiting) = mpsc::channel(WAITING);
-        let reader = read_input(stream, turns, sink.clone());
+        let reader = read_input(stream, turns, sink.clone(), &self);
         tokio::pin!(reader);
         let shutdown = self.rt.response_shutdown.cancelled();
         tokio::pin!(shutdown);
@@ -251,7 +255,7 @@ impl Connection {
         let turn = SocketTurn {
             pin: self.pin.clone(),
             execution: self.execution.clone(),
-            cancel,
+            cancel: cancel.clone(),
             path: self.path,
         };
         let turn = handle_input(
@@ -271,19 +275,42 @@ impl Connection {
         }
         let mut body = response.into_body().into_data_stream();
         let mut events = Events::default();
-        while let Some(chunk) = body.next().await {
-            let Ok(chunk) = chunk else { return Some(End::RelayError) };
+        let mut reply = Reply::new(&self.running);
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                () = reply.interrupted() => {
+                    // The turn ends like one whose client left, and is read on for its usage.
+                    cancel.cancel();
+                    return (!sink.text(reply.ending()).await).then_some(End::ClientGone);
+                }
+                chunk = body.next() => chunk,
+            };
+            let Ok(chunk) = chunk? else {
+                return Some(End::RelayError);
+            };
             for payload in events.push(&chunk) {
+                reply.follow(&payload);
                 if !sink.text(payload).await {
                     return Some(End::ClientGone);
                 }
             }
         }
-        None
+    }
+
+    /// Interrupts the running turn if `frame` names its response. The turn gives up its place in
+    /// the history first, so it never replaces the one before it; a published turn has ended.
+    fn interrupt(&self, frame: &[u8]) -> bool {
+        self.running.interrupt(frame, |id| self.rt.responses.release(id))
     }
 }
 
-async fn read_input(mut stream: SplitStream<WebSocket>, turns: mpsc::Sender<Bytes>, sink: Sink) -> End {
+async fn read_input(
+    mut stream: SplitStream<WebSocket>,
+    turns: mpsc::Sender<Bytes>,
+    sink: Sink,
+    connection: &Connection,
+) -> End {
     use ck_provider::json;
 
     loop {
@@ -303,11 +330,13 @@ async fn read_input(mut stream: SplitStream<WebSocket>, turns: mpsc::Sender<Byte
                 "websocket request requires a string field: type",
                 None,
             )),
-            b"response.interrupt" => Some(error_payload(
-                400,
-                "no response in flight on an upstream websocket for response.interrupt",
-                None,
-            )),
+            b"response.interrupt" => (!connection.interrupt(&frame)).then(|| {
+                error_payload(
+                    400,
+                    "no response in flight on an upstream websocket for response.interrupt",
+                    None,
+                )
+            }),
             kind if kind == CREATE.as_bytes() || kind == APPEND.as_bytes() => match turns.try_send(frame) {
                 Ok(()) => None,
                 Err(mpsc::error::TrySendError::Full(_)) => Some(overloaded()),

@@ -318,3 +318,45 @@ async fn a_cut_antigravity_turn_of_a_departed_socket_is_charged_and_not_kept() {
     assert_eq!(tokens, [Some(3), Some(1), Some(RUNNING)], "{record}");
     departed.debited(label, RUNNING).await;
 }
+
+/// The API cancels a streamed background turn at once: it is charged what the upstream had reported,
+/// which the Responses translator holds back.
+#[tokio::test]
+async fn a_cancelled_antigravity_background_turn_is_charged_its_usage_so_far() {
+    let label = "background turn";
+    let (gateway, mut upstream) = start(Kind::Antigravity).await;
+    let (path, mut body) = Client::Responses.request(Kind::Antigravity.model());
+    body["background"] = true.into();
+    let url = format!("http://{}{path}", gateway.addr);
+    let request = wreq::Client::new()
+        .post(&url)
+        .header("authorization", format!("Bearer {METERED}"))
+        .header("content-type", "application/json")
+        .body(body.to_string());
+    let reply = tokio::spawn(async move { request.send().await.unwrap() });
+    upstream.asked(label).await;
+    let trace = uuid::Uuid::new_v4().to_string();
+    let mut parts = Kind::Antigravity.answer(&trace)[..3].to_vec();
+    parts.extend(Kind::Antigravity.running(&trace));
+    upstream.release(&parts).await;
+    let reply = tokio::time::timeout(WAIT, reply).await.unwrap().unwrap();
+    let mut events = reply.bytes_stream();
+    let mut text = String::new();
+    while !text.contains("\" and\"") {
+        let read = tokio::time::timeout(WAIT, events.next()).await;
+        text += &String::from_utf8_lossy(&read.unwrap().unwrap().unwrap());
+    }
+    let created: Value = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|data| serde_json::from_str(data).unwrap())
+        .find(|event: &Value| event["type"] == "response.created")
+        .unwrap();
+    let id = created["response"]["id"].as_str().unwrap();
+    let cancel = wreq::Client::new().post(format!("{url}/{id}/cancel"));
+    assert_eq!(status(cancel).await, 200);
+    // The client's leaving would not end the attempt.
+    let departed = leave(gateway, upstream, events, true).await;
+    let open = departed.ended(label, RUNNING, RUNNING).await;
+    assert!(open < SECOND, "{label}: {open:?}");
+}

@@ -127,6 +127,9 @@ fn model_router_chat_charges_single_choice_reported_total() {
 #[path = "model_router/usage.rs"]
 mod usage;
 
+#[path = "model_router/warm_up.rs"]
+mod warm_up;
+
 #[path = "model_router/judge_protocol.rs"]
 mod judge_protocol;
 

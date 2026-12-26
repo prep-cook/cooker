@@ -9,6 +9,7 @@ mod foreign;
 pub mod meta;
 pub use meta::validate as validate_meta;
 mod native;
+pub use native::native;
 mod reasoning;
 pub mod validate;
 pub mod write;

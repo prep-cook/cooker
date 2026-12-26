@@ -99,6 +99,12 @@ pub struct Turn<I, C> {
     pub cancel: Option<C>,
 }
 
+/// Whether a Responses request is a warm-up (`generate: false`): it prepares a connection and
+/// asks for no answer.
+pub(crate) fn warms_up(request: &[u8]) -> bool {
+    crate::json::get(request, "generate").kind == crate::json::Kind::False
+}
+
 /// Cancels one in-flight turn when its client disconnects, in two steps: the turn's body can
 /// still be read to its terminal event between them.
 pub trait CancelTurn: Send + Sync + 'static {

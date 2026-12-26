@@ -95,6 +95,36 @@ fn cooling_logins_reach_credits_without_another_plain_send() {
     service.wait_remaining(1_000_000 - 7);
 }
 
+/// A warm-up asks for no answer, so nothing is paid for one while the logins cool down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_warm_up_is_never_paid_with_credits() {
+    use futures_util::StreamExt as _;
+    let tried = AtomicUsize::new(0);
+    let up = upstream(move |_| tried.fetch_add(1, Ordering::Relaxed) > 1);
+    let service = two_logins(&up, "");
+    assert_eq!(message(&service, CLAUDE, "both refuse").status, 429);
+    let mut ws = wreq::Client::new()
+        .websocket(format!("ws://127.0.0.1:{}/v1/responses", service.port))
+        .header("authorization", format!("Bearer {CLIENT_KEY}"))
+        .send()
+        .await
+        .unwrap()
+        .into_websocket()
+        .await
+        .unwrap();
+    let warm_up = json!({"type":"response.create","model":CLAUDE,"input":"hi","store":false,"generate":false});
+    ws.send(wreq::ws::message::Message::text(warm_up.to_string()))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), ws.next())
+        .await
+        .expect("an answer")
+        .unwrap()
+        .unwrap();
+    let (plain, paid) = sent(&up);
+    assert_eq!((plain.len(), paid.len()), (2, 2), "{plain:?} {paid:?}");
+}
+
 /// Login `a` is out of quota and `b` forbidden, so the second request finds both blocked.
 #[test]
 fn logins_blocked_for_different_reasons_reach_credits() {

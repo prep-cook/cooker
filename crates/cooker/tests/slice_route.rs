@@ -481,6 +481,8 @@ mod responses;
 mod stream_resume;
 #[path = "slice_route/upstream_websocket.rs"]
 mod upstream_websocket;
+#[path = "slice_route/websocket_control.rs"]
+mod websocket_control;
 #[path = "slice_route/websocket_disconnect.rs"]
 mod websocket_disconnect;
 

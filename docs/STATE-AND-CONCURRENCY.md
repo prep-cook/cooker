@@ -89,7 +89,8 @@ Modules: `ck-stream/`, `ck-data-control/src/continuation.rs`, `ck-server/src/flo
 - Published bytes do not change. Readers hold leases, and retention evicts by age and space.
 - Eviction takes the retention fence exclusively, then the cache mutex, then the state mutex of one stream at a time (`ck-stream/src/cache/evict.rs`).
 - A reader or writer that locks a stream's state and finds eviction running drops the state, waits for the fence, then locks the state again (`Retention::lock_stable`, `cache.rs`). Never wait for the fence or the cache mutex with a stream's state locked: eviction would wait for that state.
-- The Responses history index is in memory and points at retained streams. It is scoped by a hash of the client key's value.
+- The Responses history index is in memory and points at retained streams. It is scoped by a hash of the client key's value. A background turn over HTTP has its entry before its client gets the ID: a buffered one before it is queued, a streamed one when its attempt commits. The entry holds the token that cancels the turn.
+- A Responses WebSocket knows the ID of its running response only while that response is open (`flow/websocket/interrupt.rs`). An interrupt first releases the response's place in the history index, then cancels the turn, so the turn before it stays the one to continue. A response already published there has ended, even if its last event is still on the way: its interrupt is refused. The lock of the index decides between the two.
 - The finalizer of an attempt is owned by the service, not by the client connection. It settles usage once and then releases the streams.
 
 A restart or crash loses every stream and the history index.

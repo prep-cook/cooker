@@ -151,7 +151,12 @@ impl Run<'_> {
             response: prepared.response.allocator(),
             upload: self.upload.clone(),
         });
-        let publication = self.publication(&streams, &lease.candidate.credential, ask.shown);
+        let credential = &lease.candidate.credential;
+        let producer = provenance::Producer {
+            provider: &credential.provider,
+            credential: &credential.id,
+        };
+        let publication = self.publication(&streams, producer, ask.shown);
         let job = self.finalizer(&lease, prepared.identity, ask, sent);
         let native = job.native.as_ref().map(|state| state.observation.clone());
         let drains = job.drains;
@@ -180,13 +185,21 @@ impl Run<'_> {
     }
 
     /// The publication of a turn that is stored, or that a socket's next turn may refer to.
-    fn publication(
+    pub(super) fn publication(
         &self,
         streams: &Arc<Streams>,
-        credential: &ck_provider::credential::Credential,
+        producer: provenance::Producer<'_>,
         shown: Option<&str>,
     ) -> Option<Arc<Publication>> {
         let turn = self.turn.filter(|turn| turn.stored || self.call.socket.is_some())?;
+        let claim = match &self.cancel {
+            Some(cancel) if self.call.background(turn) && self.call.stream => Claim::Running {
+                model: self.call.model.as_str().into(),
+                cancel: cancel.clone(),
+            },
+            _ if self.call.background(turn) => Claim::Queued,
+            _ => Claim::Reserve,
+        };
         Some(Arc::new(Publication::new(
             self.rt,
             self.call.scope.clone(),
@@ -194,10 +207,10 @@ impl Run<'_> {
                 streams: streams.clone(),
                 turn,
                 shown: shown.map(Into::into),
-                provider: credential.provider.as_str().into(),
-                credential: credential.id.as_str().into(),
+                provider: producer.provider.into(),
+                credential: producer.credential.into(),
             },
-            self.call.buffered_background(turn),
+            claim,
             self.call
                 .socket
                 .as_ref()
@@ -244,7 +257,7 @@ impl Run<'_> {
             || self.admitted.limited()
                 && !self.private
                 && self.call.protocol.operation() != Operation::CountTokens
-                && !self.turn.is_some_and(|turn| self.call.buffered_background(turn))
+                && !self.turn.is_some_and(|turn| self.call.background(turn))
     }
 
     /// The native continuation state of an HTTP Responses attempt whose provider may keep one.

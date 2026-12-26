@@ -7,11 +7,10 @@ use crate::observability::usage_record::{AttemptReport, SessionFacts};
 
 impl Progress<'_> {
     /// Puts the counts the upstream itself last reported, where the executor noted them, in place
-    /// of those an attempt cut at its drain limit published: a translator may hold counts back
-    /// until its answer ends, which a cut answer never does. What was published besides counts
-    /// stays.
+    /// of those a cut attempt published: a translator may hold counts back until its answer ends,
+    /// which a cut answer never does. What was published besides counts stays.
     pub(super) fn take_reported(&self, usage: &mut usage_snapshot::Usage) {
-        if self.cut_at_limit
+        if self.cut
             && let Some(reported) = self.usage.reported()
         {
             let published = usage.attempt().cloned().unwrap_or_default();

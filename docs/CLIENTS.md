@@ -368,6 +368,10 @@ The job stays bound to its creating client key and upstream credential for 3 hou
 
 xAI keeps a completed result for 24 hours and releases it once. Cooker never retries a sent create or poll, because a lost response may already have created or consumed the job. See xAI's [deferred Chat guide](https://docs.x.ai/developers/advanced-api-usage/deferred-chat-completions) and [REST reference](https://docs.x.ai/developers/rest-api-reference/inference/chat-completions).
 
+## Warm up a Responses WebSocket
+
+On the Responses WebSocket, `response.create` with `"generate": false` prepares the next turn without an answer. An account that uses an upstream WebSocket passes it on. For any other account cooker sends nothing and charges nothing: it returns an empty completed response, whose ID the next turn can name as `previous_response_id`. A plain HTTP request with `"generate": false` gets `400`.
+
 ## When a client disconnects
 
 A client that closes its connection stops the request. What happens to the upstream request depends on the client key:
@@ -379,11 +383,11 @@ A request that was not sent upstream yet is not sent. A token count, which has n
 
 In all these cases the usage record shows the attempt as failed with status 499 and `stream.cancelled`, with the tokens reported; the account gets no failure and no cooldown.
 
-A turn on a Responses WebSocket is read on for at most 30 seconds for every key.
+A turn on a Responses WebSocket is read on for at most 30 seconds for every key. The same happens when the client sends `response.interrupt` with the ID of the running response: the client gets `response.incomplete` at once, and the socket stays open for its next turn. An interrupt of a response that has ended gets an `error` event with status 400.
 
 Two kinds of request run to the end once their answer has begun, and are charged in full:
 
-- a Responses request with `"background": true`;
+- a Responses request with `"background": true`, which `POST /v1/responses/{id}/cancel` stops, streamed or not; the usage reported until then is charged;
 - a request sent with the header `X-Ck-Stream-Cursor: v1.e.0`, which asks for a stream you can resume.
 
 An AI Studio request that the browser has already received cannot be stopped there: the browser finishes it, and cooker ignores the rest.

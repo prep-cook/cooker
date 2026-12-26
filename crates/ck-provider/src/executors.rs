@@ -234,11 +234,21 @@ impl Executors {
 }
 
 impl Executors {
+    /// Whether [`Executors::start_turn`] runs a turn of `credential` on an upstream socket, which
+    /// also takes a warm-up.
+    pub fn upstream_socket(credential: &Credential) -> bool {
+        match credential.provider.as_str() {
+            "codex" => codex::CodexExecutor::upstream_websocket(credential),
+            xai::PROVIDER => xai_ws::websockets_enabled(credential),
+            _ => false,
+        }
+    }
+
     /// [`Executors::start`] for one Responses WebSocket turn whose execution session is its
     /// connection. A Codex or xAI credential with `websockets` runs it on its upstream socket
     /// ([`exec_session::Turns`]) and returns that transport's cancel; any other, or a Codex turn whose
     /// upgrade the upstream refused with 426, runs it as an ordinary attempt, which its response
-    /// stream's cancel stops.
+    /// stream's cancel stops. A warm-up fails with that 426 instead.
     pub async fn start_turn(
         &self,
         attempt: &types::Attempt<'_>,
