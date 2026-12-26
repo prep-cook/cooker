@@ -163,7 +163,7 @@ fn start_image(owner: &mut Writer, state: &mut State, doc: &Document, output: us
             state.next_media = state.next_media.checked_add(1).ok_or(Error::Limit)?;
             let mut scope = state.items[at].scope(None);
             scope.media_id = Some(id);
-            return super::super::image::start(owner, &mut state.emitter, scope, None);
+            return super::super::image::start(owner, &mut state.emitter, scope, (doc, item), None);
         }
         state.snapshot_item(owner, at, doc, item, true)?;
     }

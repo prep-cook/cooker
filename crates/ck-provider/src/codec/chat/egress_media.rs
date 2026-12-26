@@ -17,6 +17,8 @@ pub(super) struct Projection {
     reachable: bool,
     /// A trusted edit gave the part a URI or file source: it is delivered without the bytes.
     external: bool,
+    /// An image that a Responses model drew. One without a byte is no image.
+    generated: bool,
     ended: bool,
 }
 
@@ -138,6 +140,18 @@ fn binary_node(
     )
 }
 
+/// Gives an image that a Responses model drew the attributes of a Chat image: the part at `index`
+/// of the message's `images`.
+fn generated_image(doc: &mut Document, attributes: usize, index: u64) -> Result<()> {
+    doc.set(attributes, "field", Value::Text("images"))?;
+    let value = doc.set(attributes, "value", Value::Object)?;
+    doc.set(value, "type", Value::Text("image_url"))?;
+    doc.set(value, "index", Value::Unsigned(index))?;
+    let image = doc.set(value, "image_url", Value::Object)?;
+    doc.set(image, "url", Value::Null)?;
+    Ok(())
+}
+
 impl Projection {
     pub(super) fn is_open(&self) -> bool {
         !self.ended
@@ -145,27 +159,42 @@ impl Projection {
     pub(super) fn reachable(&self) -> bool {
         self.reachable
     }
-    pub(super) fn start(owner: &mut Writer, mut doc: Document, x: usize) -> Result<Self> {
+    /// Only the lifetime counters of a media whose payload the client does not get.
+    fn left_out(id: LocalId, choice: u64) -> Self {
+        Self {
+            id,
+            document: None,
+            value: 0,
+            data: 0,
+            field: "content",
+            document_kind: false,
+            choice,
+            next: 0,
+            offset: 0,
+            live: true,
+            reachable: false,
+            external: false,
+            generated: false,
+            ended: false,
+        }
+    }
+    /// Opens the media of record `doc`; `earlier` are those the answer already has.
+    pub(super) fn start(owner: &mut Writer, mut doc: Document, x: usize, earlier: &[Self]) -> Result<Self> {
         let id = media::media_id(&doc, x)?;
         let choice = doc.unsigned(doc.required(x, "choice_index")?)?;
+        // A trusted edit can delete the entire carrier.
         let Some(attributes) = doc.member(doc.root(), "attributes")? else {
-            // Retain only the lifetime counters after deletion of the entire carrier.
-            return Ok(Self {
-                id,
-                document: None,
-                value: 0,
-                data: 0,
-                field: "content",
-                document_kind: false,
-                choice,
-                next: 0,
-                offset: 0,
-                live: true,
-                reachable: false,
-                external: false,
-                ended: false,
-            });
+            return Ok(Self::left_out(id, choice));
         };
+        let generated = crate::boundary::is(&doc, attributes, "field", "result")?;
+        if generated {
+            // The finished image follows its previews and is the answer.
+            if doc.member(attributes, "partial_image_index")?.is_some() {
+                return Ok(Self::left_out(id, choice));
+            }
+            let images = earlier.iter().filter(|m| m.choice == choice && m.field == "images");
+            generated_image(&mut doc, attributes, images.count() as u64)?;
+        }
         let name = doc.required(attributes, "field")?;
         let field = media_field(&doc, name)?;
         let supplied_value = doc.member(attributes, "value")?;
@@ -200,6 +229,7 @@ impl Projection {
             live: field == "audio",
             reachable,
             external,
+            generated,
             ended: false,
         })
     }
@@ -312,6 +342,11 @@ impl Projection {
             return Err(Error::Closed);
         }
         self.ended = true;
+        if self.generated && self.offset == 0 {
+            // Leaves its index to the next image.
+            self.field = "content";
+            return Ok(None);
+        }
         if self.live || !(self.reachable || self.external) {
             return Ok(None);
         }

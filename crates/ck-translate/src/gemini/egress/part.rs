@@ -12,7 +12,7 @@ use ck_stream::{ScratchLease, Writer};
 
 impl Egress {
     /// The open block a record's `item_id` and `block_index` name.
-    fn block(&self, event: &Document) -> Result<usize> {
+    pub(super) fn block(&self, event: &Document) -> Result<usize> {
         let (item, index) = key(event)?;
         self.blocks
             .iter()
@@ -169,14 +169,14 @@ impl Egress {
         }
         Ok(())
     }
-    /// Opens the part of a call outside any block (Chat and Responses sources) at the call's
-    /// place: after the text its choice received before it, and before any that follows.
-    fn open_call(
+    /// Opens the part of a call or an image outside any block (Chat and Responses sources), after
+    /// the text its choice received before it.
+    pub(super) fn open_part(
         &mut self,
         owner: &mut Writer,
         event: &Document,
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let x = event.required(event.root(), "x_ck")?;
         let choice = event.unsigned(event.required(x, "choice_index")?)?;
         self.open_choice(choice, true)?;
@@ -184,6 +184,7 @@ impl Egress {
         if self.blocks.iter().any(|b| b.item == item && b.index == index) {
             return Err(Error::Schema);
         }
+        self.arrival += 1;
         let block = self.blocks.push(Block {
             item,
             index,
@@ -196,15 +197,26 @@ impl Egress {
             held: false,
             split: false,
             slot: None,
-            arrival: 0,
+            arrival: self.arrival,
         })?;
         self.write_earlier(owner, block, output)?;
+        Ok(block)
+    }
+    /// Opens a call outside any block at its place, before any text that follows it.
+    fn open_call(
+        &mut self,
+        owner: &mut Writer,
+        event: &Document,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<()> {
+        let block = self.open_part(owner, event, output)?;
+        let Block {
+            item, choice, arrival, ..
+        } = self.blocks[block];
         if self.body.is_none() {
-            self.arrival += 1;
-            let (call, arrival) = (Some(item), self.arrival);
             self.parked.push(Parked {
                 choice,
-                call,
+                call: Some(item),
                 part: None,
                 arrival,
             })?;
@@ -333,27 +345,6 @@ impl Egress {
         doc.remove(part, name)?;
         let offset = absorb(doc, event)?;
         take(doc, offset, value, part, name)
-    }
-    pub(super) fn media_start(&mut self, event: Document) -> Result<()> {
-        let root = event.root();
-        let mime = event.member(root, "mime")?;
-        let block = self.block(&event)?;
-        let entry = &mut self.blocks[block];
-        let doc = &mut entry.document;
-        let inline = container(doc, "inlineData")?;
-        if let Some(mime) = mime {
-            let offset = absorb(doc, event)?;
-            take(doc, offset, mime, inline, "mimeType")?;
-        }
-        entry.media = Some(doc.set(inline, "data", Value::Base64Fragments)?);
-        Ok(())
-    }
-    pub(super) fn data(&mut self, event: Document) -> Result<()> {
-        let bytes = event.required(event.root(), "bytes")?;
-        let block = self.block(&event)?;
-        let entry = &mut self.blocks[block];
-        let target = entry.media.ok_or(Error::Schema)?;
-        move_absorbed(&mut entry.document, event, bytes, target)
     }
     pub(super) fn block_end(
         &mut self,
@@ -486,17 +477,21 @@ pub(super) struct Parked {
     /// When the part's content, or the call, arrived.
     arrival: u64,
 }
-/// A record's block: its `item_id` and `block_index`, or for a call outside any block (Chat
-/// and Responses sources) its `tool_call_id` with an index no block uses.
+/// A record's block: its `item_id` and `block_index`, or for a call or an image outside any
+/// block (Chat and Responses sources) its own id with an index no block uses.
 fn key(event: &Document) -> Result<(LocalId, u64)> {
     let x = event.required(event.root(), "x_ck")?;
     match event.member(x, "block_index")? {
         Some(index) => Ok((local(event, event.required(x, "item_id")?)?, event.unsigned(index)?)),
-        None => Ok((local(event, event.required(x, "tool_call_id")?)?, u64::MAX)),
+        None => {
+            let call = event.member(x, "tool_call_id")?;
+            let id = call.map_or_else(|| event.required(x, "media_id"), Ok)?;
+            Ok((local(event, id)?, u64::MAX))
+        }
     }
 }
 /// The part's object member `name`, added when absent.
-fn container(doc: &mut Document, name: &'static str) -> Result<usize> {
+pub(super) fn container(doc: &mut Document, name: &'static str) -> Result<usize> {
     let part = doc.root();
     match doc.member(part, name)? {
         Some(node) => Ok(node),
@@ -513,12 +508,12 @@ fn empty_part(owner: &mut Writer, thought: bool) -> Result<Document> {
 }
 /// Absorbs a record into `doc` and returns the offset of its node indexes there. Records stay
 /// whole: a Chat chunk may hold restored provenance in further sources.
-fn absorb(doc: &mut Document, event: Document) -> Result<usize> {
+pub(super) fn absorb(doc: &mut Document, event: Document) -> Result<usize> {
     let root = event.root();
     doc.absorb(event)?.checked_sub(root).ok_or(Error::Position)
 }
 /// Moves absorbed record node `value` under `target`, named `name`.
-fn take(doc: &mut Document, offset: usize, value: usize, target: usize, name: &'static str) -> Result<()> {
+pub(super) fn take(doc: &mut Document, offset: usize, value: usize, target: usize, name: &'static str) -> Result<()> {
     let node = value.checked_add(offset).ok_or(Error::Limit)?;
     doc.detach(doc.node(node)?.parent.ok_or(Error::Schema)?, node)?;
     doc.rename(node, name)?;

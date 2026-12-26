@@ -4,6 +4,7 @@
 mod block;
 mod candidate;
 mod imagen;
+mod media;
 mod part;
 mod render;
 
@@ -42,8 +43,9 @@ pub struct Egress {
     blocks: Table<block::Block>,
     /// Streamed parts queued behind a call outside any block until that call ends.
     parked: Table<part::Parked>,
-    /// Server calls have no client-executed Gemini function carrier.
-    server_tools: Table<LocalId>,
+    /// Open server calls, which have no client-executed Gemini function carrier, and open previews
+    /// of an image, which the finished one replaces.
+    left_out: Table<LocalId>,
     /// Counts streamed content as it arrives, so a failure writes held parts in that order.
     arrival: u64,
     terminal: bool,
@@ -127,7 +129,7 @@ impl Egress {
             choices: Table::new(owner)?,
             blocks: Table::new(owner)?,
             parked: Table::new(owner)?,
-            server_tools: Table::new(owner)?,
+            left_out: Table::new(owner)?,
             arrival: 0,
             terminal: false,
             failed: false,
@@ -151,14 +153,20 @@ impl Egress {
         }
         let root = event.root();
         let x = event.required(root, "x_ck")?;
-        if let Some(id) = event.member(x, "tool_call_id")? {
+        let (id, end) = match event.member(x, "tool_call_id")? {
+            Some(id) => (Some(id), Kind::ToolEnd),
+            None => (event.member(x, "media_id")?, Kind::MediaEnd),
+        };
+        if let Some(id) = id {
             let id = local(&event, id)?;
-            if kind == Kind::ToolStart && super::is(&event, root, "kind", "server")? {
-                self.server_tools.push(id)?;
+            if (kind == Kind::ToolStart && super::is(&event, root, "kind", "server")?)
+                || (kind == Kind::MediaStart && media::preview(&event)?)
+            {
+                self.left_out.push(id)?;
             }
-            if let Some(at) = self.server_tools.iter().position(|tool| *tool == id) {
-                if kind == Kind::ToolEnd {
-                    self.server_tools.swap_remove(at);
+            if let Some(at) = self.left_out.iter().position(|open| *open == id) {
+                if kind == end {
+                    self.left_out.swap_remove(at);
                 }
                 (self.diagnostic)(Diagnostic::UnsupportedEvent(kind));
                 return Ok(());
@@ -181,15 +189,16 @@ impl Egress {
         }
         match kind {
             Kind::ResponseStart => self.start(owner, &event)?,
-            Kind::ItemStart | Kind::ItemEnd | Kind::Heartbeat | Kind::MediaEnd => (),
+            Kind::ItemStart | Kind::ItemEnd | Kind::Heartbeat => (),
             Kind::BlockStart => self.block_start(owner, event)?,
             Kind::Chunk => self.chunk(owner, event, output)?,
             Kind::ReasoningSignature => self.signature(owner, event, output)?,
             Kind::ToolStart => self.tool_start(owner, event, output)?,
             Kind::ToolEnd => self.tool_end(owner, &event, output)?,
             Kind::ToolResult | Kind::CodeExecution | Kind::MediaTranscript => self.part_value(kind, event)?,
-            Kind::MediaStart => self.media_start(event)?,
+            Kind::MediaStart => self.media_start(owner, event, output)?,
             Kind::Data => self.data(event)?,
+            Kind::MediaEnd => self.media_end(owner, &event, output)?,
             Kind::BlockEnd => self.block_end(owner, &event, output)?,
             Kind::Grounding | Kind::UrlContext | Kind::Annotation => self.annotation(owner, kind, &event, output)?,
             Kind::Usage => self.usage(owner, &event)?,
