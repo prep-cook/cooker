@@ -1,5 +1,6 @@
 //! Codex input item identity normalization.
 use super::*;
+use std::borrow::Cow;
 
 const LIMIT: usize = 64;
 const OCCUPIED: u8 = 1;
@@ -23,7 +24,7 @@ pub(crate) fn sanitize_input_ids(body: String) -> String {
             changed = true;
             continue;
         }
-        let mut raw = item.json().to_owned();
+        let mut raw = Cow::Borrowed(item.json());
         let id = item.get("id");
         if id.kind() == Kind::String {
             let original = id.str();
@@ -64,17 +65,17 @@ pub(crate) fn sanitize_input_ids(body: String) -> String {
                 };
             }
             if next != original {
-                raw = set_str(&raw, "id", &next);
+                raw = set_str(item.json(), "id", &next).into();
                 changed = true;
             }
         }
         rebuilt.push(raw);
     }
-    if changed {
-        set_raw(&body, "input", &format!("[{}]", rebuilt.join(",")))
-    } else {
-        body
+    if !changed {
+        return body;
     }
+    let joined = format!("[{}]", rebuilt.join(","));
+    set_raw(body, "input", &joined)
 }
 
 fn normalize(item: &gjson::Value<'_>, id: &str) -> String {

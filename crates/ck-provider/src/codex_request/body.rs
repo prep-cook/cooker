@@ -1,5 +1,7 @@
 //! Codex request body rules, including SIWC and tool selection.
 use super::*;
+use std::borrow::Cow;
+
 /// The Sign in with ChatGPT body rules for `call` (`applyCodexSIWCRequestBodyRules`,
 /// `applyCodexSIWCWebsocketBodyRules`, `applyCodexSIWCCompactBodyRules`). They replace
 /// the instructions default and the image tool; WebSocket callers apply them after the
@@ -14,27 +16,25 @@ pub(crate) fn siwc_body(mut body: String, call: Call, explicit_instructions: boo
         }
         Call::Websocket => {
             body = set_bool_if_different(body, "store", false);
-            body = delete(&body, "stream");
-            body = delete(&body, "background");
+            body = delete(body, "stream");
+            body = delete(body, "background");
         }
         Call::Compact => {
-            body = delete(&body, "stream");
-            body = delete(&body, "store");
+            body = delete(body, "stream");
+            body = delete(body, "store");
         }
     }
     // stripCodexSIWCUnsupportedFields: SIWC rejects configuration_update items, so they
     // collapse into the top-level effort unless a model suffix already set it.
-    let collapsed = crate::thinking::collapse_configuration_updates(body.as_bytes(), keep_effort);
-    if collapsed != body.as_bytes() {
-        body = String::from_utf8(collapsed).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-    }
+    let collapsed = crate::thinking::collapse_configuration_updates(body.into_bytes(), keep_effort);
+    body = String::from_utf8(collapsed).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     for key in [
         "prompt_cache_retention",
         "max_output_tokens",
         "max_completion_tokens",
         "temperature",
     ] {
-        body = delete(&body, key);
+        body = delete(body, key);
     }
     if !explicit_instructions {
         let instructions = gjson::get(&body, "instructions");
@@ -44,7 +44,7 @@ pub(crate) fn siwc_body(mut body: String, call: Call, explicit_instructions: boo
             _ => false,
         };
         if blank {
-            body = delete(&body, "instructions");
+            body = delete(body, "instructions");
         }
     }
     body
@@ -100,12 +100,13 @@ pub(crate) fn ensure_web_search_for_history(body: String, headers: &HeaderMap) -
         let items = input.array();
         let kept: Vec<&[u8]> = items.iter().filter(|i| !is_call(i)).map(|i| i.raw()).collect();
         let joined = kept.join(&b","[..]);
-        return set_raw(&body, "input", &format!("[{}]", String::from_utf8_lossy(&joined)));
+        let input = format!("[{}]", String::from_utf8_lossy(&joined));
+        return set_raw(body, "input", &input);
     }
     if !tools.is_array() {
-        return set_raw(&body, "tools", r#"[{"type":"web_search"}]"#);
+        return set_raw(body, "tools", r#"[{"type":"web_search"}]"#);
     }
-    set_raw(&body, "tools.-1", r#"{"type":"web_search"}"#)
+    set_raw(body, "tools.-1", r#"{"type":"web_search"}"#)
 }
 
 pub(crate) fn ensure_image_tool(body: String, model: &str, view: &View<'_>, headers: &HeaderMap) -> String {
@@ -118,7 +119,7 @@ pub(crate) fn ensure_image_tool(body: String, model: &str, view: &View<'_>, head
     }
     let tools = gjson::get(&body, "tools");
     if !tools.exists() || tools.kind() != Kind::Array {
-        return set_raw(&body, "tools", &format!("[{TOOL}]"));
+        return set_raw(body, "tools", &format!("[{TOOL}]"));
     }
     let present = tools.array().iter().any(|t| {
         let kind = t.get("type");
@@ -136,11 +137,7 @@ pub(crate) fn ensure_image_tool(body: String, model: &str, view: &View<'_>, head
             _ => false,
         }
     });
-    if present {
-        body
-    } else {
-        set_raw(&body, "tools.-1", TOOL)
-    }
+    if present { body } else { set_raw(body, "tools.-1", TOOL) }
 }
 
 pub(crate) fn normalize_parallel_tool_calls(body: String, headers: &HeaderMap) -> String {
@@ -155,7 +152,7 @@ pub(crate) fn normalize_parallel_tool_calls(body: String, headers: &HeaderMap) -
     if tools.kind() == Kind::Array && !tools.array().is_empty() {
         return body;
     }
-    delete(&body, "parallel_tool_calls")
+    delete(body, "parallel_tool_calls")
 }
 
 /// `sanitizeOpenAIResponsesReasoningEncryptedContentWithCompat`. Compat models
@@ -168,60 +165,58 @@ pub(crate) fn sanitize_reasoning(body: String, is_compat: bool) -> String {
     }
     let strip_orphan_ids = !gjson::get(&body, "store").bool();
     let items = input.array();
-    let mut rebuilt: Option<Vec<String>> = None;
-    for (index, item) in items.iter().enumerate() {
-        let mut next = item.json().to_owned();
-        let mut changed = false;
-        if item.get("type").str().trim() == "reasoning" {
-            let content = item.get("content");
-            if !is_compat && content.kind() == Kind::Array && !content.array().is_empty() {
-                let summary = item.get("summary");
-                let empty_summary = !summary.exists()
-                    || summary.kind() == Kind::Null
-                    || (summary.kind() == Kind::Array && summary.array().is_empty());
-                if empty_summary {
-                    let parts: Vec<String> = content
-                        .array()
-                        .iter()
-                        .filter(|p| p.get("type").str().trim() == "reasoning_text" && !p.get("text").str().is_empty())
-                        .map(|p| set_str(r#"{"type":"summary_text"}"#, "text", p.get("text").str()))
-                        .collect();
-                    if !parts.is_empty() {
-                        next = set_raw(&next, "summary", &format!("[{}]", parts.join(",")));
-                    }
-                }
-                next = set_raw(&next, "content", "[]");
-                changed = true;
-            }
-            let encrypted = item.get("encrypted_content");
-            let has_id = item.get("id").exists();
-            if !encrypted.exists() {
-                if !is_compat && strip_orphan_ids && has_id {
-                    next = delete(&next, "id");
-                    changed = true;
-                }
-            } else {
-                let valid = encrypted.kind() == Kind::String
-                    && encrypted.str() == encrypted.str().trim()
-                    && crate::signature::is_valid_gpt_reasoning_signature(encrypted.str());
-                if !valid {
-                    next = delete(&next, "encrypted_content");
-                    changed = true;
-                    if !is_compat && strip_orphan_ids && has_id {
-                        next = delete(&next, "id");
-                    }
-                }
+    let next: Vec<Cow<'_, str>> = items
+        .iter()
+        .map(|item| sanitize_reasoning_item(item, is_compat, strip_orphan_ids))
+        .collect();
+    if next.iter().all(|item| matches!(item, Cow::Borrowed(_))) {
+        return body;
+    }
+    let joined = format!("[{}]", next.join(","));
+    set_raw(body, "input", &joined)
+}
+
+/// One input item under [`sanitize_reasoning`], borrowed when no rule edits it.
+fn sanitize_reasoning_item<'v>(item: &'v gjson::Value<'_>, is_compat: bool, strip_orphan_ids: bool) -> Cow<'v, str> {
+    let mut next = Cow::Borrowed(item.json());
+    if item.get("type").str().trim() != "reasoning" {
+        return next;
+    }
+    let content = item.get("content");
+    if !is_compat && content.kind() == Kind::Array && !content.array().is_empty() {
+        let summary = item.get("summary");
+        let empty_summary = !summary.exists()
+            || summary.kind() == Kind::Null
+            || (summary.kind() == Kind::Array && summary.array().is_empty());
+        if empty_summary {
+            let parts: Vec<String> = content
+                .array()
+                .iter()
+                .filter(|p| p.get("type").str().trim() == "reasoning_text" && !p.get("text").str().is_empty())
+                .map(|p| set_str(r#"{"type":"summary_text"}"#, "text", p.get("text").str()))
+                .collect();
+            if !parts.is_empty() {
+                next = set_raw(next, "summary", &format!("[{}]", parts.join(","))).into();
             }
         }
-        if changed && rebuilt.is_none() {
-            rebuilt = Some(items[..index].iter().map(|i| i.json().to_owned()).collect());
+        next = set_raw(next, "content", "[]").into();
+    }
+    let encrypted = item.get("encrypted_content");
+    let has_id = item.get("id").exists();
+    if !encrypted.exists() {
+        if !is_compat && strip_orphan_ids && has_id {
+            next = delete(next, "id").into();
         }
-        if let Some(rebuilt) = rebuilt.as_mut() {
-            rebuilt.push(if changed { next } else { item.json().to_owned() });
+    } else {
+        let valid = encrypted.kind() == Kind::String
+            && encrypted.str() == encrypted.str().trim()
+            && crate::signature::is_valid_gpt_reasoning_signature(encrypted.str());
+        if !valid {
+            next = delete(next, "encrypted_content").into();
+            if !is_compat && strip_orphan_ids && has_id {
+                next = delete(next, "id").into();
+            }
         }
     }
-    match rebuilt {
-        Some(items) => set_raw(&body, "input", &format!("[{}]", items.join(","))),
-        None => body,
-    }
+    next
 }

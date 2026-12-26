@@ -313,7 +313,7 @@ fn ws_url(http_url: &str) -> Result<String, ExecError> {
 
 /// `frameCodexWebsocketRequestBody`: every turn is a `response.create`.
 fn request_frame(body: String) -> String {
-    set_str(&body, "type", "response.create")
+    set_str(body, "type", "response.create")
 }
 
 /// `buildCodexWebsocketErrorPayload` for an `error` frame with a positive status: the

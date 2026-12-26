@@ -76,10 +76,7 @@ pub(crate) fn translate_request(
         crate::payload::normalize_codex_tool_integer_types(body, client.headers)
     };
     if from == Format::OpenAIResponse {
-        payload = cc::rewrite_orphan_delegation_input(client.headers, &payload, client.settings.orphan_delegation);
-        if !matches!(to, Format::Codex | Format::OpenAIResponse) {
-            payload = cc::rewrite_multi_agent_v2_input(client.headers, &payload, &client.settings, client.is_compat);
-        }
+        rewrite_input(&mut payload, to, client);
     }
     if from == Format::OpenAIResponse && to == Format::Codex && !codex_target(client.target_executor) {
         non_codex_options(&mut payload);
@@ -99,6 +96,21 @@ pub(crate) fn translate_request(
     ))
 }
 
+/// The Responses input rewrites ahead of a translation to `to`: orphan delegation, then,
+/// for a non-Codex target, multi-agent v2 input.
+fn rewrite_input(payload: &mut Vec<u8>, to: Format, client: &Client<'_>) {
+    if let Some(next) = cc::rewrite_orphan_delegation_input(client.headers, payload, client.settings.orphan_delegation)
+    {
+        *payload = next;
+    }
+    if !matches!(to, Format::Codex | Format::OpenAIResponse)
+        && let Some(next) =
+            cc::rewrite_multi_agent_v2_input(client.headers, payload, &client.settings, client.is_compat)
+    {
+        *payload = next;
+    }
+}
+
 /// `TranslateRequestEnvelopeWithCodexMultiAgentV2`: the Responses orphan-delegation and
 /// multi-agent v2 rewrites (no integer tool-type normalization), then
 /// `crate::xlate::translate_request_envelope` with the attempt's model info.
@@ -112,10 +124,7 @@ pub(crate) fn translate_request_envelope(
 ) -> Result<Vec<u8>, crate::xlate::Error> {
     let mut payload = body.to_vec();
     if from == Format::OpenAIResponse {
-        payload = cc::rewrite_orphan_delegation_input(client.headers, &payload, client.settings.orphan_delegation);
-        if !matches!(to, Format::Codex | Format::OpenAIResponse) {
-            payload = cc::rewrite_multi_agent_v2_input(client.headers, &payload, &client.settings, client.is_compat);
-        }
+        rewrite_input(&mut payload, to, client);
     }
     crate::xlate::translate_request_envelope(from, to, ctx, &payload, model_info)
 }
@@ -134,16 +143,21 @@ pub(crate) fn tools_prepared(request_path: &str) -> bool {
 /// Responses boundary already prepared only lose `message.encrypted` again.
 pub(crate) fn optimize_for_auth(
     headers: &HeaderMap,
-    body: &[u8],
+    mut body: Vec<u8>,
     settings: &Settings,
     is_compat: bool,
     tools_prepared: bool,
 ) -> (Vec<u8>, bool) {
-    let body = cc::rewrite_orphan_delegation_input(headers, body, settings.orphan_delegation);
-    let (mut body, optimized) =
+    if let Some(next) = cc::rewrite_orphan_delegation_input(headers, &body, settings.orphan_delegation) {
+        body = next;
+    }
+    let (next, optimized) =
         cc::optimize_request(headers, &body, settings, tools_prepared, cc::served_spawn_agent_models);
-    if is_compat {
-        body = cc::rewrite_multi_agent_v2_input(headers, &body, settings, true);
+    if let Some(next) = next {
+        body = next;
+    }
+    if is_compat && let Some(next) = cc::rewrite_multi_agent_v2_input(headers, &body, settings, true) {
+        body = next;
     }
     (body, optimized)
 }

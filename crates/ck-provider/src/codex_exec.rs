@@ -29,7 +29,7 @@ use crate::codex_events::{self as events, Backend, Events};
 use crate::codex_replay::Scope;
 use crate::codex_request::{self as request, Call, Settings, View};
 use crate::codex_response::SCANNER_MAX_LINE;
-use crate::codex_shape::{self, Inbound};
+use crate::codex_shape::{self, ClientBody, ClientFacts, Inbound};
 use crate::types::{Attempt, Counted, Execute, Request, Streams, Upstream};
 
 /// The capability key of Codex credentials.
@@ -107,7 +107,7 @@ impl Execute for CodexExecutor {
         let call = if stream { Call::Stream } else { Call::NonStream };
         let scratch = streams.response.allocator();
         let ingress = generation(streams.response, attempt)?;
-        self.generate_http(&shaped, call, scratch, ingress).await
+        self.generate_http(&shaped, upload, call, scratch, ingress).await
     }
 
     async fn count_tokens(
@@ -137,9 +137,9 @@ impl Execute for CodexExecutor {
         )
         .map_err(encoding)?;
         let (view, settings) = shaped.view();
-        let body = shaped.compact(&view, &settings)?;
+        let mut body = shaped.compact(upload, &view, &settings)?;
         let upstream = self
-            .post_shaped(&view, &settings, &body, Call::Compact, request.client.usage)
+            .post_shaped(&view, &settings, &mut body, Call::Compact, request.client.usage)
             .await
             .map_err(crate::codex::compact_error)?;
         let restored = events::compaction(upstream.body, body.optimized);
@@ -156,19 +156,20 @@ impl Execute for CodexExecutor {
 }
 
 impl CodexExecutor {
-    /// Generation over HTTP: `shape`'s body for `call`, posted, its events read through the
-    /// Codex rules into `ingress`.
+    /// Generation over HTTP: `upload` shaped by `shape` for `call`, posted, its events
+    /// read through the Codex rules into `ingress`.
     pub(crate) async fn generate_http(
         &self,
         shape: &Shape<'_>,
+        upload: Vec<u8>,
         call: Call,
         scratch: Writer,
         ingress: CodexIngress,
     ) -> Result<Upstream<CodexIngress>, ExecError> {
         let (view, settings) = shape.view();
-        let body = shape.generate(&view, &settings, call, &self.replay)?;
+        let mut body = shape.generate(upload, &view, &settings, call, &self.replay)?;
         let upstream = self
-            .post_shaped(&view, &settings, &body, call, shape.request.client.usage)
+            .post_shaped(&view, &settings, &mut body, call, shape.request.client.usage)
             .await?;
         let replay = Some((self.replay.clone(), body.scope));
         let mut rules = Events::new(
@@ -193,12 +194,13 @@ impl CodexExecutor {
 
     /// Posts a shaped body with the old path's headers and transport. A non-2xx answer is
     /// the attempt's failure, classified as Go does. The request-side facts and the upstream
-    /// exchange go to `usage`; response usage is the canonical stream's.
+    /// exchange go to `usage`; response usage is the canonical stream's. The transport
+    /// takes `body.text`, which is left empty.
     async fn post_shaped(
         &self,
         view: &View<'_>,
         settings: &Settings,
-        body: &Shaped<'_>,
+        body: &mut Shaped<'_>,
         call: Call,
         usage: &UsageSink,
     ) -> Result<crate::proxy::Upstream, ExecError> {
@@ -228,7 +230,7 @@ impl CodexExecutor {
                 settings,
                 url,
                 headers,
-                body.text.clone(),
+                std::mem::take(&mut body.text),
                 &body.scope,
                 &wire,
                 error_body,
@@ -316,39 +318,46 @@ pub(crate) struct Shaped<'r> {
     scope: Scope,
 }
 
-/// What the Codex body rules read from one attempt, with the encoded upload as the
-/// client-side payload (lite marker, explicit instructions, prompt cache keys).
+/// What the Codex body rules read from one attempt, with the facts of its encoded upload
+/// as the client-side body.
 pub(crate) struct Shape<'r> {
     attempt: &'r Attempt<'r>,
     request: &'r Request<'r>,
-    upload: &'r [u8],
+    facts: ClientFacts,
     source: Format,
     requested: String,
 }
 
 impl<'r> Shape<'r> {
-    pub(crate) fn new(attempt: &'r Attempt<'r>, request: &'r Request<'r>, upload: &'r [u8]) -> Result<Self, ExecError> {
+    pub(crate) fn new(attempt: &'r Attempt<'r>, request: &'r Request<'r>, upload: &[u8]) -> Result<Self, ExecError> {
         let requested = gjson::get(&String::from_utf8_lossy(upload), "model")
             .str()
             .trim()
             .to_owned();
-        Ok(Self {
+        let mut shape = Self {
             attempt,
             request,
-            upload,
+            facts: ClientFacts::default(),
             source: source(request.validated().view().document).map_err(encoding)?,
             requested,
-        })
+        };
+        let facts = ClientFacts::read(&shape.inbound_over(ClientBody::Whole(upload)));
+        shape.facts = facts;
+        Ok(shape)
     }
 
     pub(crate) fn inbound(&self) -> Inbound<'_> {
+        self.inbound_over(ClientBody::Read(&self.facts))
+    }
+
+    fn inbound_over<'a>(&'a self, client_body: ClientBody<'a>) -> Inbound<'a> {
         let client = &self.request.client;
         Inbound {
             model: self.attempt.model,
             requested_model: &self.requested,
             source: self.source,
             response: self.source,
-            payload: self.upload,
+            client_body,
             headers: client.headers,
             request_path: client.route,
             resolved: self.attempt.resolved_model,
@@ -397,16 +406,17 @@ impl<'r> Shape<'r> {
     /// expanded history, so `previous_response_id` goes.
     pub(crate) fn generate(
         &self,
+        upload: Vec<u8>,
         view: &View<'_>,
         settings: &Settings,
         call: Call,
         replay: &Arc<crate::codex_replay::Cache>,
     ) -> Result<Shaped<'r>, ExecError> {
-        let body = crate::codex_upload::require(self.upload.to_vec());
+        let body = crate::codex_upload::require(upload);
         let baseline = settings.payload.baseline("", &body).unwrap_or_default();
         let mut thought = self.think(body, Format::Codex)?;
         if call == Call::Websocket {
-            thought = crate::codex_json::delete(&thought, "previous_response_id");
+            thought = crate::codex_json::delete(thought, "previous_response_id");
         }
         let inbound = self.inbound();
         let shaped = codex_shape::shape_body(&inbound, view, settings, call, thought, baseline);
@@ -430,9 +440,9 @@ impl<'r> Shape<'r> {
     }
 
     /// A `/responses/compact` body: the upload is already the Responses request compact sends.
-    fn compact(&self, view: &View<'_>, settings: &Settings) -> Result<Shaped<'r>, ExecError> {
-        let baseline = settings.payload.baseline("", self.upload).unwrap_or_default();
-        let thought = self.think(self.upload.to_vec(), Format::OpenAIResponse)?;
+    fn compact(&self, upload: Vec<u8>, view: &View<'_>, settings: &Settings) -> Result<Shaped<'r>, ExecError> {
+        let baseline = settings.payload.baseline("", &upload).unwrap_or_default();
+        let thought = self.think(upload, Format::OpenAIResponse)?;
         let inbound = self.inbound();
         let shaped = codex_shape::shape_body(&inbound, view, settings, Call::Compact, thought, baseline);
         Ok(self.finish(
@@ -462,7 +472,7 @@ impl<'r> Shape<'r> {
             body = request::siwc_body(
                 body,
                 Call::Websocket,
-                request::explicit_instructions(self.upload),
+                inbound.explicit_instructions(),
                 crate::thinking::has_thinking_suffix(self.attempt.model),
             );
         }

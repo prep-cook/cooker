@@ -2,31 +2,31 @@
 //! encoding/json, owned by the translator thread) for the Codex modules and the
 //! Responses WebSocket handler. Edits touch only the bytes Go touches: untouched members
 //! keep their order, spacing and number spelling. An edit sjson rejects leaves the input
-//! unchanged, as Go callers that ignore the error do.
+//! unchanged, as Go callers that ignore the error do. A body passed by value is edited in
+//! its own buffer, so a missing delete target or an equal value copies nothing.
 
 use crate::json as gj;
 use gjson::Kind;
 
-fn edited(json: &str, edit: impl FnOnce(&mut Vec<u8>) -> bool) -> String {
-    let mut out = json.as_bytes().to_vec();
-    if !edit(&mut out) {
-        return json.to_owned();
-    }
+fn edited(json: impl Into<String>, edit: impl FnOnce(&mut Vec<u8>) -> bool) -> String {
+    let mut out = json.into().into_bytes();
+    // A rejected edit leaves the buffer as it was.
+    edit(&mut out);
     String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// `sjson.SetRawBytes`.
-pub fn set_raw(json: &str, path: &str, raw: &str) -> String {
+pub fn set_raw(json: impl Into<String>, path: &str, raw: &str) -> String {
     edited(json, |out| gj::set_raw(out, path, raw))
 }
 
 /// `sjson.SetBytes` with a string value.
-pub fn set_str(json: &str, path: &str, value: &str) -> String {
+pub fn set_str(json: impl Into<String>, path: &str, value: &str) -> String {
     edited(json, |out| gj::set_str(out, path, value))
 }
 
 /// `sjson.DeleteBytes`.
-pub fn delete(json: &str, path: &str) -> String {
+pub fn delete(json: impl Into<String>, path: &str) -> String {
     edited(json, |out| gj::delete(out, path))
 }
 
@@ -36,7 +36,7 @@ pub fn set_str_if_different(json: String, path: &str, value: &str) -> String {
     if current.kind() == Kind::String && current.str() == value {
         return json;
     }
-    set_str(&json, path, value)
+    set_str(json, path, value)
 }
 
 /// `helps.SetBoolIfDifferent`.
@@ -45,7 +45,7 @@ pub fn set_bool_if_different(json: String, path: &str, value: bool) -> String {
     if (value && kind == Kind::True) || (!value && kind == Kind::False) {
         return json;
     }
-    set_raw(&json, path, if value { "true" } else { "false" })
+    set_raw(json, path, if value { "true" } else { "false" })
 }
 
 /// encoding/json string encoding; `escape_html` as `json.Marshal` does.
@@ -105,6 +105,17 @@ mod tests {
         assert_eq!(delete(r#"{"a":1}"#, "missing"), r#"{"a":1}"#);
         assert_eq!(delete(r#"{"x":{"a":1,"b":2}}"#, "x.a"), r#"{"x":{"b":2}}"#);
         assert_eq!(delete(r#"{"x":{"a":1}}"#, "x.missing"), r#"{"x":{"a":1}}"#);
+    }
+
+    #[test]
+    fn an_owned_body_keeps_its_buffer_when_nothing_changes() {
+        let body = String::from(r#"{"model":"m","stream":true}"#);
+        let at = body.as_ptr();
+        let body = delete(body, "previous_response_id");
+        let body = set_bool_if_different(body, "stream", true);
+        let body = set_str_if_different(body, "model", "m");
+        assert_eq!(body.as_ptr(), at);
+        assert_eq!(body, r#"{"model":"m","stream":true}"#);
     }
 
     #[test]
