@@ -216,9 +216,9 @@ fn fuzz() -> Duration {
     }
 }
 
-/// `maxClaudeRateLimitWindow` (v8.0.27, 8080967): the longest Anthropic window, 7 days,
+/// `maxClaudeRateLimitWindow` (v8.0.27, 8080967): the longest quota window, 7 days,
 /// plus an hour of clock skew. A later reset is a billing boundary, not a rate limit.
-const MAX_WINDOW: Duration = Duration::from_secs(7 * 24 * 3600 + 3600);
+pub(crate) const MAX_WINDOW: Duration = Duration::from_secs(7 * 24 * 3600 + 3600);
 
 /// `claudeUnifiedResetIsOverageBillingBoundary`: with an overage claim, a unified reset
 /// equal to the overage reset is the billing period's end.

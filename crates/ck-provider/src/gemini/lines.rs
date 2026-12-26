@@ -158,7 +158,8 @@ impl LineState for GeminiLines {
                 .ok()
                 .filter(|c| (400..=599).contains(c))
                 .unwrap_or(502);
-            let error = crate::antigravity::upstream_error(status, Bytes::copy_from_slice(payload));
+            let error =
+                crate::antigravity::upstream_error(status, &Default::default(), Bytes::copy_from_slice(payload));
             self.output
                 .capture
                 .record(CaptureEvent::ResponseError(&String::from_utf8_lossy(&error.body)));

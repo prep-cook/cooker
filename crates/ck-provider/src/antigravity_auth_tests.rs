@@ -365,47 +365,90 @@ fn hide_follows_go_bytes() {
     assert_eq!(hide("ab"), "ab");
 }
 
-/// `helps.ParseRetryDelay` on recorded inputs, with Go's results
-/// (TestParseRetryDelay_HumanReadableDuration is the first). Negative Go durations
-/// clamp to zero.
+/// The wording of a message, an entry that does not parse, is negative or is longer than
+/// any quota window, and several delays in one answer: the longest believable one wins.
 #[test]
-fn retry_delays_match_go() {
-    let cases: [(&str, Option<u64>); 12] = [
+fn retry_delays_of_messages_and_details() {
+    let cases: [(&str, Option<u64>); 18] = [
         (
             r#"{"error":{"message":"You have exhausted your capacity on this model. Your quota will reset after 1h43m56s."}}"#,
-            Some(6236000000000),
+            Some(6_236_000),
         ),
-        (r#"{"error":{"message":"Please retry after 4s."}}"#, Some(4000000000)),
-        (r#"{"error":{"message":"Retry AFTER 2M."}}"#, Some(120000000000)),
+        (r#"{"error":{"message":"Please retry after 4s."}}"#, Some(4_000)),
+        (r#"{"error":{"message":"Retry AFTER 2M."}}"#, Some(120_000)),
+        (r#"{"error":{"message":"Resets in 1h19m6s."}}"#, Some(4_746_000)),
+        (r#"{"error":{"message":"retry after 500ms"}}"#, Some(500)),
         (
             r#"{"error":{"message":"retry after 99999999999999999999s or after 3m"}}"#,
-            None,
+            Some(180_000),
         ),
-        (r#"{"error":{"message":"after the break, after 5m"}}"#, None),
+        (r#"{"error":{"message":"after the break, after 5m"}}"#, Some(300_000)),
         (r#"{"error":{"message":"after 0s"}}"#, Some(0)),
-        (r#"{"error":{"message":"after 10000000000s"}}"#, Some(0)),
+        (r#"{"error":{"message":"after 169h"}}"#, Some(608_400_000)),
+        (r#"{"error":{"message":"after 169h1s"}}"#, None),
         (
             r#"{"error":{"details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"1.5s"}],"message":"after 9s"}}"#,
-            Some(1500000000),
+            Some(9_000),
         ),
         (
             r#"{"error":{"details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"bogus"}],"message":"after 9s"}}"#,
+            Some(9_000),
+        ),
+        (
+            r#"{"error":{"details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"-3s"},{"@type":"type.googleapis.com/google.rpc.ErrorInfo","metadata":{"quotaResetDelay":"bad"}}]}}"#,
             None,
         ),
-        (
-            r#"{"error":{"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","metadata":{"quotaResetDelay":"bad"}},{"@type":"type.googleapis.com/google.rpc.ErrorInfo","metadata":{"quotaResetDelay":"-2s"}}]}}"#,
-            Some(0),
-        ),
-        (
-            r#"{"error":{"details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"-3s"}]}}"#,
-            Some(0),
-        ),
+        (r#"{"error":{"message":"Resets in 120mgarbage"}}"#, None),
+        (r#"{"error":{"message":"Resets in 1h19m6"}}"#, None),
+        (r#"{"error":{"message":"retry after 5s.later"}}"#, None),
+        (r#"{"error":{"message":"(retry after 5s)"}}"#, Some(5_000)),
         (r#"{"error":{"message":""}}"#, None),
     ];
     for (body, want) in cases {
-        let got = parse_retry_delay(body.as_bytes()).map(|d| d.as_nanos() as u64);
-        assert_eq!(got, want, "{body}");
+        let got = parse_retry_delay(&Default::default(), body.as_bytes(), crate::quota::MAX_WINDOW);
+        assert_eq!(got, want.map(Duration::from_millis), "{body}");
     }
+}
+
+/// Each place an answer states its delay in, alone.
+#[test]
+fn retry_delays_of_each_form() {
+    let detail = |kind: &str, fields: &str| {
+        format!(r#"{{"error":{{"details":[{{"@type":"type.googleapis.com/google.rpc.{kind}",{fields}}}]}}}}"#)
+    };
+    let cases = [
+        detail("RetryInfo", r#""retryDelay":"42s""#),
+        detail("RetryInfo", r#""retry_delay":"42s""#),
+        detail("ErrorInfo", r#""metadata":{"quotaResetDelay":"42s"}"#),
+        detail("ErrorInfo", r#""metadata":{"quota_reset_delay":"42s"}"#),
+        detail("LocalizedMessage", r#""locale":"en-US","message":"Resets in 42s.""#),
+    ];
+    for body in cases {
+        let got = parse_retry_delay(&Default::default(), body.as_bytes(), crate::quota::MAX_WINDOW);
+        assert_eq!(got, Some(Duration::from_secs(42)), "{body}");
+    }
+}
+
+/// `Retry-After` counts like any other delay of the answer.
+#[test]
+fn retry_delays_of_the_header() {
+    let body = br#"{"error":{"message":"after 9s"}}"#;
+    for (header, want) in [("30", 30), ("5", 9), ("-1", 9), ("soon", 9), ("999999999", 9)] {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::RETRY_AFTER, header.parse().unwrap());
+        let got = parse_retry_delay(&headers, body, crate::quota::MAX_WINDOW);
+        assert_eq!(got, Some(Duration::from_secs(want)), "{header}");
+    }
+}
+
+/// A malformed wording leaves the header's delay standing.
+#[test]
+fn retry_delays_of_malformed_text_and_a_header() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(http::header::RETRY_AFTER, "30".parse().unwrap());
+    let body = br#"{"error":{"message":"Resets in 120mgarbage"}}"#;
+    let got = parse_retry_delay(&headers, body, crate::quota::MAX_WINDOW);
+    assert_eq!(got, Some(Duration::from_secs(30)));
 }
 
 /// A new login ends a suspension; a login that a person disabled stays disabled.

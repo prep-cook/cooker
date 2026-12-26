@@ -287,15 +287,14 @@ pub(crate) enum RateLimit {
     FullQuotaExhausted,
 }
 
-/// `decideAntigravity429`: the decision and the answer's retry delay.
-pub(crate) fn decide_429(body: &[u8]) -> (RateLimit, Option<Duration>) {
+/// `decideAntigravity429`: what the answer's body and its retry delay call for.
+pub(crate) fn decide_429(body: &[u8], retry: Option<Duration>) -> RateLimit {
     if body.is_empty() {
-        return (RateLimit::SoftRetry, None);
+        return RateLimit::SoftRetry;
     }
-    let retry = crate::antigravity_auth::parse_retry_delay(body);
     let status = gj::get(body, "error.status").bytes().into_owned();
     if !trim_space(&status).eq_ignore_ascii_case(b"RESOURCE_EXHAUSTED") {
-        return (RateLimit::SoftRetry, retry);
+        return RateLimit::SoftRetry;
     }
     let details = gj::get(body, "error.details");
     if details.is_array() {
@@ -305,24 +304,23 @@ pub(crate) fn decide_429(body: &[u8]) -> (RateLimit, Option<Duration>) {
             }
             let reason = trim_space(&detail.get("reason").bytes()).to_vec();
             if reason.eq_ignore_ascii_case(b"QUOTA_EXHAUSTED") {
-                return (RateLimit::FullQuotaExhausted, retry);
+                return RateLimit::FullQuotaExhausted;
             }
             if reason.eq_ignore_ascii_case(b"RATE_LIMIT_EXCEEDED") {
-                let kind = match retry {
+                return match retry {
                     None => RateLimit::SoftRetry,
                     Some(d) if d < INSTANT_RETRY_THRESHOLD => RateLimit::InstantRetrySameAuth,
                     Some(d) if d < SHORT_COOLDOWN_THRESHOLD => RateLimit::ShortCooldownSwitchAuth,
                     Some(_) => RateLimit::FullQuotaExhausted,
                 };
-                return (kind, retry);
             }
         }
     }
     let lower = String::from_utf8_lossy(body).go_lower();
     if ["quota_exhausted", "quota exhausted"].iter().any(|k| lower.contains(k)) {
-        return (RateLimit::FullQuotaExhausted, retry);
+        return RateLimit::FullQuotaExhausted;
     }
-    (RateLimit::SoftRetry, retry)
+    RateLimit::SoftRetry
 }
 
 #[cfg(test)]
@@ -482,24 +480,26 @@ mod tests {
 
     #[test]
     fn rate_limit_thresholds() {
+        let none = http::HeaderMap::new();
+        let decide = |body: &[u8]| {
+            let retry = crate::antigravity_auth::parse_retry_delay(&none, body, crate::quota::MAX_WINDOW);
+            decide_429(body, retry)
+        };
         let body = |delay: &str| {
             format!(
                 r#"{{"error":{{"status":"RESOURCE_EXHAUSTED","details":[{{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}},{{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"{delay}"}}]}}}}"#
             )
         };
-        assert_eq!(decide_429(body("2.9s").as_bytes()).0, RateLimit::InstantRetrySameAuth);
-        assert_eq!(decide_429(body("3s").as_bytes()).0, RateLimit::ShortCooldownSwitchAuth);
+        assert_eq!(decide(body("2.9s").as_bytes()), RateLimit::InstantRetrySameAuth);
+        assert_eq!(decide(body("3s").as_bytes()), RateLimit::ShortCooldownSwitchAuth);
+        assert_eq!(decide(body("299s").as_bytes()), RateLimit::ShortCooldownSwitchAuth);
+        assert_eq!(decide(body("300s").as_bytes()), RateLimit::FullQuotaExhausted);
         assert_eq!(
-            decide_429(body("299s").as_bytes()).0,
-            RateLimit::ShortCooldownSwitchAuth
-        );
-        assert_eq!(decide_429(body("300s").as_bytes()).0, RateLimit::FullQuotaExhausted);
-        assert_eq!(
-            decide_429(br#"{"error":{"status":"resource_exhausted","message":"Quota Exhausted now"}}"#).0,
+            decide(br#"{"error":{"status":"resource_exhausted","message":"Quota Exhausted now"}}"#),
             RateLimit::FullQuotaExhausted
         );
         assert_eq!(
-            decide_429(br#"{"error":{"status":"UNAVAILABLE","message":"quota exhausted"}}"#).0,
+            decide(br#"{"error":{"status":"UNAVAILABLE","message":"quota exhausted"}}"#),
             RateLimit::SoftRetry
         );
     }

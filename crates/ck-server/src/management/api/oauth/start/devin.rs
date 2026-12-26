@@ -1,19 +1,20 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ck_provider::devin_auth::{AuthRecord, save_record};
 use ck_provider::login_store::{LoginSave, save_login};
 
 use super::super::sessions::Callback;
 use super::super::{
-    CALLBACK_WAIT, Management, admit_grant_work, cancelled, fail_session, login_client, next_callback, random_state,
-    save_if_pending, settle, spawn_login, start_failed,
+    CALLBACK_WAIT, Management, Outcome, admit_grant_work, cancelled, fail_session, login_client, next_callback,
+    random_state, save_if_pending, settle, spawn_login, start_failed,
 };
 use super::{AdminError, StartedSignIn};
 
 /// Go `RequestDevinToken`: PKCE login whose callback reaches the main listener's
 /// `/callback` (Devin only accepts `http://127.0.0.1:<port>/callback`).
 pub(super) async fn start_devin(state: Arc<Management>) -> Result<StartedSignIn, AdminError> {
-    use ck_provider::devin_auth::{DevinAuth, generate_pkce, save_record};
+    use ck_provider::devin_auth::{DevinAuth, generate_pkce};
     let port = state.rt.config().port;
     if port == 0 {
         return Err(start_failed(&state, "callback server unavailable"));
@@ -71,22 +72,33 @@ pub(super) async fn start_devin(state: Arc<Management>) -> Result<StartedSignIn,
         let Some(record) = created else {
             return fail("Failed to create Devin authentication record");
         };
-        let write = |dir: PathBuf, record: ck_provider::devin_auth::AuthRecord, save: LoginSave| {
-            let path = dir.join(&record.file_name);
-            save_login(Some(&save), &[path], || save_record(&dir, &record))
-        };
-        let outcome = save_if_pending(
-            &worker,
-            &flow,
-            "devin",
-            record,
-            write,
-            "Failed to save authentication tokens",
-        )
-        .await;
-        settle(&worker, &flow, outcome).await;
+        save_devin(&worker, &flow, record).await;
     });
     Ok(StartedSignIn::new(id, "devin", "browser", url))
+}
+
+/// Saves the signed-in credential while its session is pending, then settles the session.
+async fn save_devin(state: &Arc<Management>, flow: &str, record: AuthRecord) {
+    let write = |dir: PathBuf, record: AuthRecord, save: LoginSave| {
+        let path = dir.join(&record.file_name);
+        save_login(Some(&save), &[path], || save_record(&dir, &record))
+    };
+    // The sign-in has read the quota already; the file does not keep it.
+    let (name, signals) = (record.file_name.clone(), record.quota_signals.clone());
+    let outcome = save_if_pending(
+        state,
+        flow,
+        "devin",
+        record,
+        write,
+        "Failed to save authentication tokens",
+    )
+    .await;
+    // Before the session reports success, so a list read then shows the quota.
+    if matches!(outcome, Outcome::Saved(_)) {
+        state.rt.executors.devices.devin.observe_quota(&name, signals);
+    }
+    settle(state, flow, outcome).await;
 }
 
 /// Why the callback cannot be exchanged: Go's checks, in its order and words.

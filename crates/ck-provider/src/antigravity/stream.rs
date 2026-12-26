@@ -30,9 +30,10 @@ impl AntigravityExecutor {
         let (status, headers) = (upstream.status, upstream.headers.clone());
         if !(200..300).contains(&status) {
             let data = gemini::read_captured(req.capture(), upstream, proxy::MAX_ERROR_BODY).await?;
-            self.observe_rejection(credential, cfg, model, status, &data);
-            replay::clear_on_invalid_signature(&prepared.replay, status, &data);
-            return Err(upstream_error(status, data));
+            let error = upstream_error(status, &headers, data);
+            self.observe_rejection(credential, cfg, model, &error);
+            replay::clear_on_invalid_signature(&prepared.replay, status, &error.body);
+            return Err(error);
         }
         let mut lines = gemini::captured_lines(proxy::lines(upstream.body, gemini::MAX_LINE), req.capture().clone());
         let mut commit = None;

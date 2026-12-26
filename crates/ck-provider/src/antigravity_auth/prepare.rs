@@ -48,55 +48,54 @@ pub(super) fn hide(value: &str) -> String {
     String::from_utf8_lossy(&[&bytes[..keep], b"...", &bytes[bytes.len() - keep..]].concat()).into_owned()
 }
 
-/// `helps.ParseRetryDelay`: Google's `RetryInfo.retryDelay`, then
-/// `ErrorInfo.metadata.quotaResetDelay`, then "after Ns" in the message, then a
-/// positive "after 1h2m3s" in the lowercased message.
-pub(crate) fn parse_retry_delay(body: &[u8]) -> Option<Duration> {
+/// How long a rate limit answer says to wait: the longest believable delay among its
+/// `Retry-After` header, `RetryInfo.retryDelay`, `ErrorInfo.metadata.quotaResetDelay`
+/// (each also in snake_case) and the "after 1h2m3s" or "Resets in 1h2m3s" of its message
+/// and localized messages. A delay that does not parse to its end, is negative or is longer
+/// than `limit` is ignored.
+pub(crate) fn parse_retry_delay(headers: &http::HeaderMap, body: &[u8], limit: Duration) -> Option<Duration> {
+    // The whole word that follows, so that a duration with anything stuck to it is refused.
+    static WORDED: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?:after|resets in)\s+(\d\S*)").unwrap());
+    let mut delays = Vec::new();
+    let mut messages = vec![gj::get(body, "error.message").str().into_owned()];
     let details = gj::get(body, "error.details");
-    if details.exists() && details.is_array() {
+    if details.is_array() {
         for detail in details.array() {
-            if detail.get("@type").str() != "type.googleapis.com/google.rpc.RetryInfo" {
-                continue;
-            }
-            let delay = detail.get("retryDelay").str().into_owned();
-            if delay.is_empty() {
-                continue;
-            }
-            // Go returns an error (no hint) when the first RetryInfo delay is malformed.
-            return ck_config::parse_duration(&delay).map(nanos);
-        }
-        for detail in details.array() {
-            if detail.get("@type").str() != "type.googleapis.com/google.rpc.ErrorInfo" {
-                continue;
-            }
-            let delay = detail.get("metadata.quotaResetDelay").str().into_owned();
-            if delay.is_empty() {
-                continue;
-            }
-            if let Some(parsed) = ck_config::parse_duration(&delay) {
-                return Some(nanos(parsed));
-            }
+            let fields = match &*detail.get("@type").str() {
+                "type.googleapis.com/google.rpc.RetryInfo" => ["retryDelay", "retry_delay"],
+                "type.googleapis.com/google.rpc.ErrorInfo" => {
+                    ["metadata.quotaResetDelay", "metadata.quota_reset_delay"]
+                }
+                "type.googleapis.com/google.rpc.LocalizedMessage" => {
+                    messages.push(detail.get("message").str().into_owned());
+                    continue;
+                }
+                _ => continue,
+            };
+            delays.extend(fields.map(|field| detail.get(field).str().into_owned()));
         }
     }
-    let message = gj::get(body, "error.message").str().into_owned();
-    if message.is_empty() {
-        return None;
+    for message in messages {
+        delays.extend(WORDED.captures_iter(&message.go_lower()).map(|c| {
+            // Punctuation of the sentence around it is not part of the duration.
+            c[1].trim_end_matches(|c: char| !c.is_ascii_alphanumeric()).to_owned()
+        }));
     }
-    static SECONDS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"after\s+(\d+)s\.?").unwrap());
-    static HUMAN: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"after\s+((?:\d+h)?(?:\d+m)?(?:\d+s)?)\.?").unwrap());
-    // strconv.Atoi, then time.Duration(seconds) * time.Second (wrapping like Go).
-    if let Some(seconds) = SECONDS.captures(&message).and_then(|c| c[1].parse::<i64>().ok()) {
-        return Some(nanos(seconds.wrapping_mul(1_000_000_000)));
-    }
-    let lower = message.go_lower();
-    let human = HUMAN.captures(&lower)?;
-    ck_config::parse_duration(&human[1]).filter(|d| *d > 0).map(nanos)
-}
-
-/// A Go `time.Duration` (nanoseconds); negative durations clamp to zero.
-fn nanos(value: i64) -> Duration {
-    Duration::from_nanos(value.max(0) as u64)
+    let header = headers
+        .get(http::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|raw| {
+            let now = std::time::SystemTime::now();
+            crate::quota::retry_after(raw, now)?.duration_since(now).ok()
+        });
+    delays
+        .iter()
+        .filter_map(|delay| u64::try_from(ck_config::parse_duration(delay)?).ok())
+        .map(Duration::from_nanos)
+        .chain(header)
+        .filter(|delay| *delay <= limit)
+        .max()
 }
 
 /// `antigravityProjectIDFromAuth`.

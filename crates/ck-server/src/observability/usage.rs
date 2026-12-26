@@ -133,14 +133,19 @@ impl UsageQueue {
             .and_then(serde_yaml_ng::Value::as_i64)
             .unwrap_or(0);
         self.statistics.store(statistics, Ordering::SeqCst);
-        self.retention_seconds.store(
-            if retention <= 0 {
-                DEFAULT_RETENTION_SECONDS
-            } else {
-                retention.min(MAX_RETENTION_SECONDS)
-            },
-            Ordering::SeqCst,
-        );
+        {
+            // What the old window has expired must not come back under a longer one.
+            let mut items = self.lock();
+            self.prune(&mut items, Instant::now());
+            self.retention_seconds.store(
+                if retention <= 0 {
+                    DEFAULT_RETENTION_SECONDS
+                } else {
+                    retention.min(MAX_RETENTION_SECONDS)
+                },
+                Ordering::SeqCst,
+            );
+        }
         self.enabled.store(management_enabled, Ordering::SeqCst);
         if !management_enabled {
             self.lock().clear();
@@ -168,8 +173,9 @@ impl UsageQueue {
         if self.usage_subscribers.publish(&payload) {
             return;
         }
-        let now = Instant::now();
         let mut items = self.lock();
+        // Read under the lock, so the queue is in time order and pruning its front is enough.
+        let now = Instant::now();
         self.prune(&mut items, now);
         items.push_back((now, payload));
     }
@@ -277,6 +283,38 @@ mod tests {
         assert_eq!(q.pop_oldest(5), [b"new".to_vec()]);
         q.configure(true, &cfg("observability: {usage: {usage-statistics-enabled: true, redis-usage-queue-retention-seconds: 99999}}\n"));
         assert_eq!(q.retention_seconds.load(Ordering::SeqCst), 3600);
+    }
+
+    #[test]
+    fn a_longer_retention_brings_back_no_expired_record() {
+        let q = UsageQueue::default();
+        let retention = |seconds| {
+            cfg(&format!(
+                "observability: {{usage: {{usage-statistics-enabled: true, redis-usage-queue-retention-seconds: {seconds}}}}}\n"
+            ))
+        };
+        q.configure(true, &retention(60));
+        q.lock()
+            .push_back((Instant::now() - Duration::from_secs(120), b"old".to_vec()));
+        q.configure(true, &retention(3600));
+        assert!(q.pop_oldest(5).is_empty());
+    }
+
+    /// A producer that waited for the queue is stamped when it gets in, never earlier.
+    #[test]
+    fn a_record_is_stamped_once_the_queue_is_free() {
+        let q = UsageQueue::default();
+        let on = cfg("observability: {usage: {usage-statistics-enabled: true}}\n");
+        q.configure(true, &on);
+        std::thread::scope(|scope| {
+            let held = q.lock();
+            let producer = scope.spawn(|| q.enqueue(b"{}".to_vec()));
+            std::thread::sleep(Duration::from_millis(100));
+            let freed = Instant::now();
+            drop(held);
+            producer.join().unwrap();
+            assert!(q.lock()[0].0 >= freed);
+        });
     }
 
     /// Go redisqueue `Enqueue`, `publishToSubscribers`, `subscribe`, `clear` and

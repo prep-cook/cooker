@@ -129,7 +129,7 @@ impl AntigravityExecutor {
             if status == 429 {
                 self.close_idle(credential);
             }
-            return Err(upstream_error(status, data));
+            return Err(upstream_error(status, &response_headers, data));
         }
         let count = gj::get(&data, "totalTokens").int();
         let out = crate::xlate::translate_token_count(req.response_format, to, count, &data);

@@ -2,10 +2,10 @@
 //! store, and `staticDevinModels` in model_definitions.go).
 //!
 //! Three layers, as in Go:
-//! - the active catalog: `devin_models.json` (embedded verbatim from CLIProxyAPI
-//!   6fecc6e, replaceable at runtime by the remote updater through [`Store::load`]),
-//!   validated, namespaced under `devin/` and aggregated so effort variants
-//!   (`swe-2-high`, `glm-5-2-max-1m`) collapse into one base model with thinking levels;
+//! - the active catalog: the embedded `devin_models.json` (replaceable at runtime by
+//!   the remote updater through [`Store::load`]), validated, namespaced under `devin/`
+//!   and aggregated so effort variants (`swe-2-high`, `glm-5-2-max-1m`) collapse into
+//!   one base model with thinking levels;
 //! - [`static_models`]: the hard-coded fallback list, which Go's `LookupStaticModelInfo`
 //!   searches between xAI and Meta;
 //! - the built-in `devin/swe-1-6-slow`, upserted into every catalog.
