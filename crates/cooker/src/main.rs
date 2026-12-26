@@ -227,7 +227,8 @@ fn cloud_config_present(store: &ConfigStore, config: &Config) -> bool {
             false,
             "Cloud deploy mode: No configuration detected; standing by for configuration",
         )
-    } else if config.port == 0 {
+    } else if config.port == 0 || store.snapshot().is_ok_and(|(_, resources)| resources.is_empty()) {
+        // A blank or absent file imports no resource, and its omitted port reads as the default.
         (
             false,
             "Cloud deploy mode: Configuration is empty or invalid; standing by for valid configuration",
@@ -329,7 +330,7 @@ fn tui_client_base_url(db: &Path, config_file: &Path, first: FirstImport) -> any
 }
 
 /// Go `resolveManagementBaseURL`: the flag, then `remote-management.base-url`, then
-/// the local server's port (8317 when unset).
+/// the local server's port (8317 when it is 0).
 fn resolve_management_base_url(flag: &str, config: &Config) -> String {
     let configured = config
         .document

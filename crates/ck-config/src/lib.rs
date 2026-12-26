@@ -51,15 +51,14 @@ pub use validate::{
     catalog_sources as validate_catalog_sources, go_is_abs, parse_duration, stream_bootstrap_timeout, usable_proxy,
 };
 
-/// The port a fresh volume's first start imports, and the management base URL's
-/// fallback. The loader itself leaves an omitted port at 0.
+/// The listen port when `server.port` is omitted.
 pub const DEFAULT_PORT: u16 = 8317;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     /// Bind address. Empty binds all interfaces.
     pub host: String,
-    /// 0 when omitted, like Go: the listener then gets an ephemeral port.
+    /// [`DEFAULT_PORT`] when omitted. A written 0 lets the system choose a port.
     pub port: u16,
     /// `access.api-keys`. Empty disables client auth; a list of disabled or expired keys does not.
     pub client_keys: Vec<ClientKey>,
@@ -293,7 +292,7 @@ impl Config {
         let management = decode_section::<ManagementConfig>(canonical, "management")?;
         let host = string_or_empty(lookup(&root, "server.host"), "server.host")?;
         let port = match lookup(&root, "server.port") {
-            None | Some(Value::Null) => 0,
+            None | Some(Value::Null) => DEFAULT_PORT,
             // yaml.v3 truncates a float into Go's int port.
             Some(v) => go_int(v)
                 .and_then(|p| u16::try_from(p).ok())

@@ -58,8 +58,7 @@ pub fn db_path(flag: &str, config_file: &Path) -> PathBuf {
 pub enum FirstImport {
     /// An explicit `--config`: the file must exist.
     Required,
-    /// The default `./config.yaml`: a fresh volume, or a blank file, starts with defaults and
-    /// listens on `DEFAULT_PORT`. `Config::parse` itself still leaves an omitted port at 0.
+    /// The default `./config.yaml`: a fresh volume, or a blank file, starts with defaults.
     Defaults,
     /// `CK_DEPLOY=cloud`: an absent or blank file initializes an empty config, and the
     /// server waits for one.
@@ -69,19 +68,12 @@ pub enum FirstImport {
 /// Opens the one config authority and imports YAML only before its first revision.
 /// A required import that is missing fails before a new database file is created.
 pub fn load_config(db: &Path, config_file: &Path, first: FirstImport) -> anyhow::Result<(Arc<ConfigStore>, Config)> {
-    let cloud = matches!(first, FirstImport::Cloud);
-    let default_config = || format!("server:\n  port: {}\n", ck_config::DEFAULT_PORT);
+    let optional = !matches!(first, FirstImport::Required);
     let read_import = || match std::fs::read_to_string(config_file) {
-        Ok(text) if cloud && text.trim().is_empty() => Ok(String::new()),
-        Ok(text) if matches!(first, FirstImport::Defaults) && text.trim().is_empty() => Ok(default_config()),
+        // White space alone may hold tabs, which the YAML reader refuses.
+        Ok(text) if optional && text.trim().is_empty() => Ok(String::new()),
         Ok(text) => Ok(text),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => match first {
-            FirstImport::Required => {
-                Err(e).with_context(|| format!("read first config import {}", config_file.display()))
-            }
-            FirstImport::Defaults => Ok(default_config()),
-            FirstImport::Cloud => Ok(String::new()),
-        },
+        Err(e) if optional && e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(e).with_context(|| format!("read first config import {}", config_file.display())),
     };
     let mut text = if db.exists() { None } else { Some(read_import()?) };
