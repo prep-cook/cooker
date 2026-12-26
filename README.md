@@ -19,10 +19,7 @@ English / [繁體中文](README.zh-TW.md) / [简体中文](README.zh-CN.md)
 
 cooker receives requests from coding tools and SDKs, picks an account or API key that can serve the model, and sends the request to that provider. Its dashboard, [gnocchi](https://github.com/prep-cook/gnocchi), shows what cooker does and changes its settings. cooker runs as a Linux Docker image that includes gnocchi, and keeps its configuration in SQLite.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/prep-cook/gnocchi/master/docs/img/together-dark.webp">
-  <img src="https://raw.githubusercontent.com/prep-cook/gnocchi/master/docs/img/together.webp" alt="Coding tools send requests to cooker, cooker sends them to the providers, and gnocchi manages cooker in the browser">
-</picture>
+![gnocchi's Overview page with a card per provider and a list of accounts that need handling](https://raw.githubusercontent.com/prep-cook/gnocchi/master/docs/img/overview.webp)
 
 ## Features
 
@@ -75,10 +72,6 @@ Check each provider's terms before you use a subscription through cooker.
 ## Dashboard
 
 [gnocchi](https://github.com/prep-cook/gnocchi) is a separate project. It reads and changes cooker through the management API, on the same address. Try it in the [demo](https://prep-cook.github.io/gnocchi/demo/), which runs with made-up data and needs no server.
-
-See which providers can serve, how much quota is left and what needs handling:
-
-![gnocchi's Overview page with a card per provider and a list of accounts that need handling](https://raw.githubusercontent.com/prep-cook/gnocchi/master/docs/img/overview.webp)
 
 Sign in to accounts, add API keys, and switch an account off:
 
