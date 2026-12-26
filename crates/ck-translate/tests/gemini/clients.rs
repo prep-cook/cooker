@@ -18,7 +18,7 @@ fn encode(mut m: Mapped, mut ingress: impl RequestIngress, input: &Value) -> cod
 }
 macro_rules! from {
     ($name:ident, $module:ident) => {
-        fn $name(input: &Value) -> codec::Result<Value> {
+        pub(super) fn $name(input: &Value) -> codec::Result<Value> {
             let mut m = Mapped::new();
             let ingress = $module::request::Ingress::new(
                 &mut m.writer,
@@ -71,13 +71,15 @@ fn codex_cli_request_reaches_gemini() {
         "prompt_cache_key":"cache",
         "client_metadata":{"x-codex-installation-id":"id"}
     });
-    let call = |id: &str, cmd: &str| json!({"functionCall":{"name":"exec_command","id":id,"args":{"cmd":cmd}},"thoughtSignature":MARKER});
+    let call = |id: &str, cmd: &str| json!({"functionCall":{"name":"exec_command","id":id,"args":{"cmd":cmd}}});
+    let mut first = call("call_1", "ls");
+    first["thoughtSignature"] = MARKER.into();
     assert_eq!(
         codex(&input).unwrap(),
         json!({
             "contents":[
                 {"role":"user","parts":[{"text":"<environment_context>"},{"text":"say hi"}]},
-                {"role":"model","parts":[call("call_1", "ls"), call("call_2", "pwd")]},
+                {"role":"model","parts":[first, call("call_2", "pwd")]},
                 {"role":"user","parts":[
                     {"functionResponse":{"name":"exec_command","id":"call_1","response":{"result":"a.txt"}}},
                     {"functionResponse":{"name":"exec_command","id":"call_2","response":{"result":"/w"}}},
@@ -180,10 +182,10 @@ fn chat_request_with_system_and_developer_messages_reaches_gemini() {
     );
 }
 
-/// Gemini 3 refuses a call without a signature, so every translated call of every turn carries
-/// Google's marker, parallel calls too.
+/// Gemini 3 refuses a turn whose first call has no signature, so that call of every translated
+/// turn carries Google's marker, and a parallel call behind it none.
 #[test]
-fn translated_calls_of_every_turn_carry_the_signature_marker() {
+fn the_first_translated_call_of_every_turn_carries_the_signature_marker() {
     let calls = |ids: &[&str]| {
         let calls: Vec<Value> = ids
             .iter()
@@ -209,7 +211,7 @@ fn translated_calls_of_every_turn_carry_the_signature_marker() {
         .filter(|part| part.get("functionCall").is_some())
         .map(|part| &part["thoughtSignature"])
         .collect();
-    assert_eq!(signatures, [MARKER, MARKER, MARKER], "{out}");
+    assert_eq!(json!(signatures), json!([MARKER, MARKER, null]), "{out}");
 }
 
 /// A forced hosted or unknown tool is refused.
@@ -430,4 +432,17 @@ fn only_a_claude_client_loses_the_billing_line() {
         openai(&chat).unwrap()["systemInstruction"]["parts"],
         json!([{"text":line}])
     );
+}
+
+#[test]
+fn only_a_model_turn_gets_a_replayed_message_signature() {
+    // Protobuf field 2 holding field 1, the form of a Gemini thought signature.
+    let content = json!([text("hi")]);
+    let message = |role: &str| json!({"type":"message","role":role,"content":content,"encrypted_content":"EgMKAQE="});
+    // A reasoning item signs the model turn behind it, so one ahead of a user message signs none.
+    let reasoning = json!({"type":"reasoning","summary":[],"encrypted_content":"EgMKAQE="});
+    let input = json!({"model":"gm-model",
+        "input":[message("developer"), reasoning, message("user"), message("developer")]});
+    let got = codex(&input).unwrap().to_string();
+    assert!(!got.contains("thoughtSignature"), "{got}");
 }

@@ -137,16 +137,15 @@ async fn codex_runs_a_tool_loop_over_gemini() {
     input.push(json!({"type": "function_call_output", "call_id": "call_b", "output": "closed"}));
     input.push(json!({"type": "function_call_output", "call_id": "call_a", "output": "a.txt"}));
     let (sent, _) = turn(&body, Reply::sse(SSE)).await;
-    let call = |id: &Value, name: &str, args: Value| {
-        json!({"functionCall": {"name": name, "id": id, "args": args},
-               "thoughtSignature": "skip_thought_signature_validator"})
-    };
+    let call = |id: &Value, name: &str, args: Value| json!({"functionCall": {"name": name, "id": id, "args": args}});
     let result = |id: &Value, name: &str, text: &str| json!({"functionResponse": {"name": name, "id": id, "response": {"result": text}}});
     let (a, b) = (json!("call_a"), json!("call_b"));
+    let mut first_call = call(&a, "exec_command", json!({"cmd": "ls"}));
+    first_call["thoughtSignature"] = "skip_thought_signature_validator".into();
     let history = json!([
         {"role": "user", "parts": [{"text": "say hi"}]},
         {"role": "model", "parts": [
-            call(&a, "exec_command", json!({"cmd": "ls"})),
+            first_call,
             call(&b, "multi_agent_v1__close_agent", json!({"target": "a1"})),
             call(&patch_id, "apply_patch", json!({"input": "*** Begin Patch\n\"é\"\n*** End Patch"}))
         ]},

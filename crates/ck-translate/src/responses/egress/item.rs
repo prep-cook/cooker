@@ -63,6 +63,9 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
         let At { node, x, .. } = at;
+        if self.pending == Some(at.item) {
+            self.signature_item(owner, at, output)?;
+        }
         let doc = &mut self.document;
         if is(doc, node, "kind", "server")? && super::super::response::Server::from_item(doc, at.item)?.is_some() {
             return Ok(());
@@ -310,10 +313,10 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
         let At { x, item, index, .. } = at;
-        let doc = &mut self.document;
         if self.pending == Some(item) {
-            return drop_part(doc, item, x);
+            return self.end_silent_block(owner, at, output);
         }
+        let doc = &mut self.document;
         if let Some((part, summary, block)) = find_part(doc, item, x)? {
             restore_originals(doc, x, part)?;
             let opaque = doc
@@ -382,6 +385,18 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             write_item(doc, item, e)
         })?;
         self.emit(owner, "response.output_item.done", |e| write_lease(&payload, e), output)
+    }
+
+    /// Ends a block of the unannounced message: its part showed nothing and is dropped, and a
+    /// signature the message holds moves to an item of its own.
+    fn end_silent_block(
+        &mut self,
+        owner: &mut Writer,
+        at: At,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<()> {
+        drop_part(&mut self.document, at.item, at.x)?;
+        self.signature_item(owner, at, output)
     }
 
     /// Publishes the done event of a call's arguments or input.

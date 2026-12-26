@@ -109,10 +109,16 @@ impl State {
         }
         self.emitter
             .emit(owner, Kind::BlockEnd, scope, |_| Ok(()), |_| Ok(()))?;
+        // The item is the message around the block, not the call or reasoning item split out of it.
         self.emitter.emit(
             owner,
             Kind::ItemEnd,
-            scope,
+            Scope {
+                block_index: None,
+                tool_index: None,
+                tool_call_id: None,
+                ..scope
+            },
             |e| e.bytes(b",\"status\":\"completed\""),
             |_| Ok(()),
         )?;
@@ -209,7 +215,12 @@ fn emit_step_start(emitter: &mut Emitter, owner: &mut Writer, scope: Scope, kind
             e.bytes(b",\"kind\":")?;
             e.string(block)
         },
-        |e| e.bytes(PROTOCOL),
+        |e| {
+            e.bytes(PROTOCOL)?;
+            // As for any call, the message around it gets no content.
+            let call_only = kind == StepKind::Function;
+            e.bytes(if call_only { b",\"call_only\":true" } else { b"" })
+        },
     )?;
     Ok(())
 }

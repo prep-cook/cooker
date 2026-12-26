@@ -46,26 +46,38 @@ fn groups(doc: &Document, part: usize) -> Result<(Groups, usize)> {
 
 /// What a part may add to its candidate's open block: text of one thought state
 /// (`Some(Some(thought))`), or a signature alone (`Some(None)`). A part with any other member,
-/// which only its own block start can carry, takes a block of its own (`None`).
+/// which only its own block start can carry, takes a block of its own (`None`); so does one that
+/// says `"thought": false`.
 fn continuation(doc: &Document, part: usize) -> Result<Option<Option<bool>>> {
-    let (mut text, mut signature, mut thought) = (false, false, false);
+    let (mut text, mut signature, mut thought) = (false, false, None);
     for member in doc.children(part)? {
         let name = doc.node(member)?.name.ok_or(Error::Schema)?;
         if doc.name_is(name, "text")? {
             text = true;
         } else if doc.name_is(name, "thoughtSignature")? {
             signature = true;
-        } else if doc.name_is(name, "thought")? && matches!(doc.node(member)?.value, Value::Bool(true)) {
-            thought = true;
+        } else if doc.name_is(name, "thought")? {
+            thought = Some(matches!(doc.node(member)?.value, Value::Bool(true)));
         } else {
             return Ok(None);
         }
     }
     Ok(if text {
-        Some(Some(thought))
+        (thought != Some(false)).then_some(Some(thought.is_some()))
     } else {
-        (signature && !thought).then_some(None)
+        (signature && thought.is_none()).then_some(None)
     })
+}
+
+/// Whether a part holds a signature and at most says beside it whether it is a thought.
+fn bare_signature(doc: &Document, part: usize) -> Result<bool> {
+    for member in doc.children(part)? {
+        let name = doc.node(member)?.name.ok_or(Error::Schema)?;
+        if !(doc.name_is(name, "thoughtSignature")? || doc.name_is(name, "thought")?) {
+            return Ok(false);
+        }
+    }
+    Ok(doc.member(part, "thoughtSignature")?.is_some())
 }
 
 /// The correlation of a candidate's item; its records about one block add `block_index`.
@@ -126,25 +138,42 @@ impl State {
         // The last record of a part in a shared block says so, for the egress that keeps parts.
         let end: &[u8] = if joins { b",\"part_end\":true" } else { b"" };
         let text_end = if signature.is_some() { b"" } else { end };
+        // A call's signature goes ahead of the call: an egress that gives it an item of its own
+        // publishes that item first.
+        let early = doc.member(part, "functionCall")?.is_some();
+        if let Some(signature) = signature.filter(|_| early) {
+            self.signature(owner, doc, signature, scope, end)?;
+        }
         self.payload(owner, doc, part, scope, (slot, item), (reasoning, text_end))?;
-        if let Some(signature) = signature {
-            super::super::string(doc, signature)?;
-            self.emitter.emit(
-                owner,
-                Kind::ReasoningSignature,
-                scope,
-                |e| {
-                    e.bytes(b",\"kind\":\"gemini\",\"final\":true,\"fragment\":")?;
-                    doc.write(signature, e)
-                },
-                |e| e.bytes(end),
-            )?;
+        if let Some(signature) = signature.filter(|_| !early) {
+            self.signature(owner, doc, signature, scope, end)?;
         }
         if !joins {
             self.end(owner, scope)?;
         } else if signature.is_some() {
             self.close(owner, slot)?;
         }
+        Ok(())
+    }
+    fn signature(
+        &mut self,
+        owner: &mut Writer,
+        doc: &Document,
+        signature: usize,
+        scope: Scope,
+        end: &[u8],
+    ) -> Result<()> {
+        super::super::string(doc, signature)?;
+        self.emitter.emit(
+            owner,
+            Kind::ReasoningSignature,
+            scope,
+            |e| {
+                e.bytes(b",\"kind\":\"gemini\",\"final\":true,\"fragment\":")?;
+                doc.write(signature, e)
+            },
+            |e| e.bytes(end),
+        )?;
         Ok(())
     }
     /// Starts the item and block of a part that continues no open one.
@@ -177,8 +206,8 @@ impl State {
         )?;
         let (groups, count) = groups(doc, part)?;
         let missing_index = self.missing_index(scope);
-        // An unsigned call's message gets no content, not even a signature.
-        let call_only = kind == "function" && doc.member(part, "thoughtSignature")?.is_none();
+        // A call or a signature alone gives a Responses message nothing to show.
+        let call_only = kind == "function" || bare_signature(doc, part)?;
         self.emitter.emit(
             owner,
             Kind::BlockStart,
