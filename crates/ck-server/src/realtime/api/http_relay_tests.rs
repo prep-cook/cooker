@@ -549,18 +549,6 @@ async fn relay_failures_never_reach_the_upstream() {
         r#"{"error":"Codex live media relay capacity exhausted"}"#
     );
     assert!(seen.lock().unwrap().is_empty());
-    // An unusable relay section answers 503 before any selection.
-    let (proxy, _, seen) = start(
-        None,
-        201,
-        Some("/v1/live/call-1"),
-        "oauth:\n  providers:\n    codex:\n      live-media-relay:\n        allow-private-remote-ips: true\n        disable-private-remote-ips: true\n",
-    )
-    .await;
-    let response = post(&proxy).await;
-    assert_eq!(response.status().as_u16(), 503);
-    assert!(response.text().await.unwrap().contains("cannot set both"));
-    assert!(seen.lock().unwrap().is_empty());
 }
 
 #[path = "http_fence_tests.rs"]

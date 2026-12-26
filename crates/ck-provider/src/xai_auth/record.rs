@@ -135,7 +135,7 @@ fn canonical_key(key: &str) -> &str {
 }
 
 /// The file `Manager.Login` + `FileTokenStore.Save` write: non-token fields of an
-/// existing file are kept (`MergeExistingAuthMetadata`), legacy keys are renamed
+/// existing file are kept (`MergeExistingAuthMetadata`), hyphenated keys are renamed
 /// (`NormalizeCredentialMetadata`), `disabled` is the existing boolean or false, and a
 /// merged `weight` must be valid (`ValidateAuthWeight`) or nothing is written.
 pub fn saved_document(
@@ -157,12 +157,12 @@ pub fn saved_document(
             }
         }
     }
-    let legacy: Vec<String> = record
+    let hyphenated: Vec<String> = record
         .keys()
         .filter(|k| canonical_key(k) != k.as_str())
         .cloned()
         .collect();
-    for key in legacy {
+    for key in hyphenated {
         let value = record.remove(&key).expect("present");
         record.entry(canonical_key(&key).to_owned()).or_insert(value);
     }

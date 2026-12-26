@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Duration;
 
 #[test]
 fn present_values_win_even_when_null_or_empty() {
@@ -232,5 +233,29 @@ fn scalar_settings_keep_their_yaml_text() {
             }
             assert_eq!(node.as_str(), check["value"].as_str(), "{}: {path}", case["name"]);
         }
+    }
+}
+
+#[test]
+fn stream_bootstrap_timeout_has_one_off_word() {
+    for off in ["", "0", "off", " OFF "] {
+        assert_eq!(stream_bootstrap_timeout(off), Some(None), "{off:?}");
+    }
+    for unreadable in ["none", "unlimited", "disabled", "never"] {
+        assert_eq!(stream_bootstrap_timeout(unreadable), None, "{unreadable}");
+    }
+    let read = |raw| stream_bootstrap_timeout(raw).flatten();
+    for (raw, millis) in [
+        ("1m30s", 90_000),
+        ("1.5s", 1_500),
+        ("45", 45_000),
+        ("+2s", 2_000),
+        ("+15", 15_000),
+    ] {
+        assert_eq!(read(raw), Some(Duration::from_millis(millis)), "{raw}");
+    }
+    assert_eq!(read("3\u{3bc}s"), Some(Duration::from_micros(3)));
+    for unreadable in ["soon", "-1s"] {
+        assert_eq!(stream_bootstrap_timeout(unreadable), None, "{unreadable}");
     }
 }

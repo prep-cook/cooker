@@ -158,7 +158,7 @@ impl Settings {
                         .map(str::to_owned)
                         .or_else(|| v.as_i64().map(|n| n.to_string()))
                 })
-                .and_then(|s| go_duration(&s))
+                .and_then(|s| ck_config::stream_bootstrap_timeout(&s).flatten())
                 .filter(|d| !d.is_zero()),
             model_level_cooling: flag("model-level-cooling"),
             default_user_agent: text(&["oauth", "providers", "codex", "header-defaults", "user-agent"]),
@@ -171,12 +171,6 @@ impl Settings {
             siwc_user_agent: crate::codex_siwc::user_agent(cfg),
         }
     }
-}
-
-/// `StreamBootstrapTimeoutDuration`: anything unreadable is Go's default of 0, meaning no
-/// timeout.
-fn go_duration(raw: &str) -> Option<Duration> {
-    ck_config::stream_bootstrap_timeout(raw).flatten()
 }
 
 /// The credential fields the Codex executor reads (`codexCreds`, `codexAuthUsesAPIKey`).

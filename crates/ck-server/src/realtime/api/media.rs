@@ -70,7 +70,7 @@ pub(super) struct Relay {
 }
 
 impl Relay {
-    pub fn new(config: &RelayConfig, limiter: Arc<Limiter>) -> Result<Self, String> {
+    pub fn new(config: &RelayConfig, limiter: Arc<Limiter>) -> Self {
         let skipped = ungathered_ice_schemes(config);
         if !skipped.is_empty() {
             // ponytail: webrtc-rs 0.21 gathers relay candidates over UDP TURN only; pion
@@ -85,11 +85,11 @@ impl Relay {
                 "codex.live-media-relay.public-ip is not an IP address; host candidates keep their addresses"
             );
         }
-        Ok(Self {
+        Self {
             config: config.clone(),
             limiter,
             bind_ip: None,
-        })
+        }
     }
 
     /// One peer connection with Go's media and network settings. Tries each free port of

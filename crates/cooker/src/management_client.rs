@@ -75,6 +75,30 @@ impl Client {
         }
     }
 
+    /// The `detail` of an `/admin` error and the places it names. The rest of the answer and
+    /// the request diagnostics are untrusted and may echo the key, so none of that is shown.
+    fn refusal(&self, answer: &Value) -> String {
+        let Some(error) = answer.pointer("/errors/0") else {
+            return String::new();
+        };
+        let Some(detail) = error["detail"].as_str() else {
+            return String::new();
+        };
+        let places: Vec<&str> = [&error["resource"], &error["pointer"]]
+            .into_iter()
+            .chain(error["pointers"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .collect();
+        let mut why = format!(": {detail}");
+        if !places.is_empty() {
+            why = format!("{why} ({})", places.join(" "));
+        }
+        if !self.secret.is_empty() && why.contains(&self.secret) {
+            return String::new();
+        }
+        why
+    }
+
     async fn request(&self, path: &str, import: Option<(u64, String, bool)>) -> Result<Value> {
         let stage = if import.is_some() { "import" } else { "revisions" };
         let initial =
@@ -98,8 +122,12 @@ impl Client {
                 bail!("owner snapshot reads and atomic writes must use the final management URL without redirects");
             }
             if !response.status().is_success() {
-                // Do not display an untrusted response body or request diagnostics: either may echo the key.
-                bail!("management {stage}: HTTP {}", response.status().as_u16());
+                let status = response.status().as_u16();
+                let why = match response.json::<Value>().await {
+                    Ok(answer) if stage == "import" => self.refusal(&answer),
+                    _ => String::new(),
+                };
+                bail!("management {stage}: HTTP {status}{why}");
             }
             response
                 .json()

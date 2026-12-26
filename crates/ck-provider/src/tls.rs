@@ -335,23 +335,15 @@ mod tests {
     }
 
     #[test]
-    fn handshake_timeout_reads_the_root_key_and_its_legacy_spelling() {
+    fn handshake_timeout_reads_the_requests_key() {
         let read = |yaml: &str| handshake_timeout(&ck_config::Config::parse(yaml).unwrap());
         assert_eq!(
             read("requests:\n  tls-handshake-timeout-seconds: 7\n"),
             Some(Duration::from_secs(7))
         );
-        assert_eq!(
-            read("requests:\n  tls-handshake-timeout-seconds: 3\n"),
-            Some(Duration::from_secs(3))
-        );
         assert_eq!(read("requests:\n  tls-handshake-timeout-seconds: 0\n"), None);
         assert_eq!(read("requests:\n  tls-handshake-timeout-seconds: -5\n"), None);
         assert_eq!(read("{}\n"), None);
-        // The canonical key wins over the flat spelling, even at 0.
-        let both = |v: u32| format!("requests:\n  tls-handshake-timeout-seconds: {v}\n");
-        assert_eq!(read(&both(12)), Some(Duration::from_secs(12)));
-        assert_eq!(read(&both(0)), None);
         // The unreleased upstream.claude spelling is not an entry point.
         assert_eq!(
             read("upstream:\n  claude:\n    tls-handshake-timeout-seconds: 99\n"),

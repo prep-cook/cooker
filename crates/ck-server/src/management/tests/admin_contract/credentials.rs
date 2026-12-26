@@ -3,7 +3,7 @@
 use super::*;
 
 #[tokio::test]
-async fn legacy_multipart_credential_upload_keeps_partial_success() {
+async fn multipart_credential_upload_keeps_partial_success() {
     let f = Fixture::new("legacy-partial-upload", false).await;
     let data = r#"{"type":"claude","disabled":false,"access_token":"legacy-fixture"}"#;
     let body = format!(

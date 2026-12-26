@@ -317,7 +317,7 @@ fn tui_client_base_url(db: &Path, config_file: &Path, first: FirstImport) -> any
     match std::fs::read_to_string(config_file) {
         Ok(text) => {
             use ck_config::resources;
-            let (config, _) = resources::config(&resources::import_yaml(&text, &[])?)
+            let (config, _) = resources::config(&resources::import_file(&text, &[])?)
                 .map_err(|error| anyhow::anyhow!("invalid TUI configuration: {error}"))?;
             Ok(resolve_management_base_url("", &config))
         }

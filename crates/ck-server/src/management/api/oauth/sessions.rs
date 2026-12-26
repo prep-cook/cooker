@@ -319,22 +319,10 @@ pub(super) fn valid_state(state: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// Go `NormalizeOAuthCallbackProvider`: the built-in aliases, else the lowercased
-/// name when it holds only letters, digits and hyphens.
+/// A provider's name as sign-ins hold it: lowercased, where it has only letters, digits and
+/// hyphens.
 pub(crate) fn normalize_callback_provider(provider: &str) -> Option<String> {
     let p = provider.trim().go_lower();
-    let builtin = match p.as_str() {
-        "anthropic" | "claude" => Some("anthropic"),
-        "codex" | "openai" => Some("codex"),
-        "antigravity" | "anti-gravity" => Some("antigravity"),
-        "xai" | "x-ai" | "x.ai" | "grok" => Some("xai"),
-        "devin" | "cognition" => Some("devin"),
-        "meta" | "muse" => Some("meta"),
-        _ => None,
-    };
-    if let Some(b) = builtin {
-        return Some(b.to_owned());
-    }
     (!p.is_empty()
         && p.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
@@ -351,8 +339,12 @@ mod tests {
         for bad in ["", "a/b", "a\\b", "a..b", "sp ace", &"x".repeat(129)] {
             assert!(!valid_state(bad), "{bad}");
         }
-        assert_eq!(normalize_callback_provider(" Claude ").as_deref(), Some("anthropic"));
-        assert_eq!(normalize_callback_provider("grok").as_deref(), Some("xai"));
+        assert_eq!(normalize_callback_provider(" Claude ").as_deref(), Some("claude"));
+        // Another word for a provider names no sign-in of it.
+        assert_eq!(normalize_callback_provider("anthropic").as_deref(), Some("anthropic"));
+        assert_eq!(normalize_callback_provider("grok").as_deref(), Some("grok"));
+        assert_eq!(normalize_callback_provider("openai").as_deref(), Some("openai"));
+        assert_eq!(normalize_callback_provider("x.ai"), None);
         assert_eq!(normalize_callback_provider("kimi").as_deref(), Some("kimi"));
         assert_eq!(normalize_callback_provider("kimi_ai"), None);
     }
@@ -362,7 +354,8 @@ mod tests {
         let s = Sessions::default();
         s.register("st", "codex");
         assert!(s.is_pending("st", "CODEX"));
-        assert_eq!(s.deliver("openai", "st", "c", ""), Delivery::Delivered);
+        assert_eq!(s.deliver("openai", "st", "c", ""), Delivery::NotPending);
+        assert_eq!(s.deliver("codex", "st", "c", ""), Delivery::Delivered);
         assert_eq!(s.deliver("codex", "st", "late", ""), Delivery::Answered);
         assert_eq!(s.take_callback("st").map(|c| c.code).as_deref(), Some("c"));
         assert_eq!(s.deliver("codex", "st", "late", ""), Delivery::Answered);

@@ -246,7 +246,7 @@ fn callback_query(query: &str, trim: bool) -> (String, String, String) {
 /// management login if one exists; the browser always sees the success page.
 async fn callback(State(rt): State<Arc<Runtime>>, OriginalUri(uri): OriginalUri) -> Response {
     let provider = match uri.path() {
-        "/anthropic/callback" => "anthropic",
+        "/anthropic/callback" => "claude",
         "/codex/callback" => "codex",
         _ => "antigravity",
     };

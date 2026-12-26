@@ -539,6 +539,25 @@ fn file_credentials_store_only_their_own_excluded_models() {
     own(r#"{"type":"claude","excluded-models":["Alias-*"]}"#, "alias-*");
 }
 
+/// An account file of another tool may name the Kimi site in another word; reading it
+/// settles the site.
+#[test]
+fn a_kimi_account_file_is_read_to_a_documented_site() {
+    let cfg = Config::default();
+    for (word, domain) in [("ai", "kimi.ai"), ("kimi-ai", "kimi.ai"), ("com", "kimi.com")] {
+        let raw = format!(r#"{{"type":"kimi","domain":"{word}"}}"#);
+        let c = from_file(&cfg, Path::new("/auth"), Path::new("/auth/a.json"), raw.as_bytes())
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.attributes["domain"], domain, "{word}");
+        assert_eq!(
+            c.attributes["base_url"],
+            format!("https://api.{domain}/coding"),
+            "{word}"
+        );
+    }
+}
+
 // The registry half of `scalar_settings_keep_their_yaml_text`; the settings half stays with
 // that test in ck-config, which depends on no workspace crate. The fixture is ck-config's copy.
 /// A model with a display name written as a number registers under its prefix, both as Go

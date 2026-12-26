@@ -190,6 +190,40 @@ fn online_denial_and_stale_receipt_never_change_local_state_or_echo_secrets() {
 }
 
 #[test]
+fn a_refused_import_says_why_and_where_and_nothing_else_of_the_answer() {
+    for (body, shown) in [
+        (
+            r#"{"errors":[{"detail":"the server cannot use the value at the pointer","resource":"setting/routing","pointer":"/strategy","title":"fixture-unprinted"}]}"#,
+            "management import: HTTP 400: the server cannot use the value at the pointer (setting/routing /strategy)",
+        ),
+        (
+            r#"{"errors":[{"detail":"send the secrets again","pointers":["/keys/0/api-key","/keys/1/api-key"]}]}"#,
+            "management import: HTTP 400: send the secrets again (/keys/0/api-key /keys/1/api-key)",
+        ),
+        (
+            r#"{"errors":[{"detail":"unknown key fixture-online-manager"}]}"#,
+            "management import: HTTP 400",
+        ),
+    ] {
+        let (port, server) = mock(|_| vec![(200, None, r#"{"revisions":[]}"#), (400, None, body)]);
+        let dir = tempfile::tempdir_in("/var/tmp").unwrap();
+        write_source(dir.path());
+        let output = remote(dir.path(), &format!("http://127.0.0.1:{port}"))
+            .env("CK_MANAGEMENT_KEY", KEY)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains(KEY) && !stderr.contains("fixture-unprinted"),
+            "{stderr}"
+        );
+        refuses(output, shown);
+        assert_eq!(server.finish()[1].line, IMPORT);
+        assert_no_local_store(dir.path());
+    }
+}
+
+#[test]
 fn both_revision_read_and_import_refuse_redirects() {
     for during_import in [false, true] {
         let (other, unselected) = mock(|_| vec![]);

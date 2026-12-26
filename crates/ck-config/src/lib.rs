@@ -289,6 +289,7 @@ impl Config {
         validate::allowed_hosts(canonical.get("management"))?;
         validate::requests_proxy(canonical.get("requests"))?;
         validate::passkey_origin(canonical.get("management"))?;
+        validate::codex_bootstrap_timeout(canonical.get("upstream"))?;
         let management = decode_section::<ManagementConfig>(canonical, "management")?;
         let host = string_or_empty(lookup(&root, "server.host"), "server.host")?;
         let port = match lookup(&root, "server.port") {

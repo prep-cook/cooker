@@ -102,7 +102,7 @@ fn credential() -> Credential {
 }
 
 #[test]
-fn refresh_lead_and_legacy_refresh_spelling() {
+fn refresh_lead_reads_either_refresh_token_spelling() {
     let now = DateTime::parse_from_rfc3339("2026-10-02T12:00:00Z")
         .unwrap()
         .with_timezone(&Utc);
@@ -117,7 +117,8 @@ fn refresh_lead_and_legacy_refresh_spelling() {
     assert!(refresh_due(&credential, now));
     credential.metadata.insert("refresh_token".into(), "".into());
     assert!(!refresh_due(&credential, now));
-    credential.metadata.insert("refreshToken".into(), "fake-legacy".into());
+    // As account files of other tools spell it.
+    credential.metadata.insert("refreshToken".into(), "fake-camel".into());
     assert!(refresh_due(&credential, now));
 }
 

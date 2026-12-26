@@ -225,6 +225,8 @@ async fn a_sign_in_goes_from_its_start_to_its_end() {
     let state = &started.state;
     for (provider, detail) in [
         ("codex", "provider does not match state"),
+        // The name in the registered address is not a name of the provider here.
+        ("anthropic", "provider does not match state"),
         ("bad_name", "unsupported provider"),
     ] {
         let body = json!({"state": state, "provider": provider, "code": "c"}).to_string();
@@ -461,6 +463,17 @@ async fn a_device_sign_in_answers_its_code_and_keeps_its_state() {
     let secret = server.state.oauth.state_of(id).unwrap();
     assert_eq!(secret.len(), 32, "128 random bits");
     assert!(!started.to_string().contains(&secret));
+}
+
+#[tokio::test]
+async fn a_kimi_sign_in_takes_only_the_documented_sites() {
+    let server = offline();
+    for domain in ["ai", "kimi-ai", "com", "kimi", "api.kimi.ai"] {
+        let body = json!({"provider": "kimi", "domain": domain}).to_string();
+        let answer = server.keyed(Method::POST, START, &body).await;
+        let refusal = (400, "invalid_value", "domain must be kimi.com or kimi.ai");
+        assert_eq!(said(&answer), refusal, "{domain}");
+    }
 }
 
 /// Thirty callbacks a minute from an address, counted before anything in them is looked at.

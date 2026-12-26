@@ -77,7 +77,7 @@ const ALPN: &[u8] = b"\x02h2\x08http/1.1";
 /// byte within this.
 const HANDSHAKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The configured TLS settings (`server.tls`, legacy `tls`).
+/// The configured TLS settings (`server.tls`).
 fn tls_settings(cfg: &Config) -> (bool, String, String) {
     let tls = cfg.document.get("server").and_then(|s| s.get("tls"));
     let get = |k: &str| tls.and_then(|t| t.get(k));

@@ -1,36 +1,58 @@
 use super::*;
 
-/// Configured strategy text and what the runtime reads it as.
-const STRATEGIES: [(&str, Strategy); 14] = [
-    (" WRR ", Strategy::WeightedRoundRobin),
-    ("weightedroundrobin", Strategy::WeightedRoundRobin),
-    ("weighted-round-robin", Strategy::WeightedRoundRobin),
-    (" FF", Strategy::FillFirst),
-    ("fillfirst", Strategy::FillFirst),
-    ("fill-first", Strategy::FillFirst),
-    ("soonest-reset", Strategy::SoonestReset),
-    (" Reset-First ", Strategy::SoonestReset),
-    ("resetfirst", Strategy::SoonestReset),
-    // Unset is random (owner 2026-11-19); was SoonestReset.
-    ("", Strategy::Random),
-    (" ", Strategy::Random),
-    (" Random ", Strategy::Random),
-    ("round-robin", Strategy::RoundRobin),
-    ("anything", Strategy::RoundRobin),
-];
+/// A config that names `word` as its strategy, read as at start.
+fn strategy_of(word: &str) -> anyhow::Result<Strategy> {
+    let root: Value = serde_yaml_ng::from_str(&format!("routing: {{strategy: '{word}'}}\n")).unwrap();
+    read(&root).map(|routing| routing.strategy)
+}
+
+#[test]
+fn each_strategy_is_read_in_any_case() {
+    for (word, expected) in [
+        ("random", Strategy::Random),
+        (" Random ", Strategy::Random),
+        ("round-robin", Strategy::RoundRobin),
+        ("fill-first", Strategy::FillFirst),
+        (" Fill-First", Strategy::FillFirst),
+        ("weighted-round-robin", Strategy::WeightedRoundRobin),
+        ("soonest-reset", Strategy::SoonestReset),
+        ("SOONEST-RESET ", Strategy::SoonestReset),
+        // Unset is random (owner 2026-11-19).
+        ("", Strategy::Random),
+        (" ", Strategy::Random),
+    ] {
+        assert_eq!(strategy_of(word).unwrap(), expected, "{word:?}");
+    }
+}
+
+#[test]
+fn another_strategy_word_is_refused_by_the_settings_name() {
+    for word in [
+        "wrr",
+        "weightedroundrobin",
+        "ff",
+        "fillfirst",
+        "reset-first",
+        "resetfirst",
+        "soonestreset",
+        "roundrobin",
+        "anything",
+    ] {
+        let error = strategy_of(word).unwrap_err();
+        assert!(
+            error.to_string().starts_with("routing.strategy must be "),
+            "{word}: {error}"
+        );
+        assert_eq!(
+            error.downcast_ref::<ValidationPath>().map(|path| path.pointer.as_str()),
+            Some("/routing/strategy"),
+            "{word}"
+        );
+    }
+}
 
 #[test]
 fn normalization_matches_go_runtime_not_example_config() {
-    for (raw, expected) in STRATEGIES {
-        assert_eq!(
-            normalize(RawRouting {
-                strategy: raw,
-                ..Default::default()
-            })
-            .strategy,
-            expected
-        );
-    }
     for (ttl, seconds) in [
         ("", 3600),
         ("bad", 3600),
@@ -272,13 +294,9 @@ fn unset_routing_is_random_and_sticky() {
     let r = Routing::default();
     assert_eq!(r.strategy, Strategy::Random);
     assert!(r.session_affinity && r.session_affinity_subagents);
-    let root: Value = serde_yaml_ng::from_str("routing:\n  strategy: anything\n  session-affinity: false\n  providers:\n    exclude: x\n    order: [[a, b], c, A]\n  cooldown:\n    max-trusted-cooldown: soon\n").unwrap();
+    let root: Value = serde_yaml_ng::from_str("routing:\n  session-affinity: false\n  providers:\n    exclude: x\n    order: [[a, b], c, A]\n  cooldown:\n    max-trusted-cooldown: soon\n").unwrap();
     let r = read(&root).unwrap();
-    assert_eq!(
-        r.strategy,
-        Strategy::RoundRobin,
-        "an unknown strategy stays round-robin"
-    );
+    assert_eq!(r.strategy, Strategy::Random);
     assert!(!r.session_affinity, "explicit false keeps the old behaviour");
     assert_eq!(r.providers.exclude, ["x"]);
     assert_eq!(

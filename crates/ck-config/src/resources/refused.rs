@@ -17,7 +17,7 @@ pub const DUPLICATE_KEY: &str = "duplicate_key";
 type Rule = fn(&Json) -> bool;
 
 /// Each checked field outside `api-keys`: its section, its pointer there and its rule.
-const SETTINGS: [(&str, &str, Rule); 8] = [
+const SETTINGS: [(&str, &str, Rule); 9] = [
     ("requests", "/proxy-url", proxy),
     ("server", "/port", port),
     ("oauth", "/providers/codex/live-media-relay/udp-port-min", port),
@@ -27,6 +27,7 @@ const SETTINGS: [(&str, &str, Rule); 8] = [
         "/providers/antigravity/connection-pool/idle-conn-timeout",
         duration,
     ),
+    ("routing", "/strategy", strategy),
     ("routing", "/session-affinity-ttl", duration),
     ("routing", "/cooldown/max-trusted-cooldown", cooldown),
     ("upstream", "/codex/stream-bootstrap-timeout", bootstrap),
@@ -53,6 +54,10 @@ fn port(value: &Json) -> bool {
 
 fn duration(value: &Json) -> bool {
     scalar(value).is_none_or(|text| text.is_empty() || parse_duration(&text).is_some())
+}
+
+fn strategy(value: &Json) -> bool {
+    scalar(value).is_none_or(|text| crate::routing::strategy(&text).is_ok())
 }
 
 fn cooldown(value: &Json) -> bool {

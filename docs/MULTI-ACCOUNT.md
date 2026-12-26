@@ -23,9 +23,9 @@ The provider's sign-in page uses the account that your browser is signed in to. 
 | `round-robin` | Takes the accounts in turn, one request each. | The accounts are alike and you want even load distribution. |
 | `fill-first` | Uses one account until it cools down or reaches a limit, then the next. | You prefer one account and keep another as a fallback. |
 | `weighted-round-robin` | Takes the accounts in turn in proportion to each account's `weight`. The strategy leaves out an account with weight 0. | The plans differ in size. |
-| `soonest-reset` (alias `reset-first`, a cooker addition) | Selects the account whose weekly window resets soonest, until it cools down or reaches a limit, then the next soonest. An account without a known reset gets one request to learn it. | You have several subscriptions and want each one's quota used before its week resets. |
+| `soonest-reset` (a cooker addition) | Selects the account whose weekly window resets soonest, until it cools down or reaches a limit, then the next soonest. An account without a known reset gets one request to learn it. | You have several subscriptions and want each one's quota used before its week resets. |
 
-`random` is the strategy when `routing.strategy` is unset or empty. An unknown value is read as `round-robin`. Among the ready accounts with the highest priority, the strategy picks the account.
+`random` is the strategy when `routing.strategy` is unset or empty. cooker refuses a config with any other word. Among the ready accounts with the highest priority, the strategy picks the account.
 
 For `soonest-reset`, reset times come from the usage headers of each account's last response (`anthropic-ratelimit-unified-*` for Claude, `x-codex-*` for Codex). Among the ready accounts with the highest priority, it orders accounts as follows:
 

@@ -223,12 +223,7 @@ pub(super) async fn get_sign_in(
     let (provider, error, completed) = found.ok_or_else(|| unknown(&state))?;
     let body = SignInState {
         id,
-        // The callback's name of the provider, not the one it is started by.
-        provider: if provider == "anthropic" {
-            "claude".to_owned()
-        } else {
-            provider
-        },
+        provider,
         status: match (completed, error.is_empty()) {
             (true, _) => "completed",
             (false, true) => "pending",

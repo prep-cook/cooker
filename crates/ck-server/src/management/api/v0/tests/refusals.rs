@@ -101,6 +101,7 @@ async fn settings_the_server_cannot_use_are_refused_on_write() {
             pool,
             "/providers/antigravity/connection-pool/idle-conn-timeout",
         ),
+        ("routing", json!({"strategy": "wrr"}), "/strategy"),
         (
             "routing",
             json!({"session-affinity-ttl": "soon"}),
@@ -119,6 +120,11 @@ async fn settings_the_server_cannot_use_are_refused_on_write() {
         (
             "upstream",
             json!({"codex": {"stream-bootstrap-timeout": "-1s"}}),
+            "/codex/stream-bootstrap-timeout",
+        ),
+        (
+            "upstream",
+            json!({"codex": {"stream-bootstrap-timeout": "never"}}),
             "/codex/stream-bootstrap-timeout",
         ),
     ];
@@ -257,6 +263,13 @@ async fn an_import_is_refused_like_a_write() {
             "invalid_value",
             "/session-affinity-ttl",
         ),
+        ("routing:\n  strategy: wrr\n", 400, "invalid_value", "/strategy"),
+        (
+            "upstream:\n  codex:\n    stream-bootstrap-timeout: never\n",
+            400,
+            "invalid_value",
+            "/codex/stream-bootstrap-timeout",
+        ),
         ("access:\n  api-keys: ['x y']\n", 400, "invalid_value", "/key"),
         (
             "access:\n  api-keys: [fake-shared-key, fake-shared-key]\n",
@@ -274,6 +287,10 @@ async fn an_import_is_refused_like_a_write() {
         {"kind": "setting", "id": "requests", "spec": {"proxy-url": "not a url"}}]});
     let answer = import(&server, "application/json", export.to_string()).await;
     assert_refused(answer, 400, "invalid_value", "/proxy-url", "");
+    let export = json!({"format": "cooker-config", "version": 1, "revision": 1, "resources": [
+        {"kind": "setting", "id": "routing", "spec": {"strategy": "wrr"}}]});
+    let answer = import(&server, "application/json", export.to_string()).await;
+    assert_refused(answer, 400, "invalid_value", "/strategy", "");
 }
 
 #[tokio::test]

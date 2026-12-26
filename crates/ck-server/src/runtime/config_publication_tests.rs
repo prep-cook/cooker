@@ -93,9 +93,9 @@ async fn publication_swaps_the_view_for_later_requests_only() {
 async fn config_routing_drives_policy_at_startup_and_on_publish() {
     let _logging = LOGGING.lock().await;
     use ck_config::routing::Strategy;
-    // Legacy top-level keys and the canonical routing block both reach the scheduler.
+    // The routing block reaches the scheduler.
     let rt = crate::testing::runtime(
-        "routing:\n  strategy: ff\n  session-affinity-ttl: 250ms\n  retry:\n    request-retry: 2\n",
+        "routing:\n  strategy: fill-first\n  session-affinity-ttl: 250ms\n  retry:\n    request-retry: 2\n",
     )
     .await;
     let routing = rt.control.selector().routing();
@@ -103,7 +103,7 @@ async fn config_routing_drives_policy_at_startup_and_on_publish() {
     assert_eq!(rt.request_snapshot().1.request_retry, 2);
     assert_eq!(routing.session_affinity_ttl, Duration::from_secs(1));
 
-    rt.publish_config(Config::parse("routing:\n  strategy: wrr\n").unwrap());
+    rt.publish_config(Config::parse("routing:\n  strategy: weighted-round-robin\n").unwrap());
     let routing = rt.control.selector().routing();
     assert_eq!(routing.strategy, Strategy::WeightedRoundRobin);
     assert_eq!(rt.request_snapshot().1.request_retry, 0);
