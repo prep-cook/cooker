@@ -248,7 +248,7 @@ A retired socket's disconnect notification cannot overtake the next attempt's re
 
 ## api-keys
 
-Provider API keys, as opposed to account sign-ins, are grouped by provider under `api-keys`: `claude`, `codex`, `gemini`, `vertex`, `xai` and `openai-compatibility` for any service that speaks the OpenAI API. The dashboard's Provider keys page edits them. An OpenAI-compatible service, for example:
+Provider API keys, as opposed to account sign-ins, are grouped by provider under `api-keys`: `claude`, `codex`, `gemini`, `vertex`, `xai` and `openai-compatibility` for any service that speaks the OpenAI API. The dashboard's Accounts page edits them. An OpenAI-compatible service, for example:
 
 ```yaml
 api-keys:

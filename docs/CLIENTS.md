@@ -1,6 +1,6 @@
 # Use cooker with your tools
 
-The examples use `http://127.0.0.1:8317` and `your-client-key`. Replace them with your installation's address and client key. The dashboard at `/management.html` provides a Use with tools dialog, on the Client keys page, that shows both values with copy buttons. SQLite is the proxy's durable config authority; do not take current settings from an old import YAML. Choose a model ID from the dashboard's Models page or from `GET /v1/models`.
+The examples use `http://127.0.0.1:8317` and `your-client-key`. Replace them with your installation's address and client key. The dashboard at `/management.html` provides both: on the Client keys page, choose Set up a tool beside a key to copy the settings for a tool. SQLite is the proxy's durable config authority; do not take current settings from an old import YAML. Choose a model ID from the dashboard's Models page or from `GET /v1/models`.
 
 ## Claude Code
 

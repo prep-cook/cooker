@@ -24,16 +24,16 @@ Run `curl http://127.0.0.1:8317/healthz` to check that the server responds.
 
 Open <http://127.0.0.1:8317/management.html> in your browser and sign in with the management key. On a server without a browser, open an SSH tunnel from your own computer first, as described in [INSTALL.md](INSTALL.md#docker).
 
-On a new server, the Overview shows a short Get started card with three steps: connect an account, point a tool at the proxy, and send a test request. The card disappears after you complete all three steps or dismiss it.
+On a new server, the Overview shows a Get started card with three steps: connect an account, create a client key, and set up a tool. The card disappears once an account or a provider API key is connected.
 
 ## 3. Connect an account
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="img/connect-dark.png">
-  <img src="img/connect-light.png" alt="The Connect an account dialog: sign in to Claude, Codex, Antigravity, Kimi, xAI, Devin or Meta, or add Vertex AI or a provider API key" width="880">
+  <source media="(prefers-color-scheme: dark)" srcset="img/connect-dark.webp">
+  <img src="img/connect-light.webp" alt="The Add an account dialog: sign in to Claude, Codex, Antigravity, xAI, Devin, Meta or Kimi, or add Vertex AI or an API key" width="880">
 </picture>
 
-In the dashboard, choose Connect account, then select a provider. Claude, ChatGPT (Codex) and Devin open the provider's own sign-in page; Kimi, Meta and xAI show a device code to enter on their site. The proxy stores sign-in and refresh tokens in SQLite, not in files. It never sees your password.
+On the dashboard's Accounts page, choose Add account, then select a provider. Claude, ChatGPT (Codex) and Devin open the provider's own sign-in page; Kimi, Meta and xAI show a device code to enter on their site. The proxy stores sign-in and refresh tokens in SQLite, not in files. It never sees your password.
 
 You can also sign in from a terminal, which is useful on a server without a browser. The running proxy owns its database, so the terminal sign-in goes through the proxy:
 
@@ -43,18 +43,18 @@ docker exec -it cooker cooker --management-base-url http://127.0.0.1:8317 --clau
 
 When prompted, enter the management key. The prompt does not echo it.
 
-The other sign-in flags are `--codex-login`, `--codex-device-login`, `--antigravity-login`, `--kimi-login`, `--kimi-ai-login`, `--meta-login`, `--xai-login` and `--devin-login`. Add API keys for Claude, Codex, Gemini, Vertex AI, xAI and OpenAI-compatible services on the dashboard's Provider keys page.
+The other sign-in flags are `--codex-login`, `--codex-device-login`, `--antigravity-login`, `--kimi-login`, `--kimi-ai-login`, `--meta-login`, `--xai-login` and `--devin-login`. Add API keys for Claude, Codex, Gemini, Vertex AI, xAI and OpenAI-compatible services on the dashboard's Accounts page, under Add account.
 
 Check each provider's terms before using a subscription. This setup is for one person using their own accounts on their own machines. Use provider-sanctioned integrations or API keys where available.
 
 ## 4. Point a tool at it
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="img/use-dark.png">
-  <img src="img/use-light.png" alt="The Use with tools dialog at its Test step: the proxy address, the client key and a passing connection test" width="880">
+  <source media="(prefers-color-scheme: dark)" srcset="img/use-dark.webp">
+  <img src="img/use-light.webp" alt="The Set up a tool dialog at its last step, Test connection: the key works and can use 17 models" width="880">
 </picture>
 
-The dashboard's Use with tools dialog, on the Client keys page, shows this server's address and your client key, each with a copy button, and tests the key. For example, to configure Claude Code:
+On the dashboard's Client keys page, choose Set up a tool beside a key. The dialog gives you the settings for the tool you choose, with this server's address and your key, and then tests the key. For example, to configure Claude Code:
 
 ```sh
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8317
