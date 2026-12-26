@@ -415,12 +415,16 @@ fn optional_first_import_only_tolerates_a_missing_file() {
     let db = dir.join("cooker.db");
     let missing = dir.join("missing.yaml");
     let (store, cfg) = load_config(&db, &missing, FirstImport::Cloud).unwrap();
-    assert_eq!(cfg.port, 0);
+    assert_eq!(cfg.port, ck_config::DEFAULT_PORT);
     assert!(!store.is_empty().unwrap(), "even an empty initial import is durable");
     assert!(!cloud_config_present(&store, &cfg));
     std::fs::write(&missing, "server:\n  port: 9000\n").unwrap();
     drop(store);
-    assert_eq!(load_config(&db, &missing, FirstImport::Required).unwrap().1.port, 0);
+    assert_eq!(
+        load_config(&db, &missing, FirstImport::Required).unwrap().1.port,
+        ck_config::DEFAULT_PORT,
+        "later starts do not read the file"
+    );
     for (i, text) in ["server:\n  port: [\n", "server:\n  port: wrong\n", "- a\n- b\n"]
         .iter()
         .enumerate()
@@ -467,7 +471,7 @@ fn a_fresh_volume_starts_with_defaults_on_the_default_port() {
 }
 
 /// A blank default `./config.yaml` (an empty or whitespace-only file) starts like a missing
-/// one, on the default port, instead of importing a config that listens on port 0.
+/// one, on the default port.
 #[test]
 fn a_blank_default_config_starts_with_defaults_on_the_default_port() {
     let temp = tempfile::tempdir().unwrap();
@@ -481,6 +485,25 @@ fn a_blank_default_config_starts_with_defaults_on_the_default_port() {
         assert!(!store.is_empty().unwrap(), "the defaults are the first revision");
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Cloud mode waits for a configuration: a blank file is none, though its port reads as the
+/// default, and `port: 0` names no port to serve on.
+#[test]
+fn cloud_mode_serves_a_config_without_a_port() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let file = dir.join("config.yaml");
+    let cases = [
+        ("  \n\t\n", false),
+        ("routing: {strategy: fill-first}\n", true),
+        ("server: {port: 0}\n", false),
+    ];
+    for (i, (text, present)) in cases.into_iter().enumerate() {
+        std::fs::write(&file, text).unwrap();
+        let (store, cfg) = load_config(&dir.join(format!("cloud-{i}.db")), &file, FirstImport::Cloud).unwrap();
+        assert_eq!(cloud_config_present(&store, &cfg), present, "{text:?}");
+    }
 }
 
 #[test]

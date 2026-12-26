@@ -87,6 +87,7 @@ pub fn parse_config(cfg: &Object) -> Vec<Field> {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("soonest-reset")
                     .to_owned(),
+                _ if path == "server/port" && value.is_none_or(Value::is_null) => ck_config::DEFAULT_PORT.to_string(),
                 _ => value
                     .map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string()))
                     .unwrap_or_default(),
@@ -401,6 +402,7 @@ mod tests {
         assert_eq!(field("routing/force-model-prefix").kind, Kind::Bool);
         assert_eq!(field("routing/force-model-prefix").value, "true");
         assert_eq!(field("routing/strategy").value, "soonest-reset");
+        assert_eq!(parse_config(&Object::new())[0].value, "8317", "an omitted port");
         // Every field the tab writes is a setting the server accepts.
         for field in &fields {
             let value = match field.kind {

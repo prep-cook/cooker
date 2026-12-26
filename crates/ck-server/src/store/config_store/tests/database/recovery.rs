@@ -170,7 +170,7 @@ fn recovery_keeps_an_initialized_empty_checkpoint() {
     );
     assert_eq!(
         resumed.load().unwrap().config.port,
-        0,
+        ck_config::DEFAULT_PORT,
         "do not resurrect the older published setting"
     );
     assert_eq!(

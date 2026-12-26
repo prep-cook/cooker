@@ -160,7 +160,7 @@ mod linux {
                 });
                 assert!(command(&store, 8704).is_err());
                 assert_closed(&dir);
-                assert_eq!(store.load().unwrap().config.port, 0);
+                assert_eq!(store.load().unwrap().config.port, ck_config::DEFAULT_PORT);
                 assert_closed(&dir);
                 drop(fault);
                 if !checkpoint || matches!(stage, Stage::AfterReplace) {
@@ -169,7 +169,7 @@ mod linux {
                     });
                     assert!(command(&store, 8704).is_err());
                     assert_closed(&dir);
-                    assert_eq!(store.load().unwrap().config.port, 0);
+                    assert_eq!(store.load().unwrap().config.port, ck_config::DEFAULT_PORT);
                     drop(retry_fault);
                 }
                 command(&store, 8704).unwrap();
@@ -214,7 +214,7 @@ mod linux {
                 conn.close().unwrap();
                 assert_closed(&dir);
                 if let Some(store) = held.take() {
-                    assert_eq!(store.load().unwrap().config.port, 0);
+                    assert_eq!(store.load().unwrap().config.port, ck_config::DEFAULT_PORT);
                     let image = std::fs::read(&live).unwrap();
                     drop(store);
                     // Preserve the deliberately invalid unowned crash image;

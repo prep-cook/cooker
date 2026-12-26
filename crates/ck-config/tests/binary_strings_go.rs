@@ -90,7 +90,8 @@ fn binary_scalars_decode_like_go() {
         let got = serde_json::json!({
             "secret_key": config.management.secret_key,
             "proxy_url": text(doc.get("requests").and_then(|r| r.get("proxy-url"))),
-            "port": config.port,
+            // Go reads an omitted port as 0.
+            "port": doc.get("server").and_then(|s| s.get("port")).map_or(0, |_| config.port),
             "api_keys": (!keys.is_empty()).then_some(&keys),
         });
         for field in ["secret_key", "proxy_url", "port", "api_keys"] {

@@ -205,7 +205,11 @@ fn shared_upstream_settings_reach_both_views() {
 #[test]
 fn defaults_match_go_loader() {
     let cfg = Config::parse("").unwrap();
-    assert_eq!((cfg.port, cfg.host.as_str()), (0, ""));
+    // Go reads an omitted port as 0; here it is the documented default, and a written 0 stays.
+    assert_eq!((cfg.port, cfg.host.as_str()), (DEFAULT_PORT, ""));
+    for (text, port) in [("server: {port: null}", DEFAULT_PORT), ("server: {port: 0}", 0)] {
+        assert_eq!(Config::parse(text).unwrap().port, port, "{text}");
+    }
     assert_eq!(cfg.auth_dir, PathBuf::new());
 }
 

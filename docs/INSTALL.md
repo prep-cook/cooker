@@ -23,7 +23,7 @@ docker run -d --name cooker -p 127.0.0.1:8317:8317 -v "$PWD/data:/data" --tmpfs 
 
 After a stop signal, cooker gives the responses in progress up to 30 seconds, then cuts them and saves the usage reported so far. Docker kills a container after 10 seconds by default, so set its stop timeout to 40 seconds or more: `docker stop -t 40 cooker`, or `stop_grace_period: 40s` in a Compose file.
 
-On a fresh volume, the first start creates `/data/cooker.db` from `/data/config.yaml` when that file exists, and otherwise from the defaults with `server.port: 8317`. The image sets `CK_LISTEN_ALL=1`, so the server listens on every interface of the container even without a client key, and logs a warning then; `-p 127.0.0.1:8317:8317` keeps other machines out. Later starts use `/data/cooker.db` and ignore changes to the YAML. To set client keys before the first start, add a file like this to `data/`:
+On a fresh volume, the first start creates `/data/cooker.db` from `/data/config.yaml` when that file exists, and otherwise from the defaults. A configuration without `server.port` listens on 8317. The image sets `CK_LISTEN_ALL=1`, so the server listens on every interface of the container even without a client key, and logs a warning then; `-p 127.0.0.1:8317:8317` keeps other machines out. Later starts use `/data/cooker.db` and ignore changes to the YAML. To set client keys before the first start, add a file like this to `data/`:
 
 ```yaml
 server:

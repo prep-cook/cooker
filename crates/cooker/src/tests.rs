@@ -182,11 +182,15 @@ fn optional_first_import_only_tolerates_a_missing_file() {
     let db = dir.join("cooker.db");
     let missing = dir.join("missing.yaml");
     let (store, cfg) = load_config(&db, &missing, FirstImport::Cloud).unwrap();
-    assert_eq!(cfg.port, 0);
+    assert_eq!(cfg.port, ck_config::DEFAULT_PORT);
     assert!(!store.is_empty().unwrap(), "even an empty initial import is durable");
     std::fs::write(&missing, "server:\n  port: 9000\n").unwrap();
     drop(store);
-    assert_eq!(load_config(&db, &missing, FirstImport::Required).unwrap().1.port, 0);
+    assert_eq!(
+        load_config(&db, &missing, FirstImport::Required).unwrap().1.port,
+        ck_config::DEFAULT_PORT,
+        "later starts do not read the file"
+    );
     for (i, text) in ["server:\n  port: [\n", "server:\n  port: wrong\n", "- a\n- b\n"]
         .iter()
         .enumerate()
@@ -240,7 +244,7 @@ fn a_fresh_volume_starts_with_defaults_on_the_default_port() {
 }
 
 /// A blank default `./config.yaml` (an empty or whitespace-only file) starts like a missing
-/// one, on the default port, instead of importing a config that listens on port 0.
+/// one, on the default port.
 #[test]
 fn a_blank_default_config_starts_with_defaults_on_the_default_port() {
     let dir = std::env::temp_dir().join(format!(

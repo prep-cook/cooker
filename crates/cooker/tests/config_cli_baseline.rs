@@ -194,8 +194,9 @@ fn listener_reports_committed_defaults_and_tls_without_secrets_or_yaml_reads() {
     let temp = scratch("listener");
     let dir = temp.path().to_path_buf();
     for (source, expected) in [
-        ("{}\n", "127.0.0.1\n0\nfalse\n"),
-        ("server:\n  host: ''\n", "\n0\nfalse\n"),
+        ("{}\n", "127.0.0.1\n8317\nfalse\n"),
+        ("server:\n  host: ''\n", "\n8317\nfalse\n"),
+        ("server:\n  port: 0\n", "127.0.0.1\n0\nfalse\n"),
         (
             "server:\n  host: '::1'\n  port: 8443\n  tls: {enable: true, cert: fake-cert.pem, key: fake-private-key.pem}\naccess:\n  api-keys: [fake-client-secret]\n",
             "::1\n8443\ntrue\n",

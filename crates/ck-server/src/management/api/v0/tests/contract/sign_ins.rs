@@ -45,6 +45,15 @@ fn plain() -> BoxFuture<'static, Served> {
     async { fresh() }.boxed()
 }
 
+/// A server whose `server.port` is 0: no port a callback could be sent on to.
+fn unaddressed() -> BoxFuture<'static, Served> {
+    let options = Options {
+        management_password: Some(KEY.to_owned()),
+        ..Options::default()
+    };
+    async move { served_with("config-version: 8\nserver: {port: 0}\n", options, |_| {}) }.boxed()
+}
+
 /// A server where the Codex sign-in [`ID`] waits for its callback.
 fn waiting() -> Served {
     let server = fresh();
@@ -143,7 +152,13 @@ pub(super) const SIGN_INS: &[Case] = &[
     case("startSignIn", 400, START, "{}", plain),
     case("startSignIn", 404, START, r#"{"provider":"nope"}"#, plain),
     // The server listens on no port that a callback could be sent on to.
-    case("startSignIn", 500, START, r#"{"provider":"codex","webui":true}"#, plain),
+    case(
+        "startSignIn",
+        500,
+        START,
+        r#"{"provider":"codex","webui":true}"#,
+        unaddressed,
+    ),
     case("getSignIn", 200, ONE, "", pending),
     case("getSignIn", 400, "/admin/v0/sign-ins/none?state=s", "", pending),
     case("getSignIn", 404, NONE, "", pending),

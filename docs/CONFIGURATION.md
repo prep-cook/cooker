@@ -185,7 +185,7 @@ observability:
 | Setting | What it does |
 |---|---|
 | `host` | The listen address. `"127.0.0.1"` accepts connections from this computer only; `""` listens on every interface. When it is not written, cooker listens on every interface if `access` holds a client key, and on `127.0.0.1` if it holds none. The address is chosen at start: after adding the first key, restart to accept other computers. The Docker image listens on every interface in both cases (`CK_LISTEN_ALL`). |
-| `port` | The listen port. The default is `8317`. |
+| `port` | The listen port. The default, also when a configuration does not name it, is `8317`. `0` lets the system choose a free port at each start. |
 | `tls.enable`, `tls.cert`, `tls.key` | Serve HTTPS on the same port with the given certificate and key file. |
 | `max-request-body-bytes` | An explicit request-body limit in bytes; `0` (the default) or a negative value adds no deployment limit. Changes apply to the next request. Anthropic Messages and token counting accept at most 128 MB (128,000,000 bytes), or this setting when smaller; other client routes retain their 64 MiB ceiling. Oversized inference bodies return HTTP 413 in the client's protocol. Management JSON and multipart readers may handle a complete value before the limit. |
 | `github-token` | A GitHub token. cooker keeps the setting for import and runtime projection but does not send it on release checks; its dashboard is built in. Treat it as a secret: ordinary administration reads and exports redact it. |
