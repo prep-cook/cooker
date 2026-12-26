@@ -56,6 +56,10 @@ pub struct Shared {
     rendezvous: AtomicUsize,
     /// When set, an SSE answer waits this long before each event.
     pub pace: OnceLock<Duration>,
+    /// Web search probes, kept apart from `seen` and the script.
+    probes: Mutex<Vec<Seen>>,
+    /// The model IDs a probe is told support web search.
+    searchable: Mutex<Vec<&'static str>>,
 }
 
 pub struct Mock {
@@ -140,6 +144,16 @@ impl Mock {
         self.shared.script.lock().unwrap().push_back(reply);
     }
 
+    #[allow(dead_code)] // used by the web search probe tests
+    pub fn searchable(&self, models: &[&'static str]) {
+        *self.shared.searchable.lock().unwrap() = models.to_vec();
+    }
+
+    #[allow(dead_code)] // used by the web search probe tests
+    pub fn probes(&self) -> Vec<Seen> {
+        self.shared.probes.lock().unwrap().clone()
+    }
+
     pub fn release(&self) {
         *self.shared.released.lock().unwrap() = true;
         self.shared.released_cv.notify_all();
@@ -184,7 +198,8 @@ pub fn serve(mut stream: TcpStream, shared: &Shared) {
     }
 }
 
-/// Records one request, returning whether it asked to stream; `None` if none was read.
+/// Records one request, returning whether it asked to stream; `None` if none was read or it
+/// was a web search probe, which is answered here.
 fn record_request(stream: &mut TcpStream, shared: &Shared) -> Option<bool> {
     let (head, body) = read_message(stream)?;
     let path = head
@@ -195,6 +210,12 @@ fn record_request(stream: &mut TcpStream, shared: &Shared) -> Option<bool> {
         .to_owned();
     let auth = header(&head, "authorization");
     let body = String::from_utf8_lossy(&body).into_owned();
+    if path.ends_with(":fetchAvailableModels") {
+        let answer = json!({"webSearchModelIds": *shared.searchable.lock().unwrap()}).to_string();
+        shared.probes.lock().unwrap().push(Seen { path, auth, body });
+        write_json(stream, 200, &answer, answer.len());
+        return None;
+    }
     let streaming = serde_json::from_str::<Value>(&body).is_ok_and(|v| v["stream"] == json!(true));
     shared.seen.lock().unwrap().push(Seen { path, auth, body });
     Some(streaming)

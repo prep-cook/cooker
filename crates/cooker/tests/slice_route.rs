@@ -453,6 +453,9 @@ fn explicit_soonest_reset_keeps_old_behaviour() {
 #[path = "slice_route/anthropic.rs"]
 mod anthropic;
 
+#[path = "slice_route/antigravity_search.rs"]
+mod antigravity_search;
+
 #[path = "slice_route/catalog.rs"]
 mod catalog;
 #[path = "slice_route/catalog_codex.rs"]

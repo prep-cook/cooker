@@ -74,6 +74,16 @@ async fn registration_probes_each_new_revision_once() {
     assert!(crate::registry::dynamic::capabilities_generation() > generation);
     // The same revision is not probed again; the shared cache would answer anyway.
     assert_eq!(up.hits.load(Ordering::SeqCst), 1);
+    // A refreshed token within the cache time sends nothing.
+    let mut refreshed = c.clone();
+    refreshed.revision += 1;
+    refreshed
+        .metadata
+        .insert("access_token".into(), "ya29.refreshed".into());
+    probes.registered(&GoClients::new(Default::default()), &[Arc::new(refreshed)], &cfg);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(up.hits.load(Ordering::SeqCst), 1);
+    assert!(flagged());
     // A credential that left the set loses its hints.
     probes.registered(&GoClients::new(Default::default()), &[], &cfg);
     assert!(!flagged());
@@ -120,4 +130,48 @@ async fn a_stale_probe_never_replaces_a_newer_one() {
     }
     assert!(flagged("claude-sonnet-4-6") && !flagged("gpt-oss-120b-medium"));
     probes.registered(&GoClients::new(Default::default()), &[], &cfg);
+}
+
+/// Waits up to a second for `done`.
+async fn until(done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    panic!("the probe never landed");
+}
+
+#[tokio::test]
+async fn a_failed_probe_keeps_the_mark_and_a_new_proxy_probes_again() {
+    let up = upstream(|_| Reply::Answer(200, r#"{"webSearchModelIds":["claude-sonnet-4-6"]}"#)).await;
+    let failing = upstream(|_| Reply::Answer(500, "")).await;
+    let proxy = upstream(|_| Reply::Answer(200, r#"{"webSearchModelIds":["gpt-oss-120b-medium"]}"#)).await;
+    let probes = Arc::new(Probes::default());
+    let clients = GoClients::new(Default::default());
+    let cfg = Config::default();
+    let mut c = credential("ag-failed-probe", "ya29.failed", &[("base_url", &up.base)]);
+    c.provider = crate::antigravity::PROVIDER.into();
+    let flagged = |c: &Credential, id: &str| {
+        crate::registry::dynamic::models_for(&cfg, &HashMap::new(), c, 0)
+            .into_iter()
+            .any(|m| m.id == id && m.supports_web_search)
+    };
+    probes.registered(&clients, &[Arc::new(c.clone())], &cfg);
+    until(|| flagged(&c, "claude-sonnet-4-6")).await;
+
+    c.revision += 1;
+    c.attributes.insert("base_url".into(), failing.base.clone());
+    probes.registered(&clients, &[Arc::new(c.clone())], &cfg);
+    until(|| failing.hits.load(Ordering::SeqCst) == 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(flagged(&c, "claude-sonnet-4-6"));
+
+    // The same revision under another global proxy.
+    let proxied = Config::parse(&format!("requests: {{proxy-url: '{}'}}\n", proxy.base)).unwrap();
+    probes.registered(&clients, &[Arc::new(c.clone())], &proxied);
+    until(|| flagged(&c, "gpt-oss-120b-medium")).await;
+    assert_eq!(proxy.hits.load(Ordering::SeqCst), 1);
+    probes.registered(&clients, &[], &cfg);
 }

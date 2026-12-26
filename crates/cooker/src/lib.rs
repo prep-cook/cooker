@@ -216,6 +216,7 @@ pub async fn serve(
     runtime.start_model_updater(options.local_model);
     runtime.start_aa_benchmarks();
     runtime.start_auto_refresh();
+    runtime.start_capability_probes();
     if host != config.host {
         eprintln!(
             "cooker: no client key is set, so only this computer is accepted; \

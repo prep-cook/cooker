@@ -299,8 +299,8 @@ impl AntigravityExecutor {
         }
     }
 
-    /// `asyncProbeAntigravityCapabilities`: a fresh model registration starts the
-    /// web-search capability probe of each new Antigravity credential revision.
+    /// `asyncProbeAntigravityCapabilities`: starts the web-search capability probe of each
+    /// Antigravity credential that is new, or has a new revision or proxy.
     pub fn models_registered(&self, credentials: &[Arc<Credential>], cfg: &Config) {
         self.probes.registered(&self.plain, credentials, cfg);
     }

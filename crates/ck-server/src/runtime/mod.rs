@@ -1,5 +1,6 @@
 //! Runtime state, credential selection and attempt lifecycle.
 
+mod capability_probes;
 pub mod config_publication;
 pub mod credential_store;
 #[cfg(test)]

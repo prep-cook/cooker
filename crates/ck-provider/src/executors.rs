@@ -470,8 +470,8 @@ impl Executors {
         Some(hi)
     }
 
-    /// The runtime registered models for `credentials` (Go `registerModelsForAuth`):
-    /// providers that probe capabilities after registration start here. Must not block.
+    /// `credentials` is the current set, after the start or a change to it or to `cfg` (Go
+    /// `registerModelsForAuth`): providers that probe capabilities start here. Must not block.
     pub fn models_registered(&self, credentials: &[std::sync::Arc<Credential>], cfg: &Config) {
         self.google.antigravity.models_registered(credentials, cfg);
     }

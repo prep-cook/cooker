@@ -1,15 +1,15 @@
-//! The Antigravity capability probe (sdk/cliproxy/antigravity_models.go): after an
-//! Antigravity credential registers its models, `fetchAvailableModels` tells which of
-//! them support native web search. The result lands in the model registry
+//! The Antigravity capability probe (sdk/cliproxy/antigravity_models.go): for each
+//! enabled Antigravity credential of the set, `fetchAvailableModels` tells which of
+//! its models support native web search. The result lands in the model registry
 //! (`crate::registry::dynamic::set_web_search_hints`), which marks those models.
 //!
 //! Probes are shared like Go's: one result per base URLs and proxy for 5 minutes (1
 //! minute after a failure), one probe at a time per key, and a 1-minute backoff for a
 //! credential whose token was rejected.
 // ponytail: Go probes on each registration, which also resets the flags until the probe
-// lands; here a credential is probed when the registry first sees a new revision of it,
-// and its previous hints stay until the new probe finishes. Config reloads alone do not
-// re-probe.
+// lands; here a new revision or proxy of a credential asks again (the cache answers within
+// its TTL), and the previous hints stay until a probe succeeds. A failed probe is retried
+// at the credential's next change only.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -52,8 +52,8 @@ pub(crate) struct Capabilities {
     clock: Clock,
     /// `antigravityCapabilityProbeTimeout`, for the whole probe.
     timeout: Duration,
-    /// Probe results by base URLs and proxy, with their expiry.
-    cache: Mutex<HashMap<String, (Hints, Instant)>>,
+    /// Probe results by base URLs and proxy, with their expiry; `None` for a failed probe.
+    cache: Mutex<HashMap<String, (Option<Hints>, Instant)>>,
     /// Credentials (`id#sha256(token)`) whose token a probe rejected, with the expiry.
     failures: Mutex<HashMap<String, Instant>>,
     /// The probe in flight per cache key, whose result every concurrent caller shares
@@ -85,7 +85,7 @@ impl Capabilities {
         lock(&self.failures).retain(|_, expires| now < *expires);
     }
 
-    fn cached(&self, key: &str, now: Instant) -> Option<Hints> {
+    fn cached(&self, key: &str, now: Instant) -> Option<Option<Hints>> {
         lock(&self.cache)
             .get(key)
             .filter(|(_, expires)| now < *expires)
@@ -93,18 +93,18 @@ impl Capabilities {
     }
 
     /// `fetchAntigravityModelCapabilityHintsForAuth`: the web-search model IDs for
-    /// `credential`, empty on any failure. Concurrent callers of one cache key share the
-    /// probe in flight; a caller whose token differs from a rejected probe's retries
-    /// with its own, one with the same token backs off.
-    pub(crate) async fn fetch(&self, client: &wreq::Client, credential: &Credential, proxy_url: &str) -> Hints {
+    /// `credential`, `None` when no probe answered for it. Concurrent callers of one cache
+    /// key share the probe in flight; a caller whose token differs from a rejected probe's
+    /// retries with its own, one with the same token backs off.
+    pub(crate) async fn fetch(&self, client: &wreq::Client, credential: &Credential, proxy_url: &str) -> Option<Hints> {
         let token = credential.str("access_token").map(str::trim).unwrap_or_default();
         if token.is_empty() {
-            return Hints::new();
+            return None;
         }
         let urls = base_urls(credential);
         let key = format!("{}#{proxy_url}", urls.join("|"));
         let failure_key = format!(
-            "{}#{}",
+            "{}#{key}#{}",
             credential.id,
             Sha256::digest(token.as_bytes())
                 .iter()
@@ -117,7 +117,7 @@ impl Capabilities {
                 .get(&failure_key)
                 .is_some_and(|expires| now < *expires)
             {
-                return Hints::new();
+                return None;
             }
             if let Some(hints) = self.cached(&key, now) {
                 return hints;
@@ -137,7 +137,7 @@ impl Capabilities {
                 .clone();
             self.in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             if status != Status::AuthError {
-                return hints;
+                return (status == Status::Success).then_some(hints);
             }
             if probed != token {
                 // Another account's token was rejected: probe with ours.
@@ -145,7 +145,7 @@ impl Capabilities {
             }
             self.purge(now);
             lock(&self.failures).insert(failure_key, self.now() + FAILURE_TTL);
-            return Hints::new();
+            return None;
         }
     }
 
@@ -153,10 +153,19 @@ impl Capabilities {
     /// transient failure is cached (5 minutes or 1).
     async fn lead(&self, client: &wreq::Client, urls: &[String], key: &str, token: &str) -> Shared {
         let inside = self.now();
-        if let Some(hints) = self.cached(key, inside) {
-            return (hints, Status::Success, token.to_owned());
+        if let Some(cached) = self.cached(key, inside) {
+            let status = if cached.is_some() {
+                Status::Success
+            } else {
+                Status::Transient
+            };
+            return (cached.unwrap_or_default(), status, token.to_owned());
         }
         let (hints, status) = probe(client, urls, token, self.timeout).await;
+        if status != Status::Success {
+            // Nothing of the account is logged: no token, address or proxy.
+            tracing::debug!(?status, "antigravity: web search probe failed");
+        }
         if status != Status::AuthError {
             let ttl = if status == Status::Success {
                 CACHE_TTL
@@ -164,7 +173,8 @@ impl Capabilities {
                 FAILURE_TTL
             };
             self.purge(inside);
-            lock(&self.cache).insert(key.to_owned(), (hints.clone(), self.now() + ttl));
+            let answer = (status == Status::Success).then(|| hints.clone());
+            lock(&self.cache).insert(key.to_owned(), (answer, self.now() + ttl));
         }
         (hints, status, token.to_owned())
     }
@@ -300,18 +310,18 @@ fn parse(body: &[u8]) -> Option<Hints> {
     })
 }
 
-/// Which credential revisions the registry has seen, so each new revision is probed once.
+/// The revision and proxy each credential was last probed with, and that probe's ticket.
 #[derive(Default)]
 pub(crate) struct Probes {
-    seen: Mutex<HashMap<String, (u64, u64)>>,
+    seen: Mutex<HashMap<String, (u64, String, u64)>>,
     next: std::sync::atomic::AtomicU64,
 }
 
 impl Probes {
-    /// `asyncProbeAntigravityCapabilities` for the credentials of a fresh registration:
-    /// each enabled Antigravity credential with a new revision is probed in the
-    /// background, and its result replaces the credential's hints unless a newer probe
-    /// for it started meanwhile. Hints of credentials that left the set are dropped.
+    /// `asyncProbeAntigravityCapabilities` for the current credential set: each enabled
+    /// Antigravity credential with a new revision or proxy is probed in the background,
+    /// and a successful result replaces the credential's hints unless a newer probe for
+    /// it started meanwhile. Hints of credentials that left the set are dropped.
     pub(crate) fn registered(self: &Arc<Self>, clients: &GoClients, credentials: &[Arc<Credential>], cfg: &Config) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
@@ -333,23 +343,25 @@ impl Probes {
             if credential.provider != crate::antigravity::PROVIDER || credential.disabled {
                 continue;
             }
+            let proxy_url = Proxy::effective_url(credential, cfg);
             if seen
                 .get(&credential.id)
-                .is_some_and(|(revision, _)| *revision == credential.revision)
+                .is_some_and(|(revision, proxy, _)| *revision == credential.revision && *proxy == proxy_url)
             {
                 continue;
             }
             let ticket = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            seen.insert(credential.id.clone(), (credential.revision, ticket));
-            let proxy_url = Proxy::effective_url(credential, cfg);
+            seen.insert(credential.id.clone(), (credential.revision, proxy_url.clone(), ticket));
             let client = clients.get(&Proxy::parse(&proxy_url));
             let (probes, credential) = (self.clone(), credential.clone());
             runtime.spawn(async move {
-                let hints = shared().fetch(&client, &credential, &proxy_url).await;
+                let Some(hints) = shared().fetch(&client, &credential, &proxy_url).await else {
+                    return;
+                };
                 // Checked and published under one lock, so a newer registration's
                 // probe always lands last (Go's ApplyClientModelCapabilities epoch).
                 let seen = lock(&probes.seen);
-                if seen.get(&credential.id).map(|(_, t)| *t) == Some(ticket) {
+                if seen.get(&credential.id).map(|(_, _, t)| *t) == Some(ticket) {
                     crate::registry::dynamic::set_web_search_hints(&credential.id, hints);
                 }
             });
