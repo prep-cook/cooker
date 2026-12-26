@@ -10,7 +10,7 @@ No image or release of this version is published yet. Build the image from a che
 docker buildx build --load -t cooker:local .
 mkdir -m 700 -p data data/observations
 sudo chown -R 10001:10001 data
-docker run -d --name cooker -p 127.0.0.1:8317:8317 -v "$PWD/data:/data" --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' cooker:local
+docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 -v "$PWD/data:/data" --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' cooker:local
 ```
 
 [INSTALL.md](INSTALL.md#docker) covers the build, the volume and an optional initial `config.yaml`. An empty volume starts with the default settings on port 8317 and creates `/data/cooker.db`. If `/data/config.yaml` exists, the first start imports it; later starts use the database. Two settings control access:
@@ -117,6 +117,49 @@ A passkey signs you in to the dashboard with a fingerprint, a face or a device P
 4. Open the dashboard at that address and sign in with the management key. Adding a passkey asks for the key once more, so that a stolen session cannot add one. The server keeps up to 16.
 
 Keep the management key. It always signs in, also when passkeys are off or the domain is gone, and the terminal UI and command-line commands need it. If you lose a device, sign in with the key and delete its passkey. That needs the key again and signs out every dashboard session, including the lost device's. Changing the management key also signs out every session, but the passkeys stay: delete those you do not trust. An old backup brings deleted passkeys back; see [Back up and restore](BACKUP-RESTORE.md#restore-into-independent-storage).
+
+## If you forget the management key
+
+cooker stores the key only as a hash, so it cannot show it to you. Set a new one with the help of `CK_MANAGEMENT_PASSWORD`. While this variable is set, cooker accepts both its value and the stored `management.secret-key`: neither replaces the other, so the old key works until you change it. If the variable was your only key, step 1 with a new value is all you need; keep the variable.
+
+1. Start cooker with `CK_MANAGEMENT_PASSWORD` set to a new temporary password. For Docker, `docker restart` keeps the old environment, so create the container again. Your data stays in `data`:
+
+   ```sh
+   docker stop cooker
+   docker rm cooker
+   ```
+
+   Then use the same `docker run` command and image as when you installed it, with `-e CK_MANAGEMENT_PASSWORD=...` set to the temporary password. For a source build, set the variable in the environment of `cooker`; for the systemd service, run `sudo systemctl edit cooker`, add a `[Service]` line with `Environment=CK_MANAGEMENT_PASSWORD=...` below it, then `sudo systemctl restart cooker`.
+2. Sign in at <http://127.0.0.1:8317/management.html> with the temporary password. With `server.tls`, use `https://` here and below.
+3. Store the new key, of at most 72 bytes. On the server's own machine, read the current setting:
+
+   ```sh
+   curl -i http://127.0.0.1:8317/admin/v0/config/resources/setting/management \
+     -H "Authorization: Bearer TEMPORARY-PASSWORD"
+   ```
+
+   If it answers 200, change it, with the revision from its `ETag` in `If-Match` (`"2"` here):
+
+   ```sh
+   curl --fail-with-body -X PATCH http://127.0.0.1:8317/admin/v0/config/resources/setting/management \
+     -H "Authorization: Bearer TEMPORARY-PASSWORD" -H "Content-Type: application/json" \
+     -H 'If-Match: "2"' -d '{"secret-key": "NEW-KEY", "allow-remote": true}'
+   ```
+
+   If it answers 404, create it:
+
+   ```sh
+   curl --fail-with-body -X PUT http://127.0.0.1:8317/admin/v0/config/resources/setting/management \
+     -H "Authorization: Bearer TEMPORARY-PASSWORD" -H "Content-Type: application/json" \
+     -H "If-None-Match: *" -d '{"spec": {"secret-key": "NEW-KEY", "allow-remote": true}}'
+   ```
+
+   With `server.tls`, use `https://` and add `-k`, on the server's own machine only.
+
+   Docker needs `allow-remote`: requests from your machine reach the container from the Docker network, and without the variable cooker refuses them unless it is `true`. Keep the port published on `127.0.0.1`. For a server that runs without Docker and that you manage only from its own machine, leave `allow-remote` out.
+
+   Go on only when the command answered without an error. If it answers 412, the setting changed in the meantime: start this step again.
+4. Remove the variable and restart: for Docker, stop and remove the container again, then run the same command without the `-e CK_MANAGEMENT_PASSWORD=...` option; for systemd, remove the line and restart. Sign in with the new key.
 
 ## Next
 

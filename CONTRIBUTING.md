@@ -44,6 +44,12 @@ Fixed
 
 A pull request that touches shipped code needs a new fragment. The shipped paths are `crates/`, `dashboard.lock`, `Dockerfile`, `vendor/`, `Cargo.toml` and `Cargo.lock`. Tests and documentation do not require one. The `Changes` workflow checks the fragment format and this rule; a maintainer can add the `no-changelog` label when no entry is needed.
 
+## Releases
+
+Pushing a tag such as `v<version>` makes [`release.yml`](.github/workflows/release.yml) run CI, push an image candidate to `ghcr.io/prep-cook/cooker` and create a draft GitHub release. A version with a pre-release part, such as an `-alpha` suffix, is marked as a pre-release and does not move `latest`. Publishing needs Vayun's approval; then run `gh workflow run release.yml -f tag=v<version>`.
+
+A new GitHub package starts private, so the first release run fails when it pulls the candidate without a login. An owner makes the package public once: open [the package](https://github.com/orgs/prep-cook/packages/container/package/cooker), then Package settings, Change visibility, Public. Then re-run the failed job.
+
 ## Pull requests
 
 - Fill in the [pull request template](.github/pull_request_template.md); the first link in the template opens the Chinese version. Name the person who answers for the change. You may use AI to help write the description, but read and verify every line; you answer for it.
