@@ -120,16 +120,27 @@ impl Call {
         held.ordinal(selected)
     }
 
-    // Compact answers in the foreground whatever `background` says.
-    pub(super) fn buffered_background(&self, turn: Turn) -> bool {
-        self.protocol.operation() == Operation::Generate && turn.background && !self.stream
+    /// Whether the turn runs without its client. Compact answers in the foreground whatever
+    /// `background` says, and a socket ends its turns itself.
+    pub(super) fn background(&self, turn: Turn) -> bool {
+        self.protocol.operation() == Operation::Generate && turn.background && self.socket.is_none()
+    }
+
+    /// What cancels the turn, unless its HTTP client does by leaving: its socket, or the API for a
+    /// background turn.
+    pub(super) fn turn_cancel(&self, turn: Option<Turn>) -> Option<CancellationToken> {
+        match &self.socket {
+            Some(socket) => Some(socket.cancel.clone()),
+            None => turn
+                .filter(|turn| self.background(*turn))
+                .map(|_| CancellationToken::new()),
+        }
     }
 
     /// Whether the request runs to its end without its client: a background response, or a request
     /// that asked for a stream it can resume. Any other one ends once its client leaves.
     pub(super) fn outlives_client(&self, turn: Option<Turn>) -> bool {
-        self.headers.contains_key(resume::CURSOR_HEADER)
-            || self.protocol.operation() == Operation::Generate && turn.is_some_and(|turn| turn.background)
+        self.headers.contains_key(resume::CURSOR_HEADER) || turn.is_some_and(|turn| self.background(turn))
     }
 
     pub(super) fn gemini_wire(&self, shown: Option<&str>, provider: &str) -> GeminiWire {

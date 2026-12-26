@@ -7,7 +7,7 @@ use crate::codec::{
 };
 
 /// The value of the Responses original field `name` that normalization kept for `target`.
-pub(super) fn native(doc: &Document, target: usize, name: &str) -> Result<Option<usize>> {
+pub fn native(doc: &Document, target: usize, name: &str) -> Result<Option<usize>> {
     let Some(x) = doc.member(doc.root(), "x_ck")? else {
         return Ok(None);
     };

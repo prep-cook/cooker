@@ -24,7 +24,7 @@ A workspace reorganization updates this list in the same PR.
 
 Add a dependency between crates only together with its actual use.
 
-A request's finalizer holds the attempt's guards until the producer ends and usage settles once; a client that disconnects releases its reader and cancels the attempt, before the first byte too, and the usage reported so far is charged. Only a background response and a request that carries `X-Ck-Stream-Cursor` run to the end without their client. After a client leaves a Responses WebSocket mid-turn, or an HTTP request of a key with a limit, the upstream is drained for up to 30 seconds so its reported usage is charged. Retained response history and native bindings are scoped by the SHA-256 of the client key's value, because ids are used again; open access shares one scope. Only a full-history send publishes a native reference, and one response keeps at most 8 targets.
+A request's finalizer holds the attempt's guards until the producer ends and usage settles once; a client that disconnects releases its reader and cancels the attempt, before the first byte too, and the usage reported so far is charged. Only a background response and a request that carries `X-Ck-Stream-Cursor` run to the end without their client. After a client leaves a Responses WebSocket mid-turn or interrupts its turn there, or an HTTP request of a key with a limit, the upstream is drained for up to 30 seconds so its reported usage is charged. Retained response history and native bindings are scoped by the SHA-256 of the client key's value, because ids are used again; open access shares one scope. Only a full-history send publishes a native reference, and one response keeps at most 8 targets.
 
 ### APIs and modularity
 

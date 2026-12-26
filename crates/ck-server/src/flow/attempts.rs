@@ -2,6 +2,8 @@
 
 use std::ops::ControlFlow;
 
+use ck_provider::executors::Executors;
+
 use super::*;
 
 /// One request's attempts.
@@ -275,6 +277,9 @@ impl Run<'_> {
                 picked,
                 !eager_affinity,
             );
+            if self.warms_up() && !Executors::upstream_socket(&candidate.credential) {
+                return ControlFlow::Break(AttemptOutcome::Committed(self.warm_up()));
+            }
             let lease = match self.prepare(lease).await {
                 Ok(lease) => lease,
                 Err(error) => {

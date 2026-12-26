@@ -15,13 +15,19 @@ impl Run<'_> {
 
     /// The upstream refused before answering: settled first (old `settle_spawn`).
     pub(super) async fn refused_start(
-        &self,
+        &mut self,
         mut flight: Flight,
         (error, rejection, chat_rejection): StartRefusal,
         ask: Ask<'_>,
         sent: &mut bool,
     ) -> Ran {
         let _ = flight.outcome.await;
+        if error.status == 426 && self.warms_up() {
+            // The upstream has no socket to warm up, which is no result of the account: its lease
+            // goes without one.
+            drop(flight.lease.take());
+            return Ran::Committed(self.warm_up());
+        }
         if ck_provider::pipeline::refused_local_count(&error) {
             // An account without a counting endpoint is a neutral skip, not a retry.
             return Ran::Skip(error, flight.lease.take());

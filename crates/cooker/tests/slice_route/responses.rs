@@ -53,6 +53,8 @@ fn start_with_response_logs(upstream: &str, policy: &str, request_log: bool) -> 
     service
 }
 
+#[path = "responses/background_stream.rs"]
+mod background_stream;
 #[path = "responses/operations.rs"]
 mod operations;
 

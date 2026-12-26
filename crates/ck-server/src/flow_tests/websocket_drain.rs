@@ -251,6 +251,40 @@ async fn a_departed_clients_lease_is_held_until_upstream_ends_the_turn() {
     assert_eq!(turn.counts.used("key-2"), 8);
 }
 
+/// The upstream refuses every upgrade: a turn goes over HTTP, and a warm-up is answered without the
+/// upstream, which is no result of the credential.
+#[tokio::test]
+async fn a_warm_up_whose_upgrade_is_refused_has_no_outcome() {
+    use axum::extract::ws::rejection::WebSocketUpgradeRejection;
+
+    let (seen, frames) = mpsc::unbounded_channel();
+    let app = axum::Router::new().fallback(move |upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>| {
+        let seen = seen.clone();
+        async move {
+            if upgrade.is_ok() {
+                return StatusCode::UPGRADE_REQUIRED.into_response();
+            }
+            seen.send("response.create".to_owned()).unwrap();
+            let events = format!("data: {}\n\ndata: {ENDING}\n\n", EVENTS[0]);
+            ([("content-type", "text/event-stream")], events).into_response()
+        }
+    });
+    let (mut client, mut turn) = begun(app, true, frames, false).await;
+    received(&mut client, "response.completed").await;
+    released(&turn.rt).await;
+    assert_eq!(outcomes(), [Selected::Success]);
+    let warm_up = r#"{"type":"response.create","model":"fast","input":"hi","store":false,"generate":false}"#;
+    client.send(tungstenite::Message::text(warm_up)).await.unwrap();
+    received(&mut client, "response.completed").await;
+    released(&turn.rt).await;
+    assert_eq!(outcomes(), [Selected::Success], "only the turn counts");
+    assert_eq!(turn.rt.store.stats().failure, 0);
+    assert!(turn.frames.try_recv().is_err(), "the warm-up reached upstream");
+    turn.server.abort();
+    turn.writer.shutdown().await.unwrap();
+    assert_eq!(turn.counts.used("key-2"), 8);
+}
+
 /// Over HTTP the limit covers the wait for the response headers and the body together.
 #[tokio::test]
 async fn a_departed_clients_http_turn_has_one_limit() {

@@ -58,7 +58,8 @@ impl Run<'_> {
         let (AttemptOutcome::Stop(failure) | AttemptOutcome::Exhausted(failure)) = outcome else {
             return false;
         };
-        credits::enabled(&self.config)
+        !self.warms_up()
+            && credits::enabled(&self.config)
             && !self.private
             && self.call.protocol.operation() != Operation::CountTokens
             && route.model.go_lower().contains("claude")

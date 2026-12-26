@@ -38,17 +38,10 @@ pub(crate) struct Turn {
     pub stored: bool,
     pub background: bool,
     pub previous: Option<ResponseId>,
+    /// `generate: false`: a socket's client prepares its next turn and asks for no answer.
+    pub warm_up: bool,
 }
 impl Turn {
-    fn new(stored: bool, background: bool) -> Self {
-        Self {
-            id: ResponseId::random(),
-            stored,
-            background,
-            previous: None,
-        }
-    }
-
     pub(crate) fn local_id(self) -> LocalId {
         LocalId::new(&self.id.text()).expect("37 ASCII bytes")
     }
@@ -69,12 +62,23 @@ impl Retained for StoredTurn {
     }
 }
 
+/// How a committed turn gets its entry in the index.
+pub(crate) enum Claim {
+    /// Its entry stays unseen until the turn is published.
+    Reserve,
+    /// The queued background turn has its entry already.
+    Queued,
+    /// A streamed background turn: its client learns the ID with the first bytes, and may read
+    /// and cancel the turn from then on.
+    Running { model: Box<str>, cancel: CancellationToken },
+}
+
 /// `reserve` and `ended` can arrive in either order. Only the committed, completed attempt
 /// publishes. The shared debit gate opens after `ended`, so its terminal sees the publication.
 pub(crate) struct Publication {
     index: Arc<Responses>,
     capacity: usize,
-    pending: bool,
+    claim: Claim,
     owner: HistoryScope,
     stored: StoredTurn,
     socket: Option<Arc<SocketKey>>,
@@ -91,13 +95,13 @@ impl Publication {
         rt: &Runtime,
         owner: HistoryScope,
         stored: StoredTurn,
-        pending: bool,
+        claim: Claim,
         socket: Option<Arc<SocketKey>>,
     ) -> Self {
         Self {
             index: rt.responses.clone(),
             capacity: rt.streams.limits().header_slots as usize,
-            pending,
+            claim,
             owner,
             stored,
             socket,
@@ -111,7 +115,14 @@ impl Publication {
             return;
         }
         let id = self.stored.turn.id;
-        progress.reserved = self.index.reserve(self.capacity, id, self.pending);
+        progress.reserved = match &self.claim {
+            Claim::Running { model, cancel } => {
+                let info = running(model, now());
+                self.index
+                    .start(self.capacity, id, self.owner.clone(), info, cancel.clone())
+            }
+            claim => self.index.reserve(self.capacity, id, matches!(claim, Claim::Queued)),
+        };
         if progress.reserved && progress.ended == Some(true) {
             self.fill(progress.binding.take());
             progress.reserved = false;
@@ -171,7 +182,7 @@ pub(crate) fn begin(
     let mut turn = if owned.operation == Operation::CountTokens {
         None
     } else {
-        Some(new_turn(doc, x, config)?)
+        Some(new_turn(owned, x, socket.is_some(), config)?)
     };
     if let Some(previous) = previous(doc, x).map_err(|_| Refused::Defect)? {
         let id = previous.ok_or(Refused::NotFound)?;
@@ -220,8 +231,14 @@ pub(crate) fn begin(
     Ok(turn)
 }
 
-/// The turn the request starts, under its own and the configured retention controls.
-fn new_turn(doc: &Document, x: usize, config: &ck_config::Config) -> Result<Turn, Refused> {
+/// The turn the request starts, under its own and the configured retention controls. Only a
+/// `socket` has warm-ups.
+fn new_turn(owned: &OwnedRequest, x: usize, socket: bool, config: &ck_config::Config) -> Result<Turn, Refused> {
+    let doc = &owned.document;
+    let warm_up = flow::warm_up::asked(owned).map_err(|_| Refused::Defect)?;
+    if warm_up && !socket {
+        return Err(Refused::WarmUp);
+    }
     let keep = config
         .document
         .get("responses")
@@ -239,7 +256,13 @@ fn new_turn(doc: &Document, x: usize, config: &ck_config::Config) -> Result<Turn
     if background && !stored {
         return Err(Refused::Background);
     }
-    Ok(Turn::new(stored, background))
+    Ok(Turn {
+        id: ResponseId::random(),
+        stored,
+        background,
+        previous: None,
+        warm_up,
+    })
 }
 
 fn read(store: &Store, writer: &mut Writer, operation: Operation) -> codec::Result<OwnedRequest> {
@@ -252,6 +275,20 @@ fn read(store: &Store, writer: &mut Writer, operation: Operation) -> codec::Resu
     })
 }
 
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+fn running(model: &str, created_at: u64) -> Pending {
+    Pending {
+        model: model.into(),
+        created_at,
+        state: Phase::Running,
+    }
+}
+
 pub(crate) fn background(
     rt: &Runtime,
     scope: HistoryScope,
@@ -259,14 +296,8 @@ pub(crate) fn background(
     model: &str,
     cancel: CancellationToken,
 ) -> Result<Response, Refused> {
-    let created_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    let info = Pending {
-        model: model.into(),
-        created_at,
-        state: Phase::Running,
-    };
+    let created_at = now();
+    let info = running(model, created_at);
     if !rt
         .responses
         .start(rt.streams.limits().header_slots as usize, turn.id, scope, info, cancel)
@@ -358,6 +389,8 @@ pub enum Refused {
     NotFound,
     /// `background` with `store: false`: nothing could retrieve the response.
     Background,
+    /// `generate: false` over HTTP, which has no connection to prepare.
+    WarmUp,
     /// The stored turn holds what a continuation cannot carry back, such as media.
     Unsupported,
     /// The expanded request exceeds stream storage.
@@ -393,6 +426,13 @@ impl Refused {
                 "A background response must be stored; send store: true or leave background unset.",
                 "invalid_request_error",
                 "background",
+                "unsupported_parameter",
+            ),
+            Self::WarmUp => (
+                400,
+                "generate: false is accepted only on the Responses WebSocket; send the request without generate.",
+                "invalid_request_error",
+                "generate",
                 "unsupported_parameter",
             ),
             Self::Unsupported => (

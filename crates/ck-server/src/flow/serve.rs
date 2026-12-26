@@ -61,11 +61,9 @@ pub(super) async fn serve(
         owned,
         request_id,
         turn,
-        cancel: call.socket.as_ref().map(|socket| socket.cancel.clone()),
+        cancel: call.turn_cancel(turn),
     };
-    if let Some(turn) = turn
-        && call.buffered_background(turn)
-    {
+    if let Some(turn) = turn.filter(|turn| call.background(*turn) && !call.stream) {
         let cancel = rt.response_shutdown.child_token();
         let queued = match responses_state::background(rt, call.scope.clone(), turn, &call.model, cancel.clone()) {
             Ok(queued) => queued,
@@ -351,6 +349,8 @@ impl Run<'_> {
     ) -> Response {
         let (id, call) = (self.call.origin.request_id(), self.call);
         let routed_response = match router {
+            // A routed request goes over HTTP, and the judge's answer would be billed.
+            Some(_) if self.warms_up() => Some(self.warm_up()),
             Some((settings, (router, suffix))) => {
                 let benchmarks = snapshot.benchmarks.as_deref();
                 self.routed_attempts(routed, router, settings, suffix, &snapshot.credentials, benchmarks)

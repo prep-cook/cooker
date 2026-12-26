@@ -15,7 +15,7 @@
 //!   turn never dials or sends its request again; the next turn dials when the socket is gone.
 //!   An upgrade the upstream refuses with 426 sent nothing, so that turn's request goes over
 //!   HTTP (`CodexExecutor::generate_http`) with no socket control, as the official client
-//!   falls back (codex-rs `core/src/client.rs`).
+//!   falls back (codex-rs `core/src/client.rs`). HTTP has no warm-up, whose turn fails with the 426.
 //! - Control. Steering and interrupt frames go to the turn's socket; frames outside any
 //!   response come back as received. Cancel interrupts the response in flight, whose frames
 //!   can still be read; close then ends the socket, which never serves another turn while a
@@ -97,7 +97,7 @@ impl Turns for CodexExecutor {
             // turn's request, shaped anew from the kept upload with its history, goes over HTTP.
             // ponytail: the next turn dials again, where the official client keeps HTTP for the
             // rest of its session; record the refusal on `Session` if the extra handshake matters.
-            Err(error) if error.status == 426 => {
+            Err(error) if error.status == 426 && !crate::exec_session::warms_up(&kept) => {
                 let upstream = self.generate_http(&shape, kept, Call::Stream, scratch, ingress).await?;
                 return Ok(Turn { upstream, cancel: None });
             }

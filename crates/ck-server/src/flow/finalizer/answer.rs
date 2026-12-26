@@ -135,7 +135,7 @@ impl Finalizer {
                 };
                 let cut = streams.response.cancelled().now_or_never();
                 // An answer that ended as the limit passed is whole.
-                seen.cut_at_limit = limit_passed && cut == Some(Terminal::Cancelled);
+                seen.cut = (limit_passed || !self.drains) && cut == Some(Terminal::Cancelled);
                 if self.call.socket.is_none() && (departed || cut == Some(Terminal::Cancelled)) {
                     return Err(ended(Terminal::Cancelled));
                 }
