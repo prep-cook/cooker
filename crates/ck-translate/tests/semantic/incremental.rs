@@ -268,13 +268,14 @@ fn unfinished_nested_strings_remain_logical_and_arguments_are_structured() {
 
 #[test]
 fn buffered_response_collects_unfinished_media_without_premature_success() {
-    for (opening, payload, closing, pointer, expected) in [
+    for (opening, payload, closing, pointer, expected, media) in [
         (
             r#"{"audio":{"data":""#,
             "AAEC".repeat(2048),
             r#"","format":"wav","transcript":"spoken","unknown":7}}"#,
             "/choices/0/message/audio/data",
             "AAEC".repeat(2048),
+            true,
         ),
         (
             r#"{"content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,"#,
@@ -282,6 +283,7 @@ fn buffered_response_collects_unfinished_media_without_premature_success() {
             r#"","ref":"literal"},"detail":"high"}]}"#,
             "/choices/0/message/content/0/image_url/url",
             format!("data:image/png;base64,{}", "AAEC".repeat(2048)),
+            true,
         ),
         (
             r#"{"content":""#,
@@ -289,9 +291,10 @@ fn buffered_response_collects_unfinished_media_without_premature_success() {
             r#""}"#,
             "/choices/0/message/content",
             "a".repeat(8192),
+            false,
         ),
     ] {
-        let (output, _) = buffered_unfinished_media(opening, &payload, closing, pointer, &expected);
+        let (output, _) = buffered_unfinished_media(opening, &payload, closing, pointer, &expected, media);
         if pointer.ends_with("/data") {
             assert_eq!(output["choices"][0]["message"]["audio"]["transcript"], "spoken");
             assert_eq!(output["choices"][0]["message"]["audio"]["unknown"], 7);
@@ -317,7 +320,7 @@ fn buffered_response_collects_unfinished_file_data() {
     ] {
         let pointer = "/choices/0/message/content/0/file/file_data";
         let closing = r#"","filename":"a.pdf"},"vendor":1}]}"#;
-        let (output, prefix) = buffered_unfinished_media(opening, &payload, closing, pointer, &expected);
+        let (output, prefix) = buffered_unfinished_media(opening, &payload, closing, pointer, &expected, true);
         assert!(
             prefix.iter().any(|e| e["kind"] == "document"
                 && e["attributes"]["value"] == serde_json::json!({"file":{"file_data":null}}))
@@ -328,8 +331,9 @@ fn buffered_response_collects_unfinished_file_data() {
     }
 }
 
-/// Feeds a buffered response whose message stops inside a media payload, checks that a flush
-/// publishes the payload's data before the body ends and that nothing succeeds early, then
+/// Feeds a buffered response whose message stops inside a media payload or a long text, checks
+/// that a flush publishes what arrived of it before the body ends, as data records if it is
+/// `media` and otherwise as text without a media id, and that nothing succeeds early, then
 /// completes the body. Returns the buffered output and the canonical records of the prefix.
 fn buffered_unfinished_media(
     opening: &str,
@@ -337,6 +341,7 @@ fn buffered_unfinished_media(
     closing: &str,
     pointer: &str,
     expected: &str,
+    media: bool,
 ) -> (serde_json::Value, Vec<serde_json::Value>) {
     use codec::{BodyMode, ResponseIngress};
     let mut mapped = Mapped::new();
@@ -366,11 +371,12 @@ fn buffered_unfinished_media(
     assert!(ingress.flush_deadline().is_some());
     ingress.flush(&mut mapped.writer).unwrap();
     let published = canonical_values(&mapped);
-    assert!(
-        published
-            .iter()
-            .any(|e| e.get("bytes").is_some_and(serde_json::Value::is_string))
-    );
+    let text = published
+        .iter()
+        .any(|e| e["choices"][0]["delta"]["content"].is_string());
+    let data = published.iter().any(|e| e["bytes"].is_string());
+    let media_id = published.iter().any(|e| e["x_ck"].get("media_id").is_some());
+    assert_eq!((text, data, media_id), (!media, media, media));
     let mut output = Vec::new();
     drain(&mut mapped, &mut reader, &mut egress, &mut output);
     assert!(output.is_empty());

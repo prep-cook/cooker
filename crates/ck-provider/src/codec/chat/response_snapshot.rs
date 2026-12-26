@@ -447,7 +447,7 @@ fn reconcile_tools(
 fn is_string(value: Value) -> bool {
     matches!(
         value,
-        Value::String(_) | Value::Text(_) | Value::Id(_) | Value::Fragments | Value::Utf8Media
+        Value::String(_) | Value::Text(_) | Value::Id(_) | Value::Fragments
     )
 }
 

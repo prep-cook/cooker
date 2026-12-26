@@ -1,4 +1,5 @@
 use super::super::{FLUSH_DELAY, HELD_BYTES};
+use super::delta::TEXT_FIELDS;
 use super::*;
 use crate::codec::{
     document::pending::Pending,
@@ -15,16 +16,31 @@ pub(super) struct Published {
     wire: usize,
     pub(super) value: usize,
     pub(super) scope: Scope,
+    /// Position of the choice in `State::choices`.
+    choice: usize,
     field: &'static str,
-    scalar: bool,
     start: u64,
     offset: u64,
-    decoder: InputDecoder,
-    publisher: Publisher,
+    /// None for a text field, which is published as chunks.
+    media: Option<Media>,
     complete: bool,
     ended: bool,
     /// When collection of the unpublished input after `offset` began.
     held: Option<std::time::Instant>,
+}
+
+struct Media {
+    decoder: InputDecoder,
+    publisher: Publisher,
+}
+
+/// How a media payload decodes, its data URI media type, and whether it is file data.
+type Format = (Encoding, Option<usize>, bool);
+
+/// What a pending string publishes: the text field at a position of `TEXT_FIELDS`, or media.
+enum Payload {
+    Text(usize),
+    Media(Format),
 }
 
 impl Buffered {
@@ -54,7 +70,7 @@ impl Buffered {
         }
         Ok(())
     }
-    /// Publishes held media input regardless of its size, as the flush contract requires.
+    /// Publishes held input regardless of its size, as the flush contract requires.
     pub(super) fn flush(&mut self, owner: &mut Writer, state: &mut State) -> Result<()> {
         match self.active {
             Some(index) => self.collect(owner, state, index, true),
@@ -62,7 +78,7 @@ impl Buffered {
         }
     }
     /// Runs an input step that can poison the scanner. When it fails, held input the scanner
-    /// validated before the step is published, without closing its media, before the error
+    /// validated before the step is published, without closing any media, before the error
     /// returns; a failed scanner no longer reports positions.
     fn scan(
         &mut self,
@@ -104,69 +120,47 @@ impl Buffered {
         let scanned = self.input.scanner.pending_node(self.input.document.input(), wire)?;
         let data = self.input.node(wire)?;
         let doc = &self.input.document;
-        let Some((value, field, scalar, index)) = media_target(doc, data, &scanned)? else {
+        let Some((value, field, text, index)) = published_target(doc, data, &scanned)? else {
             return Ok(());
         };
-        let file = !scalar && field == "content" && super::media_events::file_part(doc, value)?;
-        let Some((encoding, mime)) = payload_encoding(owner, doc, &scanned, (field, scalar, file))? else {
-            return Ok(());
+        let payload = if let Some(block) = text {
+            Payload::Text(block)
+        } else {
+            let file = field == "content" && super::media_events::file_part(doc, value)?;
+            let Some((encoding, mime)) = payload_encoding(owner, doc, &scanned, field, file)? else {
+                return Ok(());
+            };
+            let mime = mime
+                .map(|lease| self.input.document.import_json(owner, lease))
+                .transpose()?;
+            Payload::Media((encoding, mime, file))
         };
-        let mime = mime
-            .map(|lease| self.input.document.import_json(owner, lease))
-            .transpose()?;
         let doc = &self.input.document;
         state.ensure_start(owner, Some(doc))?;
-        let position = state.choice(owner, index)?;
-        if scalar && field != "reasoning_content" {
-            let message = doc.node(value)?.parent.ok_or(Error::Schema)?;
-            state.reasoning_first(owner, doc, message, position)?;
-        }
-        let mut scope = state.scope(position);
-        state.open_media_block(owner, position, &mut scope, field, scalar)?;
-        scope.media_id = Some(media::local_id(b'm', state.serial)?);
-        state.serial = state.serial.checked_add(1).ok_or(Error::Limit)?;
-        let publisher = Publisher::start(&mut state.emitter, owner, scope, |e| {
-            e.bytes(b",\"kind\":")?;
-            e.string(if scalar {
-                "text"
-            } else if field == "audio" {
-                "audio"
-            } else if file {
-                "document"
-            } else {
-                "image"
-            })?;
-            e.bytes(b",\"encoding\":\"base64\"")?;
-            if let Some(mime) = mime {
-                e.bytes(b",\"mime\":")?;
-                doc.write(mime, e)?;
+        let choice = state.choice(owner, index)?;
+        let (scope, media) = match payload {
+            Payload::Media(format) => {
+                let (scope, media) = state.start_media(owner, doc, choice, field, format)?;
+                (scope, Some(media))
             }
-            if scalar {
-                e.bytes(b",\"mime\":\"text/plain;charset=utf-8\"")?;
+            Payload::Text(block) => {
+                if field != "reasoning_content" {
+                    let message = doc.node(value)?.parent.ok_or(Error::Schema)?;
+                    state.reasoning_first(owner, doc, message, choice)?;
+                }
+                (state.text_block(owner, choice, block)?, None)
             }
-            e.bytes(b",\"attributes\":{\"field\":")?;
-            e.string(field)?;
-            if scalar {
-                e.bytes(b",\"scalar\":true,\"value\":null}")
-            } else if field == "audio" {
-                e.bytes(b",\"value\":{\"data\":null}}")
-            } else if file {
-                e.bytes(b",\"value\":{\"file\":{\"file_data\":null}}}")
-            } else {
-                e.bytes(b",\"value\":{\"image_url\":{\"url\":null}}}")
-            }
-        })?;
+        };
         self.input.document.replace(data, Value::Null)?;
         self.active = Some(state.published.push(Published {
             wire,
             value,
             scope,
+            choice,
             field,
-            scalar,
             start: scanned.span.start + 1,
             offset: scanned.span.start + 1,
-            decoder: InputDecoder::new(encoding),
-            publisher,
+            media,
             complete: false,
             ended: false,
             held: None,
@@ -174,9 +168,9 @@ impl Buffered {
         Ok(())
     }
 
-    /// Decodes and publishes the payload input after the published offset. Input stays held, as
-    /// positions in the input source, until it fills a record, the string ends, its collection
-    /// delay passes or `force` asks for a flush; small network reads then share one record.
+    /// Publishes the input after the published offset. Input stays held, as positions in the input
+    /// source, until it fills a record, the string ends, its collection delay passes or `force`
+    /// asks for a flush; small network reads then share one record.
     fn collect(&mut self, owner: &mut Writer, state: &mut State, index: usize, force: bool) -> Result<()> {
         let published = &mut state.published[index];
         let wire = self
@@ -199,22 +193,45 @@ impl Buffered {
         self.publish(owner, state, index, wire)
     }
 
-    /// Decodes and publishes the payload input up to the validated end of `wire`, and completes
-    /// the media once the string has ended.
+    /// Publishes the input up to the validated end of `wire`, text as one chunk and a media
+    /// payload decoded, and completes the value once the string has ended.
     fn publish(&mut self, owner: &mut Writer, state: &mut State, index: usize, wire: json::Node) -> Result<()> {
         let published = &mut state.published[index];
         published.held = None;
-        let mut chars = json::Decoded::fragment(
-            self.input.document.input(),
-            Span {
-                start: published.offset,
-                end: wire.validated_end,
-            },
-        )?;
+        let input = self.input.document.input();
+        let span = Span {
+            start: published.offset,
+            end: wire.validated_end,
+        };
+        if let Some(media) = &mut published.media {
+            media.append(owner, &mut state.emitter, json::Decoded::fragment(input, span)?)?;
+        } else if !span.is_empty() {
+            let (choice, scope, field) = (published.choice, published.scope, published.field);
+            state.text_chunk(owner, choice, scope, field, input, span)?;
+        }
+        let published = &mut state.published[index];
+        published.offset = wire.validated_end;
+        if wire.span.end != 0 {
+            if published.media.as_ref().is_some_and(|media| !media.decoder.complete()) {
+                return Err(Error::Schema);
+            }
+            published.complete = true;
+            self.active = None;
+        }
+        self.input.document.release_input_range(Span {
+            start: published.start,
+            end: published.offset,
+        })
+    }
+}
+
+impl Media {
+    /// Decodes `input` and publishes its bytes as one data record.
+    fn append(&mut self, owner: &mut Writer, emitter: &mut Emitter, mut input: json::Decoded<'_>) -> Result<()> {
         let mut chunk = [0; crate::codec::DATA_CHUNK_BYTES];
         let mut used = 0;
-        while let Some(c) = chars.next_scalar()? {
-            published.decoder.push(c, |bytes| {
+        while let Some(c) = input.next_scalar()? {
+            self.decoder.push(c, |bytes| {
                 if used + bytes.len() > chunk.len() {
                     return Err(Error::Limit);
                 }
@@ -224,35 +241,21 @@ impl Buffered {
             })?;
         }
         if used != 0 {
-            published.publisher.append(&chunk[..used], &mut state.emitter, owner)?;
-        }
-        published.offset = wire.validated_end;
-        self.input.document.release_input_range(Span {
-            start: published.start,
-            end: published.offset,
-        })?;
-        if wire.span.end != 0 {
-            if !published.decoder.complete() {
-                return Err(Error::Schema);
-            }
-            published.complete = true;
-            self.active = None;
+            self.publisher.append(&chunk[..used], emitter, owner)?;
         }
         Ok(())
     }
 }
 
-/// Selects how a pending payload string decodes, with its data URI media type. None waits for
+/// Selects how a pending media payload decodes, with its data URI media type. None waits for
 /// more of a data URI prefix, or leaves an image URL that is not a data URI unpublished.
 fn payload_encoding(
     owner: &mut Writer,
     doc: &Document,
     scanned: &json::Node,
-    (field, scalar, file): (&'static str, bool, bool),
+    field: &str,
+    file: bool,
 ) -> Result<Option<(Encoding, Option<ck_stream::ScratchLease>)>> {
-    if scalar {
-        return Ok(Some((Encoding::Utf8, None)));
-    }
     if field == "audio" {
         return Ok(Some((Encoding::Base64, None)));
     }
@@ -269,10 +272,12 @@ fn payload_encoding(
     })
 }
 
-/// Finds the choice member that the pending string `data` publishes as media: a message text
-/// field over 1024 bytes, audio data, an image URL or file data. Returns the published value, its field,
-/// whether it is a scalar text field, and the choice index.
-fn media_target(doc: &Document, data: usize, scanned: &json::Node) -> Result<Option<(usize, &'static str, bool, u64)>> {
+/// The published value, its field, a text field's position in `TEXT_FIELDS`, and the choice index.
+type Target = (usize, &'static str, Option<usize>, u64);
+
+/// Finds the choice member that the pending string `data` publishes before the body ends: a
+/// message text field over 1024 bytes, audio data, an image URL or file data.
+fn published_target(doc: &Document, data: usize, scanned: &json::Node) -> Result<Option<Target>> {
     let Some(parent) = doc.node(data)?.parent else {
         return Ok(None);
     };
@@ -280,14 +285,14 @@ fn media_target(doc: &Document, data: usize, scanned: &json::Node) -> Result<Opt
     let mut target = None;
     if let Some(parent_name) = doc.node(parent)?.name {
         if doc.name_is(parent_name, "message")? {
-            for field in ["content", "refusal", "reasoning_content"] {
+            for (block, (field, _)) in TEXT_FIELDS.into_iter().enumerate() {
                 if doc.name_is(name, field)? && scanned.validated_end - scanned.span.start > 1024 {
-                    target = Some((data, parent, field, true));
+                    target = Some((data, parent, field, Some(block)));
                 }
             }
         } else if doc.name_is(parent_name, "audio")? && doc.name_is(name, "data")? {
             if let Some(message) = doc.node(parent)?.parent {
-                target = Some((parent, message, "audio", false));
+                target = Some((parent, message, "audio", None));
             }
         } else if doc.name_is(parent_name, "image_url")?
             && doc.name_is(name, "url")?
@@ -298,12 +303,12 @@ fn media_target(doc: &Document, data: usize, scanned: &json::Node) -> Result<Opt
             && let Some(message) = doc.node(array)?.parent
         {
             if doc.name_is(array_name, "images")? {
-                target = Some((part, message, "images", false));
+                target = Some((part, message, "images", None));
             } else if doc.name_is(array_name, "content")?
                 && let Some(kind) = doc.member(part, "type")?
                 && doc.string_is(kind, "image_url")?
             {
-                target = Some((part, message, "content", false));
+                target = Some((part, message, "content", None));
             }
         } else if doc.name_is(parent_name, "file")?
             && doc.name_is(name, "file_data")?
@@ -316,10 +321,10 @@ fn media_target(doc: &Document, data: usize, scanned: &json::Node) -> Result<Opt
             && doc.string_is(kind, "file")?
             && let Some(message) = doc.node(array)?.parent
         {
-            target = Some((part, message, "content", false));
+            target = Some((part, message, "content", None));
         }
     }
-    let Some((value, message, field, scalar)) = target else {
+    let Some((value, message, field, text)) = target else {
         return Ok(None);
     };
     let Some(message_name) = doc.node(message)?.name else {
@@ -344,49 +349,59 @@ fn media_target(doc: &Document, data: usize, scanned: &json::Node) -> Result<Opt
         return Ok(None);
     };
     let index = doc.unsigned(index)?;
-    Ok(Some((value, field, scalar, index)))
+    Ok(Some((value, field, text, index)))
 }
 
 impl State {
-    /// Opens the block that a published text field or image part streams into; audio has none.
-    fn open_media_block(
+    /// Starts the media of `field`, in a block of its own unless it is audio.
+    fn start_media(
         &mut self,
         owner: &mut Writer,
+        doc: &Document,
         position: usize,
-        scope: &mut Scope,
         field: &'static str,
-        scalar: bool,
-    ) -> Result<()> {
-        if scalar {
-            let block = match field {
-                "content" => 0,
-                "reasoning_content" => 1,
-                _ => 2,
-            };
-            scope.block_index = Some(block as u64);
-            self.emitter.emit(
-                owner,
-                Kind::BlockStart,
-                *scope,
-                |e| {
-                    e.bytes(b",\"kind\":")?;
-                    e.string(["text", "thinking", "refusal"][block])
-                },
-                |_| Ok(()),
-            )?;
-            self.choices[position].blocks[block] = true;
-        } else if field != "audio" {
+        (encoding, mime, file): Format,
+    ) -> Result<(Scope, Media)> {
+        let mut scope = self.scope(position);
+        if field != "audio" {
             scope.block_index = Some(self.choices[position].next_block);
             self.choices[position].next_block += 1;
             self.emitter.emit(
                 owner,
                 Kind::BlockStart,
-                *scope,
+                scope,
                 |e| e.bytes(b",\"kind\":\"content\""),
                 |_| Ok(()),
             )?;
         }
-        Ok(())
+        scope.media_id = Some(media::local_id(b'm', self.serial)?);
+        self.serial = self.serial.checked_add(1).ok_or(Error::Limit)?;
+        let publisher = Publisher::start(&mut self.emitter, owner, scope, |e| {
+            e.bytes(b",\"kind\":")?;
+            e.string(if field == "audio" {
+                "audio"
+            } else if file {
+                "document"
+            } else {
+                "image"
+            })?;
+            e.bytes(b",\"encoding\":\"base64\"")?;
+            if let Some(mime) = mime {
+                e.bytes(b",\"mime\":")?;
+                doc.write(mime, e)?;
+            }
+            e.bytes(b",\"attributes\":{\"field\":")?;
+            e.string(field)?;
+            if field == "audio" {
+                e.bytes(b",\"value\":{\"data\":null}}")
+            } else if file {
+                e.bytes(b",\"value\":{\"file\":{\"file_data\":null}}}")
+            } else {
+                e.bytes(b",\"value\":{\"image_url\":{\"url\":null}}}")
+            }
+        })?;
+        let decoder = InputDecoder::new(encoding);
+        Ok((scope, Media { decoder, publisher }))
     }
     pub(super) fn published_scope(&self, value: usize) -> Option<Scope> {
         self.published
@@ -406,48 +421,49 @@ impl State {
         if !entry.complete {
             return Err(Error::Truncated);
         }
-        if !entry.scalar {
-            let transcript = if entry.field == "audio" {
-                doc.member(value, "transcript")?
-                    .filter(|node| !matches!(doc.node(*node).map(|n| n.value), Ok(Value::Null)))
-            } else {
-                None
-            };
-            if let Some(text) = transcript {
-                super::super::request::require_string(doc, text)?;
-            }
+        entry.ended = true;
+        let Some(media) = &mut entry.media else {
+            return Ok(true);
+        };
+        let transcript = if entry.field == "audio" {
+            doc.member(value, "transcript")?
+                .filter(|node| !matches!(doc.node(*node).map(|n| n.value), Ok(Value::Null)))
+        } else {
+            None
+        };
+        if let Some(text) = transcript {
+            super::super::request::require_string(doc, text)?;
+        }
+        self.emitter.emit(
+            owner,
+            Kind::Opaque,
+            entry.scope,
+            |e| {
+                e.bytes(b",\"name\":\"chat.media.attributes\",\"format\":\"json\",\"value\":")?;
+                if transcript.is_some() {
+                    e.bytes(b"{\"data\":null")?;
+                    members(doc, value, e, &["data", "transcript"])?;
+                    e.bytes(b"}")
+                } else {
+                    doc.write(value, e)
+                }
+            },
+            |_| Ok(()),
+        )?;
+        if let Some(text) = transcript {
             self.emitter.emit(
                 owner,
-                Kind::Opaque,
+                Kind::MediaTranscript,
                 entry.scope,
                 |e| {
-                    e.bytes(b",\"name\":\"chat.media.attributes\",\"format\":\"json\",\"value\":")?;
-                    if transcript.is_some() {
-                        e.bytes(b"{\"data\":null")?;
-                        members(doc, value, e, &["data", "transcript"])?;
-                        e.bytes(b"}")
-                    } else {
-                        doc.write(value, e)
-                    }
+                    e.bytes(b",\"text\":")?;
+                    doc.write(text, e)?;
+                    e.bytes(b",\"final\":true")
                 },
                 |_| Ok(()),
             )?;
-            if let Some(text) = transcript {
-                self.emitter.emit(
-                    owner,
-                    Kind::MediaTranscript,
-                    entry.scope,
-                    |e| {
-                        e.bytes(b",\"text\":")?;
-                        doc.write(text, e)?;
-                        e.bytes(b",\"final\":true")
-                    },
-                    |_| Ok(()),
-                )?;
-            }
         }
-        entry.publisher.end(&mut self.emitter, owner)?;
-        entry.ended = true;
+        media.publisher.end(&mut self.emitter, owner)?;
         Ok(true)
     }
 }

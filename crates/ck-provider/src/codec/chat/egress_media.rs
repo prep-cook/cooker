@@ -31,11 +31,9 @@ enum Source {
 }
 
 /// Classifies the payload member of a supplied attributes value after its carrier matches the
-/// media kind. Audio and scalar text accept only a null bound member.
-fn source(doc: &Document, value: usize, field: &str, scalar: bool, document_kind: bool) -> Result<Source> {
-    let (carrier, data) = if scalar {
-        (None, Some(value))
-    } else if field == "audio" {
+/// media kind. Audio accepts only a null bound member.
+fn source(doc: &Document, value: usize, field: &str, document_kind: bool) -> Result<Source> {
+    let (carrier, data) = if field == "audio" {
         (None, doc.member(value, "data")?)
     } else if document_kind && let Some(file) = doc.member(value, "file")? {
         (Some(file), doc.member(file, "file_data")?)
@@ -46,7 +44,7 @@ fn source(doc: &Document, value: usize, field: &str, scalar: bool, document_kind
     };
     Ok(match data {
         Some(data) if matches!(doc.node(data)?.value, Value::Null) => Source::Bound(data),
-        Some(_) if !scalar && field != "audio" => Source::External,
+        Some(_) if field != "audio" => Source::External,
         Some(_) => return Err(Error::Schema),
         None if carrier
             .map(|file| doc.member(file, "file_id"))
@@ -80,10 +78,6 @@ fn media_field(doc: &Document, name: usize) -> Result<&'static str> {
         "images"
     } else if doc.string_is(name, "content")? {
         "content"
-    } else if doc.string_is(name, "refusal")? {
-        "refusal"
-    } else if doc.string_is(name, "reasoning_content")? {
-        "reasoning_content"
     } else {
         return Err(Error::Unsupported);
     })
@@ -112,38 +106,36 @@ fn native_carrier(doc: &mut Document, value: usize, document_kind: bool) -> Resu
     Ok(())
 }
 
-/// Prepares the node that receives decoded media bytes: the data node itself for text, audio
-/// and documents without a MIME type, otherwise a base64 child after a `data:` URL prefix.
+/// Prepares the node that receives decoded media bytes: the data node itself for audio and
+/// for documents without a MIME type, otherwise a base64 child after a `data:` URL prefix.
 fn binary_node(
     owner: &mut Writer,
     doc: &mut Document,
     data: usize,
     field: &'static str,
-    scalar: bool,
     document_kind: bool,
 ) -> Result<usize> {
-    Ok(if scalar {
-        doc.replace(data, Value::Utf8Media)?;
-        data
-    } else if field == "audio" || (document_kind && doc.member(doc.root(), "mime")?.is_none()) {
-        doc.replace(data, Value::Base64Fragments)?;
-        data
-    } else {
-        let mime = doc.member(doc.root(), "mime")?;
-        let prefix = encode::scratch(owner, |e| {
-            e.bytes(b"\"data:")?;
-            if let Some(mime) = mime {
-                doc.write_contents(mime, e)?;
-            }
-            e.bytes(b";base64,\"")
-        })?;
-        let prefix = doc.import_json(owner, prefix)?;
-        doc.replace(data, Value::Fragments)?;
-        doc.append(data, prefix)?;
-        let binary = doc.add(None, Value::Base64Fragments)?;
-        doc.append(data, binary)?;
-        binary
-    })
+    Ok(
+        if field == "audio" || (document_kind && doc.member(doc.root(), "mime")?.is_none()) {
+            doc.replace(data, Value::Base64Fragments)?;
+            data
+        } else {
+            let mime = doc.member(doc.root(), "mime")?;
+            let prefix = encode::scratch(owner, |e| {
+                e.bytes(b"\"data:")?;
+                if let Some(mime) = mime {
+                    doc.write_contents(mime, e)?;
+                }
+                e.bytes(b";base64,\"")
+            })?;
+            let prefix = doc.import_json(owner, prefix)?;
+            doc.replace(data, Value::Fragments)?;
+            doc.append(data, prefix)?;
+            let binary = doc.add(None, Value::Base64Fragments)?;
+            doc.append(data, binary)?;
+            binary
+        },
+    )
 }
 
 impl Projection {
@@ -181,25 +173,20 @@ impl Projection {
             Some(value) => value,
             None => doc.add(None, Value::Null)?,
         };
-        let scalar = doc
-            .member(attributes, "scalar")?
-            .map(|node| doc.node(node))
-            .transpose()?
-            .is_some_and(|node| matches!(node.value, Value::Bool(true)));
         let document_kind = doc.string_is(doc.required(doc.root(), "kind")?, "document")?;
-        if !scalar && field != "audio" && supplied_value.is_some() {
+        if field != "audio" && supplied_value.is_some() {
             native_carrier(&mut doc, value, document_kind)?;
         }
         let source = match supplied_value {
             None => Source::Missing,
-            Some(value) => source(&doc, value, field, scalar, document_kind)?,
+            Some(value) => source(&doc, value, field, document_kind)?,
         };
         let (reachable, external) = (matches!(source, Source::Bound(_)), matches!(source, Source::External));
         let data = match source {
             Source::Bound(data) => data,
             Source::External | Source::Missing => doc.add(None, Value::Null)?,
         };
-        let binary = binary_node(owner, &mut doc, data, field, scalar, document_kind)?;
+        let binary = binary_node(owner, &mut doc, data, field, document_kind)?;
         Ok(Self {
             id,
             document: Some(doc),
@@ -210,7 +197,7 @@ impl Projection {
             choice,
             next: 0,
             offset: 0,
-            live: field == "audio" || scalar,
+            live: field == "audio",
             reachable,
             external,
             ended: false,
@@ -242,21 +229,8 @@ impl Projection {
             if !self.reachable {
                 return Ok(None);
             }
-            let value = incoming.add(
-                None,
-                if self.field == "audio" {
-                    Value::Object
-                } else {
-                    Value::Utf8Media
-                },
-            )?;
-            let data = if self.field == "audio" {
-                incoming.set(value, "data", Value::Base64Fragments)?
-            } else {
-                let data = incoming.add(None, Value::Base64Fragments)?;
-                incoming.append(value, data)?;
-                data
-            };
+            let value = incoming.add(None, Value::Object)?;
+            let data = incoming.set(value, "data", Value::Base64Fragments)?;
             incoming.append(data, bytes)?;
             return Ok(Some((incoming, value, self.field, self.choice)));
         }
@@ -350,10 +324,7 @@ impl Projection {
     }
 
     pub(super) fn initial(&mut self) -> Result<Option<(Document, usize, &'static str, u64)>> {
-        if !self.live {
-            return Ok(None);
-        }
-        if !self.reachable || self.field != "audio" {
+        if !self.live || !self.reachable {
             return Ok(None);
         }
         let mut doc = self.document.take().ok_or(Error::Closed)?;
@@ -389,7 +360,7 @@ impl Reduction {
         let choices = projection.required(projection.root(), "choices")?;
         let choice = projection.node(choices)?.first.ok_or(Error::Schema)?;
         let delta = projection.required(choice, "delta")?;
-        if field == "audio" || matches!(projection.node(imported)?.value, Value::Utf8Media) {
+        if field == "audio" {
             projection.rename(imported, field)?;
             projection.append(delta, imported)?;
         } else {

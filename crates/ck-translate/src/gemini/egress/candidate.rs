@@ -67,7 +67,8 @@ impl Egress {
         delta: usize,
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
-        for (key, reasoning) in [("content", false), ("reasoning_content", true)] {
+        // A Gemini answer has no member for a refusal, so it is ordinary text.
+        for (key, reasoning) in [("content", false), ("reasoning_content", true), ("refusal", false)] {
             if let Some(text) = present(&event, delta, key)? {
                 return self.text(owner, event, text, reasoning, output);
             }
