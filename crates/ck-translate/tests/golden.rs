@@ -393,7 +393,7 @@ const RULED: &[(&str, &[&str], &str)] = &[
             "TestConvertAntigravityResponseToClaude_PreservesClaudeThoughtAndToolSignatures:914:stream",
             "TestConvertAntigravityResponseToClaude_EmitsNativeSignaturesWithoutProviderPrefixes:1425:stream",
         ],
-        "Settled 68 (docs/OPEN-QUESTIONS.md): a Claude model's thinking and tool-call signatures pass between client \
+        "a Claude model's thinking and tool-call signatures pass between client \
      and upstream unchanged, and no cached signature fills an unsigned block; \
      ck-exec tests/exec_antigravity.rs pins the ruled behaviour",
     ),
@@ -406,7 +406,7 @@ const RULED: &[(&str, &[&str], &str)] = &[
             "gemini-antigravity/claude/parts/Claude-Opus-4-6-Thinking",
             "TestConvertGeminiRequestToAntigravity_ClaudeModelNormalizesStrictClaudeThoughtSignature:127",
         ],
-        "Settled 68 (docs/OPEN-QUESTIONS.md): a Claude model's thought signature goes upstream as the \
+        "a Claude model's thought signature goes upstream as the \
          client holds it, without the double-layer rewrite",
     ),
     (
@@ -422,7 +422,7 @@ const RULED: &[(&str, &[&str], &str)] = &[
             "TestConvertOpenAIResponsesRequestToAntigravity_EmptyClaudeReasoningDoesNotShiftLaterSignature:202",
             "TestConvertOpenAIResponsesRequestToAntigravity_EmptyClaudeReasoningBeforeFunctionDoesNotShiftLaterSignature:239",
         ],
-        "Settled 68 (docs/OPEN-QUESTIONS.md): a reasoning item's Claude signature goes upstream as the \
+        "a reasoning item's Claude signature goes upstream as the \
          client holds it, without the double-layer rewrite; ck-exec tests/exec_antigravity.rs pins it",
     ),
 ];

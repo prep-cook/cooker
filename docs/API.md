@@ -2,6 +2,10 @@
 
 `/admin/v0` is EXPERIMENTAL: it changes without backward compatibility. `api/openapi.json` describes every operation, parameter and field, and `api/examples.json` holds one answer of each status. Errors have the format of [Configuration](CONFIGURATION.md#administration-api).
 
+## Version
+
+`GET /admin` needs no key. It answers `versions`, each with its `id`, `status`, `version` (`0.N`) and `links`, and `passkeys`. It answers 404 while management is disabled.
+
 ## Access
 
 Every `/admin/v0` route takes one of two credentials unless its description says otherwise:
@@ -86,8 +90,8 @@ The answer to the options is due within 5 minutes, is at most 32 KiB, and counts
 
 | Route | Purpose | A write names |
 |---|---|---|
-| `GET /admin/v0/credentials`, `GET /admin/v0/credentials/{id}` | List credentials, or read one, without their secrets. | |
-| `POST /admin/v0/credentials` | Upload one or more documents. | `If-None-Match: *` for new ones, the hash to replace one |
+| `GET /admin/v0/credentials`, `GET /admin/v0/credentials/{id}` | List credentials, or read one, without their secrets. The list takes `name` (id or file name), `auth_index`, `limit` (1 to 1000) and `marker`. | |
+| `POST /admin/v0/credentials` | Upload one or more documents: a multipart form of files, or one JSON document as the body with its file name in `?name=account.json`. | `If-None-Match: *` for new ones, the hash to replace one |
 | `PATCH /admin/v0/credentials/{id}` | Change fields such as the note, priority or proxy. | Document hash |
 | `DELETE /admin/v0/credentials/{id}` | Delete a credential. | Document hash |
 | `POST /admin/v0/credentials/batch` | Delete several credentials, or switch several on or off: all of them or none. | Each document's hash, in the body |
@@ -146,7 +150,7 @@ These routes report what upstream API keys served and hand out usage records. Th
 
 `POST /admin/v0/usage/upstream-keys/{provider}/{auth_index}/cooldown/reset` ends the cooldowns of the key of that `provider` with that `auth_index`, both as the list writes them, and answers the `models` it covered; an unknown pair is 404.
 
-`POST /admin/v0/usage/queue/drain?count=N` removes up to `N` of the oldest usage records and answers them as `records`; `N` is 1 when absent. A drained record is gone for every reader. Records are queued only while `observability.usage.usage-statistics-enabled` is `true`, and expire after `redis-usage-queue-retention-seconds` (60 by default, at most 3600). A client subscribed to the RESP channel `usage` receives new records instead of the queue; a subscriber of `errors` alone leaves them in the queue. The RESP channel `errors` sends an event for each recorded failure of an upstream attempt, with the credential's state after it; an attempt that was cancelled, that a token refresh made good, or whose credential was replaced or deleted meanwhile sends nothing, and a new subscriber gets no earlier events. The subscription of a client that falls 256 events behind ends. Records hold provider keys, and name the client key in `api_key` by the id of its `client-key` resource. It refuses `400 invalid_query`.
+`POST /admin/v0/usage/queue/drain?count=N` removes up to `N` of the oldest usage records and answers them as `records`; `N` is at least 1, and 1 when absent. A drained record is gone for every reader. Records are queued only while `observability.usage.usage-statistics-enabled` is `true` and management has a key, and expire after `redis-usage-queue-retention-seconds` (60 by default, at most 3600). A client subscribed to the RESP channel `usage` receives new records instead of the queue; a subscriber of `errors` alone leaves them in the queue. The RESP channel `errors` sends an event for each recorded failure of an upstream attempt, with the credential's state after it; an attempt that was cancelled, that a token refresh made good, or whose credential was replaced or deleted meanwhile sends nothing, and a new subscriber gets no earlier events. The subscription of a client that falls 256 events behind ends. Records hold provider keys, and name the client key in `api_key` by the id of its `client-key` resource. It refuses `400 invalid_query`.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $CK_MANAGEMENT_KEY" \

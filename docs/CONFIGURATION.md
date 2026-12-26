@@ -2,7 +2,7 @@
 
 SQLite is the sole durable authority for configuration and OAuth credentials. Select the database with `--db PATH`, then with `CK_DB`. If neither is set, the database is `cooker.db` beside the `--config` path, whose default is `config.yaml`. What client keys with a limit have used is kept in the same database; see [Back up and restore](BACKUP-RESTORE.md). Use the same database path for the server, login commands and config commands. While the server runs, it owns that database. Change the database through the dashboard, the management API or `--management-base-url`, not through an offline command.
 
-YAML is a first-import format, not a watched runtime file. A first start imports the selected `--config` file, or `./config.yaml` when the flag is absent. Later starts do not read it. Only the current layout is accepted. Pre-v8 keys such as `port`, `auth-dir` or `claude-api-key` are rejected as unknown settings. Import the configuration explicitly before starting the server:
+YAML is a first-import format, not a watched runtime file. A first start imports the selected `--config` file, or `./config.yaml` when the flag is absent. Later starts do not read it. Only the current layout is accepted: `config-version`, when written, is `8`. Pre-v8 keys such as `port`, `auth-dir` or `claude-api-key` are rejected as unknown settings. Import the configuration explicitly before starting the server:
 
 ```sh
 cooker --db ~/.cooker/cooker.db config validate config.yaml
@@ -189,6 +189,11 @@ observability:
 | `tls.enable`, `tls.cert`, `tls.key` | Serve HTTPS on the same port with the given certificate and key file. |
 | `max-request-body-bytes` | An explicit request-body limit in bytes; `0` (the default) or a negative value adds no deployment limit. Changes apply to the next request. Anthropic Messages and token counting accept at most 128 MB (128,000,000 bytes), or this setting when smaller; other client routes retain their 64 MiB ceiling. Oversized inference bodies return HTTP 413 in the client's protocol. Management JSON and multipart readers may handle a complete value before the limit. |
 | `trusted-proxies` | Addresses of reverse proxies or tunnels whose `X-Forwarded-For` header is trusted. Set it when a tunnel on the same machine forwards requests, for example `[127.0.0.1, "::1"]`. See [running it safely](GETTING-STARTED.md#running-it-safely). |
+| `commercial-mode` | `false` by default. `true` records no request observations and writes no `error-*.log` files. |
+| `discovery.enabled` | `false` by default. `true` advertises the server on the local network over mDNS. It does not advertise when cooker listens on loopback only. |
+| `discovery.service-name`, `discovery.service-type`, `discovery.subtypes` | The advertised instance name, the service type (`_ai-gateway._tcp` by default) and its subtypes (one per API protocol by default). |
+| `discovery.interfaces.include`, `discovery.interfaces.exclude` | The network interfaces to advertise on. |
+| `discovery.auth-required`, `discovery.advertise-management` | What the advertisement says about authentication (`true` by default) and about the management API (`false` by default). They change nothing else. |
 
 ## access
 
@@ -234,6 +239,7 @@ The count belongs to the entry, not to the value of the key: a new `key` or anot
 | `allowed-hosts` | The host names management answers to and the other web sites that may call it, as a list of `name` or `name:port`; empty by default. IP addresses and `localhost` always work. Add the name when you open the dashboard or call the Management API through a domain, a machine name or a reverse proxy, and add a panel's host when it runs on another site and sends the key. For example, `[router.example, "panel.example:8443"]`. An entry without a port covers every port. Browsers leave out ports 80 and 443, so `name:443` also matches `https://name`, `name:80` matches `http://name`, and either matches a request for `name`. International names use their `xn--` form. There are no wildcards. Behind a proxy in `server.trusted-proxies`, the names in both `Host` and `X-Forwarded-Host` need an entry. Any other request gets 403 before its key is read and does not count towards the ban. Changes apply to the next request. |
 | `passkey-origin` | The address at which passkeys sign in to the dashboard, as the browser shows it: `https://` with a host name, and the port unless it is 443, such as `https://router.example`. Empty, the default, turns passkeys off. `http://localhost`, with or without a port, also works, for this computer only. An IP address is refused, because browsers accept no passkey for one. A name other than `localhost` also needs an entry in `allowed-hosts`. A passkey works only at the host name it was made for: another name here needs new passkeys. See [signing in with a passkey](GETTING-STARTED.md#sign-in-with-a-passkey). |
 | `disable-control-panel` | `true` stops serving the dashboard at `/management.html`; the Management API keeps working. |
+| `base-url` | The server address the terminal UI connects to when `--management-base-url` is not given. When unset, it is `http://127.0.0.1:` and the configured port. |
 
 ## oauth
 
@@ -242,10 +248,24 @@ The count belongs to the entry, not to the value of the key: a new `key` or anot
 | `providers.codex.signin-with-chatgpt-identifier` | The agent name sent when binding Sign in with ChatGPT tokens to a Codex credential (`POST /admin/v0/sign-ins/siwc`); the value is `CLIProxyAPI` when empty. It is also the User-Agent prefix of the requests sent with a SIWC credential. |
 | `providers.aistudio.relay-keys` | The keys that may register an AI Studio browser relay at `/v1/ws`, sent like a client key (`Authorization: Bearer <key>`, `x-api-key`, `x-goog-api-key`, `?key=` or `?auth_token=`). Client keys from `access.api-keys` do not register a relay. When this list is empty or unset, or `access.api-keys` is empty, every registration is refused with 403. A registered browser serves requests for every client. Changing the list, or removing the last client key, ends every connected relay session; browsers then register again with a listed key. Ordinary admin reads and exports mask the keys. |
 | `providers.codex.chatgpt-keep-alive` | `false` by default. `true` keeps up to 2 idle connections to `chatgpt.com` per proxy for 90 seconds, so Codex HTTP requests skip the TCP and TLS handshake. When off, every Codex request opens its own connection. A published change applies from the next request, without a restart. |
+| `providers.codex.header-defaults.user-agent`, `.beta-features` | For Codex sign-ins: the User-Agent cooker sends, and the beta features it sends when the client names none. |
+| `providers.codex.live-media-relay.enabled` | `false` by default. `true` makes cooker relay the media of Codex live calls itself. The settings below are checked only when it is `true`. |
+| `providers.codex.live-media-relay.max-sessions` | Calls relayed at once, 32 when unset or `0`. |
+| `providers.codex.live-media-relay.public-ip` | The IP address the relay announces. |
+| `providers.codex.live-media-relay.udp-port-min`, `.udp-port-max` | The UDP port range. Set both or neither; the range needs two ports per session. |
+| `providers.codex.live-media-relay.disable-private-remote-ips` | `true` ignores the private addresses in the client's offer. It does not block every private peer: an address learned from the peer's own packets during the call is not filtered. |
+| `providers.codex.live-media-relay.ice-servers[]` | STUN and TURN servers: `urls`, `username` and `credential`. |
+| `providers.antigravity.antigravity-credits` | `false` by default. `true` retries a Claude model request that failed on quota with the account's Google One AI credits. |
+| `providers.antigravity.connection-pool.enabled` | `false` by default. `true` keeps idle upstream connections. |
+| `providers.antigravity.connection-pool.idle-conn-timeout`, `.max-idle-conns-per-host` | How long (30s by default, at most 210s) and how many (2 by default, at most 100) idle connections are kept. |
+| `providers.antigravity.signature-cache-enabled`, `.signature-bypass-strict` | Thinking signature handling: the cache is on by default, and the strict check of bypassed signatures is off by default. |
+| `providers.antigravity.sensitive-words`, `providers.devin.sensitive-words` | Words to obfuscate in requests to that provider. |
+| `auth-auto-refresh-workers` | How many accounts' tokens are refreshed in the background at once, 16 when unset or not positive. |
+| `model-alias`, `excluded-models`, `request-scoped-errors` | [Models of account sign-ins](PROVIDERS.md#models-of-account-sign-ins). |
 
 The private `<canonical-db-path>.credentials` directory is a materialized credential cache and refresh-lock domain. It is not a supported edit or import source, and it is not an independent durable authority. Do not edit or share it: credential state loads from SQLite, and cache edits are not imported. Before a provider writer merges existing settings, the affected files are restored from SQLite under the storage transaction; writes, token refreshes and startup can replace cache bytes. The server does not watch files or poll the database. Configuration and credential changes take effect when the owning service commits them, from the dashboard, the management API or a `--management-base-url` command; an offline command cannot write a database that a running service owns. The service loads the database once at startup and opens SQLite again only to save a commit. Keep the directory private, alongside SQLite. Credential tables are excluded from config export, history and restore; only a full database backup includes them.
 
-Deleting a credential while its token refresh is in flight can return `409` (`credential refresh in progress; retry deletion`); retry after the refresh finishes. A conflict leaves the durable credential intact. Delete-all acquires the required credential locks and deletes in one SQLite transaction rather than a best-effort series of file removals; missing cache files do not prevent deletion.
+Deleting a credential while its token refresh is in flight can return `409` (`credential refresh in progress; retry deletion`); retry after the refresh finishes. A conflict leaves the durable credential intact.
 
 ## upstream
 
@@ -268,44 +288,7 @@ A retired socket's disconnect notification cannot overtake the next attempt's re
 
 ## api-keys
 
-Provider API keys, as opposed to account sign-ins, are grouped by provider under `api-keys`: `claude`, `codex`, `gemini`, `vertex`, `xai` and `openai-compatibility` for any service that speaks the OpenAI API. The dashboard's Accounts page edits them. An OpenAI-compatible service, for example:
-
-```yaml
-api-keys:
-  openai-compatibility:
-    - name: openrouter
-      base-url: "https://openrouter.ai/api/v1"
-      keys:
-        - api-key: "sk-or-..."
-      models:
-        - name: "moonshotai/kimi-k2"
-          alias: "kimi-k2"
-```
-
-Every provider takes its keys as a `keys` list, also for a single key. An `api-key` written directly in the entry is refused with `keys must be a list`. For Claude and Gemini, for example:
-
-```yaml
-api-keys:
-  claude:
-    - keys:
-        - api-key: "sk-ant-..."
-  gemini:
-    - keys:
-        - api-key: "AIza..."
-```
-
-`base-url`, `models` and the other settings that the keys share belong in the entry, beside `keys`.
-
-`disabled: true` on an entry of any provider switches it off: its keys serve no new request, and a model that only they served leaves the model list. Requests already running finish.
-
-The Interactions API (`/v1beta/interactions`) is not available yet and answers 501, so `interactions: true` on a `vertex` key, and `"interactions"` or `"native_interactions"` in a Vertex service-account file, have no effect.
-
-Vertex partner and open models (MaaS) are named `<publisher>/<model>`, such as `deepseek-ai/deepseek-v4.1-flash-maas`, or `publishers/<publisher>/models/<model>`. They go to Vertex's OpenAI-compatible `endpoints/openapi` route as Chat Completions requests, for every client format; the upstream model is `<publisher>/<model>`. Two setups reach the route:
-
-- A `vertex` API-key entry whose `models` list names a partner model, with a third-party relay `base-url`. The request goes to `<base-url>/v1/endpoints/openapi/chat/completions` with `Authorization: Bearer <key>`. A base that already names a version segment (`/v1/`, `/v1beta1/` or a last segment such as `v1`) gets only `/endpoints/openapi` appended. A base that already ends in `/endpoints/openapi` is used as given. A base that names `projects/<project>/locations/<location>` gets `/endpoints/openapi` appended, and a base that contains `/publishers/` is cut there before `/endpoints/openapi` is appended. On Google's own hosts (no `base-url`, or an `aiplatform.googleapis.com` one) the key is not sent and the route answers 400, because those hosts need a service account. A `base-url` that Go's URL parser rejects, such as one with a percent-escaped host like `https://%61iplatform.googleapis.com`, answers 500 without sending a request. The same happens for a `base-url` that Go parses without a host, such as `https:relay.example` or `https:///v1`, or without an `http` or `https` scheme, such as `relay.example`. The same applies to a service account's `base_url`, after its token exchange.
-- A Vertex service-account file with `"openapi": true`, which sends the catalog's Gemini models as `google/<model>`; Imagen models are excepted, and `"openapi": false` turns the route off. It calls `https://<location>-aiplatform.googleapis.com/v1/projects/<project>/locations/<location>/endpoints/openapi/chat/completions` (`global` uses `aiplatform.googleapis.com`) with a fresh access token; a file's `openapi_location` overrides the location. A file `base_url` takes the place of that scheme and host and may carry a path: the version segment and the project route are appended to it under the same rules as above. Any Vertex auth file (not only a service-account one, and whatever its `openapi` setting) lists, besides the Vertex catalog, the models named in its `openapi_models` (a list, or a comma-separated string) or `models` (names, or `{name, alias}` entries), and the targets of the `oauth.model-alias.vertex` aliases. A listed partner model takes the `endpoints/openapi` route unless the file sets `"openapi": false`, in which case it goes to the native `generateContent` route. As with every OAuth alias, an alias without `fork: true` replaces its target in the model list, so clients select the model by the alias name.
-
-A `models` entry with an `alias` sets a per-file model alias in any auth file, the same way `model_aliases` does. `models` takes precedence when both are present.
+Provider API keys, as opposed to account sign-ins. [Providers and models](PROVIDERS.md#api-keys) describes the entries, their fields and Vertex partner models. It also covers [account model aliases and exclusions](PROVIDERS.md#models-of-account-sign-ins), [error rules](PROVIDERS.md#error-rules) and [payload rules](PROVIDERS.md#payload-rules).
 
 ## routing
 
@@ -316,6 +299,8 @@ How the server picks an account for each request. [MULTI-ACCOUNT.md](MULTI-ACCOU
 | `strategy` | One of `random` (the default when unset), `round-robin`, `fill-first`, `weighted-round-robin` or `soonest-reset`. cooker refuses a config with any other word. [Routing strategies](MULTI-ACCOUNT.md#routing-strategies) explains each strategy. |
 | `session-affinity` | `true`, the default when unset, keeps a conversation on the account that served its first request. |
 | `session-affinity-ttl` | How long a conversation stays bound to its account, `"1h"` by default. cooker keeps at most 65,536 of these bindings; beyond that the oldest are dropped before their time. |
+| `session-affinity-subagents` | `true`, the default, applies session affinity to subagent requests too. |
+| `force-model-prefix` | `false` by default. `true` lists a model of an account or entry with a `prefix` only as `<prefix>/<model>`. |
 | `retry.request-retry` | Extra rounds over the accounts after a failed attempt, `0` by default. |
 | `retry.max-retry-credentials` | The maximum number of accounts tried per round; `0` means all of them. |
 | `retry.max-retry-interval` | The longest wait, in seconds, for an account to leave cooldown before a retry; `0` means no wait. |
@@ -346,30 +331,6 @@ routing:
 
 `X-Ck-Routed-Provider` names the serving credential's selector. cooker sends it only when `routing.providers` sets `exclude` or `order`, or when a model router served the request.
 
-### Optional preset: fail over only on 429
-
-This commented preset keeps 429 cooldown and failover for Claude and Codex OAuth accounts. For the listed non-429 statuses it stops ordinary failover after a failed attempt without adding a cooldown. Credential-preparation failures can still cause another attempt. Unlisted statuses keep normal handling. The preset applies only to OAuth accounts and leaves plan limits and provider checks unchanged. A credential's own `request_scoped_errors` rules take precedence.
-
-Uncomment the block to use it. `(?s).*` matches any body, including an empty one. Rules need a body matcher; status alone does not match.
-
-```yaml
-# oauth:
-#   request-scoped-errors:
-#     claude: &plan-limits-only
-#       - {status: 429, match-regexr: ["(?s).*"], action: continue-and-cooldown}
-#       - {status: 400, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 401, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 402, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 403, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 404, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 408, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 500, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 502, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 503, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 504, match-regexr: ["(?s).*"], action: stop}
-#     codex: *plan-limits-only
-```
-
 ## load-balancers
 
 A `load-balancers` entry has a `name`, which clients send as the model, and `targets`, each `<provider>/<model>` or `<provider>/*` (the model called `name`). The provider is an `openai-compatibility` entry that lists that model. Targets are tried as tiers from left to right and accounts within a tier are picked at random. The route stays sticky even with `session-affinity: false`. A `name` has no `/` or thinking suffix and cannot equal a `model-routers` name, and a provider appears in one tier only.
@@ -390,6 +351,8 @@ The history behind `previous_response_id` is held in process memory and expires 
 | Setting | What it does |
 |---|---|
 | `proxy-url` | An outbound proxy for every upstream request, such as `socks5://127.0.0.1:1080` or `http://proxy:3128`. The value is empty, `direct`, `none`, or an `http`, `https`, `socks5` or `socks5h` URL with a host; anything else is refused. A single account can use its own proxy instead; see [per-account proxies](MULTI-ACCOUNT.md#per-account-proxies-and-request-shaping). |
+| `passthrough-headers` | `false` by default. `true` passes upstream response headers to the client. Left out are the headers cooker sets itself, `Set-Cookie`, `Content-Encoding`, hop-by-hop headers and those that `Connection` names, and the headers of other AI gateways (`X-LiteLLM-*`, `Helicone-*`, `X-Portkey-*`, `CF-AIG-*`, `X-Kong-*`, `X-BT-*`). |
+| `payload` | [Rules that change fields of a request](PROVIDERS.md#payload-rules). |
 | `tls-handshake-timeout-seconds` | The seconds a new connection to `api.anthropic.com` (Claude) or `chatgpt.com` (Codex) may take to become ready. A server that accepts the connection but never answers the TLS handshake then fails the attempt, and request retry can engage. The default `0` waits indefinitely. The setting never limits a request once connected. In cooker it also covers the DNS lookup, the TCP connect and a proxy's CONNECT, which Go leaves unbounded. |
 | `upstream-timeouts.header-seconds` | Seconds one upstream attempt may wait for the response headers, counted from the attempt's start; default 600. A non-streaming answer arrives with its headers, so this also bounds a whole non-streaming generation; Anthropic directs requests expected to run past 10 minutes to streaming. |
 | `upstream-timeouts.idle-seconds` | Seconds an upstream response body may go without sending a chunk; default 300, Codex CLI's own stream idle timeout. A reasoning model that streams nothing while it thinks must answer within it. |
@@ -404,9 +367,12 @@ Claude accounts ignore `HTTPS_PROXY` and `HTTP_PROXY`; without an explicit proxy
 | Setting | What it does |
 |---|---|
 | `logs.logging-to-file` | `true` writes the log to `main.log` in a `logs` directory, rotated, instead of standard output. |
+| `logs.debug` | `false` by default. `true` sets the log level to debug. |
 | `logs.logs-max-total-size-mb` | The maximum disk space that the log files may use. |
 | `logs.request-log` | `true` records content-free request observations: routes, statuses and outcomes, never header values or bodies. It covers only some routes, needs the [observation directory](INSTALL.md#request-observations) and records nothing while `server.commercial-mode` is `true`. Stored records are bounded by `logs-max-total-size-mb` (32 MB when unset). The full per-request body log is not available yet. |
 | `logs.error-logs-max-files` | While `logs.request-log` is off, each failed inference request writes one `error-*.log` file to the log directory: time, request ID, method, route, status, elapsed time and, for each attempt, the provider, account, model, upstream status and error class. It never contains request or response text. This many of the newest files are kept, 10 by default or for a negative value; `0` writes none. `server.commercial-mode: true` also writes none. |
+| `usage.usage-statistics-enabled` | `false` by default. `true` queues a usage record for each request, for the [usage routes](API.md#usage). Nothing is queued while management is disabled, that is, without a management key. |
+| `usage.redis-usage-queue-retention-seconds` | How long a queued record is kept: 60 when unset, at most 3600. |
 | `usage.claude-cache-telemetry` | `false` by default. `true`, with `usage.usage-statistics-enabled: true` and management enabled, adds content-free Claude cache observations (`claude_cache`) to the usage queue records. Large request bodies add parsing and hashing work before the upstream send. A collector that does not know the field may drop it silently: after enabling it, check in the collector's own output that `claude_cache` arrives, with the existing traffic and without synthetic requests to a live login. |
 | `pprof.enable` | `false` by default. `true` starts a separate plain-HTTP debug listener, without API keys, management authentication or TLS. It accepts only loopback clients that address the listener's own numeric address, and refuses cross-origin browser requests. Keep the address on loopback; profiling consumes CPU. Changes apply without a restart. |
 | `pprof.addr` | The debug listener address, `"127.0.0.1:8316"` by default; an empty or whitespace-only value also uses it. Changes move the listener without a restart. A bind failure is logged without stopping the main server; another config publication retries it. |
@@ -450,6 +416,36 @@ Every matching entry applies in file order, and a later one replaces an earlier 
 
 A limit the client sends is never changed, and token counts need none. A config change applies from the next request. A zero, negative or non-numeric value, or an empty `match`, refuses the config; a fractional number is truncated, as for every integer setting.
 
+## client
+
+| Setting | What it does |
+|---|---|
+| `codex.optimize-multi-agent-v2` | `false` by default. `true` adapts the multi-agent messages and tools of official Codex clients, so that other providers' models can serve them. |
+| `codex.enable-apply-patch` | `false` by default. `true` offers the `apply_patch` tool in the Codex model catalog for models whose providers all support it. |
+
+## multimedia
+
+| Setting | What it does |
+|---|---|
+| `disable-image-generation` | `false` by default. `true` removes the image generation tool from requests and switches the image routes off. `chat` removes the tool from requests other than the image routes'. `passthrough` neither adds nor removes it. |
+| `gpt-image-2-base-model` | The `gpt-` model that runs image requests on a Codex sign-in, `gpt-5.4-mini` when unset. |
+
+## metadata
+
+`metadata` says where model lists take the facts that the model catalog lacks, such as context length and modalities.
+
+```yaml
+metadata:
+  chain: ["@self", "models.dev/@creator/api_key"]
+  models:
+    - match: "nim/**"
+      chain: ["models.dev/nvidia/api_key", "@self"]
+    - match: "**/gpt-image-*"
+      overrides: {output_modalities: [image]}
+```
+
+`chain` lists the sources in order; when it is absent cooker uses its own list, and `[]` turns the fallback off. A `models` rule matches the model name that clients see, with the glob of `model-catalog`. Its `chain` replaces the chain, where `@default` stands for the top-level one, and its `overrides` is an RFC 7396 patch of the listed fields.
+
 ## worker-threads
 
 `worker-threads: 4` at the top level sets the number of threads that serve requests. Without it, cooker uses the smaller of the CPU count and two. Each extra thread can keep its own pool of freed memory, so more threads mean a larger resident size. The `TOKIO_WORKER_THREADS` environment variable overrides the setting.
@@ -472,6 +468,7 @@ A model router is a model name, such as `smart`, that picks the model and effort
 ```yaml
 artificial-analysis:
   api-key: aa-...            # without one, nothing is fetched
+  url: https://...           # optional: another address for the benchmark data
   cache-file: /var/lib/cooker/artificial-analysis.json   # optional: survives restarts
 
 api-keys:
@@ -519,6 +516,10 @@ cooker has no plugin interface: the plugin API carried over from the Go gateway 
 ## Environment
 
 - `CK_MANAGEMENT_PASSWORD`: the management key, instead of `management.secret-key`.
+- `CK_MANAGEMENT_KEY`: the key that [online commands](#config-commands) send to a running server.
+- `CK_NO_UPDATE_CHECK`: `1` switches off the [latest version check](API.md#models-and-server-version).
+- `CK_WRITABLE_PATH`: where mDNS discovery keeps its instance ID, instead of the user's configuration directory.
+- `CK_DEPLOY`: `cloud` accepts a missing or blank first-import file. While the stored configuration is empty or names no `server.port`, the process waits and does not serve.
 - `TOKIO_WORKER_THREADS`: the number of request threads, instead of `worker-threads`.
 - `RUST_LOG`: overrides the log level, for example `RUST_LOG=debug`.
 - A `.env` file in the working directory is loaded at start, as in CLIProxyAPI.

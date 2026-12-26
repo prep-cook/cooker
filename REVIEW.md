@@ -10,7 +10,7 @@ Apply root Rule priority. Hard limits and money/login invariants outrank structu
 
 - Review read-only; do not edit, commit, rebase or push the branch.
 - Record target base, branch head and merge-base SHAs. Review the fixed `base...head` diff, not moving branch tips.
-- Read root and applicable directory rules plus `REQUIREMENTS.md`, then the change plan/brief, then recorded owner rulings. A ruled behaviour is not a finding.
+- Read root and applicable directory rules plus `REQUIREMENTS.md`, then the change plan/brief, then `docs/DECISIONS.md`. A decided behaviour is not a finding.
 - Finish your own pass before reading other reviews, bot comments or PR discussion. Then check missed findings, deduplicate and identify their sources.
 - Use the independent/fresh-context reviewer required by root Model usage.
 

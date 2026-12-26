@@ -9,7 +9,7 @@ cooker is an efficient AI gateway. Its focus is request routing and credential s
 
 Within a level, the more specific rule wins, then the newer owner statement.
 The owners are Zakkaus, xz-dev, Glassyiris and JohnsonRan. Any one is an owner for rulings and production-step approval. Publishing a release or replacing Core's running proxy additionally requires Vayun's explicit approval.
-Record each owner ruling with its date and quote under "Settled" in `docs/OPEN-QUESTIONS.md`; a ruling that grants an exception also gets a row in `REQUIREMENTS.md`, "Exceptions".
+Record each owner ruling that governs code in `docs/DECISIONS.md` as rule, reason and place, unless the code or another document already says it. A ruling that grants an exception gets a row in `REQUIREMENTS.md`, "Exceptions", instead. Write no quotes, names or history in either.
 
 1. Hard limits: the Secrets rules below; explicit approval from an owner for each production step; no live-upstream test traffic without approval from an owner; no bypassing signing, review or gates. A flaky-test quarantine needs an owner and a date.
 2. An owner's explicit instruction for the current task.
@@ -18,7 +18,7 @@ Record each owner ruling with its date and quote under "Settled" in `docs/OPEN-Q
 5. Shared skills, templates and tool defaults.
 
 Weigh competing goals in order: correctness and security of money and login; stored-data integrity; agreed schedule; smallest change; consistency; polish.
-A higher goal permits only the smallest change that meets it. Record unresolved conflicts in `docs/OPEN-QUESTIONS.md` and ask an owner.
+A higher goal permits only the smallest change that meets it. Record unresolved conflicts in `docs/DECISIONS.md`, "Open", and ask an owner.
 
 ## Where the rules live
 
@@ -28,6 +28,7 @@ A higher goal permits only the smallest change that meets it. Record unresolved 
 | [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) | everyone | branch use, code boundaries, behaviour that must be kept, verification |
 | `.github/AGENTS.md` | CI authors; name it in briefs for gate scripts outside `.github/` | tiers and gate rules |
 | `crates/AGENTS.md` | backend authors; also name it in harness, benchmark and backend deployment briefs | workspace boundaries, APIs, state, security, operations |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | everyone | decisions that govern the code, with their reasons, and open questions |
 | `REVIEW.md` | reviewers; name it in every review brief | review method and report |
 | `REQUIREMENTS.md` | everyone | numbers, gates, exceptions, dated enforcement gaps |
 
@@ -62,6 +63,7 @@ Write each rule once. Put mechanically checkable rules in gates; reserve judgmen
 
 `Cargo.toml` lists current workspace members and dependencies. `crates/AGENTS.md` defines their responsibility boundaries.
 The dashboard is a separate repository, `prep-cook/gnocchi`; `dashboard.lock` pins the package a build embeds. `bench/stream/` is a separate workspace for the stream gate.
+Read [`docs/STATE-AND-CONCURRENCY.md`](docs/STATE-AND-CONCURRENCY.md) before you change state, locking or shutdown.
 
 ## General (every change)
 
@@ -82,7 +84,7 @@ Classify by what can break, not by file type. Take the higher class when uncerta
 - Make a real improvement with the smallest coherent change: no over-engineering, over-fixing or shortcuts.
 - Fix where the paths converge, not where the failure first appeared: a guard on one loader leaves siblings failing open.
 - Before release, fix a Low only when it is reachable, causes concrete harm (money lands wrong, a secret reaches storage or logs, or one mistyped command can damage production), and has a small fix.
-- Record set-aside findings and options in `docs/DEFERRED-OPTIONS.md` with source, reason and reconsideration trigger. Record unresolved decisions in `docs/OPEN-QUESTIONS.md`. An owner decides deferred options after release.
+- Record unresolved decisions, set-aside findings and options in `docs/DECISIONS.md`, "Open", with source, reason and reconsideration trigger. An owner decides deferred options after release.
 
 ### When unsure
 

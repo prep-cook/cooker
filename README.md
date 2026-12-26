@@ -25,10 +25,12 @@ cooker receives requests from coding tools and SDKs, picks an account or API key
 
 - **Clients:** the OpenAI, Anthropic and Gemini protocols, for tools such as Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor and Zed. See [client setup](docs/CLIENTS.md).
 - **Accounts:** sign in to Claude, Codex, Antigravity, Kimi, xAI, Devin or Meta, or add Vertex AI.
-- **API keys:** Claude, Codex, Gemini, Vertex AI, xAI and OpenAI-compatible services.
+- **API keys:** Claude, Codex, Gemini, Vertex AI, xAI, Meta and OpenAI-compatible services.
+- **Client keys:** an expiry, a token limit and an off switch for each key. See [limits of a client key](docs/CONFIGURATION.md#limits-of-a-client-key).
 - **Routing:** five strategies, session affinity, and a cooldown for accounts that reach a limit. See [several accounts](docs/MULTI-ACCOUNT.md).
 - **Models:** aliases, excluded models, and rules that change fields of a request.
 - **Management:** the gnocchi dashboard and a [management API](docs/API.md) under `/admin/v0`.
+- **Passkeys:** sign in to the dashboard with a fingerprint, a face or a device PIN. See [signing in with a passkey](docs/GETTING-STARTED.md#sign-in-with-a-passkey).
 
 ## Install
 
