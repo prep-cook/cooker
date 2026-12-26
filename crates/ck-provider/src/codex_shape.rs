@@ -8,6 +8,7 @@ use crate::json as gj;
 use gjson::Kind;
 use http::HeaderMap;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 use crate::codex_json::{delete, set_bool_if_different, set_raw, set_str, set_str_if_different};
 use crate::codex_replay;
@@ -19,7 +20,7 @@ use crate::codex_request::{
 
 /// What the Codex body rules read besides the body they shape. The old execution path takes
 /// it from an `ExecRequest`; the executor (`codex_exec`) from its attempt and request handle,
-/// with its own encoded upload as `payload`, since no executor reads client body bytes.
+/// with the facts of its own encoded upload, since no executor reads client body bytes.
 pub(crate) struct Inbound<'a> {
     /// Upstream model, thinking suffix included.
     pub model: &'a str,
@@ -27,9 +28,7 @@ pub(crate) struct Inbound<'a> {
     pub requested_model: &'a str,
     pub source: Format,
     pub response: Format,
-    /// The body the client-side checks read (lite marker, explicit instructions, prompt
-    /// cache keys): the client body on the old path, the upload on the executor's.
-    pub payload: &'a [u8],
+    pub client_body: ClientBody<'a>,
     pub headers: &'a HeaderMap,
     pub request_path: &'a str,
     pub resolved: Option<&'a crate::exec::ResolvedModel>,
@@ -45,7 +44,7 @@ impl<'a> Inbound<'a> {
             requested_model: &req.requested_model,
             source: req.source_format,
             response: req.response_format,
-            payload: &req.body,
+            client_body: ClientBody::Whole(&req.body),
             headers: &req.headers,
             request_path: &req.request_path,
             resolved: req.resolved_model.as_ref(),
@@ -58,9 +57,74 @@ impl<'a> Inbound<'a> {
     /// `helps.IsNativeCodexRequest`.
     pub(crate) fn native(&self) -> bool {
         let codexish = |f: Format| matches!(f, Format::Codex | Format::OpenAIResponse);
-        codexish(self.source)
-            && codexish(self.response)
-            && is_lite(&String::from_utf8_lossy(self.payload), self.headers)
+        codexish(self.source) && codexish(self.response) && self.lite()
+    }
+
+    /// The Responses Lite marker, in the request headers or the client-side body.
+    fn lite(&self) -> bool {
+        match self.client_body {
+            ClientBody::Whole(body) => is_lite(&String::from_utf8_lossy(body), self.headers),
+            ClientBody::Read(facts) => facts.lite,
+        }
+    }
+
+    /// [`explicit_instructions`] of the client-side body.
+    pub(crate) fn explicit_instructions(&self) -> bool {
+        match self.client_body {
+            ClientBody::Whole(body) => explicit_instructions(body),
+            ClientBody::Read(facts) => facts.explicit_instructions,
+        }
+    }
+
+    fn prompt_cache_key(&self) -> Option<String> {
+        match self.client_body {
+            ClientBody::Whole(body) => {
+                let body = String::from_utf8_lossy(body);
+                let key = gjson::get(&body, "prompt_cache_key");
+                key.exists().then(|| key.str().to_owned())
+            }
+            ClientBody::Read(facts) => facts.prompt_cache_key.clone(),
+        }
+    }
+
+    /// The Claude Code agent a Claude client's request belongs to.
+    fn claude_session(&self) -> Option<String> {
+        if self.source != Format::Claude {
+            return None;
+        }
+        match self.client_body {
+            ClientBody::Whole(body) => crate::replay::claude_code_session(body, self.headers),
+            ClientBody::Read(facts) => facts.claude_session.clone(),
+        }
+    }
+}
+
+/// The client-side body the checks read: the body itself on the old path; on the
+/// executor's, the facts taken from its upload, whose buffer the shaping then takes.
+#[derive(Clone, Copy)]
+pub(crate) enum ClientBody<'a> {
+    Whole(&'a [u8]),
+    Read(&'a ClientFacts),
+}
+
+/// What the checks ask of the client-side body.
+#[derive(Default)]
+pub(crate) struct ClientFacts {
+    lite: bool,
+    explicit_instructions: bool,
+    prompt_cache_key: Option<String>,
+    claude_session: Option<String>,
+}
+
+impl ClientFacts {
+    /// Every fact of `inbound`'s body, read while it is still whole.
+    pub(crate) fn read(inbound: &Inbound<'_>) -> Self {
+        Self {
+            lite: inbound.lite(),
+            explicit_instructions: inbound.explicit_instructions(),
+            prompt_cache_key: inbound.prompt_cache_key(),
+            claude_session: inbound.claude_session(),
+        }
     }
 }
 
@@ -89,7 +153,7 @@ pub(crate) fn shape_body(
     if view.siwc {
         // WebSocket turns get theirs after the prompt cache key ([`siwc_request_body`]).
         if call != Call::Websocket {
-            let explicit = explicit_instructions(inbound.payload);
+            let explicit = inbound.explicit_instructions();
             let keep_effort = crate::thinking::has_thinking_suffix(inbound.model);
             body = siwc_body(body, call, explicit, keep_effort);
         }
@@ -122,7 +186,7 @@ pub(crate) fn shape_body(
     }
     let (body, optimized) = crate::codex_client::optimize_for_auth(
         headers,
-        body.as_bytes(),
+        body.into_bytes(),
         &settings.client,
         is_compat,
         crate::codex_client::tools_prepared(inbound.request_path),
@@ -155,54 +219,68 @@ const MIN_OUTPUT_TOKENS: i64 = 16;
 
 /// The model and the per-call members: what each upstream call accepts.
 fn call_rules(mut body: String, call: Call, model: &str, drops_cap: bool) -> String {
-    const DROPPED: [&str; 4] = [
-        "previous_response_id",
-        "generate",
-        "prompt_cache_retention",
-        "safety_identifier",
-    ];
-    match call {
-        Call::NonStream | Call::Stream => {
-            if call == Call::NonStream {
-                body = set_bool_if_different(body, "stream", true);
-            }
-            for key in DROPPED {
-                body = delete(&body, key);
-            }
-            let delivery = gjson::get(&body, "stream_options.reasoning_summary_delivery");
-            let delivery = delivery
-                .exists()
-                .then(|| (delivery.kind(), delivery.str().to_owned(), delivery.json().to_owned()));
-            body = delete(&body, "stream_options");
-            if let Some((kind, text, raw)) = delivery {
-                // sjson.SetBytes with the decoded value: strings re-quote, scalars stay raw.
-                body = if kind == Kind::String {
-                    set_str(&body, "stream_options.reasoning_summary_delivery", &text)
-                } else {
-                    set_raw(&body, "stream_options.reasoning_summary_delivery", &raw)
-                };
-            }
-        }
-        Call::Websocket => {
-            body = set_bool_if_different(body, "stream", true);
-            body = delete(&body, "prompt_cache_retention");
-            body = delete(&body, "safety_identifier");
-        }
-        Call::Compact => {
-            body = delete(&body, "stream");
-        }
+    let dropped: &[&str] = match call {
+        Call::NonStream | Call::Stream => &[
+            "previous_response_id",
+            "generate",
+            "prompt_cache_retention",
+            "safety_identifier",
+            "stream_options",
+        ],
+        Call::Websocket => &["prompt_cache_retention", "safety_identifier"],
+        Call::Compact => &["stream"],
+    };
+    if matches!(call, Call::NonStream | Call::Websocket) {
+        body = set_bool_if_different(body, "stream", true);
+    }
+    let present = members_present(&body, dropped);
+    // The one member of `stream_options` that stays.
+    let delivery = present.contains(&"stream_options").then(|| {
+        let delivery = gjson::get(&body, "stream_options.reasoning_summary_delivery");
+        delivery
+            .exists()
+            .then(|| (delivery.kind(), delivery.str().to_owned(), delivery.json().to_owned()))
+    });
+    for name in present {
+        body = delete(body, name);
+    }
+    if let Some((kind, text, raw)) = delivery.flatten() {
+        // sjson.SetBytes with the decoded value: strings re-quote, scalars stay raw.
+        body = if kind == Kind::String {
+            set_str(body, "stream_options.reasoning_summary_delivery", &text)
+        } else {
+            set_raw(body, "stream_options.reasoning_summary_delivery", &raw)
+        };
     }
     let cap = gjson::get(&body, "max_output_tokens");
     // A fractional cap does not parse and stays as sent, for the upstream to refuse.
     let small = |cap: i64| (1..MIN_OUTPUT_TOKENS).contains(&cap);
     if !drops_cap && cap.kind() == Kind::Number && cap.json().parse().is_ok_and(small) {
-        body = set_raw(&body, "max_output_tokens", &MIN_OUTPUT_TOKENS.to_string());
+        body = set_raw(body, "max_output_tokens", &MIN_OUTPUT_TOKENS.to_string());
     }
     // A stored prompt supplies its own model when the client omitted an override.
     if !model.is_empty() {
         body = set_str_if_different(body, "model", model);
     }
     body
+}
+
+/// The `names` that are members of the valid object `body`, in their order, from one walk
+/// of its keys, so that an absent one costs no lookup of its own.
+fn members_present<'n>(body: &str, names: &[&'n str]) -> Vec<&'n str> {
+    let mut found = vec![false; names.len()];
+    gj::object_members(body.as_bytes(), |key, escaped, _| {
+        let key: Cow<'_, [u8]> = if escaped { gj::unescape(key).into() } else { key.into() };
+        for (name, found) in names.iter().zip(&mut found) {
+            *found |= name.as_bytes() == &*key;
+        }
+        true
+    });
+    names
+        .iter()
+        .zip(found)
+        .filter_map(|(name, found)| found.then_some(*name))
+        .collect()
 }
 
 /// [`session_uuid`] over the execution and derived sessions.
@@ -214,9 +292,8 @@ pub(crate) fn sessions_uuid(execution: Option<&str>, derived: Option<&str>) -> O
 }
 
 /// `helps.ClaudeCodePromptCache`: one deterministic key per Claude Code agent and model.
-fn claude_code_prompt_cache(model: &str, payload: &[u8], headers: &HeaderMap) -> Option<String> {
+fn claude_code_prompt_cache(model: &str, scope: &str) -> Option<String> {
     let model = model.trim();
-    let scope = crate::replay::claude_code_session(payload, headers)?;
     (!model.is_empty()).then(|| {
         let identity = format!("cli-proxy-api:codex:claude-code\0{model}\0{scope}");
         uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, identity.as_bytes()).to_string()
@@ -230,18 +307,20 @@ pub(crate) fn prompt_cache_for(
     ws_session: Option<&str>,
     websocket: bool,
 ) -> (String, Option<String>) {
-    let original = String::from_utf8_lossy(inbound.payload);
-    let client_key = gjson::get(&original, "prompt_cache_key");
+    let client_key = inbound.prompt_cache_key();
     let mut id = match inbound.source {
         Format::Claude => {
             let mut model = gjson::get(&body, "model").str().trim().to_owned();
             if model.is_empty() {
                 model = base_model(inbound.model);
             }
-            claude_code_prompt_cache(&model, inbound.payload, inbound.headers).unwrap_or_default()
+            inbound
+                .claude_session()
+                .and_then(|scope| claude_code_prompt_cache(&model, &scope))
+                .unwrap_or_default()
         }
-        Format::OpenAIResponse if client_key.exists() => client_key.str().to_owned(),
-        Format::OpenAI if client_key.exists() && !websocket => client_key.str().trim().to_owned(),
+        Format::OpenAIResponse => client_key.unwrap_or_default(),
+        Format::OpenAI if !websocket => client_key.unwrap_or_default().trim().to_owned(),
         _ => String::new(),
     };
     if id.is_empty() {
@@ -343,7 +422,14 @@ pub(crate) fn replay_turn(scope: &codex_replay::Scope, items: impl Iterator<Item
 
 #[cfg(test)]
 mod tests {
-    use super::takes_audio_url;
+    use super::{Call, call_rules, takes_audio_url};
+
+    #[test]
+    fn a_dropped_member_goes_once_under_any_spelling() {
+        let body = r#"{"gener\u0061te":1,"a":2,"generate":3,"safety_identifier":"s"}"#;
+        let out = call_rules(body.to_owned(), Call::Stream, "", false);
+        assert_eq!(out, r#"{"a":2,"generate":3}"#);
+    }
 
     #[test]
     fn the_chatgpt_backend_takes_audio_urls_under_any_credential() {

@@ -1,12 +1,14 @@
 //! Codex tool schema normalization.
 use super::*;
+use std::borrow::Cow;
+
 /// `helps.NormalizeCodexToolSchemas` (codex_tool_schema.go): strip what strict upstream
 /// validators reject, then collapse large pure-`const` unions into `enum`. Only the Codex
 /// executors call it, so it lives here rather than in `crate::payload`.
 pub(crate) fn normalize_tool_schemas(body: String) -> String {
     let tools = gjson::get(&body, "tools");
     match normalize_tool_list(&tools) {
-        Some(updated) => set_raw(&body, "tools", &updated),
+        Some(updated) => set_raw(body, "tools", &updated),
         None => body,
     }
 }
@@ -49,7 +51,7 @@ fn normalize_tool(tool: &gjson::Value<'_>) -> Option<String> {
             }
             let stripped = strip_incompatible(params.json());
             let mut changed = stripped.is_some();
-            let mut raw = stripped.unwrap_or_else(|| params.json().to_owned());
+            let mut raw = stripped.map_or_else(|| Cow::Borrowed(params.json()), Cow::Owned);
             let params = gjson::parse(&raw);
             let mut updates = Vec::new();
             let properties = params.get("properties");
@@ -63,7 +65,7 @@ fn normalize_tool(tool: &gjson::Value<'_>) -> Option<String> {
             }
             for (name, updated) in updates {
                 let key = name.replace('\\', "\\\\").replace('.', "\\.").replace(':', "\\:");
-                raw = set_raw(&raw, &format!("properties.{key}"), &updated);
+                raw = set_raw(raw, &format!("properties.{key}"), &updated).into();
                 changed = true;
             }
             changed.then(|| set_raw(tool.json(), "parameters", &raw))
@@ -272,7 +274,7 @@ fn normalize_property(prop: &gjson::Value<'_>) -> Option<String> {
         return same.then(|| delete(prop.json(), name));
     }
     let with_enum = set_raw(prop.json(), "enum", &format!("[{}]", raws.join(",")));
-    Some(delete(&with_enum, name))
+    Some(delete(with_enum, name))
 }
 
 /// `canonicalJSONValueKey`: numbers compare as exact rationals (`1` == `1.0` == `1e0`).

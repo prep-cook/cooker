@@ -29,12 +29,14 @@ pub(super) fn prepare(req: &ExecRequest, cfg: &Config, stream: bool) -> Result<P
     let settings = crate::wire_codex_client::Settings::from_config(cfg);
     let translate = |body: &[u8]| {
         let mut body = crate::payload::normalize_codex_tool_integer_types(body, &req.headers);
-        if req.source_format == Format::OpenAIResponse {
-            body = crate::wire_codex_client::rewrite_orphan_delegation_input(
+        if req.source_format == Format::OpenAIResponse
+            && let Some(next) = crate::wire_codex_client::rewrite_orphan_delegation_input(
                 &req.headers,
                 &body,
                 settings.orphan_delegation,
-            );
+            )
+        {
+            body = next;
         }
         crate::xlate::meta::translate_request(
             req.source_format,

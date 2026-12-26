@@ -12,6 +12,8 @@
 //!   responses.
 //!
 //! Edits go through [`crate::json`], so untouched bytes stay as the client sent them.
+//! A rewrite returns the body only where it changes it, so the caller keeps its own
+//! otherwise.
 
 use ck_config::gostr::GoStr;
 use std::collections::{HashMap, HashSet};
@@ -66,14 +68,15 @@ impl Settings {
 
 /// Go's Responses handlers (`prepareCodexMultiAgentV2Tools`, then
 /// `prepareCodexOrphanDelegation`) on a request body before dispatch.
-pub fn prepare_responses_request(headers: &HeaderMap, payload: &[u8], settings: &Settings) -> Vec<u8> {
-    let (prepared, _) = prepare_tools(
+pub fn prepare_responses_request(headers: &HeaderMap, payload: &[u8], settings: &Settings) -> Option<Vec<u8>> {
+    let (tools, _) = prepare_tools(
         headers,
         payload,
         settings.optimize_multi_agent_v2,
         served_spawn_agent_models,
     );
-    rewrite_orphan_delegation_input(headers, &prepared, settings.orphan_delegation)
+    let current = tools.as_deref().unwrap_or(payload);
+    rewrite_orphan_delegation_input(headers, current, settings.orphan_delegation).or(tools)
 }
 
 /// `headerValueCaseInsensitive`: the first non-blank value, trimmed.
@@ -120,21 +123,26 @@ fn text(r: &Res<'_>) -> String {
     r.str().trim().to_owned()
 }
 
-fn edit(payload: &[u8], edits: impl FnOnce(&mut Vec<u8>) -> bool) -> Vec<u8> {
+/// `changes` applied in order to a copy of `payload`; `None`, without a copy, when there
+/// are none, and when one of them fails.
+fn edit<T>(payload: &[u8], changes: &[T], mut apply: impl FnMut(&mut Vec<u8>, &T) -> bool) -> Option<Vec<u8>> {
+    if changes.is_empty() {
+        return None;
+    }
     let mut out = payload.to_vec();
-    if edits(&mut out) { out } else { payload.to_vec() }
+    changes.iter().all(|change| apply(&mut out, change)).then_some(out)
 }
 
 // ---------------------------------------------------------------------- orphan delegation
 
 /// `RewriteCodexOrphanDelegationInput`.
-pub fn rewrite_orphan_delegation_input(headers: &HeaderMap, payload: &[u8], enabled: bool) -> Vec<u8> {
+pub fn rewrite_orphan_delegation_input(headers: &HeaderMap, payload: &[u8], enabled: bool) -> Option<Vec<u8>> {
     if !enabled || payload.is_empty() || !folds_to_ascii(&header(headers, "x-openai-subagent"), "collab_spawn") {
-        return payload.to_vec();
+        return None;
     }
     let input = gj::get(payload, "input");
     if !input.is_array() {
-        return payload.to_vec();
+        return None;
     }
     let items = input.array();
     let mut calls: HashMap<Vec<u8>, usize> = HashMap::new();
@@ -146,120 +154,114 @@ pub fn rewrite_orphan_delegation_input(headers: &HeaderMap, payload: &[u8], enab
             }
         }
     }
-    edit(payload, |out| {
-        for (index, item) in items.iter().enumerate() {
-            if *item.get("type").bytes() != *b"function_call_output" {
-                continue;
-            }
-            let id = item.get("call_id").bytes().into_owned();
-            if !crate::gostr::trim_space(&id).is_empty()
-                && let Some(count) = calls.get_mut(&id).filter(|c| **c > 0)
-            {
-                // Paired with a call in the same request: consumed and kept.
-                *count -= 1;
-                continue;
-            }
-            if *item.get("namespace").bytes() != *b"codex_app" {
-                continue;
-            }
-            let label = match &*item.get("name").bytes() {
-                b"create_thread" => "codex_app__create_thread",
-                b"send_message_to_thread" => "codex_app__send_message_to_thread",
-                _ => continue,
-            };
-            let output = item.get("output");
-            let mut message = format!("Tool output from {label}:\n").into_bytes();
-            if output.exists() {
-                if output.kind == Kind::String {
-                    message.extend_from_slice(&output.bytes());
-                } else {
-                    message.extend_from_slice(output.raw());
-                }
-            }
-            let mut user = br#"{"type":"message","role":"user","content":[{"type":"input_text","text":""}]}"#.to_vec();
-            gj::set_str(&mut user, "content.0.text", &message);
-            if !gj::set_raw(out, &format!("input.{index}"), &user) {
-                return false;
+    let mut messages = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if *item.get("type").bytes() != *b"function_call_output" {
+            continue;
+        }
+        let id = item.get("call_id").bytes().into_owned();
+        if !crate::gostr::trim_space(&id).is_empty()
+            && let Some(count) = calls.get_mut(&id).filter(|c| **c > 0)
+        {
+            // Paired with a call in the same request: consumed and kept.
+            *count -= 1;
+            continue;
+        }
+        if *item.get("namespace").bytes() != *b"codex_app" {
+            continue;
+        }
+        let label = match &*item.get("name").bytes() {
+            b"create_thread" => "codex_app__create_thread",
+            b"send_message_to_thread" => "codex_app__send_message_to_thread",
+            _ => continue,
+        };
+        let output = item.get("output");
+        let mut message = format!("Tool output from {label}:\n").into_bytes();
+        if output.exists() {
+            if output.kind == Kind::String {
+                message.extend_from_slice(&output.bytes());
+            } else {
+                message.extend_from_slice(output.raw());
             }
         }
-        true
-    })
+        let mut user = br#"{"type":"message","role":"user","content":[{"type":"input_text","text":""}]}"#.to_vec();
+        gj::set_str(&mut user, "content.0.text", &message);
+        messages.push((format!("input.{index}"), user));
+    }
+    edit(payload, &messages, |out, (path, user)| gj::set_raw(out, path, user))
 }
 
 // ------------------------------------------------------------------ multi-agent v2 input
 
 /// `RewriteCodexMultiAgentV2Input`: `agent_message` input as standard messages when the
 /// optimization is on for an official client; `compat` also strips non-standard fields.
-pub fn rewrite_multi_agent_v2_input(headers: &HeaderMap, payload: &[u8], settings: &Settings, compat: bool) -> Vec<u8> {
-    let optimize = compat || multi_agent_client(headers, settings.optimize_multi_agent_v2);
-    if !compat && !optimize {
-        return payload.to_vec();
+pub fn rewrite_multi_agent_v2_input(
+    headers: &HeaderMap,
+    payload: &[u8],
+    settings: &Settings,
+    compat: bool,
+) -> Option<Vec<u8>> {
+    if !compat && !multi_agent_client(headers, settings.optimize_multi_agent_v2) {
+        return None;
     }
-    let input = gj::get(payload, "input");
-    if !input.is_array() {
-        return payload.to_vec();
+    if !gj::get(payload, "input").is_array() {
+        return None;
     }
-    let start = if optimize {
-        rewrite_agent_message_content(payload)
-    } else {
-        payload.to_vec()
-    };
-    edit(&start, |out| {
-        for (index, item) in input.array().iter().enumerate() {
-            let path = format!("input.{index}");
-            if text(&item.get("type")) == "agent_message"
-                && optimize
-                && !(gj::set_str(out, &format!("{path}.role"), "user")
-                    && gj::set_str(out, &format!("{path}.type"), "message"))
-            {
-                return false;
-            }
-            if compat {
-                for field in ["author", "recipient", "internal_chat_message_metadata_passthrough"] {
-                    if item.get(field).exists() && !gj::delete(out, &format!("{path}.{field}")) {
-                        return false;
-                    }
+    let content = rewrite_agent_message_content(payload);
+    let start = content.as_deref().unwrap_or(payload);
+    // Each path with the string to set there, or `None` to delete it.
+    let mut changes: Vec<(String, Option<&str>)> = Vec::new();
+    for (index, item) in gj::get(start, "input").array().iter().enumerate() {
+        if text(&item.get("type")) == "agent_message" {
+            changes.push((format!("input.{index}.role"), Some("user")));
+            changes.push((format!("input.{index}.type"), Some("message")));
+        }
+        if compat {
+            for field in ["author", "recipient", "internal_chat_message_metadata_passthrough"] {
+                if item.get(field).exists() {
+                    changes.push((format!("input.{index}.{field}"), None));
                 }
             }
         }
-        true
-    })
+    }
+    let updated = edit(start, &changes, |out, (path, value)| match value {
+        Some(value) => gj::set_str(out, path, value),
+        None => gj::delete(out, path),
+    });
+    updated.or(content)
 }
 
 /// `rewriteCodexAgentMessageContent`: `encrypted_content` parts of `agent_message` input
 /// become `input_text`.
-fn rewrite_agent_message_content(payload: &[u8]) -> Vec<u8> {
+fn rewrite_agent_message_content(payload: &[u8]) -> Option<Vec<u8>> {
     let input = gj::get(payload, "input");
     if !input.is_array() {
-        return payload.to_vec();
+        return None;
     }
-    edit(payload, |out| {
-        for (index, item) in input.array().iter().enumerate() {
-            if text(&item.get("type")) != "agent_message" {
+    let mut parts = Vec::new();
+    for (index, item) in input.array().iter().enumerate() {
+        if text(&item.get("type")) != "agent_message" {
+            continue;
+        }
+        let content = item.get("content");
+        if !content.is_array() {
+            continue;
+        }
+        for (part_index, part) in content.array().iter().enumerate() {
+            if text(&part.get("type")) != "encrypted_content" {
                 continue;
             }
-            let content = item.get("content");
-            if !content.is_array() {
-                continue;
-            }
-            for (part_index, part) in content.array().iter().enumerate() {
-                if text(&part.get("type")) != "encrypted_content" {
-                    continue;
-                }
-                let encrypted = part.get("encrypted_content");
-                if encrypted.kind != Kind::String {
-                    continue;
-                }
+            let encrypted = part.get("encrypted_content");
+            if encrypted.kind == Kind::String {
                 let path = format!("input.{index}.content.{part_index}");
-                if !(gj::set_str(out, &format!("{path}.type"), "input_text")
-                    && gj::set_str(out, &format!("{path}.text"), encrypted.bytes())
-                    && gj::delete(out, &format!("{path}.encrypted_content")))
-                {
-                    return false;
-                }
+                parts.push((path, encrypted.bytes().into_owned()));
             }
         }
-        true
+    }
+    edit(payload, &parts, |out, (path, encrypted)| {
+        gj::set_str(out, &format!("{path}.type"), "input_text")
+            && gj::set_str(out, &format!("{path}.text"), encrypted)
+            && gj::delete(out, &format!("{path}.encrypted_content"))
     })
 }
 
@@ -319,98 +321,98 @@ pub fn has_namespace_conflict(payload: &[u8]) -> bool {
 }
 
 /// `removeCodexCollaborationMessageEncryption`.
-fn remove_message_encryption(payload: &[u8], paths: &[String]) -> Vec<u8> {
-    edit(payload, |out| {
-        for path in paths {
-            let encrypted = format!("{path}.parameters.properties.message.encrypted");
-            if gj::get(out, encrypted.as_str()).exists() && !gj::delete(out, &encrypted) {
-                return false;
-            }
-        }
-        true
-    })
+fn remove_message_encryption(payload: &[u8], paths: &[String]) -> Option<Vec<u8>> {
+    let encrypted: Vec<String> = paths
+        .iter()
+        .map(|path| format!("{path}.parameters.properties.message.encrypted"))
+        .filter(|path| gj::get(payload, path.as_str()).exists())
+        .collect();
+    edit(payload, &encrypted, gj::delete)
 }
 
 /// `PrepareCodexMultiAgentV2Tools`: strips `message.encrypted` from collaboration tools
 /// and lists the served models in `spawn_agent` descriptions. `models` builds that list
-/// (Markdown) only when a `spawn_agent` tool needs it. Returns whether the client is
-/// eligible.
+/// (Markdown) only when a `spawn_agent` tool needs it. Returns the body where it changes,
+/// and whether the client is eligible.
 pub fn prepare_tools(
     headers: &HeaderMap,
     payload: &[u8],
     enabled: bool,
     models: impl FnOnce() -> String,
-) -> (Vec<u8>, bool) {
+) -> (Option<Vec<u8>>, bool) {
     if !multi_agent_client(headers, enabled) {
-        return (payload.to_vec(), false);
+        return (None, false);
     }
     let spawn = tool_paths(payload, &["spawn_agent"]);
     let messages = tool_paths(payload, &MESSAGE_TOOLS);
     if spawn.is_empty() && messages.is_empty() {
-        return (payload.to_vec(), true);
+        return (None, true);
     }
     if has_namespace_conflict(payload) {
         return (remove_message_encryption(payload, &messages), true);
     }
     let list = if spawn.is_empty() { String::new() } else { models() };
-    let updated = edit(payload, |out| {
-        for path in &spawn {
-            let description_path = format!("{path}.description");
-            let description = gj::get(out, description_path.as_str());
-            if description.kind == Kind::String && !list.is_empty() {
-                let current = description.str().into_owned();
-                let rewritten = replace_spawn_agent_models(&current, &list);
-                if rewritten != current && !gj::set_str(out, &description_path, &rewritten) {
-                    return false;
-                }
+    let mut descriptions = Vec::new();
+    for path in &spawn {
+        let description_path = format!("{path}.description");
+        let description = gj::get(payload, description_path.as_str());
+        if description.kind == Kind::String && !list.is_empty() {
+            let current = description.str().into_owned();
+            let rewritten = replace_spawn_agent_models(&current, &list);
+            if rewritten != current {
+                descriptions.push((description_path, rewritten));
             }
         }
-        true
-    });
-    (remove_message_encryption(&updated, &messages), true)
+    }
+    let described = edit(payload, &descriptions, |out, (path, new)| gj::set_str(out, path, new));
+    let current = described.as_deref().unwrap_or(payload);
+    (remove_message_encryption(current, &messages).or(described), true)
 }
 
 /// `OptimizeCodexMultiAgentV2Request`: prepares the tools (unless the Responses boundary
 /// already did) and renames the `collaboration` namespace that holds `spawn_agent`.
-/// Returns whether the namespace was renamed, so responses must be restored.
+/// Returns the body where it changes, and whether the namespace was renamed, so responses
+/// must be restored.
 pub fn optimize_request(
     headers: &HeaderMap,
     payload: &[u8],
     settings: &Settings,
     tools_prepared: bool,
     models: impl FnOnce() -> String,
-) -> (Vec<u8>, bool) {
+) -> (Option<Vec<u8>>, bool) {
     if !multi_agent_client(headers, settings.optimize_multi_agent_v2) {
-        return (payload.to_vec(), false);
+        return (None, false);
     }
-    let mut updated = rewrite_agent_message_content(payload);
-    if tools_prepared {
-        updated = remove_message_encryption(&updated, &tool_paths(&updated, &MESSAGE_TOOLS));
+    let content = rewrite_agent_message_content(payload);
+    let current = content.as_deref().unwrap_or(payload);
+    let tools = if tools_prepared {
+        remove_message_encryption(current, &tool_paths(current, &MESSAGE_TOOLS))
     } else {
-        updated = prepare_tools(headers, &updated, settings.optimize_multi_agent_v2, models).0;
-    }
-    let spawn = tool_paths(&updated, &["spawn_agent"]);
-    if spawn.is_empty() || has_namespace_conflict(&updated) {
+        prepare_tools(headers, current, settings.optimize_multi_agent_v2, models).0
+    };
+    let updated = tools.or(content);
+    let current = updated.as_deref().unwrap_or(payload);
+    let spawn = tool_paths(current, &["spawn_agent"]);
+    if spawn.is_empty() || has_namespace_conflict(current) {
         return (updated, false);
     }
     // optimizeCodexCollaborationNamespace
-    let mut out = updated.clone();
-    let mut renamed = false;
-    for path in &spawn {
-        let Some(separator) = path.rfind(".tools.") else {
-            continue;
-        };
-        let namespace_path = &path[..separator];
-        let namespace = gj::get(&out, namespace_path);
-        if text(&namespace.get("type")) != "namespace" || text(&namespace.get("name")) != NAMESPACE {
-            continue;
-        }
-        if !gj::set_str(&mut out, &format!("{namespace_path}.name"), OPTIMIZED_NAMESPACE) {
-            return (updated, false);
-        }
-        renamed = true;
+    let namespaces: Vec<String> = spawn
+        .iter()
+        .filter_map(|path| {
+            let namespace_path = &path[..path.rfind(".tools.")?];
+            let namespace = gj::get(current, namespace_path);
+            (text(&namespace.get("type")) == "namespace" && text(&namespace.get("name")) == NAMESPACE)
+                .then(|| format!("{namespace_path}.name"))
+        })
+        .collect();
+    let renamed = edit(current, &namespaces, |out, path| {
+        gj::set_str(out, path, OPTIMIZED_NAMESPACE)
+    });
+    match renamed {
+        Some(renamed) => (Some(renamed), true),
+        None => (updated, false),
     }
-    (out, renamed)
 }
 
 /// `RestoreCodexMultiAgentV2Response`: the client's `collaboration` names back in an

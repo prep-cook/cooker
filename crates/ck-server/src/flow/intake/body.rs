@@ -38,7 +38,10 @@ pub(super) async fn read_input(
         use ck_provider::wire_codex_client::{Settings, prepare_responses_request};
         let settings = Settings::from_config(config);
         rt.wake_codex_catalog_for_responses(config, &call.headers);
-        Bytes::from(prepare_responses_request(&call.headers, &body, &settings))
+        match prepare_responses_request(&call.headers, &body, &settings) {
+            Some(prepared) => Bytes::from(prepared),
+            None => body,
+        }
     } else {
         body
     };
@@ -186,11 +189,8 @@ impl Entity {
 fn compact_body(headers: &HeaderMap, body: &Bytes, config: &Config) -> Result<Bytes, Box<Response>> {
     use ck_provider::wire_codex_client::{Settings, rewrite_orphan_delegation_input};
     let settings = Settings::from_config(config);
-    let mut body = Bytes::from(rewrite_orphan_delegation_input(
-        headers,
-        body,
-        settings.orphan_delegation,
-    ));
+    let mut body = rewrite_orphan_delegation_input(headers, body, settings.orphan_delegation)
+        .map_or_else(|| body.clone(), Bytes::from);
     match crate::inference::claude::peek(&body).get("stream") {
         Some(serde_json::Value::Bool(true)) => Err(Box::new(respond::error_detail(
             400,

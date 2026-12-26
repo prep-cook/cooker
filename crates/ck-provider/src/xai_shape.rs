@@ -171,7 +171,10 @@ pub(crate) fn shape(
         gj::delete(&mut body, key);
     }
     let settings = crate::wire_codex_client::Settings::from_config(cfg);
-    body = crate::wire_codex_client::rewrite_multi_agent_v2_input(inbound.headers, &body, &settings, false);
+    if let Some(next) = crate::wire_codex_client::rewrite_multi_agent_v2_input(inbound.headers, &body, &settings, false)
+    {
+        body = next;
+    }
     let mut apply_patch = apply_patch::State::new(inbound.payload_format, inbound.original, declarations);
     // A plain Go error (translator/common NormalizeApplyPatchResponsesRequest).
     body = apply_patch::normalize_executor_request(&body, Some(inbound.original))

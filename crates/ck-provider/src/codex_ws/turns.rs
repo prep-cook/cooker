@@ -45,6 +45,7 @@ use crate::codex_events::{self as events, Backend, Events};
 use crate::codex_exec::{CodexIngress, Shape, encode, generation, report};
 use crate::codex_quota::{self, QuotaSignals};
 use crate::codex_request::{self as request, Call, Inbound, Settings};
+use crate::codex_shape::ClientBody;
 use crate::exec_session::{CancelTurn, Turn, Turns};
 use crate::types::{self, Attempt, Body, Request, Streams};
 
@@ -59,10 +60,10 @@ impl Turns for CodexExecutor {
     ) -> Result<Turn<CodexIngress, TurnControl>, ExecError> {
         crate::codex_siwc::require_token(attempt.credential)?;
         let connection = connection(request)?;
-        let upload = encode(&request.validated(), streams.request, true)?;
-        let shape = Shape::new(attempt, request, &upload)?;
+        let body = encode(&request.validated(), streams.request, true)?;
+        let (shape, kept) = (Shape::new(attempt, request, &body)?, body.clone());
         let (view, settings) = shape.view();
-        let shaped = shape.generate(&view, &settings, Call::Websocket, &self.replay)?;
+        let shaped = shape.generate(body, &view, &settings, Call::Websocket, &self.replay)?;
         let inbound = shape.inbound();
         let headers = request::ws_headers(
             &view,
@@ -93,11 +94,11 @@ impl Turns for CodexExecutor {
         {
             Ok(dialed) => dialed,
             // The official client's transport fallback: a refused upgrade sent nothing, so the
-            // turn's request, which carries the expanded history, goes over HTTP instead.
+            // turn's request, shaped anew from the kept upload with its history, goes over HTTP.
             // ponytail: the next turn dials again, where the official client keeps HTTP for the
             // rest of its session; record the refusal on `Session` if the extra handshake matters.
             Err(error) if error.status == 426 => {
-                let upstream = self.generate_http(&shape, Call::Stream, scratch, ingress).await?;
+                let upstream = self.generate_http(&shape, kept, Call::Stream, scratch, ingress).await?;
                 return Ok(Turn { upstream, cancel: None });
             }
             Err(error) => return Err(error),
@@ -203,7 +204,7 @@ impl SteerRules {
             requested_model: &self.requested,
             source: self.source,
             response: self.source,
-            payload: &[],
+            client_body: ClientBody::Whole(&[]),
             headers: &self.headers,
             request_path: &self.route,
             resolved: None,

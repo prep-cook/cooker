@@ -39,10 +39,11 @@ fn replays_every_go_vector() {
         let input = s(v, "in").as_bytes();
         let want = s(v, "out");
         let ctx = format!("{f}: {v}");
+        let changed = |got: Option<Vec<u8>>| got.unwrap_or_else(|| input.to_vec());
         match f {
             "orphan" => {
                 let got = rewrite_orphan_delegation_input(&headers(v), input, flag(v, "flag"));
-                assert_eq!(String::from_utf8(got).unwrap(), want, "{ctx}");
+                assert_eq!(String::from_utf8(changed(got)).unwrap(), want, "{ctx}");
             }
             "agent_input" => {
                 let settings = Settings {
@@ -50,7 +51,7 @@ fn replays_every_go_vector() {
                     orphan_delegation: false,
                 };
                 let got = rewrite_multi_agent_v2_input(&headers(v), input, &settings, flag(v, "compat"));
-                assert_eq!(String::from_utf8(got).unwrap(), want, "{ctx}");
+                assert_eq!(String::from_utf8(changed(got)).unwrap(), want, "{ctx}");
             }
             "spawn_models" => {
                 let available: Vec<AvailableModel> = v["models"]
@@ -71,7 +72,7 @@ fn replays_every_go_vector() {
             "prepare_tools" => {
                 let (got, eligible) =
                     prepare_tools(&headers(v), input, flag(v, "flag"), || s(v, "markdown").to_owned());
-                assert_eq!(String::from_utf8(got).unwrap(), want, "{ctx}");
+                assert_eq!(String::from_utf8(changed(got)).unwrap(), want, "{ctx}");
                 assert_eq!(eligible, flag(v, "bool"), "{ctx}");
             }
             "optimize" => {
@@ -81,7 +82,7 @@ fn replays_every_go_vector() {
                 };
                 let (got, renamed) =
                     optimize_request(&headers(v), input, &settings, false, || s(v, "markdown").to_owned());
-                assert_eq!(String::from_utf8(got).unwrap(), want, "{ctx}");
+                assert_eq!(String::from_utf8(changed(got)).unwrap(), want, "{ctx}");
                 assert_eq!(renamed, flag(v, "bool"), "{ctx}");
             }
             "conflict" => assert_eq!(has_namespace_conflict(input), flag(v, "bool"), "{ctx}"),
@@ -118,10 +119,14 @@ fn subagent_header_folds_like_go() {
     let folded = http::HeaderValue::from_bytes("collab_\u{17f}pawn".as_bytes()).unwrap();
     h.insert("x-openai-subagent", folded);
     let input = br#"{"input":[{"type":"function_call_output","call_id":"x","name":"create_thread","namespace":"codex_app","output":"o"}]}"#;
-    let got = rewrite_orphan_delegation_input(&h, input, true);
+    let got = rewrite_orphan_delegation_input(&h, input, true).expect("the folded header marks a subagent");
     assert_ne!(got, input.to_vec());
+    assert_eq!(
+        String::from_utf8(got).unwrap(),
+        r#"{"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Tool output from codex_app__create_thread:\no"}]}]}"#
+    );
     h.insert("x-openai-subagent", "collab_spawnx".parse().unwrap());
-    assert_eq!(rewrite_orphan_delegation_input(&h, input, true), input.to_vec());
+    assert_eq!(rewrite_orphan_delegation_input(&h, input, true), None);
 }
 
 /// Tools already prepared at the Responses boundary only lose `message.encrypted`; the
@@ -138,7 +143,7 @@ fn prepared_tools_skip_the_model_list() {
     let (got, renamed) = optimize_request(&h, input, &settings, true, || panic!("model list rebuilt"));
     assert!(renamed);
     assert_eq!(
-        String::from_utf8(got).unwrap(),
+        String::from_utf8(got.unwrap()).unwrap(),
         r#"{"tools":[{"type":"namespace","name":"collaboration-optimize","tools":[{"type":"function","name":"spawn_agent","description":"Spawns an agent.","parameters":{"properties":{"message":{}}}}]}]}"#
     );
 }

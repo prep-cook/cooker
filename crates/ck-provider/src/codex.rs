@@ -204,7 +204,7 @@ impl CodexExecutor {
         settings: &Settings,
         url: String,
         headers: HeaderMap,
-        body: String,
+        mut body: String,
         replay: &crate::codex_replay::Scope,
         wire: &Wire,
         error_body: ErrorBody,
@@ -213,6 +213,9 @@ impl CodexExecutor {
         // The shaped body names the base model, the key of per-model quota snapshots.
         let model = gjson::get(&body, "model").str().to_owned();
         wire.request(&url, &headers, body.as_bytes());
+        // Edits in place keep the buffer a body started with, and the transport holds it
+        // for the whole exchange.
+        body.shrink_to_fit();
         let mut upstream = match self.post(view, &url, &headers, Bytes::from(body), timing).await {
             Ok(upstream) => upstream,
             Err(error) => {

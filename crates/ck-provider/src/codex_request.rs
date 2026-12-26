@@ -443,7 +443,7 @@ impl Finalizer {
 pub(crate) fn steer_rules_for(inbound: &Inbound<'_>, settings: &Settings, payload: String) -> String {
     let original = settings.payload.baseline("", payload.as_bytes()).unwrap_or_default();
     let out = apply_payload(inbound, settings, Call::Websocket, payload, &original);
-    set_str(&out, "type", "response.steer")
+    set_str(out, "type", "response.steer")
 }
 
 /// `helps.ApplyPayloadConfigWithRequestForExecutor` for the Codex executors.
@@ -484,15 +484,9 @@ pub(crate) struct Shaped {
 
 /// Applies the Codex body rules for `call` to the old path's translated request.
 // ponytail: the Claude-source reasoning replay cache is not applied here yet.
-// ponytail: each rule that edits the body returns a new copy while the previous one is
-// still alive, so a streamed 1.9 MB /v1/responses request peaks at 16.8 MB of live heap
-// (8.8x the body; alloc.codex.* in bench/budgets.txt). At that peak, heaptrack counted
-// about four body-sized buffers from `sanitize_reasoning`'s edits, one each from
-// `translate_request`, `ensure_image_tool` and the route's
-// `rewrite_orphan_delegation_input`, and about three more in string formatting and JSON
-// serialization whose callers it did not resolve. Walking the body once and splicing the
-// edits into one output buffer is the
-// way toward the 3x target.
+// ponytail: translation, and each rule that rebuilds a changed `input` array, still make
+// body-sized copies (alloc.codex.* in bench/budgets.txt, target 3x the body). Walking the
+// body once and writing the edits into one output buffer is the way there.
 pub(crate) fn shape(req: &ExecRequest, view: &View<'_>, settings: &Settings, call: Call) -> Result<Shaped, ExecError> {
     let inbound = Inbound::of(req);
     let (body, original) = translate_request(req, call, settings.is_compat(&inbound))?;

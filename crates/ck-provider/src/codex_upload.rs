@@ -11,6 +11,7 @@
 
 use crate::json::{self as gj, Kind};
 use ck_config::gostr::GoStr;
+use std::borrow::Cow;
 
 /// The Codex backend's rules on a Responses `upload`.
 pub(crate) fn require(mut raw: Vec<u8>) -> Vec<u8> {
@@ -97,8 +98,9 @@ fn delete_fields(raw: &mut Vec<u8>, paths: &[&str]) {
     }
 }
 
-/// Rebuilds `input` with `edit` applied to each item; unchanged when nothing changed.
-fn rebuild_input(raw: Vec<u8>, mut edit: impl FnMut(&gj::Res<'_>, &mut Vec<u8>) -> bool) -> Vec<u8> {
+/// Rebuilds `input` with `edit` applied to each item; unchanged when nothing changed. An
+/// item is copied only when `edit` takes it to write.
+fn rebuild_input(mut raw: Vec<u8>, mut edit: impl FnMut(&gj::Res<'_>, &mut Cow<'_, [u8]>) -> bool) -> Vec<u8> {
     let input = gj::get(&raw, "input");
     if !input.is_array() {
         return raw;
@@ -107,16 +109,16 @@ fn rebuild_input(raw: Vec<u8>, mut edit: impl FnMut(&gj::Res<'_>, &mut Vec<u8>) 
     let mut changed = false;
     let mut rebuilt = Vec::with_capacity(items.len());
     for item in &items {
-        let mut item_raw = item.raw.to_vec();
+        let mut item_raw = Cow::Borrowed(item.raw());
         changed |= edit(item, &mut item_raw);
         rebuilt.push(item_raw);
     }
     if !changed {
         return raw;
     }
-    let mut out = raw.clone();
-    gj::set_raw(&mut out, "input", gj::join(&rebuilt));
-    out
+    let joined = gj::join(&rebuilt);
+    gj::set_raw(&mut raw, "input", joined);
+    raw
 }
 
 fn strip_cache_breakpoints(raw: Vec<u8>) -> Vec<u8> {
@@ -145,11 +147,11 @@ fn strip_cache_breakpoints(raw: Vec<u8>) -> Vec<u8> {
                     part
                 })
                 .collect();
-            if part_changed && gj::set_raw(item_raw, path, gj::join(&rebuilt)) {
+            if part_changed && gj::set_raw(item_raw.to_mut(), path, gj::join(&rebuilt)) {
                 changed = true;
             }
         }
-        if item.get("prompt_cache_breakpoint").exists() && gj::delete(item_raw, "prompt_cache_breakpoint") {
+        if item.get("prompt_cache_breakpoint").exists() && gj::delete(item_raw.to_mut(), "prompt_cache_breakpoint") {
             changed = true;
         }
         changed
@@ -168,14 +170,14 @@ pub(crate) fn audio_as_data_url(raw: Vec<u8>) -> Vec<u8> {
             return false;
         }
         let mut changed = false;
-        let parts: Vec<Vec<u8>> = content
-            .array()
+        let parts = content.array();
+        let rebuilt: Vec<Cow<'_, [u8]>> = parts
             .iter()
             .map(|part| {
                 let data = part.get("input_audio.data");
                 let supplied = !part.get("audio_url").bytes().is_empty();
                 if &*part.get("type").bytes() != b"input_audio" || supplied || data.kind != Kind::String {
-                    return part.raw.to_vec();
+                    return Cow::Borrowed(part.raw());
                 }
                 // The request codec admits inline WAV and MP3 only.
                 let mime = match &*part.get("input_audio.format").bytes() {
@@ -185,16 +187,16 @@ pub(crate) fn audio_as_data_url(raw: Vec<u8>) -> Vec<u8> {
                 changed = true;
                 let mut out = br#"{"type":"input_audio"}"#.to_vec();
                 gj::set_str(&mut out, "audio_url", format!("data:{mime};base64,{}", data.str()));
-                out
+                Cow::Owned(out)
             })
             .collect();
-        changed && gj::set_raw(item_raw, "content", gj::join(&parts))
+        changed && gj::set_raw(item_raw.to_mut(), "content", gj::join(&rebuilt))
     })
 }
 
 /// convertSystemRoleToDeveloper. Go re-marshals the input through `[]json.RawMessage`,
 /// which compacts every item and HTML-escapes it, and gives up if any item is invalid.
-fn system_role_to_developer(raw: Vec<u8>) -> Vec<u8> {
+fn system_role_to_developer(mut raw: Vec<u8>) -> Vec<u8> {
     let input = gj::get(&raw, "input");
     if !input.is_array() {
         return raw;
@@ -206,8 +208,8 @@ fn system_role_to_developer(raw: Vec<u8>) -> Vec<u8> {
     }
     let mut rebuilt = Vec::with_capacity(items.len());
     for item in &items {
-        let mut item_raw = item.raw.to_vec();
-        if system(item) && !gj::set_raw(&mut item_raw, "role", r#""developer""#) {
+        let mut item_raw = Cow::Borrowed(item.raw());
+        if system(item) && !gj::set_raw(item_raw.to_mut(), "role", r#""developer""#) {
             return raw;
         }
         if !gj::valid(&item_raw) {
@@ -215,9 +217,9 @@ fn system_role_to_developer(raw: Vec<u8>) -> Vec<u8> {
         }
         rebuilt.push(item_raw);
     }
-    let mut out = raw.clone();
-    gj::set_raw(&mut out, "input", gj::compact(&gj::join(&rebuilt), true));
-    out
+    let joined = gj::compact(&gj::join(&rebuilt), true);
+    gj::set_raw(&mut raw, "input", joined);
+    raw
 }
 
 fn builtin_tool_type(kind: &[u8]) -> Option<&'static str> {
@@ -232,7 +234,7 @@ fn normalize_builtin_tools(raw: Vec<u8>) -> Vec<u8> {
     normalize_tool_array(raw, "tool_choice.tools")
 }
 
-fn normalize_tool_array(raw: Vec<u8>, path: &str) -> Vec<u8> {
+fn normalize_tool_array(mut raw: Vec<u8>, path: &str) -> Vec<u8> {
     let tools = gj::get(&raw, path);
     if !tools.is_array() {
         return raw;
@@ -240,9 +242,9 @@ fn normalize_tool_array(raw: Vec<u8>, path: &str) -> Vec<u8> {
     let mut changed = false;
     let mut items = vec![];
     tools.each(|_, tool| {
-        let mut item = tool.raw.to_vec();
+        let mut item = tool.raw.clone();
         if let Some(kind) = builtin_tool_type(&tool.get("type").bytes())
-            && gj::set_str(&mut item, "type", kind)
+            && gj::set_str(item.to_mut(), "type", kind)
         {
             changed = true;
         }
@@ -252,7 +254,7 @@ fn normalize_tool_array(raw: Vec<u8>, path: &str) -> Vec<u8> {
     if !changed {
         return raw;
     }
-    let mut out = raw.clone();
-    gj::set_raw(&mut out, path, gj::join(&items));
-    out
+    let joined = gj::join(&items);
+    gj::set_raw(&mut raw, path, joined);
+    raw
 }

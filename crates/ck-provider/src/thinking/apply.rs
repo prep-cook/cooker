@@ -466,12 +466,14 @@ pub fn strip_configuration_update_items(body: &[u8]) -> Vec<u8> {
 
 /// `CollapseConfigurationUpdates`: drops `configuration_update` input items and, unless
 /// `keep_top_level_effort`, sets the last item's effort as the top-level `reasoning.effort`.
-pub fn collapse_configuration_updates(body: &[u8], keep_top_level_effort: bool) -> Vec<u8> {
-    let updated = strip_configuration_updates(body.to_vec());
-    if keep_top_level_effort {
-        return updated;
-    }
-    let effort = effort_from_config(&extract_configuration_update_config(body));
+pub fn collapse_configuration_updates(body: Vec<u8>, keep_top_level_effort: bool) -> Vec<u8> {
+    // Read the effort before the items that carry it are dropped.
+    let effort = if keep_top_level_effort {
+        String::new()
+    } else {
+        effort_from_config(&extract_configuration_update_config(&body))
+    };
+    let updated = strip_configuration_updates(body);
     if effort.is_empty() {
         return updated;
     }
