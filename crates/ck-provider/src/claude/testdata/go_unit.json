@@ -16819,7 +16819,7 @@
       "proxy_url": ""
      },
      "caller": "",
-     "config": "api-keys:\n  claude:\n  - name: claude-1\n    base-url: http://127.0.0.1:46681\n    keys:\n      - api-key: key-123\n        experimental-cch-signing: true\ncredential-concurrency:\n    busy-retry-max: 0s\n    busy-retry-min: 0s\n    cleanup-interval: 0s\n    cpa-cancel-bound: 0s\n    cpa-heartbeat-timeout: 0s\n    reclaim-grace: 0s\n    release-flush-interval: 0s\n    release-max-backoff: 0s\n",
+     "config": "api-keys:\n  claude:\n  - name: claude-1\n    base-url: http://127.0.0.1:46681\n    keys:\n      - api-key: key-123\ncredential-concurrency:\n    busy-retry-max: 0s\n    busy-retry-min: 0s\n    cleanup-interval: 0s\n    cpa-cancel-bound: 0s\n    cpa-heartbeat-timeout: 0s\n    reclaim-grace: 0s\n    release-flush-interval: 0s\n    release-max-backoff: 0s\n",
      "date": "2026-10-20",
      "exchanges": {
       "chunks": null,

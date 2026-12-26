@@ -54,6 +54,9 @@ pub use validate::{
 /// The listen port when `server.port` is omitted.
 pub const DEFAULT_PORT: u16 = 8317;
 
+/// `observability.logs.error-logs-max-files` when unset or negative.
+pub const DEFAULT_ERROR_LOG_FILES: usize = 10;
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     /// Bind address. Empty binds all interfaces.
@@ -207,9 +210,6 @@ pub struct ManagementConfig {
     #[serde(deserialize_with = "de_go_string")]
     pub secret_key: String,
     pub disable_control_panel: bool,
-    pub disable_auto_update_panel: bool,
-    #[serde(deserialize_with = "de_go_string")]
-    pub panel_github_repository: String,
 }
 
 impl std::fmt::Debug for ManagementConfig {

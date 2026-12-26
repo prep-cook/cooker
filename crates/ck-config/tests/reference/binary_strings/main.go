@@ -56,7 +56,7 @@ func main() {
 		{"custom-tagged port", "server:\n  port: !keep 8317\n"},
 		{"aliased custom-tagged secret", "requests:\n  proxy-url: &a !keep secret\nmanagement:\n  secret-key: *a\n"},
 		// Anchor redefinition: libyaml binds each alias to the latest definition.
-		{"redefined anchor around a binary secret", "a: &x unused\nb: &x {secret-key: !!binary c2VjcmV0}\nmanagement: *x\nc: &y {panel-github-repository: original, secret-key: other}\n"},
+		{"redefined anchor around a binary secret", "a: &x unused\nb: &x {secret-key: !!binary c2VjcmV0}\nmanagement: *x\nc: &y {secret-key: other}\n"},
 		{"redefined anchor", "a: &x 1\nb: &x 2\nserver:\n  port: *x\n"},
 		{"alternating redefinitions over a binary scalar", "l0: &a !!binary c2VjcmV0\nl1: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\nl2: &a [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]\nl3: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\nl4: &a [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]\nl5: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\nl6: &a [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]\nl7: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\nl8: &a [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]\nl9: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\nend: &a []\n"},
 		// Tagged and aliased mapping keys.

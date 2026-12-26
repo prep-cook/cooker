@@ -188,7 +188,6 @@ observability:
 | `port` | The listen port. The default, also when a configuration does not name it, is `8317`. `0` lets the system choose a free port at each start. |
 | `tls.enable`, `tls.cert`, `tls.key` | Serve HTTPS on the same port with the given certificate and key file. |
 | `max-request-body-bytes` | An explicit request-body limit in bytes; `0` (the default) or a negative value adds no deployment limit. Changes apply to the next request. Anthropic Messages and token counting accept at most 128 MB (128,000,000 bytes), or this setting when smaller; other client routes retain their 64 MiB ceiling. Oversized inference bodies return HTTP 413 in the client's protocol. Management JSON and multipart readers may handle a complete value before the limit. |
-| `github-token` | A GitHub token. cooker keeps the setting for import and runtime projection but does not send it on release checks; its dashboard is built in. Treat it as a secret: ordinary administration reads and exports redact it. |
 | `trusted-proxies` | Addresses of reverse proxies or tunnels whose `X-Forwarded-For` header is trusted. Set it when a tunnel on the same machine forwards requests, for example `[127.0.0.1, "::1"]`. See [running it safely](GETTING-STARTED.md#running-it-safely). |
 
 ## access
@@ -254,7 +253,7 @@ Provider settings that account sign-ins and provider API keys share. Settings le
 
 | Setting | What it does |
 |---|---|
-| `codex.disable-codex-cloaking`, `codex.stream-bootstrap-buffering`, `codex.stream-bootstrap-timeout`, `codex.orphan-delegation-compatibility`, `codex.model-level-cooling`, `codex.response-steering` | Codex request shaping, stream start-up and cooldown scope. `response-steering` is accepted and has no effect: Responses WebSocket turns do not steer yet. The orphan delegation rewrite behind `orphan-delegation-compatibility` is not available yet on every route. |
+| `codex.disable-codex-cloaking`, `codex.stream-bootstrap-buffering`, `codex.stream-bootstrap-timeout`, `codex.orphan-delegation-compatibility`, `codex.model-level-cooling` | Codex request shaping, stream start-up and cooldown scope. The orphan delegation rewrite behind `orphan-delegation-compatibility` is not available yet on every route. |
 | `claude.model-level-cooling`, `claude.disable-cloaking-model-list`, `claude.disable-claude-cloak-mode`, `claude.header-defaults.*` | Claude cooldown scope, cloaking and the fallback request headers (`user-agent`, `package-version`, `runtime-version`, `os`, `arch`, `timeout`, `timezone`, `stabilize-device-profile`). |
 | `claude.tool-search` | `false` by default. `true` turns Codex client `tool_search` on Responses requests to Claude into Anthropic native tool search (`defer_loading` tools and `tool_reference` results) on credentials that support it: Anthropic's own API, or a Claude API key with `native-tool-search: true`. Other credentials and models that predate tool search receive the request without `tool_search`. The Codex model catalog then advertises the search tool for a Claude model only when every credential serving it supports native tool search. |
 | `xai.inject-x-search` | Adds the `x_search` tool to xAI requests. |

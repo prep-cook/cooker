@@ -145,7 +145,7 @@
   },
   {
     "name": "redefined anchor around a binary secret",
-    "yaml": "a: \u0026x unused\nb: \u0026x {secret-key: !!binary c2VjcmV0}\nmanagement: *x\nc: \u0026y {panel-github-repository: original, secret-key: other}\n",
+    "yaml": "a: \u0026x unused\nb: \u0026x {secret-key: !!binary c2VjcmV0}\nmanagement: *x\nc: \u0026y {secret-key: other}\n",
     "error": "",
     "secret_key": "secret",
     "proxy_url": "",

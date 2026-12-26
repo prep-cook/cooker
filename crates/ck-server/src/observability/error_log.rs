@@ -19,9 +19,6 @@ use super::api::{current_clock, current_request_id};
 use super::capture::projection::HttpMethod;
 use crate::management::api::Management;
 
-/// `error-logs-max-files` when unset or negative.
-const DEFAULT_FILES: usize = 10;
-
 /// One settled attempt.
 #[derive(Debug, Serialize)]
 pub(crate) struct Attempt {
@@ -72,7 +69,7 @@ async fn record(State(management): State<Arc<Management>>, request: Request, nex
     let max = logs["error-logs-max-files"]
         .as_i64()
         .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(DEFAULT_FILES);
+        .unwrap_or(ck_config::DEFAULT_ERROR_LOG_FILES);
     if max == 0 || logged || request_log(logs) {
         return response;
     }

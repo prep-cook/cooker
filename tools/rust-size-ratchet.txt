@@ -4,7 +4,7 @@ fn crates/ck-config/src/binary/events.rs::events_with 152
 fn crates/ck-config/src/yaml/tests.rs::plain_timestamps_read_as_in_go 111
 fn crates/ck-config/src/yaml/tests.rs::underscore_numbers_read_as_in_go 120
 fn crates/ck-config/src/resources/document.rs::split 129
-fn crates/ck-config/src/schema.rs::walk_at 97
+fn crates/ck-config/src/schema.rs::walk_at 91
 fn crates/ck-config/src/validate.rs::parse_duration 84
 fn crates/ck-data-control/src/lcp.rs::Matcher::bind_locked 93
 fn crates/ck-data-control/src/lcp/compaction.rs::Matcher::match_compaction 105
@@ -223,7 +223,7 @@ fn crates/cooker/src/discovery/cli.rs::run 99
 fn crates/cooker/src/discovery/mdns.rs::Browser::handle 97
 fn crates/cooker/src/discovery/mod.rs::build_service_spec 100
 fn crates/cooker/src/tui/app.rs::App::message 84
-fn crates/cooker/src/tui/dashboard.rs::Dashboard::render 135
+fn crates/cooker/src/tui/dashboard.rs::Dashboard::render 123
 fn crates/cooker/src/tui/golden.rs::tabs_render_like_go 97
 fn crates/cooker/src/tui/keys.rs::KeysTab::key 116
 

@@ -7,12 +7,6 @@
         "devin-catalog": "string"
       }
     },
-    "quota-exceeded": {
-      "fields": {
-        "switch-project": "bool",
-        "switch-preview-model": "bool"
-      }
-    },
     "routing": {
       "fields": {
         "strategy": "string",
@@ -21,7 +15,6 @@
         "session-affinity-subagents": {
           "optional": "bool"
         },
-        "session-affinity-rebind-on": "string",
         "force-model-prefix": "bool",
         "retry": {
           "fields": {
@@ -55,14 +48,7 @@
         "codex": {
           "fields": {
             "optimize-multi-agent-v2": "bool",
-            "enable-apply-patch": "bool",
-            "web-search-result-cache": {
-              "fields": {
-                "enabled": "bool",
-                "ttl": "string",
-                "limit": "int"
-              }
-            }
+            "enable-apply-patch": "bool"
           }
         }
       }
@@ -75,7 +61,6 @@
         "trusted-proxies": {
           "list": "string"
         },
-        "github-token": "string",
         "tls": {
           "fields": {
             "enable": "bool",
@@ -115,8 +100,6 @@
         "allow-remote": "bool",
         "secret-key": "string",
         "disable-control-panel": "bool",
-        "disable-auto-update-panel": "bool",
-        "panel-github-repository": "string",
         "base-url": "string",
         "allowed-hosts": {
           "list": "string"
@@ -384,17 +367,6 @@
             }
           }
         },
-        "settings": {
-          "map": {
-            "list": {
-              "fields": {
-                "name": "string",
-                "alias": "string",
-                "max-context-length": "int"
-              }
-            }
-          }
-        },
         "providers": {
           "fields": {
             "aistudio": {
@@ -481,17 +453,13 @@
             "stream-bootstrap-buffering": "bool",
             "stream-bootstrap-timeout": "string",
             "orphan-delegation-compatibility": "bool",
-            "model-level-cooling": "bool",
-            "response-steering": "bool"
+            "model-level-cooling": "bool"
           }
         },
         "claude": {
           "fields": {
             "model-level-cooling": "bool",
             "tool-search": "bool",
-            "session-date-pin-days": {
-              "optional": "int"
-            },
             "disable-cloaking-model-list": "bool",
             "disable-claude-cloak-mode": "bool",
             "header-defaults": {
@@ -505,17 +473,7 @@
                 "timezone": "string",
                 "stabilize-device-profile": {
                   "optional": "bool"
-                },
-                "anthropic-beta-strip": {
-                  "list": "string"
-                },
-                "anthropic-beta-append": {
-                  "list": "string"
-                },
-                "inject-diagnostics": {
-                  "optional": "bool"
-                },
-                "client-request-id": "string"
+                }
               }
             }
           }
@@ -530,8 +488,7 @@
     "multimedia": {
       "fields": {
         "disable-image-generation": "image-mode",
-        "gpt-image-2-base-model": "string",
-        "video-result-auth-cache-ttl": "string"
+        "gpt-image-2-base-model": "string"
       }
     },
     "observability": {
@@ -1194,8 +1151,7 @@
                         }
                       }
                     },
-                    "fingerprint-profile": "string",
-                    "experimental-cch-signing": "bool"
+                    "fingerprint-profile": "string"
                   }
                 }
               },
@@ -1274,7 +1230,6 @@
                     },
                     "prefix": "string",
                     "websockets": "bool",
-                    "alpha-search": "bool",
                     "proxy-url": "string",
                     "models": {
                       "list": {
@@ -1310,9 +1265,6 @@
                       "list": "string"
                     },
                     "disable-cooling": {
-                      "optional": "bool"
-                    },
-                    "disable-codex-cloaking": {
                       "optional": "bool"
                     },
                     "request-retry": {
@@ -1410,8 +1362,6 @@
                       "optional": "int"
                     },
                     "prefix": "string",
-                    "websockets": "bool",
-                    "alpha-search": "bool",
                     "proxy-url": "string",
                     "models": {
                       "list": {
@@ -1447,9 +1397,6 @@
                       "list": "string"
                     },
                     "disable-cooling": {
-                      "optional": "bool"
-                    },
-                    "disable-codex-cloaking": {
                       "optional": "bool"
                     },
                     "request-retry": {

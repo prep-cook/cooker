@@ -17,8 +17,6 @@ pub struct Data {
     pub(super) config: Option<Object>,
     pub(super) auth_files: Vec<Object>,
     pub(super) api_keys: Vec<ClientKey>,
-    /// Strategy from the effective document, with the runtime default when unset.
-    pub(super) strategy: Option<String>,
     pub(super) err: Option<String>,
 }
 
@@ -51,13 +49,6 @@ impl Dashboard {
             let config = client.get_config().await;
             let files = client.get_auth_files().await;
             let keys = client.get_client_keys().await;
-            let strategy = config.as_ref().ok().map(|cfg| {
-                super::client::value_at(cfg, "routing/strategy")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|v| !v.trim().is_empty())
-                    .unwrap_or("soonest-reset")
-                    .to_owned()
-            });
             let err = [config.as_ref().err(), files.as_ref().err(), keys.as_ref().err()]
                 .into_iter()
                 .flatten()
@@ -67,7 +58,6 @@ impl Dashboard {
                 config: config.ok(),
                 auth_files: files.unwrap_or_default(),
                 api_keys: keys.unwrap_or_default(),
-                strategy,
                 err,
             })
         })
@@ -112,14 +102,9 @@ impl Dashboard {
 
     /// Go `renderDashboard`.
     fn render(&self) -> Doc {
-        let (cfg, files, keys, effective) = match &self.last {
-            Some(d) => (
-                d.config.as_ref(),
-                d.auth_files.as_slice(),
-                d.api_keys.as_slice(),
-                d.strategy.as_deref(),
-            ),
-            None => (None, &[][..], &[][..], None),
+        let (cfg, files, keys) = match &self.last {
+            Some(d) => (d.config.as_ref(), d.auth_files.as_slice(), d.api_keys.as_slice()),
+            None => (None, &[][..], &[][..]),
         };
         let mut doc = Doc::default();
         doc.title(t("dashboard_title"));
@@ -184,13 +169,13 @@ impl Dashboard {
         doc.text(t("current_config"), s::bold(s::HIGHLIGHT));
         doc.text("─".repeat(self.width.min(60)), Style::new());
         if let Some(cfg) = cfg {
-            // A missing or non-bool usage-statistics-enabled counts as on.
+            // The server counts usage only when this is true.
             let usage = cfg
                 .get("observability")
                 .and_then(|v| v.get("usage"))
                 .and_then(|v| v.get("usage-statistics-enabled"))
                 .and_then(serde_json::Value::as_bool)
-                .unwrap_or(true);
+                .unwrap_or(false);
             let bool_text = |b: bool| if b { t("bool_yes") } else { t("bool_no") }.to_owned();
             let mut items = vec![
                 (
@@ -226,14 +211,7 @@ impl Dashboard {
             if !proxy.is_empty() {
                 items.push((t("proxy_url"), proxy));
             }
-            let strategy = cfg
-                .get("routing")
-                .and_then(serde_json::Value::as_object)
-                .map(|r| s::get_string(r, "strategy"))
-                .filter(|v| !v.trim().is_empty())
-                .or_else(|| effective.filter(|v| !v.is_empty()).map(str::to_owned))
-                .unwrap_or_else(|| "soonest-reset".into());
-            items.push((t("routing_strategy"), strategy));
+            items.push((t("routing_strategy"), super::config::strategy(cfg)));
             for (label, value) in items {
                 doc.line(vec![
                     plain("  "),
@@ -261,7 +239,6 @@ mod tests {
                 config: None,
                 auth_files: Vec::new(),
                 api_keys: Vec::new(),
-                strategy: None,
                 err: None,
             });
             let cards = tab.vp.text().into_iter().find(|l| l.starts_with('╭')).unwrap();
@@ -270,41 +247,31 @@ mod tests {
         }
     }
 
-    /// A blank configured strategy shows the server's effective one (soonest-reset on
-    /// cooker), round-robin when the server does not say (Go's reading); a
-    /// configured one is shown as configured.
     #[test]
-    fn an_unset_strategy_shows_the_servers_effective_one() {
+    fn unset_settings_show_the_servers_defaults() {
         let _locale = super::super::i18n::LOCALE_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut tab = Dashboard::new(Arc::new(Client::new("", "")));
         tab.set_size(80, 100);
-        for (configured, effective, shown) in [
-            ("", Some("soonest-reset"), "soonest-reset"),
-            ("  ", Some("soonest-reset"), "soonest-reset"),
-            ("", None, "soonest-reset"),
-            ("fill-first", Some("soonest-reset"), "fill-first"),
+        for (config, strategy) in [
+            (serde_json::json!({}), "random"),
+            (serde_json::json!({"routing": {"strategy": "  "}}), "random"),
+            (serde_json::json!({"routing": {"strategy": "fill-first"}}), "fill-first"),
         ] {
-            let config = serde_json::json!({"routing": {"strategy": configured}});
             tab.data(Data {
                 config: config.as_object().cloned(),
                 auth_files: Vec::new(),
                 api_keys: Vec::new(),
-                strategy: effective.map(str::to_owned),
                 err: None,
             });
-            let line = tab
-                .vp
-                .text()
-                .into_iter()
-                .find(|l| l.contains("Routing Strategy:"))
-                .unwrap();
-            assert_eq!(
-                line.split(':').nth(1).unwrap().trim(),
-                shown,
-                "{configured:?} {effective:?}"
-            );
+            let text = tab.vp.text();
+            let value = |label: &str| {
+                let line = text.iter().find(|l| l.contains(label)).unwrap();
+                line.split(':').nth(1).unwrap().trim().to_owned()
+            };
+            assert_eq!(value("Routing Strategy:"), strategy, "{config}");
+            assert_eq!(value("Usage Statistics:"), "No", "{config}");
         }
     }
 }

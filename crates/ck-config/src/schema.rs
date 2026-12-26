@@ -188,14 +188,8 @@ fn walk(value: &Value, schema: &Schema, path: &str, pointer: &str, strict: bool)
 
 fn walk_at(value: &Value, schema: &Schema, path: &str, pointer: &str, strict: bool) -> anyhow::Result<()> {
     if value.is_null() {
-        // `routing` and `models` may be null: Go decodes null into their zero structs. yaml.v3 skips the web search result
-        // cache's own unmarshaler for null, which leaves its zero config.
-        if schema.get("fields").is_some()
-            && !matches!(
-                path,
-                "config.routing" | "config.models" | "config.client.codex.web-search-result-cache"
-            )
-        {
+        // `routing` and `models` may be null: Go decodes null into their zero structs.
+        if schema.get("fields").is_some() && !matches!(path, "config.routing" | "config.models") {
             bail!("{path} must be a mapping");
         }
         if schema.get("list").is_some() && path.starts_with("config.api-keys.") && !path.contains('[') {
@@ -389,15 +383,6 @@ mod tests {
 
     fn yaml(text: &str) -> Value {
         serde_yaml_ng::from_str(text).unwrap()
-    }
-
-    /// Go's `ParseConfigBytes` and `ValidateV8Config` take an empty
-    /// `client.codex.web-search-result-cache` as its zero config.
-    #[test]
-    fn null_web_search_result_cache_loads() {
-        let text = "client:\n  codex:\n    web-search-result-cache:\n";
-        validate(&yaml(text), true).unwrap();
-        crate::Config::parse(text).unwrap();
     }
 
     /// `oauth.providers.codex.chatgpt-keep-alive` is a cooker addition in the schema:

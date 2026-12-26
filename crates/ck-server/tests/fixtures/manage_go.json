@@ -899,7 +899,7 @@
       "fields": []
     },
     {
-      "yaml": "flag: &f true\noauth: {providers: {codex: {response-steering: *f, orphan-delegation-compatibility: false}}}\n",
+      "yaml": "flag: &f true\noauth: {providers: {codex: {model-level-cooling: *f, orphan-delegation-compatibility: false}}}\n",
       "fields": []
     },
     {
@@ -32945,7 +32945,7 @@
     },
     {
       "name": "v8_groups_inherit_and_override",
-      "yaml": "\nconfig-version: 8\napi-keys:\n  claude:\n    - name: team\n      base-url: https://claude.example.invalid\n      priority: 5\n      prefix: grp\n      disable-cooling: true\n      excluded-models: [group-model]\n      headers: {X-Group: g}\n      keys:\n        - api-key: fake-k1\n        - api-key: fake-k2\n          priority: 9\n          prefix: null\n          disable-cooling: false\n          weight: 7\n          excluded-models: [key-model]\n  codex:\n    - name: c\n      base-url: https://codex.example.invalid\n      keys:\n        - {api-key: fake-codex, websockets: true, alpha-search: true, disable-codex-cloaking: false}\n    - name: no-base\n      keys:\n        - {api-key: fake-codex-dropped}\n  xai:\n    - base-url: https://xai.example.invalid\n      keys: [{api-key: fake-xai, alpha-search: true}]\n  meta:\n    - keys: [{api-key: \"dca:fake\"}, {api-key: fake-meta}]\n",
+      "yaml": "\nconfig-version: 8\napi-keys:\n  claude:\n    - name: team\n      base-url: https://claude.example.invalid\n      priority: 5\n      prefix: grp\n      disable-cooling: true\n      excluded-models: [group-model]\n      headers: {X-Group: g}\n      keys:\n        - api-key: fake-k1\n        - api-key: fake-k2\n          priority: 9\n          prefix: null\n          disable-cooling: false\n          weight: 7\n          excluded-models: [key-model]\n  codex:\n    - name: c\n      base-url: https://codex.example.invalid\n      keys:\n        - {api-key: fake-codex, websockets: true, alpha-search: true, disable-codex-cloaking: false}\n    - name: no-base\n      keys:\n        - {api-key: fake-codex-dropped}\n  xai:\n    - base-url: https://xai.example.invalid\n      keys: [{api-key: fake-xai}]\n  meta:\n    - keys: [{api-key: \"dca:fake\"}, {api-key: fake-meta}]\n",
       "config": [
         {
           "id": "claude:apikey:640cb2983f6b",

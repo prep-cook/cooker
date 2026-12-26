@@ -148,5 +148,21 @@ schema["fields"]["metadata"] = {"fields": {"chain": {"list": "string"}, "models"
 put("management.allowed-hosts", {"list": "string"})
 # cooker addition: the address on which the dashboard signs in with passkeys (2026-12-25).
 put("management.passkey-origin", "string")
+# Nothing reads these Go settings, so accepting one would let a user set it to no effect.
+for path in ["quota-exceeded", "routing.session-affinity-rebind-on", "client.codex.web-search-result-cache",
+             "server.github-token", "management.disable-auto-update-panel", "management.panel-github-repository",
+             "multimedia.video-result-auth-cache-ttl", "oauth.settings", "upstream.codex.response-steering",
+             "upstream.claude.session-date-pin-days", "upstream.claude.header-defaults.anthropic-beta-strip",
+             "upstream.claude.header-defaults.anthropic-beta-append",
+             "upstream.claude.header-defaults.inject-diagnostics",
+             "upstream.claude.header-defaults.client-request-id"]:
+    take(path)
+# Nothing signs by the Claude switch; Alpha Search and the cloaking switch act on Codex keys only.
+# Meta has no WebSocket upstream.
+for family, names in [("claude", ["experimental-cch-signing"]), ("meta", ["alpha-search", "disable-codex-cloaking", "websockets"]),
+                      ("xai", ["alpha-search", "disable-codex-cloaking"])]:
+    fields = schema["fields"]["api-keys"]["fields"][family]["list"]["fields"]["keys"]["list"]["fields"]
+    for name in names:
+        fields.pop(name)
 Path(__file__).with_name("schema.json").write_text(json.dumps(schema, indent=2) + "\n")
 print(f"Generated schema from {revision}")

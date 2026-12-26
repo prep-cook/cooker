@@ -103,9 +103,6 @@ fn render_dashboard(client: Arc<Client>, width: usize, input: &Object) -> Vec<St
         }).as_object().unwrap().clone()),
         auth_files: objects(&input["files"]),
         api_keys: strings(&input["keys"]).into_iter().map(|id| super::client::ClientKey { id, rev: 1 }).collect(),
-        // What cooker answers for an unset strategy; a configured one is
-        // shown as configured, as in Go.
-        strategy: Some("soonest-reset".into()),
         err: None,
     });
     if let Some(e) = input.get("error").and_then(Value::as_str) {
@@ -113,7 +110,6 @@ fn render_dashboard(client: Arc<Client>, width: usize, input: &Object) -> Vec<St
             config: None,
             auth_files: Vec::new(),
             api_keys: Vec::new(),
-            strategy: None,
             err: Some(e.into()),
         });
     }
@@ -270,13 +266,13 @@ fn tabs_render_like_go() {
             .unwrap_or_default();
         if case["tab"] == "dashboard" && strategy.trim().is_empty() {
             // An unset strategy is
-            // soonest-reset here and round-robin in Go.
+            // random here and round-robin in Go.
             for line in &mut want {
                 if ["Routing Strategy:", "路由策略:"]
                     .iter()
                     .any(|l| line.trim_start().starts_with(l))
                 {
-                    let shown = line.replace("round-robin", "soonest-reset");
+                    let shown = line.replace("round-robin", "random");
                     assert_ne!(*line, shown, "{name}: Go shows no round-robin default");
                     *line = shown;
                 }
