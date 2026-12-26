@@ -35,7 +35,7 @@ const SAVE_GATE_ENV: &str = "COOKER_TEST_SAVE_GATE";
 const WAIT: Duration = Duration::from_secs(30);
 const CLIENT_KEY: &str = "dummy-control-demo";
 const LEGACY_KEY: &str = "dummy-legacy-key";
-const UNINITIALIZED_KEY: &str = "dummy-control-other";
+const OTHER_KEY: &str = "dummy-control-other";
 const UPSTREAM_KEY: &str = "dummy-upstream-key";
 const MANAGEMENT_KEY: &str = "dummy-management-fixture";
 const RELAY_KEY: &str = "dummy-relay-key";
@@ -107,13 +107,12 @@ fn backend(provider: Provider, model: &str) -> Backend {
         Provider::AiStudio => format!("oauth: {{providers: {{aistudio: {{relay-keys: [{RELAY_KEY}]}}}}}}\n"),
         _ => String::new(),
     };
-    let mut service = Service::with_config(|port, data| {
+    let mut service = Service::with_config(|port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}]}}\nquota: {{directory: {}}}\n{tail}",
-            data.display(),
+            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\n{tail}",
         )
     });
-    service.quota_init(BALANCE);
+    service.limit(CLIENT_KEY, BALANCE);
     service.start();
     match provider {
         Provider::Antigravity => upload(

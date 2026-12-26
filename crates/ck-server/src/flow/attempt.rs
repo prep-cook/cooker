@@ -237,11 +237,11 @@ impl Run<'_> {
     }
 
     /// Whether an attempt whose client left is read on for its usage: a socket's turn, or an HTTP
-    /// request that a quota record admitted. A token count has no usage to wait for; a background
+    /// request of a client key with a limit. A token count has no usage to wait for; a background
     /// response cancelled through the API and a judge stop at once.
     fn drains(&self) -> bool {
         self.call.socket.is_some()
-            || self.admitted.record().is_some()
+            || self.admitted.limited()
                 && !self.private
                 && self.call.protocol.operation() != Operation::CountTokens
                 && !self.turn.is_some_and(|turn| self.call.buffered_background(turn))

@@ -11,6 +11,9 @@ use wreq::{Method, RequestBuilder};
 
 use super::admin_contract::{Fixture, batch_document, new_document};
 
+#[path = "sensitive_values/passkeys.rs"]
+mod passkeys;
+
 const DOCUMENT: &str = r#"{"type":"claude","disabled":false,"access_token":"gate-fixture"}"#;
 
 /// One planted value and the part of it that must not show anywhere.
@@ -64,6 +67,8 @@ impl Write for Captured {
 fn logged(test: impl Future<Output = ()>) -> String {
     let captured = Captured::default();
     let writer = captured.clone();
+    // With one subscriber alive, a callsite first reached by another test is cached as off.
+    let second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let log = tracing::Dispatch::new(
         tracing_subscriber::fmt()
             .with_max_level(tracing::Level::DEBUG)
@@ -80,7 +85,7 @@ fn logged(test: impl Future<Output = ()>) -> String {
     let guard = tracing::dispatcher::set_default(&log);
     tracing::callsite::rebuild_interest_cache();
     runtime.block_on(test);
-    drop((runtime, guard));
+    drop((runtime, guard, second));
     let bytes = captured.0.lock().unwrap().clone();
     String::from_utf8(bytes).unwrap()
 }
@@ -242,7 +247,6 @@ fn collection_rows(f: &Fixture, tag: &str, export: &Value, text: &str) -> Vec<Ro
     };
     let message = format!("?message={}", escaped(text));
     let honest = put("new", "");
-    let refs = json!([{"ref": text, "key": "gate-control"}]);
     vec![
         ("applied description", op(put("new", text)), "/description"),
         ("applied id", op(put(text, "")), "/id"),
@@ -255,11 +259,6 @@ fn collection_rows(f: &Fixture, tag: &str, export: &Value, text: &str) -> Vec<Ro
             "applied path",
             op(json!({"op": "set", "path": "/api-keys/claude/0/name", "value": text})),
             "/name",
-        ),
-        (
-            "control key ref",
-            op(json!({"op": "set", "path": "/access/control-keys", "value": refs})),
-            "/control-keys/0/ref",
         ),
         (
             "apply message",

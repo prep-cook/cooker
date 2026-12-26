@@ -242,18 +242,16 @@ fn committed_chat_survives_clean_process_restart() {
 fn upstream_rejection_before_chat_output_has_a_settled_attempt_failure() {
     let mock = Mock::start(vec![Reply::Json(429, SLOW_DOWN.into())]);
     let service = serve(&format!("{ENABLED}{}", upstreams(&[up_a(&mock)])), 100);
-    let before = service.quota();
     let response = ask(&service, "fast", None, 73);
     let rows = records(&service);
-    let after = service.quota();
+    let used = service.used(CLIENT_KEY);
     let attempt = logical_attempts(&rows);
     assert_eq!(attempt.len(), 1);
     let result = rows.iter().find(|r| r["kind"] == "attempt_result").unwrap();
     assert_eq!(result["attempt"], attempt[0]["attempt"]);
     assert_eq!(response.status, 429);
     assert_eq!(mock.seen().len(), 1);
-    assert_eq!(before["records"]["demo"], json!({"remaining":100}));
-    assert_eq!(after, before);
+    assert_eq!(used, 0);
     assert_eq!(result["outcome"], "failed");
     assert!(result["reported_total"].is_null() && result["charged"].is_null());
     assert_eq!(result["live_revision"], result["saved_revision"]);

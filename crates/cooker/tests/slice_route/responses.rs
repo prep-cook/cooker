@@ -42,14 +42,13 @@ fn start_with_responses(upstream: &str, policy: &str) -> Service {
 }
 
 fn start_with_response_logs(upstream: &str, policy: &str, request_log: bool) -> Service {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\nobservability: {{logs: {{request-log: {request_log}}}, usage: {{usage-statistics-enabled: true}}}}\naccess:\n  control-keys:\n    - ref: demo\n      key: {CLIENT_KEY}\n    - ref: other\n      key: {UNINITIALIZED_KEY}\nquota:\n  directory: {}\n{policy}{upstream}",
-            data.display()
+            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\nobservability: {{logs: {{request-log: {request_log}}}, usage: {{usage-statistics-enabled: true}}}}\naccess:\n  api-keys: [{CLIENT_KEY}, {OTHER_KEY}]\n{policy}{upstream}",
         )
     });
-    service.quota_init(100);
-    service.quota_init_for("other", 10);
+    service.limit(CLIENT_KEY, 100);
+    service.limit(OTHER_KEY, 10);
     service.start();
     service
 }
@@ -75,11 +74,11 @@ fn responses_history_is_published_and_deleted_under_its_owner() {
         resource(&service, "POST", &format!("{id}/cancel"), CLIENT_KEY).status,
         400
     );
-    let denied = resource(&service, "GET", id, UNINITIALIZED_KEY);
+    let denied = resource(&service, "GET", id, OTHER_KEY);
     assert_eq!(denied.status, 404);
     assert_eq!(denied.body, resource(&service, "GET", "unknown", CLIENT_KEY).body);
     let next = serde_json::json!({"model":"fast","input":"second","previous_response_id":id}).to_string();
-    let foreign = http::post_to(service.port, "/v1/responses", Some(UNINITIALIZED_KEY), &[], &next);
+    let foreign = http::post_to(service.port, "/v1/responses", Some(OTHER_KEY), &[], &next);
     assert_eq!(foreign.status, 400);
     assert!(foreign.body.contains("previous_response_not_found"));
     assert_eq!(mock.seen().len(), 1);
@@ -97,7 +96,7 @@ fn responses_history_is_published_and_deleted_under_its_owner() {
     assert!(refused.body.contains("previous_response_not_found"), "{}", refused.body);
     assert_eq!(mock.seen().len(), 2);
     service.wait_remaining(90);
-    assert_eq!(service.quota()["records"]["other"]["remaining"], 10);
+    assert_eq!(service.remaining_of(OTHER_KEY), 10);
 }
 
 fn wait_for_dispatch(mock: &Mock, action: &str) {
@@ -112,7 +111,7 @@ fn wait_for_dispatch(mock: &Mock, action: &str) {
 fn assert_foreign_key_sees_nothing(service: &Service, action: &str, id: &str) {
     let cancel = format!("{id}/cancel");
     for (method, path) in [("GET", id), ("DELETE", id), ("POST", cancel.as_str())] {
-        let foreign = resource(service, method, path, UNINITIALIZED_KEY);
+        let foreign = resource(service, method, path, OTHER_KEY);
         let missing = if method == "POST" {
             "resp_00000000000000000000000000000000/cancel"
         } else {
@@ -302,7 +301,7 @@ fn stream_terminal_follows_publication_and_the_only_debit() {
     assert_eq!(usage[0]["tokens"]["total_tokens"], 7);
     assert_eq!(usage[0]["public_route"], "fast");
     assert_eq!(usage[0]["target"], "up-a/model-a");
-    assert_eq!(usage[0]["control_ref"], "demo");
+    assert_eq!(usage[0]["api_key"], "key-1");
     assert_eq!(
         usage[0]["request_id"].as_str(),
         field(&lines[0], "request_id").as_deref(),

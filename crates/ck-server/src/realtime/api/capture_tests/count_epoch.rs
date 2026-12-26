@@ -103,14 +103,12 @@ async fn check_records(service: &Mounted, old: &str, fresh: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires isolated private /data, loopback, and the pinned Cooker binary"]
+#[ignore = "requires isolated private /data and loopback"]
 async fn held_count_revoked_epoch_preserves_business_rejection() {
     let mock = Mock::start(vec![Reply::HeldJson(404, ERROR.into()), Reply::Json(404, ERROR.into())]);
     let service = count_service(&mock).await;
     let quota = service.rt.control.quota();
     let revision = quota.revisions();
-    let file = service.quota_dir.join("quota.json");
-    let before = std::fs::read(&file).unwrap();
     let (old, error) = revoke_held(&service, &mock).await;
     set_capture(&service, true).await;
     let owner = service.rt.observation.get().unwrap();
@@ -122,8 +120,8 @@ async fn held_count_revoked_epoch_preserves_business_rejection() {
     assert!(seen.len() == 2 && seen[0].path == seen[1].path && seen[0].body == seen[1].body);
     check_records(&service, &old, &fresh).await;
     assert!(owner.snapshot() == Some(epoch));
-    assert!(quota.revisions() == revision && quota.balance("realtime-issuer") == Some(100));
-    assert!(before == std::fs::read(file).unwrap());
+    assert!(quota.revisions() == revision && quota.standing("key-1").unwrap().used == 0);
+    assert!(ck_quota::Store::load(&*service.store).unwrap().is_empty());
     eprintln!("WITNESS sent=1+1 epoch=ready/off/new-ready wire=404/404 records=404/200 quota=unchanged");
     service.stop.send(()).unwrap();
     service.serving.await.unwrap().unwrap();

@@ -33,7 +33,7 @@ impl Server {
         );
         let upstream = tokio::spawn(axum::serve(listener, app).into_future());
         let text = format!(
-            "access: {{api-keys: [legacy]}}\napi-keys:\n  openai-compatibility:\n    - name: upstream\n      base-url: http://{address}/v1\n      keys: [{{api-key: dummy-local}}]\n      models: [{{name: model-a, alias: fast}}]\n"
+            "access: {{api-keys: [client, other]}}\napi-keys:\n  openai-compatibility:\n    - name: upstream\n      base-url: http://{address}/v1\n      keys: [{{api-key: dummy-local}}]\n      models: [{{name: model-a, alias: fast}}]\n"
         );
         let mut config = ck_stream::Config::from_environment().unwrap();
         config.header_slots = headers;
@@ -81,20 +81,16 @@ impl Drop for Server {
         self.upstream.abort();
     }
 }
-const AUTH: (&str, &str) = ("authorization", "Bearer legacy");
+const AUTH: (&str, &str) = ("authorization", "Bearer client");
 
 #[tokio::test]
-async fn an_idle_turn_expires_and_a_legacy_scope_uses_the_original_key_source() {
+async fn an_idle_turn_expires_and_belongs_to_its_client_key() {
     let server = Server::new(16).await;
     let first = server.turn(None).await;
-    let wrong = server
-        .call(
-            "GET",
-            &format!("/v1/responses/{first}"),
-            ("x-api-key", "legacy"),
-            Value::Null,
-        )
-        .await;
+    let path = format!("/v1/responses/{first}");
+    let elsewhere = server.call("GET", &path, ("x-api-key", "client"), Value::Null).await;
+    assert_eq!(elsewhere.0, StatusCode::OK, "the same key in another header");
+    let wrong = server.call("GET", &path, ("x-api-key", "other"), Value::Null).await;
     let unknown = server.call("GET", "/v1/responses/unknown", AUTH, Value::Null).await;
     assert_eq!(wrong, unknown);
     assert_eq!(wrong.0, StatusCode::NOT_FOUND);
@@ -117,6 +113,26 @@ async fn an_idle_turn_expires_and_a_legacy_scope_uses_the_original_key_source() 
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(refused["error"]["code"], "previous_response_not_found");
     assert_eq!(server.sent.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn a_key_that_gets_the_id_of_a_removed_one_reads_none_of_its_responses() {
+    let server = Server::new(16).await;
+    let first = server.turn(None).await;
+    // `client` is gone and `later` has its id, as an import may give it.
+    let mut config = (*server.rt.config()).clone();
+    config.client_keys[0].key = "later".into();
+    assert!(server.rt.publish_config(config));
+    let later = ("authorization", "Bearer later");
+    let (status, _) = server
+        .call("GET", &format!("/v1/responses/{first}"), later, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let body = json!({"model":"fast","input":"again","previous_response_id":first});
+    let (status, refused) = server.call("POST", "/v1/responses", later, body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"]["code"], "previous_response_not_found");
+    assert_eq!(server.sent.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]

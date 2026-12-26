@@ -17,11 +17,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use ck_config::Config;
-use tracing_subscriber::filter::LevelFilter;
+use tracing::Subscriber;
+use tracing_subscriber::filter::{FilterFn, LevelFilter, filter_fn};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{EnvFilter, Layer, reload};
+use tracing_subscriber::{EnvFilter, Layer, Registry, reload};
 
 mod cleaner;
 mod format;
@@ -48,7 +49,7 @@ static OUTPUT: Mutex<Output> = Mutex::new(Output::Stdout);
 static LOG_FILE: OnceLock<PathBuf> = OnceLock::new();
 static HOOK: Mutex<Option<Arc<LogHook>>> = Mutex::new(None);
 static STATE: Mutex<Option<Applied>> = Mutex::new(None);
-static LEVEL: OnceLock<reload::Handle<LevelFilter, tracing_subscriber::Registry>> = OnceLock::new();
+static LEVEL: OnceLock<reload::Handle<LevelFilter, Registry>> = OnceLock::new();
 /// The running log directory cleaner; replaced on reconfiguration, stopped by
 /// [`stop_cleaner`].
 static CLEANER: Mutex<Option<Cleaner>> = Mutex::new(None);
@@ -111,6 +112,26 @@ enum Output {
     File(RotatingFile),
 }
 
+/// Drops every line of the passkey library, at any level and under any `RUST_LOG`: it writes
+/// challenges, credential ids and whole browser answers.
+fn without_passkey_library() -> FilterFn {
+    filter_fn(|metadata| !metadata.target().starts_with("webauthn_rs"))
+}
+
+/// What [`init`] installs: the lines that `filter` admits, on `writer`.
+fn subscriber<W>(filter: Box<dyn Layer<Registry> + Send + Sync>, writer: W) -> impl Subscriber + Send + Sync
+where
+    W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
+{
+    let format = tracing_subscriber::fmt::layer()
+        .event_format(GoFormat)
+        .with_writer(writer);
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(without_passkey_library())
+        .with(format)
+}
+
 /// Go `SetupBaseLogger`: Go's line format on stdout at info level. A set `RUST_LOG`
 /// replaces the level switch with its filter. Later calls are no-ops.
 pub fn init() {
@@ -122,15 +143,7 @@ pub fn init() {
             level.boxed()
         }
     };
-    let format = tracing_subscriber::fmt::layer()
-        .event_format(GoFormat)
-        .with_writer(GlobalWriter);
-    if tracing_subscriber::registry()
-        .with(filter)
-        .with(format)
-        .try_init()
-        .is_ok()
-    {
+    if subscriber(filter, GlobalWriter).try_init().is_ok() {
         INSTALLED.store(true, Ordering::SeqCst);
     }
 }

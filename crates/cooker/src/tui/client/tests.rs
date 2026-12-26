@@ -90,7 +90,7 @@ async fn config_import_preserves_its_condition_and_never_turns_a_redirect_into_s
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let error = crate::management_client::Client::new(&base, "fake-management-key")
-        .import_config("{}".into())
+        .import_config("{}".into(), true)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("without redirects"), "{error}");

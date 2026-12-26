@@ -2,14 +2,11 @@
 //! over HTTP and a local mock upstream (std-only HTTP/1.1).
 //!
 //! Observable surface these tests fix:
-//! - `cooker --config <path>` serves; `cooker quota init --config <path> --ref <ref> --tokens <n>`
-//!   creates a record while the service is stopped.
-//! - `<quota.directory>/quota.json` is `{"format":1,"revision":N,"records":{"<ref>":{"remaining":R}}}`;
-//!   `quota init` writes revision 1, and every settlement advances the revision by one.
+//! - `cooker --config <path>` serves, and its database holds what each client key used.
 //! - One log line per request with `key=value` fields `request_id`, `ref`, `route`, `target`,
 //!   `charged`, `live_revision`, `saved_revision`, and `unreported` when no usage came back.
 //! - Refusals use the OpenAI error envelope: 429 `insufficient_quota`, 503
-//!   `quota_storage_unavailable`, 403 `quota_not_initialized`; 401 keeps the old text.
+//!   `quota_storage_unavailable`; 401 has gin's.
 //! - Test seam: while the file named by `COOKER_TEST_SAVE_GATE` exists, the quota writer does
 //!   not start a save (a save already running finishes). This is how a test blocks
 //!   persistence without touching the process's internals. Debug builds only: under
@@ -43,7 +40,7 @@ use service::{Service, field, number, running, upstream_body};
 const BIN: &str = env!("CARGO_BIN_EXE_cooker");
 const SAVE_GATE_ENV: &str = "COOKER_TEST_SAVE_GATE";
 const CLIENT_KEY: &str = "demo-key";
-const UNINITIALIZED_KEY: &str = "other-key";
+const OTHER_KEY: &str = "other-key";
 const LEGACY_KEY: &str = "legacy-key";
 const UPSTREAM_KEY: &str = "sk-mock-upstream";
 const WAIT: Duration = Duration::from_secs(15);
@@ -65,7 +62,7 @@ fn stream_reaches_client_then_debits_reported_total() {
     assert_eq!(sent["model"], "up-model");
     assert_eq!(sent["stream_options"]["include_usage"], true);
     service.wait_remaining(93);
-    assert_eq!(service.revision(), 2);
+    assert_eq!(service.revision(), 1);
 }
 
 #[test]
@@ -92,7 +89,7 @@ fn client_with_usage_opt_in_gets_the_usage_chunk() {
     assert!(reply.body.contains(r#""total_tokens":7"#), "{}", reply.body);
     service.wait_remaining(93);
     thread::sleep(Duration::from_millis(500));
-    assert_eq!((service.remaining(), service.revision()), (93, 2), "charged once");
+    assert_eq!(service.remaining(), 93, "charged once");
 }
 
 #[test]
@@ -123,18 +120,12 @@ fn refusal_does_not_wait_for_the_body() {
     let mock = Mock::start(vec![]);
     let service = running(&mock, 0);
     assert_error(&post_incomplete(service.port, CLIENT_KEY), 429, "insufficient_quota");
-    // Not initialized.
-    assert_error(
-        &post_incomplete(service.port, UNINITIALIZED_KEY),
-        403,
-        "quota_not_initialized",
-    );
     assert!(mock.seen().is_empty());
     drop(service);
     // Persistence faulted.
     let mock = Mock::start(vec![sse(Some(7))]);
     let service = running(&mock, 100);
-    service.make_data_read_only(true);
+    service.make_root_read_only(true);
     assert_done(&service.post(CLIENT_KEY, &chat(true)));
     service.wait_probe(503, WAIT);
     assert_error(
@@ -180,7 +171,7 @@ fn a_resumable_requests_disconnect_still_settles_once() {
     mock.release();
     service.wait_remaining(93);
     thread::sleep(Duration::from_millis(500));
-    assert_eq!(service.revision(), 2, "one debit, one save");
+    assert_eq!(service.revision(), 1, "one charge");
     let lines = service.wait_lines("demo", 1);
     assert_eq!(
         lines
@@ -205,31 +196,27 @@ fn zero_balance_is_refused_without_upstream_call() {
 }
 
 #[test]
-fn invalid_key_and_uninitialized_record_are_refused() {
+fn an_invalid_or_missing_key_is_refused() {
     let mock = Mock::start(vec![]);
     let service = running(&mock, 100);
     assert_unauthorized(&service.post("wrong-key", &chat(true)), "Invalid API key");
     assert_unauthorized(&post(service.port, None, &chat(true)), "Missing API key");
-    assert_error(
-        &service.post(UNINITIALIZED_KEY, &chat(true)),
-        403,
-        "quota_not_initialized",
-    );
     assert!(mock.seen().is_empty());
     assert_eq!(service.remaining(), 100);
 }
 
 #[test]
-fn legacy_key_keeps_original_admission() {
+fn a_key_without_a_limit_is_not_counted() {
     let mock = Mock::start(vec![sse(Some(7))]);
     let service = running(&mock, 100);
     assert_done(&service.post(LEGACY_KEY, &chat(true)));
     assert_eq!(mock.seen().len(), 1);
     thread::sleep(Duration::from_millis(500));
+    assert_eq!(service.used(LEGACY_KEY), 0, "the key has no limit");
     assert_eq!(
         (service.remaining(), service.revision()),
-        (100, 1),
-        "legacy keys are not limited"
+        (100, 0),
+        "the limited key beside it keeps its count"
     );
 }
 
@@ -361,7 +348,7 @@ fn upstream_failure_is_not_charged_or_retried() {
     );
     thread::sleep(Duration::from_millis(500));
     assert_eq!(mock.seen().len(), 1, "not retried");
-    assert_eq!((service.remaining(), service.revision()), (100, 1));
+    assert_eq!(service.remaining(), 100);
 }
 
 #[test]
@@ -385,7 +372,7 @@ fn usage_before_truncation_is_charged_once() {
     );
     service.wait_remaining(93);
     thread::sleep(Duration::from_millis(500));
-    assert_eq!(service.revision(), 2, "charged once");
+    assert_eq!(service.revision(), 1, "charged once");
 }
 
 #[test]
@@ -402,18 +389,17 @@ fn response_does_not_wait_for_a_blocked_save() {
     assert_eq!(service.remaining(), 100, "nothing saved while blocked");
     service.allow_saves();
     service.wait_remaining(86);
-    assert_eq!(service.revision(), number(last, "live_revision"));
 }
 
 #[test]
 fn save_failure_pauses_admission_until_recovered() {
     let mock = Mock::start(vec![sse(Some(7)), sse(Some(7))]);
     let service = running(&mock, 100);
-    service.make_data_read_only(true);
+    service.make_root_read_only(true);
     assert_done(&service.post(CLIENT_KEY, &chat(true)));
     service.wait_probe(503, WAIT);
     assert_error(&service.post(CLIENT_KEY, &chat(true)), 503, "quota_storage_unavailable");
-    service.make_data_read_only(false);
+    service.make_root_read_only(false);
     // The writer retries with a backoff capped at 30 s.
     service.wait_probe(400, Duration::from_secs(40));
     service.wait_remaining(93);
@@ -474,7 +460,7 @@ fn shutdown_waits_for_the_running_save() {
     assert_eq!(service.remaining(), 100);
     service.allow_saves();
     assert!(service.wait_exit(WAIT).success(), "{}", service.log());
-    assert_eq!((service.remaining(), service.revision()), (93, 2));
+    assert_eq!(service.remaining(), 93);
 }
 
 #[test]
@@ -490,7 +476,7 @@ fn secrets_stay_out_of_logs() {
     number(&line, "live_revision");
     number(&line, "saved_revision");
     let log = service.log();
-    for secret in [CLIENT_KEY, UPSTREAM_KEY, UNINITIALIZED_KEY, LEGACY_KEY] {
+    for secret in [CLIENT_KEY, UPSTREAM_KEY, OTHER_KEY, LEGACY_KEY] {
         assert!(!log.contains(secret), "{secret} leaked:\n{log}");
     }
 }
@@ -507,7 +493,7 @@ fn an_upstream_without_a_key_gets_no_authorization() {
     );
     assert_ne!(keyless, config);
     std::fs::write(&service.config, keyless).unwrap();
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     assert_done(&service.post(CLIENT_KEY, &chat(true)));
     let seen = mock.seen();
@@ -565,5 +551,5 @@ fn shutdown_waits_for_in_flight_settlement() {
     );
     mock.release();
     assert!(service.wait_exit(WAIT).success(), "{}", service.log());
-    assert_eq!((service.remaining(), service.revision()), (93, 2));
+    assert_eq!(service.remaining(), 93);
 }

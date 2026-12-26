@@ -12,7 +12,7 @@
 ## 代码边界
 
 - 面向 Linux 服务和当前浏览器。单进程、稳定 Rust、Tokio。阻塞工作有明确的所有者、取消和等待退出路径。不要另加运行时、安装器或服务代理。
-- `cooker` 组装入口，`ck-server` 负责服务与运行时接线，`ck-data-control` 负责准入、尝试和轻量数据引用，`ck-quota` 维护控制余额与上游资源状态。只在一个位置决定同一事实。
+- `cooker` 组装入口，`ck-server` 负责服务与运行时接线，`ck-data-control` 负责准入、尝试和轻量数据引用，`ck-quota` 维护客户端密钥用量与上游资源状态。只在一个位置决定同一事实。
 - `ck-translate` 编排转换，`ck-provider` 拥有 provider、适配和规范化，`ck-model-catalog` 合并能力。两者调用 provider，不建反向依赖。`ck-stream` 管载荷及读租约；业务层不依赖 frame 或 mmap 布局。
 - `ck-config` 管配置结构和校验。`ck-utils` 提供明确的 SQLite 和文件适配。配置库、额度 JSON、观测对象与流缓存有不同的恢复规则。不要拿配置历史回滚余额或复活已撤销凭据。
 - 优先改可读的小函数。Rust 文件上限 600 行、函数 80 行，测试也算。历史超长项只许真实缩短后收紧，不加豁免、不改检查器、不用排版或 `include!` 躲检查。

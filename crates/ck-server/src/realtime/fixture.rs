@@ -7,7 +7,7 @@ use ck_config::Config;
 use ck_data_control::{DataControl, RequestIds};
 use ck_provider::codex::CodexExecutor;
 use ck_provider::credential::Credential;
-use ck_quota::{Snapshot, Store, TokioClock};
+use ck_quota::{Image, Store, TokioClock};
 
 use crate::Runtime;
 use crate::store::{config_store::ConfigStore, credential_store::CredentialDb};
@@ -18,15 +18,15 @@ pub(crate) struct Fixture {
 }
 
 #[derive(Default)]
-struct QuotaStore(Mutex<Option<Snapshot>>);
+struct QuotaStore(Mutex<Image>);
 
 impl Store for QuotaStore {
-    fn load(&self) -> std::io::Result<Option<Snapshot>> {
+    fn load(&self) -> std::io::Result<Image> {
         Ok(self.0.lock().unwrap().clone())
     }
 
-    fn save(&self, snapshot: &Snapshot) -> std::io::Result<()> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
+    fn save(&self, image: &Image) -> std::io::Result<()> {
+        *self.0.lock().unwrap() = image.clone();
         Ok(())
     }
 }
@@ -68,9 +68,6 @@ pub(super) async fn test_runtime_in(
     let mut stream_config = ck_stream::Config::new(root.join("streams"));
     stream_config.pool_bytes = Some(32 * 1024 * 1024);
     let streams = ck_stream::Store::open(stream_config).unwrap();
-    for record in &config.control_keys {
-        ck_quota::initialize(&*store, &record.reference, 100).unwrap();
-    }
     let (quota, writer) = ck_quota::start(store, Arc::new(TokioClock)).await.unwrap();
     let control = Arc::new(DataControl::new(Arc::new(config), quota, RequestIds::new(16)));
     let mut rt = Runtime::new(control, streams, credentials, db).unwrap();

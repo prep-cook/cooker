@@ -1,4 +1,4 @@
-//! Token counts per provider, the usage record and the control key's debit, through the shipped
+//! Token counts per provider, the usage record and the charge of the client key, through the shipped
 //! listener with a loopback upstream. Every expected number is what the earlier version
 //! recorded for the same upstream body.
 
@@ -47,13 +47,12 @@ fn start(family: &str, model: &str, mock: &Mock) -> Service {
             "api-keys:\n  {family}:\n    - name: up\n      base-url: {base}\n      keys: [{{api-key: {UPSTREAM_KEY}}}]\n      models: [{{name: {model}, alias: pub}}]\n"
         )
     };
-    let mut service = Service::with_config(|port, data| {
+    let mut service = Service::with_config(|port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}]}}\nquota: {{directory: {}}}\n{upstreams}",
-            data.display(),
+            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\n{upstreams}",
         )
     });
-    service.quota_init(BALANCE);
+    service.limit(CLIENT_KEY, BALANCE);
     service.start();
     if family == "antigravity" {
         let credential = json!({"type":"antigravity","access_token":"fake-access","refresh_token":"fake-refresh",

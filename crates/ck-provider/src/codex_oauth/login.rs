@@ -1,6 +1,7 @@
 //! Interactive browser and device login.
 
 use super::*;
+use crate::claude_login::{open_browser, print_ssh_tunnel_instructions};
 
 /// `GenerateRandomState`: 16 random bytes, hex.
 pub(super) fn random_state() -> Result<String, ExecError> {
@@ -42,17 +43,18 @@ impl Default for LoginOptions {
     }
 }
 
-fn open_browser(url: &str) {
-    #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open")
-        .arg(url)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let _ = url;
+fn show_url(url: &str, port: u16, no_browser: bool) {
+    if !no_browser {
+        println!("Opening browser for Codex authentication");
+        if open_browser(url) {
+            println!("Waiting for Codex authentication callback...");
+            return;
+        }
+        tracing::warn!("No browser available; please open the URL manually");
+    }
+    print_ssh_tunnel_instructions(port);
+    println!("Visit the following URL to continue authentication:\n{url}");
+    println!("Waiting for Codex authentication callback...");
 }
 
 /// Browser PKCE login (`-codex-login`). Only the explicit CLI flag calls this.
@@ -68,12 +70,7 @@ pub async fn login(
     let (verifier, challenge) = crate::oauth::pkce()?;
     let state = random_state()?;
     let url = authorize_url(&state, &challenge, port);
-    if !options.no_browser {
-        println!("Opening browser for Codex authentication");
-        open_browser(&url);
-    }
-    println!("Visit the following URL to continue authentication:\n{url}");
-    println!("Waiting for Codex authentication callback...");
+    show_url(&url, port, options.no_browser);
     let manual = async {
         // Go offers one paste prompt after 15 seconds for remote/headless logins.
         tokio::time::sleep(Duration::from_secs(15)).await;

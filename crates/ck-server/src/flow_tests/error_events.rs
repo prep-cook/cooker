@@ -29,7 +29,7 @@ async fn watched(a: &StreamUpstream, b: &StreamUpstream) -> Watched {
 
 async fn watched_with(entries: &str, order: &str) -> Watched {
     let dir = tempfile::tempdir().unwrap();
-    let (_, _, writer, rt) = configured_quota_runtime(&dir, entries, order).await;
+    let (_, writer, rt) = configured_quota_runtime(&dir, entries, order).await;
     rt.usage_queue().configure(true, &rt.config());
     let errors = rt.usage_queue().subscribe_errors();
     Watched {

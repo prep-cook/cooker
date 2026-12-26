@@ -226,7 +226,7 @@ fn unseeded_native_references_stay_with_their_producing_target_and_revision() {
     let foreign = http::post_to(
         service.port,
         RESPONSES_PATH,
-        Some(UNINITIALIZED_KEY),
+        Some(OTHER_KEY),
         &[],
         &follows("other", &root, "foreign"),
     );

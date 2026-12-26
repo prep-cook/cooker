@@ -2,9 +2,9 @@ use super::*;
 use crate::Config;
 use serde_json::json;
 
-/// Fields the Go config-diff fixture sets on a family whose current schema does
-/// not have them: (what the document sets, family header, field). Strict import
-/// rejects these documents on purpose; `go_only_fields_are_rejected_not_dropped`
+/// What the Go config-diff fixture sets that the current schema or reader refuses:
+/// (what the document sets, section header, field). Strict import rejects these
+/// documents on purpose; `go_only_fields_are_rejected_not_dropped`
 /// pins that, and every other fixture document must load.
 const GO_ONLY: &[(&str, &str, &str)] = &[
     ("claude keys carry no websockets", "\n  claude:\n", "websockets:"),
@@ -17,6 +17,7 @@ const GO_ONLY: &[(&str, &str, &str)] = &[
     ("vertex keys carry no websockets", "\n  vertex:\n", "websockets:"),
     ("vertex models carry no is-compat", "\n  vertex:\n", "is-compat:"),
     ("the AI Studio relay has no ws-auth switch", "aistudio:", "ws-auth:"),
+    ("a client key is listed once", "access:", "[fixture-one, fixture-one]"),
 ];
 
 fn go_only(text: &str) -> Option<&'static str> {
@@ -93,7 +94,7 @@ fn an_imported_config_compiles_to_what_the_file_loads_to() {
         let original = Config::parse(text).unwrap_or_else(|e| panic!("corpus document does not parse: {e:#}\n{text}"));
         crate::validate_config_fields(&original.document, true)
             .unwrap_or_else(|e| panic!("corpus document fails validation: {e:#}\n{text}"));
-        let resources = import_yaml(text).unwrap_or_else(|e| panic!("import failed: {e:#}\n{text}"));
+        let resources = import_yaml(text, &[]).unwrap_or_else(|e| panic!("import failed: {e:#}\n{text}"));
         let (compiled, _) = config(&resources).unwrap_or_else(|e| panic!("compile failed: {e}\n{text}"));
         let mut want = original.clone();
         let mut got = compiled;
@@ -113,7 +114,7 @@ fn an_imported_config_compiles_to_what_the_file_loads_to() {
             }
         }
         assert_eq!(got.oauth_only, want.oauth_only, "{text}");
-        assert_eq!(got.api_keys, want.api_keys, "{text}");
+        assert_eq!(got.client_keys, want.client_keys, "{text}");
         assert_eq!(got.routing, want.routing, "{text}");
         assert_eq!((got.host.clone(), got.port), (want.host.clone(), want.port), "{text}");
         assert_eq!(got.auth_dir, want.auth_dir, "{text}");
@@ -132,7 +133,7 @@ fn an_imported_config_compiles_to_what_the_file_loads_to() {
 fn a_document_splits_back_into_the_same_resources() {
     let corpus = corpus();
     for text in &corpus {
-        let resources = import_yaml(text).unwrap_or_else(|e| panic!("import failed: {e:#}\n{text}"));
+        let resources = import_yaml(text, &[]).unwrap_or_else(|e| panic!("import failed: {e:#}\n{text}"));
         let doc = document(&resources, true);
         let again = split(&doc, &resources).unwrap();
         assert_eq!(again, resources, "{text}");
@@ -147,7 +148,10 @@ fn go_only_fields_are_rejected_not_dropped() {
     for text in all_documents() {
         let Some(name) = go_only(&text) else { continue };
         seen.insert(name);
-        assert!(import_yaml(&text).is_err(), "{name}: import must reject it\n{text}");
+        assert!(
+            import_yaml(&text, &[]).is_err(),
+            "{name}: import must reject it\n{text}"
+        );
     }
     assert_eq!(
         seen.len(),
@@ -166,7 +170,7 @@ fn removed_layouts_are_rejected_instead_of_dropped() {
             "oauth: {providers: {codex: {response-steering: true}}}\n",
         ),
     ] {
-        assert!(import_yaml(text).is_err(), "{name} must be rejected: {text}");
+        assert!(import_yaml(text, &[]).is_err(), "{name} must be rejected: {text}");
     }
 }
 
@@ -263,7 +267,7 @@ fn resources_that_cannot_compile_are_named() {
 fn legacy_and_mixed_oauth_scopes_survive_import_and_unrelated_edits() {
     let source = "oauth:\n  providers:\n    codex:\n      header-defaults: {user-agent: scoped-agent}\n      chatgpt-keep-alive: true\n";
     let original = Config::parse(source).unwrap();
-    let resources = import_yaml(source).unwrap();
+    let resources = import_yaml(source, &[]).unwrap();
     let (compiled, _) = config(&resources).unwrap();
     assert_eq!(compiled.oauth_only, original.oauth_only);
     assert_eq!(compiled.for_api_key().document, original.for_api_key().document);
@@ -290,7 +294,7 @@ fn legacy_and_mixed_oauth_scopes_survive_import_and_unrelated_edits() {
 #[test]
 fn ignore_client_store_false_survives_import_and_export() {
     for value in [true, false] {
-        let resources = import_yaml(&format!("responses: {{ignore-client-store-false: {value}}}\n")).unwrap();
+        let resources = import_yaml(&format!("responses: {{ignore-client-store-false: {value}}}\n"), &[]).unwrap();
         let export = export_json(1, &resources, false).to_string();
         let (compiled, _) = config(&import_json(&export).unwrap()).unwrap();
         assert_eq!(
@@ -307,7 +311,7 @@ fn unknown_sections_and_nested_fields_are_rejected_not_discarded() {
         "server: {unknown-field: 1}\n",
         "api-keys: {claude: [{keys: [{api-key: x, unknown-field: true}]}]}\n",
     ] {
-        assert!(import_yaml(source).is_err(), "{source}");
+        assert!(import_yaml(source, &[]).is_err(), "{source}");
     }
 }
 

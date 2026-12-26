@@ -213,7 +213,8 @@ enum Mode {
 /// Who called (Go `userApiKey` / `accessProvider`, plus the ephemeral key's grant).
 #[derive(Clone)]
 pub(crate) struct Principal {
-    /// An owner identity, never the presented client key.
+    /// The client key's id, the `sess_` identity of an ephemeral key made under open access, or
+    /// nothing for an anonymous caller.
     key: String,
     provider: String,
     secret: Option<Arc<secrets::Grant>>,
@@ -318,26 +319,16 @@ fn admit(rt: &Runtime, live: &Live, mode: Mode, req: &Request) -> Result<Princip
     let view = &routing.view;
     let (key, provider, record) = if matches!(mode, Mode::Realtime) && token.starts_with(secrets::PREFIX) {
         let grant = live.secrets.authenticate(token).ok_or_else(invalid_secret)?;
-        let config = view.config();
-        let issued_by = |key: &str| key_fingerprint(key) == grant.issuer_key;
-        let (record, current) = if let Some(reference) = &grant.issuer_control {
-            let mut keys = config.control_keys.iter();
-            let current = keys.any(|key| key.reference == *reference && issued_by(&key.key));
-            (KeyRecord::Control(reference), current)
-        } else if grant.issuer_key.is_empty() {
-            (KeyRecord::Open, !view.requires_key())
+        let record = if grant.issuer_key.is_empty() {
+            (!view.requires_key()).then_some(KeyRecord::Open)
         } else {
-            (KeyRecord::Legacy, config.api_keys.iter().any(|key| issued_by(key)))
+            let mut keys = view.config().client_keys.iter();
+            keys.find(|key| key.id == grant.issuer_key && key_fingerprint(&key.key) == grant.issuer_value)
+                .filter(|key| ck_data_control::denied(key, chrono::Utc::now()).is_none())
+                .map(|key| KeyRecord::Key(&key.id))
         };
-        if !current {
-            return Err(invalid_secret());
-        }
-        let request = admit_record(rt, record)?;
-        let key = if grant.issuer_key.is_empty() {
-            grant.principal.clone()
-        } else {
-            grant.issuer_key.clone()
-        };
+        let request = admit_record(rt, record.ok_or_else(invalid_secret)?)?;
+        let key = record.and_then(KeyRecord::id).unwrap_or(&grant.principal).to_owned();
         let provider = if grant.issuer_provider.is_empty() {
             "realtime-client-secret".into()
         } else {
@@ -352,18 +343,19 @@ fn admit(rt: &Runtime, live: &Live, mode: Mode, req: &Request) -> Result<Princip
             clock: crate::observability::api::current_clock(),
         });
     } else {
+        let refused = |message: &'static str| {
+            Box::new(if matches!(mode, Mode::Ordinary) {
+                crate::http::respond::gin_json(401, crate::http::gojson::Obj::new().str("error", message).finish())
+            } else {
+                realtime_error(401, message, "authentication_error", "invalid_api_key")
+            })
+        };
         let caller = crate::net::access::client_caller(view, req.headers(), req.uri().query().unwrap_or_default())
-            .map_err(|message| {
-                Box::new(if matches!(mode, Mode::Ordinary) {
-                    crate::http::respond::gin_json(401, crate::http::gojson::Obj::new().str("error", message).finish())
-                } else {
-                    realtime_error(401, message, "authentication_error", "invalid_api_key")
-                })
-            })?;
+            .map_err(refused)?;
         let record = view
             .resolve(caller.principal.as_bytes())
-            .expect("caller matched the same access view");
-        (key_fingerprint(&caller.principal), caller.provider, record)
+            .map_err(|denied| refused(crate::net::access::refusal(denied)))?;
+        (record.id().unwrap_or_default().to_owned(), caller.provider, record)
     };
     Ok(Principal {
         key,

@@ -1,13 +1,13 @@
 //! An HTTP client that leaves: its upstream request ends at once, or for a key with a quota once its
 //! usage is known, unless the request asked to run without it.
 
-use ck_quota::Store as _;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
 
-use super::chat_rejection::{QuotaFile, configured_quota_runtime};
+use super::chat_rejection::configured_quota_runtime;
 use super::*;
+use crate::testing::Counts;
 
 const WAIT: Duration = Duration::from_secs(10);
 const SECOND: Duration = Duration::from_secs(1);
@@ -168,7 +168,7 @@ pub(super) async fn read_request(stream: &mut TcpStream) -> String {
 
 struct Service {
     _dir: tempfile::TempDir,
-    file: Arc<QuotaFile>,
+    counts: Arc<Counts>,
     writer: ck_quota::Writer,
     rt: Arc<Runtime>,
     addr: std::net::SocketAddr,
@@ -183,7 +183,7 @@ async fn service(case: &Case, upstream: &Held) -> Service {
         case.entry.replace("BASE", &upstream.base)
     );
     let dir = tempfile::tempdir().unwrap();
-    let (file, _, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
+    let (counts, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
     rt.usage_queue().configure(true, &rt.config());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -192,7 +192,7 @@ async fn service(case: &Case, upstream: &Held) -> Service {
     OWNER_RESULTS.with_borrow_mut(|probe| *probe = Some(Vec::new()));
     Service {
         _dir: dir,
-        file,
+        counts,
         writer,
         revision: rt.control.quota().revisions().live,
         rt,
@@ -234,7 +234,7 @@ impl Service {
         self.server.abort();
         let charges = self.rt.control.quota().revisions().live - self.revision;
         self.writer.shutdown().await.unwrap();
-        let charged = 100 - self.file.load().unwrap().unwrap().records["demo"].remaining;
+        let charged = self.counts.used("key-2");
         assert_eq!(charges, u64::from(charged > 0), "{label}: charged once");
         (record, outcomes, charged)
     }

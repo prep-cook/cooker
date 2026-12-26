@@ -213,7 +213,7 @@ async fn start(rt: &Runtime, caller: Caller, query: &str, supplied: &HeaderMap) 
     // Authorize before reading a cursor or opening an egress reader.
     let id = StreamId::parse(id.as_bytes()).ok_or(Failure::Gone)?;
     let view = rt.control.view();
-    let record = view.resolve(caller.principal.as_bytes()).ok_or(Failure::Gone)?;
+    let record = view.resolve(caller.principal.as_bytes()).map_err(|_| Failure::Gone)?;
     let owner = responses_state::scope(record, &caller);
     let retained = rt.stream_resumes.attach(id, &owner).ok_or(Failure::Gone)?;
     let framing = retained.framing;

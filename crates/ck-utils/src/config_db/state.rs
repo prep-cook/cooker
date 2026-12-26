@@ -8,6 +8,7 @@ use ck_config::resources::{Kind, Resource};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
+use super::passkeys::{self, Passkey};
 use super::schema::{all, initialize, stored_kind};
 
 #[derive(Clone)]
@@ -32,6 +33,9 @@ pub struct State {
     pub documents: BTreeMap<String, Document>,
     pub metadata: BTreeMap<String, String>,
     pub cooldowns: BTreeMap<String, String>,
+    /// What each client key with a limit has used, by its id.
+    pub key_usage: BTreeMap<String, String>,
+    pub passkeys: BTreeMap<String, Passkey>,
 }
 
 impl State {
@@ -90,6 +94,10 @@ impl State {
         let cooldowns = query
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
+        let mut query = conn.prepare("SELECT id, record FROM client_key_usage ORDER BY id")?;
+        let key_usage = query
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             resources,
             revisions,
@@ -97,6 +105,8 @@ impl State {
             documents,
             metadata,
             cooldowns,
+            key_usage,
+            passkeys: passkeys::read(conn)?,
         })
     }
 
@@ -211,6 +221,13 @@ impl State {
                 insert.execute(params![id, record])?;
             }
         }
+        {
+            let mut insert = tx.prepare("INSERT INTO client_key_usage(id,record) VALUES (?1,?2)")?;
+            for (id, record) in &self.key_usage {
+                insert.execute(params![id, record])?;
+            }
+        }
+        passkeys::write(&tx, &self.passkeys)?;
         tx.commit()?;
         Ok(())
     }

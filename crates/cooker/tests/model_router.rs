@@ -22,7 +22,7 @@ use service::{Service, field, number, upstream_body};
 const BIN: &str = env!("CARGO_BIN_EXE_cooker");
 const SAVE_GATE_ENV: &str = "COOKER_TEST_SAVE_GATE";
 const CLIENT_KEY: &str = "demo-key";
-const UNINITIALIZED_KEY: &str = "other-key";
+const OTHER_KEY: &str = "other-key";
 const LEGACY_KEY: &str = "legacy-key";
 const UPSTREAM_KEY: &str = "sk-mock-upstream";
 const WAIT: Duration = Duration::from_secs(15);
@@ -32,25 +32,26 @@ fn setup(mock: &Mock, extra: &str) -> Service {
 }
 
 fn setup_with_judge(mock: &Mock, extra: &str, judge: &str, judge_entries: &str) -> Service {
-    Service::with_config(|port, data| {
-        let cache = data.join("benchmarks.json");
-        let row = |name, index, cost| {
-            json!({"name":name,"evaluations":{"artificial_analysis_intelligence_index":index},
-                "artificial_analysis_intelligence_index_cost":{"cost_per_task":{"total_cost":cost}},
-                "pricing":{"price_1m_input_tokens":1,"price_1m_output_tokens":1}})
-        };
-        std::fs::write(
-            &cache,
-            json!({"fetchedAt":0,"data":[row("Cheap One",30,0.1),row("Top One",70,3.0)]}).to_string(),
-        )
-        .unwrap();
+    let service = Service::with_config(|port| {
         format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\nupstream:\n  claude:\n    disable-cloaking-model-list: true\naccess:\n  api-keys: [{LEGACY_KEY}]\n  control-keys:\n    - ref: demo\n      key: {CLIENT_KEY}\nquota:\n  directory: {}\nartificial-analysis:\n  cache-file: {}\napi-keys:\n  openai-compatibility:\n    - name: probe-upstream\n      base-url: {}\n      models:\n        - {{name: up-cheap, alias: cheap, display-name: Cheap One}}\n        - {{name: up-top, alias: top, display-name: Top One}}\n        - {{name: up-judge, alias: judge}}\n      keys:\n        - api-key: {UPSTREAM_KEY}\n{judge_entries}model-routers:\n  - name: smart\n    judge: {judge}\n    models: [cheap, top]\n    fallback-models: 1\n{extra}",
-            data.display(),
-            cache.display(),
+            "server:\n  host: 127.0.0.1\n  port: {port}\nupstream:\n  claude:\n    disable-cloaking-model-list: true\naccess:\n  api-keys: [{LEGACY_KEY}, {CLIENT_KEY}]\nartificial-analysis:\n  cache-file: CACHE\napi-keys:\n  openai-compatibility:\n    - name: probe-upstream\n      base-url: {}\n      models:\n        - {{name: up-cheap, alias: cheap, display-name: Cheap One}}\n        - {{name: up-top, alias: top, display-name: Top One}}\n        - {{name: up-judge, alias: judge}}\n      keys:\n        - api-key: {UPSTREAM_KEY}\n{judge_entries}model-routers:\n  - name: smart\n    judge: {judge}\n    models: [cheap, top]\n    fallback-models: 1\n{extra}",
             mock.base_url()
         )
-    })
+    });
+    let row = |name, index, cost| {
+        json!({"name":name,"evaluations":{"artificial_analysis_intelligence_index":index},
+            "artificial_analysis_intelligence_index_cost":{"cost_per_task":{"total_cost":cost}},
+            "pricing":{"price_1m_input_tokens":1,"price_1m_output_tokens":1}})
+    };
+    let cache = service.root.join("benchmarks.json");
+    std::fs::write(
+        &cache,
+        json!({"fetchedAt":0,"data":[row("Cheap One",30,0.1),row("Top One",70,3.0)]}).to_string(),
+    )
+    .unwrap();
+    let config = std::fs::read_to_string(&service.config).unwrap();
+    std::fs::write(&service.config, config.replace("CACHE", &cache.display().to_string())).unwrap();
+    service
 }
 
 fn import_and_restart(service: &mut Service) {
@@ -132,7 +133,7 @@ mod judge_protocol;
 fn assert_graded_chat_charge(judge: Reply) {
     let mock = Mock::start(vec![]);
     let mut service = setup(&mock, "");
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     import_and_restart(&mut service);
     for model in ["judge", "cheap", "top"] {
         let reply = chat(&service, LEGACY_KEY, model);
@@ -279,7 +280,7 @@ fn model_router_and_load_balancer_may_not_share_a_name() {
     // Assemble valid resources first, then introduce the collision as a resource edit.
     let distinct = setup(&mock, &lb.replace(" SMART ", "balanced"));
     let text = std::fs::read_to_string(&distinct.config).unwrap();
-    let mut resources = ck_config::resources::import_yaml(&text).unwrap();
+    let mut resources = ck_config::resources::import_yaml(&text, &[]).unwrap();
     let router = resources
         .iter_mut()
         .find(|r| r.kind == ck_config::resources::Kind::Router)
@@ -310,7 +311,7 @@ fn model_router_settles_last_failed_snapshot_before_the_fallback() {
         mock::sse(Some(10)),
     ]);
     let mut service = setup(&mock, "");
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     import_and_restart(&mut service);
     let start = service.revision();
     let request = json!({"model":"smart","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hello"}]});
@@ -427,7 +428,7 @@ fn model_router_rejects_schema_at_the_actual_alias_without_a_send() {
         "{name: glm-5.3, alias: cheap, display-name: Cheap One, thinking: {levels: [low]}}\n        - {name: up-cheap, alias: cheap, display-name: Cheap One, thinking: {levels: [low]}}",
     ).replace("{name: up-top, alias: top, display-name: Top One}", "{name: up-top, alias: top, display-name: Top One, thinking: {levels: [high]}}");
     std::fs::write(&service.config, config).unwrap();
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     import_and_restart(&mut service);
     let request = json!({"model":"smart","reasoning_effort":"xhigh","messages":[{"role":"user","content":"hi"}],"response_format":{
         "type":"json_schema","json_schema":{"name":"test","strict":true,"schema":{"type":"object","properties":{},"additionalProperties":false}}}});
@@ -454,7 +455,7 @@ fn model_router_owner_cancel_stops_the_private_exchange_before_any_outer_send() 
     };
     let mock = Mock::start(vec![Reply::HeldJson(200, grade)]);
     let mut service = setup(&mock, "");
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     import_and_restart(&mut service);
     let revision = service.revision();
     let queued = http::post_to(
@@ -506,7 +507,7 @@ fn model_router_unavailable_grade_does_not_supply_phantom_usage() {
         let partial = json!({"id":"answer","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2}});
         let mock = Mock::start(vec![Reply::Json(200, grade), Reply::Json(200, partial.to_string())]);
         let mut service = setup(&mock, "");
-        service.quota_init(100);
+        service.limit(CLIENT_KEY, 100);
         import_and_restart(&mut service);
         let revision = service.revision();
         let reply = chat(&service, CLIENT_KEY, "smart");
@@ -572,8 +573,8 @@ fn model_router_does_not_spend_a_move_after_only_local_refusals() {
         )
         .replace("models: [cheap, top]", "models: [top, cheap]");
     std::fs::write(&service.config, config).unwrap();
-    std::fs::remove_file(service.data.join("benchmarks.json")).unwrap();
-    service.quota_init(100);
+    std::fs::remove_file(service.root.join("benchmarks.json")).unwrap();
+    service.limit(CLIENT_KEY, 100);
     import_and_restart(&mut service);
     let revision = service.revision();
     let request = json!({"model":"smart","messages":[{"role":"user","content":"hi"}],"response_format":{

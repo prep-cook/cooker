@@ -137,7 +137,7 @@ fn native_reference_is_scoped_and_precommit_rejection_repairs_once() {
         assert!(!initial.body.contains(UPSTREAM_ID));
         let local_id = initial.json()["id"].as_str().unwrap().to_owned();
         let follow = serde_json::json!({"model":"fast","input":"second","previous_response_id":local_id}).to_string();
-        let foreign = http::post_to(service.port, RESPONSES_PATH, Some(UNINITIALIZED_KEY), &[], &follow);
+        let foreign = http::post_to(service.port, RESPONSES_PATH, Some(OTHER_KEY), &[], &follow);
         assert_eq!(foreign.status, 400, "{}", foreign.body);
         assert_eq!(foreign.json()["error"]["code"], "previous_response_not_found");
         assert_eq!(mock.seen().len(), 1, "a foreign history reference must not dispatch");

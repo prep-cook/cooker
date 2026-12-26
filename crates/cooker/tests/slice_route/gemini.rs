@@ -30,14 +30,13 @@ fn start_with_keys(mock: &Mock, family: &str, model: &str, keys: &str) -> Servic
 }
 
 fn start_with_models(mock: &Mock, family: &str, keys: &str, models: &str) -> Service {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\naccess:\n  control-keys:\n    - ref: demo\n      key: {CLIENT_KEY}\nquota:\n  directory: {}\napi-keys:\n  {family}:\n    - name: mock-google\n      base-url: {}\n      keys:\n{keys}      models:\n{models}",
-            data.display(),
+            "server:\n  host: 127.0.0.1\n  port: {port}\naccess:\n  api-keys: [{CLIENT_KEY}]\napi-keys:\n  {family}:\n    - name: mock-google\n      base-url: {}\n      keys:\n{keys}      models:\n{models}",
             mock.base_url().trim_end_matches("/v1"),
         )
     });
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     service
 }
@@ -365,7 +364,7 @@ fn gemini_actions_keep_the_baseline_route_and_error_surface() {
 fn an_unknown_gemini_action_still_reports_an_over_limit_chunked_body() {
     use std::{io::Write as _, net::TcpStream};
 
-    let mut service = Service::with_config(|port, _| {
+    let mut service = Service::with_config(|port| {
         format!(
             "server:\n  host: 127.0.0.1\n  port: {port}\n  max-request-body-bytes: 32\naccess:\n  api-keys: [{CLIENT_KEY}]\n"
         )
@@ -381,7 +380,7 @@ fn an_unknown_gemini_action_still_reports_an_over_limit_chunked_body() {
 }
 
 #[test]
-fn http_count_uses_the_upstream_and_never_debits_the_control_key() {
+fn http_count_uses_the_upstream_and_never_charges_the_client_key() {
     let mock = Mock::start(vec![
         Reply::Json(500, r#"{"error":{"message":"mock failure"}}"#.into()),
         Reply::Json(200, r#"{"totalTokens":7}"#.into()),
@@ -414,13 +413,10 @@ fn http_count_uses_the_upstream_and_never_debits_the_control_key() {
 
 #[test]
 fn gemini_and_anthropic_count_refuse_before_consuming_the_body() {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
-        format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\naccess:\n  control-keys:\n    - ref: demo\n      key: {CLIENT_KEY}\n    - ref: other\n      key: {UNINITIALIZED_KEY}\nquota:\n  directory: {}\n",
-            data.display(),
-        )
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
+        format!("server:\n  host: 127.0.0.1\n  port: {port}\naccess:\n  api-keys: [{CLIENT_KEY}, {OTHER_KEY}]\n",)
     });
-    service.quota_init(0);
+    service.limit(CLIENT_KEY, 0);
     service.start();
     for path in [
         "/v1beta/models/public-model:generateContent",
@@ -431,11 +427,6 @@ fn gemini_and_anthropic_count_refuse_before_consuming_the_body() {
             &http::post_incomplete_to(service.port, path, CLIENT_KEY),
             429,
             "insufficient_quota",
-        );
-        assert_error(
-            &http::post_incomplete_to(service.port, path, UNINITIALIZED_KEY),
-            403,
-            "quota_not_initialized",
         );
     }
     assert_eq!(service.remaining(), 0);
@@ -451,13 +442,12 @@ fn anthropic_count_endpoint_unavailable_preserves_quota_and_has_an_observation()
         404,
         r#"{"error":{"message":"Counting endpoint unavailable"}}"#.into(),
     )]);
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: dummy-management-fixture}}\nobservability: {{logs: {{request-log: true}}}}\naccess:\n  control-keys:\n    - ref: demo\n      key: {CLIENT_KEY}\nquota:\n  directory: {}\n",
-            data.display(),
+            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: dummy-management-fixture}}\nobservability: {{logs: {{request-log: true}}}}\naccess:\n  api-keys: [{CLIENT_KEY}]\n",
         )
     });
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     let db_path = service.root.join("cooker.db");
     let (store, _) = cooker::load_config(&db_path, &service.config, cooker::FirstImport::Required).unwrap();
     let db = ck_server::store::credential_store::CredentialDb::initialize(store).unwrap();
@@ -474,7 +464,6 @@ fn anthropic_count_endpoint_unavailable_preserves_quota_and_has_an_observation()
     drop(db);
     service.start();
 
-    let before = std::fs::read(service.data.join("quota.json")).unwrap();
     let revision = service.revision();
     let reply = http::post_to(
         service.port,
@@ -504,7 +493,6 @@ fn anthropic_count_endpoint_unavailable_preserves_quota_and_has_an_observation()
     assert!(seen[0].path == fixture["upstream"][0]["target"].as_str().unwrap());
     assert_eq!(service.remaining(), 100);
     assert_eq!(service.revision(), revision);
-    assert!(std::fs::read(service.data.join("quota.json")).unwrap() == before);
     assert!(id.len() == 36 && http::header(&reply.head, "request-id").as_deref() == Some(id));
     assert_guarded_unavailable_count_readback(&service, id);
 }
@@ -562,7 +550,7 @@ fn anthropic_count_refuses_a_destination_without_an_upstream_counter() {
     let mock = Mock::start(vec![]);
     let service = Service::new(&mock);
     let mut service = service;
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     let response = http::post_to(
         service.port,

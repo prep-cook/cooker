@@ -8,7 +8,7 @@ use axum::middleware::Next;
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::Notify;
 
-use super::chat_rejection::{assert_durable_seven_token_debit, configured_quota_runtime};
+use super::chat_rejection::{assert_seven_tokens_are_saved, configured_quota_runtime};
 use super::stream_upstream::{Reply, StreamUpstream};
 use super::{Runtime, head, response_text, two_entries};
 
@@ -26,7 +26,7 @@ fn cut() -> Reply {
 
 async fn settled(rt: &Runtime) {
     tokio::time::timeout(WAIT, async {
-        while rt.control.quota().balance("demo") != Some(93) {
+        while rt.control.quota().standing("key-2").unwrap().used != 7 {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     })
@@ -88,12 +88,12 @@ async fn a_stream_that_failed_before_commitment_is_not_a_200() {
             order = "up-a";
         }
         let dir = tempfile::tempdir().unwrap();
-        let (file, seed, writer, rt) = configured_quota_runtime(&dir, &entries, order).await;
+        let (counts, writer, rt) = configured_quota_runtime(&dir, &entries, order).await;
         let response = ask(&rt, &a, release).await;
         assert!(response.starts_with(&format!("HTTP/1.1 {status} ")), "{response}");
         assert!(!response.contains("partial"), "{response}");
         assert_eq!(response.contains("whole"), failover, "{response}");
         assert_eq!((a.requests(), b.requests()), (1, usize::from(failover)));
-        assert_durable_seven_token_debit(&file, &seed, writer).await;
+        assert_seven_tokens_are_saved(&counts, writer).await;
     }
 }

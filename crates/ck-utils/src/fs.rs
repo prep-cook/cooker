@@ -1,5 +1,4 @@
-//! Private-file and ownership effects shared by [`crate::JsonFile`] and
-//! [`crate::config_db`]. `what` names the file in refusals.
+//! Private-file and ownership effects of [`crate::config_db`]. `what` names the file in refusals.
 
 use std::fs::File;
 use std::io;
@@ -55,20 +54,6 @@ pub(crate) fn private_file(path: &Path, what: &str) -> io::Result<File> {
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(file)
-}
-
-/// No group or other permission bits: every save creates the file with mode 0600.
-pub(crate) fn private(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        metadata.permissions().mode() & 0o077 == 0
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-        true
-    }
 }
 
 pub(crate) fn owned(metadata: &std::fs::Metadata) -> bool {

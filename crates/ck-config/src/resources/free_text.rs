@@ -10,7 +10,7 @@ use crate::sensitive;
 fn named_field(name: &str) -> bool {
     matches!(
         name,
-        "@id" | "name" | "alias" | "display-name" | "prefix" | "ref" | "service-name"
+        "@id" | "name" | "alias" | "display-name" | "prefix" | "service-name"
     )
 }
 

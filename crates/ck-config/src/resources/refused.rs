@@ -1,4 +1,5 @@
-//! What a write may not add, although a stored configuration that holds it still loads.
+//! What a write may not add. A value that the reader does not refuse itself still loads from a
+//! stored configuration.
 
 use std::collections::{HashMap, HashSet};
 
@@ -68,23 +69,9 @@ fn bootstrap(value: &Json) -> bool {
     }
 }
 
-/// The client keys `r` holds, as written, each with its pointer.
-fn client_keys(r: &Resource) -> Vec<(String, &str)> {
-    match r.kind {
-        Kind::ClientKey => r
-            .spec
-            .get("key")
-            .and_then(Json::as_str)
-            .map(|key| ("/key".to_owned(), key))
-            .into_iter()
-            .collect(),
-        Kind::Setting if r.id == "access" => (r.spec.get("control-keys").and_then(Json::as_array).into_iter())
-            .flatten()
-            .enumerate()
-            .filter_map(|(i, entry)| Some((format!("/control-keys/{i}/key"), entry.get("key")?.as_str()?)))
-            .collect(),
-        _ => Vec::new(),
-    }
+/// The client key `r` holds, as written.
+fn client_key(r: &Resource) -> Option<&str> {
+    (r.kind == Kind::ClientKey).then(|| r.spec.get("key")?.as_str())?
 }
 
 /// The values of `r` that no write may add on their own: pointer, field name and value.
@@ -110,10 +97,8 @@ fn unusable(r: &Resource) -> Vec<(String, &'static str, String)> {
         }
         Kind::ClientKey | Kind::Router => {}
     }
-    for (pointer, key) in client_keys(r) {
-        if key.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            out.push((pointer, "key", key.to_owned()));
-        }
+    if let Some(key) = client_key(r).filter(|key| key.chars().any(|c| c.is_whitespace() || c.is_control())) {
+        out.push(("/key".to_owned(), "key", key.to_owned()));
     }
     out
 }
@@ -129,7 +114,7 @@ fn fault(r: &Resource, pointer: String, code: &'static str, message: &str) -> Fa
 fn duplicate(current: &[Resource], next: &[Resource]) -> Option<Fault> {
     let count = |resources| {
         let mut counts = HashMap::<&str, usize>::new();
-        for (_, key) in <[Resource]>::iter(resources).flat_map(client_keys) {
+        for key in <[Resource]>::iter(resources).filter_map(client_key) {
             *counts.entry(key.trim()).or_default() += 1;
         }
         counts
@@ -140,17 +125,13 @@ fn duplicate(current: &[Resource], next: &[Resource]) -> Option<Fault> {
         !key.is_empty() && now > 1 && now > before.get(key).copied().unwrap_or(0)
     };
     let holders: Vec<_> = (next.iter())
-        .flat_map(|r| client_keys(r).into_iter().map(move |(pointer, key)| (r, pointer, key)))
-        .filter(|(_, _, key)| repeated(key.trim()))
+        .filter_map(|r| Some((r, client_key(r)?)))
+        .filter(|(_, key)| repeated(key.trim()))
         .collect();
-    let held = |(r, pointer, key): &(&Resource, String, &str)| {
-        (current.iter())
-            .filter(|c| c.kind == r.kind && c.id == r.id)
-            .any(|c| client_keys(c).contains(&(pointer.clone(), *key)))
-    };
-    let (r, pointer, _) = holders.iter().find(|holder| !held(holder)).or(holders.last())?;
+    let held = |(r, key): &(&Resource, &str)| current.iter().any(|c| c.id == r.id && client_key(c) == Some(*key));
+    let (r, _) = holders.iter().find(|holder| !held(holder)).or(holders.last())?;
     let message = "another client key entry holds the same value";
-    Some(fault(r, pointer.clone(), DUPLICATE_KEY, message))
+    Some(fault(r, "/key".to_owned(), DUPLICATE_KEY, message))
 }
 
 /// The first thing `next` would add to `current` that no write may: a value the server

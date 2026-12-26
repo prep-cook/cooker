@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderValue, StatusCode, header, request::Parts};
 use axum::response::{IntoResponse, Response};
+use ck_config::Config;
 
 use super::super::access::{provided_key, version_headers};
 use super::super::origin::unlisted_host;
@@ -23,12 +24,12 @@ const BODY_LIMIT: usize = 4096;
 const SECRET_CHANGED: &str = "management key changed during sign-in; sign in again";
 
 /// One answer with the version headers every management answer carries.
-fn answer(mut response: Response) -> Response {
+pub(super) fn answer(mut response: Response) -> Response {
     version_headers(response.headers_mut());
     response
 }
 
-fn signed(cookie: HeaderValue) -> Response {
+pub(super) fn signed(cookie: HeaderValue) -> Response {
     let mut response = StatusCode::NO_CONTENT.into_response();
     let headers = response.headers_mut();
     headers.insert(header::SET_COOKIE, cookie);
@@ -36,13 +37,13 @@ fn signed(cookie: HeaderValue) -> Response {
     answer(response)
 }
 
-struct Caller {
-    ip: String,
-    local: bool,
-    trusted_proxy: bool,
+pub(super) struct Caller {
+    pub(super) ip: String,
+    pub(super) local: bool,
+    pub(super) trusted_proxy: bool,
 }
 
-fn caller(state: &Management, parts: &Parts) -> Caller {
+pub(super) fn caller(state: &Management, parts: &Parts) -> Caller {
     let peer = parts.extensions.get::<ConnectInfo<std::net::SocketAddr>>().map(|c| c.0);
     let ip = state.access.client_ip(peer, &parts.headers);
     Caller {
@@ -50,6 +51,27 @@ fn caller(state: &Management, parts: &Parts) -> Caller {
         ip,
         trusted_proxy: state.access.trusts(peer),
     }
+}
+
+/// Ends the session this browser holds, if any, and returns the path of its cookie.
+pub(super) fn end(state: &Management, parts: &Parts) -> Option<String> {
+    state.access.sessions.revoke(&cookie_ids(&parts.headers))
+}
+
+/// The answer to a sign-in whose credential was accepted under `cfg`: a new session and its
+/// cookie, in place of the session this browser held. 409 without a cookie when the management
+/// key in force now is not the one in `cfg`.
+fn open(state: &Management, cfg: &Config, parts: &Parts, from: &Caller, lifetime: Duration, path: &str) -> Response {
+    end(state, parts);
+    let Some(id) = state
+        .access
+        .sessions
+        .issue(cfg, lifetime, path.to_owned(), Instant::now())
+    else {
+        return answer(admin::error(state, 409, "key_changed", SECRET_CHANGED));
+    };
+    let secure = cookies::https(parts, from.trusted_proxy);
+    signed(cookies::set_cookie(&id, path, lifetime, secure))
 }
 
 /// How long the session of a sign-in lasts, and where the browser sends its cookie.
@@ -61,6 +83,14 @@ pub(crate) struct SignIn {
     /// `Path` of the cookie: the directory the dashboard is served from, such as `/router/`.
     /// Absolute, at most 256 visible ASCII characters, without `;`. `/` when left out.
     path: Option<String>,
+}
+
+impl SignIn {
+    /// The lifetime of the session and the path of its cookie; none for a path no cookie can have.
+    pub(super) fn terms(self) -> Option<(Duration, String)> {
+        let lifetime = if self.remember { cookies::LONG } else { cookies::SHORT };
+        Some((lifetime, cookies::cookie_path(self.path)?))
+    }
 }
 
 /// Sign in to the dashboard
@@ -113,24 +143,10 @@ pub(super) async fn create(State(state): State<Arc<Management>>, req: Request) -
         Ok(bytes) => serde_json::from_slice::<SignIn>(&bytes).map_err(|_| ()),
         Err(_) => Err(()),
     };
-    let Some((remember, path)) = request
-        .ok()
-        .and_then(|r| Some((r.remember, cookies::cookie_path(r.path)?)))
-    else {
+    let Some((lifetime, path)) = request.ok().and_then(SignIn::terms) else {
         return answer(admin::error(&state, 400, "invalid_body", "invalid session request"));
     };
-    let lifetime = if remember { cookies::LONG } else { cookies::SHORT };
-    // Signing in again replaces the session this browser held.
-    state.access.sessions.revoke(&cookie_ids(&parts.headers));
-    let Some(id) = state
-        .access
-        .sessions
-        .issue(&cfg, lifetime, path.clone(), Instant::now())
-    else {
-        return answer(admin::error(&state, 409, "key_changed", SECRET_CHANGED));
-    };
-    let secure = cookies::https(&parts, from.trusted_proxy);
-    signed(cookies::set_cookie(&id, &path, lifetime, secure))
+    open(&state, &cfg, &parts, &from, lifetime, &path)
 }
 
 /// Check the dashboard's session
@@ -191,11 +207,7 @@ pub(super) async fn revoke(State(state): State<Arc<Management>>, req: Request) -
     if let Some(refused) = cookies::refusal(&parts.headers, &parts.uri, from.trusted_proxy) {
         return answer(denied(&state, StatusCode::FORBIDDEN, refused));
     }
-    let path = state
-        .access
-        .sessions
-        .revoke(&cookie_ids(&parts.headers))
-        .unwrap_or_else(|| "/".into());
+    let path = end(&state, &parts).unwrap_or_else(|| "/".into());
     let secure = cookies::https(&parts, from.trusted_proxy);
     signed(cookies::set_cookie("", &path, Duration::ZERO, secure))
 }

@@ -186,7 +186,7 @@ async fn get_admin_reports_the_version_without_a_key() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let links = json!([{"rel": "self", "href": "admin/v0"}]);
     let v0 = json!({"id": "v0", "status": "EXPERIMENTAL", "version": API_VERSION, "links": links});
-    assert_eq!(body, json!({"versions": [v0]}));
+    assert_eq!(body, json!({"versions": [v0], "passkeys": false}));
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert!(headers.contains_key("x-request-id"));
 

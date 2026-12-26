@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 use tokio_util::io::StreamReader;
 
-use super::chat_rejection::{assert_durable_seven_token_debit, configured_quota_runtime};
+use super::chat_rejection::{assert_seven_tokens_are_saved, configured_quota_runtime};
 use super::{Arc, AttemptFailure, Duration, Selected};
 use crate::observability::api::RequestId;
 use crate::testing::mock;
@@ -104,7 +104,7 @@ async fn accepted_native_protocol_error_reaches_committed_lease() {
         upstream.base_url()
     );
     let dir = tempfile::tempdir().unwrap();
-    let (file, seed, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
+    let (counts, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
     assert!(rt.observation.get().is_none());
 
     let correlation = Arc::new(std::sync::OnceLock::new());
@@ -136,7 +136,7 @@ async fn accepted_native_protocol_error_reaches_committed_lease() {
     let seen = upstream.seen();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].path, PATH);
-    assert_durable_seven_token_debit(&file, &seed, writer).await;
+    assert_seven_tokens_are_saved(&counts, writer).await;
     server.abort();
 
     let (reported, outcome, fact) = tokio::time::timeout(WAIT, results.recv()).await.unwrap().unwrap();

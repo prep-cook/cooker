@@ -164,6 +164,9 @@ impl IntoResponse for AdminError {
 
 pub(super) const SENSITIVE: &str = "the text at the pointer holds a secret or a card number; remove it";
 
+pub(super) const PASSKEY_EXISTS: &str = "the passkey is already enrolled";
+pub(super) const PASSKEY_LIMIT: &str = "as many passkeys as the server keeps are enrolled; delete one first";
+
 pub(super) fn fail(state: &Management, e: &CommitError) -> AdminError {
     // Neither parser diagnostics nor SQLite errors are safe to return or log: they
     // can include the submitted secret or a stored spec. Keep structured locations.
@@ -182,6 +185,8 @@ pub(super) fn fail(state: &Management, e: &CommitError) -> AdminError {
         "sensitive_value" => SENSITIVE,
         "invalid_value" => "the server cannot use the value at the pointer",
         "duplicate_key" => "another client key entry holds the value at the pointer",
+        "passkey_exists" => PASSKEY_EXISTS,
+        "passkey_limit" => PASSKEY_LIMIT,
         "secret_destination_changed" => {
             "the secret destination changed; resend the secret values at the indicated pointers"
         }

@@ -37,16 +37,19 @@ fn read_config(file: &Path) -> anyhow::Result<String> {
     }
 }
 
-fn import_config(text: &str) -> anyhow::Result<Vec<resources::Resource>> {
+/// The resources of an export or a config file, whose client keys keep the ids `current` has for
+/// them; also whether it was an export, which states its ids itself.
+fn import_config(text: &str, current: &[resources::Resource]) -> anyhow::Result<(Vec<resources::Resource>, bool)> {
+    let file = || Ok((resources::import_file(text, current)?, false));
     if text.trim_start().starts_with('{') {
         // YAML also allows flow mappings, so retain that syntax when this is not
         // a versioned JSON export. Unknown export fields fail both strict parsers.
         match resources::import_json(text) {
-            Ok(resources) => Ok(resources),
-            Err(json_error) => resources::import_file(text).or(Err(json_error.into())),
+            Ok(resources) => Ok((resources, true)),
+            Err(json_error) => file().or(Err(json_error.into())),
         }
     } else {
-        resources::import_file(text)
+        file()
     }
 }
 
@@ -72,15 +75,23 @@ fn export(store: &ConfigStore, secrets: bool) -> anyhow::Result<String> {
 fn import(db: &Path, file: &Path, management_base_url: Option<&str>, password: &str) -> anyhow::Result<()> {
     let text = read_config(file)?;
     // Parse and validate before creating a database; replace commits atomically.
-    let resources = import_config(&text)?;
+    let (resources, exported) = import_config(&text, &[])?;
     if let Some(management_base_url) = management_base_url {
         anyhow::ensure!(!management_base_url.trim().is_empty(), "invalid management URL");
         let key = crate::management_key::resolve(password)?;
-        let document = resources::export_json(0, &resources, true).to_string();
+        // The server knows the ids of its client keys; a config file does not.
+        let document = if exported {
+            resources::export_json(0, &resources, true)
+        } else {
+            resources::document(&resources, false)
+        };
         let revision = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(crate::management_client::Client::new(management_base_url, &key).import_config(document))?;
+            .block_on(
+                crate::management_client::Client::new(management_base_url, &key)
+                    .import_config(document.to_string(), exported),
+            )?;
         println!("Imported revision {revision} through the management API");
         return Ok(());
     }
@@ -90,6 +101,7 @@ fn import(db: &Path, file: &Path, management_base_url: Option<&str>, password: &
         ConfigStore::memory().replace(resources.clone(), "cli", &message, true)?;
     }
     let store = ConfigStore::open(db)?;
+    let (resources, _) = import_config(&text, &store.snapshot()?.1)?;
     let done = store.replace(resources, "cli", &message, false)?;
     println!("Imported revision {} into {}", done.rev, db.display());
     Ok(())
@@ -134,12 +146,13 @@ pub(crate) fn run(
         Command::Validate { file } => {
             match file {
                 Some(file) => {
-                    let parsed = import_config(&read_config(&file)?)?;
+                    let text = read_config(&file)?;
                     let store = if db.is_file() {
                         existing(db)?
                     } else {
                         ConfigStore::memory()
                     };
+                    let (parsed, _) = import_config(&text, &store.snapshot()?.1)?;
                     store.replace(parsed, "cli", "validate", true)?;
                 }
                 None => {
@@ -227,16 +240,21 @@ mod tests {
     }
 
     #[test]
-    fn a_file_with_a_repeated_client_key_starts_and_imports() {
+    fn a_file_with_a_repeated_client_key_neither_starts_nor_imports() {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("config.yaml");
         std::fs::write(&file, "access:\n  api-keys: [fake-repeated, fake-repeated]\n").unwrap();
         let db = temp.path().join("started.db");
-        let (store, config) = crate::load_config(&db, &file, cooker::FirstImport::Required).unwrap();
-        assert_eq!(config.api_keys, ["fake-repeated"]);
-        let (_, stored) = store.snapshot().unwrap();
-        assert_eq!(stored.iter().filter(|r| r.kind.name() == "client-key").count(), 1);
-        import(&temp.path().join("imported.db"), &file, None, "").unwrap();
+        let started = crate::load_config(&db, &file, cooker::FirstImport::Required).map(|_| ());
+        let imported = import(&temp.path().join("imported.db"), &file, None, "").map(|_| ());
+        for refused in [started, imported] {
+            let error = format!("{:#}", refused.unwrap_err());
+            assert!(
+                error.contains("access.api-keys[1] repeats access.api-keys[0]"),
+                "{error}"
+            );
+            assert!(!error.contains("fake-repeated"), "{error}");
+        }
     }
 
     #[test]
@@ -249,18 +267,18 @@ mod tests {
         assert_eq!(document["format"], "cooker-config");
         let restored = ConfigStore::memory();
         restored
-            .replace(import_config(&text).unwrap(), "cli", "restore", false)
+            .replace(import_config(&text, &[]).unwrap().0, "cli", "restore", false)
             .unwrap();
         let actual = restored.load().unwrap().config;
         assert_eq!(actual.oauth_only, expected.oauth_only);
         assert_eq!(actual.for_api_key().document, expected.for_api_key().document);
         let masked = export(&restored, false).unwrap();
         restored
-            .replace(import_config(&masked).unwrap(), "cli", "masked roundtrip", false)
+            .replace(import_config(&masked, &[]).unwrap().0, "cli", "masked roundtrip", false)
             .unwrap();
         assert_eq!(restored.load().unwrap().config.oauth_only, expected.oauth_only);
         assert!(
-            import_config("{server: {port: 8317}}").is_ok(),
+            import_config("{server: {port: 8317}}", &[]).is_ok(),
             "flow YAML remains valid input"
         );
     }

@@ -29,6 +29,10 @@ fn expand(cfg: &Config, family: &str) -> Vec<((usize, usize), serde_yaml_ng::Map
     let mut out = Vec::new();
     for (g, group) in groups(cfg, family).iter().enumerate() {
         let Some(group) = group.as_mapping() else { continue };
+        // A switched-off group has no keys; `g` stays its place in the document.
+        if boolean(group.get("disabled")).unwrap_or(false) {
+            continue;
+        }
         for (k, key) in group
             .get("keys")
             .and_then(Value::as_sequence)

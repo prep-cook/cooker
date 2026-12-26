@@ -15,7 +15,7 @@ use base64::Engine;
 use ck_provider::codex_live::{self as live, SessionError};
 use ck_provider::json::GoValue;
 
-use super::{Live, Principal, realtime_error};
+use super::{Live, Principal, key_fingerprint, realtime_error};
 
 /// `clientSecretPrefix`.
 pub(super) const PREFIX: &str = "ek_";
@@ -29,9 +29,11 @@ const MAX_PER_ISSUER: usize = 64;
 pub(crate) struct Grant {
     /// `sess_...`: the call-scope identity of every call made with the key.
     pub principal: String,
+    /// The id of the client key that asked for it; empty under open access.
     pub issuer_key: String,
+    /// [`key_fingerprint`] of the value that key had: with another one the grant is void.
+    pub issuer_value: String,
     pub issuer_provider: String,
-    pub issuer_control: Option<String>,
     /// The upstream (Codex model) session config.
     pub session: Vec<u8>,
 }
@@ -54,15 +56,15 @@ impl Secrets {
         session: Vec<u8>,
         lifetime: Duration,
         issuer_key: &str,
+        issuer_value: String,
         issuer_provider: &str,
-        issuer_control: Option<&str>,
     ) -> Option<Created> {
         let token = random_id(PREFIX, 32);
         let grant = Arc::new(Grant {
             principal: random_id("sess_", 18),
-            issuer_key: issuer_key.trim().to_owned(),
+            issuer_key: issuer_key.to_owned(),
+            issuer_value,
             issuer_provider: issuer_provider.trim().to_owned(),
-            issuer_control: issuer_control.map(str::to_owned),
             session,
         });
         let now = Instant::now();
@@ -194,12 +196,14 @@ fn issue(
         }
         Err(SessionError::Invalid(e)) => return realtime_error(400, &e, "invalid_request_error", "invalid_session"),
     };
+    let keys = &principal.routing.view.config().client_keys;
+    let issuer = keys.iter().find(|key| key.id == principal.key);
     let Some(created) = live.secrets.create(
         upstream,
         lifetime,
         &principal.key,
+        issuer.map_or_else(String::new, |key| key_fingerprint(&key.key)),
         &principal.provider,
-        principal.request.record(),
     ) else {
         let mut response = realtime_error(
             429,
@@ -253,7 +257,13 @@ mod tests {
     fn keys_expire_and_capacity_is_bounded() {
         let secrets = Secrets::default();
         let created = secrets
-            .create(b"{}".to_vec(), Duration::from_secs(60), "issuer", "config-inline", None)
+            .create(
+                b"{}".to_vec(),
+                Duration::from_secs(60),
+                "issuer",
+                "value".into(),
+                "config-inline",
+            )
             .unwrap();
         assert!(created.token.starts_with("ek_") && created.token.len() == 3 + 43);
         assert!(created.grant.principal.starts_with("sess_") && created.grant.principal.len() == 5 + 24);
@@ -270,8 +280,8 @@ mod tests {
                 b"{}".to_vec(),
                 Duration::from_millis(1),
                 "issuer",
+                "value".into(),
                 "config-inline",
-                None,
             )
             .unwrap();
         std::thread::sleep(Duration::from_millis(20));
@@ -280,27 +290,32 @@ mod tests {
         for _ in 0..MAX_PER_ISSUER {
             assert!(
                 secrets
-                    .create(vec![], Duration::from_secs(60), "busy", "p", None)
+                    .create(vec![], Duration::from_secs(60), "busy", String::new(), "p")
                     .is_some()
             );
         }
         assert!(
             secrets
-                .create(vec![], Duration::from_secs(60), "busy", "p", None)
+                .create(vec![], Duration::from_secs(60), "busy", String::new(), "p")
                 .is_none(),
             "per issuer"
         );
         assert!(
             secrets
-                .create(vec![], Duration::from_secs(60), "busy", "other", None)
+                .create(vec![], Duration::from_secs(60), "busy", String::new(), "other")
                 .is_some(),
             "issuer is key and provider"
         );
         assert!(
-            secrets.create(vec![], Duration::from_secs(60), "", "", None).is_some(),
+            secrets
+                .create(vec![], Duration::from_secs(60), "", String::new(), "")
+                .is_some(),
             "no issuer, no per-issuer limit"
         );
-        while secrets.create(vec![], Duration::from_secs(60), "", "", None).is_some() {}
+        while secrets
+            .create(vec![], Duration::from_secs(60), "", String::new(), "")
+            .is_some()
+        {}
         assert_eq!(secrets.entries.lock().unwrap().len(), MAX_ENTRIES, "store-wide cap");
     }
 }

@@ -162,7 +162,7 @@ pub(super) fn group_error(root: &Mapping) -> Option<String> {
                 continue;
             }
             let unsupported = group.keys().map(|k| k.as_str().unwrap_or_default()).find(|field| {
-                !["name", "base-url", "keys"].contains(field)
+                !["name", "base-url", "keys", "disabled"].contains(field)
                         && !SHARED.contains(field)
                         // An xAI group may turn native continuation off.
                         && !(family == "xai" && *field == "native-continuation")

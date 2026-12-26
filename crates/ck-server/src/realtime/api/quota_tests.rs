@@ -13,6 +13,7 @@ use wreq::ws::message::Message as WireMessage;
 
 use crate::Runtime;
 use crate::realtime::fixture::{realtime_test_runtime, test_runtime_in};
+use crate::testing::Counts;
 
 async fn serve(app: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -23,9 +24,7 @@ async fn serve(app: axum::Router) -> String {
 
 fn config(key: Option<&str>) -> Config {
     Config::parse(&key.map_or_else(String::new, |key| {
-        format!(
-            "quota: {{directory: fixture-quota}}\naccess: {{control-keys: [{{ref: realtime-issuer, key: {key}}}]}}\n"
-        )
+        format!("access: {{api-keys: [{{key: {key}, limit: {{tokens: 100, reset: never}}}}]}}\n")
     }))
     .unwrap()
 }
@@ -107,10 +106,6 @@ async fn realtime_control_grant_rotation_and_in_flight_usage() {
     rotated.auth_dir = rt.config().auth_dir.clone();
     assert!(rt.publish_config(rotated));
     assert_eq!(socket(&proxy, grant).await.status().as_u16(), 401);
-    let mut removed = config(None);
-    removed.auth_dir = rt.config().auth_dir.clone();
-    assert!(rt.publish_config(removed));
-    assert_eq!(socket(&proxy, grant).await.status().as_u16(), 401);
 
     tokio::time::timeout(Duration::from_secs(5), async {
         established.send(WireMessage::text(AUDIO)).await.unwrap();
@@ -120,13 +115,17 @@ async fn realtime_control_grant_rotation_and_in_flight_usage() {
         }
         assert!(rt.streams().used_frames() > 0);
         established.send(WireMessage::Close(None)).await.unwrap();
-        while rt.streams().used_frames() != 0 || rt.control.quota().balance("realtime-issuer") != Some(79) {
+        while rt.streams().used_frames() != 0 || rt.control.quota().standing(RECORD).unwrap().used != 21 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .unwrap();
-    assert_eq!(rt.control.quota().revisions().live, 2); // One bootstrap and one settlement.
+    assert_eq!(rt.control.quota().revisions().live, 1); // One settlement.
+    let mut removed = config(None);
+    removed.auth_dir = rt.config().auth_dir.clone();
+    assert!(rt.publish_config(removed));
+    assert_eq!(socket(&proxy, grant).await.status().as_u16(), 401);
 }
 
 /// Issues a grant under `issuing`, then uses it once under each later `access` in turn.
@@ -167,10 +166,21 @@ async fn grant_statuses(issuing: &str, key: Option<&str>, later: &[&str]) -> Vec
 }
 
 #[tokio::test]
-async fn realtime_legacy_grant_ends_with_its_issuing_key() {
+async fn realtime_grant_ends_with_its_issuing_key() {
     let later = ["access: {api-keys: [issuer, third]}\n", "access: {api-keys: [other]}\n"];
     let statuses = grant_statuses("access: {api-keys: [issuer, other]}\n", Some("issuer"), &later).await;
     assert_eq!(statuses, [101, 101, 401]);
+}
+
+#[tokio::test]
+async fn realtime_grant_pauses_while_its_issuing_key_is_off_or_expired() {
+    let on = "access: {api-keys: [issuer]}\n";
+    let later = [
+        "access: {api-keys: [{key: issuer, disabled: true}]}\n",
+        "access: {api-keys: [{key: issuer, expires-at: '2020-01-01T00:00:00Z'}]}\n",
+        on,
+    ];
+    assert_eq!(grant_statuses(on, Some("issuer"), &later).await, [101, 401, 401, 101]);
 }
 
 #[tokio::test]
@@ -255,7 +265,7 @@ const OWNED_USAGE: &str = r#"{"type":"response.done","response":{"status":"compl
 const EARLIER_USAGE: &str = r#"{"type":"response.done","response":{"status":"completed","usage":{"output_tokens":9}}}"#;
 const NAMED_USAGE: &str = r#"{"type":"response.done","response":{"id":"resp_named","status":"completed","usage":{"total_tokens":3,"output_tokens":3}}}"#;
 const KEY: &str = "original-key";
-const RECORD: &str = "realtime-issuer";
+const RECORD: &str = "key-1";
 
 fn scripted_usage(events: &'static [&'static str], dials: Arc<std::sync::atomic::AtomicUsize>) -> axum::Router {
     use std::sync::atomic::Ordering;
@@ -311,13 +321,13 @@ async fn realtime_last_idless_usage_settles_with_named_scope_once() {
     );
     send_and_end(opened(&proxy).await, EVENTS).await;
     let quota = rt.control.quota();
-    until(|| quota.revisions().live > 1).await;
+    until(|| quota.revisions().live > 0).await;
     assert_eq!(
-        quota.balance(RECORD),
-        Some(95),
+        quota.standing(RECORD).unwrap().used,
+        5,
         "last session snapshot (2) and one named snapshot (3)"
     );
-    assert_eq!(quota.revisions().live, 2, "one settlement revision");
+    assert_eq!(quota.revisions().live, 1, "one settlement revision");
     rt.begin_shutdown();
     rt.tasks.wait().await;
     let mut rows: Vec<_> = rt
@@ -342,46 +352,25 @@ async fn realtime_last_idless_usage_settles_with_named_scope_once() {
     );
 }
 
-struct FileQuota {
-    file: ck_utils::JsonFile,
-    failure: std::sync::Mutex<Option<ck_utils::json_save_fixture::Stage>>,
-}
-
-impl ck_quota::Store for FileQuota {
-    fn load(&self) -> std::io::Result<Option<ck_quota::Snapshot>> {
-        self.file.load()
-    }
-    fn save(&self, snapshot: &ck_quota::Snapshot) -> std::io::Result<()> {
-        let failure = *self.failure.lock().unwrap();
-        match failure {
-            Some(stage) => ck_utils::json_save_fixture::fail_at(stage, || self.file.save(snapshot)),
-            None => self.file.save(snapshot),
-        }
-    }
-}
-
-async fn prove_failed_save(stage: ck_utils::json_save_fixture::Stage) {
+#[tokio::test]
+async fn realtime_quota_save_failure_refuses_new_admissions_until_retry() {
     use std::sync::atomic::Ordering;
     const EVENTS: &[&str] = &[OWNED_USAGE];
     let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (executor, credential) = upstream_fixture(scripted_usage(EVENTS, dials.clone())).await;
     let directory = tempfile::tempdir().unwrap();
-    let quota_dir = directory.path().join("quota");
-    let store = Arc::new(FileQuota {
-        file: ck_utils::JsonFile::open(&quota_dir, "quota.json").unwrap(),
-        failure: Default::default(),
-    });
+    let store = Arc::new(Counts::default());
     let (rt, writer) = test_runtime_in(config(Some(KEY)), vec![credential], executor, directory, store.clone()).await;
     let proxy = serve(crate::router(rt.clone())).await;
     let first = opened(&proxy).await;
     let already_live = opened(&proxy).await;
-    *store.failure.lock().unwrap() = Some(stage);
+    store.failing.store(true, Ordering::Relaxed);
     send_and_end(first, EVENTS).await;
     let quota = rt.control.quota();
     until(|| quota.fault().is_some()).await;
-    assert!(quota.fault().unwrap().contains(&format!("injected {stage:?} failure")));
-    assert_eq!(quota.balance(RECORD), Some(98));
-    assert_eq!(quota.revisions().saved, 1);
+    assert!(quota.fault().unwrap().contains("the store fails"));
+    assert_eq!(quota.standing(RECORD).unwrap().used, 2);
+    assert_eq!(quota.revisions().saved, 0);
     let mut refused = socket(&proxy, KEY).await;
     assert_eq!(refused.status().as_u16(), 503);
     let refusal = std::mem::replace(
@@ -393,36 +382,19 @@ async fn prove_failed_save(stage: ck_utils::json_save_fixture::Stage) {
 
     // This session sends and receives usage after a save has actually failed.
     send_and_end(already_live, EVENTS).await;
-    until(|| quota.revisions().live == 3).await;
-    assert_eq!(quota.balance(RECORD), Some(96));
+    until(|| quota.revisions().live == 2).await;
+    assert_eq!(quota.standing(RECORD).unwrap().used, 4);
     assert!(quota.fault().is_some());
-    let old: ck_quota::Snapshot = store.file.load().unwrap().unwrap();
-    assert_eq!((old.revision, old.records[RECORD].remaining), (1, 100));
+    assert_eq!(store.used(RECORD), 0);
 
-    *store.failure.lock().unwrap() = None;
-    until(|| quota.fault().is_none() && quota.revisions().saved == 3).await;
-    assert_eq!(quota.balance(RECORD), Some(96));
-    assert_eq!(quota.revisions().live, 3, "retry only saves; it never debits again");
+    store.failing.store(false, Ordering::Relaxed);
+    until(|| quota.fault().is_none() && quota.revisions().saved == 2).await;
+    assert_eq!(quota.standing(RECORD).unwrap().used, 4);
+    assert_eq!(quota.revisions().live, 2, "retry only saves; it never charges again");
     let mut admitted = opened(&proxy).await;
     admitted.send(WireMessage::Close(None)).await.unwrap();
     rt.begin_shutdown();
     rt.tasks.wait().await;
     writer.shutdown().await.unwrap();
-    drop(store);
-    let reloaded: ck_quota::Snapshot = ck_utils::JsonFile::open(&quota_dir, "quota.json")
-        .unwrap()
-        .load()
-        .unwrap()
-        .unwrap();
-    assert_eq!((reloaded.revision, reloaded.records[RECORD].remaining), (3, 96));
-}
-
-#[tokio::test]
-async fn realtime_quota_write_failure_refuses_new_admissions_until_retry() {
-    prove_failed_save(ck_utils::json_save_fixture::Stage::Write).await;
-}
-
-#[tokio::test]
-async fn realtime_quota_replace_failure_refuses_new_admissions_until_retry() {
-    prove_failed_save(ck_utils::json_save_fixture::Stage::Rename).await;
+    assert_eq!(store.used(RECORD), 4);
 }

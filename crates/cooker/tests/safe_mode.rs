@@ -31,7 +31,7 @@ impl Server {
         let db = CredentialDb::initialize(store.clone()).unwrap();
         let mut config = store.load().unwrap().config;
         config.auth_dir = db.auth_dir();
-        let assembly = cooker::assemble(Arc::new(config)).await.unwrap();
+        let assembly = cooker::assemble(Arc::new(config), store.clone()).await.unwrap();
         let streams = ck_stream::Store::open(ck_stream::Config::new(dir.path().join("streams"))).unwrap();
         let runtime = Runtime::new(assembly.control.clone(), streams, Vec::new(), db).unwrap();
         let management = Management::with_options(
@@ -59,7 +59,7 @@ impl Server {
             .config_store()
             .import_yaml(&config(key), "test", "safe-mode reload")
             .unwrap();
-        assert!(self.runtime.config().api_keys.iter().any(|value| value == key));
+        assert!(self.runtime.config().client_keys.iter().any(|entry| entry.key == key));
     }
 
     async fn request(&self, method: Method, path: &str, key: &str, body: Body) -> Response {

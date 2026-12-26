@@ -92,13 +92,12 @@ async fn fixture(provider: &'static str, model: &'static str, reject_upgrade: bo
         .route("/v1/responses", axum::routing::any(upstream))
         .with_state(mock.clone());
     tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
-    let mut service = Service::with_config_in(Path::new("/var/tmp"), |port, quota| {
+    let mut service = Service::with_config_in(Path::new("/var/tmp"), |port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nquota: {{directory: {}}}\nmanagement: {{secret-key: dummy-ws-management}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}]}}\napi-keys:\n  {provider}:\n    - base-url: http://{addr}/v1\n      models: [{{name: {model}, alias: fast}}]\n      keys: [{{api-key: sk-fixture-{provider}, websockets: true}}]\n",
-            quota.display()
+            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: dummy-ws-management}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\napi-keys:\n  {provider}:\n    - base-url: http://{addr}/v1\n      models: [{{name: {model}, alias: fast}}]\n      keys: [{{api-key: sk-fixture-{provider}, websockets: true}}]\n",
         )
     });
-    service.quota_init(30);
+    service.limit(CLIENT_KEY, 30);
     service.start();
     (mock, service)
 }

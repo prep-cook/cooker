@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::Config;
+use crate::{Config, ValidationPath};
 use serde_json::Value as Json;
 
 use super::{
@@ -44,54 +44,43 @@ impl std::fmt::Display for ImportError {
 
 impl std::error::Error for ImportError {}
 
-/// Imports the current layout; a field the schema does not know is an error.
-pub fn import_yaml(text: &str) -> anyhow::Result<Vec<Resource>> {
-    read_yaml(text, false)
+/// Imports the current layout; a field the schema does not know is an error. A client key that
+/// `current` holds keeps its id, and no other key takes that id: what is counted for a key is
+/// filed by it.
+pub fn import_yaml(text: &str, current: &[Resource]) -> anyhow::Result<Vec<Resource>> {
+    read_yaml(text, current, false)
 }
 
-/// [`import_yaml`] for a config file on disk, at a first start or the import command: a
-/// repeated client key is stored once, as the runtime reads it, so such a file still imports.
-pub fn import_file(text: &str) -> anyhow::Result<Vec<Resource>> {
-    read_yaml(text, true)
+/// [`import_yaml`] for a config file on disk, at a first start or the import command: the
+/// reader's own message stands where it names the field and what it takes.
+pub fn import_file(text: &str, current: &[Resource]) -> anyhow::Result<Vec<Resource>> {
+    read_yaml(text, current, true)
 }
 
-/// Keeps the first resource of each client key.
-fn drop_repeats(resources: &mut Vec<Resource>) {
-    let mut seen = HashSet::new();
-    resources.retain(|r| match r.spec.get("key").and_then(Json::as_str) {
-        Some(key) if r.kind == Kind::ClientKey => seen.insert(key.trim().to_owned()),
-        _ => true,
-    });
-}
-
-fn read_yaml(text: &str, once: bool) -> anyhow::Result<Vec<Resource>> {
+fn read_yaml(text: &str, current: &[Resource], file: bool) -> anyhow::Result<Vec<Resource>> {
     anyhow::ensure!(text.len() <= MAX_STATE_BYTES, "config exceeds size limit");
     let cfg = match Config::parse(text) {
         Ok(cfg) => cfg,
-        // The reader refuses some of these itself, without naming the field.
-        Err(error) => return Err(refused_in(text, once).map_or(error, anyhow::Error::new)),
+        Err(error) if file && error.is::<ValidationPath>() => return Err(error),
+        // The reader refuses some of these itself, without naming the resource.
+        Err(error) => return Err(refused_in(text).map_or(error, anyhow::Error::new)),
     };
     let json = strip_read_annotations_at(serde_json::to_value(crate::AsJson(&cfg.document))?, &[]);
     crate::validate_config_fields(&serde_yaml_ng::to_value(&json)?, true)?;
-    let mut resources = split(&json, &[]).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let keys: Vec<Resource> = (current.iter().filter(|r| r.kind == Kind::ClientKey).cloned()).collect();
+    let mut resources = split(&json, &keys).map_err(|e| anyhow::anyhow!("{e}"))?;
     for r in &mut resources {
         resolve_secrets(r, None).map_err(|e| anyhow::anyhow!("{e}"))?;
         hash_management_key(r).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
     resources.sort_by(|a, b| (a.kind, a.ord, &a.id).cmp(&(b.kind, b.ord, &b.id)));
-    if once {
-        drop_repeats(&mut resources);
-    }
     Ok(resources)
 }
 
 /// The refusal of a config file that does not parse, if one names why.
-fn refused_in(text: &str, once: bool) -> Option<Fault> {
+fn refused_in(text: &str) -> Option<Fault> {
     let doc: Json = serde_yaml_ng::from_str(text).ok()?;
-    let mut resources = split(&doc, &[]).ok()?;
-    if once {
-        drop_repeats(&mut resources);
-    }
+    let resources = split(&doc, &[]).ok()?;
     refusal(&[], &resources)
 }
 

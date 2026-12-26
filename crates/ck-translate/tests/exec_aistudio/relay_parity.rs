@@ -213,16 +213,16 @@ fn remove_control(body: &mut Value, key: &str) {
 }
 
 pub(super) async fn assert_charged_once(total: Option<u64>) {
-    let (quota, writer) = attempt_quota::starting_at_100().await;
-    let mut scope = quota.admit("demo").unwrap().scope();
+    let (quota, writer) = attempt_quota::limited_to_100().await;
+    let mut scope = quota.admit("demo").unwrap().unwrap().scope();
     scope.observe(ck_quota::Usage {
         total,
         input: None,
         output: None,
     });
     assert_eq!(quota.settle(&mut scope).unwrap().charge, ck_quota::Charge::Reported(5));
-    assert_eq!(quota.settle(&mut scope), Err(ck_quota::SettleError::AlreadySettled));
-    assert_eq!(quota.balance("demo"), Some(95));
+    assert_eq!(quota.settle(&mut scope), Err(ck_quota::AlreadySettled));
+    assert_eq!(quota.standing("demo").unwrap().used, 5);
     writer.shutdown().await.unwrap();
 }
 

@@ -55,7 +55,7 @@ pub(super) fn inject(root: &mut Value, cfg: &Config, live: &HashMap<String, Stri
 
     for (provider, groups) in api_keys.iter_mut() {
         let Some(groups) = groups.as_array_mut() else { continue };
-        let groups = groups.iter_mut().filter_map(Value::as_object_mut);
+        let groups = counted(provider, groups);
         match provider.trim() {
             "openai-compatibility" => {
                 let mut position = 0;
@@ -157,6 +157,19 @@ fn set(entry: &mut Map<String, Value>, index: String) {
     }
 }
 
+/// The groups of `provider` that count toward the positions of its credentials. A switched-off
+/// group has none; only the compatible family still counts it.
+fn counted<'a>(provider: &str, groups: &'a mut [Value]) -> impl Iterator<Item = &'a mut Map<String, Value>> {
+    let compatible = provider.trim() == "openai-compatibility";
+    (groups.iter_mut().filter_map(Value::as_object_mut))
+        .filter(move |group| compatible || !group.get("disabled").is_some_and(switched_off))
+}
+
+/// `disabled` as the routing decodes it, the YAML 1.1 bool spellings included.
+fn switched_off(v: &Value) -> bool {
+    v.as_bool().or_else(|| v.as_str().and_then(ck_config::go_bool)) == Some(true)
+}
+
 /// Go `yamlMapScalar`: a scalar's text, trimmed; empty for anything else.
 fn scalar(entry: &Map<String, Value>, key: &str) -> String {
     entry.get(key).map(text).unwrap_or_default()
@@ -203,3 +216,6 @@ fn dedup(key: &str, base: &str, proxy: &str, prefix: &str, headers: &BTreeMap<St
     ]
     .join("\0")
 }
+
+#[cfg(test)]
+mod tests;

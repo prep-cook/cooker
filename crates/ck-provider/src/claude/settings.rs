@@ -115,6 +115,9 @@ fn keys(doc: &Value) -> Vec<ClaudeKey> {
     let mut out = Vec::new();
     let groups = at(doc, &["api-keys", "claude"]).and_then(Value::as_sequence);
     for group in groups.into_iter().flatten() {
+        if flag(group.get("disabled")) {
+            continue;
+        }
         let group_base = text(group.get("base-url"));
         for key in group.get("keys").and_then(Value::as_sequence).into_iter().flatten() {
             let base = text(key.get("base-url"));
@@ -142,4 +145,18 @@ fn keys(doc: &Value) -> Vec<ClaudeKey> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_switched_off_group_gives_no_key_settings() {
+        let text = "api-keys:\n  claude:\n    - {disabled: true, keys: [{api-key: fake-off}]}\n    \
+                    - {keys: [{api-key: fake-on}]}\n";
+        let settings = Settings::from_config(&Config::parse(text).unwrap());
+        assert!(settings.key_for("fake-off", "").is_none());
+        assert!(settings.key_for("fake-on", "").is_some());
+    }
 }

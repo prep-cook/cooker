@@ -12,17 +12,15 @@ const MODEL: &str = "gpt-live-1-codex";
 const ANSWER: &str = "v=0\r\no=upstream-answer\r\n";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires isolated private /data, loopback, and the pinned Cooker binary"]
+#[ignore = "requires isolated private /data and loopback"]
 async fn mounted_realtime_calls_success_structural_readback() {
     let calls = Arc::new(AtomicUsize::new(0));
     let hangups = Arc::new(AtomicUsize::new(0));
     let upstream = counted_upstream(calls.clone(), hangups.clone()).await;
     let mut service = mounted::start(upstream).await;
     let quota = service.rt.control.quota();
-    assert_eq!(quota.balance("realtime-issuer"), Some(100));
+    assert_eq!(quota.standing("key-1").unwrap().used, 0);
     let revision = quota.revisions();
-    let quota_file = service.quota_dir.join("quota.json");
-    let quota_image = std::fs::read(&quota_file).unwrap();
     let client = wreq::Client::new();
     let call = client
         .post(format!("{}{CALL}", service.proxy))
@@ -64,10 +62,10 @@ async fn mounted_realtime_calls_success_structural_readback() {
         Some(epoch) => assert!(epoch == service.epoch, "capture epoch changed after readback"),
         None => panic!("capture epoch unavailable after both guarded exports"),
     }
-    assert_eq!(quota.balance("realtime-issuer"), Some(100));
+    assert_eq!(quota.standing("key-1").unwrap().used, 0);
     assert!(quota.revisions() == revision, "live or saved quota revision changed");
     assert!(
-        std::fs::read(&quota_file).unwrap() == quota_image,
+        ck_quota::Store::load(&*service.store).unwrap().is_empty(),
         "quota image changed"
     );
     service.stop.send(()).unwrap();

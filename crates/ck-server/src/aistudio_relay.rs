@@ -96,7 +96,10 @@ async fn require_relay_key(State(rt): State<Arc<Runtime>>, mut req: Request, nex
     if keys.is_empty() {
         return crate::http::errors::local(&req, 403, "AI Studio relay registration is disabled");
     }
-    let known = |value: &[u8]| keys.iter().any(|key| key.as_bytes() == value);
+    let known = |value: &[u8]| {
+        let known = keys.iter().any(|key| key.as_bytes() == value);
+        known.then_some(()).ok_or(ck_data_control::Denied::Unknown)
+    };
     if let Err(message) =
         crate::net::access::authenticate(Some(&known), req.headers(), req.uri().query().unwrap_or_default())
     {

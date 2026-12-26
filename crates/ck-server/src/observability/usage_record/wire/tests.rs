@@ -24,7 +24,7 @@ fn a_full_record_queues_these_bytes() {
         r#""parent_session_id":"22222222-2222-2222-2222-222222222222","node_kind":"fork","is_fork":true,"#,
         r#""is_compaction":true,"reasoning_effort":"high","service_tier":"flex","response_service_tier":"prio","#,
         r#""response_model":"rm","session_source":"lcp","prompt_prefix_hash":"ph","usage_scope":"job:1","#,
-        r#""attempt":2,"public_route":" al ","target":"tg","selection":"sel","control_ref":"cr","claude_cache":"#,
+        r#""attempt":2,"public_route":" al ","target":"tg","selection":"sel","claude_cache":"#,
         &serde_json::to_string(&cache).unwrap(),
         r#","timings":{"upstream_started_ms":30,"upstream_connection_reused":true},"client_request_bytes":31}"#,
     ]
@@ -91,7 +91,6 @@ fn record(cache: ck_provider::exec::ClaudeCacheTelemetry) -> Record {
         attempt: 2,
         target: "tg".into(),
         selection: "sel",
-        control_ref: Some("cr".into()),
     }
 }
 

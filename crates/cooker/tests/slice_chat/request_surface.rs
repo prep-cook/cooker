@@ -48,13 +48,12 @@ fn upstream_headers_reach_the_client_only_with_passthrough() {
 fn a_declared_body_over_the_limit_is_refused_before_admission() {
     let mock = Mock::start(vec![sse(Some(7))]);
     let base_url = mock.base_url();
-    let mut service = Service::with_config(|port, data| {
+    let mut service = Service::with_config(|port| {
         format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\n  max-request-body-bytes: 200\naccess:\n  api-keys: [{LEGACY_KEY}]\n  control-keys:\n    - ref: demo\n      key: {CLIENT_KEY}\nquota:\n  directory: {}\napi-keys:\n  openai-compatibility:\n    - name: mock\n      base-url: {base_url}\n      keys:\n        - api-key: {UPSTREAM_KEY}\n      models:\n        - name: up-model\n          alias: fast\n",
-            data.display()
+            "server:\n  host: 127.0.0.1\n  port: {port}\n  max-request-body-bytes: 200\naccess:\n  api-keys: [{LEGACY_KEY}, {CLIENT_KEY}]\napi-keys:\n  openai-compatibility:\n    - name: mock\n      base-url: {base_url}\n      keys:\n        - api-key: {UPSTREAM_KEY}\n      models:\n        - name: up-model\n          alias: fast\n",
         )
     });
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     let large = format!(
         r#"{{"model":"fast","stream":true,"messages":[{{"role":"user","content":"{}"}}]}}"#,
@@ -100,13 +99,12 @@ fn the_access_log_reaches_stdout_and_main_log() {
     for to_file in [false, true] {
         let mock = Mock::start(vec![sse(Some(7))]);
         let base_url = mock.base_url();
-        let mut service = Service::with_config(|port, data| {
+        let mut service = Service::with_config(|port| {
             format!(
-                "server:\n  host: 127.0.0.1\n  port: {port}\nobservability:\n  logs:\n    logging-to-file: {to_file}\naccess:\n  api-keys: [{LEGACY_KEY}]\n  control-keys:\n    - ref: demo\n      key: {CLIENT_KEY}\nquota:\n  directory: {}\napi-keys:\n  openai-compatibility:\n    - name: mock\n      base-url: {base_url}\n      keys:\n        - api-key: {UPSTREAM_KEY}\n      models:\n        - name: up-model\n          alias: fast\n",
-                data.display()
+                "server:\n  host: 127.0.0.1\n  port: {port}\nobservability:\n  logs:\n    logging-to-file: {to_file}\naccess:\n  api-keys: [{LEGACY_KEY}, {CLIENT_KEY}]\napi-keys:\n  openai-compatibility:\n    - name: mock\n      base-url: {base_url}\n      keys:\n        - api-key: {UPSTREAM_KEY}\n      models:\n        - name: up-model\n          alias: fast\n",
             )
         });
-        service.quota_init(100);
+        service.limit(CLIENT_KEY, 100);
         service.start();
         assert_done(&service.post(CLIENT_KEY, &chat(true)));
         assert_unauthorized(&service.post("wrong-key", &chat(true)), "Invalid API key");
@@ -140,13 +138,12 @@ fn the_access_log_reaches_stdout_and_main_log() {
 fn a_zstd_body_is_decoded_and_its_decoded_size_is_limited() {
     let mock = Mock::start(vec![sse(Some(7))]);
     let base_url = mock.base_url();
-    let mut service = Service::with_config(|port, data| {
+    let mut service = Service::with_config(|port| {
         format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\n  max-request-body-bytes: 400\naccess:\n  api-keys: [{LEGACY_KEY}]\n  control-keys:\n    - ref: demo\n      key: {CLIENT_KEY}\nquota:\n  directory: {}\napi-keys:\n  openai-compatibility:\n    - name: mock\n      base-url: {base_url}\n      keys:\n        - api-key: {UPSTREAM_KEY}\n      models:\n        - name: up-model\n          alias: fast\n",
-            data.display()
+            "server:\n  host: 127.0.0.1\n  port: {port}\n  max-request-body-bytes: 400\naccess:\n  api-keys: [{LEGACY_KEY}, {CLIENT_KEY}]\napi-keys:\n  openai-compatibility:\n    - name: mock\n      base-url: {base_url}\n      keys:\n        - api-key: {UPSTREAM_KEY}\n      models:\n        - name: up-model\n          alias: fast\n",
         )
     });
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     let send = |body: &str| {
         let compressed = zstd::encode_all(body.as_bytes(), 3).unwrap();

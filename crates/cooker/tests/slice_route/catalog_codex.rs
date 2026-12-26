@@ -6,7 +6,7 @@ use super::{Service, header, management_http};
 use serde_json::Value;
 
 fn get(path: &str, cfg: &str) -> (u16, String, Value) {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, _| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!("server: {{host: 127.0.0.1, port: {port}}}\n{cfg}\nmetadata: {{chain: []}}\n")
     });
     service.start();

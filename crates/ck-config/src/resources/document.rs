@@ -8,14 +8,19 @@ use super::{
     strip_provider_annotations, strip_provider_read_annotations, valid_id,
 };
 
+/// `resources` as the document lists them.
+fn in_order(resources: &[Resource]) -> Vec<&Resource> {
+    let mut sorted: Vec<&Resource> = resources.iter().collect();
+    sorted.sort_by(|a, b| (a.kind, a.ord, &a.id).cmp(&(b.kind, b.ord, &b.id)));
+    sorted
+}
+
 /// The document `resources` compile to. With `annotate`, every provider and router
 /// entry carries `"@id"`, which [`split`] reads to keep its identity; the runtime
 /// never sees it.
 pub fn document(resources: &[Resource], annotate: bool) -> Json {
     let mut root = Map::new();
     root.insert("config-version".into(), 8.into());
-    let mut sorted: Vec<&Resource> = resources.iter().collect();
-    sorted.sort_by(|a, b| (a.kind, a.ord, &a.id).cmp(&(b.kind, b.ord, &b.id)));
     let entry = |r: &Resource, drop: Option<&str>| {
         let mut spec = r.spec.clone();
         if let Some(map) = spec.as_object_mut() {
@@ -34,7 +39,7 @@ pub fn document(resources: &[Resource], annotate: bool) -> Json {
     let mut families: BTreeMap<usize, Vec<Json>> = BTreeMap::new();
     let mut keys = Vec::new();
     let mut routers = Vec::new();
-    for r in sorted {
+    for r in in_order(resources) {
         match r.kind {
             Kind::Setting => {
                 root.insert(r.id.clone(), r.spec.clone());
@@ -44,10 +49,10 @@ pub fn document(resources: &[Resource], annotate: bool) -> Json {
                 let slot = FAMILIES.iter().position(|f| *f == family).unwrap_or(FAMILIES.len());
                 families.entry(slot).or_default().push(entry(r, Some("type")));
             }
-            Kind::ClientKey => keys.push(if annotate {
-                serde_json::json!({"@id": r.id, "key": r.spec.get("key").cloned().unwrap_or(Json::Null)})
-            } else {
-                r.spec.get("key").cloned().unwrap_or(Json::Null)
+            // A key without other settings is written as plain text.
+            Kind::ClientKey => keys.push(match (r.spec.get("key"), r.spec.as_object()) {
+                (Some(key), Some(spec)) if !annotate && spec.len() == 1 => key.clone(),
+                _ => entry(r, None),
             }),
             Kind::Router => routers.push(entry(r, None)),
         }
@@ -81,7 +86,8 @@ pub fn document(resources: &[Resource], annotate: bool) -> Json {
 }
 
 /// The runtime config `resources` compile to and the YAML text it was parsed from,
-/// validated as strictly as a write: unknown fields are refused.
+/// validated as strictly as a write: unknown fields are refused. Its client keys carry the ids
+/// of their resources.
 pub fn config(resources: &[Resource]) -> Result<(Config, String), Fault> {
     for r in resources {
         check(r)?;
@@ -105,7 +111,12 @@ pub fn config(resources: &[Resource]) -> Result<(Config, String), Fault> {
         serde_yaml_ng::to_value(&doc).map_err(|e| Fault::new(None, format!("config is not YAML: {e}")))?;
     crate::validate_config_fields(&yaml, true).map_err(|error| validation_fault(resources, error))?;
     let text = crate::yaml_string(&yaml).map_err(|e| Fault::new(None, e.to_string()))?;
-    let cfg = Config::parse_payload(&text).map_err(|error| validation_fault(resources, error))?;
+    let mut cfg = Config::parse_payload(&text).map_err(|error| validation_fault(resources, error))?;
+    // One entry each: `check` refused a blank key, which the reader would drop.
+    let keys = in_order(resources).into_iter().filter(|r| r.kind == Kind::ClientKey);
+    for (key, r) in cfg.client_keys.iter_mut().zip(keys) {
+        key.id.clone_from(&r.id);
+    }
     Ok((cfg, text))
 }
 
@@ -134,7 +145,7 @@ fn validation_fault(resources: &[Resource], error: anyhow::Error) -> Fault {
                 .filter(|r| r.kind == Kind::ClientKey)
                 .nth(index.parse().unwrap_or(usize::MAX)),
             3,
-            "/key",
+            if parts.len() == 3 { "/key" } else { "" },
         ),
         ["model-routers", index, ..] => (
             candidates
@@ -168,6 +179,18 @@ fn validation_fault(resources: &[Resource], error: anyhow::Error) -> Fault {
     fault
 }
 
+/// The first free `base-N` after `last`, which it becomes: all up to it are in use, so the next
+/// search starts there.
+fn numbered(base: &str, last: &mut u64, free: impl Fn(&str) -> bool) -> String {
+    loop {
+        *last += 1;
+        let id = format!("{base}-{last}");
+        if free(&id) {
+            return id;
+        }
+    }
+}
+
 /// `doc` as resources. Entries keep the id of the resource in `old` they came from:
 /// providers and routers by `"@id"`, then routers by name, client keys by value,
 /// settings by key. Others get an id from their `name`, else a numbered
@@ -181,6 +204,8 @@ pub fn split(doc: &Json, old: &[Resource]) -> Result<Vec<Resource>, Fault> {
         .ok_or_else(|| Fault::new(None, "config must be a mapping"))?;
     let mut out: Vec<Resource> = Vec::new();
     let mut taken: HashSet<(Kind, String)> = HashSet::new();
+    let held: HashSet<(Kind, String)> = old.iter().map(|r| (r.kind, r.id.clone())).collect();
+    let mut last = BTreeMap::<(Kind, String), u64>::new();
     // An id for a new entry: the one asked for when free, else its name, else `base-N`.
     let mut assign = |kind: Kind, asked: Option<Json>, name: Option<&str>, base: &str| -> Result<String, Fault> {
         let free = |id: &str| valid_id(id) && !taken.contains(&(kind, id.to_owned()));
@@ -193,10 +218,8 @@ pub fn split(doc: &Json, old: &[Resource]) -> Result<Vec<Resource>, Fault> {
         } else if let Some(name) = name.map(str::trim).filter(|id| free(id)) {
             name.to_owned()
         } else {
-            (1..)
-                .map(|n| format!("{base}-{n}"))
-                .find(|id| free(id) && !old.iter().any(|r| r.kind == kind && r.id == *id))
-                .expect("unbounded")
+            let n = last.entry((kind, base.to_owned())).or_default();
+            numbered(base, n, |id| free(id) && !held.contains(&(kind, id.to_owned())))
         };
         taken.insert((kind, id.clone()));
         Ok(id)
@@ -263,15 +286,13 @@ pub fn split(doc: &Json, old: &[Resource]) -> Result<Vec<Resource>, Fault> {
                     return Err(Fault::new(None, "access.api-keys must be a list"));
                 }
                 for k in keys.as_array().into_iter().flatten() {
-                    let (asked, text) = if let Some(map) = k.as_object() {
-                        if map.keys().any(|k| k != "@id" && k != "key") {
-                            return Err(Fault::new(None, "invalid client key annotation"));
-                        }
-                        (map.get("@id").cloned(), map.get("key").and_then(Json::as_str))
-                    } else {
-                        (None, k.as_str())
-                    };
-                    let text = text.ok_or_else(|| Fault::new(None, "client key must be a string"))?;
+                    let mut spec = k
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_else(|| Map::from_iter([("key".to_owned(), k.clone())]));
+                    let asked = spec.remove("@id");
+                    let text = (spec.get("key").and_then(Json::as_str))
+                        .ok_or_else(|| Fault::new(None, "client key must be a string"))?;
                     if text == SECRET && asked.is_none() {
                         return Err(Fault::new(None, "masked client key requires @id"));
                     }
@@ -284,7 +305,7 @@ pub fn split(doc: &Json, old: &[Resource]) -> Result<Vec<Resource>, Fault> {
                         None,
                         "key",
                     )?;
-                    push(Kind::ClientKey, id, serde_json::json!({ "key": text }), &mut out);
+                    push(Kind::ClientKey, id, Json::Object(spec), &mut out);
                 }
                 if !rest.is_empty() {
                     push(Kind::Setting, key.clone(), Json::Object(rest), &mut out);

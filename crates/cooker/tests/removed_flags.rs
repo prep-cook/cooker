@@ -81,18 +81,13 @@ fn local_model_is_a_documented_flag_but_go_spellings_and_values_are_rejected() {
 }
 
 #[test]
-fn config_and_quota_reject_the_local_model_flag() {
+fn config_rejects_the_local_model_flag() {
     let temp = tempfile::tempdir().unwrap();
-    for args in [
-        &["--local-model", "quota", "init", "--ref", "test", "--tokens", "1"][..],
-        &["--local-model", "config", "export"],
-    ] {
-        let output = run(temp.path(), args, &[]);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
-        assert!(stderr.contains("--local-model cannot be used with"), "{stderr}");
-        assert!(!temp.path().join("cooker.db").exists(), "{args:?}");
-    }
+    let output = run(temp.path(), &["--local-model", "config", "export"], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("--local-model cannot be used with"), "{stderr}");
+    assert!(!temp.path().join("cooker.db").exists());
 }
 
 #[test]

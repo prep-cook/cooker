@@ -36,6 +36,23 @@ curl -i -c cookies.txt -H "Authorization: Bearer $CK_MANAGEMENT_KEY" \
   -d '{"remember":true}' http://127.0.0.1:8317/admin/v0/session
 ```
 
+### Passkeys
+
+A passkey opens the same session in place of the key, at the one address that [`management.passkey-origin`](CONFIGURATION.md#management) names. `GET /admin` answers `"passkeys": true` when the request came to that address; it does not say whether a passkey exists. The terminal UI and CLI do not use passkeys.
+
+Every route except the list needs `X-Ck-Dashboard`, and every `POST` comes from a page of that address. `public_key` is the JSON form that `PublicKeyCredential.parseCreationOptionsFromJSON()` and `parseRequestOptionsFromJSON()` read, and `credential` is the browser credential's `toJSON()`.
+
+| Route | Who may call it | Request | Answer | Refusals to handle |
+|---|---|---|---|---|
+| `POST /admin/v0/session/passkey/options` | Anyone at that address. | Optional JSON, as for `POST /admin/v0/session`. | `200` with `ceremony_id` and `public_key`, and a cookie for the answer. | `403`, `404 passkeys_disabled`, `429` |
+| `POST /admin/v0/session/passkey/finish` | The browser that asked for the options. | `{"ceremony_id": "...", "credential": {...}}` | `204` and `Set-Cookie: cooker_session=...` | `401 passkey_refused` (start again), `403`, `404`, `429`, `503` |
+| `GET /admin/v0/passkeys` | A holder of the key or a session. | `limit` and `marker` in the query. | `200` with `passkeys` and `links` | `400`, `401`, `403` |
+| `POST /admin/v0/passkeys/register/options` | A live session that sends the management key again, as a bearer key. | `{"label": "Laptop"}` | `200` with `ceremony_id` and `public_key` | `400 sensitive_value`, `401`, `403`, `404`, `409 passkey_limit`, `429` |
+| `POST /admin/v0/passkeys/register/finish` | The session that asked for the options. | `{"ceremony_id": "...", "credential": {...}}` | `201` with the passkey, and `Location` | `401`, `403`, `409 passkey_exists` or `passkey_limit`, `503` |
+| `DELETE /admin/v0/passkeys/{id}` | A live session that sends the management key again. | `If-Match` with the passkey's `rev`. | `204`; every dashboard session has ended, the caller's too. | `401`, `403`, `404`, `412`, `428`, `503` |
+
+The answer to the options is due within 5 minutes, is at most 32 KiB, and counts once, right or wrong. A refused passkey does not count towards the ban of an address. One address may have 8 answers outstanding and send 30 sign-in requests a minute; all addresses together may have 256 outstanding and send 300. A `429` says in `Retry-After` when to try again. After a `503` the change is not confirmed and may still appear with the next write: read the list before repeating it.
+
 ## Configuration and credential sources
 
 [Administration API](CONFIGURATION.md#administration-api) describes preconditions, pagination, dry runs and secrets.
@@ -123,9 +140,13 @@ curl -H "Authorization: Bearer $CK_MANAGEMENT_KEY" 'http://127.0.0.1:8317/admin/
 
 These routes report what upstream API keys served and hand out usage records. They take the key or a dashboard session.
 
-`GET /admin/v0/usage/upstream-keys` counts the requests of each upstream API key since the server started. It takes `limit` (at least 1) and `marker`. The answer has `upstream_keys`, each with `provider`, `auth_index` (not the key itself), `success`, `failed` and `recent_requests` (twenty spans of ten minutes, oldest first), and `links`. It refuses `400 invalid_query`.
+`GET /admin/v0/usage/client-keys` shows where each client key stands, from memory. It takes `limit` and `marker` as below. The answer has `client_keys`, each with the `id` of its `client-key` resource (not the key itself), `used` and `limit` in tokens (both null for a key without a [limit](CONFIGURATION.md#limits-of-a-client-key), which is not counted), `resets_at` (null for never) and `state`: `ready`, `limit_reached`, `expired` or `disabled`; and `links`. It refuses `400 invalid_query`.
 
-`POST /admin/v0/usage/queue/drain?count=N` removes up to `N` of the oldest usage records and answers them as `records`; `N` is 1 when absent. A drained record is gone for every reader. Records are queued only while `observability.usage.usage-statistics-enabled` is `true`, and expire after `redis-usage-queue-retention-seconds` (60 by default, at most 3600). A client subscribed to the RESP channel `usage` receives new records instead of the queue; a subscriber of `errors` alone leaves them in the queue. The RESP channel `errors` sends an event for each recorded failure of an upstream attempt, with the credential's state after it; an attempt that was cancelled, that a token refresh made good, or whose credential was replaced or deleted meanwhile sends nothing, and a new subscriber gets no earlier events. The subscription of a client that falls 256 events behind ends. Records hold provider and client keys. It refuses `400 invalid_query`.
+`GET /admin/v0/usage/upstream-keys` counts the requests of each upstream API key since the server started. It takes `limit` (at least 1) and `marker`. The answer has `upstream_keys`, each with `provider`, `auth_index` (not the key itself), `success`, `failed` and `recent_requests` (twenty spans of ten minutes, oldest first), and `links`. `cooldowns` lists why the server does not choose the key now and until when, in the form of a credential's `cooldowns`; it is empty when nothing holds the key back. It refuses `400 invalid_query`.
+
+`POST /admin/v0/usage/upstream-keys/{provider}/{auth_index}/cooldown/reset` ends the cooldowns of the key of that `provider` with that `auth_index`, both as the list writes them, and answers the `models` it covered; an unknown pair is 404.
+
+`POST /admin/v0/usage/queue/drain?count=N` removes up to `N` of the oldest usage records and answers them as `records`; `N` is 1 when absent. A drained record is gone for every reader. Records are queued only while `observability.usage.usage-statistics-enabled` is `true`, and expire after `redis-usage-queue-retention-seconds` (60 by default, at most 3600). A client subscribed to the RESP channel `usage` receives new records instead of the queue; a subscriber of `errors` alone leaves them in the queue. The RESP channel `errors` sends an event for each recorded failure of an upstream attempt, with the credential's state after it; an attempt that was cancelled, that a token refresh made good, or whose credential was replaced or deleted meanwhile sends nothing, and a new subscriber gets no earlier events. The subscription of a client that falls 256 events behind ends. Records hold provider keys, and name the client key in `api_key` by the id of its `client-key` resource. It refuses `400 invalid_query`.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $CK_MANAGEMENT_KEY" \

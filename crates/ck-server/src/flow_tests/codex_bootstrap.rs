@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tokio::io::AsyncWriteExt as _;
 
-use super::chat_rejection::{assert_durable_seven_token_debit, configured_quota_runtime};
+use super::chat_rejection::{assert_seven_tokens_are_saved, configured_quota_runtime};
 use super::stream_upstream::{Reply, StreamUpstream};
 use super::{Runtime, response_text};
 
@@ -64,12 +64,12 @@ async fn through(client: (&str, &str), rejected: String, buffering: bool, charge
     let a = StreamUpstream::start([Reply::sse(rejected).throttle(OPENING.len(), pause)]).await;
     let b = StreamUpstream::start([Reply::sse(WHOLE)]).await;
     let dir = tempfile::tempdir().unwrap();
-    let (file, seed, writer, rt) =
+    let (counts, writer, rt) =
         configured_quota_runtime(&dir, &entries(&a.url(), &b.url(), buffering), "up-a, up-b").await;
     let response = ask(&rt, client).await;
     assert_eq!(a.requests(), 1, "{response}");
     if charged {
-        assert_durable_seven_token_debit(&file, &seed, writer).await;
+        assert_seven_tokens_are_saved(&counts, writer).await;
     }
     (response, b.requests())
 }
@@ -106,7 +106,7 @@ async fn without_buffering_a_rejection_ends_the_shown_stream() {
     .await;
     let b = StreamUpstream::start([Reply::sse(WHOLE)]).await;
     let dir = tempfile::tempdir().unwrap();
-    let (_file, _seed, _writer, rt) =
+    let (_counts, _writer, rt) =
         configured_quota_runtime(&dir, &entries(&a.url(), &b.url(), false), "up-a, up-b").await;
     let response = ask(&rt, RESPONSES).await;
     assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
@@ -124,11 +124,10 @@ async fn a_rejection_after_content_is_not_replayed() {
     .await;
     let b = StreamUpstream::start([Reply::sse(WHOLE)]).await;
     let dir = tempfile::tempdir().unwrap();
-    let (file, seed, writer, rt) =
-        configured_quota_runtime(&dir, &entries(&a.url(), &b.url(), true), "up-a, up-b").await;
+    let (counts, writer, rt) = configured_quota_runtime(&dir, &entries(&a.url(), &b.url(), true), "up-a, up-b").await;
     let response = ask(&rt, RESPONSES).await;
     let (created, delta) = (response.find("response.created"), response.find("whole"));
     assert!(created.is_some() && created < delta, "{response}");
     assert_eq!((a.requests(), b.requests()), (1, 0), "{response}");
-    assert_durable_seven_token_debit(&file, &seed, writer).await;
+    assert_seven_tokens_are_saved(&counts, writer).await;
 }

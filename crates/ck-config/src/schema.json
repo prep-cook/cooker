@@ -120,19 +120,25 @@
         "base-url": "string",
         "allowed-hosts": {
           "list": "string"
-        }
+        },
+        "passkey-origin": "string"
       }
     },
     "access": {
       "fields": {
         "api-keys": {
-          "list": "string"
-        },
-        "control-keys": {
           "list": {
+            "or": "string",
             "fields": {
-              "ref": "string",
-              "key": "string"
+              "key": "string",
+              "disabled": "bool",
+              "expires-at": "string",
+              "limit": {
+                "fields": {
+                  "tokens": "int",
+                  "reset": "string"
+                }
+              }
             }
           }
         }
@@ -680,7 +686,8 @@
                     }
                   }
                 }
-              }
+              },
+              "disabled": "bool"
             }
           }
         },
@@ -808,7 +815,8 @@
                     }
                   }
                 }
-              }
+              },
+              "disabled": "bool"
             }
           }
         },
@@ -907,7 +915,8 @@
                     }
                   }
                 }
-              }
+              },
+              "disabled": "bool"
             }
           }
         },
@@ -1042,7 +1051,8 @@
                     }
                   }
                 }
-              }
+              },
+              "disabled": "bool"
             }
           }
         },
@@ -1188,7 +1198,8 @@
                     "experimental-cch-signing": "bool"
                   }
                 }
-              }
+              },
+              "disabled": "bool"
             }
           }
         },
@@ -1324,7 +1335,8 @@
                   }
                 }
               },
-              "native-continuation": "bool"
+              "native-continuation": "bool",
+              "disabled": "bool"
             }
           }
         },
@@ -1459,7 +1471,8 @@
                     }
                   }
                 }
-              }
+              },
+              "disabled": "bool"
             }
           }
         },
@@ -1598,11 +1611,6 @@
         "read-timeout-seconds": "int",
         "write-timeout-seconds": "int",
         "max-sockets-per-key": "int"
-      }
-    },
-    "quota": {
-      "fields": {
-        "directory": "string"
       }
     },
     "load-balancers": {

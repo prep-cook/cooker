@@ -17,13 +17,12 @@ fn start(upstream: &Mock, other: &Mock) -> Service {
 }
 
 fn start_model(upstream: &Mock, other: &Mock, model: &str) -> Service {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
             r#"server: {{host: 127.0.0.1, port: {port}}}
 management: {{secret-key: {MANAGER}}}
 observability: {{usage: {{usage-statistics-enabled: true}}}}
-quota: {{directory: {}}}
-access: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}, {{ref: other, key: {UNINITIALIZED_KEY}}}]}}
+access: {{api-keys: [{CLIENT_KEY}, {OTHER_KEY}]}}
 routing:
   strategy: round-robin
   providers: {{order: [first, second]}}
@@ -38,13 +37,12 @@ api-keys:
       keys: [{{api-key: {KEY_B}}}]
       models: [{{name: {model}}}]
 "#,
-            data.display(),
             upstream.base_url(),
             other.base_url(),
         )
     });
-    service.quota_init(100);
-    service.quota_init_for("other", 100);
+    service.limit(CLIENT_KEY, 100);
+    service.limit(OTHER_KEY, 100);
     service.start();
     service
 }
@@ -88,7 +86,7 @@ fn assert_create_pins_the_job(s: &Service, upstream: &Mock) {
 
 fn assert_hidden_from_another_key(s: &Service) {
     for path in [NATIVE, POLL, FILE_PATH] {
-        assert_eq!(get_job(s, path, UNINITIALIZED_KEY).status, 404, "{path}");
+        assert_eq!(get_job(s, path, OTHER_KEY).status, 404, "{path}");
     }
 }
 
@@ -120,10 +118,7 @@ fn assert_download_resumes(s: &Service) {
     let resumed = get(s, "?after=v1.b.4", Some(CLIENT_KEY), &[(STREAM, &id)]);
     assert_eq!(resumed.status, 200);
     assert_eq!(resumed.body.as_bytes(), &VIDEO[4..]);
-    assert_eq!(
-        get(s, "?after=v1.b.4", Some(UNINITIALIZED_KEY), &[(STREAM, &id)]).status,
-        410
-    );
+    assert_eq!(get(s, "?after=v1.b.4", Some(OTHER_KEY), &[(STREAM, &id)]).status, 410);
 }
 
 /// Every send went to the pinned credential; the file fetch carried none.
@@ -159,7 +154,7 @@ fn assert_job_charged_once(s: &Service, remaining: u64) {
         Some("GET /v1/videos/{request_id}" | "GET /openai/v1/videos/{video_id}")
     ));
     assert_eq!(job[0]["target"], "first/grok-imagine-video");
-    assert_eq!(job[0]["control_ref"], "demo");
+    assert_eq!(job[0]["api_key"], "key-1");
     assert!(
         records
             .iter()

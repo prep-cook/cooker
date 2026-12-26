@@ -10,4 +10,4 @@ If you are new to cooker, start with [Getting started](GETTING-STARTED.md).
 | [Configuration](CONFIGURATION.md) | SQLite, resource administration, the YAML shape, safe backup |
 | [Management API](API.md) | The `/admin/v0` routes and the condition each write names |
 | [Install](INSTALL.md) | Building from source, the Docker image, running as a system service |
-| [Back up and restore](BACKUP-RESTORE.md) | Configuration and quota backups, control-key balances |
+| [Back up and restore](BACKUP-RESTORE.md) | Backups of the configuration, the accounts and the usage counts |

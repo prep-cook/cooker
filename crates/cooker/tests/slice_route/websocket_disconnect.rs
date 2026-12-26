@@ -154,13 +154,12 @@ async fn fixture(provider: &str, model: &'static str, websockets: bool, script: 
         "claude" | "gemini" => ("", String::new()),
         _ => ("/v1", format!(", websockets: {websockets}")),
     };
-    let mut service = Service::with_config_in(Path::new("/var/tmp"), |port, quota| {
+    let mut service = Service::with_config_in(Path::new("/var/tmp"), |port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nquota: {{directory: {}}}\naccess: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}]}}\napi-keys:\n  {provider}:\n    - base-url: http://{addr}{path}\n      models: [{{name: {model}, alias: fast}}]\n      keys: [{{api-key: sk-fixture{key}}}]\n",
-            quota.display()
+            "server: {{host: 127.0.0.1, port: {port}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\napi-keys:\n  {provider}:\n    - base-url: http://{addr}{path}\n      models: [{{name: {model}, alias: fast}}]\n      keys: [{{api-key: sk-fixture{key}}}]\n",
         )
     });
-    service.quota_init(30);
+    service.limit(CLIENT_KEY, 30);
     service.start();
     (mock, service)
 }

@@ -184,8 +184,8 @@ async fn deferred_chat_publishes_only_one_charge_and_keeps_all_wire_bytes() {
     ])
     .await;
     let executors = executors();
-    let (quota, writer) = attempt_quota::starting_at_100().await;
-    let admission = quota.admit("demo").unwrap();
+    let (quota, writer) = attempt_quota::limited_to_100().await;
+    let admission = quota.admit("demo").unwrap().unwrap();
     let settle = |usage| {
         let mut scope = admission.scope();
         scope.observe(ck_quota::Usage {
@@ -193,7 +193,7 @@ async fn deferred_chat_publishes_only_one_charge_and_keeps_all_wire_bytes() {
             input: None,
             output: None,
         });
-        quota.settle(&mut scope).unwrap().remaining
+        quota.settle(&mut scope).unwrap().used
     };
     let create = exchange(&upstream, Media::ChatDeferredCreate);
     let created = run(&executors, &create, Media::ChatDeferredCreate, CREATE)
@@ -203,7 +203,7 @@ async fn deferred_chat_publishes_only_one_charge_and_keeps_all_wire_bytes() {
         (created.status, created.body.as_slice(), created.usage),
         (200, ACCEPTED.as_bytes(), None)
     );
-    assert_eq!(settle(created.usage), 100);
+    assert_eq!(settle(created.usage), 0);
     let binding = executors.chat_binding(&create.caller, "chat/one").unwrap();
     assert_eq!(
         (binding.credential.as_str(), binding.model.as_str()),
@@ -218,7 +218,7 @@ async fn deferred_chat_publishes_only_one_charge_and_keeps_all_wire_bytes() {
         (pending.status, pending.body.as_slice(), pending.usage),
         (202, &b""[..], None)
     );
-    assert_eq!(settle(pending.usage), 100);
+    assert_eq!(settle(pending.usage), 0);
     let unreported = run(&executors, &poll, Media::ChatDeferredRetrieve, POLL).await.unwrap();
     assert_eq!(
         (unreported.body.as_slice(), unreported.usage),
@@ -245,7 +245,7 @@ async fn deferred_chat_publishes_only_one_charge_and_keeps_all_wire_bytes() {
         settle(result.usage);
     }
     assert!(matches!((a.usage, b.usage), (Some(5), None) | (None, Some(5))));
-    assert_eq!(quota.balance("demo"), Some(95));
+    assert_eq!(quota.standing("demo").unwrap().used, 5);
     writer.shutdown().await.unwrap();
 
     let sent = upstream.captured();

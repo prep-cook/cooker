@@ -2,6 +2,8 @@
 //! client protocol puts on the wire, the canonical events every client egress reads, local
 //! counts, the thinking-budget fence, errors around commitment, and the request-side facts.
 
+#[path = "support/attempt_quota.rs"]
+mod attempt_quota;
 mod support;
 
 use std::sync::{Arc, Mutex};

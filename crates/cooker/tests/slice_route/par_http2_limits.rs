@@ -10,13 +10,12 @@ use crate::*;
 const MANAGER: &str = "fake-manager";
 
 fn start(limit: i64) -> Service {
-    let mut service = Service::with_config(|port, data| {
+    let mut service = Service::with_config(|port| {
         format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\n  max-request-body-bytes: {limit}\nmanagement: {{secret-key: {MANAGER}, allow-remote: true}}\naccess:\n  control-keys:\n    - ref: demo\n      key: {CLIENT_KEY}\nquota:\n  directory: {}\n",
-            data.display()
+            "server:\n  host: 127.0.0.1\n  port: {port}\n  max-request-body-bytes: {limit}\nmanagement: {{secret-key: {MANAGER}, allow-remote: true}}\naccess:\n  api-keys: [{CLIENT_KEY}]\n",
         )
     });
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     service
 }

@@ -214,16 +214,14 @@ async fn drive_api_keys_tab(app: &mut App, management: &Management) {
     keys(app, &["enter"]).await;
     assert_eq!(app.keys.keys[0].id, original.id);
     assert!(app.keys.keys[0].rev > original.rev);
-    assert_eq!(
-        management.config_store().load().unwrap().config.api_keys,
-        ["fake-key-edited", "fake-key-qL"]
-    );
+    let stored = || -> Vec<String> {
+        let config = management.config_store().load().unwrap().config;
+        config.client_keys.into_iter().map(|key| key.key).collect()
+    };
+    assert_eq!(stored(), ["fake-key-edited", "fake-key-qL"]);
     keys(app, &["d", "y"]).await;
     assert_eq!(app.keys.keys, [added]);
-    assert_eq!(
-        management.config_store().load().unwrap().config.api_keys,
-        ["fake-key-qL"]
-    );
+    assert_eq!(stored(), ["fake-key-qL"]);
     assert!(!joined(&app.keys.vp.text()).contains("fake-key"));
 }
 

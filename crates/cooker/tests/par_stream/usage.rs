@@ -18,13 +18,12 @@ pub(super) fn start(family: &str, model: &str, mock: &Mock, extra: &str) -> Serv
         "claude" | "gemini" => mock.base_url().trim_end_matches("/v1").to_owned(),
         _ => mock.base_url(),
     };
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\nobservability: {{usage: {{usage-statistics-enabled: true{extra}}}}}\naccess: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}]}}\nquota: {{directory: {}}}\napi-keys:\n  {family}:\n    - name: up\n      base-url: {base}\n      keys: [{{api-key: {UPSTREAM_KEY}}}]\n      models: [{{name: {model}, alias: pub}}]\n",
-            data.display(),
+            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\nobservability: {{usage: {{usage-statistics-enabled: true{extra}}}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\napi-keys:\n  {family}:\n    - name: up\n      base-url: {base}\n      keys: [{{api-key: {UPSTREAM_KEY}}}]\n      models: [{{name: {model}, alias: pub}}]\n",
         )
     });
-    service.quota_init(1_000_000_000);
+    service.limit(CLIENT_KEY, 1_000_000_000);
     service.start();
     service
 }
@@ -557,7 +556,7 @@ fn the_last_usage_snapshot_is_recorded_and_charged_once() {
 #[test]
 fn a_configured_client_key_is_exported_as_native() {
     let mock = Mock::start(vec![mock::completion(7)]);
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, _| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
             "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{api-keys: [{LEGACY_KEY}]}}\napi-keys:\n  openai-compatibility:\n    - name: up\n      base-url: {}\n      keys: [{{api-key: {UPSTREAM_KEY}}}]\n      models: [{{name: up-model, alias: pub}}]\n",
             mock.base_url()
@@ -568,7 +567,7 @@ fn a_configured_client_key_is_exported_as_native() {
     assert_eq!(reply.status, 200, "{}", reply.body);
     let records = usage_records(&service);
     assert_eq!(records.len(), 1);
-    assert!(records[0]["api_key"] == LEGACY_KEY, "api_key differs");
+    assert!(records[0]["api_key"] == "key-1", "api_key differs");
     assert!(records[0]["is_native_key"] == true, "is_native_key differs");
     assert!(
         records[0]["access_provider"] == "config-inline",

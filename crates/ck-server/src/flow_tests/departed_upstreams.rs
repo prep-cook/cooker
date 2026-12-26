@@ -1,7 +1,6 @@
 //! A client that leaves a streamed answer of a Gemini Interactions, Antigravity or AI Studio
 //! upstream: the upstream of a key with a quota is read on for its usage, which is charged once.
 
-use ck_quota::Store as _;
 use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -10,9 +9,10 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use wreq::ws::message::Message;
 
-use super::chat_rejection::{QuotaFile, configured_quota_runtime};
+use super::chat_rejection::configured_quota_runtime;
 use super::client_leaves::{METERED, PLAIN, assert_client_left, read_request, read_until};
 use super::*;
+use crate::testing::Counts;
 
 #[path = "departed_upstreams/cut_at_limit.rs"]
 mod cut_at_limit;
@@ -305,7 +305,7 @@ impl Upstream {
 
 struct Gateway {
     _dir: tempfile::TempDir,
-    file: Arc<QuotaFile>,
+    counts: Arc<Counts>,
     writer: ck_quota::Writer,
     rt: Arc<Runtime>,
     addr: std::net::SocketAddr,
@@ -344,7 +344,7 @@ async fn start_with(kind: Kind, proxied: bool) -> (Gateway, Upstream) {
     };
     let entries = format!("observability: {{usage: {{usage-statistics-enabled: true}}}}\n{entries}");
     let dir = tempfile::tempdir().unwrap();
-    let (file, _, writer, rt) = configured_quota_runtime(&dir, &entries, provider).await;
+    let (counts, writer, rt) = configured_quota_runtime(&dir, &entries, provider).await;
     rt.usage_queue().configure(true, &rt.config());
     let front = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = front.local_addr().unwrap();
@@ -363,7 +363,7 @@ async fn start_with(kind: Kind, proxied: bool) -> (Gateway, Upstream) {
     let revision = rt.control.quota().revisions().live;
     let gateway = Gateway {
         _dir: dir,
-        file,
+        counts,
         writer,
         rt,
         addr,
@@ -488,8 +488,7 @@ impl Departed {
         self.gateway.server.abort();
         let charges = self.gateway.rt.control.quota().revisions().live - self.gateway.revision;
         self.gateway.writer.shutdown().await.unwrap();
-        let debited = 100 - self.gateway.file.load().unwrap().unwrap().records["demo"].remaining;
-        assert_eq!(debited, charged, "{label}");
+        assert_eq!(self.gateway.counts.used("key-2"), charged, "{label}");
         assert_eq!(charges, u64::from(charged > 0), "{label}: charged once");
     }
 

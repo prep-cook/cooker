@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use ck_quota::Store as _;
 use tokio::sync::oneshot;
 
 use super::chat_rejection::{configured_quota_runtime, start_owner_chat};
@@ -20,7 +19,7 @@ async fn an_attempt_that_is_not_sent_is_not_charged_and_releases_its_request() {
             upstream.url()
         );
         let dir = tempfile::tempdir().unwrap();
-        let (file, seed, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
+        let (counts, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
         let (ready, selected) = oneshot::channel();
         let (resume, release) = oneshot::channel();
         *rt.before_dispatch.lock().unwrap() = Some(crate::testing::DispatchGate { ready, release });
@@ -48,11 +47,6 @@ async fn an_attempt_that_is_not_sent_is_not_charged_and_releases_its_request() {
         assert!(results.is_empty(), "an unsent attempt has no result for its credential");
         server.abort();
         writer.shutdown().await.unwrap();
-        let saved = file.load().unwrap().unwrap();
-        assert_eq!(
-            (saved.revision, saved.records["demo"].remaining),
-            (seed.revision, 100),
-            "shutdown {shutdown}"
-        );
+        assert_eq!(counts.used("key-2"), 0, "shutdown {shutdown}");
     }
 }

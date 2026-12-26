@@ -28,11 +28,7 @@ pub(crate) type Responses = Index<StoredTurn, CancellationToken>;
 pub(crate) fn scope(record: KeyRecord<'_>, caller: &Caller) -> HistoryScope {
     match record {
         KeyRecord::Open => HistoryScope::Open,
-        KeyRecord::Control(reference) => HistoryScope::Control(reference.into()),
-        KeyRecord::Legacy => HistoryScope::Legacy {
-            key: Sha256::digest(caller.principal.as_bytes()).into(),
-            source: caller.source,
-        },
+        KeyRecord::Key(_) => HistoryScope::Key(Sha256::digest(caller.principal.as_bytes()).into()),
     }
 }
 
@@ -321,7 +317,7 @@ pub(crate) async fn cancel(
     answer(&rt, &snapshot.view, caller, &id, Action::Cancel).await
 }
 async fn answer(rt: &Runtime, view: &ck_data_control::View, caller: Caller, text: &str, action: Action) -> Response {
-    let found = view.resolve(caller.principal.as_bytes()).and_then(|record| {
+    let found = view.resolve(caller.principal.as_bytes()).ok().and_then(|record| {
         let id = ResponseId::parse(text)?;
         Some((id, rt.responses.resource(&scope(record, &caller), id, action)?))
     });

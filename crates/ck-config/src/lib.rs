@@ -13,14 +13,15 @@ use serde_yaml_ng::{Mapping, Value};
 use crate::gostr::GoStr;
 
 mod binary;
+mod client_keys;
 pub mod config_diff;
-mod control;
 mod document;
 pub mod go_url;
 pub mod gostr;
 mod gostr_tables;
 pub mod metadata;
 pub mod model_catalog;
+mod native_continuation;
 mod realtime;
 pub mod resources;
 pub mod routing;
@@ -31,8 +32,9 @@ mod trusted;
 mod upstream_timeouts;
 mod validate;
 pub mod wildcard;
-pub use control::{ControlKey, entry_native_continuation};
+pub use client_keys::{ClientKey, Reset, TokenLimit};
 pub use document::ConfigDocument;
+pub use native_continuation::entry_native_continuation;
 pub use realtime::Realtime;
 pub use schema::ValidationPath;
 pub use schema::validate as validate_config_fields;
@@ -59,8 +61,8 @@ pub struct Config {
     pub host: String,
     /// 0 when omitted, like Go: the listener then gets an ephemeral port.
     pub port: u16,
-    /// Client keys for the proxy API, trimmed and de-duplicated. Empty disables client auth.
-    pub api_keys: Vec<String>,
+    /// `access.api-keys`. Empty disables client auth; a list of disabled or expired keys does not.
+    pub client_keys: Vec<ClientKey>,
     /// `server.trusted-proxies`, validated. Go applies it at startup only.
     pub trusted_proxies: Vec<String>,
     /// Empty after parsing. A server or CLI command sets it to the credential working
@@ -76,11 +78,6 @@ pub struct Config {
     pub oauth_only: std::collections::BTreeSet<String>,
     /// Values derived from this snapshot, built on first use ([`Config::derived`]).
     pub derived: Derived,
-    /// `access.control-keys`, the quota-limited client keys ([`control`]).
-    pub control_keys: Vec<ControlKey>,
-    /// `quota.directory` as written; set whenever control keys exist. The
-    /// assembly layer resolves a relative path.
-    pub quota_directory: Option<PathBuf>,
     /// The routing policy normalized from `routing` ([`routing`]).
     pub policy: routing::Routing,
     /// `load-balancers`, validated against the entries.
@@ -151,8 +148,7 @@ impl std::fmt::Debug for Config {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("routing", &self.routing)
-            .field("control_keys", &self.control_keys)
-            .field("quota_directory", &self.quota_directory)
+            .field("client_keys", &self.client_keys)
             .finish_non_exhaustive()
     }
 }
@@ -205,6 +201,10 @@ pub struct ManagementConfig {
     /// host name it answers to.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allowed_hosts: Vec<String>,
+    /// cooker only: the one address on which the dashboard signs in with passkeys, as a browser
+    /// writes it in `Origin`. Empty turns them off.
+    #[serde(deserialize_with = "de_go_string", skip_serializing_if = "String::is_empty")]
+    pub passkey_origin: String,
     #[serde(deserialize_with = "de_go_string")]
     pub secret_key: String,
     pub disable_control_panel: bool,
@@ -287,6 +287,8 @@ impl Config {
         let mut routing = routing;
         routing.retry.max_retry_credentials = routing.retry.max_retry_credentials.max(0);
         validate::allowed_hosts(canonical.get("management"))?;
+        validate::requests_proxy(canonical.get("requests"))?;
+        validate::passkey_origin(canonical.get("management"))?;
         let management = decode_section::<ManagementConfig>(canonical, "management")?;
         let host = string_or_empty(lookup(&root, "server.host"), "server.host")?;
         let port = match lookup(&root, "server.port") {
@@ -295,18 +297,6 @@ impl Config {
             Some(v) => go_int(v)
                 .and_then(|p| u16::try_from(p).ok())
                 .context("server.port must be an integer port number")?,
-        };
-        let api_keys = match lookup(&root, "access.api-keys") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::Sequence(seq)) => seq
-                .iter()
-                .map(|k| {
-                    k.as_str()
-                        .map(str::to_owned)
-                        .context("access.api-keys must be a list of strings")
-                })
-                .collect::<anyhow::Result<_>>()?,
-            Some(_) => bail!("access.api-keys must be a list of strings"),
         };
         let trusted_proxies: Vec<String> = match lookup(canonical, "server.trusted-proxies") {
             Some(Value::Sequence(seq)) => seq.iter().map(go_string).collect(),
@@ -317,16 +307,14 @@ impl Config {
         realtime::Realtime::read(document.value().get("realtime"))?;
         upstream_timeouts::UpstreamTimeouts::read(document.value())?;
         let oauth_only = schema::oauth_only_paths(&Value::Mapping(root.clone()));
-        let api_keys = normalize_keys(api_keys);
-        let control_keys = control::control_keys(&root, &api_keys)?;
-        let quota_directory = control::quota_directory(&root, &control_keys)?;
+        let client_keys = client_keys::client_keys(canonical)?;
         let policy = routing::read(document.value())?;
         let load_balancers = routing::load_balancers(document.value())?;
-        let native_continuation_exclude = control::native_continuation_exclude(document.value())?;
+        let native_continuation_exclude = native_continuation::native_continuation_exclude(document.value())?;
         Ok(Config {
             host,
             port,
-            api_keys,
+            client_keys,
             trusted_proxies,
             auth_dir: PathBuf::new(),
             routing,
@@ -334,8 +322,6 @@ impl Config {
             document: document.into_value(),
             oauth_only,
             derived: Derived::default(),
-            control_keys,
-            quota_directory,
             policy,
             load_balancers,
             native_continuation_exclude,
@@ -367,9 +353,9 @@ impl Config {
 }
 
 impl Config {
-    /// Both client key lists are empty: anyone may call, as before. The assembly layer warns.
+    /// No client key is configured: anyone may call. The assembly layer warns.
     pub fn open_access(&self) -> bool {
-        self.api_keys.is_empty() && self.control_keys.is_empty()
+        self.client_keys.is_empty()
     }
 
     /// The host to listen on; empty means every interface. Without a client key and without a
@@ -407,13 +393,6 @@ impl Config {
 // ck-provider's candidates and cooker still read. A follow-up moves those callers to the
 // fields above and deletes this block and the fragment reader.
 
-/// The client keys ([`Config::access`]).
-#[derive(Clone)]
-pub struct Access {
-    pub api_keys: Vec<String>,
-    pub control_keys: Vec<ControlKey>,
-}
-
 /// `server` ([`Config::server`]).
 #[derive(Clone, Debug)]
 pub struct Server {
@@ -423,13 +402,6 @@ pub struct Server {
 }
 
 impl Config {
-    pub fn access(&self) -> Access {
-        Access {
-            api_keys: self.api_keys.clone(),
-            control_keys: self.control_keys.clone(),
-        }
-    }
-
     pub fn server(&self) -> Server {
         Server {
             host: self.host.clone(),
@@ -444,10 +416,6 @@ impl Config {
 
     pub fn load_balancers(&self) -> &[routing::LoadBalancer] {
         &self.load_balancers
-    }
-
-    pub fn quota_directory(&self) -> Option<&std::path::Path> {
-        self.quota_directory.as_deref()
     }
 }
 
@@ -528,19 +496,11 @@ fn string_or_empty(value: Option<&Value>, name: &str) -> anyhow::Result<String> 
     }
 }
 
-fn normalize_keys(keys: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(keys.len());
-    for key in keys {
-        let key = key.trim();
-        if !key.is_empty() && !out.iter().any(|k| k == key) {
-            out.push(key.to_owned());
-        }
-    }
-    out
-}
+#[cfg(test)]
+mod client_key_tests;
 
 #[cfg(test)]
-mod control_tests;
+mod startup_tests;
 
 #[cfg(test)]
 mod tests;

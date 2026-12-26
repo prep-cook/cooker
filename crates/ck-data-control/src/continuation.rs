@@ -105,8 +105,9 @@ impl ResponseId {
 #[derive(Clone, PartialEq, Eq)]
 pub enum HistoryScope {
     Open,
-    Control(Box<str>),
-    Legacy { key: [u8; 32], source: &'static str },
+    /// A client key, by the SHA-256 of its value: the id of a removed key is given to another,
+    /// which must never read this history.
+    Key([u8; 32]),
 }
 
 /// Connection-owned pin for the last completed unstored Responses turn.
@@ -476,8 +477,8 @@ mod tests {
     #[test]
     fn socket_keeps_only_its_latest_turn_and_drops_late_publication_after_close() {
         let index: Index<Turn, ()> = Index::default();
-        let owner = HistoryScope::Control("demo".into());
-        let other = HistoryScope::Control("other".into());
+        let owner = HistoryScope::Key([1; 32]);
+        let other = HistoryScope::Key([2; 32]);
         let pin = SocketKey::default();
         let foreign = SocketKey::default();
         let [first, latest, late] = [(); 3].map(|()| ResponseId::random());
@@ -505,7 +506,7 @@ mod tests {
     fn cancelling_or_deleting_during_publication_never_revives_a_turn() {
         for action in [Action::Cancel, Action::Delete] {
             let index = Index::default();
-            let owner = HistoryScope::Control("demo".into());
+            let owner = HistoryScope::Key([1; 32]);
             let id = ResponseId::random();
             assert!(index.start(
                 1,

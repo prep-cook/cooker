@@ -11,6 +11,8 @@ const KEY: &str = "a tagged or aliased mapping key in the config file is not sup
 const MERGE: &str = "yaml: map merge requires map or sequence of maps as the value";
 const QUOTED_MERGE: &str = "a quoted << mapping key in the config file is not supported";
 const ANCHOR: &str = "a YAML anchor name is defined more than once in the config file";
+const PROXY: &str =
+    "requests.proxy-url must be empty, direct, none, or an http, https, socks5 or socks5h URL with a host";
 const REFUSED: &[(&str, &str)] = &[
     ("not UTF-8", "a !!binary value in the config file is not UTF-8 text"),
     ("redefined anchor around a binary secret", ANCHOR),
@@ -38,6 +40,9 @@ const REFUSED: &[(&str, &str)] = &[
     // yaml.v3 skips a merge source a key already set shadows; the merge checks run anyway.
     ("shadowed merge of an aliased sequence", MERGE),
     ("shadowed scalar merge", MERGE),
+    // cooker refuses a proxy it cannot open; these two put other text there.
+    ("aliased custom-tagged secret", PROXY),
+    ("aliased binary secret", PROXY),
 ];
 
 #[test]
@@ -81,11 +86,12 @@ fn binary_scalars_decode_like_go() {
         };
         let doc = &config.document;
         let text = |v: Option<&serde_yaml_ng::Value>| v.and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+        let keys: Vec<_> = config.client_keys.iter().map(|k| &k.key).collect();
         let got = serde_json::json!({
             "secret_key": config.management.secret_key,
             "proxy_url": text(doc.get("requests").and_then(|r| r.get("proxy-url"))),
             "port": config.port,
-            "api_keys": (!config.api_keys.is_empty()).then_some(&config.api_keys),
+            "api_keys": (!keys.is_empty()).then_some(&keys),
         });
         for field in ["secret_key", "proxy_url", "port", "api_keys"] {
             if got[field] != case[field] {

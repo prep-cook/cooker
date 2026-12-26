@@ -151,38 +151,6 @@ enum Command {
         #[command(subcommand)]
         command: config_cli::Command,
     },
-    /// Offline control-key quota commands; the service must not be running.
-    Quota {
-        #[command(subcommand)]
-        command: Quota,
-    },
-}
-
-#[derive(Clone, Subcommand)]
-enum Quota {
-    /// Create a record with its first balance. An existing record is refused.
-    Init {
-        /// The control-key record reference (`access.control-keys[].ref`).
-        #[arg(long = "ref")]
-        reference: String,
-        /// The balance in tokens.
-        #[arg(long)]
-        tokens: u64,
-    },
-    /// Add tokens to an initialized record.
-    TopUp(QuotaUpdateArgs),
-    /// Set the balance of an initialized record, including to zero.
-    Reset(QuotaUpdateArgs),
-}
-
-#[derive(Clone, clap::Args)]
-struct QuotaUpdateArgs {
-    /// The control-key record reference (`access.control-keys[].ref`).
-    #[arg(long = "ref")]
-    reference: String,
-    /// The amount in tokens.
-    #[arg(long)]
-    tokens: u64,
 }
 
 /// Go's `discover` subcommand flag set.
@@ -349,7 +317,7 @@ fn tui_client_base_url(db: &Path, config_file: &Path, first: FirstImport) -> any
     match std::fs::read_to_string(config_file) {
         Ok(text) => {
             use ck_config::resources;
-            let (config, _) = resources::config(&resources::import_yaml(&text)?)
+            let (config, _) = resources::config(&resources::import_yaml(&text, &[])?)
                 .map_err(|error| anyhow::anyhow!("invalid TUI configuration: {error}"))?;
             Ok(resolve_management_base_url("", &config))
         }
@@ -517,17 +485,18 @@ async fn serve(
 ) -> anyhow::Result<()> {
     // Without a written host the listener then accepts this computer only and says so.
     if config.open_access() && ck_server::net::listener::host(&config) == config.host {
-        tracing::warn!("access.api-keys and access.control-keys are empty; anyone may call");
+        tracing::warn!("access.api-keys is empty; anyone may call");
     }
     let config = Arc::new(config);
     #[cfg(debug_assertions)]
     let assembly = cooker::assemble_gated(
         config.clone(),
+        config_store.clone(),
         std::env::var_os(cooker::SAVE_GATE_ENV).map(PathBuf::from),
     )
     .await?;
     #[cfg(not(debug_assertions))]
-    let assembly = cooker::assemble(config.clone()).await?;
+    let assembly = cooker::assemble(config.clone(), config_store.clone()).await?;
     let options = cooker::ServeOptions {
         management: ck_server::management::api::Options {
             local_password: password,
@@ -540,7 +509,7 @@ async fn serve(
     let saved = assembly
         .shutdown()
         .await
-        .map_err(|unsaved| anyhow::anyhow!("quota not saved at shutdown: {unsaved:?}"));
+        .map_err(|unsaved| anyhow::anyhow!("client-key usage not saved at shutdown: {unsaved:?}"));
     if let Err(error) = tokio::task::spawn_blocking(ck_server::observability::logging::stop_cleaner).await {
         tracing::error!("log directory cleaner did not stop: {error}");
     }

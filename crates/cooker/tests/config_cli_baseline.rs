@@ -219,7 +219,7 @@ fn read_commands_refuse_other_schema_versions_and_leave_them_unchanged() {
     success(cli(&dir, &["--db", "chosen.db", "config", "import", "source.yaml"]));
     let path = dir.join("chosen.db");
     let mut database = std::fs::read(&path).unwrap();
-    for version in [1u32, 3, u32::MAX] {
+    for version in [1u32, 3, 4, u32::MAX] {
         // SQLite's user_version is a big-endian u32 in the database header.
         database[60..64].copy_from_slice(&version.to_be_bytes());
         std::fs::write(&path, &database).unwrap();

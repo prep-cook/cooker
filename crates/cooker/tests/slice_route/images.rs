@@ -5,14 +5,13 @@ const PATH: &str = "/v1/images/generations";
 const IMAGE: &str = r#"{"created":5,"data":[{"b64_json":"AAEC","revised_prompt":"a cat"}],"usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7}}"#;
 
 fn start(mock: &Mock, extra: &str) -> Service {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nquota: {{directory: {}}}\naccess: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}]}}\n{extra}api-keys:\n  openai-compatibility:\n    - name: up-a\n      base-url: {}\n      keys: [{{api-key: {KEY_A}}}]\n      models: [{{name: image-upstream, alias: image-public, image: true}}]\n",
-            data.display(),
+            "server: {{host: 127.0.0.1, port: {port}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\n{extra}api-keys:\n  openai-compatibility:\n    - name: up-a\n      base-url: {}\n      keys: [{{api-key: {KEY_A}}}]\n      models: [{{name: image-upstream, alias: image-public, image: true}}]\n",
             mock.base_url()
         )
     });
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     service
 }
@@ -129,14 +128,13 @@ fn xai_image_events_resume_at_the_cursor_without_another_send_or_debit() {
     use super::stream_resume::{STREAM, get};
     let mock = Mock::start(vec![Reply::Json(200,
         r#"{"created":1700000001,"data":[{"b64_json":"QUJD"},{"url":"https://img.invalid/2.png"}],"usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7}}"#.into())]);
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nquota: {{directory: {}}}\naccess: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}, {{ref: other, key: {UNINITIALIZED_KEY}}}]}}\napi-keys:\n  xai:\n    - base-url: {}\n      keys: [{{api-key: sk-fixture-xai}}]\n      models: [{{name: grok-imagine-image}}]\n",
-            data.display(),
+            "server: {{host: 127.0.0.1, port: {port}}}\naccess: {{api-keys: [{CLIENT_KEY}, {OTHER_KEY}]}}\napi-keys:\n  xai:\n    - base-url: {}\n      keys: [{{api-key: sk-fixture-xai}}]\n      models: [{{name: grok-imagine-image}}]\n",
             mock.base_url()
         )
     });
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     let live = http::post_to(
         service.port,
@@ -161,7 +159,7 @@ fn xai_image_events_resume_at_the_cursor_without_another_send_or_debit() {
     assert_eq!(suffix.status, 200, "{}", suffix.body);
     assert_eq!(suffix.body, frames[1..].concat());
     assert_eq!(resume("?after=v1.b.3", CLIENT_KEY).status, 400);
-    assert_eq!(resume("?after=v1.e.1", UNINITIALIZED_KEY).status, 410);
+    assert_eq!(resume("?after=v1.e.1", OTHER_KEY).status, 410);
     let calls = mock.seen();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].path, PATH);
@@ -176,18 +174,17 @@ const PENDING: &str = r#"{"status":"pending","progress":50}"#;
 const FAILED: &str = r#"{"error":{"code":"internal_error","message":"failed"}}"#;
 
 fn deferred_service(a: &Mock, b: &Mock, model: Option<&str>, flags: &str) -> Service {
-    let mut s = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut s = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         let accounts = model.map_or_else(String::new, |model| format!(
             "api-keys:\n  xai:\n    - name: first\n      base-url: {}\n      keys: [{{api-key: {KEY_A}}}]\n      models: [{{name: {model}}}]\n    - name: second\n      base-url: {}\n      keys: [{{api-key: {KEY_B}}}]\n      models: [{{name: {model}}}]\n",
             a.base_url(), b.base_url(),
         ));
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGER}}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\nquota: {{directory: {}}}\naccess: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}, {{ref: other, key: {UNINITIALIZED_KEY}}}]}}\nrouting: {{providers: {{order: [first, second]}}}}\n{flags}{accounts}",
-            data.display(),
+            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGER}}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{api-keys: [{CLIENT_KEY}, {OTHER_KEY}]}}\nrouting: {{providers: {{order: [first, second]}}}}\n{flags}{accounts}",
         )
     });
-    s.quota_init(100);
-    s.quota_init_for("other", 100);
+    s.limit(CLIENT_KEY, 100);
+    s.limit(OTHER_KEY, 100);
     s.start();
     s
 }
@@ -228,7 +225,7 @@ fn deferred_image_poll_enforces_owner_and_replays_pending_without_a_send() {
     let b = Mock::start(vec![]);
     let mut s = deferred_service(&a, &b, Some(XAI), "");
     create_job(&s);
-    let foreign = poll_get(&s, POLL, UNINITIALIZED_KEY);
+    let foreign = poll_get(&s, POLL, OTHER_KEY);
     assert_eq!(foreign.status, 404);
     assert_eq!(
         foreign.body,
@@ -253,7 +250,7 @@ fn deferred_image_poll_enforces_owner_and_replays_pending_without_a_send() {
         header(&pending.head, "content-type")
     );
     assert_eq!(
-        get(&s, "?after=v1.b.0", Some(UNINITIALIZED_KEY), &[(STREAM, &stream)]).status,
+        get(&s, "?after=v1.b.0", Some(OTHER_KEY), &[(STREAM, &stream)]).status,
         410
     );
     assert_eq!((a.seen().len(), b.seen().len()), (2, 0));
@@ -270,7 +267,7 @@ fn deferred_image_poll_enforces_owner_and_replays_pending_without_a_send() {
     assert!(b.seen().is_empty());
     assert!(s.terminate().success());
     assert_eq!(s.remaining(), 100);
-    assert_eq!(s.quota()["records"]["other"]["remaining"], 100);
+    assert_eq!(s.remaining_of(OTHER_KEY), 100);
 }
 
 #[test]
@@ -359,7 +356,7 @@ fn deferred_image_first_report_claims_the_named_usage_and_only_token_debit() {
         assert_eq!(job[0]["tokens"]["total_tokens"].as_u64(), total);
         assert_eq!(job[0]["endpoint"], "GET /v1/images/{request_id}");
         assert_eq!(job[0]["target"], "first/grok-imagine-image");
-        assert_eq!(job[0]["control_ref"], "demo");
+        assert_eq!(job[0]["api_key"], "key-1");
         let attempts: Vec<_> = rows.iter().filter(|row| row["usage_scope"] != "job:img_1").collect();
         assert_eq!(attempts.len(), 4, "{rows:?}");
         assert!(

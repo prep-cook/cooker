@@ -1,6 +1,6 @@
 //! Shared HTTP inference flow: admission, routing, attempts, settlement and delivery.
 //!
-//! The handler extracts the control key and runs early admission before it reads one body
+//! The handler extracts the client key and runs early admission before it reads one body
 //! byte; a refusal answers at once. After admission it reads and decodes the body and closes
 //! the client fence. Then it resolves the request's session and
 //! conversation prefix, matches the route in the registry, builds the candidates and runs the

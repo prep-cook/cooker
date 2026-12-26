@@ -7,21 +7,21 @@ use std::sync::Arc;
 use ck_config::Config;
 use ck_data_control::{DataControl, RequestIds};
 use ck_provider::credential::Credential;
-use ck_quota::{Snapshot, Store, TokioClock, Writer};
+use ck_quota::{Image, Store, TokioClock, Writer};
 use ck_server::Runtime;
 use ck_server::store::config_store::ConfigStore;
 use ck_server::store::credential_store::CredentialDb;
 
-/// No `quota.directory`: nothing to load, and nothing is saved.
+/// Nothing to load, and nothing is saved.
 struct NoQuota;
 
 impl Store for NoQuota {
-    fn load(&self) -> std::io::Result<Option<Snapshot>> {
-        Ok(None)
+    fn load(&self) -> std::io::Result<Image> {
+        Ok(Image::new())
     }
 
-    fn save(&self, _: &Snapshot) -> std::io::Result<()> {
-        Err(std::io::Error::other("no quota.directory is configured"))
+    fn save(&self, _: &Image) -> std::io::Result<()> {
+        Err(std::io::Error::other("no quota store"))
     }
 }
 

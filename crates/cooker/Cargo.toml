@@ -18,7 +18,6 @@ ck-provider = { path = "../ck-provider" }
 ck-quota = { path = "../ck-quota" }
 ck-server = { path = "../ck-server" }
 ck-stream.workspace = true
-ck-utils = { path = "../ck-utils" }
 clap.workspace = true
 crossterm = { version = "=0.29.0", default-features = false, features = ["events", "windows"] }
 futures-util.workspace = true

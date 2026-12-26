@@ -16,7 +16,9 @@ use super::*;
 mod config;
 mod credentials;
 mod logs_usage;
+mod passkeys;
 mod quota;
+mod session;
 mod sign_ins;
 
 /// One request and the status it has to answer.
@@ -36,7 +38,8 @@ struct Case {
 /// limit's 413 and the 406 of another version where the document lists them.
 const AREAS: &[&[Case]] = &[
     SERVER,
-    DASHBOARD_SESSION,
+    session::DASHBOARD_SESSION,
+    passkeys::PASSKEYS,
     logs_usage::LOGS_USAGE,
     quota::CASES,
     config::CONFIG,
@@ -80,53 +83,6 @@ const SERVER: &[Case] = &[
     },
 ];
 
-const SESSION: &str = "/admin/v0/session";
-
-const DASHBOARD_SESSION: &[Case] = &[
-    Case {
-        operation: "createSession",
-        status: 204,
-        path: SESSION,
-        body: r#"{"remember": true, "path": "/router/"}"#,
-        setup: || async { keyed() }.boxed(),
-    },
-    Case {
-        operation: "createSession",
-        status: 204,
-        path: SESSION,
-        body: "",
-        setup: || async { keyed() }.boxed(),
-    },
-    Case {
-        operation: "createSession",
-        status: 400,
-        path: SESSION,
-        body: r#"{"path": "router/"}"#,
-        setup: || async { keyed() }.boxed(),
-    },
-    Case {
-        operation: "createSession",
-        status: 409,
-        path: SESSION,
-        body: "",
-        setup: || async { key_changed() }.boxed(),
-    },
-    Case {
-        operation: "getSession",
-        status: 204,
-        path: SESSION,
-        body: "",
-        setup: || signed_in().boxed(),
-    },
-    Case {
-        operation: "deleteSession",
-        status: 204,
-        path: SESSION,
-        body: "",
-        setup: || signed_in().boxed(),
-    },
-];
-
 /// Listed statuses that no test can produce: operation, status, reason.
 const EXEMPT: &[&[Exemption]] = &[CONFIG_EXEMPT, credentials::EXEMPT, sign_ins::EXEMPT];
 
@@ -152,34 +108,6 @@ fn release(status: StatusCode, location: &'static str) -> BoxFuture<'static, Ser
 /// A server without a management key.
 fn unset() -> Served {
     served("", "http://127.0.0.1:1/latest", true)
-}
-
-/// A server with the management key.
-fn keyed() -> Served {
-    served(KEY, "http://127.0.0.1:1/latest", true)
-}
-
-/// A server whose sessions already follow a key published after the config its requests read,
-/// as when the key is replaced while a sign-in is checked.
-fn key_changed() -> Served {
-    let server = keyed();
-    let mut cfg = ck_config::Config::default();
-    cfg.management.secret_key = "published since".into();
-    server.state.access.sessions.config_published(&cfg);
-    server
-}
-
-/// A server with a signed-in dashboard.
-async fn signed_in() -> Served {
-    let server = keyed();
-    let (status, headers, body) = server.call(Method::POST, SESSION, Some(KEY)).await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    let cookie = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
-    let dashboard = header::HeaderName::from_static("x-ck-dashboard");
-    Served {
-        headers: vec![(header::COOKIE, cookie.to_owned()), (dashboard, "1".to_owned())],
-        ..server
-    }
 }
 
 #[derive(Clone)]
@@ -454,8 +382,8 @@ fn is_span(text: &str) -> bool {
     text.split_once('-').is_some_and(|(from, to)| time(from) && time(to))
 }
 
-/// Replaces what differs between runs or releases: ids, times, versions, the temporary
-/// directory and what is derived from it.
+/// Replaces what differs between runs or releases: ids, times, release versions, the temporary
+/// directory and what is derived from it. The API version stays as served.
 fn fix(value: &mut Value) {
     match value {
         Value::String(text) => {
@@ -477,17 +405,21 @@ fn fix(value: &mut Value) {
                 *text = "v1.2.3".to_owned();
             } else if let Some(address) = url::Url::parse(text).ok().filter(|address| address.query().is_some()) {
                 *text = unrandomized(address);
-            } else if text == API_VERSION {
-                *text = "0.1".to_owned();
-            } else {
-                *text = text.replace(&format!("Ck-API-Version {API_VERSION}"), "Ck-API-Version 0.1");
             }
         }
         Value::Array(items) => items.iter_mut().for_each(fix),
         Value::Object(map) => {
             map.values_mut().for_each(fix);
-            if let Some(index) = map.get_mut("auth_index") {
-                *index = "0123456789abcdef".into();
+            for (field, fixed) in [
+                ("auth_index", "0123456789abcdef"),
+                // Of a passkey ceremony; the user is the one member with a `displayName`.
+                ("ceremony_id", "random"),
+                ("challenge", "random"),
+                (if map.contains_key("displayName") { "id" } else { "" }, "random"),
+            ] {
+                if let Some(value) = map.get_mut(field) {
+                    *value = fixed.into();
+                }
             }
         }
         _ => {}

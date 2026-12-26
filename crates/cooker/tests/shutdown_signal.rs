@@ -24,7 +24,7 @@ use service::Service;
 const BIN: &str = env!("CARGO_BIN_EXE_cooker");
 const SAVE_GATE_ENV: &str = "COOKER_TEST_SAVE_GATE";
 const CLIENT_KEY: &str = "demo-key";
-const UNINITIALIZED_KEY: &str = "other-key";
+const OTHER_KEY: &str = "other-key";
 const LEGACY_KEY: &str = "legacy-key";
 const UPSTREAM_KEY: &str = "sk-mock-upstream";
 const WAIT: Duration = Duration::from_secs(15);
@@ -81,7 +81,7 @@ fn sigterm_logs_the_received_signal_and_exits_cleanly() {
 fn running(mock: &Mock) -> Service {
     let mut service = Service::new(mock);
     service.drain_limit = Some(LIMIT.as_millis() as u64);
-    service.quota_init(100);
+    service.limit(CLIENT_KEY, 100);
     service.start();
     service
 }

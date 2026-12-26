@@ -56,7 +56,7 @@ fn opening_fresh_databases_serializes_schema_creation() {
 
 #[test]
 fn other_schema_versions_are_refused_and_left_unchanged() {
-    for version in [0, 1, 3, SCHEMA_VERSION + 1] {
+    for version in [0, 1, 3, SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
         let (dir, path) = database_path("other-schema");
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(SCHEMA).unwrap();

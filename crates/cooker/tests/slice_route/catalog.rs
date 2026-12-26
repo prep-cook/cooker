@@ -13,7 +13,7 @@ fn get(s: &Service, path: &str, extra: &[(&str, &str)]) -> Response {
 }
 
 fn start(metadata: &str, model_fields: &str) -> Service {
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, _| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
             "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\naccess: {{api-keys: [{LEGACY_KEY}]}}\napi-keys:\n  openai-compatibility:\n    - name: test\n      base-url: http://127.0.0.1:9/v1\n      keys:\n        - api-key: {UPSTREAM_KEY}\n      models:\n        - name: {MODEL}\n{model_fields}\n{metadata}\n"
         )

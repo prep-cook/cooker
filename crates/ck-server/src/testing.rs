@@ -58,20 +58,49 @@ use std::sync::Arc;
 
 use ck_config::Config;
 use ck_data_control::{DataControl, RequestIds};
-use ck_quota::{Snapshot, Store, TokioClock};
+use ck_quota::{Image, Store, TokioClock};
 
 use crate::Runtime;
 
-/// No `quota.directory`: nothing to load, and a save fails.
+/// The saved counts, in memory.
+#[derive(Default)]
+pub(crate) struct Counts {
+    saved: std::sync::Mutex<Image>,
+    /// Whether every save fails.
+    pub(crate) failing: std::sync::atomic::AtomicBool,
+}
+
+impl Counts {
+    /// What the last save says the client key `id` used.
+    pub(crate) fn used(&self, id: &str) -> u64 {
+        self.saved.lock().unwrap().get(id).map_or(0, |record| record.used)
+    }
+}
+
+impl Store for Counts {
+    fn load(&self) -> std::io::Result<Image> {
+        Ok(self.saved.lock().unwrap().clone())
+    }
+
+    fn save(&self, image: &Image) -> std::io::Result<()> {
+        if self.failing.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(std::io::Error::other("the store fails"));
+        }
+        *self.saved.lock().unwrap() = image.clone();
+        Ok(())
+    }
+}
+
+/// Nothing to load, and a save fails.
 struct NoQuota;
 
 impl Store for NoQuota {
-    fn load(&self) -> std::io::Result<Option<Snapshot>> {
-        Ok(None)
+    fn load(&self) -> std::io::Result<Image> {
+        Ok(Image::new())
     }
 
-    fn save(&self, _: &Snapshot) -> std::io::Result<()> {
-        Err(std::io::Error::other("no quota.directory is configured"))
+    fn save(&self, _: &Image) -> std::io::Result<()> {
+        Err(std::io::Error::other("no quota store"))
     }
 }
 
@@ -95,7 +124,7 @@ pub(crate) async fn runtime_with_streams(text: &str, streams: ck_stream::Store) 
     Runtime::new(control, streams, credentials, db).unwrap()
 }
 
-/// Data control over `config` with no quota directory (nothing restored, every save fails).
+/// Data control over `config` with no quota store (nothing restored, every save fails).
 pub(crate) async fn control(config: Arc<Config>) -> Arc<DataControl> {
     let (quota, _writer) = ck_quota::start(Arc::new(NoQuota), Arc::new(TokioClock)).await.unwrap();
     Arc::new(DataControl::new(config, quota, RequestIds::new(16)))

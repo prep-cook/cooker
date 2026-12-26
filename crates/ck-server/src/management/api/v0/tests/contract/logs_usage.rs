@@ -9,7 +9,11 @@ use crate::observability::capture::dispatcher::Dispatcher;
 const LOGS: &str = "/admin/v0/logs";
 const ERRORS: &str = "/admin/v0/logs/errors";
 const KEYS: &str = "/admin/v0/usage/upstream-keys";
+const CLIENT_KEYS: &str = "/admin/v0/usage/client-keys";
 const DRAIN: &str = "/admin/v0/usage/queue/drain";
+/// The key of `acme` in [`CONFIG`], by its `auth_index`.
+const RESET: &str = "/admin/v0/usage/upstream-keys/acme/afaf0abdc85ec85c/cooldown/reset";
+const NO_KEY: &str = "/admin/v0/usage/upstream-keys/acme/0000000000000000/cooldown/reset";
 /// The newest of the three error logs.
 const ERROR_LOG: &str = "error-v1-chat-2026-01-03T000000-cccc3333.log";
 const ERROR_LOG_PATH: &str = "/admin/v0/logs/errors/error-v1-chat-2026-01-03T000000-cccc3333.log";
@@ -81,6 +85,36 @@ fn server(config: &str, logs: Logs) -> (Served, PathBuf) {
         }
     });
     (server, dir)
+}
+
+/// Client keys in each state; `key-1` and `key-2` have used 7 tokens, `key-1` of its day.
+const LIMITED: &str = "access:
+  api-keys:
+    - {key: fake-a, limit: {tokens: 8, reset: day}}
+    - {key: fake-b, limit: {tokens: 7, reset: never}}
+    - {key: fake-c, expires-at: '2026-01-02T03:04:05Z'}
+    - {key: fake-d, disabled: true, expires-at: '2026-01-02T03:04:05Z'}
+    - fake-e
+";
+
+fn client_keys() -> BoxFuture<'static, Served> {
+    let charge = |rt: &crate::Runtime| {
+        let quota = rt.control.quota();
+        for id in ["key-1", "key-2"] {
+            let mut scope = quota.admit(id).unwrap().unwrap().scope();
+            scope.observe(ck_quota::Usage {
+                total: None,
+                input: Some(4),
+                output: Some(3),
+            });
+            quota.settle(&mut scope).unwrap();
+        }
+    };
+    let options = Options {
+        management_password: Some(KEY.to_owned()),
+        ..Options::default()
+    };
+    async move { served_with(LIMITED, options, charge) }.boxed()
 }
 
 fn kept() -> BoxFuture<'static, Served> {
@@ -160,6 +194,13 @@ pub(super) const LOGS_USAGE: &[Case] = &[
         "/admin/v0/logs/requests/zzzz9999",
         unreadable,
     ),
+    case("getClientKeyUsage", 200, CLIENT_KEYS, client_keys),
+    case(
+        "getClientKeyUsage",
+        400,
+        "/admin/v0/usage/client-keys?state=ready",
+        client_keys,
+    ),
     case("getUpstreamKeyUsage", 200, KEYS, one_key),
     case(
         "getUpstreamKeyUsage",
@@ -167,6 +208,8 @@ pub(super) const LOGS_USAGE: &[Case] = &[
         "/admin/v0/usage/upstream-keys?provider=acme",
         kept,
     ),
+    case("resetUpstreamKeyCooldown", 200, RESET, kept),
+    case("resetUpstreamKeyCooldown", 404, NO_KEY, kept),
     case("drainUsageQueue", 200, DRAIN, queued),
     case("drainUsageQueue", 400, "/admin/v0/usage/queue/drain?count=0", queued),
 ];
@@ -250,6 +293,31 @@ async fn listings_are_read_in_pages_by_their_next_links() {
     assert_eq!(names(&last, "upstream_keys", "provider"), ["claude"]);
     assert_eq!(last["links"], json!([]));
     assert!(!last.to_string().contains("fake-"), "{last}");
+}
+
+#[tokio::test]
+async fn each_client_key_shows_its_count_and_state() {
+    let server = client_keys().await;
+    let daily = server.state.rt.control.quota().standing("key-1").unwrap();
+    let midnight = daily.resets_at.expect("a daily count starts anew");
+    let midnight = midnight.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let all = json_of(&server, Method::GET, CLIENT_KEYS, 200).await;
+    let entry = |id, used, limit, resets_at, state| json!({"id": id, "used": used, "limit": limit, "resets_at": resets_at, "state": state});
+    assert_eq!(
+        all["client_keys"],
+        json!([
+            entry("key-1", json!(7), json!(8), json!(midnight), "ready"),
+            entry("key-2", json!(7), json!(7), json!(null), "limit_reached"),
+            entry("key-3", json!(null), json!(null), json!(null), "expired"),
+            entry("key-4", json!(null), json!(null), json!(null), "disabled"),
+            entry("key-5", json!(null), json!(null), json!(null), "ready"),
+        ])
+    );
+    let first = json_of(&server, Method::GET, &format!("{CLIENT_KEYS}?limit=4"), 200).await;
+    let next = first["links"][0]["href"].as_str().unwrap();
+    let last = json_of(&server, Method::GET, &format!("/admin/v0/usage/{next}"), 200).await;
+    assert_eq!(names(&last, "client_keys", "id"), ["key-5"]);
+    assert_eq!(last["links"], json!([]));
 }
 
 #[tokio::test]

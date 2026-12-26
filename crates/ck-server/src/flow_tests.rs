@@ -225,7 +225,7 @@ mod websocket_drain;
 #[tokio::test]
 async fn chat_rejection_reaches_lease_result_with_its_dispatch_ordinal() {
     use chat_rejection::{
-        assert_chat_success, assert_durable_seven_token_debit, charged_chat_reply, configured_quota_runtime,
+        assert_chat_success, assert_seven_tokens_are_saved, charged_chat_reply, configured_quota_runtime,
         start_owner_chat,
     };
 
@@ -237,7 +237,7 @@ async fn chat_rejection_reaches_lease_result_with_its_dispatch_ordinal() {
     let reply = charged_chat_reply();
     let b = stream_upstream::StreamUpstream::start([stream_upstream::Reply::json(reply.clone())]).await;
     let dir = tempfile::tempdir().unwrap();
-    let (file, seed, writer, rt) = configured_quota_runtime(&dir, &two_entries(&a.url(), &b.url()), "up-a, up-b").await;
+    let (counts, writer, rt) = configured_quota_runtime(&dir, &two_entries(&a.url(), &b.url()), "up-a, up-b").await;
     let (mut client, server) = start_owner_chat(&rt, BODY).await;
     tokio::time::timeout(Duration::from_secs(10), a.received(0))
         .await
@@ -246,7 +246,7 @@ async fn chat_rejection_reaches_lease_result_with_its_dispatch_ordinal() {
     release.notify_one();
     assert_chat_success(&mut client, &reply).await;
     assert_eq!((a.requests(), b.requests()), (1, 1));
-    assert_durable_seven_token_debit(&file, &seed, writer).await;
+    assert_seven_tokens_are_saved(&counts, writer).await;
     server.abort();
 
     let results = OWNER_RESULTS.with_borrow_mut(|probe| probe.take().unwrap());

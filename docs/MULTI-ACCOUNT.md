@@ -165,4 +165,4 @@ Sign in five times (three Claude accounts, two Codex accounts), then set these f
 
 With `fill-first`, each provider's top-priority account serves requests until it cools down, then the next ready account takes over. A bound conversation stays on its account while that account is ready. Replace `fill-first` with `weighted-round-robin` and `weight` fields to split requests by plan size.
 
-Account state is separate from configuration revisions. Disabling or deleting a credential, or revoking its token, cannot be undone by restoring an old config revision. A SQLite backup contains sensitive credential state; keep it private and do not assume an old refresh token is still valid. It does not include control-key balances; for a complete backup, follow [Back up and restore](BACKUP-RESTORE.md).
+Account state is separate from configuration revisions. Disabling or deleting a credential, or revoking its token, cannot be undone by restoring an old config revision. A SQLite backup contains sensitive credential state; keep it private and do not assume an old refresh token is still valid. To back up, follow [Back up and restore](BACKUP-RESTORE.md).

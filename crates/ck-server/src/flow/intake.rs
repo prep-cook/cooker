@@ -1,4 +1,4 @@
-//! Admission and reading the input: control key, early admission, then the body as its protocol reads it.
+//! Admission and reading the input: client key, early admission, then the body as its protocol reads it.
 
 use ck_provider::executors::JobBinding;
 
@@ -48,15 +48,18 @@ pub(super) async fn handle_input(
             .expect("inference routes capture a snapshot in client-key middleware"),
         Input::Socket { .. } => rt.routing_snapshot(),
     };
-    // Step 1: the control key `require_client_key` matched, in the old candidate order
+    // Step 1: the client key `require_client_key` matched, in the old candidate order
     // (`crate::net::access`). Its value selects the record; with open access every caller is
-    // `Open`. The matched value scopes a legacy key's session identity (old
-    // `caller.principal`).
-    let Some(record) = snapshot.view.resolve(caller.principal.as_bytes()) else {
-        return match &input {
-            Input::Http { req, .. } => crate::http::errors::local(req, 401, "Invalid API key"),
-            Input::Socket { .. } => respond::error_detail(401, "Invalid API key", "authentication_error"),
-        };
+    // `Open`. A socket's turn is checked like a new request.
+    let record = match snapshot.view.resolve(caller.principal.as_bytes()) {
+        Ok(record) => record,
+        Err(denied) => {
+            let message = crate::net::access::refusal(denied);
+            return match &input {
+                Input::Http { req, .. } => crate::http::errors::local(req, 401, message),
+                Input::Socket { .. } => respond::error_detail(401, message, "authentication_error"),
+            };
+        }
     };
     if matches!(protocol, Protocol::Image { .. } | Protocol::ImagePoll)
         && crate::inference::images::disabled(snapshot.view.config())
@@ -139,10 +142,7 @@ fn requested_job<'p>(
 }
 
 fn refused_admission(refused: Refused, record: KeyRecord<'_>) -> Response {
-    let reference = match record {
-        KeyRecord::Control(reference) => Some(reference),
-        KeyRecord::Open | KeyRecord::Legacy => None,
-    };
+    let reference = record.id();
     let clock = crate::observability::api::current_clock();
     let id = clock.request_id();
     match refused {
@@ -158,8 +158,8 @@ fn refused_admission(refused: Refused, record: KeyRecord<'_>) -> Response {
     }
 }
 
-/// The request if it is a `POST` to `path` under a control key.
-fn control_post<'i>(input: &'i Input, reference: Option<&str>, path: &str) -> Option<&'i axum::extract::Request> {
+/// The request if it is a `POST` to `path` under a client key.
+fn keyed_post<'i>(input: &'i Input, reference: Option<&str>, path: &str) -> Option<&'i axum::extract::Request> {
     match input {
         Input::Http { req, .. } if reference.is_some() && req.method() == Method::POST && req.uri().path() == path => {
             Some(req)
@@ -174,7 +174,7 @@ fn native_post<'i>(
     input: &'i Input,
     reference: Option<&str>,
 ) -> Option<&'i axum::extract::Request> {
-    control_post(input, reference, "/v1/responses").filter(|_| matches!(protocol, Protocol::Responses { codex: false }))
+    keyed_post(input, reference, "/v1/responses").filter(|_| matches!(protocol, Protocol::Responses { codex: false }))
 }
 
 /// What is known of the call before its body is read.
@@ -186,10 +186,7 @@ fn admitted_call(
     headers: HeaderMap,
     began: Instant,
 ) -> Call {
-    let reference = match record {
-        KeyRecord::Control(reference) => Some(reference.to_owned()),
-        KeyRecord::Open | KeyRecord::Legacy => None,
-    };
+    let reference = record.id().map(str::to_owned);
     let (method, alt, gemini_generate_without_alt) = match input {
         Input::Http { req, .. } => (
             req.method().clone(),
@@ -199,7 +196,7 @@ fn admitted_call(
         Input::Socket { .. } => (Method::GET, None, false),
     };
     Call {
-        count_snapshot: control_post(input, reference.as_deref(), "/v1/messages/count_tokens")
+        count_snapshot: keyed_post(input, reference.as_deref(), "/v1/messages/count_tokens")
             .filter(|_| protocol == Protocol::AnthropicCount)
             .and_then(|req| req.extensions().get().copied()),
         native_snapshot: native_post(protocol, input, reference.as_deref())
@@ -216,13 +213,8 @@ fn admitted_call(
         gemini_generate_without_alt,
         reference,
         session: Default::default(),
-        // The session and conversation-prefix scope: a control key's `ref`,
-        // a legacy key's value, nobody for open access.
-        caller: match record {
-            KeyRecord::Control(reference) => reference.to_owned(),
-            KeyRecord::Legacy => caller.principal.clone(),
-            KeyRecord::Open => String::new(),
-        },
+        // The session and conversation-prefix scope: the client key's id, nobody for open access.
+        caller: record.id().unwrap_or_default().to_owned(),
         stream: false,
         model: String::new(),
         began,
@@ -266,6 +258,5 @@ fn refusal_name(reason: ck_quota::Refusal) -> &'static str {
     match reason {
         ck_quota::Refusal::Exhausted => "insufficient_quota",
         ck_quota::Refusal::StorageUnavailable => "quota_storage_unavailable",
-        ck_quota::Refusal::NotInitialized => "quota_not_initialized",
     }
 }

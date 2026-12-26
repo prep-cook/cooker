@@ -1,8 +1,5 @@
 use super::*;
 use ck_data_control::KeyRecord;
-use ck_quota::Record;
-use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt as _;
 #[cfg(debug_assertions)]
 use std::time::Duration;
 
@@ -14,159 +11,20 @@ fn scratch() -> tempfile::TempDir {
     tempfile::Builder::new().prefix("cooker-assembly-").tempdir().unwrap()
 }
 
-fn config(data: &Path) -> Arc<Config> {
-    let text = format!(
-        "access:\n  api-keys: [legacy-key]\n  control-keys:\n    - {{ref: demo, key: demo-key}}\n    - {{ref: other, key: other-key}}\nquota: {{directory: {}}}\napi-keys:\n  openai-compatibility:\n    - {{name: mock, base-url: 'http://127.0.0.1:9/v1', keys: [{{api-key: sk-up}}], models: [{{name: up-model, alias: fast}}]}}\n",
-        data.display()
-    );
-    Arc::new(Config::parse(&text).unwrap())
+const LIMITED: &str =
+    "access:\n  api-keys:\n    - {key: demo-key, limit: {tokens: 100, reset: never}}\n    - {key: plain-key}\n";
+
+/// The store at `db`, created with `text`, and its config.
+fn stored(db: &Path, text: &str) -> (Arc<ConfigStore>, Arc<Config>) {
+    let file = db.with_extension("yaml");
+    std::fs::write(&file, text).unwrap();
+    let (store, config) = load_config(db, &file, FirstImport::Required).unwrap();
+    (store, Arc::new(config))
 }
 
-fn image(revision: u64, records: &[(&str, u64)]) -> Snapshot {
-    Snapshot {
-        format: ck_quota::FORMAT,
-        revision,
-        records: records
-            .iter()
-            .map(|&(name, remaining)| (name.to_owned(), Record { remaining }))
-            .collect::<BTreeMap<_, _>>(),
-    }
-}
-
-fn mode(path: &Path) -> u32 {
-    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
-}
-
-#[test]
-fn the_quota_file_round_trips_the_image_privately() {
-    let root = scratch();
-    let data = root.path().join("data");
-    let file = QuotaFile::open(&data).unwrap();
-    assert_eq!(file.path(), std::fs::canonicalize(&data).unwrap().join("quota.json"));
-    assert_eq!(file.load().unwrap(), None);
-    file.save(&image(3, &[("demo", 9)])).unwrap();
-    assert_eq!(file.load().unwrap(), Some(image(3, &[("demo", 9)])));
-    assert_eq!(
-        std::fs::read_to_string(file.path()).unwrap(),
-        r#"{"format":1,"revision":3,"records":{"demo":{"remaining":9}}}"#
-    );
-    assert_eq!((mode(&data), mode(file.path())), (0o700, 0o600));
-    assert!(data.join("quota.json.lock").is_file());
-}
-
-#[test]
-fn a_second_owner_is_refused_with_the_directory_named() {
-    let root = scratch();
-    let first = QuotaFile::open(root.path()).unwrap();
-    let error = QuotaFile::open(root.path()).map(|_| ()).unwrap_err().to_string();
-    assert!(error.contains("owned by another cooker process"), "{error}");
-    assert!(error.contains(&root.path().display().to_string()), "{error}");
-    drop(first);
-    QuotaFile::open(root.path()).unwrap();
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn the_save_gate_holds_a_save_until_it_is_removed() {
-    let root = scratch();
-    let gate = root.path().join("gate");
-    std::fs::write(&gate, "").unwrap();
-    let file = QuotaFile::open(&root.path().join("data"))
-        .unwrap()
-        .with_save_gate(Some(gate.clone()));
-    let (done, saved) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        scope.spawn(|| done.send(file.save(&image(1, &[("demo", 1)]))).unwrap());
-        assert!(
-            saved.recv_timeout(Duration::from_millis(200)).is_err(),
-            "saved through the gate"
-        );
-        assert_eq!(file.load().unwrap(), None);
-        std::fs::remove_file(&gate).unwrap();
-        saved.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
-    });
-    assert_eq!(file.load().unwrap(), Some(image(1, &[("demo", 1)])));
-}
-
-#[test]
-fn init_creates_a_record_and_refuses_an_existing_one() {
-    let root = scratch();
-    let data = root.path().join("data");
-    let config = config(&data);
-    quota_init(&config, "demo", 100).unwrap();
-    let error = quota_init(&config, "demo", 5).unwrap_err().to_string();
-    assert!(error.contains("quota record demo already exists"), "{error}");
-    assert!(error.contains("use quota top-up or quota reset"), "{error}");
-    quota_init(&config, "other", 7).unwrap();
-    let file = QuotaFile::open(&data).unwrap();
-    assert_eq!(file.load().unwrap(), Some(image(2, &[("demo", 100), ("other", 7)])));
-}
-
-#[test]
-fn init_refuses_a_ref_that_is_not_a_control_key() {
-    let root = scratch();
-    let data = root.path().join("data");
-    let error = quota_init(&config(&data), "legacy-key", 5).unwrap_err().to_string();
-    assert_eq!(error, "legacy-key is not a ref in access.control-keys");
-    assert!(!data.exists(), "nothing was created");
-}
-
-#[tokio::test]
-async fn assembly_restores_the_saved_balance() {
-    let root = scratch();
-    let data = root.path().join("data");
-    let config = config(&data);
-    quota_init(&config, "demo", 100).unwrap();
-    let assembly = assemble(config).await.unwrap();
-    let quota = assembly.control.quota();
-    assert_eq!((quota.balance("demo"), quota.balance("other")), (Some(100), None));
-    assert_eq!(quota.revisions(), ck_quota::Revisions { live: 1, saved: 1 });
-    // The running service owns the directory: an offline init is refused.
-    let error = quota_init(&assembly.control.config(), "other", 1)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("owned by another cooker process"), "{error}");
-    assembly.shutdown().await.unwrap();
-    quota_init(&self::config(&data), "other", 1).unwrap();
-}
-
-#[tokio::test]
-async fn assembly_refuses_a_corrupt_quota_file() {
-    let root = scratch();
-    let data = root.path().join("data");
-    QuotaFile::open(&data).unwrap();
-    let path = data.join("quota.json");
-    std::fs::write(&path, "{\"format\":1,").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let error = assemble(config(&data)).await.map(|_| ()).unwrap_err();
-    assert!(format!("{error:#}").contains("load the quota file"), "{error:#}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"format\":1,");
-}
-
-#[tokio::test]
-async fn assembly_without_a_quota_directory_has_no_quota() {
-    let config = Config::parse(
-        "access: {api-keys: [k]}\napi-keys: {openai-compatibility: [{base-url: http://u, keys: [{api-key: s}], models: [{name: m}]}]}\n")
-    .unwrap();
-    let assembly = assemble(Arc::new(config)).await.unwrap();
-    assert!(assembly.control.admit(KeyRecord::Legacy).is_ok());
-    assembly.shutdown().await.unwrap();
-}
-
-/// At the assembly layer, shutdown waits for a save that is still blocked, and the file holds
-/// the latest revision once it returns.
-#[cfg(debug_assertions)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn shutdown_waits_for_the_running_save() {
-    let root = scratch();
-    let data = root.path().join("data");
-    let gate = root.path().join("gate");
-    let config = config(&data);
-    quota_init(&config, "demo", 100).unwrap();
-    std::fs::write(&gate, "").unwrap();
-    let assembly = assemble_gated(config, Some(gate.clone())).await.unwrap();
-    let control = assembly.control.clone();
-    let request = control.admit(KeyRecord::Control("demo")).unwrap();
+/// Uses `tokens` with the client key `id`.
+fn spend(control: &DataControl, id: &str, tokens: u64) {
+    let request = control.admit(KeyRecord::Key(id)).unwrap();
     let output = ck_data_control::DataRef {
         kind: ck_data_control::DataKind::Document,
         purpose: ck_data_control::Purpose::AttemptOutput,
@@ -175,13 +33,50 @@ async fn shutdown_waits_for_the_running_save() {
         generation: 1,
     };
     let attempt = control.attempt(&request, 1, (), output);
-    drop(request);
     let usage = ck_quota::Usage {
-        total: Some(7),
-        input: None,
-        output: None,
+        total: Some(tokens),
+        ..Default::default()
     };
     drop(control.complete(attempt.completion, Some(usage)));
+}
+
+fn used(assembly: &Assembly, id: &str) -> Option<u64> {
+    assembly.control.quota().standing(id).map(|standing| standing.used)
+}
+
+#[tokio::test]
+async fn a_restart_keeps_what_a_key_used() {
+    let root = scratch();
+    let db = root.path().join("cooker.db");
+    let (store, config) = stored(&db, LIMITED);
+    let assembly = assemble(config, store).await.unwrap();
+    spend(&assembly.control, "key-1", 100);
+    spend(&assembly.control, "key-2", 5);
+    assembly.shutdown().await.unwrap();
+    // The database is free again, and the file is not read a second time.
+    let (store, config) = stored(&db, "");
+    let assembly = assemble(config, store).await.unwrap();
+    assert_eq!((used(&assembly, "key-1"), used(&assembly, "key-2")), (Some(100), None));
+    let refused = assembly.control.admit(KeyRecord::Key("key-1"));
+    assert!(
+        matches!(refused, Err(ck_data_control::Refused::Quota { .. })),
+        "{refused:?}"
+    );
+    assembly.shutdown().await.unwrap();
+}
+
+/// At the assembly layer, shutdown waits for a save that is still blocked, and the database
+/// holds the latest count once it returns.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_waits_for_the_running_save() {
+    let root = scratch();
+    let db = root.path().join("cooker.db");
+    let gate = root.path().join("gate");
+    std::fs::write(&gate, "").unwrap();
+    let (store, config) = stored(&db, LIMITED);
+    let assembly = assemble_gated(config, store, Some(gate.clone())).await.unwrap();
+    spend(&assembly.control, "key-1", 7);
     let mut shutdown = tokio::spawn(assembly.shutdown());
     let early = tokio::time::timeout(Duration::from_millis(300), &mut shutdown)
         .await
@@ -194,8 +89,8 @@ async fn shutdown_waits_for_the_running_save() {
         .unwrap()
         .unwrap()
         .unwrap();
-    let file = QuotaFile::open(&data).unwrap();
-    assert_eq!(file.load().unwrap(), Some(image(2, &[("demo", 93)])));
+    let (store, _) = stored(&db, "");
+    assert_eq!(Store::load(&*store).unwrap()["key-1"].used, 7);
 }
 
 #[path = "../../ck-server/tests/support/stream_upstream.rs"]
@@ -210,17 +105,17 @@ use disconnect_client::{assert_stream_gone, open_stream, slow_reply};
 async fn a_client_disconnect_releases_its_request_id_and_pool_expiry_reclaims_the_streams() {
     let upstream = stream_upstream::StreamUpstream::start([slow_reply()]).await;
     let text = format!(
-        "access:\n  api-keys: [legacy-key]\napi-keys:\n  openai-compatibility:\n    - {{name: mock, base-url: '{}/v1', keys: [{{api-key: sk-up}}], models: [{{name: up-model, alias: fast}}]}}\n",
+        "access:\n  api-keys: [plain-key]\napi-keys:\n  openai-compatibility:\n    - {{name: mock, base-url: '{}/v1', keys: [{{api-key: sk-up}}], models: [{{name: up-model, alias: fast}}]}}\n",
         upstream.url()
     );
     let root = scratch();
     let file = root.path().join("config.yaml");
     std::fs::write(&file, &text).unwrap();
     let (store, mut config) = load_config(&root.path().join("cooker.db"), &file, FirstImport::Required).unwrap();
-    let backend = CredentialDb::initialize(store).unwrap();
+    let backend = CredentialDb::initialize(store.clone()).unwrap();
     config.auth_dir = backend.auth_dir();
     let credentials = ck_provider::credentials::from_config(&config);
-    let assembly = assemble(Arc::new(config)).await.unwrap();
+    let assembly = assemble(Arc::new(config), store).await.unwrap();
     let stream_config = ck_stream::Config::new(root.path().join("pool"));
     let ttl = stream_config.cache_ttl;
     let clock = Arc::new(ck_stream::ManualClock::default());
@@ -402,7 +297,7 @@ async fn serve_proactively_refreshes_a_due_oauth_credential() {
     let server = tokio::spawn({
         let config = config.clone();
         async move {
-            let assembly = assemble(config.clone()).await.unwrap();
+            let assembly = assemble(config.clone(), config_store.clone()).await.unwrap();
             let served = serve(
                 &config,
                 &assembly,
@@ -490,54 +385,31 @@ fn an_existing_database_does_not_reread_the_import_file() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A configuration publication and a restore of an earlier revision never touch the quota
-/// image: `quota.json` keeps its bytes and the live balances stay.
+/// The count follows the key's id: a new value and a moved entry keep it, and a key that was
+/// gone in between starts at zero.
 #[tokio::test]
-async fn a_config_restore_never_touches_the_quota_file() {
-    let root = tempfile::Builder::new()
-        .prefix("cooker-restore-")
-        .tempdir_in("/var/tmp")
-        .unwrap();
-    let data = root.path().join("data");
-    let file = root.path().join("config.yaml");
-    let original = format!(
-        "access:\n  control-keys:\n    - {{ref: demo, key: demo-key}}\nquota: {{directory: {}}}\napi-keys:\n  openai-compatibility:\n    - {{name: mock, base-url: 'http://127.0.0.1:9/v1', keys: [{{api-key: sk-up}}], models: [{{name: up-model}}]}}\n",
-        data.display()
-    );
-    std::fs::write(&file, &original).unwrap();
-    let db = root.path().join("cooker.db");
-    let (store, mut config) = load_config(&db, &file, FirstImport::Required).unwrap();
-    quota_init(&config, "demo", 100).unwrap();
-    let quota_file = data.join("quota.json");
-    let before = std::fs::read(&quota_file).unwrap();
+async fn an_import_keeps_the_count_of_a_key_until_the_key_is_gone() {
+    let root = scratch();
+    let (store, config) = stored(&root.path().join("cooker.db"), LIMITED);
     let backend = CredentialDb::initialize(store.clone()).unwrap();
-    config.auth_dir = backend.auth_dir();
-    let credentials = ck_provider::credentials::from_config(&config);
-    let assembly = assemble(Arc::new(config)).await.unwrap();
+    let assembly = assemble(config, store.clone()).await.unwrap();
     let streams = ck_stream::Store::open(ck_stream::Config::from_environment().unwrap()).unwrap();
-    let runtime = ck_server::Runtime::new(assembly.control.clone(), streams, credentials, backend.clone()).unwrap();
-    let revisions = assembly.control.quota().revisions();
-    // An edit that drops the control key, then a restore of the original revision.
-    let edited = original.replace(
-        "    - {ref: demo, key: demo-key}\n",
-        "    - {ref: other, key: other-key}\n",
-    );
-    for text in [edited.as_str(), original.as_str()] {
-        store.import_yaml(text, "test", "restore").unwrap();
-        let mut loaded = store.load().unwrap().config;
-        loaded.auth_dir = backend.auth_dir();
-        assert!(runtime.publish_config(loaded));
-    }
-    assert_eq!(runtime.config().access().control_keys[0].reference, "demo");
-    assert_eq!(
-        std::fs::read(&quota_file).unwrap(),
-        before,
-        "quota.json is byte-identical"
-    );
-    assert_eq!(assembly.control.quota().balance("demo"), Some(100));
-    assert_eq!(assembly.control.quota().balance("other"), None);
-    assert_eq!(assembly.control.quota().revisions(), revisions);
+    let runtime = ck_server::Runtime::new(assembly.control.clone(), streams, Vec::new(), backend).unwrap();
+    spend(&assembly.control, "key-1", 60);
+    let publish = |text: &str| {
+        store.import_yaml(text, "test", "").unwrap();
+        assert!(runtime.publish_config(store.load().unwrap().config));
+        used(&assembly, "key-1")
+    };
+    let moved = "access:\n  api-keys:\n    - {key: new-key, limit: {tokens: 5, reset: never}}\n    - {key: demo-key, limit: {tokens: 100, reset: never}}\n";
+    assert_eq!(publish(moved), Some(60), "moved behind a new key");
+    let new_id = (runtime.config().client_keys.iter())
+        .find_map(|key| (key.key == "new-key").then(|| key.id.clone()))
+        .unwrap();
+    assert_eq!(used(&assembly, &new_id), Some(0));
+    assert_eq!(publish("access: {api-keys: [plain-key]}\n"), None);
+    assert_eq!(publish(LIMITED), Some(0));
     runtime.finish_shutdown().await.unwrap();
     assembly.shutdown().await.unwrap();
-    assert_eq!(std::fs::read(&quota_file).unwrap(), before);
+    assert!(Store::load(&*store).unwrap().is_empty());
 }

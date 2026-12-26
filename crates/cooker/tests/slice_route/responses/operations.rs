@@ -332,7 +332,7 @@ fn responses_input_tokens_counts_owned_history_at_the_upstream_without_debit() {
     let first = first.json();
     let id = first["id"].as_str().unwrap();
     let follow = json!({"model":"fast","input":"again","previous_response_id":id}).to_string();
-    let foreign = http::post_to(service.port, PATH, Some(UNINITIALIZED_KEY), &[], &follow);
+    let foreign = http::post_to(service.port, PATH, Some(OTHER_KEY), &[], &follow);
     assert_eq!(foreign.status, 400, "{}", foreign.body);
     assert_eq!(foreign.json()["error"]["code"], "previous_response_not_found");
     let streaming = http::post_to(
@@ -374,7 +374,7 @@ fn responses_input_tokens_counts_owned_history_at_the_upstream_without_debit() {
     );
     assert!(service.terminate().success());
     assert_eq!(service.remaining(), 95);
-    assert_eq!(service.quota()["records"]["other"]["remaining"], 10);
+    assert_eq!(service.remaining_of(OTHER_KEY), 10);
 }
 
 fn retained_stream_observation(service: &Service, present: bool) -> Option<Vec<Value>> {

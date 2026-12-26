@@ -37,7 +37,7 @@ pub(super) use document::{Committed, document_hash, document_path, hash, hex};
 pub(super) use download::download;
 pub(super) use fields::patch;
 pub(crate) use list::RuntimeSeen;
-pub(super) use list::{UsageBucket, entry, listed, recent_requests};
+pub(super) use list::{UsageBucket, cooldown_view, entry, listed, recent_requests};
 pub(super) use models::{definitions, models_for};
 pub(super) use query::Query;
 pub(crate) use record::UNSUPPORTED_TYPE;

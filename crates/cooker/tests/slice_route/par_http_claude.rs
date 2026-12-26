@@ -30,7 +30,7 @@ fn start_claude(mock: &Mock) -> Service {
             mock.base_url().trim_end_matches("/v1"),
         ),
     );
-    service.quota_init(1000);
+    service.limit(CLIENT_KEY, 1000);
     service.start();
     service
 }

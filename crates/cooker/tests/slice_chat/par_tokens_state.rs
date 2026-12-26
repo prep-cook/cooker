@@ -18,13 +18,12 @@ fn start(family: &str, model: &str, mock: &Mock, keys: &str) -> Service {
         "claude" => mock.base_url().trim_end_matches("/v1").to_owned(),
         _ => mock.base_url(),
     };
-    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\naccess: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}]}}\nquota: {{directory: {}}}\napi-keys:\n  {family}:\n    - name: up\n      base-url: {base}\n      keys: {keys}\n      models: [{{name: {model}, alias: pub}}]\n",
-            data.display(),
+            "server: {{host: 127.0.0.1, port: {port}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\napi-keys:\n  {family}:\n    - name: up\n      base-url: {base}\n      keys: {keys}\n      models: [{{name: {model}, alias: pub}}]\n",
         )
     });
-    service.quota_init(1_000_000_000);
+    service.limit(CLIENT_KEY, 1_000_000_000);
     service.start();
     service
 }
@@ -173,13 +172,12 @@ fn the_run_log_names_the_models_without_the_clients_suffix() {
         } else {
             &base
         };
-        let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port, data| {
+        let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
             format!(
-                "server: {{host: 127.0.0.1, port: {port}}}\naccess: {{control-keys: [{{ref: demo, key: {CLIENT_KEY}}}]}}\nquota: {{directory: {}}}\napi-keys:\n  {family}:\n    - name: up\n      base-url: {base}\n      keys: [{{api-key: {UPSTREAM_KEY}}}]\n{models}",
-                data.display(),
+                "server: {{host: 127.0.0.1, port: {port}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\napi-keys:\n  {family}:\n    - name: up\n      base-url: {base}\n      keys: [{{api-key: {UPSTREAM_KEY}}}]\n{models}",
             )
         });
-        service.quota_init(1_000);
+        service.limit(CLIENT_KEY, 1_000);
         service.start();
         let body = json!({"model":format!("{asked}(planted-text)"),"stream":true,"max_tokens":64,
             "messages":[{"role":"user","content":"hi"}]});
