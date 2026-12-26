@@ -68,10 +68,10 @@ impl State {
             }
             let (projection, _) = self.reduction.project(owner, kind, input)?;
             if let Some(projection) = projection {
-                self.reduction.fold(projection)?;
+                self.reduction.fold(owner, projection)?;
             }
         }
-        Ok(())
+        self.reduction.complete(owner)
     }
 
     /// Rejects a finished choice whose audio is incomplete. Final arguments that are not JSON
@@ -230,7 +230,7 @@ enum Context {
     Metadata,
 }
 
-fn indexed(doc: &Document, array: usize, index: u64) -> Result<Option<usize>> {
+pub(crate) fn indexed(doc: &Document, array: usize, index: u64) -> Result<Option<usize>> {
     for child in doc.children(array)? {
         if doc.unsigned(doc.required(child, "index")?)? == index {
             return Ok(Some(child));
@@ -239,7 +239,7 @@ fn indexed(doc: &Document, array: usize, index: u64) -> Result<Option<usize>> {
     Ok(None)
 }
 
-pub(super) fn matching_member(old: &Document, parent: usize, new: &Document, node: usize) -> Result<Option<usize>> {
+pub(crate) fn matching_member(old: &Document, parent: usize, new: &Document, node: usize) -> Result<Option<usize>> {
     let name = new.node(node)?.name.ok_or(Error::Schema)?;
     for child in old.children(parent)? {
         let mut a = old.name_chars(old.node(child)?.name.ok_or(Error::Schema)?)?;
@@ -479,7 +479,7 @@ fn bytes_prefix(old: &Document, prior: usize, new: &Document, node: usize, prefi
     Ok((length, equal))
 }
 
-pub(super) fn exact(old: &Document, prior: usize, new: &Document, node: usize, depth: usize) -> Result<bool> {
+pub(crate) fn exact(old: &Document, prior: usize, new: &Document, node: usize, depth: usize) -> Result<bool> {
     if depth >= 128 {
         return Err(Error::Limit);
     }

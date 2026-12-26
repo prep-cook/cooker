@@ -10,6 +10,7 @@ use ck_provider::codec::{
     event::{Identity, Kind, LocalId},
     identity::ResponseId,
     internal,
+    pieces::Pieces,
 };
 use ck_stream::{Lease, ScratchLease, Writer};
 use usage::{write_delta_usage, write_usage};
@@ -26,6 +27,8 @@ struct Block {
     canonical: u64,
     index: u64,
     document: Document,
+    /// The strings of `document` that are still arriving.
+    strings: Pieces,
     open: bool,
     started: bool,
     tool: Option<u64>,

@@ -1,9 +1,10 @@
-use super::{aggregate::aggregate_chunk, response::mapped_document};
+use super::{aggregate, response::mapped_document};
 use crate::codec::{
     Error, Result,
     document::{Document, Value},
     encode::{self, Encoder},
     event::{Kind, LocalId},
+    pieces::Pieces,
     table::Table,
 };
 use ck_stream::Writer;
@@ -27,6 +28,8 @@ struct Tool {
 /// Native topology shared by delivery and reconciliation; payloads remain leased.
 pub struct Reduction {
     pub document: Option<Document>,
+    /// The strings of the folded `document` that are still arriving.
+    pieces: Pieces,
     tools: Table<Tool>,
     media: Table<media_events::Projection>,
     parts: citations::TextParts,
@@ -36,6 +39,7 @@ impl Reduction {
     pub fn new(owner: &mut Writer) -> Result<Self> {
         Ok(Self {
             document: None,
+            pieces: Pieces::new(owner)?,
             tools: Table::new(owner)?,
             media: Table::new(owner)?,
             parts: citations::TextParts::new(owner)?,
@@ -332,10 +336,18 @@ impl Reduction {
         })
     }
 
-    pub fn fold(&mut self, projection: Document) -> Result<()> {
-        let aggregate = self.document.as_mut().ok_or(Error::Schema)?;
-        let incoming = aggregate.absorb(projection)?;
-        aggregate_chunk(aggregate, incoming)
+    /// Merges a projected chunk into `document`, whose strings are whole after [`Self::complete`].
+    pub fn fold(&mut self, owner: &mut Writer, projection: Document) -> Result<()> {
+        let answer = self.document.as_mut().ok_or(Error::Schema)?;
+        aggregate::fold(owner, answer, &mut self.pieces, projection)
+    }
+
+    /// Gives `document` the strings folded so far. Call it before reading them.
+    pub fn complete(&mut self, owner: &mut Writer) -> Result<()> {
+        match &mut self.document {
+            Some(answer) => self.pieces.complete(owner, answer),
+            None => Ok(()),
+        }
     }
 
     fn project_tools(&self, doc: &mut Document, x: usize) -> Result<()> {

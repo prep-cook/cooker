@@ -71,12 +71,9 @@ impl State {
         let item = Item {
             index,
             id,
-            tool: if tool {
-                Some(media::local_id(b't', index)?)
-            } else {
-                None
-            },
+            tool: tool.then(|| media::local_id(b't', index)).transpose()?,
             doc: native,
+            strings: Pieces::new(owner)?,
             blocks: Table::new(owner)?,
             closed: false,
             arguments: None,

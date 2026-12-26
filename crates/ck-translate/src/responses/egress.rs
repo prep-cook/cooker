@@ -1,4 +1,4 @@
-use super::{Table, is, response::append_fragment};
+use super::{Table, is, response::append_fragment, snapshot::equal};
 use ck_provider::codec::{
     self, BodyMode, Error, Operation, Result,
     document::{Document, Value},
@@ -6,6 +6,7 @@ use ck_provider::codec::{
     event::{Kind, LocalId},
     identity::Producer,
     internal,
+    pieces::Pieces,
 };
 use ck_stream::{ScratchLease, Writer};
 
@@ -15,7 +16,8 @@ mod item;
 mod media;
 mod reasoning;
 
-/// The absorbed event and the output item it belongs to, with that item's native index.
+/// An event and the output item it belongs to, with that item's native index. `node` and `x` are
+/// the event's: in the response document once absorbed, in its own for a piece ([`Egress::piece`]).
 #[derive(Clone, Copy)]
 struct At {
     node: usize,
@@ -28,6 +30,8 @@ pub struct Egress<F: FnMut(&'static str, u64)> {
     owner: u64,
     mode: BodyMode,
     document: Document,
+    /// The strings of `document` that are still arriving, and its latest usage.
+    strings: Pieces,
     /// The account whose opaque items this response carries.
     producer: Producer,
     terminal: bool,
@@ -96,6 +100,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             owner: owner.id(),
             mode,
             document,
+            strings: Pieces::new(owner)?,
             producer,
             terminal: false,
             sequence: 0,
@@ -154,6 +159,16 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         }
         match kind {
             Kind::Heartbeat => return Ok(()),
+            Kind::Chunk | Kind::ReasoningSignature => return self.piece(owner, kind, incoming, output),
+            Kind::Usage => return self.usage(owner, incoming),
+            Kind::Opaque => return self.opaque(owner, incoming, output),
+            // These come with every piece from some providers, and leave the strings alone.
+            Kind::UrlContext | Kind::Operation => return self.unsupported(owner, output),
+            Kind::Grounding | Kind::CodeExecution if !native(&incoming, x)? => return self.unsupported(owner, output),
+            // Any other record may read, move or replace a string.
+            _ => self.strings.complete(owner, &mut self.document)?,
+        }
+        match kind {
             Kind::Error | Kind::Cancelled => return self.failed(owner, kind, incoming, output),
             Kind::ResponseStart => return self.response_start(incoming),
             Kind::Done => {
@@ -165,22 +180,9 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
                 };
                 return self.done(owner, sentinel, output);
             }
-            Kind::Opaque => return self.opaque(owner, incoming, output),
-            Kind::Usage | Kind::Chunk => {}
             _ => self.created(owner, output)?,
         }
-        let native_execution = incoming
-            .member(x, "source")?
-            .map(|source| is(&incoming, source, "protocol", "responses"))
-            .transpose()?
-            .unwrap_or(false);
-        if matches!(kind, Kind::UrlContext | Kind::Operation)
-            || (matches!(kind, Kind::Grounding | Kind::CodeExecution) && !native_execution)
-        {
-            (self.diagnostic)("unsupported event", 0);
-            return Ok(());
-        }
-        let node = self.absorb(kind, incoming)?;
+        let node = self.document.absorb(incoming)?;
         if kind == Kind::MediaStart && is(&self.document, node, "kind", "audio")? {
             return self.audio_start(node);
         }
@@ -191,19 +193,13 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         }
         match kind {
             Kind::Data | Kind::MediaEnd => return self.image_media(owner, kind, node, output),
-            Kind::Usage => return self.usage(node),
             Kind::Compact => return self.compact(owner, node),
             Kind::ItemStart => return self.item_start(owner, node, output),
             _ => {}
         }
         let doc = &self.document;
         let x = doc.required(node, "x_ck")?;
-        let Some((item, index)) = find_item(doc, doc.required(doc.root(), "output")?, x)? else {
-            if kind == Kind::Chunk {
-                return self.finish_chunk(node);
-            }
-            return Err(Error::Schema);
-        };
+        let (item, index) = find_item(doc, doc, x)?.ok_or(Error::Schema)?;
         let at = At { node, x, item, index };
         self.announce_for(owner, (kind, node, item), output)?;
         match kind {
@@ -211,8 +207,6 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             Kind::ToolStart => self.tool_start(owner, at, output),
             Kind::BlockStart => self.block_start(owner, at, output),
             Kind::ToolResult | Kind::Grounding | Kind::CodeExecution => self.execution(owner, kind, at, output),
-            Kind::Chunk => self.chunk(owner, at, output),
-            Kind::ReasoningSignature => self.signature(at),
             Kind::ReasoningRedacted => self.redacted(),
             Kind::Annotation => self.annotation(owner, at, output),
             Kind::BlockEnd => self.block_end(owner, at, output),
@@ -224,15 +218,20 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             }
         }
     }
-    fn finish_chunk(&mut self, node: usize) -> Result<()> {
+    /// A record that has no place in a response only makes the response begin.
+    fn unsupported(&mut self, owner: &mut Writer, output: &mut impl FnMut(ScratchLease) -> Result<()>) -> Result<()> {
+        self.created(owner, output)?;
+        (self.diagnostic)("unsupported event", 0);
+        Ok(())
+    }
+    fn finish_chunk(&mut self, chunk: &Document) -> Result<()> {
         let doc = &mut self.document;
-        let choices = doc.required(node, "choices")?;
-        for choice in doc.children(choices)? {
-            if let Some(reason) = doc.member(choice, "finish_reason")?
-                && !matches!(doc.node(reason)?.value, Value::Null)
+        for choice in chunk.children(chunk.required(chunk.root(), "choices")?)? {
+            if let Some(reason) = chunk.member(choice, "finish_reason")?
+                && !matches!(chunk.node(reason)?.value, Value::Null)
             {
-                let filtered = doc.string_is(reason, "content_filter")?;
-                if !filtered && !doc.string_is(reason, "length")? {
+                let filtered = chunk.string_is(reason, "content_filter")?;
+                if !filtered && !chunk.string_is(reason, "length")? {
                     doc.set(doc.root(), "status", Value::Text("completed"))?;
                     break;
                 }
@@ -319,27 +318,27 @@ fn position(doc: &Document, item: usize) -> Result<u64> {
     Ok(at as u64)
 }
 
-/// The output item of the event with correlation `x`: its own call item when it has one, else
-/// the item named by `item_id`.
-fn find_item(doc: &Document, output: usize, x: usize) -> Result<Option<(usize, u64)>> {
-    let Some(local) = doc.member(x, "item_id")? else {
+/// The output item of the event with correlation `x` in document `event`: its own call item when
+/// it has one, else the item named by `item_id`.
+fn find_item(doc: &Document, event: &Document, x: usize) -> Result<Option<(usize, u64)>> {
+    let output = doc.required(doc.root(), "output")?;
+    let Some(local) = event.member(x, "item_id")? else {
         return Ok(None);
     };
-    if let Some(block) = doc.member(x, "block_index")? {
-        let block = doc.unsigned(block)?;
+    if let Some(block) = block_index(event, x)? {
         for (index, item) in doc.children(output)?.enumerate() {
             if let Some((origin, Some(REASONING_ITEM))) = doc.origin(item)?
-                && doc.equal_strings(doc.required(origin, "item_id")?, local)?
+                && equal(doc, doc.required(origin, "item_id")?, event, local)?
                 && doc.unsigned(doc.required(origin, "block_index")?)? == block
             {
                 return Ok(Some((item, index as u64)));
             }
         }
     }
-    if let Some(call) = doc.member(x, "tool_call_id")? {
+    if let Some(call) = event.member(x, "tool_call_id")? {
         for (index, item) in doc.children(output)?.enumerate() {
             if let Some((origin, Some(CALL_ITEM))) = doc.origin(item)?
-                && doc.equal_strings(doc.required(origin, "tool_call_id")?, call)?
+                && equal(doc, doc.required(origin, "tool_call_id")?, event, call)?
             {
                 return Ok(Some((item, index as u64)));
             }
@@ -348,18 +347,24 @@ fn find_item(doc: &Document, output: usize, x: usize) -> Result<Option<(usize, u
     for (index, item) in doc.children(output)?.enumerate() {
         if let Some((origin, carrier)) = doc.origin(item)?
             && carrier.is_none()
-            && doc.equal_strings(doc.required(origin, "item_id")?, local)?
+            && equal(doc, doc.required(origin, "item_id")?, event, local)?
         {
             return Ok(Some((item, native_index(doc, item, "output_index", index as u64)?)));
         }
     }
     Ok(None)
 }
-fn find_part(doc: &Document, item: usize, x: usize) -> Result<Option<(usize, bool, u64)>> {
-    let Some(block) = doc.member(x, "block_index")? else {
+fn block_index(event: &Document, x: usize) -> Result<Option<u64>> {
+    event
+        .member(x, "block_index")?
+        .map(|block| event.unsigned(block))
+        .transpose()
+}
+/// The part of `item` that block `block` opened, whether it is a summary, and its native index.
+fn find_part(doc: &Document, item: usize, block: Option<u64>) -> Result<Option<(usize, bool, u64)>> {
+    let Some(block) = block else {
         return Ok(None);
     };
-    let block = doc.unsigned(block)?;
     for (name, summary) in [("content", false), ("summary", true)] {
         if let Some(parts) = doc.member(item, name)? {
             for (index, part) in doc.children(parts)?.enumerate() {
@@ -579,4 +584,12 @@ fn restore_originals(doc: &mut Document, x: usize, target: usize) -> Result<()> 
         super::merge(doc, target, carrier)?;
     }
     Ok(())
+}
+
+/// Whether the record whose `x_ck` is `x` comes from a Responses upstream.
+fn native(event: &Document, x: usize) -> Result<bool> {
+    match event.member(x, "source")? {
+        Some(source) => is(event, source, "protocol", "responses"),
+        None => Ok(false),
+    }
 }

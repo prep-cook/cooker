@@ -275,6 +275,16 @@ impl Document {
         self.nodes[child].revision = self.nodes[child].revision.checked_add(1).ok_or(Error::Limit)?;
         Ok(())
     }
+    /// Makes string `node` a list of fragments that more text can follow, keeping its text.
+    pub fn fragments(&mut self, node: usize) -> Result<()> {
+        let value = self.node(node)?.value;
+        if !matches!(value, Value::Fragments) {
+            let first = self.add(None, value)?;
+            self.replace(node, Value::Fragments)?;
+            self.append(node, first)?;
+        }
+        Ok(())
+    }
     pub fn detach(&mut self, parent: usize, child: usize) -> Result<()> {
         self.check_live()?;
         let mut at = self.node(parent)?.first;

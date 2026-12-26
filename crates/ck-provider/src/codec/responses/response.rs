@@ -5,6 +5,7 @@ use crate::codec::{
     encode::{self, Encoder},
     event::{Emitter, Identity, Kind, LocalId, Scope},
     json, media,
+    pieces::Pieces,
     source::Source,
     sse,
 };
@@ -248,6 +249,8 @@ struct Item {
     id: LocalId,
     tool: Option<LocalId>,
     doc: Document,
+    /// The strings of `doc` whose deltas are still arriving.
+    strings: Pieces,
     blocks: Table<Block>,
     closed: bool,
     arguments: Option<usize>,
@@ -457,13 +460,14 @@ fn finish_reason(doc: &Document, root: usize, items: &[Item]) -> Result<&'static
     }
     Ok("stop")
 }
-fn validate_arguments(owner: &mut Writer, item: &Item) -> Result<()> {
+fn validate_arguments(owner: &mut Writer, item: &mut Item) -> Result<()> {
     if item.custom()? {
         return Ok(());
     }
     let Some(args) = item.arguments else {
         return Err(Error::Truncated);
     };
+    item.strings.complete(owner, &mut item.doc)?;
     let lease = encode::scratch(owner, |e| {
         let mut chars = Logical::new(&item.doc, args)?;
         while let Some(c) = chars.next()? {
@@ -556,11 +560,7 @@ pub fn append_fragment(doc: &mut Document, parent: usize, name: &'static str, in
         Some(node) => node,
         None => doc.set(parent, name, Value::Fragments)?,
     };
-    if !matches!(doc.node(target)?.value, Value::Fragments) {
-        let first = doc.add(None, doc.node(target)?.value)?;
-        doc.replace(target, Value::Fragments)?;
-        doc.append(target, first)?;
-    }
+    doc.fragments(target)?;
     if let Some(parent) = doc.node(incoming)?.parent {
         doc.detach(parent, incoming)?;
     }

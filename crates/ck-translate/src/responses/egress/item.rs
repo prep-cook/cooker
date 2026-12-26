@@ -249,25 +249,24 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         Ok(())
     }
 
-    /// Appends an encrypted reasoning fragment to the item.
-    pub(super) fn signature(&mut self, at: At) -> Result<()> {
-        let At { node, item, .. } = at;
+    /// Appends the encrypted reasoning fragment of `event` to the item.
+    pub(super) fn signature(&mut self, owner: &mut Writer, event: &Document, item: usize) -> Result<()> {
         let doc = &mut self.document;
+        let node = event.root();
         // One that comes after its call was shown waits on the call's message for the block's end.
         let item = match self.pending {
-            Some(message) if is(doc, node, "kind", "gemini")? && split_call(doc, item)? => message,
+            Some(message) if is(event, node, "kind", "gemini")? && split_call(doc, item)? => message,
             _ => item,
         };
-        let fragment = doc.required(node, "fragment")?;
-        doc.detach(node, fragment)?;
+        let fragment = event.required(node, "fragment")?;
         // A provisional null from the item's start attributes gives way to the content.
         if let Some(previous) = doc.member(item, "encrypted_content")?
             && matches!(doc.node(previous)?.value, Value::Null)
         {
             doc.remove(item, "encrypted_content")?;
         }
-        append_fragment(doc, item, "encrypted_content", fragment)?;
-        Ok(())
+        self.strings
+            .append(owner, doc, item, "encrypted_content", (event, fragment))
     }
 
     /// Drops redacted reasoning: Responses has no place for another provider's redacted data.
@@ -285,7 +284,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
     ) -> Result<()> {
         let At { node, x, item, index } = at;
         let doc = &mut self.document;
-        let (part, _, block) = find_part(doc, item, x)?.ok_or(Error::Schema)?;
+        let (part, _, block) = find_part(doc, item, block_index(doc, x)?)?.ok_or(Error::Schema)?;
         let annotations = match doc.member(part, "annotations")? {
             Some(a) => a,
             None => doc.set(part, "annotations", Value::Array)?,
@@ -323,7 +322,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             return self.end_silent_block(owner, at, message, output);
         }
         let doc = &mut self.document;
-        if let Some((part, summary, block)) = find_part(doc, item, x)? {
+        if let Some((part, summary, block)) = find_part(doc, item, block_index(doc, x)?)? {
             restore_originals(doc, x, part)?;
             let opaque = doc
                 .origin(part)?
@@ -519,7 +518,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
 /// Drops the part of event `x` from the unannounced message `item`: it showed nothing, and an
 /// item left without parts is dropped at its end.
 fn drop_part(doc: &mut Document, item: usize, x: usize) -> Result<()> {
-    if let Some((part, ..)) = find_part(doc, item, x)? {
+    if let Some((part, ..)) = find_part(doc, item, block_index(doc, x)?)? {
         doc.detach(doc.required(item, "content")?, part)?;
     }
     Ok(())

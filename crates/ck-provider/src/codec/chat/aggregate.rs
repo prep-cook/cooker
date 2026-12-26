@@ -1,8 +1,134 @@
+use super::response::{exact, indexed, matching_member};
 use crate::codec::{
     Error, Result,
-    document::{Document, Value},
+    document::{Document, Name, Value},
+    pieces::Pieces,
 };
-pub(super) fn aggregate_chunk(doc: &mut Document, incoming: usize) -> Result<()> {
+use ck_stream::Writer;
+
+/// Merges `chunk` into `answer`. Only a chunk that says something new is absorbed: the pieces of
+/// strings the answer already has and its later usage go to `pieces`, and members that repeat the
+/// answer are dropped, so a long answer does not hold its chunks.
+pub(super) fn fold(owner: &mut Writer, answer: &mut Document, pieces: &mut Pieces, mut chunk: Document) -> Result<()> {
+    let (held, root) = (answer.root(), chunk.root());
+    let choices = chunk.required(root, "choices")?;
+    // The answer keeps its own object type.
+    chunk.remove(root, "object")?;
+    // Some servers date every chunk.
+    if let (Some(_), Some(created)) = (answer.member(held, "created")?, chunk.member(root, "created")?)
+        && let Ok(created) = chunk.unsigned(created)
+    {
+        answer.set(held, "created", Value::Unsigned(created))?;
+        chunk.remove(root, "created")?;
+    }
+    let held_choices = answer.required(held, "choices")?;
+    let mut known = Known {
+        owner,
+        answer,
+        pieces,
+        chunk: &mut chunk,
+    };
+    known.elements(held_choices, choices, false)?;
+    known.members(held, root, false)?;
+    if chunk.node(choices)?.first.is_none() && chunk.children(root)?.all(|field| field == choices) {
+        return Ok(());
+    }
+    let incoming = answer.absorb(chunk)?;
+    aggregate_chunk(answer, incoming)
+}
+
+/// Takes out of `chunk` what `answer` can have without the chunk's record.
+struct Known<'a> {
+    owner: &'a mut Writer,
+    answer: &'a mut Document,
+    pieces: &'a mut Pieces,
+    chunk: &'a mut Document,
+}
+
+impl Known<'_> {
+    /// The choices in `list`, or its tool `calls`, matched by `index` with those the answer has in
+    /// `held`.
+    fn elements(&mut self, held: usize, list: usize, calls: bool) -> Result<()> {
+        let mut next = self.chunk.node(list)?.first;
+        while let Some(element) = next {
+            next = self.chunk.node(element)?.next;
+            let index = self.chunk.unsigned(self.chunk.required(element, "index")?)?;
+            let Some(held) = indexed(self.answer, held, index)? else {
+                continue;
+            };
+            if !calls
+                && let Some(message) = self.answer.member(held, "message")?
+                && let Some(delta) = self.chunk.member(element, "delta")?
+            {
+                self.members(message, delta, true)?;
+                if self.chunk.node(delta)?.first.is_none() {
+                    self.chunk.detach(element, delta)?;
+                }
+            }
+            self.members(held, element, calls)?;
+            // Only its index is left.
+            if self.chunk.children(element)?.count() == 1 {
+                self.chunk.detach(list, element)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The members of `object`, whose counterpart in the answer is `held`. An `index` stays: the
+    /// merge finds the element by it. `calls` tells whether [`merge_delta`] merges the object, and
+    /// so its `tool_calls` by index; those of the chunk itself or of a choice are a plain array.
+    fn members(&mut self, held: usize, object: usize, calls: bool) -> Result<()> {
+        let mut next = self.chunk.node(object)?.first;
+        while let Some(field) = next {
+            let node = self.chunk.node(field)?;
+            next = node.next;
+            let name = node.name.ok_or(Error::Schema)?;
+            if !self.chunk.name_is(name, "index")?
+                && let Some(held) = matching_member(self.answer, held, self.chunk, field)?
+                && self.takes(held, field, name, calls)?
+            {
+                self.chunk.detach(object, field)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether nothing of member `field` is left to merge into `held`, by the rules of
+    /// [`merge_field`], or of [`merge_delta`] with `calls`.
+    fn takes(&mut self, held: usize, field: usize, name: Name, calls: bool) -> Result<bool> {
+        // A later usage replaces the earlier one whole.
+        if self.chunk.name_is(name, "usage")? {
+            let chunk = &*self.chunk;
+            self.pieces.replace(self.owner, held, |e| chunk.write(field, e))?;
+            return Ok(true);
+        }
+        let (old, new) = (self.answer.node(held)?.value, self.chunk.node(field)?.value);
+        if matches!(old, Value::String(_) | Value::Text(_) | Value::Fragments) && in_pieces(self.chunk, name)? {
+            if matches!(new, Value::String(_) | Value::Text(_)) {
+                let piece = (&*self.chunk, field);
+                self.pieces.add(self.owner, self.answer, held, piece)?;
+                return Ok(true);
+            }
+            return Ok(matches!(new, Value::Null));
+        }
+        match (old, new) {
+            (Value::Object, Value::Object) => self.members(held, field, true)?,
+            (Value::Array, Value::Array) if calls && self.chunk.name_is(name, "tool_calls")? => {
+                self.elements(held, field, true)?
+            }
+            // An empty array adds nothing. The merge itself reads `choices`, so that one stays.
+            (Value::Array, Value::Array) if self.chunk.node(field)?.first.is_none() => {
+                return Ok(!self.chunk.name_is(name, "choices")?);
+            }
+            _ if scalar(old) && scalar(new) => return exact(self.answer, held, self.chunk, field, 0),
+            // Other arrays and media grow by an equal value too.
+            _ => return Ok(false),
+        }
+        Ok(self.chunk.node(field)?.first.is_none())
+    }
+}
+
+fn aggregate_chunk(doc: &mut Document, incoming: usize) -> Result<()> {
     let target = doc.root();
     let choices = doc.required(incoming, "choices")?;
     let output_choices = doc.required(target, "choices")?;
@@ -113,7 +239,34 @@ fn merge_field(doc: &mut Document, parent: usize, incoming: usize) -> Result<()>
         }
         return Ok(());
     }
-    let mut fragment = false;
+    if in_pieces(doc, name)? && matches!(a, Value::String(_) | Value::Text(_) | Value::Fragments) {
+        if matches!(b, Value::Null) {
+            return Ok(());
+        }
+        if !matches!(b, Value::String(_) | Value::Text(_)) {
+            return Err(Error::Schema);
+        }
+        doc.fragments(existing)?;
+        return doc.append(existing, incoming);
+    }
+    doc.transplant(existing, incoming)
+}
+
+fn scalar(value: Value) -> bool {
+    matches!(
+        value,
+        Value::String(_)
+            | Value::Text(_)
+            | Value::Id(_)
+            | Value::Number(_)
+            | Value::Unsigned(_)
+            | Value::Bool(_)
+            | Value::Null
+    )
+}
+
+/// Whether a string member `name` arrives in pieces; any other is replaced by a later one.
+fn in_pieces(doc: &Document, name: Name) -> Result<bool> {
     for key in [
         "content",
         "reasoning_content",
@@ -123,22 +276,9 @@ fn merge_field(doc: &mut Document, parent: usize, incoming: usize) -> Result<()>
         "data",
         "transcript",
     ] {
-        fragment |= doc.name_is(name, key)?;
+        if doc.name_is(name, key)? {
+            return Ok(true);
+        }
     }
-    if fragment && matches!(a, Value::String(_) | Value::Text(_) | Value::Fragments) {
-        if matches!(b, Value::Null) {
-            return Ok(());
-        }
-        if !matches!(b, Value::String(_) | Value::Text(_)) {
-            return Err(Error::Schema);
-        }
-        if !matches!(a, Value::Fragments) {
-            let first = doc.add(None, Value::Null)?;
-            doc.transplant(first, existing)?;
-            doc.replace(existing, Value::Fragments)?;
-            doc.append(existing, first)?;
-        }
-        return doc.append(existing, incoming);
-    }
-    doc.transplant(existing, incoming)
+    Ok(false)
 }

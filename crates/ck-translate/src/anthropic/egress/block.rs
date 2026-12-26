@@ -60,12 +60,12 @@ impl Egress {
         if matches!(native, "text" | "thinking") {
             text_fields(&mut body, native)?;
         }
-        let index = self.blocks.len();
-        self.blocks.push(Block {
+        let index = self.blocks.push(Block {
             item,
             canonical,
             index: 0,
             document: body,
+            strings: Pieces::new(owner)?,
             open: true,
             started: false,
             tool: None,
@@ -240,7 +240,12 @@ impl Egress {
         let root = doc.root();
         let x = doc.required(root, "x_ck")?;
         let index = self.find(&doc, x)?;
-        let body = &mut self.blocks[index].document;
+        let Block {
+            document: body,
+            strings,
+            ..
+        } = &mut self.blocks[index];
+        strings.complete(owner, body)?;
         if let Some(fragments) = body.remove(body.root(), "partial_json")? {
             let raw = encode::scratch(owner, |e| {
                 for fragment in body.children(fragments)? {
@@ -337,6 +342,7 @@ impl Egress {
             canonical: u64::MAX - index as u64,
             index: 0,
             document: mapped(owner, |e| e.bytes(b"{\"type\":\"tool_use\"}"))?,
+            strings: Pieces::new(owner)?,
             open: true,
             started: false,
             tool: None,
@@ -373,6 +379,7 @@ impl Egress {
             canonical: u64::MAX - index as u64,
             index: 0,
             document: body,
+            strings: Pieces::new(owner)?,
             open: true,
             started: false,
             tool: None,
@@ -431,6 +438,7 @@ impl Egress {
             return Err(Error::Schema);
         }
         block.open = false;
+        block.strings.complete(owner, &mut block.document)?;
         let (item, text) = (block.item, block.text);
         if self.mode == BodyMode::Streaming && !empty {
             output(native_event(owner, "content_block_stop", origin, |e| {
@@ -489,14 +497,9 @@ impl Egress {
         // input; other streamed payloads need no second state copy.
         let tool = field == "partial_json";
         if (tool && !empty) || (!tool && self.mode == BodyMode::Buffered) {
-            let incoming = mapped(owner, |e| doc.write(value, e))?;
-            let fragment = block.document.absorb(incoming)?;
-            let root = block.document.root();
-            let fragments = match block.document.member(root, field)? {
-                Some(n) => n,
-                None => block.document.set(root, field, Value::Fragments)?,
-            };
-            block.document.append(fragments, fragment)?;
+            let body = &mut block.document;
+            let root = body.root();
+            block.strings.append(owner, body, root, field, (doc, value))?;
         }
         Ok(())
     }

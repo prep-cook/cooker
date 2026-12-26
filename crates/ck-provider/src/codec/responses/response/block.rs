@@ -1,5 +1,25 @@
 use super::*;
 
+impl Item {
+    /// Adds `fragment` to string member `name` of `parent`: a delta as a piece, the rest that a
+    /// `snapshot` supplies behind the string it completed.
+    fn extend(
+        &mut self,
+        owner: &mut Writer,
+        parent: usize,
+        name: &'static str,
+        fragment: Document,
+        snapshot: bool,
+    ) -> Result<()> {
+        if !snapshot {
+            let piece = (&fragment, fragment.root());
+            return self.strings.append(owner, &mut self.doc, parent, name, piece);
+        }
+        let rest = self.doc.absorb(fragment)?;
+        append_fragment(&mut self.doc, parent, name, rest).map(drop)
+    }
+}
+
 impl State {
     /// Opens, extends or closes one content or summary part of item `at`; `snapshot` parts are
     /// full values whose already published prefix is not repeated.
@@ -144,6 +164,7 @@ impl State {
                 string(doc, incoming)?;
                 let old = item.doc.member(value, native)?;
                 let fragment = if snapshot {
+                    item.strings.complete(owner, &mut item.doc)?;
                     suffix(owner, &item.doc, old, doc, incoming)?
                 } else {
                     super::super::mapped(owner, |e| doc.write(incoming, e))?
@@ -169,8 +190,7 @@ impl State {
                         },
                         |e| e.bytes(b",\"source\":{\"protocol\":\"responses\"}"),
                     )?;
-                    let imported = item.doc.absorb(fragment)?;
-                    append_fragment(&mut item.doc, value, native, imported)?;
+                    item.extend(owner, value, native, fragment, snapshot)?;
                 }
             }
         }
@@ -276,6 +296,7 @@ impl State {
         }
         string(doc, node)?;
         let fragment = if snapshot {
+            item.strings.complete(owner, &mut item.doc)?;
             suffix(owner, &item.doc, item.arguments, doc, node)?
         } else {
             super::super::mapped(owner, |e| doc.write(node, e))?
@@ -300,10 +321,9 @@ impl State {
                 },
                 |_| Ok(()),
             )?;
-            let imported = item.doc.absorb(fragment)?;
             let root = item.doc.root();
-            let field = append_fragment(&mut item.doc, root, "arguments", imported)?;
-            item.arguments = Some(field);
+            item.extend(owner, root, "arguments", fragment, snapshot)?;
+            item.arguments = item.doc.member(root, "arguments")?;
         }
         if snapshot && !item.tool_closed {
             let valid = match validate_arguments(owner, item) {

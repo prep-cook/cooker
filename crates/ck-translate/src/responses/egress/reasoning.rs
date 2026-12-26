@@ -26,6 +26,8 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             return Ok(());
         };
         let doc = &mut self.document;
+        // The item may hold a signature that is still arriving.
+        self.strings.complete(owner, doc)?;
         let index = position(doc, item)?;
         // Parts that waited with the item follow its added event.
         let content = doc.required(item, "content")?;
@@ -193,15 +195,14 @@ fn says(doc: &Document, kind: Kind, node: usize) -> Result<bool> {
                 && !is(doc, node, "kind", "text")?
                 && !is(doc, node, "kind", "refusal")?
         }
-        Kind::Chunk => delta_says(doc, node)?,
         Kind::Annotation => true,
         _ => false,
     })
 }
 
-/// Whether Chat chunk `node` carries text, a refusal or logprobs.
-fn delta_says(doc: &Document, node: usize) -> Result<bool> {
-    let Some(choice) = doc.node(doc.required(node, "choices")?)?.first else {
+/// Whether Chat chunk `doc` carries text, a refusal or logprobs.
+pub(super) fn delta_says(doc: &Document) -> Result<bool> {
+    let Some(choice) = doc.node(doc.required(doc.root(), "choices")?)?.first else {
         return Ok(false);
     };
     if let Some(logprobs) = doc.member(choice, "logprobs")?

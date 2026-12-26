@@ -159,7 +159,7 @@ impl Egress {
         }
         if let Some(mut projection) = projection {
             if self.mode == BodyMode::Buffered {
-                self.reduction.fold(projection)?;
+                self.reduction.fold(owner, projection)?;
                 return Ok(());
             }
             track_finishes(&mut self.finishes, &projection)?;
@@ -230,7 +230,7 @@ impl Egress {
         {
             if let (Some(mut projection), _) = self.reduction.project(owner, Kind::Opaque, doc)? {
                 if self.mode == BodyMode::Buffered {
-                    self.reduction.fold(projection)?;
+                    self.reduction.fold(owner, projection)?;
                 } else {
                     assign_roles(&mut self.roles, &mut projection)?;
                     output(encode::scratch(owner, |e| {
@@ -303,6 +303,7 @@ impl Egress {
                     reason: "no native event carrier",
                 });
             }
+            self.reduction.complete(owner)?;
             let aggregate = self.reduction.document.as_mut().ok_or(Error::Schema)?;
             let choices = aggregate.required(aggregate.root(), "choices")?;
             let mut choice = aggregate.node(choices)?.first;

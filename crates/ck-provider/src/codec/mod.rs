@@ -66,6 +66,7 @@ pub mod internal;
 pub mod json;
 pub mod live;
 pub mod media;
+pub mod pieces;
 pub mod provenance;
 pub mod responses;
 pub mod search;

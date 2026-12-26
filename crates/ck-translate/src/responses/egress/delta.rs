@@ -1,32 +1,63 @@
 use super::*;
 
 impl<F: FnMut(&'static str, u64)> Egress<F> {
-    /// Projects one Chat delta: a tool argument fragment, a text, refusal or reasoning fragment,
-    /// or standalone logprobs; a chunk without one only carries the finish.
-    pub(super) fn chunk(
+    /// Projects a record that carries a piece of a string. It is read where it is: the response
+    /// document takes the piece alone, so a long answer does not hold its records.
+    pub(super) fn piece(
         &mut self,
         owner: &mut Writer,
+        kind: Kind,
+        event: Document,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<()> {
+        let node = event.root();
+        if kind == Kind::Chunk {
+            self.chunk_members(owner, &event)?;
+        } else {
+            self.created(owner, output)?;
+        }
+        let x = event.required(node, "x_ck")?;
+        let Some((item, index)) = find_item(&self.document, &event, x)? else {
+            if kind == Kind::Chunk {
+                return self.finish_chunk(&event);
+            }
+            return Err(Error::Schema);
+        };
+        if kind == Kind::ReasoningSignature {
+            return self.signature(owner, &event, item);
+        }
+        if self.pending == Some(item) && reasoning::delta_says(&event)? {
+            self.announce(owner, output)?;
+        }
+        self.chunk(owner, event, At { node, x, item, index }, output)
+    }
+
+    /// Projects one Chat delta: a tool argument fragment, a text, refusal or reasoning fragment,
+    /// or standalone logprobs; a chunk without one only carries the finish.
+    fn chunk(
+        &mut self,
+        owner: &mut Writer,
+        event: Document,
         at: At,
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
-        let doc = &self.document;
-        let choices = doc.required(at.node, "choices")?;
-        let Some(choice) = doc.node(choices)?.first else {
-            return self.finish_chunk(at.node);
+        let choices = event.required(at.node, "choices")?;
+        let Some(choice) = event.node(choices)?.first else {
+            return self.finish_chunk(&event);
         };
-        let delta = doc.required(choice, "delta")?;
-        if let Some(calls) = doc.member(delta, "tool_calls")? {
-            for call in doc.children(calls)? {
-                let function = doc.required(call, "function")?;
-                if let Some(args) = doc.member(function, "arguments")? {
+        let delta = event.required(choice, "delta")?;
+        if let Some(calls) = event.member(delta, "tool_calls")? {
+            for call in event.children(calls)? {
+                let function = event.required(call, "function")?;
+                if let Some(args) = event.member(function, "arguments")? {
                     // One canonical event contains at most one tool delta.
-                    return self.arguments_delta(owner, at, (function, args), output);
+                    return self.arguments_delta(owner, at, (&event, args), output);
                 }
             }
         }
         // An item still unannounced was given nothing to show: only the finish counts.
         if self.pending == Some(at.item) {
-            return self.finish_chunk(at.node);
+            return self.finish_chunk(&event);
         }
         for (from, native, name) in [
             ("content", "text", "response.output_text.delta"),
@@ -34,27 +65,27 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             ("reasoning_content", "text", "response.reasoning_summary_text.delta"),
         ] {
             // A null member is absent: Chat sends `"content":null` beside tool calls.
-            if let Some(value) = doc.member(delta, from)?
-                && !matches!(doc.node(value)?.value, Value::Null)
+            if let Some(value) = event.member(delta, from)?
+                && !matches!(event.node(value)?.value, Value::Null)
             {
                 let reasoning = from == "reasoning_content";
-                return self.text_delta(owner, at, (choice, delta, value), (native, name, reasoning), output);
+                return self.text_delta(owner, at, (&event, choice, value), (native, name, reasoning), output);
             }
         }
-        if let Some(logprobs) = doc.member(choice, "logprobs")?
-            && !matches!(doc.node(logprobs)?.value, Value::Null)
-            && let Some(tokens) = doc.member(logprobs, "content")?
+        if let Some(logprobs) = event.member(choice, "logprobs")?
+            && !matches!(event.node(logprobs)?.value, Value::Null)
+            && let Some(tokens) = event.member(logprobs, "content")?
         {
-            return self.logprobs_delta(owner, at, tokens, output);
+            return self.logprobs_delta(owner, at, (event, tokens), output);
         }
-        self.finish_chunk(at.node)
+        self.finish_chunk(&event)
     }
 
     fn arguments_delta(
         &mut self,
         owner: &mut Writer,
         At { item, index, .. }: At,
-        (function, args): (usize, usize),
+        (event, args): (&Document, usize),
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
         let doc = &mut self.document;
@@ -63,10 +94,8 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         let payload = encode::scratch(owner, |e| {
             item_fields(doc, item, index, e)?;
             e.bytes(b",\"delta\":")?;
-            doc.write(args, e)
+            event.write(args, e)
         })?;
-        doc.detach(function, args)?;
-        append_fragment(doc, item, field, args)?;
         let name = if custom {
             "response.custom_tool_call_input.delta"
         } else if is(doc, item, "type", "mcp_call")? {
@@ -74,6 +103,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         } else {
             "response.function_call_arguments.delta"
         };
+        self.strings.append(owner, doc, item, field, (event, args))?;
         self.emit(owner, name, |e| write_lease(&payload, e), output)
     }
 
@@ -81,12 +111,12 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         &mut self,
         owner: &mut Writer,
         At { x, item, index, .. }: At,
-        (choice, delta, value): (usize, usize, usize),
+        (event, choice, value): (&Document, usize, usize),
         (native, name, reasoning): (&'static str, &'static str, bool),
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
         let doc = &mut self.document;
-        let (part, summary, block) = find_part(doc, item, x)?.ok_or(Error::Schema)?;
+        let (part, summary, block) = find_part(doc, item, block_index(event, x)?)?.ok_or(Error::Schema)?;
         let name = if reasoning && !summary {
             "response.reasoning_text.delta"
         } else {
@@ -101,11 +131,10 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             })?;
             e.unsigned(block)?;
             e.bytes(b",\"delta\":")?;
-            doc.write(value, e)?;
-            write_logprobs(doc, choice, name == "response.output_text.delta", e)
+            event.write(value, e)?;
+            write_logprobs(event, choice, name == "response.output_text.delta", e)
         })?;
-        doc.detach(delta, value)?;
-        append_fragment(doc, part, native, value)?;
+        self.strings.append(owner, doc, part, native, (event, value))?;
         self.emit(owner, name, |e| write_lease(&payload, e), output)
     }
 
@@ -113,13 +142,13 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         &mut self,
         owner: &mut Writer,
         At { x, item, index, .. }: At,
-        tokens: usize,
+        (event, tokens): (Document, usize),
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
         let doc = &mut self.document;
         // Chat logprobs may arrive without block correlation; they belong to the item's
         // latest content part.
-        let found = match find_part(doc, item, x)? {
+        let found = match find_part(doc, item, block_index(&event, x)?)? {
             Some((part, _, block)) => Some((part, block)),
             None => last_part(doc, item)?,
         };
@@ -132,15 +161,19 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             e.bytes(b",\"content_index\":")?;
             e.unsigned(block)?;
             e.bytes(b",\"delta\":\"\",\"logprobs\":")?;
-            doc.write(tokens, e)
+            event.write(tokens, e)
         })?;
         let target = match doc.member(part, "logprobs")? {
             Some(n) => n,
             None => doc.set(part, "logprobs", Value::Array)?,
         };
-        while let Some(token) = doc.node(tokens)?.first {
-            doc.detach(tokens, token)?;
-            doc.append(target, token)?;
+        if event.node(tokens)?.first.is_some() {
+            let root = event.root();
+            let tokens = doc.absorb(event)? - root + tokens;
+            while let Some(token) = doc.node(tokens)?.first {
+                doc.detach(tokens, token)?;
+                doc.append(target, token)?;
+            }
         }
         self.emit(
             owner,
