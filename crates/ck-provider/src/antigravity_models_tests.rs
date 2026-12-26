@@ -198,7 +198,10 @@ async fn probe_request_matches_go() {
     let up = upstream(|_| Reply::Answer(200, r#"{"webSearchModelIds":["gemini-3.1-flash-lite"]}"#)).await;
     let (caps, _) = clock();
     let c = credential("ag-req", " ya29.req ", &[("base_url", &format!("{}/", up.base))]);
-    assert_eq!(caps.fetch(&client(), &c, "").await, ids(&["gemini-3.1-flash-lite"]));
+    assert_eq!(
+        caps.fetch(&client(), &c, "").await,
+        Some(ids(&["gemini-3.1-flash-lite"]))
+    );
     let head = lock(&up.last).clone();
     assert!(
         head.starts_with("POST /v1internal:fetchAvailableModels HTTP/1.1\r\n"),
@@ -217,7 +220,7 @@ async fn probe_request_matches_go() {
     assert!(
         caps.fetch(&client(), &credential("x", " ", &[("base_url", &up.base)]), "")
             .await
-            .is_empty()
+            .is_none()
     );
     assert_eq!(up.hits.load(Ordering::SeqCst), 1);
 }
@@ -237,7 +240,7 @@ async fn concurrent_probes_share_one_request() {
         }));
     }
     for task in tasks {
-        assert_eq!(task.await.unwrap(), ids(&["gemini-3.1-flash-lite"]));
+        assert_eq!(task.await.unwrap(), Some(ids(&["gemini-3.1-flash-lite"])));
     }
     assert_eq!(up.hits.load(Ordering::SeqCst), 1);
 }
@@ -251,17 +254,17 @@ async fn results_are_cached_for_five_minutes_and_failures_for_one() {
     let (caps, now) = clock();
     let first = credential("ttl-1", "ya29.1", &[("base_url", &up.base)]);
     let other = credential("ttl-2", "ya29.2", &[("base_url", &up.base)]);
-    assert!(caps.fetch(&client(), &first, "").await.is_empty());
+    assert_eq!(caps.fetch(&client(), &first, "").await, Some(Hints::new()));
     advance(&now, 299);
-    assert!(caps.fetch(&client(), &other, "").await.is_empty());
+    assert_eq!(caps.fetch(&client(), &other, "").await, Some(Hints::new()));
     assert_eq!(up.hits.load(Ordering::SeqCst), 1, "served from the cache");
     advance(&now, 1);
-    assert!(caps.fetch(&client(), &first, "").await.is_empty());
+    assert_eq!(caps.fetch(&client(), &first, "").await, Some(Hints::new()));
     assert_eq!(up.hits.load(Ordering::SeqCst), 2, "expired at 5 minutes");
     // The proxy is part of the cache key.
     assert_eq!(
         caps.cached(&format!("{}#", up.base), (caps.clock)()),
-        Some(Hints::new())
+        Some(Some(Hints::new()))
     );
     assert_eq!(caps.cached(&format!("{}#http://p", up.base), (caps.clock)()), None);
 
@@ -270,19 +273,19 @@ async fn results_are_cached_for_five_minutes_and_failures_for_one() {
     let (caps, now) = clock();
     let a = credential("fail-1", "ya29.1", &[("base_url", &failing.base)]);
     let b = credential("fail-2", "ya29.2", &[("base_url", &failing.base)]);
-    assert!(caps.fetch(&client(), &a, "").await.is_empty());
+    assert!(caps.fetch(&client(), &a, "").await.is_none());
     advance(&now, 30);
-    assert!(caps.fetch(&client(), &b, "").await.is_empty());
+    assert!(caps.fetch(&client(), &b, "").await.is_none());
     assert_eq!(failing.hits.load(Ordering::SeqCst), 1);
     advance(&now, 31);
-    assert!(caps.fetch(&client(), &b, "").await.is_empty());
+    assert!(caps.fetch(&client(), &b, "").await.is_none());
     assert_eq!(failing.hits.load(Ordering::SeqCst), 2);
 
     // TestAntigravityCapabilityProbe_InvalidJSONHandledAsFailure.
     let invalid = upstream(|_| Reply::Answer(200, "{not-valid-json")).await;
     let (caps, now) = clock();
     let c = credential("bad-json", "ya29", &[("base_url", &invalid.base)]);
-    assert!(caps.fetch(&client(), &c, "").await.is_empty());
+    assert!(caps.fetch(&client(), &c, "").await.is_none());
     advance(&now, 70);
     caps.fetch(&client(), &c, "").await;
     assert_eq!(invalid.hits.load(Ordering::SeqCst), 2);
@@ -300,12 +303,15 @@ async fn rejected_tokens_back_off_without_poisoning_the_cache() {
     let (caps, now) = clock();
     let bad = credential("ag-bad", "ya29.bad-token", &[("base_url", &up.base)]);
     let good = credential("ag-good", "ya29.good-token", &[("base_url", &up.base)]);
-    assert!(caps.fetch(&client(), &bad, "").await.is_empty());
+    assert!(caps.fetch(&client(), &bad, "").await.is_none());
     assert_eq!(up.hits.load(Ordering::SeqCst), 1);
-    assert_eq!(caps.fetch(&client(), &good, "").await, ids(&["gemini-3.1-flash-lite"]));
+    assert_eq!(
+        caps.fetch(&client(), &good, "").await,
+        Some(ids(&["gemini-3.1-flash-lite"]))
+    );
     assert_eq!(up.hits.load(Ordering::SeqCst), 2);
     // Within the backoff the bad token gets nothing, even though a good answer is cached.
-    assert!(caps.fetch(&client(), &bad, "").await.is_empty());
+    assert!(caps.fetch(&client(), &bad, "").await.is_none());
     assert_eq!(up.hits.load(Ordering::SeqCst), 2);
     // A 403 backs off too; once the backoff ends the cached good answer serves it.
     let forbidden = credential(
@@ -314,16 +320,19 @@ async fn rejected_tokens_back_off_without_poisoning_the_cache() {
         &[("base_url", &format!("{}/", up.base))],
     );
     advance(&now, 301);
-    assert!(caps.fetch(&client(), &forbidden, "").await.is_empty());
+    assert!(caps.fetch(&client(), &forbidden, "").await.is_none());
     assert_eq!(up.hits.load(Ordering::SeqCst), 3);
-    assert!(caps.fetch(&client(), &forbidden, "").await.is_empty());
+    assert!(caps.fetch(&client(), &forbidden, "").await.is_none());
     assert_eq!(up.hits.load(Ordering::SeqCst), 3);
-    assert_eq!(caps.fetch(&client(), &good, "").await, ids(&["gemini-3.1-flash-lite"]));
+    assert_eq!(
+        caps.fetch(&client(), &good, "").await,
+        Some(ids(&["gemini-3.1-flash-lite"]))
+    );
     assert_eq!(up.hits.load(Ordering::SeqCst), 4);
     advance(&now, 61);
     assert_eq!(
         caps.fetch(&client(), &forbidden, "").await,
-        ids(&["gemini-3.1-flash-lite"])
+        Some(ids(&["gemini-3.1-flash-lite"]))
     );
     assert_eq!(up.hits.load(Ordering::SeqCst), 4);
 }
@@ -364,9 +373,21 @@ async fn a_rejected_probe_does_not_block_a_waiting_account() {
     });
     in_flight(&caps, 2).await;
     gate.notify_one();
-    assert!(first.await.unwrap().is_empty());
-    assert_eq!(second.await.unwrap(), ids(&["gemini-3.1-flash-lite"]));
+    assert!(first.await.unwrap().is_none());
+    assert_eq!(second.await.unwrap(), Some(ids(&["gemini-3.1-flash-lite"])));
     assert_eq!(up.hits.load(Ordering::SeqCst), 2);
+}
+
+/// A login that one proxy's answer rejected is asked about again through the next proxy.
+#[tokio::test]
+async fn a_rejection_holds_for_its_own_proxy_only() {
+    let up = upstream(|_| Reply::Answer(403, "")).await;
+    let caps = clock().0;
+    let c = credential("proxy-change", "ya29", &[("base_url", &up.base)]);
+    for (proxy, hits) in [("", 1), ("", 1), ("http://p", 2)] {
+        assert!(caps.fetch(&client(), &c, proxy).await.is_none());
+        assert_eq!(up.hits.load(Ordering::SeqCst), hits, "{proxy}");
+    }
 }
 
 #[tokio::test]
@@ -387,12 +408,12 @@ async fn callers_with_the_rejected_token_share_the_rejection() {
     }
     gate.notify_one();
     for task in tasks {
-        assert!(task.await.unwrap().is_empty());
+        assert!(task.await.unwrap().is_none());
     }
     assert_eq!(up.hits.load(Ordering::SeqCst), 1);
     // Both credentials back off now.
     for c in &callers {
-        assert!(caps.fetch(&client(), c, "").await.is_empty());
+        assert!(caps.fetch(&client(), c, "").await.is_none());
     }
     assert_eq!(up.hits.load(Ordering::SeqCst), 1);
     assert_eq!(lock(&caps.failures).len(), 2);
@@ -408,7 +429,10 @@ async fn probes_follow_redirects() {
     .await;
     let caps = clock().0;
     let c = credential("redirect", "ya29", &[("base_url", &up.base)]);
-    assert_eq!(caps.fetch(&client(), &c, "").await, ids(&["gemini-3.1-flash-lite"]));
+    assert_eq!(
+        caps.fetch(&client(), &c, "").await,
+        Some(ids(&["gemini-3.1-flash-lite"]))
+    );
     assert_eq!(up.hits.load(Ordering::SeqCst), 2);
     let head = lock(&up.last).clone();
     assert!(
@@ -433,17 +457,14 @@ async fn probes_time_out() {
     let caps = quick();
     let started = Instant::now();
     let c = credential("hang", "ya29", &[("base_url", &up.base)]);
-    assert!(caps.fetch(&client(), &c, "").await.is_empty());
+    assert!(caps.fetch(&client(), &c, "").await.is_none());
     let elapsed = started.elapsed();
     assert!(
         elapsed >= caps.timeout && elapsed < Duration::from_secs(2),
         "{elapsed:?}"
     );
     // A timeout is a transient failure: cached for a minute.
-    assert_eq!(
-        caps.cached(&format!("{}#", up.base), (caps.clock)()),
-        Some(Hints::new())
-    );
+    assert_eq!(caps.cached(&format!("{}#", up.base), (caps.clock)()), Some(None));
 }
 
 #[tokio::test]
@@ -458,7 +479,10 @@ async fn base_urls_are_probed_concurrently() {
         "ya29",
         &[("base_urls", &format!("{},{}", slow.base, fast.base))],
     );
-    assert_eq!(caps.fetch(&client(), &c, "").await, ids(&["gemini-3.1-flash-lite"]));
+    assert_eq!(
+        caps.fetch(&client(), &c, "").await,
+        Some(ids(&["gemini-3.1-flash-lite"]))
+    );
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(slow.hits.load(Ordering::SeqCst), 1);
     // A success without models waits for the others, then wins over a rejection.
@@ -470,9 +494,9 @@ async fn base_urls_are_probed_concurrently() {
         "ya29",
         &[("base_urls", &format!("{},{}", failing.base, empty.base))],
     );
-    assert!(caps.fetch(&client(), &c, "").await.is_empty());
+    assert_eq!(caps.fetch(&client(), &c, "").await, Some(Hints::new()));
     let key = format!("{}|{}#", failing.base, empty.base);
-    assert_eq!(caps.cached(&key, (caps.clock)()), Some(Hints::new()));
+    assert_eq!(caps.cached(&key, (caps.clock)()), Some(Some(Hints::new())));
     // Only rejections: an auth error, nothing cached.
     let caps = quick();
     let other = upstream(|_| Reply::Answer(403, "")).await;
@@ -481,7 +505,7 @@ async fn base_urls_are_probed_concurrently() {
         "ya29",
         &[("base_urls", &format!("{},{}", failing.base, other.base))],
     );
-    assert!(caps.fetch(&client(), &c, "").await.is_empty());
+    assert!(caps.fetch(&client(), &c, "").await.is_none());
     assert_eq!(
         caps.cached(&format!("{}|{}#", failing.base, other.base), (caps.clock)()),
         None

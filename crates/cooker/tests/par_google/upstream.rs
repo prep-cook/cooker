@@ -65,6 +65,8 @@ fn answer(path: &str, body: &[u8], accepts_sse: bool) -> (u16, &'static str, Vec
     } else if path == "/v1internal:generateContent" {
         let answer = json!({"response": gemini_full(model)});
         (200, JSON, answer.to_string().into_bytes())
+    } else if path == "/v1internal:fetchAvailableModels" {
+        (200, JSON, b"{}".to_vec())
     } else if path == "/v1beta/interactions" {
         if request["stream"] == true || accepts_sse {
             (200, SSE, interaction_events(model).into_bytes())
