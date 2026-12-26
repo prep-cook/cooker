@@ -204,7 +204,34 @@ fn only_a_full_stored_completion_can_observe_a_new_binding() {
     }
 }
 
+/// An answer cut short on the gateway's request still owes both reports of its last event.
+#[test]
+fn an_interrupted_answer_publishes_the_image_tools_usage() {
+    let body: String = [
+        serde_json::json!({"type":"response.created","response":{"id":"resp_1","object":"response",
+            "model":"fixture","created_at":1,"status":"in_progress"}}),
+        serde_json::json!({"type":"response.output_item.added","output_index":0,
+            "item":{"id":"msg_1","type":"message","role":"assistant","content":[]}}),
+        serde_json::json!({"type":"response.output_item.interrupted","item_id":"msg_1","output_index":0}),
+        serde_json::json!({"type":"response.incomplete","response":{"id":"resp_1","object":"response",
+            "model":"fixture","created_at":1,"status":"incomplete","output":[],"usage":{"total_tokens":11},
+            "tools":[{"type":"image_generation","model":"painter"}],
+            "tool_usage":{"image_gen":{"total_tokens":1106}}}}),
+    ]
+    .iter()
+    .map(|event| format!("data: {event}\n\n"))
+    .collect();
+    let (_, records) = published_fixture(Wire::default(), codec::BodyMode::Streaming, body.as_bytes());
+    assert_eq!(records.matches("event: x_ck.usage\n").count(), 2, "{records}");
+    assert_eq!(records.matches("\"scope\":\"tool:painter\"").count(), 1, "{records}");
+}
+
 fn observe_fixture(wire: Wire, mode: codec::BodyMode, bytes: &[u8]) -> NativeObservation {
+    published_fixture(wire, mode, bytes).0
+}
+
+/// What an answer of `bytes` lets cooker observe, and the records it publishes.
+fn published_fixture(wire: Wire, mode: codec::BodyMode, bytes: &[u8]) -> (NativeObservation, String) {
     use codec::ResponseIngress;
 
     let directory = std::env::temp_dir().join(format!("ck-native-observation-{}", uuid::Uuid::new_v4()));
@@ -227,9 +254,18 @@ fn observe_fixture(wire: Wire, mode: codec::BodyMode, bytes: &[u8]) -> NativeObs
     if mode == codec::BodyMode::Buffered {
         assert!(result.is_ok(), "complete synthetic response");
     }
+    let mut records = Vec::new();
+    let mut reader = store.reader(writer.id(), 0).expect("record reader");
+    while let std::task::Poll::Ready(Some(ck_stream::Read::Record(lease))) = reader.try_next() {
+        lease
+            .visit(|chunk| records.extend_from_slice(chunk))
+            .expect("record bytes");
+    }
+    drop(reader);
     drop(ingress);
     drop(writer);
     drop(store);
     std::fs::remove_dir_all(directory).expect("clean up test store");
-    std::mem::take(&mut *attempt.observation.lock().unwrap())
+    let observation = std::mem::take(&mut *attempt.observation.lock().unwrap());
+    (observation, String::from_utf8(records).expect("text records"))
 }

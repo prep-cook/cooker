@@ -150,9 +150,6 @@ impl Processor {
     }
 
     /// Reports each upstream payload to the attempt's usage record.
-    // ponytail: Go also publishes `response.tool_usage.image_gen` as a second record under
-    // the request's image_generation tool model (`publishCodexImageToolUsage`, default
-    // gpt-image-2); `UsageSink` has no per-model record yet (a Server contract change).
     pub fn reporting(mut self, usage: crate::exec::UsageSink) -> Self {
         self.usage = usage;
         self

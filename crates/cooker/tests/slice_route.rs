@@ -494,6 +494,8 @@ mod speech;
 
 #[path = "slice_route/image_items.rs"]
 mod image_items;
+#[path = "slice_route/image_tool.rs"]
+mod image_tool;
 #[path = "slice_route/images.rs"]
 mod images;
 

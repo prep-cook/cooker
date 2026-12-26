@@ -1,4 +1,5 @@
 use super::*;
+use crate::codec::images::response::usage as image_usage;
 
 impl State {
     /// Validates the terminal response and reconciles it with what was published, then ends
@@ -15,6 +16,7 @@ impl State {
             if self.interrupted {
                 // Cut short on the gateway's request, it still owes the usage it reports.
                 self.lifecycle(owner, doc, root)?;
+                self.tool_usage(owner, doc, root)?;
             }
             return Err(error);
         }
@@ -33,6 +35,7 @@ impl State {
                 |_| Ok(()),
             )?;
         }
+        self.tool_usage(owner, doc, root)?;
         let skip = self.lifecycle_exclusions();
         self.emitter.emit(
             owner,
@@ -58,6 +61,17 @@ impl State {
             },
         )?;
         self.terminal = true;
+        Ok(())
+    }
+
+    /// Publishes what the image tool used for terminal response `root`, apart from the model's
+    /// usage. OpenAI reports zeros for a response that ran no such tool, which is no usage.
+    fn tool_usage(&mut self, owner: &mut Writer, doc: &Document, root: usize) -> Result<()> {
+        if let Some(report) = image_usage::tool_report(doc, root)?
+            && image_usage::counts_tokens(doc, report)?
+        {
+            image_usage::publish_tool(&mut self.emitter, "responses", owner, doc, root, report)?;
+        }
         Ok(())
     }
 
@@ -109,6 +123,7 @@ impl State {
             return Err(Error::Schema);
         }
         self.lifecycle(owner, doc, root)?;
+        self.tool_usage(owner, doc, root)?;
         if self.operation != Operation::Compact
             && let Some(output) = doc.member(root, "output")?
         {

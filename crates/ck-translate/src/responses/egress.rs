@@ -160,6 +160,8 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         match kind {
             Kind::Heartbeat => return Ok(()),
             Kind::Chunk | Kind::ReasoningSignature => return self.piece(owner, kind, incoming, output),
+            // A tool's or a job's usage is accounting, not this response's own.
+            Kind::Usage if incoming.member(root, "scope")?.is_some() => return Ok(()),
             Kind::Usage => return self.usage(owner, incoming),
             Kind::Opaque => return self.opaque(owner, incoming, output),
             // These come with every piece from some providers, and leave the strings alone.

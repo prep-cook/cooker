@@ -1,7 +1,7 @@
 use ck_stream::Writer;
 
 use super::super::request::present;
-use super::usage::tool_model;
+use super::usage::{publish_tool, tool_report};
 use super::{
     CODEX_ITEM, Deferred, IMAGE_CALL, ITEM, Image, Sse, State, TOP, Wire, filled, has_result, nonempty, pointer_prefix,
 };
@@ -406,11 +406,9 @@ impl State {
         if let Some(usage) = present(doc, response, "usage")? {
             self.usage(owner, doc, usage)?;
         }
-        if let Some(tool) = present(doc, response, "tool_usage")?
-            && let Some(usage) = present(doc, tool, "image_gen")?
-        {
-            let model = tool_model(doc, response)?;
-            self.tool_usage(owner, doc, usage, model)?;
+        if let Some(report) = tool_report(doc, response)? {
+            let protocol = self.wire.protocol();
+            publish_tool(&mut self.emitter, protocol, owner, doc, response, report)?;
         }
         Ok(())
     }

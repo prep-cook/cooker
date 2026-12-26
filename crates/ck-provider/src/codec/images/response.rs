@@ -1,7 +1,7 @@
 use ck_stream::{ScratchLease, Writer};
 
 mod events;
-mod usage;
+pub(in crate::codec) mod usage;
 
 use super::request::present;
 
