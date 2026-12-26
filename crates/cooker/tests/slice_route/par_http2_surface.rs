@@ -325,7 +325,8 @@ async fn par_http2_gemini_actions_and_compaction_refusals() {
     assert_eq!(got.json()["error"]["code"], 404, "{}", got.text);
     assert_eq!(got.json()["error"]["status"], "NOT_FOUND", "{}", got.text);
     let got = post(&service, &format!("/v1beta/models/{MODEL}:embed"), "{}").await;
-    assert_eq!((got.status, got.text.as_str()), (200, ""));
+    assert_eq!(got.status, 404, "{}", got.text);
+    assert_eq!(got.json()["error"]["status"], "NOT_FOUND", "{}", got.text);
     let service = serve(&friendly(&up.url, UNLISTED, true), 1000);
     let body = r#"{"model":"team/friendly","input":"x","stream":false}"#;
     let got = post(&service, "/v1/responses/compact", body).await;

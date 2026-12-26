@@ -1,5 +1,7 @@
 //! Old-generation media and pre-commitment behaviours, asserted through the shipped listener.
 
+use std::time::{Duration, Instant};
+
 use crate::mock::{Mock, Reply, sse};
 use crate::service::Service;
 use crate::{CLIENT_KEY, UPSTREAM_KEY, WAIT, http, mock};
@@ -54,6 +56,38 @@ fn a_silent_upstream_fails_over_before_the_first_content() {
         assert_eq!((a.seen().len(), b.seen().len()), (1, 1), "{case}");
         service.wait_remaining(93);
     }
+}
+
+/// The total deadline ends an answer that never falls idle: the client gets the error event,
+/// and no target is asked again.
+#[test]
+fn the_total_deadline_ends_an_active_stream() {
+    // Ten seconds of events that end in a finished answer: only the total deadline can fail it.
+    let mut events = vec![mock::chunk("more", false); 40];
+    events.extend([mock::chunk("end", true), "[DONE]".into()]);
+    let a = Mock::start(vec![Reply::Sse {
+        events,
+        hold_before: None,
+        truncate: false,
+    }]);
+    a.shared.pace.set(Duration::from_millis(250)).unwrap();
+    let b = Mock::start(vec![sse(Some(7))]);
+    let service = two_targets(
+        "requests: {upstream-timeouts: {idle-seconds: 2, total-seconds: 3}}\n",
+        &a,
+        &b,
+        "{name: up-model, alias: fast}",
+    );
+    let began = Instant::now();
+    let reply = service.post(CLIENT_KEY, &http::chat(true));
+    assert!(began.elapsed() >= Duration::from_secs(3), "{}", reply.body);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(reply.body.contains(r#""content":"more""#), "{}", reply.body);
+    assert!(!reply.body.contains("[DONE]"), "{}", reply.body);
+    let last = reply.body.lines().rfind(|line| line.starts_with("data: ")).unwrap();
+    let error: serde_json::Value = serde_json::from_str(&last["data: ".len()..]).unwrap();
+    assert_eq!(error["error"]["status"], 504, "{}", reply.body);
+    assert_eq!((a.seen().len(), b.seen().len()), (1, 0));
 }
 
 #[test]

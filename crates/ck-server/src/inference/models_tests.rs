@@ -34,6 +34,22 @@ fn list_shapes_follow_go_marshal() {
     );
 }
 
+#[test]
+fn imagen_is_listed_with_the_action_that_is_served() {
+    let listed = |id: &str, upstream: &str| {
+        let spec = Spec {
+            id: id.into(),
+            metadata_model_id: upstream.into(),
+            supported_generation_methods: vec!["predict".into()],
+            ..Spec::default()
+        };
+        gemini_entry(&spec)["supportedGenerationMethods"].clone()
+    };
+    assert_eq!(listed("imagen-4.0-generate-001", ""), json!(["generateContent"]));
+    assert_eq!(listed("painter", "imagen-4.0-generate-001"), json!(["generateContent"]));
+    assert_eq!(listed("other-model", ""), json!(["predict"]));
+}
+
 /// Ids, `first_id`, `last_id` and `has_more` of a page, or the error's message.
 type Page = Result<(Vec<String>, Option<&'static str>, Option<&'static str>, bool), &'static str>;
 

@@ -80,11 +80,29 @@ fn tls_settings_follow_go_start() {
 
 /// The route every listener test serves: the protocol version the server saw, the
 /// peer address from connect info, and ` tls` when the listener marked the request.
-/// `/late` answers after 31 seconds, `/never` does not.
+/// `/late` answers after 31 seconds, `/slow` after two head deadlines, `/never` does not,
+/// and `/echo` upgrades to a socket that sends back every byte.
 fn app() -> Router {
     let late = || async {
         tokio::time::sleep(std::time::Duration::from_secs(31)).await;
         "late"
+    };
+    let slow = || async {
+        tokio::time::sleep(HEAD_DEADLINE * 2).await;
+        "slow"
+    };
+    let echo = |request: axum::extract::Request| async move {
+        let upgrade = hyper::upgrade::on(request);
+        tokio::spawn(async move {
+            let mut io = hyper_util::rt::TokioIo::new(upgrade.await.unwrap());
+            let mut byte = [0];
+            while io.read_exact(&mut byte).await.is_ok() && io.write_all(&byte).await.is_ok() {}
+        });
+        let headers = [
+            (axum::http::header::CONNECTION, "upgrade"),
+            (axum::http::header::UPGRADE, "echo"),
+        ];
+        (axum::http::StatusCode::SWITCHING_PROTOCOLS, headers)
     };
     let peer = axum::routing::get(
         |axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>, req: axum::extract::Request| async move {
@@ -99,6 +117,8 @@ fn app() -> Router {
     Router::new()
         .route("/peer", peer)
         .route("/late", axum::routing::get(late))
+        .route("/slow", axum::routing::get(slow))
+        .route("/echo", axum::routing::get(echo))
         .route("/never", axum::routing::get(std::future::pending::<()>))
 }
 
@@ -417,5 +437,76 @@ async fn idle_sniff_has_a_deadline_and_does_not_block_plain_http() {
         .unwrap(),
         0
     );
+    server.finish().await;
+}
+
+/// Reads from `io` until what came ends with `end`; a close before that fails.
+async fn read_through(io: &mut TcpStream, end: &[u8]) -> Vec<u8> {
+    let mut reply = Vec::new();
+    while !reply.ends_with(end) {
+        let read = io.read_buf(&mut reply).await.unwrap();
+        assert_ne!(read, 0, "closed after {:?}", String::from_utf8_lossy(&reply));
+    }
+    reply
+}
+
+/// A request head that never ends is cut. The first byte has arrived, so the handshake
+/// deadline no longer applies to the connection.
+#[tokio::test]
+async fn half_a_request_head_is_cut() {
+    let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = tcp.local_addr().unwrap();
+    let server = test_serve(tcp, None);
+    let mut half = TcpStream::connect(addr).await.unwrap();
+    half.write_all(b"GET /peer HTTP/1.1\r\nHost: x\r\n").await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    let mut reply = Vec::new();
+    tokio::time::timeout(HEAD_DEADLINE * 2, half.read_to_end(&mut reply))
+        .await
+        .expect("the connection closes")
+        .unwrap();
+    assert!(reply.is_empty(), "{reply:?}");
+    assert!(started.elapsed() > HANDSHAKE_DEADLINE, "{:?}", started.elapsed());
+    tokio::time::resume();
+    server.finish().await;
+}
+
+/// The head deadline ends neither the reuse of a connection that was idle as long as a
+/// client pool keeps one, nor an answer or an upgraded socket that outlasts the deadline.
+#[tokio::test]
+async fn the_head_deadline_spares_reuse_long_answers_and_upgrades() {
+    let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = tcp.local_addr().unwrap();
+    let server = test_serve(tcp, None);
+    let request = b"GET /peer HTTP/1.1\r\nHost: x\r\n\r\n";
+    let mut kept = TcpStream::connect(addr).await.unwrap();
+    kept.write_all(request).await.unwrap();
+    read_through(&mut kept, b"HTTP/1.1 127.0.0.1").await;
+    let mut upgraded = TcpStream::connect(addr).await.unwrap();
+    upgraded
+        .write_all(b"GET /echo HTTP/1.1\r\nHost: x\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n")
+        .await
+        .unwrap();
+    let head = read_through(&mut upgraded, b"\r\n\r\n").await;
+    assert!(head.starts_with(b"HTTP/1.1 101"), "{head:?}");
+    let mut slow = TcpStream::connect(addr).await.unwrap();
+    slow.write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    tokio::time::pause();
+
+    tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+    kept.write_all(request).await.unwrap();
+    read_through(&mut kept, b"HTTP/1.1 127.0.0.1").await;
+    let mut answer = String::new();
+    slow.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.ends_with("\r\n\r\nslow"), "{answer:?}");
+    upgraded.write_all(b"x").await.unwrap();
+    assert_eq!(upgraded.read_u8().await.unwrap(), b'x');
+    tokio::time::resume();
+    drop(upgraded);
     server.finish().await;
 }

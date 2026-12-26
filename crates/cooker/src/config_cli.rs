@@ -81,7 +81,7 @@ fn import(db: &Path, file: &Path, management_base_url: Option<&str>, password: &
         } else {
             resources::document(&resources, false)
         };
-        let revision = tokio::runtime::Builder::new_current_thread()
+        let (revision, restart) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
             .block_on(
@@ -89,6 +89,9 @@ fn import(db: &Path, file: &Path, management_base_url: Option<&str>, password: &
                     .import_config(document.to_string(), exported),
             )?;
         println!("Imported revision {revision} through the management API");
+        if restart {
+            println!("Restart the server to apply the settings it reads only at startup");
+        }
         return Ok(());
     }
     let message = format!("import {}", file.display());

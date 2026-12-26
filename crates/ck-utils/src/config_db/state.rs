@@ -154,6 +154,10 @@ impl State {
         );
         let mut conn = Connection::open_with_flags(destination, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         initialize(&mut conn, true, true)?;
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(directory) = destination.parent() {
+            super::installation::run(directory, super::installation::Stage::Encoding)?;
+        }
         self.write_rows(&mut conn)?;
         conn.close().map_err(|(_, error)| error)?;
         Ok(())

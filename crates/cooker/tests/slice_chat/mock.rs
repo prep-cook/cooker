@@ -4,8 +4,9 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -53,6 +54,8 @@ pub struct Shared {
     arrived_cv: Condvar,
     /// Hold every request until this many have arrived (0: no rendezvous).
     rendezvous: AtomicUsize,
+    /// When set, an SSE answer waits this long before each event.
+    pub pace: OnceLock<Duration>,
 }
 
 pub struct Mock {
@@ -250,6 +253,9 @@ fn write_sse(stream: &mut TcpStream, shared: &Shared, events: &[String], hold_be
     for (i, event) in events.iter().enumerate() {
         if hold_before == Some(i) {
             wait_for_release(shared);
+        }
+        if let Some(every) = shared.pace.get() {
+            thread::sleep(*every);
         }
         let data = format!("data: {event}\n\n");
         if write!(stream, "{:x}\r\n{data}\r\n", data.len())

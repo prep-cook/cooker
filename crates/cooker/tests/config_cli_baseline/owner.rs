@@ -244,6 +244,12 @@ async fn online_import_uses_the_owner_without_local_fallback() {
     assert_eq!(owner.store.load().unwrap().config.port, 8451);
     assert_eq!(owner.runtime.config().port, 8451, "success follows runtime publication");
     assert_eq!(std::fs::read(dir.join("local.db")).unwrap(), local_before);
+    assert!(output.contains("Restart the server"), "the port changed: {output}");
+    std::fs::write(dir.join("source.yaml"), config_source(8450)).unwrap();
+    let back = success(online(&owner.base, MANAGEMENT_KEY));
+    assert!(!back.contains("Restart the server"), "the startup port is back: {back}");
+    std::fs::write(dir.join("source.yaml"), config_source(8451)).unwrap();
+    success(online(&owner.base, MANAGEMENT_KEY));
 
     import_with_environment_key(&dir, &owner, &local_before);
     std::fs::write(dir.join("source.yaml"), config_source(8451)).unwrap();

@@ -466,9 +466,23 @@ fn gemini_entry(m: &Spec) -> Map<String, Value> {
         m.output_token_limit.into(),
         m.output_token_limit > 0,
     );
+    // Catalogs name Imagen by Vertex's own verb; the action served for it is generateContent.
+    // A configured alias keeps the upstream name in `metadata_model_id`.
+    let upstream = if m.metadata_model_id.is_empty() {
+        &m.id
+    } else {
+        &m.metadata_model_id
+    };
+    let imagen = upstream.go_lower().contains("imagen");
+    let mut methods = m.supported_generation_methods.clone();
+    for method in &mut methods {
+        if imagen && method == "predict" {
+            *method = "generateContent".into();
+        }
+    }
     put(
         "supportedGenerationMethods",
-        m.supported_generation_methods.clone().into(),
+        methods.into(),
         !m.supported_generation_methods.is_empty(),
     );
     put(

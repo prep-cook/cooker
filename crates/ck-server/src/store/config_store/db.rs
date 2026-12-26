@@ -66,24 +66,37 @@ impl ConfigStore {
     }
 
     /// Encodes one accepted complete snapshot into a new standalone SQLite file;
-    /// never reads the working database or replaces an existing destination.
+    /// never reads the working database or replaces an existing destination. The file is
+    /// built under a private name beside it, so `destination` only ever names a complete
+    /// image, also when the process is killed on the way.
     pub fn backup(&self, destination: &Path) -> anyhow::Result<()> {
         #[cfg(unix)]
         use std::os::unix::fs::OpenOptionsExt as _;
+        // Opened first, so a directory that cannot be synced fails before anything is published.
+        #[cfg(unix)]
+        let directory = {
+            // A bare file name has the empty path as its parent.
+            let parent = destination.parent().filter(|p| !p.as_os_str().is_empty());
+            std::fs::File::open(parent.unwrap_or(Path::new(".")))?
+        };
+        // Not made from the destination's name, which may leave no room for a suffix.
+        let temporary = destination.with_file_name(format!(".backup-{}.tmp", uuid::Uuid::new_v4().simple()));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         options.mode(0o600);
-        let file = options.open(destination)?;
-        let result = self.current().encode(destination).and_then(|()| {
+        let file = options.open(&temporary)?;
+        let result = self.current().encode(&temporary).and_then(|()| {
             file.sync_all()?;
+            // Unlike a rename, a hard link fails when the destination exists.
+            std::fs::hard_link(&temporary, destination)?;
             Ok(())
         });
         drop(file);
-        if result.is_err() {
-            let _ = std::fs::remove_file(destination);
-        }
+        let _ = std::fs::remove_file(&temporary);
         result?;
+        #[cfg(unix)]
+        directory.sync_all()?;
         Ok(())
     }
 }

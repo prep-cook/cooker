@@ -37,6 +37,11 @@ fn warning(keys: &[&str]) -> String {
     )
 }
 
+/// Whether a start with `config` installs the guard.
+pub(crate) fn guards(config: &ck_config::Config) -> bool {
+    !examples(config.client_keys.iter().map(|entry| entry.key.as_str())).is_empty()
+}
+
 /// Install before CORS, on the serving path only. Login/command, remote TUI,
 /// missing-cloud-config and Home modes never reach this binary serving path.
 /// Startup enabling is sticky; removing all examples on reload clears the guard,

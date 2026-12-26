@@ -375,8 +375,8 @@ impl Drop for Disk {
     }
 }
 
-/// One-shot, destination-scoped faults or barriers for the two publication stages, which
-/// store tests install. Without an installed effect, a stage does nothing. Test builds only
+/// One-shot, path-scoped faults or barriers for the image encoder and the two publication
+/// stages, which store tests install. Without an installed effect, a stage does nothing. Test builds only
 /// (`testing` feature for other crates' tests).
 #[cfg(any(test, feature = "testing"))]
 pub mod installation {
@@ -386,6 +386,8 @@ pub mod installation {
 
     #[derive(Clone, Copy, Hash, PartialEq, Eq)]
     pub enum Stage {
+        /// The new image has its schema and no rows; keyed by the directory it is built in.
+        Encoding,
         BeforeReplace,
         AfterReplace,
     }
