@@ -1,15 +1,29 @@
 //! Fingerprint and session keys, and the request that carries the prepared turns.
 
+use std::fmt::Arguments;
+use std::io::Write as _;
+
 use super::*;
+
+/// A SHA-256 digest: of a turn, of an environment, or one link of the prefix chain.
+pub type Fingerprint = [u8; 32];
 
 pub fn sha_hex(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
+/// A digest in lowercase hex, the form that later hashes and session identities take in.
+pub fn hex_digest(digest: &Fingerprint) -> [u8; 64] {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    std::array::from_fn(|i| {
+        let byte = digest[i / 2];
+        DIGITS[usize::from(if i.is_multiple_of(2) { byte >> 4 } else { byte & 0x0f })]
+    })
+}
+
 /// Go `writeFingerprintField`.
 pub fn field(hash: &mut Sha256, value: &[u8]) {
-    hash.update(value.len().to_string().as_bytes());
-    hash.update(b":");
+    write!(hash, "{}:", value.len()).expect("hashing cannot fail");
     hash.update(value);
     hash.update(b"\0");
 }
@@ -18,13 +32,13 @@ pub fn field(hash: &mut Sha256, value: &[u8]) {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Prepared {
     /// One per turn, at most 4096.
-    pub fingerprints: Vec<String>,
+    pub fingerprints: Vec<Fingerprint>,
     /// The first prefix that includes a non-system turn (0: none).
     pub min_prefix: usize,
     /// The fingerprints of the last 32 turns.
-    pub tails: Vec<String>,
-    /// Go `EnvironmentDigest` over the system turns.
-    pub environment: String,
+    pub tails: Vec<Fingerprint>,
+    /// Go `EnvironmentDigest` over the system turns; `None` without one.
+    pub environment: Option<Fingerprint>,
 }
 
 impl Prepared {
@@ -36,57 +50,75 @@ impl Prepared {
 
 /// Go `fallbackEnvironmentDigest` and `environmentDigest`: the leading system-turn
 /// fingerprints.
-#[allow(dead_code, reason = "read by the matcher, which track S adds (slice-2-plan §2.1)")]
-pub(crate) fn fallback_environment(fingerprints: &[String], min_prefix: usize) -> String {
+pub(crate) fn fallback_environment(fingerprints: &[Fingerprint], min_prefix: usize) -> Option<Fingerprint> {
     if min_prefix <= 1 || fingerprints.is_empty() {
-        return String::new();
+        return None;
     }
     let mut hash = Sha256::new();
     for fp in &fingerprints[..(min_prefix - 1).min(fingerprints.len())] {
-        field(&mut hash, fp.as_bytes());
+        field(&mut hash, &hex_digest(fp));
     }
-    format!("{:x}", hash.finalize())
+    Some(hash.finalize().into())
 }
 
-#[allow(dead_code, reason = "read by the matcher, which track S adds (slice-2-plan §2.1)")]
-pub(crate) fn last_window(fingerprints: &[String]) -> Vec<String> {
+pub(crate) fn last_window(fingerprints: &[Fingerprint]) -> Vec<Fingerprint> {
     fingerprints[fingerprints.len().saturating_sub(PROBE_WINDOW)..].to_vec()
 }
 
-/// Go `rollingPrefixKeys`: `n:hex` where each hash chains the previous one.
-#[allow(dead_code, reason = "read by the matcher, which track S adds (slice-2-plan §2.1)")]
-pub(crate) fn rolling_prefix_keys(fingerprints: &[String]) -> Vec<String> {
+/// The key of one prefix of a trajectory: how many turns it spans and the hash chain over
+/// them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct PrefixKey {
+    pub(crate) turns: usize,
+    pub(crate) hash: Fingerprint,
+}
+
+/// Go `rollingPrefixKeys`: each hash chains the previous one with the next turn.
+fn chain(fingerprints: &[Fingerprint]) -> impl Iterator<Item = PrefixKey> {
     let mut previous = [0u8; 32];
-    fingerprints
-        .iter()
-        .enumerate()
-        .map(|(i, fp)| {
-            let mut hash = Sha256::new();
-            hash.update(previous);
-            hash.update(b"\0");
-            hash.update(fp.as_bytes());
-            previous = hash.finalize().into();
-            let hex: String = previous.iter().map(|b| format!("{b:02x}")).collect();
-            format!("{}:{hex}", i + 1)
-        })
-        .collect()
+    fingerprints.iter().enumerate().map(move |(i, fp)| {
+        let mut hash = Sha256::new();
+        hash.update(previous);
+        hash.update(b"\0");
+        hash.update(hex_digest(fp));
+        previous = hash.finalize().into();
+        PrefixKey {
+            turns: i + 1,
+            hash: previous,
+        }
+    })
 }
 
-#[allow(dead_code, reason = "read by the matcher, which track S adds (slice-2-plan §2.1)")]
-pub(crate) fn sequence_key(fingerprints: &[String]) -> String {
-    rolling_prefix_keys(fingerprints).pop().unwrap_or_default()
+/// The key of every prefix, shortest first.
+pub(crate) fn rolling_prefix_keys(fingerprints: &[Fingerprint]) -> Vec<PrefixKey> {
+    chain(fingerprints).collect()
 }
 
-#[allow(dead_code, reason = "read by the matcher, which track S adds (slice-2-plan §2.1)")]
-pub(crate) fn session_id(namespace: &str, first_prefix: &str) -> String {
-    let seed = format!("cli-proxy-api:lcp-session:v1\0{namespace}\0{first_prefix}");
-    format!("lcp:v1:{}", sha_hex(seed.as_bytes()))
+/// The key of the whole sequence.
+pub(crate) fn sequence_key(fingerprints: &[Fingerprint]) -> PrefixKey {
+    chain(fingerprints).last().unwrap_or_default()
 }
 
-#[allow(dead_code, reason = "read by the matcher, which track S adds (slice-2-plan §2.1)")]
-pub(crate) fn compaction_session_id(namespace: &str, parent: &str, sequence: &str) -> String {
-    let seed = format!("cli-proxy-api:lcp-compaction-session:v1\0{namespace}\0{parent}\0{sequence}");
-    format!("lcp:v1:{}", sha_hex(seed.as_bytes()))
+/// A session identity: the SHA-256 of `seed` followed by `key` written as `turns:hex`.
+fn identity(seed: Arguments<'_>, key: PrefixKey) -> String {
+    let mut hash = Sha256::new();
+    write!(hash, "{seed}{}:", key.turns).expect("hashing cannot fail");
+    hash.update(hex_digest(&key.hash));
+    format!("lcp:v1:{:x}", hash.finalize())
+}
+
+pub(crate) fn session_id(namespace: &str, first_prefix: PrefixKey) -> String {
+    identity(
+        format_args!("cli-proxy-api:lcp-session:v1\0{namespace}\0"),
+        first_prefix,
+    )
+}
+
+pub(crate) fn compaction_session_id(namespace: &str, parent: &str, sequence: PrefixKey) -> String {
+    identity(
+        format_args!("cli-proxy-api:lcp-compaction-session:v1\0{namespace}\0{parent}\0"),
+        sequence,
+    )
 }
 
 /// What a request without an explicit session brings to selection (Go `pickLCP`'s

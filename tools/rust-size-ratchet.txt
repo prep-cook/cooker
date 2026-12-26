@@ -6,7 +6,7 @@ fn crates/ck-config/src/yaml/tests.rs::underscore_numbers_read_as_in_go 120
 fn crates/ck-config/src/resources/document.rs::split 131
 fn crates/ck-config/src/schema.rs::walk_at 97
 fn crates/ck-config/src/validate.rs::parse_duration 84
-fn crates/ck-data-control/src/lcp.rs::Matcher::bind_locked 110
+fn crates/ck-data-control/src/lcp.rs::Matcher::bind_locked 93
 fn crates/ck-data-control/src/lcp/compaction.rs::Matcher::match_compaction 105
 fn crates/ck-provider/src/antigravity_auth/login.rs::login 84
 fn crates/ck-provider/src/antigravity_replay/accumulate.rs::Accumulator::observe_part 131

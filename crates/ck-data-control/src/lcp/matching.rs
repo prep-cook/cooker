@@ -14,16 +14,20 @@ impl Matcher {
         now: Instant,
         refresh: bool,
     ) -> Option<Match> {
-        if namespace.is_empty() {
+        if namespace.is_empty() || !prepared.usable() {
             return None;
         }
-        let (fingerprints, tails, environment) = self.context(prepared)?;
         self.tick(now);
+        // Before the chain is hashed: a new conversation has no namespace yet.
+        if !self.namespaces.contains_key(namespace) {
+            return None;
+        }
+        let (trajectory, tails, environment) = self.context(prepared)?;
         self.match_locked(
             namespace,
-            fingerprints,
+            &trajectory,
             &tails,
-            &environment,
+            environment,
             prepared.min_prefix,
             now,
             refresh,
@@ -54,13 +58,14 @@ impl Matcher {
     pub(super) fn match_locked(
         &mut self,
         namespace: &str,
-        fingerprints: &[String],
-        tails: &[String],
-        environment: &str,
+        trajectory: &Trajectory<'_>,
+        tails: &[Fingerprint],
+        environment: Option<Fingerprint>,
         min_prefix: usize,
         now: Instant,
         refresh: bool,
     ) -> Option<Match> {
+        let (fingerprints, prefix_keys) = (trajectory.fingerprints, &trajectory.keys);
         if !self.namespaces.contains_key(namespace)
             || fingerprints.is_empty()
             || min_prefix == 0
@@ -68,7 +73,6 @@ impl Matcher {
         {
             return None;
         }
-        let prefix_keys = rolling_prefix_keys(fingerprints);
         let (mut low, mut high) = (min_prefix, fingerprints.len());
         let mut best = None;
         let mut best_len = 0;
@@ -84,7 +88,7 @@ impl Matcher {
             }
         }
         let Some(id) = best else {
-            return self.match_compaction(namespace, fingerprints, tails, environment, min_prefix, 0, now, refresh);
+            return self.match_compaction(namespace, trajectory, tails, environment, min_prefix, 0, now, refresh);
         };
         let access = self.match_access(id, now, refresh);
         let group = &self.groups[&id];
@@ -97,7 +101,7 @@ impl Matcher {
         if best_len < group_len && fingerprints.len() > best_len {
             if let Some(found) = self.match_compaction(
                 namespace,
-                fingerprints,
+                trajectory,
                 tails,
                 environment,
                 min_prefix,
@@ -109,8 +113,8 @@ impl Matcher {
             }
             fork = true;
             node_kind = "fork".into();
-            parent = session_id(namespace, &prefix_keys[best_len - 1]);
-            session = session_id(namespace, &prefix_keys[best_len]);
+            parent = session_id(namespace, prefix_keys[best_len - 1]);
+            session = session_id(namespace, prefix_keys[best_len]);
         }
         Some(Match {
             auth,
@@ -127,7 +131,13 @@ impl Matcher {
 
     /// Go `newestMatchingGroup`: the longest live trajectory with this exact prefix,
     /// most recently accessed first.
-    fn newest_matching(&self, namespace: &str, prefix: &str, fingerprints: &[String], now: Instant) -> Option<u64> {
+    fn newest_matching(
+        &self,
+        namespace: &str,
+        prefix: &PrefixKey,
+        fingerprints: &[Fingerprint],
+        now: Instant,
+    ) -> Option<u64> {
         let bucket = self.namespaces.get(namespace)?.prefixes.get(prefix)?;
         let mut best: Option<&Group> = None;
         let mut best_id = None;

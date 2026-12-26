@@ -14,9 +14,11 @@
 //! and builds the matcher's contract ([`Prepared`], [`Request`]), which ck-data-control's
 //! `lcp` module owns with the matcher and the hash helpers [`sha_hex`] and [`field`].
 
+use std::borrow::Cow;
+use std::io::Write as _;
 use std::sync::LazyLock;
 
-use ck_data_control::lcp::{MAX_TURNS, PROBE_WINDOW, Prepared, Request, field, sha_hex};
+use ck_data_control::lcp::{Fingerprint, MAX_TURNS, PROBE_WINDOW, Prepared, Request, field, hex_digest, sha_hex};
 use sha2::{Digest, Sha256};
 
 use crate::gostr::{GoStr, lower_bytes, trim_space};
@@ -70,7 +72,7 @@ pub struct Turn {
 }
 
 /// Go `FastTurnFingerprint`.
-pub fn fingerprint(turn: &Turn) -> String {
+pub fn fingerprint(turn: &Turn) -> Fingerprint {
     let turn = normalize_turn(turn);
     let mut hash = Sha256::new();
     field(&mut hash, TURN_VERSION.as_bytes());
@@ -78,7 +80,11 @@ pub fn fingerprint(turn: &Turn) -> String {
     for part in &turn.parts {
         field(&mut hash, part.kind.as_bytes());
         field(&mut hash, part.mime.as_bytes());
-        field(&mut hash, part.original_size.to_string().as_bytes());
+        let mut size = [0u8; 20];
+        let mut rest = &mut size[..];
+        write!(rest, "{}", part.original_size).expect("an i64 prints in at most 20 bytes");
+        let unused = rest.len();
+        field(&mut hash, &size[..20 - unused]);
         // A sampled system part's digest covers unmasked timestamps; the masked sample
         // stands in for it.
         if turn.role != "system" || !part.sampled {
@@ -91,7 +97,7 @@ pub fn fingerprint(turn: &Turn) -> String {
             field(&mut hash, &part.value);
         }
     }
-    format!("{:x}", hash.finalize())
+    hash.finalize().into()
 }
 
 /// Go `ExtractCanonicalTurns`: `format` is the Go translator format name; empty infers
@@ -159,9 +165,9 @@ fn gemini_tool_kind(value: &Res<'_>) -> Option<&'static str> {
 fn canonical_role(role: &[u8]) -> String {
     let role = lower_bytes(trim_space(role));
     match role.as_str() {
-        "system" | "developer" => "system".into(),
-        "assistant" | "model" | "ai" => "assistant".into(),
-        "tool" | "function" => "tool".into(),
+        "developer" => "system".into(),
+        "model" | "ai" => "assistant".into(),
+        "function" => "tool".into(),
         _ => role,
     }
 }
@@ -174,25 +180,31 @@ fn normalize_turn(turn: &Turn) -> Turn {
         if part.value.is_empty() {
             continue;
         }
-        let mut part = part.clone();
-        part.kind = lower_bytes(trim_space(part.kind.as_bytes()));
-        part.mime = lower_bytes(trim_space(part.mime.as_bytes()));
-        if part.original_size <= 0 {
-            part.original_size = part.value.len() as i64;
+        let kind = lower_bytes(trim_space(part.kind.as_bytes()));
+        let text = kind == "text";
+        let value = if text && (role == "system" || !part.sampled) {
+            normalize_text(&part.value, role == "system")
+        } else {
+            part.value.clone()
+        };
+        if value.is_empty() {
+            continue;
         }
-        if part.kind == "text" {
-            if role == "system" {
-                part.value = normalize_text(&part.value, true);
-            } else if !part.sampled {
-                part.value = normalize_text(&part.value, false);
-            }
-            if !part.sampled {
-                part.original_size = part.value.len() as i64;
-            }
-        }
-        if !part.value.is_empty() {
-            parts.push(part);
-        }
+        let original_size = if text && !part.sampled {
+            value.len() as i64
+        } else if part.original_size <= 0 {
+            part.value.len() as i64
+        } else {
+            part.original_size
+        };
+        parts.push(Part {
+            kind,
+            mime: lower_bytes(trim_space(part.mime.as_bytes())),
+            value,
+            digest: part.digest.clone(),
+            original_size,
+            sampled: part.sampled,
+        });
     }
     let mut parts = limit_parts(Vec::new(), parts);
     // Parallel tool calls in any order fingerprint the same.
@@ -215,7 +227,7 @@ fn normalize_turn(turn: &Turn) -> Turn {
 /// Go `normalizeText`: newlines unified, think blocks dropped, system timestamps and
 /// UUIDs masked, then trimmed.
 fn normalize_text(value: &[u8], mask_system_dynamics: bool) -> Vec<u8> {
-    let mut value = value.to_vec();
+    let mut value = Cow::Borrowed(value);
     if value.contains(&b'\r') {
         let mut out = Vec::with_capacity(value.len());
         let mut i = 0;
@@ -230,16 +242,14 @@ fn normalize_text(value: &[u8], mask_system_dynamics: bool) -> Vec<u8> {
             }
             i += 1;
         }
-        value = out;
+        value = Cow::Owned(out);
     }
     let value = THINK.replace_all(&value, regex::bytes::NoExpand(b" "));
-    let value = if mask_system_dynamics {
-        let value = ISO8601.replace_all(&value, regex::bytes::NoExpand(b"<timestamp>"));
-        UUID.replace_all(&value, regex::bytes::NoExpand(b"<uuid>")).into_owned()
-    } else {
-        value.into_owned()
-    };
-    trim_space(&value).to_vec()
+    if !mask_system_dynamics {
+        return trim_space(&value).to_vec();
+    }
+    let value = ISO8601.replace_all(&value, regex::bytes::NoExpand(b"<timestamp>"));
+    trim_space(&UUID.replace_all(&value, regex::bytes::NoExpand(b"<uuid>"))).to_vec()
 }
 
 /// Go `sparseSample`: head, middle and tail thirds of `limit` bytes.
@@ -261,32 +271,36 @@ fn sparse_sample(value: &[u8], limit: usize) -> Vec<u8> {
 /// Go `PrepareExt`: what a request contributes to matching (old `Prepared::new`, a free
 /// function now that [`Prepared`] belongs to ck-data-control).
 pub fn prepare(turns: &[Turn]) -> Prepared {
-    let fingerprints: Vec<String> = turns.iter().take(MAX_TURNS).map(fingerprint).collect();
-    let start = turns.len().saturating_sub(PROBE_WINDOW);
+    let kept = turns.len().min(MAX_TURNS);
+    let fingerprints: Vec<Fingerprint> = turns[..kept].iter().map(fingerprint).collect();
+    // A turn past the cap still counts in the tail window or as a system turn.
+    let digest_of = |i: usize| fingerprints.get(i).copied().unwrap_or_else(|| fingerprint(&turns[i]));
+    let tails = (turns.len().saturating_sub(PROBE_WINDOW)..turns.len())
+        .map(digest_of)
+        .collect();
+    let environment = environment_digest(turns, digest_of);
     Prepared {
         fingerprints,
         min_prefix: turns
             .iter()
             .position(|t| canonical_role(t.role.as_bytes()) != "system")
             .map_or(0, |i| i + 1),
-        tails: turns[start..].iter().map(fingerprint).collect(),
-        environment: environment_digest(turns),
+        tails,
+        environment,
     }
 }
 
-/// Go `EnvironmentDigest`: every system turn's fingerprint, empty without one.
-pub fn environment_digest(turns: &[Turn]) -> String {
+/// Go `EnvironmentDigest`: every system turn's fingerprint, none without a system turn.
+fn environment_digest(turns: &[Turn], digest_of: impl Fn(usize) -> Fingerprint) -> Option<Fingerprint> {
     let mut hash = Sha256::new();
     let mut any = false;
-    for turn in turns.iter().filter(|t| canonical_role(t.role.as_bytes()) == "system") {
-        any = true;
-        field(&mut hash, fingerprint(turn).as_bytes());
+    for (i, turn) in turns.iter().enumerate() {
+        if canonical_role(turn.role.as_bytes()) == "system" {
+            any = true;
+            field(&mut hash, &hex_digest(&digest_of(i)));
+        }
     }
-    if any {
-        format!("{:x}", hash.finalize())
-    } else {
-        String::new()
-    }
+    any.then(|| hash.finalize().into())
 }
 
 /// What a request without an explicit session brings to selection (old `Request::new`).

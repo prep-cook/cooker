@@ -9,9 +9,9 @@ impl Matcher {
     pub(super) fn match_compaction(
         &mut self,
         namespace: &str,
-        fingerprints: &[String],
-        tails: &[String],
-        environment: &str,
+        trajectory: &Trajectory<'_>,
+        tails: &[Fingerprint],
+        environment: Option<Fingerprint>,
         min_prefix: usize,
         best_len: usize,
         now: Instant,
@@ -19,7 +19,7 @@ impl Matcher {
     ) -> Option<Match> {
         let owned;
         let candidate_tail = if tails.is_empty() {
-            owned = last_window(fingerprints);
+            owned = last_window(trajectory.fingerprints);
             &owned[..]
         } else {
             tails
@@ -32,7 +32,7 @@ impl Matcher {
         let mut best_overlap = 0;
         let mut overflow = false;
         for end in (MIN_COMPACTION_OVERLAP - 1..n).rev() {
-            let key = format!("{}\0{}", candidate_tail[end - 1], candidate_tail[end]);
+            let key = [candidate_tail[end - 1], candidate_tail[end]];
             let ns = self.namespaces.get_mut(namespace)?;
             let Some(bucket) = ns.tails.get_mut(&key) else { continue };
             // Lazily prune expired groups from the bucket.
@@ -59,7 +59,7 @@ impl Matcher {
                 let overlap = overlap(candidate_tail, parent_tail, end, t_len - 1);
                 if overlap >= MIN_COMPACTION_OVERLAP
                     && is_compaction_overlap(
-                        fingerprints.len(),
+                        trajectory.fingerprints.len(),
                         n,
                         end,
                         group.fingerprints.len(),
@@ -101,7 +101,7 @@ impl Matcher {
         let (auth, parent) = (group.auth.clone(), group.session.clone());
         Some(Match {
             auth,
-            session: compaction_session_id(namespace, &parent, &sequence_key(fingerprints)),
+            session: compaction_session_id(namespace, &parent, trajectory.sequence()),
             parent,
             prefix_length: best_overlap,
             fork: false,
@@ -140,7 +140,7 @@ impl Matcher {
 }
 
 /// Go `calculateOverlap`: the common run ending at both positions, at most 32.
-fn overlap(candidate: &[String], parent: &[String], candidate_end: usize, parent_end: usize) -> usize {
+fn overlap(candidate: &[Fingerprint], parent: &[Fingerprint], candidate_end: usize, parent_end: usize) -> usize {
     let mut overlap = 0;
     while overlap < PROBE_WINDOW
         && candidate_end >= overlap

@@ -56,6 +56,14 @@ fn strings(v: &Value) -> Vec<String> {
         .collect()
 }
 
+fn hex(digest: &Fingerprint) -> String {
+    String::from_utf8(hex_digest(digest).to_vec()).unwrap()
+}
+
+fn hexes(digests: &[Fingerprint]) -> Vec<String> {
+    digests.iter().map(hex).collect()
+}
+
 #[test]
 fn canonical_turns_and_fingerprints_match_go() {
     let (mut extracts, mut fingerprints) = (0, 0);
@@ -69,22 +77,46 @@ fn canonical_turns_and_fingerprints_match_go() {
             "fingerprint" => {
                 fingerprints += 1;
                 let turn = turns(&Value::Array(vec![r["turn"].clone()])).remove(0);
-                assert_eq!(fingerprint(&turn), r["out"].as_str().unwrap(), "{}", r["test"]);
+                assert_eq!(hex(&fingerprint(&turn)), r["out"].as_str().unwrap(), "{}", r["test"]);
             }
             "prepare" | "prepare_ext" => {
                 let input = turns(&r["turns"]);
                 let got = prepare(&input);
-                assert_eq!(got.fingerprints, strings(&r["fps"]), "{}", r["m"]);
+                assert_eq!(hexes(&got.fingerprints), strings(&r["fps"]), "{}", r["m"]);
                 assert_eq!(got.min_prefix, r["min"].as_u64().unwrap() as usize);
                 if r["op"] == "prepare_ext" {
-                    assert_eq!(got.tails, strings(&r["tails"]));
-                    assert_eq!(got.environment, r["env"].as_str().unwrap());
+                    assert_eq!(hexes(&got.tails), strings(&r["tails"]));
+                    let environment = got.environment.as_ref().map(hex).unwrap_or_default();
+                    assert_eq!(environment, r["env"].as_str().unwrap());
                 }
             }
             _ => {}
         }
     }
     assert!(extracts >= 80 && fingerprints >= 20, "{extracts} {fingerprints}");
+}
+
+/// Past the turn cap only the tail window and the system turns are still read.
+#[test]
+fn turns_past_the_cap_reach_the_tails_and_the_environment() {
+    let turn = |role: &str, text: String| Turn {
+        role: role.into(),
+        parts: vec![Part {
+            kind: "text".into(),
+            value: text.into_bytes(),
+            ..Part::default()
+        }],
+    };
+    let mut turns: Vec<Turn> = (0..MAX_TURNS + 40).map(|i| turn("user", format!("turn {i}"))).collect();
+    let late = MAX_TURNS + 4;
+    turns[0] = turn("system", "first".into());
+    turns[late] = turn("system", "late".into());
+    let got = prepare(&turns);
+    let all: Vec<Fingerprint> = turns.iter().map(fingerprint).collect();
+    assert_eq!(got.fingerprints, all[..MAX_TURNS]);
+    assert_eq!(got.tails, all[all.len() - PROBE_WINDOW..]);
+    let system_only = prepare(&[turns[0].clone(), turns[late].clone()]);
+    assert_eq!(got.environment, system_only.environment);
 }
 
 /// Go `TestNormalizeCanonicalTurnToolPartsDigestTieBreak`.
