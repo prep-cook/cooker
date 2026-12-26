@@ -12,3 +12,6 @@ docs
 **/__pycache__
 
 dashboard
+# The data and the backups of a container started in the checkout (docs/INSTALL.md).
+/data
+/backup-*

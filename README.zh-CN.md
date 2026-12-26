@@ -45,7 +45,7 @@ sudo chown -R 10001:10001 data
 使用强管理页密码启动它：
 
 ```sh
-docker run -d --name cooker -p 127.0.0.1:8317:8317 \
+docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 \
   -v "$PWD/data:/data" \
   --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 \
   -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' \

@@ -105,6 +105,8 @@ export GEMINI_API_KEY=your-client-key
 gemini
 ```
 
+A Gemini request's `safetySettings` have no counterpart at an OpenAI-compatible upstream and are not sent there.
+
 Choose `<model-id>` with Gemini CLI's `/model` command. Not verified against the official documentation: a model environment variable for a custom endpoint.
 
 ## Amp

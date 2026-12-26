@@ -4,24 +4,37 @@ cooker is a single executable, `cooker`, with the dashboard built in. No image o
 
 ## Docker
 
-Build the image in a checkout:
+Run every command here, also to update or remove cooker, in the folder where you install it.
+
+No image is published yet. Until the first release, build the image in a checkout and use it as `cooker:local`:
 
 ```sh
 docker buildx build --load -t cooker:local .
+image=cooker:local
 ```
 
 The build compiles BoringSSL; on a small machine add `--build-arg BUILD_JOBS=1`.
 Optionally add `--build-arg CK_COMMIT="$(git rev-parse HEAD)" --build-arg CK_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"` to the build command to embed the commit and build date.
 
+After the first release, pin the version you want instead of building, with its number in place of `<version>`:
+
+```sh
+image='ghcr.io/prep-cook/cooker:<version>'
+docker pull "$image"
+```
+
 The image runs as uid and gid 10001, uses `/data` as its working directory and starts `cooker` with no default arguments. It serves port 8317 by default. Without `--config`, a first start imports `./config.yaml` (`/data/config.yaml`) when it exists, and the database is `cooker.db` beside it (`/data/cooker.db`).
+
+Create the data directory once, then start the container and check it:
 
 ```sh
 mkdir -m 700 -p data data/observations
 sudo chown -R 10001:10001 data            # the container runs as uid and gid 10001
-docker run -d --name cooker -p 127.0.0.1:8317:8317 -v "$PWD/data:/data" --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' cooker:local
+docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 -v "$PWD/data:/data" --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' "$image"
+curl --retry 10 --retry-all-errors http://127.0.0.1:8317/healthz
 ```
 
-After a stop signal, cooker gives the responses in progress up to 30 seconds, then cuts them and saves the usage reported so far. Docker kills a container after 10 seconds by default, so set its stop timeout to 40 seconds or more: `docker stop -t 40 cooker`, or `stop_grace_period: 40s` in a Compose file.
+After a stop signal, cooker gives the responses in progress up to 30 seconds, then cuts them and saves the usage reported so far. Docker kills a container after 10 seconds by default, so `--stop-timeout 40` in the command above makes `docker stop` wait up to 40 seconds. In a Compose file, set `stop_grace_period: 40s`.
 
 On a fresh volume, the first start creates `/data/cooker.db` from `/data/config.yaml` when that file exists, and otherwise from the defaults. A configuration without `server.port` listens on 8317. The image sets `CK_LISTEN_ALL=1`, so the server listens on every interface of the container even without a client key, and logs a warning then; `-p 127.0.0.1:8317:8317` keeps other machines out. Later starts use `/data/cooker.db` and ignore changes to the YAML. To set client keys before the first start, add a file like this to `data/`:
 
@@ -51,6 +64,31 @@ docker exec -it cooker cooker --management-base-url http://127.0.0.1:8317 --code
 ```
 
 The running server owns `/data/cooker.db`, so the sign-in uses its management API and prompts for the management key; `--db /data/cooker.db` alone would be refused as `already owned`.
+
+### Update and remove
+
+Update: first set `image` to the new version and pull it, or update the checkout and build again. Then stop cooker and back up the data. The commands stop at the first failure. If one fails, follow [Back up and restore](BACKUP-RESTORE.md#take-a-cold-backup) before you go on.
+
+```sh
+docker kill --signal=TERM cooker &&
+[ "$(docker wait cooker)" = 0 ] &&
+backup="backup-$(date +%Y%m%d-%H%M%S)" &&
+mkdir -m 700 "$backup" &&
+sudo cp -p data/cooker.db "$backup/" &&
+docker rm cooker
+```
+
+Start the new version on the same `data` directory with the `docker run` command of the installation, and check `/healthz` again. Keep the old version number with the backup: a new version can [refuse an older database](BACKUP-RESTORE.md#backups-from-a-build-with-another-database-schema).
+
+Remove: these commands show the folder mounted at `/data`, then remove the container. Your data stays.
+
+```sh
+docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' cooker
+docker stop cooker
+docker rm cooker
+```
+
+To delete the data too, run `sudo rm -rf` on the folder that `docker inspect` showed, written as its full path. This deletes your accounts, keys and settings for good. Backups you made stay where you put them.
 
 ### Request observations
 
