@@ -4,10 +4,9 @@
 //! This module holds the sessions and the rules for their cookie; the operations on
 //! `/admin/v0/session` are in [`super::v0`].
 //!
-//! The browser returns the cookie only below its `Path`, which the sign-in request gives. The
-//! dashboard calls `/admin/v0` and `/v8/management`, and the narrowest path above both of them
-//! is the directory it is served from: `/`, or `/router/` behind that prefix. Once
-//! `/v8/management` is gone, `/router/admin/v0` is enough.
+//! The browser returns the cookie only below its `Path`: `/admin/v0` under the directory the
+//! dashboard is served from, which the sign-in request gives, so `/router/admin/v0` behind the
+//! prefix `/router/`. Every route that reads the cookie is there; `GET /admin` reads none.
 //!
 //! The cookie holds a random id; the record (absolute expiry on the monotonic clock, scope)
 //! stays on the server. Records live in memory only: a restart signs every dashboard out, and
@@ -44,6 +43,8 @@ use sha2::{Digest, Sha256};
 pub(crate) const COOKIE: &str = "cooker_session";
 pub(super) const SHORT: Duration = Duration::from_secs(7 * 24 * 3600);
 pub(super) const LONG: Duration = Duration::from_secs(30 * 24 * 3600);
+/// Above every route that reads a cookie.
+pub(super) const API: &str = "/admin/v0";
 const PATH_LIMIT: usize = 256;
 pub(crate) const EXPIRED: &str = "invalid or expired session";
 pub(crate) const CROSS_SITE: &str = "cross-site request refused";
@@ -292,11 +293,12 @@ pub(super) fn https(req: &axum::http::request::Parts, trusted_proxy: bool) -> bo
             && forwarded(&req.headers, "X-Forwarded-Proto").is_some_and(|p| p.eq_ignore_ascii_case("https"))
 }
 
-/// A cookie path the dashboard sent: its base path, absolute, printable ASCII without `;`.
-pub(super) fn cookie_path(path: Option<String>) -> Option<String> {
-    let path = path.unwrap_or_else(|| "/".into());
-    (path.starts_with('/') && path.len() <= PATH_LIMIT && path.bytes().all(|b| b.is_ascii_graphic() && b != b';'))
-        .then_some(path)
+/// The path of a cookie for the dashboard served from `base`, `/` when it named none; none for a
+/// `base` that is not absolute, printable ASCII without `;`.
+pub(super) fn cookie_path(base: Option<&str>) -> Option<String> {
+    let base = base.unwrap_or("/");
+    (base.starts_with('/') && base.len() <= PATH_LIMIT && base.bytes().all(|b| b.is_ascii_graphic() && b != b';'))
+        .then(|| format!("{}{API}", base.strip_suffix('/').unwrap_or(base)))
 }
 
 pub(super) fn set_cookie(value: &str, path: &str, max_age: Duration, secure: bool) -> HeaderValue {
@@ -482,11 +484,17 @@ mod tests {
 
     #[test]
     fn cookie_paths_are_absolute_and_cannot_add_attributes() {
-        assert_eq!(cookie_path(None).as_deref(), Some("/"));
-        assert_eq!(cookie_path(Some("/router/".into())).as_deref(), Some("/router/"));
-        for bad in ["router/", "/a; Domain=evil.example", "/a b", "/\u{e9}", ""] {
-            assert_eq!(cookie_path(Some(bad.into())), None, "{bad}");
+        for (base, path) in [
+            (None, "/admin/v0"),
+            (Some("/"), "/admin/v0"),
+            (Some("/router/"), "/router/admin/v0"),
+            (Some("/router"), "/router/admin/v0"),
+        ] {
+            assert_eq!(cookie_path(base).as_deref(), Some(path), "{base:?}");
         }
-        assert_eq!(cookie_path(Some(format!("/{}", "a".repeat(PATH_LIMIT)))), None);
+        for bad in ["router/", "/a; Domain=evil.example", "/a b", "/\u{e9}", ""] {
+            assert_eq!(cookie_path(Some(bad)), None, "{bad}");
+        }
+        assert_eq!(cookie_path(Some(&format!("/{}", "a".repeat(PATH_LIMIT)))), None);
     }
 }

@@ -335,16 +335,12 @@ async fn five_failed_sign_ins_ban_the_key_and_the_live_cookie() {
 }
 
 #[tokio::test]
-async fn unknown_and_removed_routes_stay_guarded_and_the_open_callback_is_bounded() {
+async fn unknown_routes_are_not_found_and_the_open_callback_is_bounded() {
     let service = Service::start(None, "").await;
-    let bearer = format!("Bearer {KEY}");
-    let key = [("authorization", bearer.as_str())];
     let client = [("authorization", "Bearer fake-client")];
-    let cases: [(Method, &str, Headers, u16); 7] = [
-        (Method::HEAD, "/v0/management/nothing", &[], 401),
-        (Method::HEAD, "/v0/management/nothing", &key, 404),
-        (Method::GET, "/v8/management/plugins", &key, 404),
-        (Method::POST, "/v8/management/plugins/store/demo/install", &key, 404),
+    let cases: [(Method, &str, Headers, u16); 5] = [
+        (Method::GET, "/nothing", &[], 404),
+        (Method::HEAD, "/admin/v0/nothing", &[], 404),
         (Method::GET, "/v1/models", &[], 401),
         (Method::HEAD, "/v1/models", &client, 404),
         (Method::HEAD, "/healthz", &[], 200),

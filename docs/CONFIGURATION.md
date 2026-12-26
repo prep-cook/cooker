@@ -83,7 +83,7 @@ Every error from `/admin/v0` has one format:
 
 `request_id` is the id of the request in the access log. Every `/admin/v0` answer, successful or not, sends it in the `X-Request-Id` header.
 
-A path or method that no route answers returns `404` with `unknown_route`. A request that the HTTP server cannot parse, and a connection lost to a server fault, get no answer in this format. `/v8/management` and `/v0/management` answer `{"error": ...}`, some with a `message`.
+A path or method that no route answers returns `404` with `unknown_route`. A request that the HTTP server cannot parse, and a connection lost to a server fault, get no answer in this format.
 
 ### Text that is refused
 

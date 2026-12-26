@@ -63,8 +63,8 @@ fn logged() -> (Log, tracing::subscriber::DefaultGuard) {
     (log, tracing::subscriber::set_default(subscriber))
 }
 
-/// A whole sign-in by each callback, refused callbacks and calls of the old addresses leave no
-/// code, state, client id or token in a log line or in a request record.
+/// A whole sign-in by each callback and refused callbacks leave no code, state, client id or
+/// token in a log line or in a request record.
 #[tokio::test]
 async fn no_secret_of_a_sign_in_reaches_a_log_or_a_request_record() {
     // This thread runs the server, the logins and the provider.
@@ -106,17 +106,15 @@ async fn no_secret_of_a_sign_in_reaches_a_log_or_a_request_record() {
         let ended = server.ended(&started.path).await;
         assert_eq!(ended["status"], "completed", "{way}: {ended}");
         assert!(!ended.to_string().contains(&started.state), "{way}: {ended}");
-        for path in [
-            CALLBACK,
-            "/v8/management/oauth/callback",
-            "/v0/management/oauth-callback",
-        ] {
-            let status = server.open(Method::GET, &format!("{path}?{query}"), "").await.0;
-            assert!(matches!(status, 401 | 404), "{path}: {status}");
-        }
+        // The state is spent.
+        let again = format!("{CALLBACK}?{query}");
+        assert_eq!(server.open(Method::GET, &again, "").await.0, 404);
         // A bare value with its padding, which a masked query would show as a name.
         let bare = format!("{CALLBACK}?planted-code==&{}==", started.state);
         assert_eq!(server.open(Method::GET, &bare, "").await.0, 400);
+        // A callback address without a route.
+        let unrouted = format!("/nobody/callback?{query}");
+        assert_eq!(server.open(Method::GET, &unrouted, "").await.0, 404);
         // Not a parameter of these: refused, and still not repeated.
         let odd = format!("{}?{query}", started.path);
         assert_eq!(server.keyed(Method::GET, &odd, "").await.0, 400);

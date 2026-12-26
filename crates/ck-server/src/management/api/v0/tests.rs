@@ -434,7 +434,7 @@ async fn unrouted_v0_paths_and_the_old_forms_are_not_found() {
         (Method::DELETE, VERSION),
         (Method::GET, "/admin/v0"),
         (Method::GET, "/admin/v0/nothing"),
-        // The moved route has no other spelling under either admin prefix.
+        // The route has no other spelling.
         (Method::GET, "/admin/v0/latest-version"),
     ] {
         server.refused(method, path, None, 404, "unknown_route", detail).await;
@@ -442,14 +442,13 @@ async fn unrouted_v0_paths_and_the_old_forms_are_not_found() {
     let (status, headers, body) = server.call(Method::HEAD, VERSION, Some(KEY)).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert!(!headers.contains_key(header::ALLOW));
-    for path in [
-        "/admin/v1/server/latest-version",
-        "/v8/management/server/latest-version",
-        "/v0/management/latest-version",
-    ] {
-        let (status, headers, body) = server.call(Method::GET, path, Some(KEY)).await;
+    // Outside `/admin` a path without a route is no management path: the key is not asked for.
+    for path in ["/v8/management/server/latest-version", "/v0/management/latest-version"] {
+        let (status, headers, body) = server.call(Method::GET, path, None).await;
         assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, ""), "{path}");
         assert!(!headers.contains_key("x-request-id"), "{path}");
+        let (_, headers, _) = server.call(Method::OPTIONS, path, None).await;
+        assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_HEADERS], "*", "{path}");
     }
     let (status, headers, _) = server.call(Method::OPTIONS, VERSION, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);

@@ -1,16 +1,15 @@
-//! Management API: `/admin/v0` ([`v0`]) with the error format of `/admin` ([`admin`]) and the
-//! v8 routes for sign-ins (plus the few v0 spellings the dashboard
-//! predates).
+//! Management API: `/admin/v0` ([`v0`]) with the error format of `/admin` ([`admin`]), and the
+//! dashboard's files.
 //!
-//! Routing follows gin: an unknown path or an unregistered method on a known path is a
-//! bare 404 that never reaches authentication. Access rules live in [`access`].
+//! An unknown path or an unregistered method on a known path is a 404 that never reaches
+//! authentication. Access rules live in [`access`].
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, OriginalUri, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any, get};
 use axum::{Router, middleware};
@@ -337,38 +336,21 @@ fn error(code: u16, message: &str) -> Response {
     json_error(StatusCode::from_u16(code).unwrap(), message)
 }
 
-/// Wraps one method handler in the management guard; methods without a handler fall
-/// through to [`no_route`] like gin's NoRoute.
-macro_rules! guarded {
-    ($state:expr, $handler:expr) => {
-        $handler.layer(middleware::from_fn_with_state($state.clone(), access::guard))
-    };
-}
-
-/// gin answers HEAD and unregistered methods on a known path with NoRoute (no `Allow`
-/// header; starting from `any` keeps axum from adding one).
+/// HEAD and unregistered methods on a known path are answered as an unknown path, without an
+/// `Allow` header; starting from `any` keeps axum from adding one.
 fn methods() -> MethodRouter<Arc<Management>> {
     // An explicit HEAD keeps axum from answering HEAD with the GET handler.
     any(no_route).head(no_route)
 }
 
-/// gin's NoRoute: a 404, behind the management guard for `/v0/management` paths so a
-/// caller without a key cannot tell existing routes from missing ones.
-async fn no_route(State(state): State<Arc<Management>>, req: axum::extract::Request) -> Response {
-    use tower::ServiceExt as _;
-    // gin matches NoRoute prefixes on the decoded path.
-    let path = crate::http::percent_decode(req.uri().path());
-    // Not Go's: only the path as sent, as the router matched it.
-    if crate::observability::api::is_admin_path(req.uri().path()) {
-        return admin::unknown_route();
-    }
-    if path != "/v0/management" && !path.starts_with("/v0/management/") {
-        return access::not_found();
-    }
-    let guarded: MethodRouter<(), std::convert::Infallible> = guarded!(state, any(|| async { access::not_found() }));
-    match guarded.oneshot(req).await {
-        Ok(response) => response,
-        Err(never) => match never {},
+/// The 404 of a path or method without a route: `/admin` in its own error format, any other
+/// with an empty body.
+async fn no_route(uri: Uri) -> Response {
+    // The path as sent, as the router matched it.
+    if crate::observability::api::is_admin_path(uri.path()) {
+        admin::unknown_route()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
     }
 }
 

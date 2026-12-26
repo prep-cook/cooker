@@ -1,5 +1,5 @@
-//! Quota and probes: their contract cases, how a credential is named in a path, and the
-//! old routes that are gone. Loopback only.
+//! Quota and probes: their contract cases, and how a credential is named in a path. Loopback
+//! only.
 
 use std::path::Path;
 
@@ -197,19 +197,4 @@ async fn a_fraction_past_the_number_range_is_zero() {
         json!(0.0),
         "{quota}"
     );
-}
-
-#[tokio::test]
-async fn the_old_quota_and_probe_routes_are_gone() {
-    let server = quota_server().await;
-    for path in [
-        "/v8/management/requests/api-call",
-        "/v0/management/api-call",
-        "/v0/management/quota/fetch",
-    ] {
-        for method in [Method::GET, Method::POST] {
-            let (status, _, body) = server.call(method.clone(), path, Some(KEY)).await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {body}");
-        }
-    }
 }

@@ -76,10 +76,8 @@ async fn every_v0_answer_names_the_version() {
             "{path}"
         );
     }
-    for path in ["/v8/management/nothing", "/v0/management/config"] {
-        let (_, headers, _) = call(&on.app, Method::GET, path, Some(KEY), &[]).await;
-        assert_eq!(named(&headers), Vec::<&str>::new(), "{path}");
-    }
+    let (_, headers, _) = call(&on.app, Method::GET, "/nothing", Some(KEY), &[]).await;
+    assert_eq!(named(&headers), Vec::<&str>::new());
 
     let unset = server("");
     let (status, headers, _) = call(&unset.app, Method::GET, LATEST, None, &[]).await;
@@ -137,10 +135,7 @@ async fn another_version_or_several_are_refused_with_406() {
         assert_eq!(body["errors"][0]["code"], "update_check_disabled", "{body}");
     }
     // Outside `/admin/v0` the header means nothing.
-    for (path, served) in [
-        ("/admin", StatusCode::OK),
-        ("/v8/management/nothing", StatusCode::NOT_FOUND),
-    ] {
+    for (path, served) in [("/admin", StatusCode::OK), ("/nothing", StatusCode::NOT_FOUND)] {
         let (status, _, body) = call(&on.app, Method::GET, path, Some(KEY), &[OTHER]).await;
         assert_eq!(status, served, "{path} {body}");
     }

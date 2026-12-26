@@ -89,6 +89,7 @@ pub(crate) struct SignIn {
     remember: bool,
     /// `Path` of the cookie: the directory the dashboard is served from, such as `/router/`.
     /// Absolute, at most 256 visible ASCII characters, without `;`. `/` when left out.
+    // The cookie itself goes to `/admin/v0` below it: [`cookies::cookie_path`].
     path: Option<String>,
 }
 
@@ -96,7 +97,7 @@ impl SignIn {
     /// The lifetime of the session and the path of its cookie; none for a path no cookie can have.
     pub(super) fn terms(self) -> Option<(Duration, String)> {
         let lifetime = if self.remember { cookies::LONG } else { cookies::SHORT };
-        Some((lifetime, cookies::cookie_path(self.path)?))
+        Some((lifetime, cookies::cookie_path(self.path.as_deref())?))
     }
 }
 
@@ -212,7 +213,7 @@ pub(super) async fn revoke(State(state): State<Arc<Management>>, req: Request) -
     if let Some(refused) = not_the_dashboard(&state.rt.config(), &parts, &from) {
         return answer(denied(&state, StatusCode::FORBIDDEN, refused));
     }
-    let path = end(&state, &parts).unwrap_or_else(|| "/".into());
+    let path = end(&state, &parts).unwrap_or_else(|| cookies::API.into());
     let secure = cookies::https(&parts, from.trusted_proxy);
     signed(cookies::set_cookie("", &path, Duration::ZERO, secure))
 }

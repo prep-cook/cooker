@@ -214,39 +214,6 @@ fn pasted(state: &str, rest: &str) -> String {
 }
 
 #[tokio::test]
-async fn the_old_sign_in_routes_answer_404() {
-    let server = offline();
-    for prefix in ["/admin/v1", "/v8/management", "/v0/management"] {
-        for (method, path) in [
-            (Method::GET, "oauth/auth-url?provider=codex"),
-            (Method::GET, "oauth/status?state=s"),
-            (Method::DELETE, "oauth/session?state=s"),
-            (Method::GET, "oauth/callback?state=s&code=c"),
-            (Method::POST, "oauth/callback"),
-            (Method::POST, "oauth/import?provider=vertex"),
-            (Method::POST, "oauth/siwc/bind"),
-            (Method::GET, "anthropic-auth-url"),
-            (Method::GET, "codex-auth-url"),
-            (Method::GET, "antigravity-auth-url"),
-            (Method::GET, "kimi-auth-url"),
-            (Method::GET, "kimi-ai-auth-url"),
-            (Method::GET, "meta-auth-url"),
-            (Method::GET, "xai-auth-url"),
-            (Method::GET, "devin-auth-url"),
-            (Method::GET, "get-auth-status?state=s"),
-            (Method::DELETE, "oauth-session?state=s"),
-            (Method::GET, "oauth-callback?state=s&code=c"),
-            (Method::POST, "oauth-callback"),
-            (Method::POST, "vertex/import"),
-        ] {
-            let old = format!("{prefix}/{path}");
-            let (status, body) = server.keyed(method.clone(), &old, "{}").await;
-            assert_eq!(status, 404, "{method} {old}: {body}");
-        }
-    }
-}
-
-#[tokio::test]
 async fn a_sign_in_goes_from_its_start_to_its_end() {
     let server = offline();
     let started = server.start("CLAUDE").await;

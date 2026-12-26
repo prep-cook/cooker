@@ -566,6 +566,6 @@ mod tests {
             assert_eq!(admin["errors"][0]["code"], "body_too_large", "{admin}");
             assert_eq!(admin["errors"][0]["status"], 413, "{admin}");
         }
-        assert_eq!(refused("/v8/management/config").await.1["error"], MESSAGE);
+        assert_eq!(refused("/management.html").await.1["error"], MESSAGE);
     }
 }

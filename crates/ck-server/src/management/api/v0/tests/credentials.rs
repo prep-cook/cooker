@@ -63,38 +63,6 @@ async fn send(
     (status, headers, serde_json::from_slice(&body).unwrap_or_default())
 }
 
-#[tokio::test]
-async fn the_old_routes_are_gone() {
-    let served = seeded(KEY);
-    let mut old = vec![
-        ("POST", "/v8/management/routing/cooldown/reset".to_owned()),
-        ("POST", "/v0/management/reset-quota".to_owned()),
-        ("GET", "/v8/management/routing/model-definitions/kimi".to_owned()),
-        ("GET", "/v0/management/model-definitions/kimi".to_owned()),
-    ];
-    for base in ["/v8/management/credentials", "/v0/management/auth-files"] {
-        for (method, path) in [
-            ("GET", ""),
-            ("POST", "?name=new.json"),
-            ("DELETE", "?name=a.json"),
-            ("DELETE", "?all=true"),
-            ("GET", "/models?name=a.json"),
-            ("GET", "/download?name=a.json"),
-            ("PATCH", "/status"),
-            ("PATCH", "/fields"),
-            ("POST", "/refresh?all=true"),
-        ] {
-            old.push((method, format!("{base}{path}")));
-        }
-    }
-    for (method, path) in old {
-        let body = r#"{"name":"a.json","disabled":true}"#;
-        let (status, _, _) = send(&served, (method, &path), &[], body).await;
-        assert_eq!(status, 404, "{method} {path}");
-    }
-    assert_eq!(stored(&served), [Some(A.into()), Some(B.into())]);
-}
-
 /// A write without its precondition, with a malformed one or with a stale one is refused, and
 /// no document, record or name is changed. A batch is refused as a whole.
 #[tokio::test]

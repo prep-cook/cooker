@@ -40,7 +40,7 @@ A request's finalizer holds the attempt's guards until the producer ends and usa
 - cooker is a full rewrite and keeps no backward compatibility: config keys, database schema, CLI flags, environment variables, routes, response shapes, file paths, crate names and log targets change whenever a better design needs it. The ruling is in `REQUIREMENTS.md`, "Exceptions".
 - Change every caller in the same PR: the pinned dashboard (OpenAPI drift, below), TUI, tests, docs, scripts and installers. Leave no fallback, alias or shim for the old form.
 - Existing import features, such as first import of a CLIProxyAPI YAML config, stay only while they are useful and carry no compatibility guarantee.
-- Remove a replaced management route in the same PR as its replacement. The Go-era `/v0/management` and `/v8/management` families are removed as their areas migrate; they are not versions of the new `/admin/v0` API. Prove removal against the actual router, including fallback paths. Follow the root caller-migration rule.
+- Remove a replaced management route in the same PR as its replacement. Every management operation is under `/admin/v0`, beside `GET /admin`; no other family has a route or a special answer. Prove removal against the actual router, including fallback paths. Follow the root caller-migration rule.
 
 ### Logging
 
