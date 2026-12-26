@@ -15,10 +15,6 @@ use crate::management::api as management;
 
 const BUILT: &str = env!("CK_DASHBOARD_BUILT");
 
-/// The calls the dashboard makes beside its page without a management key. Its other paths are
-/// under `/v8/management`, except those that start with `/admin/` (`url` in lib/api/client.ts).
-const BESIDE_THE_PAGE: [&str; 2] = ["/healthz", "/v1/models"];
-
 async fn get(app: &Router, uri: &str) -> (StatusCode, String) {
     let request = Request::get(uri).body(Body::empty()).unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
@@ -86,9 +82,7 @@ async fn the_server_has_every_route_the_dashboard_calls() {
     let unknown =
         ["", "/admin/v0", "/admin/v1"].map(|under| ("GET".to_owned(), format!("{under}/dashboard-unregistered")));
     for (method, path) in calls.into_iter().chain(unknown.clone()) {
-        let beside = path.starts_with("/admin/") || BESIDE_THE_PAGE.contains(&path.as_str());
-        let prefix = if beside { "" } else { "/v8/management" };
-        let uri = format!("{prefix}{}", parameter.replace_all(&path, "x"));
+        let uri = parameter.replace_all(&path, "x").into_owned();
         let request = Request::builder().method(method.as_str()).uri(uri);
         // Without a key a route answers 401, and a path or method without one 404.
         let response = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
