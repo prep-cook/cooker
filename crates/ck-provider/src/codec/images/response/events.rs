@@ -84,7 +84,7 @@ impl State {
         let root = doc.root();
         let kind = if matches!(doc.node(root)?.value, Value::Object) {
             if present(&doc, root, "error")?.is_some() {
-                return Err(Error::Schema);
+                return self.failed(owner, &doc);
             }
             match doc.member(root, "type")? {
                 Some(kind) => Some(kind),
@@ -373,7 +373,7 @@ impl State {
         } else if is("response.completed")? {
             self.codex_completed(owner, &doc, sse)
         } else if is("response.failed")? || is("response.incomplete")? || is("error")? {
-            Err(Error::Schema)
+            self.failed(owner, &doc)
         } else if doc.string_is(kind, "response.in_progress")?
             || doc.string_is(kind, "response.queued")?
             || doc.string_is(kind, "response.output_item.added")?
@@ -389,11 +389,20 @@ impl State {
         }
     }
 
-    fn codex_completed(&mut self, owner: &mut Writer, doc: &Document, sse: Option<Sse<'_>>) -> Result<()> {
-        let root = doc.root();
-        let response = doc.required(root, "response")?;
-        let created = present(doc, response, "created_at")?.map(|node| (doc, node));
-        self.start(owner, created, None)?;
+    /// The failure an event reports. The tokens a Codex response used until then were spent, so
+    /// its usage is published first.
+    fn failed(&mut self, owner: &mut Writer, doc: &Document) -> Result<()> {
+        if self.wire == Wire::Codex {
+            let root = doc.root();
+            let response = present(doc, root, "response")?.unwrap_or(root);
+            self.start(owner, None, None)?;
+            self.codex_usage(owner, doc, response)?;
+        }
+        Err(Error::Schema)
+    }
+
+    /// The usage a Codex response reports: the model's, and the image tool's apart from it.
+    fn codex_usage(&mut self, owner: &mut Writer, doc: &Document, response: usize) -> Result<()> {
         if let Some(usage) = present(doc, response, "usage")? {
             self.usage(owner, doc, usage)?;
         }
@@ -403,6 +412,15 @@ impl State {
             let model = tool_model(doc, response)?;
             self.tool_usage(owner, doc, usage, model)?;
         }
+        Ok(())
+    }
+
+    fn codex_completed(&mut self, owner: &mut Writer, doc: &Document, sse: Option<Sse<'_>>) -> Result<()> {
+        let root = doc.root();
+        let response = doc.required(root, "response")?;
+        let created = present(doc, response, "created_at")?.map(|node| (doc, node));
+        self.start(owner, created, None)?;
+        self.codex_usage(owner, doc, response)?;
         let calls = std::mem::replace(&mut self.calls, Table::new(owner)?);
         if !calls.is_empty() {
             for (call, provenance) in calls.iter() {

@@ -261,3 +261,46 @@ fn image_response_ingress_refuses_foreign_writers_and_unsupported_framings() {
     ));
     assert!(matches!(ingress.advance(&mut mapped.writer, b"{"), Err(Error::Closed)));
 }
+
+#[test]
+fn a_failed_codex_image_publishes_both_reports_before_its_error() {
+    let response = json!({"tools":[{"type":"image_generation","model":"gpt-image-2"}],
+        "usage":{"input_tokens":5,"output_tokens":6,"total_tokens":11},"tool_usage":{"image_gen":USAGE()}});
+    let mut top_level = response.clone();
+    top_level["type"] = json!("error");
+    top_level["error"] = json!({"message":"m"});
+    let finished = json!({"type":"response.output_item.done","item":{"type":"image_generation_call","result":"AAEC"}});
+    for last in [
+        json!({"type":"response.failed","response":response}),
+        json!({"type":"response.incomplete","response":response}),
+        json!({"type":"error","response":response}),
+        top_level,
+    ] {
+        for events in [vec![last.clone()], vec![finished.clone(), last.clone()]] {
+            let result = run(
+                Wire::Codex,
+                BodyMode::Streaming,
+                &sse(&events),
+                7,
+                Format::GenerationEvents,
+                Delivery::Base64,
+            );
+            assert!(result.ingress.is_err() && result.egress.is_err(), "{last}");
+            assert!(result.client.is_empty(), "{last}");
+            let records = records(&result.canonical);
+            let names: Vec<_> = records.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(
+                names[names.len() - 3..],
+                ["x_ck.usage", "x_ck.usage", "x_ck.error"],
+                "{last}"
+            );
+            let [.., (_, model), (_, tool), _] = &records[..] else {
+                unreachable!()
+            };
+            assert!(model.get("scope").is_none(), "{last}");
+            assert_eq!(model["usage"]["total_tokens"], 11, "{last}");
+            assert_eq!(tool["scope"], "tool:gpt-image-2", "{last}");
+            assert_eq!(tool["usage"]["total_tokens"], USAGE()["total_tokens"], "{last}");
+        }
+    }
+}

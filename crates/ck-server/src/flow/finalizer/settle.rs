@@ -5,6 +5,26 @@ use std::sync::PoisonError;
 use super::*;
 use crate::observability::usage_record::{AttemptReport, SessionFacts};
 
+/// The token counts of one report.
+fn counts(report: &usage_snapshot::CanonicalUsage) -> Usage {
+    Usage {
+        total: report.total_tokens,
+        input: report.input_tokens,
+        output: report.output_tokens,
+    }
+}
+
+/// Two reports as one: each one's own total, or its input and output without one, is added.
+fn add(a: Usage, b: Usage) -> Usage {
+    let sum = |a: Option<u64>, b: Option<u64>| a.into_iter().chain(b).reduce(u64::saturating_add);
+    let total = |usage: Usage| usage.total.or_else(|| sum(usage.input, usage.output));
+    Usage {
+        total: sum(total(a), total(b)),
+        input: sum(a.input, b.input),
+        output: sum(a.output, b.output),
+    }
+}
+
 impl Progress<'_> {
     /// Puts the counts the upstream itself last reported, where the executor noted them, in place
     /// of those a cut attempt published: a translator may hold counts back until its answer ends,
@@ -67,22 +87,22 @@ impl Finalizer {
         }
     }
 
-    /// The usage to debit, and the scope it was reported under.
+    /// The usage to debit, and the scope it was reported under when that is a job's. An attempt
+    /// is debited once, for its own report and those of the tools it ran.
     pub(super) fn debit<'u>(&self, usage: &'u usage_snapshot::Usage) -> (Option<&'u str>, Option<Usage>) {
-        let snapshot = match self.call.protocol {
+        match self.call.protocol {
             // These codecs publish the one claimed job report under its own scope.
             Protocol::Video(_) | Protocol::ImagePoll => usage
                 .scoped()
-                .find_map(|(scope, report)| scope.starts_with("job:").then_some((Some(scope), report))),
-            protocol if protocol.operation() == Operation::CountTokens => None,
-            _ => usage.attempt().map(|report| (None, report)),
-        };
-        let debit = snapshot.map(|(_, usage)| Usage {
-            total: usage.total_tokens,
-            input: usage.input_tokens,
-            output: usage.output_tokens,
-        });
-        (snapshot.and_then(|(scope, _)| scope), debit)
+                .find(|(scope, _)| scope.starts_with("job:"))
+                .map_or((None, None), |(scope, report)| (Some(scope), Some(counts(report)))),
+            protocol if protocol.operation() == Operation::CountTokens => (None, None),
+            _ => {
+                let tools = usage.scoped().filter(|(scope, _)| scope.starts_with("tool:"));
+                let reports = usage.attempt().into_iter().chain(tools.map(|(_, report)| report));
+                (None, reports.map(counts).reduce(add))
+            }
+        }
     }
 
     pub(super) fn usage_report<'r>(

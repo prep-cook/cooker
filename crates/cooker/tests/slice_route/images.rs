@@ -368,3 +368,186 @@ fn deferred_image_first_report_claims_the_named_usage_and_only_token_debit() {
         assert_eq!(s.remaining(), 100 - total.unwrap_or_default());
     }
 }
+
+/// A client key with a limit of 10,000 tokens and one Codex account. A Codex model under an
+/// xAI image name is served by the `image_generation` tool, not by an Images endpoint.
+fn tool_service(mock: &Mock, keys: &str) -> Service {
+    let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
+        format!(
+            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGER}}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\napi-keys:\n  codex:\n    - name: codex-1\n      base-url: {}\n      models: [{{name: gpt-5.5, alias: {XAI}}}]\n      keys: [{keys}]\n",
+            mock.base_url()
+        )
+    });
+    service.limit(CLIENT_KEY, 10_000);
+    service.start();
+    service
+}
+
+/// A Codex response of the image tool: 11 tokens of the model and 1,106 of the tool.
+fn tool_response(status: &str) -> serde_json::Value {
+    json!({"created_at":5,"status":status,"tools":[{"type":"image_generation","model":"gpt-image-2"}],
+        "usage":{"input_tokens":5,"output_tokens":6,"total_tokens":11},
+        "tool_usage":{"image_gen":{"input_tokens":50,"output_tokens":1056,"total_tokens":1106}}})
+}
+
+/// The tool's events up to a finished image, then `last`.
+fn tool_events(last: &serde_json::Value) -> Reply {
+    Reply::Sse {
+        events: vec![
+            json!({"type":"response.created","response":{"created_at":5}}).to_string(),
+            json!({"type":"response.output_item.done","item":{"type":"image_generation_call","status":"completed","result":"AAEC"}})
+                .to_string(),
+            last.to_string(),
+        ],
+        hold_before: None,
+        truncate: false,
+    }
+}
+
+fn tool_completed() -> Reply {
+    tool_events(&json!({"type":"response.completed","response":tool_response("completed")}))
+}
+
+fn draw(service: &Service) -> Response {
+    let body = json!({"model":XAI,"prompt":"a cat"}).to_string();
+    http::post_to(service.port, PATH, Some(CLIENT_KEY), &[], &body)
+}
+
+/// The scope and total of every usage record, sorted.
+fn record_totals(service: &Service) -> Vec<(String, Option<u64>)> {
+    let path = "/admin/v0/usage/queue/drain?count=20";
+    let queue = http::post_to(service.port, path, Some(MANAGER), &[], "");
+    assert_eq!(queue.status, 200, "{}", queue.body);
+    let mut rows: Vec<_> = queue.json()["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let scope = row["usage_scope"].as_str().unwrap_or_default();
+            (scope.to_owned(), row["tokens"]["total_tokens"].as_u64())
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+fn model_and_tool() -> Vec<(String, Option<u64>)> {
+    vec![(String::new(), Some(11)), ("tool:gpt-image-2".to_owned(), Some(1106))]
+}
+
+#[test]
+fn an_image_tool_request_is_charged_once_for_the_model_and_the_tool() {
+    let mock = Mock::start(vec![tool_completed()]);
+    let mut service = tool_service(&mock, "{api-key: sk-fixture-1}");
+    let reply = draw(&service);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["data"][0]["b64_json"], "AAEC");
+    let seen = mock.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/v1/responses");
+    assert_eq!(record_totals(&service), model_and_tool());
+    let lines = attempts(&service, 1);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(number(&lines[0], "charged"), 1117);
+    assert!(service.terminate().success());
+    assert_eq!(service.remaining(), 10_000 - 1117);
+}
+
+#[test]
+fn an_image_tool_report_without_a_total_counts_its_input_and_output() {
+    let mut response = tool_response("completed");
+    response["tool_usage"]["image_gen"] = json!({"input_tokens":50,"output_tokens":1056});
+    let mock = Mock::start(vec![tool_events(
+        &json!({"type":"response.completed","response":response}),
+    )]);
+    let mut service = tool_service(&mock, "{api-key: sk-fixture-1}");
+    assert_eq!(draw(&service).status, 200);
+    assert_eq!(record_totals(&service), model_and_tool());
+    assert!(service.terminate().success());
+    assert_eq!(service.remaining(), 10_000 - 1117);
+}
+
+#[test]
+fn a_failed_image_that_reported_usage_is_charged_and_answers_as_before() {
+    let error = json!({"code":"server_error","message":"failed"});
+    let mut failed = tool_response("failed");
+    failed["error"] = error.clone();
+    let mut top_level = tool_response("failed");
+    top_level["type"] = json!("error");
+    top_level["error"] = error.clone();
+    for (reported, silent) in [
+        (
+            json!({"type":"response.failed","response":failed}),
+            json!({"type":"response.failed","response":{"status":"failed","error":error}}),
+        ),
+        (
+            json!({"type":"response.incomplete","response":tool_response("incomplete")}),
+            json!({"type":"response.incomplete","response":{"status":"incomplete"}}),
+        ),
+        (top_level, json!({"type":"error","error":error})),
+    ] {
+        let answer = |last: &serde_json::Value, rows: &[(String, Option<u64>)], charge: u64| {
+            let mock = Mock::start(vec![tool_events(last)]);
+            let mut service = tool_service(&mock, "{api-key: sk-fixture-1}");
+            let reply = draw(&service);
+            assert_eq!(mock.seen().len(), 1, "{last}");
+            assert_eq!(record_totals(&service), rows, "{last}");
+            assert!(service.terminate().success());
+            assert_eq!(service.remaining(), 10_000 - charge, "{last}");
+            (reply.status, reply.body)
+        };
+        let before = answer(&silent, &[(String::new(), None)], 0);
+        assert_eq!(before.0, 502, "{}", before.1);
+        assert_eq!(answer(&reported, &model_and_tool(), 1117), before);
+    }
+}
+
+#[test]
+fn an_image_attempt_after_a_failed_one_is_charged_on_its_own() {
+    let incomplete = json!({"type":"response.incomplete","response":tool_response("incomplete")});
+    let mock = Mock::start(vec![tool_events(&incomplete), tool_completed()]);
+    let mut service = tool_service(&mock, "{api-key: sk-fixture-1}, {api-key: sk-fixture-2}");
+    let reply = draw(&service);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(mock.seen().len(), 2);
+    let lines = attempts(&service, 2);
+    assert_eq!(charges(&lines), [1117, 1117], "{lines:?}");
+    assert!(service.terminate().success());
+    assert_eq!(service.remaining(), 10_000 - 2 * 1117);
+}
+
+/// The upstream of a limited key is read on after its client left.
+#[test]
+fn a_cancelled_image_request_is_charged_only_for_reported_usage() {
+    let nothing = json!({"type":"response.in_progress","response":{}});
+    let completed = json!({"type":"response.completed","response":tool_response("completed")});
+    for (last, charge) in [(nothing, 0), (completed, 1117)] {
+        let mut events = tool_events(&last);
+        let Reply::Sse { hold_before, .. } = &mut events else {
+            unreachable!()
+        };
+        *hold_before = Some(1);
+        let mock = Mock::start(vec![events]);
+        let mut service = tool_service(&mock, "{api-key: sk-fixture-1}");
+        let body = json!({"model":XAI,"prompt":"a cat"}).to_string();
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", service.port)).unwrap();
+        std::io::Write::write_all(
+            &mut client,
+            format!(
+                "POST {PATH} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {CLIENT_KEY}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        mock.wait_for_requests(1);
+        drop(client);
+        // The gateway sees the closed connection before the upstream goes on.
+        thread::sleep(Duration::from_millis(200));
+        mock.release();
+        let lines = attempts(&service, 1);
+        assert_eq!(charges(&lines), [charge], "{lines:?}");
+        assert!(service.terminate().success());
+        assert_eq!(service.remaining(), 10_000 - charge);
+    }
+}
