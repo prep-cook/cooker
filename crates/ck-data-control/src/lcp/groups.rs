@@ -44,16 +44,10 @@ impl Matcher {
     /// Go `addGroupLocked`: indexes the group, then evicts least recently used groups
     /// past the bounds. Returns the group's access generation.
     pub(super) fn add_group(&mut self, id: u64, mut group: Group) -> u64 {
-        if group.prefix_keys.is_empty() {
-            group.prefix_keys = rolling_prefix_keys(&group.fingerprints);
-        }
         let ns = self.namespaces.entry(group.namespace.clone()).or_default();
-        ns.groups.insert(group.key.clone(), id);
-        for prefix in &group.prefix_keys {
-            ns.prefixes
-                .entry(prefix.clone())
-                .or_default()
-                .insert(group.key.clone(), id);
+        ns.groups.insert(group.key, id);
+        for &prefix in &group.prefix_keys {
+            ns.prefixes.entry(prefix).or_default().insert(group.key, id);
         }
         if let Some(tail) = tail_key(group.tail_window()) {
             ns.tails.entry(tail).or_default().insert(id);

@@ -4,8 +4,8 @@
 //!
 //! The protocol extraction that builds the contract (canonical turns, fingerprints,
 //! `Prepared::new`, `environment_digest`, `Request::new`) lives in ck-provider's
-//! `session::lcp` and hashes with [`sha_hex`] and [`field`] from here, so the Go-compatible
-//! hash bytes have one implementation.
+//! `session::lcp` and hashes with [`sha_hex`], [`field`] and [`hex_digest`] from here, so the
+//! Go-compatible hash bytes have one implementation.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
@@ -15,23 +15,15 @@ use sha2::{Digest, Sha256};
 use ck_quota::upstream::canonical_model;
 
 pub const DEFAULT_MAX_TURNS: usize = 1024;
-// ponytail: Go's caps, which bound entries, not bytes. With session affinity on and four
-// interleaved agent sessions sending no session ID (counting allocator, 2026-10-06, MB of
-// 1,024 kB), 150-turn conversations at one request every 3 s held 57.7 MB of heap after
-// an hour and then 60.7 to 67.0 MB (the 1 h TTL), and 300-turn conversations at one
-// request a second held 82.2 MB from 40 minutes on, under these caps. Each turn binds a
-// new group, so prefix entries grow with the square of a conversation's length, and every
-// fingerprint and prefix key is a 64-character hex string. Keeping 32-byte digests would
-// cut that without moving the caps; lower caps would be a difference from Go.
-#[allow(dead_code, reason = "read by the matcher, which track S adds (slice-2-plan §2.1)")]
+// ponytail: Go's caps, which bound entries, not bytes. Each turn binds a new group that
+// keeps its own fingerprints and prefix keys, so the stored keys grow with the square of a
+// conversation's length. Sharing them between the groups of one trajectory would cut that
+// without moving the caps; lower caps would be a difference from Go.
 pub(crate) const DEFAULT_MAX_GROUPS: usize = 4096;
-#[allow(dead_code, reason = "read by the matcher, which track S adds (slice-2-plan §2.1)")]
 pub(crate) const DEFAULT_MAX_PREFIXES: usize = 262_144;
 pub const MAX_TURNS: usize = 4096;
-#[allow(dead_code, reason = "read by the matcher, which track S adds (slice-2-plan §2.1)")]
 pub(crate) const MIN_COMPACTION_OVERLAP: usize = 2;
 pub const PROBE_WINDOW: usize = 32;
-#[allow(dead_code, reason = "read by the matcher, which track S adds (slice-2-plan §2.1)")]
 pub(crate) const MAX_TAILS_PER_KEY: usize = 16;
 
 mod compaction;
@@ -79,7 +71,7 @@ pub struct Limits {
 }
 
 struct Group {
-    key: String,
+    key: PrefixKey,
     namespace: String,
     auth: String,
     session: String,
@@ -88,10 +80,10 @@ struct Group {
     fork: bool,
     compaction: bool,
     node_kind: String,
-    environment: String,
-    fingerprints: Vec<String>,
-    tails: Vec<String>,
-    prefix_keys: Vec<String>,
+    environment: Option<Fingerprint>,
+    fingerprints: Vec<Fingerprint>,
+    tails: Vec<Fingerprint>,
+    prefix_keys: Vec<PrefixKey>,
     expires: Instant,
     last_access: u64,
     lru: u64,
@@ -99,7 +91,7 @@ struct Group {
 
 impl Group {
     /// The tail window indexed for compaction (Go falls back to all fingerprints).
-    fn tail_window(&self) -> &[String] {
+    fn tail_window(&self) -> &[Fingerprint] {
         if self.tails.is_empty() {
             &self.fingerprints
         } else {
@@ -108,19 +100,35 @@ impl Group {
     }
 }
 
-fn tail_key(tails: &[String]) -> Option<String> {
-    let n = tails.len();
-    (n >= MIN_COMPACTION_OVERLAP).then(|| format!("{}\0{}", tails[n - 2], tails[n - 1]))
+/// The turns one call matches or binds, with the key of every prefix of them, so the chain
+/// is hashed once however far the call goes. Neither is ever empty.
+struct Trajectory<'p> {
+    fingerprints: &'p [Fingerprint],
+    keys: Vec<PrefixKey>,
+}
+
+impl Trajectory<'_> {
+    /// The key of the whole sequence.
+    fn sequence(&self) -> PrefixKey {
+        self.keys[self.keys.len() - 1]
+    }
+}
+
+/// The last two tail fingerprints, which compaction matching looks groups up by.
+type TailKey = [Fingerprint; MIN_COMPACTION_OVERLAP];
+
+fn tail_key(tails: &[Fingerprint]) -> Option<TailKey> {
+    tails.last_chunk().copied()
 }
 
 #[derive(Default)]
 struct Namespace {
     /// Sequence key to group.
-    groups: HashMap<String, u64>,
+    groups: HashMap<PrefixKey, u64>,
     /// Prefix key to the groups (by sequence key) whose trajectory has that prefix.
-    prefixes: HashMap<String, HashMap<String, u64>>,
+    prefixes: HashMap<PrefixKey, HashMap<PrefixKey, u64>>,
     /// The last two tail fingerprints to the groups ending with them.
-    tails: HashMap<String, BTreeSet<u64>>,
+    tails: HashMap<TailKey, BTreeSet<u64>>,
 }
 
 /// Go `MerklePrefixMatcher`: bounded (by groups and prefix entries, least recently used
@@ -191,22 +199,24 @@ impl Matcher {
 
     /// Go's public-method defaults for missing tails and environment, then
     /// `sanitizeFingerprints` (at most `max_turns` fingerprints).
-    fn context<'p>(&self, prepared: &'p Prepared) -> Option<(&'p [String], Vec<String>, String)> {
+    fn context<'p>(&self, prepared: &'p Prepared) -> Option<(Trajectory<'p>, Vec<Fingerprint>, Option<Fingerprint>)> {
         let tails = if prepared.tails.is_empty() {
             last_window(&prepared.fingerprints)
         } else {
             prepared.tails.clone()
         };
-        let environment = if prepared.environment.is_empty() {
-            fallback_environment(&prepared.fingerprints, prepared.min_prefix)
-        } else {
-            prepared.environment.clone()
-        };
+        let environment = prepared
+            .environment
+            .or_else(|| fallback_environment(&prepared.fingerprints, prepared.min_prefix));
         if !prepared.usable() {
             return None;
         }
         let fingerprints = &prepared.fingerprints[..prepared.fingerprints.len().min(self.limits.max_turns)];
-        (prepared.min_prefix <= fingerprints.len()).then_some((fingerprints, tails, environment))
+        if prepared.min_prefix > fingerprints.len() {
+            return None;
+        }
+        let keys = rolling_prefix_keys(fingerprints);
+        Some((Trajectory { fingerprints, keys }, tails, environment))
     }
 
     /// Go `BindFingerprintsWithContext`: records the sequence for `auth`; the result
@@ -216,11 +226,11 @@ impl Matcher {
         if namespace.trim().is_empty() || auth.is_empty() {
             return None;
         }
-        let (fingerprints, tails, environment) = self.context(prepared)?;
+        let (trajectory, tails, environment) = self.context(prepared)?;
         self.tick(now);
         let bound = self.bind_locked(
             namespace,
-            fingerprints,
+            trajectory,
             tails,
             environment,
             prepared.min_prefix,
@@ -237,13 +247,13 @@ impl Matcher {
         if namespace.trim().is_empty() || auth.is_empty() {
             return false;
         }
-        let Some((fingerprints, tails, environment)) = self.context(prepared) else {
+        let Some((trajectory, tails, environment)) = self.context(prepared) else {
             return false;
         };
         self.tick(now);
         self.touch_locked(
             namespace,
-            fingerprints,
+            trajectory,
             tails,
             environment,
             prepared.min_prefix,
@@ -257,7 +267,7 @@ impl Matcher {
     pub fn remove(
         &mut self,
         namespace: &str,
-        fingerprints: &[String],
+        fingerprints: &[Fingerprint],
         auth: &str,
         generation: u64,
         now: Instant,
@@ -267,10 +277,10 @@ impl Matcher {
         }
         let fingerprints = &fingerprints[..fingerprints.len().min(self.limits.max_turns)];
         self.tick(now);
-        let Some(ns) = self.namespaces.get(namespace) else {
+        if !self.namespaces.contains_key(namespace) {
             return false;
-        };
-        let Some(&id) = ns.groups.get(&sequence_key(fingerprints)) else {
+        }
+        let Some(id) = self.bound(namespace, sequence_key(fingerprints)) else {
             return false;
         };
         let group = &self.groups[&id];
@@ -331,33 +341,30 @@ impl Matcher {
         (!auths.is_empty()).then_some((auths, namespace))
     }
 
+    /// The group bound to exactly this sequence.
+    fn bound(&self, namespace: &str, key: PrefixKey) -> Option<u64> {
+        self.namespaces.get(namespace)?.groups.get(&key).copied()
+    }
+
     /// Go `touchLocked`.
     #[allow(clippy::too_many_arguments)]
     fn touch_locked(
         &mut self,
         namespace: &str,
-        fingerprints: &[String],
-        tails: Vec<String>,
-        environment: String,
+        trajectory: Trajectory<'_>,
+        tails: Vec<Fingerprint>,
+        environment: Option<Fingerprint>,
         min_prefix: usize,
         auth: &str,
         now: Instant,
     ) -> bool {
-        let key = sequence_key(fingerprints);
-        let existing = self
-            .namespaces
-            .entry(namespace.to_owned())
-            .or_default()
-            .groups
-            .get(&key)
-            .copied();
-        let Some(id) = existing else {
-            self.bind_locked(namespace, fingerprints, tails, environment, min_prefix, auth, now);
+        let Some(id) = self.bound(namespace, trajectory.sequence()) else {
+            self.bind_locked(namespace, trajectory, tails, environment, min_prefix, auth, now);
             return true;
         };
         if now >= self.groups[&id].expires {
             self.remove_group(id);
-            self.bind_locked(namespace, fingerprints, tails, environment, min_prefix, auth, now);
+            self.bind_locked(namespace, trajectory, tails, environment, min_prefix, auth, now);
             return true;
         }
         let group = self.groups.get_mut(&id).expect("indexed group");
@@ -389,28 +396,20 @@ impl Matcher {
     fn bind_locked(
         &mut self,
         namespace: &str,
-        fingerprints: &[String],
-        mut tails: Vec<String>,
-        mut environment: String,
+        trajectory: Trajectory<'_>,
+        mut tails: Vec<Fingerprint>,
+        environment: Option<Fingerprint>,
         min_prefix: usize,
         auth: &str,
         now: Instant,
     ) -> Match {
+        let fingerprints = trajectory.fingerprints;
         if tails.is_empty() {
             tails = last_window(fingerprints);
         }
-        if environment.is_empty() {
-            environment = fallback_environment(fingerprints, min_prefix);
-        }
-        let key = sequence_key(fingerprints);
-        let existing = self
-            .namespaces
-            .entry(namespace.to_owned())
-            .or_default()
-            .groups
-            .get(&key)
-            .copied();
-        if let Some(id) = existing {
+        let environment = environment.or_else(|| fallback_environment(fingerprints, min_prefix));
+        let key = trajectory.sequence();
+        if let Some(id) = self.bound(namespace, key) {
             let live = now < self.groups[&id].expires;
             let old = self.remove_group(id).expect("indexed group");
             if live {
@@ -429,7 +428,7 @@ impl Matcher {
                     environment,
                     fingerprints: fingerprints.to_vec(),
                     tails,
-                    prefix_keys: old.prefix_keys,
+                    prefix_keys: trajectory.keys,
                     expires: now + self.limits.ttl,
                     last_access: access,
                     lru: 0,
@@ -448,7 +447,7 @@ impl Matcher {
             }
         }
         let mut auth = auth.to_owned();
-        let found = self.match_locked(namespace, fingerprints, &tails, &environment, min_prefix, now, true);
+        let found = self.match_locked(namespace, &trajectory, &tails, environment, min_prefix, now, true);
         let mut bound = Match::default();
         if let Some(found) = found {
             if found.compaction && !found.auth.is_empty() && auth.is_empty() {
@@ -460,18 +459,9 @@ impl Matcher {
                 ..found
             };
         }
-        let prefix_keys = rolling_prefix_keys(fingerprints);
         if bound.session.is_empty() {
-            let first = match prefix_keys.len() {
-                0 => String::new(),
-                n => prefix_keys[if min_prefix > 0 && min_prefix <= n {
-                    min_prefix - 1
-                } else {
-                    0
-                }]
-                .clone(),
-            };
-            bound.session = session_id(namespace, &first);
+            // `context` admits only 0 < min_prefix <= fingerprints.len().
+            bound.session = session_id(namespace, trajectory.keys[min_prefix - 1]);
         }
         let access = self.next_access();
         let group = Group {
@@ -487,7 +477,7 @@ impl Matcher {
             environment,
             fingerprints: fingerprints.to_vec(),
             tails,
-            prefix_keys,
+            prefix_keys: trajectory.keys,
             expires: now + self.limits.ttl,
             last_access: access,
             lru: 0,
