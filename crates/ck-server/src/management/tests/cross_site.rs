@@ -290,6 +290,7 @@ async fn only_listed_sites_and_names_reach_a_key_or_session_check() {
     let (status, cookie) = server.send(server.peer(false), "POST", SESSION, key).await;
     assert_eq!(status, 204, "{cookie}");
     let session: Headers = &[("cookie", &cookie), ("x-ck-dashboard", "1")];
+    let stale: Headers = &[("cookie", "cooker_session=stale"), ("x-ck-dashboard", "1")];
     for case in SITES.iter().chain(HOSTS) {
         let name = case.name;
         let host = [("host", case.host)];
@@ -307,15 +308,26 @@ async fn only_listed_sites_and_names_reach_a_key_or_session_check() {
             let (status, _) = server.send(server.peer(case.proxy), "GET", unknown, &headers).await;
             assert_eq!(status, if want == 200 { 404 } else { want }, "{name}, unknown path");
         }
-        // Signing in and resuming follow the cookie's rule: the dashboard's own origin only.
+        // Signing in, resuming and signing out follow the cookie's rule: the dashboard's own
+        // origin only. An accepted sign-out names no live session; a refused one names it, and
+        // the later cases show that it survived.
         let same = case.want[1] == 200;
-        for (method, credential) in [("POST", key), ("GET", session)] {
+        let leaving = if same { stale } else { session };
+        for (method, credential) in [("POST", key), ("GET", session), ("DELETE", leaving)] {
             let (status, body) = server
                 .send(server.peer(case.proxy), method, SESSION, &sent(credential))
                 .await;
             assert_eq!(status, if same { 204 } else { 403 }, "{name}, {method} session: {body}");
         }
     }
+    // Sign-out refuses a name as the guard does, and ends nothing.
+    let rebound: Headers = &[("host", "rebind.example:8317"), session[0], session[1]];
+    let (status, body) = server.send(server.peer(false), "DELETE", SESSION, rebound).await;
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains("management.allowed-hosts"), "{body}");
+    let local: Headers = &[("host", LOCAL), session[0], session[1]];
+    let (status, body) = server.send(server.peer(false), "GET", SESSION, local).await;
+    assert_eq!(status, 204, "{body}");
 }
 
 #[tokio::test]
