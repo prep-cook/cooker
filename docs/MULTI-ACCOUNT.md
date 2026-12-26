@@ -4,11 +4,11 @@ This guide describes routing across your own accounts and API keys on your own m
 
 ## Add the accounts
 
-Sign in to each account once, from the dashboard (Connect account) or the command line. While the server runs, the command-line sign-in goes through the server: `cooker --management-base-url http://127.0.0.1:8317 --claude-login` (or `--codex-login`). The command reads the management key from `CK_MANAGEMENT_KEY` or asks for it. With the server stopped, `cooker --db /path/to/cooker.db --claude-login` writes the server's database directly. Every sign-in becomes a credential in SQLite. The proxy does not watch a directory for account files.
+Sign in to each account once, from the dashboard (Add account on the Accounts page) or the command line. While the server runs, the command-line sign-in goes through the server: `cooker --management-base-url http://127.0.0.1:8317 --claude-login` (or `--codex-login`). The command reads the management key from `CK_MANAGEMENT_KEY` or asks for it. With the server stopped, `cooker --db /path/to/cooker.db --claude-login` writes the server's database directly. Every sign-in becomes a credential in SQLite. The proxy does not watch a directory for account files.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="img/credentials-dark.png">
-  <img src="img/credentials-light.png" alt="The Accounts page: two Claude and three Codex accounts with their state, session and weekly quota, and recent requests" width="880">
+  <source media="(prefers-color-scheme: dark)" srcset="img/credentials-dark.webp">
+  <img src="img/credentials-light.webp" alt="The Accounts page: the accounts of each provider with their state, the quota left and recent requests" width="880">
 </picture>
 
 The provider's sign-in page uses the account that your browser is signed in to. To add a second Claude account, sign out of claude.ai first, or open the sign-in link in a private window or another browser profile. `--no-browser` prints the link instead of opening it. The dashboard's Accounts page lists every account and its state. You can disable an account there without deleting it.
@@ -45,13 +45,13 @@ routing:
 
 CLIProxyAPI reads an unset strategy as `round-robin`.
 
-Change the strategy on the dashboard's Settings page or through `/admin/v0/config`. The YAML examples here use the YAML shape described in [Configuration](CONFIGURATION.md). Editing an imported YAML file does not change the running server.
+Change the strategy in the dashboard's Settings or through `/admin/v0/config`. The YAML examples here use the YAML shape described in [Configuration](CONFIGURATION.md). Editing an imported YAML file does not change the running server.
 
 Each account can also have a `priority` (default 0). The proxy uses the ready accounts with the highest priority first, then lower-priority accounts once every higher-priority account is cooling down or disabled. Set Priority and Weight in the account's panel on the Accounts page. The corresponding legacy import fields are top-level `"priority"` and `"weight"`. Ongoing edits are persisted in SQLite separately from config revisions.
 
 ## Session affinity
 
-Affinity is on by default. You can change it on the Settings page. The equivalent YAML is:
+Affinity is on by default. You can change it in the dashboard's Settings. The equivalent YAML is:
 
 ```yaml
 routing:
@@ -78,7 +78,7 @@ The optional [fail over only on 429 preset](CONFIGURATION.md#optional-preset-fai
 
 ## Read the quota view
 
-Press Check quotas on the Accounts page, or Check quota in an account's panel, to ask each account's provider for its usage. For a Claude account, the page shows the rows that Claude Code's own `/usage` shows:
+Press Check all quotas on the Accounts page, or Check quota in an account's panel, to ask each account's provider for its usage. For a Claude account, the page shows the rows that Claude Code's own `/usage` shows:
 
 - Current session: the 5-hour window.
 - Current week (all models): the weekly limit.
@@ -86,11 +86,11 @@ Press Check quotas on the Accounts page, or Check quota in an account's panel, t
 - Extra usage: paid usage beyond the plan, in dollars, when it is turned on.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="img/quotas-dark.png">
-  <img src="img/quotas-light.png" alt="A Claude account's panel on the Accounts page: its current session and weekly limits, then its settings" width="880">
+  <source media="(prefers-color-scheme: dark)" srcset="img/quotas-dark.webp">
+  <img src="img/quotas-light.webp" alt="A Claude account's panel on the Accounts page: its actions, what is left of its current session and week, then its settings" width="880">
 </picture>
 
-Each row shows how much is used and when it resets. Codex accounts show their 5-hour and weekly windows. Between checks, the proxy also reads the limit headers that Codex sends with every response, so the Overview can show Codex limits without a check.
+Each row shows how much is left and when it resets. Codex accounts show their 5-hour and weekly windows. Between checks, the proxy also reads the limit headers that Codex sends with every response, so the Overview can show Codex limits without a check.
 
 ## Per-account proxies and request shaping
 
