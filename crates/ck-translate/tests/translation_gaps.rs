@@ -111,15 +111,25 @@ fn responses_answer(extra: &Value) -> (String, String) {
     if created["service_tier"].is_string() {
         created["service_tier"] = json!("auto");
     }
-    let events = sse(&[
-        json!({"type":"response.created","response":created}),
+    (done.to_string(), responses_stream(&created, None, &done))
+}
+
+/// The events of a Responses answer of one text message, with its response object at creation,
+/// at `response.in_progress` when there is one, and at completion.
+fn responses_stream(created: &Value, progress: Option<&Value>, done: &Value) -> String {
+    let item = &done["output"][0];
+    let mut events = vec![json!({"type":"response.created","response":created})];
+    if let Some(response) = progress {
+        events.push(json!({"type":"response.in_progress","response":response}));
+    }
+    events.extend([
         json!({"type":"response.output_item.added","output_index":0,"item":{"id":"i","type":"message","role":"assistant","status":"in_progress","content":[]}}),
         json!({"type":"response.content_part.added","item_id":"i","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}),
         json!({"type":"response.output_text.delta","item_id":"i","output_index":0,"content_index":0,"delta":"hi"}),
         json!({"type":"response.output_item.done","output_index":0,"item":item}),
         json!({"type":"response.completed","response":done}),
     ]);
-    (done.to_string(), events)
+    sse(&events)
 }
 
 #[test]
@@ -177,6 +187,148 @@ fn responses_tier_and_fingerprint_are_on_the_first_chat_tool_chunk() {
         .unwrap();
     assert_eq!(first["service_tier"], "auto", "{records:?}");
     assert_eq!(first["system_fingerprint"], "fp_1", "{records:?}");
+}
+
+fn responses_client(m: &mut Mapped, mode: BodyMode) -> responses::egress::Egress<fn(&'static str, u64)> {
+    let id = LocalId::new("resp_test").unwrap();
+    let producer = codec::identity::Producer {
+        provider: LocalId::new("test").unwrap(),
+        credential: [0; 32],
+    };
+    let ignore: fn(&'static str, u64) = |_, _| {};
+    responses::egress::Egress::new(&mut m.writer, id, producer, Operation::Generate, mode, ignore).unwrap()
+}
+
+fn chat_upstream(m: &mut Mapped, mode: BodyMode) -> codec::chat::response::Ingress {
+    let identity = identity(Direction::Response);
+    codec::chat::response::Ingress::new(&mut m.writer, &m.store, identity, Operation::Generate, mode, LIMIT).unwrap()
+}
+
+/// A Chat answer of one text message, whole and streamed. The streamed one's first record also
+/// has `first`; its finish record and the whole body have `last`.
+fn chat_answer(first: &Value, last: &Value) -> (String, String) {
+    let record = |extra: &Value, choice: Value| {
+        let mut record = json!({"id":"r","model":"m","created":1,"choices":[choice]});
+        record
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        record
+    };
+    let message = json!({"role":"assistant","content":"hi"});
+    let whole = record(last, json!({"index":0,"message":message,"finish_reason":"stop"}));
+    let stream = sse(&[
+        record(first, json!({"index":0,"delta":message,"finish_reason":null})),
+        record(last, json!({"index":0,"delta":{},"finish_reason":"stop"})),
+    ]);
+    (whole.to_string(), format!("{stream}data: [DONE]\n\n"))
+}
+
+#[test]
+fn chat_service_tier_reaches_responses_clients() {
+    let tier = |name: Value| json!({"service_tier":name});
+    let cases = [
+        (tier(json!("default")), tier(json!("default"))),
+        (tier(json!("auto")), tier(json!("priority"))),
+        (json!({}), tier(json!("flex"))),
+        (tier(Value::Null), tier(Value::Null)),
+        (json!({}), json!({})),
+    ];
+    for (first, last) in &cases {
+        let (whole, streamed) = chat_answer(first, last);
+        for (upstream, input) in [(BodyMode::Buffered, &whole), (BodyMode::Streaming, &streamed)] {
+            for mode in MODES {
+                let mut m = Mapped::new();
+                let ingress = chat_upstream(&mut m, upstream);
+                let egress = responses_client(&mut m, mode);
+                let records = records(&answer(&mut m, ingress, input, egress), mode);
+                let end = records.last().unwrap();
+                let done = end.get("response").unwrap_or(end);
+                assert_eq!(done["status"], "completed", "{records:?}");
+                assert_eq!(done.get("service_tier"), last.get("service_tier"), "{records:?}");
+                if mode == BodyMode::Streaming {
+                    // `response.created` names what the upstream had named by then.
+                    let named = if upstream == BodyMode::Buffered { last } else { first };
+                    let created = &records[0]["response"];
+                    assert_eq!(created.get("service_tier"), named.get("service_tier"), "{records:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A long text of a whole Chat answer opens its item before any chunk, so the opening events have
+/// only the response's start to take the tier from.
+#[test]
+fn chat_service_tier_is_on_the_opening_events_ahead_of_a_long_text() {
+    let message = json!({"role":"assistant","content":"a".repeat(2048)});
+    // The tier is named before `choices`, so it is read before the text is.
+    let body = json!({"id":"r","model":"m","created":1,"service_tier":"flex",
+        "choices":[{"index":0,"message":message,"finish_reason":"stop"}]})
+    .to_string();
+    let mut m = Mapped::new();
+    let mut ingress = chat_upstream(&mut m, BodyMode::Buffered);
+    let mut egress = responses_client(&mut m, BodyMode::Streaming);
+    let mut reader = m.store.reader(m.writer.id(), 0).unwrap();
+    for chunk in body.as_bytes().chunks(13) {
+        ingress.advance(&mut m.writer, chunk).unwrap();
+    }
+    ingress.finish(&mut m.writer).unwrap();
+    let mut output = Vec::new();
+    while let Poll::Ready(Some(Read::Record(lease))) = reader.try_next() {
+        let sent = egress.advance(&mut m.writer, lease, |part| {
+            output.extend_from_slice(&bytes(&part));
+            Ok(())
+        });
+        // Only the opening events are under test; the text follows them as media.
+        if sent.is_err() {
+            break;
+        }
+    }
+    let records = records(&String::from_utf8(output).unwrap(), BodyMode::Streaming);
+    let opening: Vec<_> = records
+        .iter()
+        .take(2)
+        .map(|r| (r["type"].as_str(), r["response"]["service_tier"].as_str()))
+        .collect();
+    let named = |event| (Some(event), Some("flex"));
+    assert_eq!(
+        opening,
+        [named("response.created"), named("response.in_progress")],
+        "{records:?}"
+    );
+}
+
+/// A Responses upstream may turn the tier it named into `null`. Its chunks still carry the name,
+/// which must not come back.
+#[test]
+fn a_responses_null_tier_is_not_replaced_by_the_earlier_name() {
+    let (done, _) = responses_answer(&json!({}));
+    let done: Value = serde_json::from_str(&done).unwrap();
+    let mut created = done.clone();
+    created["status"] = json!("in_progress");
+    created["output"] = json!([]);
+    created.as_object_mut().unwrap().remove("usage");
+    created["service_tier"] = json!("priority");
+    let mut progress = created.clone();
+    progress["service_tier"] = Value::Null;
+    let events = responses_stream(&created, Some(&progress), &done);
+    for mode in MODES {
+        let mut m = Mapped::new();
+        let ingress = ingress!(m, responses, BodyMode::Streaming);
+        let egress = responses_client(&mut m, mode);
+        let records = records(&answer(&mut m, ingress, &events, egress), mode);
+        let tiers: Vec<_> = records
+            .iter()
+            .filter_map(|r| r.get("response").unwrap_or(r).get("service_tier"))
+            .collect();
+        let priority = json!("priority");
+        let expected = match mode {
+            BodyMode::Buffered => vec![&Value::Null],
+            BodyMode::Streaming => vec![&priority, &Value::Null, &Value::Null],
+        };
+        assert_eq!(tiers, expected, "{records:?}");
+    }
 }
 
 /// Gemini counts citation positions in bytes and rates safety; a Messages answer has no member
@@ -383,25 +535,10 @@ fn a_tool_call_brings_no_empty_message_item() {
     for (protocol, upstream, input) in &answers_with_only_a_call() {
         for mode in MODES {
             let mut m = Mapped::new();
-            let id = LocalId::new("resp_test").unwrap();
-            let producer = codec::identity::Producer {
-                provider: LocalId::new("test").unwrap(),
-                credential: [0; 32],
-            };
-            let egress =
-                responses::egress::Egress::new(&mut m.writer, id, producer, Operation::Generate, mode, |_, _| {})
-                    .unwrap();
+            let egress = responses_client(&mut m, mode);
             let output = match *protocol {
                 "chat" => {
-                    let ingress = codec::chat::response::Ingress::new(
-                        &mut m.writer,
-                        &m.store,
-                        identity(Direction::Response),
-                        Operation::Generate,
-                        *upstream,
-                        LIMIT,
-                    )
-                    .unwrap();
+                    let ingress = chat_upstream(&mut m, *upstream);
                     answer(&mut m, ingress, input, egress)
                 }
                 "claude" => {

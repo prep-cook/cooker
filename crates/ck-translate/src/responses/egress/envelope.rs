@@ -70,19 +70,22 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         super::super::merge(doc, doc.root(), node)
     }
 
-    /// Restores the source's model, creation time and status; `response.created` is owed until
+    /// Restores the source's model, creation time and status, and a foreign source's
+    /// `service_tier`, which an item can precede every chunk of; `response.created` is owed until
     /// `created` publishes it. Fields the source did not supply keep the response's own values,
     /// and the exchange id stays.
     pub(super) fn response_start(&mut self, incoming: Document) -> Result<()> {
         let x = incoming.required(incoming.root(), "x_ck")?;
-        self.synthesize_progress = match incoming.member(x, "source")? {
+        self.foreign = match incoming.member(x, "source")? {
             Some(source) => !is(&incoming, source, "protocol", "responses")?,
             None => true,
         };
+        let tier = self.foreign.then_some(("service_tier", "service_tier"));
         let doc = &mut self.document;
         let target = doc.root();
         let node = doc.absorb(incoming)?;
-        for (from, to) in [("model", "model"), ("created", "created_at"), ("status", "status")] {
+        let fields = [("model", "model"), ("created", "created_at"), ("status", "status")];
+        for (from, to) in fields.into_iter().chain(tier) {
             if let Some(value) = doc.remove(node, from)?
                 && !codec::identity::synthetic(doc, node, from)?
             {
@@ -94,18 +97,22 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         Ok(())
     }
 
-    /// Absorbs a canonical record. A chunk's root `model` replaces the response's; its `id` does
-    /// not replace the exchange id.
+    /// Absorbs a canonical record. A chunk's root `model`, and a foreign source's `service_tier`,
+    /// replace the response's; its `id` does not replace the exchange id.
     pub(super) fn absorb(&mut self, kind: Kind, incoming: Document) -> Result<usize> {
         let node = self.document.absorb(incoming)?;
         if kind != Kind::Chunk {
             return Ok(node);
         }
+        // A Responses source's snapshot has its own tier, which may be a later `null`.
+        let tier = self.foreign.then_some("service_tier");
         let doc = &mut self.document;
         let root = doc.root();
-        if let Some(model) = doc.member(node, "model")? {
-            let target = doc.set(root, "model", Value::Null)?;
-            doc.transplant(target, model)?;
+        for name in ["model"].into_iter().chain(tier) {
+            if let Some(value) = doc.member(node, name)? {
+                let target = doc.set(root, name, Value::Null)?;
+                doc.transplant(target, value)?;
+            }
         }
         Ok(node)
     }
@@ -124,7 +131,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         self.owed = false;
         let response = encode::scratch(owner, |e| write_response(&self.document, &self.shown, e))?;
         for name in ["response.created", "response.in_progress"] {
-            if name == "response.in_progress" && !self.synthesize_progress {
+            if name == "response.in_progress" && !self.foreign {
                 break;
             }
             self.emit(
