@@ -1,5 +1,6 @@
-//! Recognises secrets and card numbers in plain text. Only formats that are clear on
-//! sight count, so that honest text (a name, a date, an id, a digest) is not refused:
+//! Recognises secrets by the name of their field ([`name`]), and secrets and card numbers in
+//! plain text. In text, only formats that are clear on sight count, so that honest text (a
+//! name, a date, an id, a digest) is not refused:
 //!
 //! - `sk-` and `ghp_` keys with an unbroken part of 16 letters and digits;
 //! - `Bearer` and a value of 16 characters or more that holds a digit;
@@ -15,6 +16,37 @@ const VALUE: usize = 16;
 /// Whether `text` holds a secret or a card number.
 pub fn found(text: &str) -> bool {
     find(text.as_bytes(), 0, &mut Failed::default()).is_some()
+}
+
+/// Whether a field, header or query parameter of this name holds a secret.
+pub fn name(name: &str) -> bool {
+    let k = name.trim().to_ascii_lowercase().replace('-', "_");
+    if ["tokens", "token_count", "token_limit", "token_usage"]
+        .iter()
+        .any(|s| k.contains(s))
+    {
+        return false;
+    }
+    matches!(
+        k.as_str(),
+        "authorization"
+            | "secret"
+            | "password"
+            | "passwd"
+            | "api_key"
+            | "apikey"
+            | "token"
+            | "access_token"
+            | "refresh_token"
+            | "id_token"
+            | "auth_token"
+            | "session_token"
+            | "api_token"
+            | "client_secret"
+            | "client_key"
+    ) || ["_secret", "_password", "_api_key", "_token"]
+        .iter()
+        .any(|s| k.ends_with(s))
 }
 
 /// `text` with each secret and card number replaced by `***`, for a log line.

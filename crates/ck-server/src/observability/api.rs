@@ -265,9 +265,9 @@ async fn access_log(State(state): State<Access>, mut request: Request, next: Nex
     let path = hide_account(crate::http::percent_decode(request.uri().path()));
     let method = request.method().to_string();
     let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|p| p.0);
-    let client = state
-        .proxies
-        .client_ip(peer, |name| request.headers().get(name).map(|v| v.as_bytes()));
+    let client = state.proxies.client_ip(peer, |name| {
+        request.headers().get_all(name).iter().map(HeaderValue::as_bytes)
+    });
     let inference = is_ai_path(&path);
     // The router matches the path as sent, so an encoded spelling is not an admin path.
     let admin = is_admin_path(request.uri().path());

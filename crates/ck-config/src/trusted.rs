@@ -1,6 +1,7 @@
 //! `server.trusted-proxies` and client-IP resolution with Go's exact semantics:
 //! config validation (internal/config/trusted_proxies.go), gin v1.10.1
-//! `SetTrustedProxies` parsing and `Context.ClientIP` (X-Forwarded-For, then X-Real-IP).
+//! `SetTrustedProxies` parsing and `Context.ClientIP` (X-Forwarded-For, then X-Real-IP),
+//! except that all lines of X-Forwarded-For are one chain, where gin reads the first line.
 //!
 //! Go keeps IPv4 as 4 bytes and everything else as 16 bytes when matching, and a
 //! bare IPv4-mapped IPv6 entry becomes a `/32` IPv6 prefix. Both are reproduced.
@@ -38,9 +39,6 @@ struct Net {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrustedProxies(Vec<Net>);
-
-/// The header names gin consults, in order, when the peer is trusted.
-pub const REMOTE_IP_HEADERS: [&str; 2] = ["X-Forwarded-For", "X-Real-IP"];
 
 const V4_IN_V6: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
 
@@ -154,39 +152,43 @@ impl TrustedProxies {
         self.0.iter().any(|net| net.contains(ip))
     }
 
-    /// gin `Context.ClientIP`. `header` returns the raw bytes of a request header's
-    /// first value. The result is the peer's canonical text, or a validated forwarded
-    /// entry verbatim (after trimming), exactly as Go compares it against
-    /// "127.0.0.1" and "::1". A zoned peer (`fe80::1%eth0`) fails Go's `ParseIP` and
-    /// yields an empty client IP without consulting forwarded headers.
-    pub fn client_ip<'a>(&self, peer: Option<SocketAddr>, header: impl Fn(&str) -> Option<&'a [u8]>) -> String {
+    /// gin `Context.ClientIP`. `header` returns the raw bytes of each value of a request
+    /// header, in the order received; only the first X-Real-IP counts. The result is the
+    /// peer's canonical text, or a validated forwarded entry verbatim (after trimming),
+    /// exactly as Go compares it against "127.0.0.1" and "::1". A zoned peer
+    /// (`fe80::1%eth0`) fails Go's `ParseIP` and yields an empty client IP without
+    /// consulting forwarded headers.
+    pub fn client_ip<'a, V>(&self, peer: Option<SocketAddr>, header: impl Fn(&str) -> V) -> String
+    where
+        V: DoubleEndedIterator<Item = &'a [u8]>,
+    {
         let peer = match peer {
             Some(SocketAddr::V6(v6)) if v6.scope_id() != 0 => return String::new(),
             Some(peer) => peer.ip().to_canonical(),
             None => return String::new(),
         };
         if self.contains(peer) {
-            for name in REMOTE_IP_HEADERS {
-                if let Some(ip) = header(name).and_then(|v| self.forwarded(v)) {
-                    return ip;
-                }
+            let forwarded = self
+                .forwarded(header("X-Forwarded-For"))
+                .or_else(|| self.forwarded(header("X-Real-IP").next().into_iter()));
+            if let Some(ip) = forwarded {
+                return ip;
             }
         }
         peer.to_string()
     }
 
     /// gin `validateHeader` over raw bytes: walk right to left, skipping trusted
-    /// hops. Entries left of the answer are never examined, so junk there (including
-    /// non-ASCII or invalid UTF-8) cannot invalidate a valid rightmost address.
-    fn forwarded(&self, value: &[u8]) -> Option<String> {
-        if value.is_empty() {
-            return None;
-        }
-        let items: Vec<&[u8]> = value.split(|&b| b == b',').collect();
-        for (i, item) in items.iter().enumerate().rev() {
+    /// hops. A proxy may add its entry as a new line below the lines the client sent, so
+    /// the last line is the trusted end. Entries left of the answer are never examined, so
+    /// junk there (including non-ASCII or invalid UTF-8) cannot invalidate a valid
+    /// rightmost address.
+    fn forwarded<'a>(&self, values: impl DoubleEndedIterator<Item = &'a [u8]>) -> Option<String> {
+        let mut items = values.flat_map(|v| v.split(|&b| b == b',')).rev().peekable();
+        while let Some(item) = items.next() {
             let text = std::str::from_utf8(go_trim_space(item)).ok()?;
             let ip = parse_ip(text)?;
-            if i == 0 || !self.contains(ip) {
+            if items.peek().is_none() || !self.contains(ip) {
                 return Some(text.to_owned());
             }
         }
@@ -210,5 +212,39 @@ mod tests {
         let v4_in_v6 = TrustedProxies::new(&["::ffff:10.0.0.0/104".into()]);
         assert!(v4_in_v6.contains("10.9.9.9".parse().unwrap()));
         assert_eq!(TrustedProxies::new(&["bogus".into()]), TrustedProxies::default());
+    }
+
+    #[test]
+    fn every_line_of_a_forwarding_header_is_one_chain() {
+        let trusted = TrustedProxies::new(&["10.0.0.0/8".into()]);
+        let from = |lines: &[&'static str]| {
+            trusted.client_ip(Some("10.0.0.1:1".parse().unwrap()), |name| {
+                let lines = if name == "X-Forwarded-For" { lines } else { &[] };
+                lines.iter().map(|line| line.as_bytes())
+            })
+        };
+        // The client wrote the first line, the proxy the one below it.
+        assert_eq!(from(&["127.0.0.1", "203.0.113.9"]), "203.0.113.9");
+        assert_eq!(from(&["127.0.0.1, 203.0.113.9", "10.0.0.2"]), "203.0.113.9");
+        assert_eq!(from(&["junk", "203.0.113.9, 10.0.0.3", "10.0.0.2"]), "203.0.113.9");
+        // Trusted hops only: the first entry of the first line.
+        assert_eq!(from(&["10.0.0.4, 10.0.0.3", "10.0.0.2"]), "10.0.0.4");
+        // No address at the trusted end: the peer.
+        assert_eq!(from(&["203.0.113.9", "junk"]), "10.0.0.1");
+        assert_eq!(from(&["203.0.113.9", ""]), "10.0.0.1");
+        assert_eq!(from(&[]), "10.0.0.1");
+    }
+
+    #[test]
+    fn the_first_x_real_ip_counts() {
+        let trusted = TrustedProxies::new(&["10.0.0.0/8".into()]);
+        let ip = trusted.client_ip(Some("10.0.0.1:1".parse().unwrap()), |name| {
+            let lines: &[&'static str] = match name {
+                "X-Real-IP" => &["203.0.113.9", "203.0.113.10"],
+                _ => &[],
+            };
+            lines.iter().map(|line| line.as_bytes())
+        });
+        assert_eq!(ip, "203.0.113.9");
     }
 }

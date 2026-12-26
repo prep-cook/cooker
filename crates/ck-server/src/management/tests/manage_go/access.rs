@@ -109,8 +109,15 @@ fn client_ip_matches_gin_for_every_trusted_remote_and_header_combination() {
     for case in cases {
         let trusted = TrustedProxies::new(&strings(&case["trusted"]));
         let remote: SocketAddr = case["remote"].as_str().unwrap().parse().unwrap();
-        let got = trusted.client_ip(Some(remote), |name| first_header(&case["headers"], name));
-        assert_eq!(got, case["ip"].as_str().unwrap(), "{case}");
+        let values = |name: &str| header_values(&case["headers"], name);
+        let got = trusted.client_ip(Some(remote), |name| values(name).into_iter());
+        let mut want = case["ip"].as_str().unwrap();
+        // gin reads the first line only; the chain ends in the last one.
+        let second = "203.0.113.2";
+        if values("X-Forwarded-For").len() == 2 && want == "203.0.113.1" && !trusted.contains(second.parse().unwrap()) {
+            want = second;
+        }
+        assert_eq!(got, want, "{case}");
     }
 }
 
@@ -135,10 +142,13 @@ fn forwarded_header_bytes_and_zoned_peers_match_gin() {
         };
         let xff = unhex(case["xff_hex"].as_str().unwrap());
         let real = case["x_real_ip_hex"].as_str().map(unhex);
-        let got = trusted.client_ip(Some(peer), |name| match name {
-            "X-Forwarded-For" => Some(xff.as_slice()),
-            "X-Real-IP" => real.as_deref(),
-            _ => None,
+        let got = trusted.client_ip(Some(peer), |name| {
+            let value = match name {
+                "X-Forwarded-For" => Some(xff.as_slice()),
+                "X-Real-IP" => real.as_deref(),
+                _ => None,
+            };
+            value.into_iter()
         });
         assert_eq!(got, case["ip"].as_str().unwrap(), "{case}");
     }

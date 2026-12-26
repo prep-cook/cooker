@@ -174,36 +174,6 @@ pub(super) fn sanitize_error_text(status: u16, text: &str) -> String {
     gojson::sorted(&sanitize_node(&Value::Object(root)))
 }
 
-fn sensitive_key(key: &str) -> bool {
-    let k = key.trim().to_ascii_lowercase().replace('-', "_");
-    if ["tokens", "token_count", "token_limit", "token_usage"]
-        .iter()
-        .any(|s| k.contains(s))
-    {
-        return false;
-    }
-    matches!(
-        k.as_str(),
-        "authorization"
-            | "secret"
-            | "password"
-            | "passwd"
-            | "api_key"
-            | "apikey"
-            | "token"
-            | "access_token"
-            | "refresh_token"
-            | "id_token"
-            | "auth_token"
-            | "session_token"
-            | "api_token"
-            | "client_secret"
-            | "client_key"
-    ) || ["_secret", "_password", "_api_key", "_token"]
-        .iter()
-        .any(|s| k.ends_with(s))
-}
-
 fn sanitize_node(v: &Value) -> Value {
     match v {
         Value::String(s) => Value::String(truncate(&redact(s), 2048)),
@@ -212,7 +182,7 @@ fn sanitize_node(v: &Value) -> Value {
                 .map(|(k, v)| {
                     (
                         k.clone(),
-                        if sensitive_key(k) {
+                        if ck_config::sensitive::name(k) {
                             "[REDACTED]".into()
                         } else {
                             sanitize_node(v)

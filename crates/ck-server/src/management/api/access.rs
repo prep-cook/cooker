@@ -6,8 +6,10 @@
 //! Order matters and is Go's: availability (404, empty body) -> version headers ->
 //! active ban (403) -> remote policy (403) -> missing secret (403) -> missing key
 //! (401, counted) -> local password -> CK_MANAGEMENT_PASSWORD -> bcrypt (401, counted).
-//! The fifth counted failure bans the client IP for 30 minutes. "Local" means the
-//! client IP text is exactly `127.0.0.1` or `::1`, after trusted-proxy resolution.
+//! The fifth counted failure bans the client IP for 30 minutes. No more than
+//! five keys, less the failures so far, are checked at once for an address; others wait. A
+//! right key clears the failures; a caller who leaves before the answer has failed. "Local" means the client IP text is exactly `127.0.0.1` or `::1`, after
+//! trusted-proxy resolution.
 //!
 //! Before any of these but availability, and never counted, come the request's host name and the
 //! web site that started it ([`super::origin`], 403).
@@ -56,13 +58,68 @@ X-Request-Id, OpenAI-Request-Id";
 pub(super) struct AdminResponse;
 
 struct Attempt {
-    count: u32,
+    failed: u32,
+    /// Attempts whose key is still being checked. They count toward the limit.
+    checking: u32,
     blocked_until: Option<Instant>,
     last_activity: Instant,
 }
 
+impl Attempt {
+    /// A right key clears the failures, not the attempts still being checked.
+    fn forgive(&mut self) {
+        self.failed = 0;
+        self.blocked_until = None;
+    }
+}
+
+/// One attempt being checked. Unless its key proves right it ends as a failure, also when
+/// the caller leaves before the answer.
+struct Checking<'a> {
+    access: &'a Access,
+    ip: &'a str,
+    right: bool,
+}
+
+impl Drop for Checking<'_> {
+    fn drop(&mut self) {
+        if let Some(entry) = self.access.attempts().by_ip.get_mut(self.ip) {
+            entry.checking -= 1;
+            if self.right {
+                entry.forgive();
+            } else {
+                entry.failed += 1;
+                if entry.failed >= MAX_FAILURES {
+                    entry.blocked_until = Some(Instant::now() + BAN);
+                }
+            }
+        }
+        self.access.checked.notify_waiters();
+    }
+}
+
 struct Attempts {
     by_ip: HashMap<String, Attempt>,
+}
+
+impl Attempts {
+    /// The 403 of an active ban; one that is over is lifted.
+    fn check_ban(&mut self, ip: &str, now: Instant) -> Result<(), (StatusCode, String)> {
+        if let Some(entry) = self.by_ip.get_mut(ip)
+            && let Some(until) = entry.blocked_until
+        {
+            if now < until {
+                let remaining = go_duration_seconds(until - now);
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    format!("IP banned due to too many failed attempts. Try again in {remaining}"),
+                ));
+            }
+            entry.blocked_until = None;
+            entry.failed = 0;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct Access {
@@ -76,6 +133,8 @@ pub(crate) struct Access {
     trusted: TrustedProxies,
     enabled: AtomicBool,
     attempts: Mutex<Attempts>,
+    /// Woken when an attempt has been checked.
+    checked: tokio::sync::Notify,
     warned_untrusted_forwarding: AtomicBool,
     pub(super) sessions: super::session::Sessions,
 }
@@ -134,6 +193,7 @@ impl Access {
             trusted: TrustedProxies::new(&cfg.trusted_proxies),
             enabled: AtomicBool::new(enabled),
             attempts: Mutex::new(Attempts { by_ip: HashMap::new() }),
+            checked: tokio::sync::Notify::new(),
             warned_untrusted_forwarding: AtomicBool::new(false),
             sessions: super::session::Sessions::new(cfg),
         }
@@ -156,7 +216,7 @@ impl Access {
     pub(crate) fn client_ip(&self, peer: Option<SocketAddr>, headers: &HeaderMap) -> String {
         let ip = self
             .trusted
-            .client_ip(peer, |name| headers.get(name).map(HeaderValue::as_bytes));
+            .client_ip(peer, |name| headers.get_all(name).iter().map(HeaderValue::as_bytes));
         // Go trusts no proxy by default, so a local reverse proxy or tunnel (for example
         // cloudflared on loopback) makes every client local. Keep Go's decision but say
         // so once; the fix is `server.trusted-proxies: [127.0.0.1, "::1"]` and a restart.
@@ -191,49 +251,52 @@ impl Access {
         });
     }
 
-    fn fail(&self, ip: &str) {
+    /// Takes a place for one attempt, or refuses it under a ban. While the keys being checked
+    /// could still use up the failures, the attempt waits for one of them to end, so those that
+    /// arrive together cannot pass the ban, and a right key is only delayed.
+    async fn attempt<'a>(&'a self, ip: &'a str) -> Result<Checking<'a>, (StatusCode, String)> {
+        loop {
+            let mut checked = std::pin::pin!(self.checked.notified());
+            checked.as_mut().enable();
+            if let Some(place) = self.place(ip)? {
+                return Ok(place);
+            }
+            checked.await;
+        }
+    }
+
+    fn place<'a>(&'a self, ip: &'a str) -> Result<Option<Checking<'a>>, (StatusCode, String)> {
         let now = Instant::now();
         let mut attempts = self.attempts();
+        attempts.check_ban(ip, now)?;
         let entry = attempts.by_ip.entry(ip.to_owned()).or_insert(Attempt {
-            count: 0,
+            failed: 0,
+            checking: 0,
             blocked_until: None,
             last_activity: now,
         });
-        entry.count += 1;
         entry.last_activity = now;
-        if entry.count >= MAX_FAILURES {
-            entry.blocked_until = Some(now + BAN);
-            entry.count = 0;
+        if entry.failed + entry.checking >= MAX_FAILURES {
+            return Ok(None);
         }
+        entry.checking += 1;
+        Ok(Some(Checking {
+            access: self,
+            ip,
+            right: false,
+        }))
     }
 
     fn reset(&self, ip: &str) {
         if let Some(entry) = self.attempts().by_ip.get_mut(ip) {
-            entry.count = 0;
-            entry.blocked_until = None;
+            entry.forgive();
         }
     }
 
     /// The checks before any credential: an active ban, the remote policy and a missing
     /// secret, each 403.
     pub(super) fn admit(&self, cfg: &Config, ip: &str, local: bool) -> Result<(), (StatusCode, String)> {
-        {
-            let now = Instant::now();
-            let mut attempts = self.attempts();
-            if let Some(entry) = attempts.by_ip.get_mut(ip)
-                && let Some(until) = entry.blocked_until
-            {
-                if now < until {
-                    let remaining = go_duration_seconds(until - now);
-                    return Err((
-                        StatusCode::FORBIDDEN,
-                        format!("IP banned due to too many failed attempts. Try again in {remaining}"),
-                    ));
-                }
-                entry.blocked_until = None;
-                entry.count = 0;
-            }
-        }
+        self.attempts().check_ban(ip, Instant::now())?;
         let allow_remote = cfg.management.allow_remote || !self.env_secret.is_empty();
         if !local && !allow_remote {
             return Err((StatusCode::FORBIDDEN, "remote management disabled".into()));
@@ -256,7 +319,7 @@ impl Access {
         self.admit(cfg, ip, local)?;
         let secret = cfg.management.secret_key.clone();
         if provided.is_empty() {
-            self.fail(ip);
+            drop(self.attempt(ip).await?);
             return Err((StatusCode::UNAUTHORIZED, "missing management key".into()));
         }
         let matches = |want: &[u8]| !want.is_empty() && bool::from(want.ct_eq(provided));
@@ -264,17 +327,17 @@ impl Access {
             self.reset(ip);
             return Ok(());
         }
+        // Counted before the slow hash runs.
+        let mut attempt = self.attempt(ip).await?;
         let candidate = provided.to_vec();
-        let valid = !secret.is_empty()
+        attempt.right = !secret.is_empty()
             && work
                 .spawn_blocking(move || bcrypt::verify(candidate, &secret).unwrap_or(false))
                 .await
                 .unwrap_or(false);
-        if !valid {
-            self.fail(ip);
+        if !attempt.right {
             return Err((StatusCode::UNAUTHORIZED, "invalid management key".into()));
         }
-        self.reset(ip);
         Ok(())
     }
 

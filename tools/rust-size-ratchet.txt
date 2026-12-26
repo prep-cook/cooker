@@ -70,9 +70,9 @@ fn crates/ck-provider/src/openai_compat_go.rs::json_valid 139
 fn crates/ck-provider/src/payload.rs::edit 139
 fn crates/ck-provider/src/payload/codex_tools.rs::normalize_tool 83
 fn crates/ck-provider/src/payload/targets.rs::resolve_targets 82
-fn crates/ck-provider/src/proxy/exchange.rs::exchange 284
+fn crates/ck-provider/src/proxy/exchange.rs::exchange 275
 fn crates/ck-provider/src/proxy/tests/clients.rs::timed_requests_send_the_same_bytes_and_report_their_stages 100
-fn crates/ck-provider/src/proxy/tests/redirects.rs::redirects_follow_go_http_client 169
+fn crates/ck-provider/src/proxy/tests/redirects.rs::redirects_follow_go_http_client 163
 fn crates/ck-provider/src/quota/tests.rs::overage_billing_resets_and_far_deadlines_are_ignored_like_go 137
 fn crates/ck-provider/src/redact_tests.rs::words_that_may_hold_a_credential_print_as_the_placeholder 191
 fn crates/ck-provider/src/registry/devin.rs::static_list 86
