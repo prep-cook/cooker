@@ -224,7 +224,7 @@ access:
 
 A changed entry applies to the next request, and to the next turn of an open WebSocket. A key that is enabled again, or gets a later expiry or a higher limit, works at once.
 
-The count is the usage that upstream reports, charged when the request ends, in the period of that moment. At the limit a new request gets 429 `insufficient_quota`. Nothing is estimated or reserved, so requests under way finish and can pass the limit. While a count cannot be saved, keys with a limit get 503 `quota_storage_unavailable`. A key without a limit is not counted.
+The count is the usage that upstream reports, charged when the request ends, in the period of that moment. The tokens of the image tool that draws a Codex image count beside those of the model, also when the image fails after its usage was reported. At the limit a new request gets 429 `insufficient_quota`. Nothing is estimated or reserved, so requests under way finish and can pass the limit. While a count cannot be saved, keys with a limit get 503 `quota_storage_unavailable`. A key without a limit is not counted.
 
 Counts are saved a few seconds after they change, and a normal stop saves them. A crash loses what was counted since the last save.
 

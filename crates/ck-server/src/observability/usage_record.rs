@@ -77,20 +77,9 @@ pub(crate) fn publish(
     };
     let none = CanonicalUsage::default();
     let owned = usage.attempt().unwrap_or(&none);
-    let owned_total = if report.operation.is_none() {
-        // The charge for a live session also includes named scopes; export only
-        // this record's own resolved total, never the aggregate on this row.
-        match Charge::of(Some(ck_quota::Usage {
-            total: owned.total_tokens,
-            input: owned.input_tokens,
-            output: owned.output_tokens,
-        })) {
-            Charge::Reported(tokens) => Some(tokens),
-            Charge::Unreported => None,
-        }
-    } else {
-        total.filter(|_| debit_scope.is_none())
-    };
+    // The charge also includes named scopes, which have rows of their own: this row shows only
+    // its own total, and none when nothing or another scope was charged.
+    let owned_total = total.filter(|_| debit_scope.is_none()).and_then(|_| charged(owned));
     let detail = Detail::canonical(owned, facts, owned_total);
     let (observed, auth_id) = (report.observed, report.credential.id.as_str());
     let (mut record, client) = report.record(detail, facts);
@@ -105,6 +94,8 @@ pub(crate) fn publish(
     for (scope, observed) in usage.scoped() {
         let scope_total = if debit_scope == Some(scope) {
             total
+        } else if scope.starts_with("tool:") {
+            charged(observed)
         } else {
             observed.total_tokens
         };
@@ -114,6 +105,18 @@ pub(crate) fn publish(
     }
     let upstream_model = observed.map_or_else(String::new, |o| o.lock().upstream_model.clone());
     substitution::warn_model_substitution(&record, &upstream_model, auth_id);
+}
+
+/// The tokens a report counts for, as a debit counts them.
+fn charged(report: &CanonicalUsage) -> Option<u64> {
+    match Charge::of(Some(ck_quota::Usage {
+        total: report.total_tokens,
+        input: report.input_tokens,
+        output: report.output_tokens,
+    })) {
+        Charge::Reported(tokens) => Some(tokens),
+        Charge::Unreported => None,
+    }
 }
 
 impl AttemptReport<'_> {
