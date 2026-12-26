@@ -154,9 +154,9 @@ fn buffered_long_reasoning_content_wins_over_an_unselected_alias() {
     let long = "r".repeat(3000);
     let input = json!({"id":"r","object":"chat.completion","model":"m","created":1,"choices":[{"index":0,"message":{"role":"assistant","reasoning_content":long,"reasoning":"other","content":"x"},"finish_reason":"stop"}]});
     for mode in [BodyMode::Buffered, BodyMode::Streaming] {
-        // The long value is published as media text before the body ends, not as a chunk.
+        // The long value is published before the body ends and the alias is read.
         let (output, events) = response(input.to_string().as_bytes(), BodyMode::Buffered, mode);
-        assert_eq!(canonical_reasoning(&events), (String::new(), 1));
+        assert_eq!(canonical_reasoning(&events), (long.clone(), 1));
         let (reasoning, unselected) = if mode == BodyMode::Buffered {
             let body: Value = serde_json::from_slice(&output).unwrap();
             let message = body["choices"][0]["message"].clone();

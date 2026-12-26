@@ -176,13 +176,15 @@ fn buffered_media_fields_return_to_their_own_native_members() {
 }
 
 #[test]
-fn only_root_choices_messages_are_published_as_media() {
-    let body = json!({"id":"r","alt":[{"index":0,"message":{"content":long('x')}}],"choices":[{"index":0,"message":{"role":"assistant","content":"short"},"finish_reason":"stop"}]});
+fn only_root_choices_messages_are_published_as_answers() {
+    let body = json!({"id":"r","alt":[{"index":0,"message":{"content":long('x')}}],"choices":[{"index":0,"message":{"role":"assistant","content":long('y')},"finish_reason":"stop"}]});
     let (output, events) =
         response_fragmented(body.to_string().as_bytes(), BodyMode::Buffered, BodyMode::Buffered, 512);
     let output: Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(output["alt"], body["alt"]);
-    assert_eq!(output["choices"][0]["message"]["content"], "short");
+    assert_eq!(output["choices"][0]["message"]["content"], long('y'));
+    let text = |e: &Value| e["choices"][0]["delta"]["content"].as_str().map(str::to_owned);
+    assert_eq!(events.iter().filter_map(text).collect::<String>(), long('y'));
     assert!(events.iter().all(|e| e["x_ck"].get("media_id").is_none()));
 }
 

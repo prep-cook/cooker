@@ -4,7 +4,7 @@ use super::*;
 use crate::inference::model_router::{self, BenchmarkCatalog, Decision, Rated, Router, Settings};
 use crate::observability::usage_record::SessionFacts;
 use ck_data_control::select::balance;
-use ck_provider::codec::{internal, media};
+use ck_provider::codec::internal;
 use ck_provider::exec::{ResolvedModel, ResolvedSource};
 use ck_quota::upstream::Member;
 
@@ -475,49 +475,20 @@ fn fits(spec: &registry::Spec, tokens: usize) -> bool {
 /// Retains only the first digit, but accepts it only at canonical completion.
 pub(super) async fn private_grade(handle: &mut Writer, reader: &mut Reader) -> codec::Result<Option<u32>> {
     let mut digit = None;
-    let mut content_media = None;
     while let Some(Read::Record(lease)) = reader.next().await {
         let kind = lease.record().kind;
         if kind == Kind::Done as u32 {
             return Ok(digit.filter(|d| *d <= 4));
         }
-        if digit.is_some() {
-            continue;
-        }
-        match kind {
-            kind if kind == Kind::Chunk as u32 => {
-                let (_, doc) = internal::decode(handle, lease)?;
-                digit = inline_grade_digit(&doc)?;
-            }
-            kind if kind == Kind::MediaStart as u32 => {
-                let (_, doc) = internal::decode(handle, lease)?;
-                content_media = grade_media(&doc)?.or(content_media);
-            }
-            kind if content_media.is_some() && (kind == Kind::Data as u32 || kind == Kind::MediaEnd as u32) => {
-                let (_, doc) = internal::decode(handle, lease)?;
-                let x = doc.required(doc.root(), "x_ck")?;
-                if Some(media::media_id(&doc, x)?) != content_media {
-                    continue;
-                }
-                if kind == Kind::MediaEnd as u32 {
-                    content_media = None;
-                    continue;
-                }
-                let Node::String(text) = doc.node(doc.required(doc.root(), "bytes")?)?.value else {
-                    return Err(codec::Error::Schema);
-                };
-                media::decode_base64(&doc, text, |bytes| {
-                    digit = digit.or_else(|| bytes.iter().find(|b| b.is_ascii_digit()).map(|b| u32::from(*b - b'0')));
-                    Ok(())
-                })?;
-            }
-            _ => {}
+        if digit.is_none() && kind == Kind::Chunk as u32 {
+            let (_, doc) = internal::decode(handle, lease)?;
+            digit = grade_digit(&doc)?;
         }
     }
     Ok(None)
 }
 
-fn inline_grade_digit(doc: &Document) -> codec::Result<Option<u32>> {
+fn grade_digit(doc: &Document) -> codec::Result<Option<u32>> {
     let Some(choices) = doc.member(doc.root(), "choices")? else {
         return Ok(None);
     };
@@ -540,25 +511,6 @@ fn inline_grade_digit(doc: &Document) -> codec::Result<Option<u32>> {
                 return Ok(ch.to_digit(10));
             }
         }
-    }
-    Ok(None)
-}
-
-fn grade_media(doc: &Document) -> codec::Result<Option<LocalId>> {
-    let root = doc.root();
-    let x = doc.required(root, "x_ck")?;
-    let Some(choice) = doc.member(x, "choice_index")? else {
-        return Ok(None);
-    };
-    let Some(attributes) = doc.member(root, "attributes")? else {
-        return Ok(None);
-    };
-    if doc.unsigned(choice)? == 0
-        && doc.string_is(doc.required(root, "kind")?, "text")?
-        && let Some(field) = doc.member(attributes, "field")?
-        && doc.string_is(field, "content")?
-    {
-        return media::media_id(doc, x).map(Some);
     }
     Ok(None)
 }
