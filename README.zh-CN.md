@@ -19,10 +19,7 @@
 
 cooker 接收来自编程工具和 SDK 的请求，选择一个可为该模型提供服务的账号或 API 密钥，并将请求发送给该供应商。它的管理页 [gnocchi](https://github.com/prep-cook/gnocchi) 展示 cooker 的运行情况，并用于更改其设置。cooker 以包含 gnocchi 的 Linux Docker 镜像形式运行，并将配置保存在 SQLite 中。
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/prep-cook/gnocchi/master/docs/img/together-dark.webp">
-  <img src="https://raw.githubusercontent.com/prep-cook/gnocchi/master/docs/img/together.webp" alt="编程工具向 cooker 发送请求，cooker 将其发送给供应商，gnocchi 在浏览器中管理 cooker">
-</picture>
+![gnocchi 的概览页，包含每个供应商的卡片和需要处理的账号列表](https://raw.githubusercontent.com/prep-cook/gnocchi/master/docs/img/overview.zh-CN.webp)
 
 ## 功能
 
@@ -75,10 +72,6 @@ claude
 ## 管理页
 
 [gnocchi](https://github.com/prep-cook/gnocchi) 是一个单独的项目。它通过同一地址上的管理 API 读取 cooker 的状态并修改其设置。可在[演示](https://prep-cook.github.io/gnocchi/demo/)中试用：它使用虚构数据运行，不需要服务器。
-
-查看哪些供应商可以提供服务、还剩多少额度，以及需要处理哪些事项：
-
-![gnocchi 的概览页，包含每个供应商的卡片和需要处理的账号列表](https://raw.githubusercontent.com/prep-cook/gnocchi/master/docs/img/overview.zh-CN.webp)
 
 登录账号、添加 API 密钥，以及停用一个账号：
 
