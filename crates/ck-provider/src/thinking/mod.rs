@@ -334,11 +334,6 @@ pub fn is_user_defined_model(info: Option<&ModelCaps>) -> bool {
     info.is_none_or(|i| i.user_defined)
 }
 
-/// `GetThinkingText`: a thinking block's text from `text`, `thinking` or a nested object.
-pub fn get_thinking_text(part: &json::Res<'_>) -> Vec<u8> {
-    crate::signature::thinking_block_text(part)
-}
-
 /// `StripThinkingConfig`: removes the provider's thinking fields.
 pub fn strip_thinking_config(mut body: Vec<u8>, provider: &str) -> Vec<u8> {
     if body.is_empty() || !json::valid(&body) {

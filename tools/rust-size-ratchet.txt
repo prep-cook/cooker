@@ -99,9 +99,7 @@ fn crates/ck-provider/src/thinking/tests/levels.rs::thinking_off_on_claude_model
 fn crates/ck-provider/src/thinking/validate.rs::validate_config 127
 fn crates/ck-provider/src/vertex.rs::VertexExecutor::generate 104
 fn crates/ck-provider/src/vertex_auth/private_key.rs::pem_decode 83
-fn crates/ck-provider/src/xai_deferred.rs::XaiExecutor::deferred_chat 115
 fn crates/ck-provider/src/xai_request/tools.rs::namespace_dispatcher_tool 86
-fn crates/ck-provider/src/xai_tests/jobs.rs::deferred_chat_jobs_bind_to_their_caller_kind_and_charge_once 121
 fn crates/ck-provider/src/xlate/antigravity_chat.rs::assistant 103
 fn crates/ck-provider/src/xlate/antigravity_chat.rs::convert 108
 fn crates/ck-provider/src/xlate/antigravity_claude.rs::thinking_block 109

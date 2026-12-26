@@ -347,26 +347,11 @@ fn the_scan_is_linear() {
     }
 }
 
-/// Reads that end where the test says.
-struct Reads<'a>(std::collections::VecDeque<&'a [u8]>);
-
-impl std::io::Read for Reads<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        // An empty read would mean the end.
-        self.0.retain(|piece| !piece.is_empty());
-        let Some(piece) = self.0.pop_front() else { return Ok(0) };
-        let n = piece.len().min(buf.len());
-        buf[..n].copy_from_slice(&piece[..n]);
-        if n < piece.len() {
-            self.0.push_front(&piece[n..]);
-        }
-        Ok(n)
-    }
-}
-
 fn copied(pieces: &[&[u8]], hold: usize) -> String {
     let mut out = Vec::new();
-    copy_holding(&mut Reads(pieces.iter().copied().collect()), &mut out, hold).unwrap();
+    let mut words = scan::Words::new(hold);
+    pieces.iter().for_each(|piece| words.push(piece, &mut out));
+    words.finish(&mut out);
     String::from_utf8(out).unwrap()
 }
 

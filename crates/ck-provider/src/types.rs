@@ -115,7 +115,7 @@ impl<'a> Request<'a> {
         }
     }
 
-    /// A request that owns its fenced document, so the executor can [`Self::release`] it.
+    /// A request that owns its fenced document, so the executor can release it.
     pub fn owned(fenced: Fenced, client: Client<'a>) -> Self {
         Self {
             validated: Validated::Owned(fenced),
@@ -155,20 +155,13 @@ impl<'a> Request<'a> {
     ///
     /// # Panics
     ///
-    /// After [`Self::release`]: an executor releases the document only once it reads it no more.
+    /// After [`Validated::release`]: an executor releases the document only once it reads it no more.
     pub fn validated(&self) -> ValidatedRequest<'_> {
         match &self.validated {
             Validated::Borrowed(validated) => validated.clone(),
             Validated::Owned(fenced) => fenced.validated(),
             Validated::Released => panic!("the request document was released"),
         }
-    }
-
-    /// Frees an owned request document. An executor calls it once the upload is encoded and
-    /// before it waits for the upstream, so a request waiting for its first byte holds no
-    /// decoded copy of itself (the request stream keeps the records).
-    pub fn release(&mut self) {
-        self.validated.release();
     }
 
     /// The owned request document, unless the executor released it.
@@ -181,7 +174,7 @@ impl<'a> Request<'a> {
 }
 
 impl Validated<'_> {
-    /// [`Request::release`], callable while the request's client facts are borrowed.
+    /// Drops the owned document; the request's client facts may still be borrowed.
     pub(crate) fn release(&mut self) {
         if matches!(self, Self::Owned(_)) {
             *self = Self::Released;

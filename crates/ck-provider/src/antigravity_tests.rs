@@ -244,10 +244,6 @@ impl crate::registry::Overlay for WebSearchModels {
         crate::registry::ModelInfo::from_raw(serde_json::from_str(raw).unwrap()).ok()
     }
 
-    fn for_credential(&self, _: &str, _: &str) -> Option<crate::registry::ModelInfo> {
-        None
-    }
-
     fn model_providers(&self, model: &str) -> Vec<String> {
         let known = self.lookup(model, Some("antigravity"));
         known.map(|info| info.kind).into_iter().collect()

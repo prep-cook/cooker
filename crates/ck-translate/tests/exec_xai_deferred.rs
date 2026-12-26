@@ -365,3 +365,43 @@ async fn deferred_chat_rejects_streaming_or_removed_deferred_after_the_payload_r
     }
     assert_eq!(upstream.requests(), 0);
 }
+
+#[tokio::test]
+async fn a_poll_the_upstream_fails_is_this_requests_failure() {
+    let upstream = StreamUpstream::start([
+        Reply::json(ACCEPTED),
+        Reply::status(500, "application/json", r#"{"error":"broken"}"#),
+    ])
+    .await;
+    let executors = executors();
+    let mut create = exchange(&upstream, Media::ChatDeferredCreate);
+    create.model = format!("{MODEL}(low)");
+    run(&executors, &create, Media::ChatDeferredCreate, CREATE)
+        .await
+        .unwrap();
+    let sent: serde_json::Value = serde_json::from_slice(&upstream.captured()[0].body).unwrap();
+    assert_eq!(sent["model"], MODEL, "the thinking suffix stays here");
+    let mut poll = exchange(&upstream, Media::ChatDeferredRetrieve);
+    poll.model.clone_from(&create.model);
+    let failed = run(&executors, &poll, Media::ChatDeferredRetrieve, POLL)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!((failed.status, failed.scope), (500, FailureScope::Request));
+    assert_eq!(upstream.requests(), 2);
+}
+
+#[tokio::test]
+async fn deferred_chat_refuses_an_oauth_login_before_it_sends() {
+    let upstream = StreamUpstream::start([]).await;
+    let mut create = exchange(&upstream, Media::ChatDeferredCreate);
+    create.credential.attributes.remove("api_key");
+    create.credential.metadata.insert("auth_kind".into(), "oauth".into());
+    create.credential.metadata.insert("access_token".into(), "login".into());
+    let refused = run(&executors(), &create, Media::ChatDeferredCreate, CREATE)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!((refused.status, refused.scope), (400, FailureScope::Request));
+    assert_eq!(upstream.requests(), 0);
+}

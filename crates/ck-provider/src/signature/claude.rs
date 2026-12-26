@@ -10,8 +10,7 @@ use crate::json::{self, Res};
 
 mod cais;
 pub use cais::{
-    ClaudeCaisInfo, inspect_antigravity_claude_caqs_signature, inspect_claude_cais_signature,
-    is_valid_claude_cais_signature,
+    inspect_antigravity_claude_caqs_signature, inspect_claude_cais_signature, is_valid_claude_cais_signature,
 };
 
 pub const MAX_CLAUDE_THINKING_SIGNATURE_LEN: usize = 32 * 1024 * 1024;

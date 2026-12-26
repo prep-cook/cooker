@@ -341,17 +341,6 @@ impl Registry {
         out
     }
 
-    /// Go `ResolveAutoModel`: the newest available model.
-    pub fn resolve_auto(&self, state: impl Fn(&str, &str) -> Suspension) -> Option<String> {
-        let mut best: Option<&Spec> = None;
-        for m in self.available_with(state) {
-            if best.is_none_or(|b| m.created > b.created) {
-                best = Some(m);
-            }
-        }
-        best.map(|m| m.id.clone())
-    }
-
     pub fn ids(&self) -> impl Iterator<Item = &str> {
         self.models.iter().map(|r| r.id.as_str())
     }

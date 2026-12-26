@@ -244,11 +244,6 @@ pub fn detect_provider_for_block(raw: impl AsRef<[u8]>, block_kind: BlockKind) -
     Provider::Unknown
 }
 
-/// `IsSignatureCompatibleWithProvider`.
-pub fn is_compatible_with_provider(target: Provider, raw: impl AsRef<[u8]>) -> bool {
-    decide_compatibility(target, raw, BlockKind::Unknown).compatible
-}
-
 /// `DecideSignatureCompatibility`.
 pub fn decide_compatibility(target: Provider, raw: impl AsRef<[u8]>, block_kind: BlockKind) -> Decision {
     decide_compatibility_for_model(target, "", raw, block_kind)

@@ -29,7 +29,6 @@ mod rules;
 use rules::*;
 pub use rules::{ImageGeneration, Request, Rules};
 mod matching;
-pub use matching::match_pattern;
 use matching::*;
 mod targets;
 use targets::*;

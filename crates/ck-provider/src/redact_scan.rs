@@ -1,41 +1,19 @@
-//! The word rule behind [`super::bytes`], [`super::copy`], [`super::write`] and
+//! The word rule behind [`super::bytes`], [`super::write`] and
 //! [`super::Pieces`]. It parses no URL structure, so it fails closed by construction
 //! (owner ruling): a word that may hold a credential prints as
 //! [`UNPRINTABLE`] whole.
 
 use super::UNPRINTABLE;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 
 /// The longest word held back. A longer word prints as [`UNPRINTABLE`] and the rest of
 /// it is dropped, on every path (owner ruling, 2026-11-16).
 pub(super) const HOLD: usize = 1 << 20;
 
-/// The most [`copy`] reads, and [`write`] takes, at once.
+/// The most [`write`] takes at once.
 const READ: usize = 64 << 10;
 
-/// Redacts what `input` yields into `out`, holding back only the word being read.
-pub(super) fn copy(input: &mut dyn Read, out: &mut dyn Write, hold: usize) -> io::Result<()> {
-    let mut words = Words::new(hold);
-    let mut piece = vec![0; READ];
-    let mut written = Vec::new();
-    loop {
-        match input.read(&mut piece) {
-            Ok(0) => {
-                words.finish(&mut written);
-                return out.write_all(&written);
-            }
-            Ok(n) => {
-                words.push(&piece[..n], &mut written);
-                out.write_all(&written)?;
-                written.clear();
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-/// Redacts `text` into `out` as [`copy`] does, a [`READ`] at a time.
+/// Redacts `text` into `out`, a [`READ`] at a time.
 pub(super) fn write(text: &[u8], out: &mut dyn Write, hold: usize) -> io::Result<()> {
     let mut words = Words::new(hold);
     let mut written = Vec::new();

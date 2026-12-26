@@ -1,7 +1,7 @@
 //! URLs in error and log text. A configured URL can carry credentials in its userinfo
 //! (`https://user:key@host`), its query (`?key=`) or its fragment. [`url`] renders a
 //! URL the caller names with only its scheme, host, port and path, every query value and
-//! a fragment masked (owner ruling). Free text ([`bytes`], [`copy`], [`Pieces`]) is
+//! a fragment masked (owner ruling). Free text ([`bytes`], [`Pieces`]) is
 //! redacted word by word: a word that may hold a credential prints as [`UNPRINTABLE`]
 //! whole (owner ruling, 2026-11-16).
 
@@ -101,12 +101,6 @@ pub fn bytes(text: &[u8]) -> Cow<'_, [u8]> {
     }
 }
 
-/// Copies `input` to `out` redacted as [`bytes`] redacts it, holding back only the word
-/// being read, for a capture too large to hold in memory.
-pub fn copy(input: &mut dyn std::io::Read, out: &mut dyn std::io::Write) -> std::io::Result<()> {
-    scan::copy(input, out, scan::HOLD)
-}
-
 /// Writes `text` to `out` redacted as [`bytes`] redacts it, without a copy of the whole
 /// text.
 pub fn write(text: &[u8], out: &mut dyn std::io::Write) -> std::io::Result<()> {
@@ -115,7 +109,7 @@ pub fn write(text: &[u8], out: &mut dyn std::io::Write) -> std::io::Result<()> {
 
 /// Redacts a text that reaches a log in pieces with other text between them, such as
 /// the messages of a WebSocket timeline between their event headers. The pieces are
-/// redacted as one text, as [`copy`] redacts it, except at each [`Pieces::cut`]: the
+/// redacted as one text, as [`write`] redacts it, except at each [`Pieces::cut`]: the
 /// next piece may go on with the word a piece ends in, whatever its last byte, so that
 /// word prints as [`UNPRINTABLE`] and the next piece is dropped as the rest of a redacted
 /// word is. The text between pieces is redacted on its own,
@@ -162,11 +156,6 @@ impl Pieces {
         self.written.clear();
         Ok(())
     }
-}
-
-#[cfg(test)]
-fn copy_holding(input: &mut dyn std::io::Read, out: &mut dyn std::io::Write, hold: usize) -> std::io::Result<()> {
-    scan::copy(input, out, hold)
 }
 
 /// A raw query (without its `?`) with every value masked: `name=value` prints as

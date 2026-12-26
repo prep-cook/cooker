@@ -305,12 +305,7 @@ pub fn resolve(doc: &Document, pointer: usize) -> Result<usize> {
     resolve_to(doc, doc.root(), doc.chars(pointer)?, false, &mut |_, _| Ok(None))
 }
 
-/// The container that holds the node a pointer names.
-pub fn resolve_parent(doc: &Document, pointer: usize) -> Result<usize> {
-    resolve_to(doc, doc.root(), doc.chars(pointer)?, true, &mut |_, _| Ok(None))
-}
-
-/// Like [`resolve_parent`]; `child(container, segment)` may name the child a segment selects
+/// The container that holds the node a pointer names; `child(container, segment)` may name the child a segment selects
 /// without a walk or scan, and `None` falls back to one.
 pub(crate) fn resolve_parent_indexed(
     doc: &Document,
