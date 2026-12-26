@@ -305,7 +305,7 @@ impl Reduction {
                     .transpose()?
             }
             Kind::MediaStart => {
-                let mut projection = media_events::Projection::start(owner, doc, x)?;
+                let mut projection = media_events::Projection::start(owner, doc, x, &self.media)?;
                 if self.media.iter().any(|entry| entry.id == projection.id) {
                     return Err(Error::Schema);
                 }

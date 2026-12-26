@@ -492,6 +492,8 @@ mod websocket_disconnect;
 #[path = "slice_route/speech.rs"]
 mod speech;
 
+#[path = "slice_route/image_items.rs"]
+mod image_items;
 #[path = "slice_route/images.rs"]
 mod images;
 
