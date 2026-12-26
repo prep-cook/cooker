@@ -28,6 +28,7 @@ use crate::xlate::{RequestCtx, report_buffered_usage};
 use bytes::Bytes;
 use ck_config::Config;
 use futures_util::StreamExt;
+use http::HeaderMap;
 
 use crate::antigravity_auth as auth;
 use crate::antigravity_compaction as compaction;
@@ -200,8 +201,10 @@ fn cooldown_key(credential: &Credential, model: &str) -> Option<String> {
 
 /// Go `statusErr{code, msg}` with the retry hint of a 429 answer
 /// (`newAntigravityStatusErr`).
-pub(crate) fn upstream_error(status: u16, body: Bytes) -> ExecError {
-    let retry = (status == 429).then(|| auth::parse_retry_delay(&body)).flatten();
+pub(crate) fn upstream_error(status: u16, headers: &HeaderMap, body: Bytes) -> ExecError {
+    let retry = (status == 429)
+        .then(|| auth::parse_retry_delay(headers, &body, crate::quota::MAX_WINDOW))
+        .flatten();
     let mut error = gemini::status_err(status, body).from_upstream();
     error.retry_after = retry;
     error
@@ -500,11 +503,11 @@ impl AntigravityExecutor {
     /// The 429 rules after an upstream rejection: a short rate limit cools this
     /// credential down for the model; a credits attempt refused for an empty balance
     /// marks the credential out of credits.
-    fn observe_rejection(&self, credential: &Credential, cfg: &Config, model: &str, status: u16, body: &[u8]) {
-        if status != 429 {
+    fn observe_rejection(&self, credential: &Credential, cfg: &Config, model: &str, error: &ExecError) {
+        if error.status != 429 {
             return;
         }
-        let (decision, retry) = ag::decide_429(body);
+        let decision = ag::decide_429(&error.body, error.retry_after);
         if matches!(
             decision,
             ag::RateLimit::ShortCooldownSwitchAuth | ag::RateLimit::FullQuotaExhausted
@@ -513,13 +516,13 @@ impl AntigravityExecutor {
         }
         if decision == ag::RateLimit::FullQuotaExhausted
             && credits::requested(credential, cfg)
-            && credits::balance_exhausted(body)
+            && credits::balance_exhausted(&error.body)
             && !cooling_disabled(credential, cfg)
         {
             credits::mark_exhausted(&credential.id);
         }
         if decision == ag::RateLimit::ShortCooldownSwitchAuth
-            && let Some(retry) = retry.filter(|d| !d.is_zero())
+            && let Some(retry) = error.retry_after.filter(|d| !d.is_zero())
             && !cooling_disabled(credential, cfg)
             && let Some(key) = cooldown_key(credential, model)
         {

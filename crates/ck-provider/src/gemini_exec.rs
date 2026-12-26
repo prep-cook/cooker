@@ -7,6 +7,9 @@
 //! uses the no-alt wire, the count envelope, and the payload rules last. `gemini-interactions` credentials generate
 //! through `gemini_interactions_exec` and count here.
 
+use std::time::Duration;
+
+use crate::antigravity_auth::parse_retry_delay;
 use crate::codec::client_tools::ClientTools;
 use crate::codec::document::{Document, Value};
 use crate::codec::gemini::request::{Egress, GeminiCapability};
@@ -182,18 +185,11 @@ pub(crate) async fn refused(upstream: proxy::Upstream) -> ExecError {
     let body = proxy::read_all(upstream.body, proxy::MAX_ERROR_BODY, true)
         .await
         .unwrap_or_default();
-    // A rate limit's own delay: Google's `RetryInfo` or message, else `Retry-After`.
+    // A rate limit's own delay; a zero one is no hint.
     let retry_after = (status == 429)
-        .then(|| {
-            crate::antigravity_auth::parse_retry_delay(&body)
-                .filter(|delay| !delay.is_zero())
-                .or_else(|| {
-                    let now = std::time::SystemTime::now();
-                    let header = upstream.headers.get(http::header::RETRY_AFTER)?.to_str().ok()?;
-                    crate::quota::retry_after(header, now)?.duration_since(now).ok()
-                })
-        })
-        .flatten();
+        .then(|| parse_retry_delay(&upstream.headers, &body, Duration::MAX))
+        .flatten()
+        .filter(|delay| !delay.is_zero());
     ExecError {
         status,
         scope: crate::upstream::scope_for(status),

@@ -424,3 +424,18 @@ async fn a_refused_baseline_alone_does_not_refuse_the_request() {
     );
     assert_eq!(mock.request(), None);
 }
+
+/// Gemini and Vertex keep the delay an answer states, however long.
+#[tokio::test]
+async fn a_rate_limit_delay_longer_than_a_week_is_kept() {
+    use futures_util::StreamExt as _;
+    let mut headers = http::HeaderMap::new();
+    headers.insert(http::header::RETRY_AFTER, "691200".parse().unwrap());
+    let error = crate::gemini_exec::refused(crate::proxy::Upstream {
+        status: 429,
+        headers,
+        body: futures_util::stream::empty().boxed(),
+    })
+    .await;
+    assert_eq!(error.retry_after, Some(std::time::Duration::from_secs(691_200)));
+}

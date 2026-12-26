@@ -262,3 +262,43 @@ fn stream_counts_without_a_response_follow_the_translator() {
         }
     }
 }
+
+/// The header of a rate-limited generation reaches the retry hint and starts the short
+/// cooldown, buffered and streamed.
+#[tokio::test]
+async fn a_rate_limit_keeps_its_retry_after_header() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    let served = Arc::new(AtomicUsize::new(0));
+    let count = served.clone();
+    let app = axum::Router::new().fallback(move || {
+        count.fetch_add(1, SeqCst);
+        async {
+            (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                [("retry-after", "77")],
+                r#"{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}]}}"#,
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for (sent, op) in ["execute", "stream"].into_iter().enumerate() {
+        let mut s = scenario("gemini_execute_basic").clone();
+        s["auth_id"] = Value::String(format!("ag-retry-after-{op}"));
+        s["attributes"] = serde_json::json!({ "base_url": base });
+        s["op"] = op.into();
+        let executor = AntigravityExecutor::default();
+        // The second request is stopped by the cooldown the first one started.
+        for attempt in ["upstream", "cooldown"] {
+            let result = executor
+                .execute(&credential(&s, ""), request(&s), &Config::default())
+                .await;
+            let error = result.err().unwrap_or_else(|| panic!("{op} {attempt}: no error"));
+            let hint = error.retry_after.unwrap_or_else(|| panic!("{op} {attempt}: no hint"));
+            assert!((76..=77).contains(&hint.as_secs()), "{op} {attempt}: {hint:?}");
+            assert_eq!(served.load(SeqCst), sent + 1, "{op} {attempt}");
+        }
+    }
+}

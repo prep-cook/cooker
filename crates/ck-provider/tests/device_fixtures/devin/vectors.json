@@ -375,6 +375,92 @@
       }
     },
     {
+      "id": "devin/gpt-6-3-astra",
+      "object": "model",
+      "created": 0,
+      "owned_by": "openai",
+      "type": "devin",
+      "display_name": "GPT-6.3 Astra",
+      "inputTokenLimit": 1050000,
+      "outputTokenLimit": 64000,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens"
+      ],
+      "context_length": 1050000,
+      "max_completion_tokens": 64000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      }
+    },
+    {
+      "id": "devin/ergo-1-0",
+      "object": "model",
+      "created": 0,
+      "owned_by": "devin",
+      "type": "devin",
+      "display_name": "Ergo 1.0",
+      "inputTokenLimit": 1000000,
+      "outputTokenLimit": 64000,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens"
+      ],
+      "context_length": 1000000,
+      "max_completion_tokens": 64000,
+      "supportedInputModalities": [
+        "text"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      }
+    },
+    {
+      "id": "devin/swe-2-1-priority",
+      "object": "model",
+      "created": 0,
+      "owned_by": "cognition",
+      "type": "devin",
+      "display_name": "SWE-2.1 Priority",
+      "inputTokenLimit": 262144,
+      "outputTokenLimit": 64000,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens"
+      ],
+      "context_length": 262144,
+      "max_completion_tokens": 64000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ]
+    },
+    {
       "id": "devin/claude-opus-4-7",
       "object": "model",
       "created": 0,

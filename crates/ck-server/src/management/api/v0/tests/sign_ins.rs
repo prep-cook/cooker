@@ -11,6 +11,7 @@ use crate::store::credential_store::CredentialDb;
 mod address;
 mod logs;
 mod mixed;
+mod quota;
 mod siwc;
 
 const START: &str = "/admin/v0/sign-ins";

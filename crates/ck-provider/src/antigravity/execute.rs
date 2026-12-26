@@ -241,9 +241,10 @@ impl AntigravityExecutor {
         let limit = if ok { usize::MAX } else { proxy::MAX_ERROR_BODY };
         let data = gemini::read_captured(req.capture(), upstream, limit).await?;
         if !ok {
-            self.observe_rejection(credential, cfg, model, status, &data);
-            replay::clear_on_invalid_signature(&prepared.replay, status, &data);
-            return Err(upstream_error(status, data));
+            let error = upstream_error(status, &headers, data);
+            self.observe_rejection(credential, cfg, model, &error);
+            replay::clear_on_invalid_signature(&prepared.replay, status, &error.body);
+            return Err(error);
         }
         // cacheAntigravityReasoningReplayFromResponse.
         if let Some(mut accumulator) = accumulator
@@ -297,9 +298,10 @@ impl AntigravityExecutor {
         let (status, headers) = (upstream.status, upstream.headers.clone());
         if !(200..300).contains(&status) {
             let data = gemini::read_captured(req.capture(), upstream, proxy::MAX_ERROR_BODY).await?;
-            self.observe_rejection(credential, cfg, model, status, &data);
-            replay::clear_on_invalid_signature(&prepared.replay, status, &data);
-            return Err(upstream_error(status, data));
+            let error = upstream_error(status, &headers, data);
+            self.observe_rejection(credential, cfg, model, &error);
+            replay::clear_on_invalid_signature(&prepared.replay, status, &error.body);
+            return Err(error);
         }
         let mut lines = gemini::captured_lines(proxy::lines(upstream.body, gemini::MAX_LINE), req.capture().clone());
         let mut buffer = Vec::new();
@@ -311,7 +313,7 @@ impl AntigravityExecutor {
                 && gj::get(payload, "error.code").int() == 403
                 && terms_violation(403, payload)
             {
-                return Err(upstream_error(403, Bytes::copy_from_slice(payload)));
+                return Err(upstream_error(403, &headers, Bytes::copy_from_slice(payload)));
             }
             if let Some(accumulator) = accumulator.as_mut() {
                 accumulator.observe_sse_line(&line);

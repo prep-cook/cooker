@@ -399,8 +399,12 @@ impl DevinExecutor {
         })
     }
 
-    /// Seeds a credential's quota observation (Go's login record carries one).
+    /// Seeds a credential's quota observation with what its sign-in read; nothing read
+    /// is no observation.
     pub fn observe_quota(&self, credential_id: &str, signals: BTreeMap<String, String>) {
+        if signals.is_empty() {
+            return;
+        }
         let mut runtime = self.runtime.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = runtime.entry(credential_id.to_owned()).or_default();
         entry.signals = signals;

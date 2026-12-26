@@ -541,7 +541,7 @@ impl OAuth {
             // fails over, and routes that hide local detail hide this text.
             error.scope = FailureScope::Credential;
             if status == 429 {
-                error.retry_after = parse_retry_delay(&data);
+                error.retry_after = parse_retry_delay(&upstream.headers, &data, crate::quota::MAX_WINDOW);
             }
             return Err(error);
         }
