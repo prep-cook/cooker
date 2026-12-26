@@ -283,9 +283,8 @@ impl Runtime {
         };
         // Still under the preparation lock, so a refresh queued behind this one sees it.
         let patch = prepared.inspect_err(|e| {
-            if let Some(refused) = &refused {
-                self.store.reject_refused(refused, registered.registration, e);
-            }
+            self.store
+                .note_refresh_failure(refused.as_deref(), &view, registered.registration, e);
         })?;
         let store = self.store.clone();
         let fence = RefreshFence { registered };

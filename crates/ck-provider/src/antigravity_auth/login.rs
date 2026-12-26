@@ -39,17 +39,23 @@ pub async fn complete(
         .user_info(access)
         .await
         .map_err(|e| e.wrap("antigravity: fetch user info failed"))?;
+    let project = required_project(oauth, access).await?;
+    Ok(build_auth(&tokens, &email, &project, now))
+}
+
+/// The project of the signed-in account. Every request needs it, so a sign-in without one
+/// is refused.
+pub async fn required_project(oauth: &OAuth, access: &str) -> Result<String, AuthError> {
     let project = oauth
         .project_id(access)
         .await
         .map_err(|e| e.wrap("antigravity: failed to fetch project ID"))?;
-    let project = project.trim();
-    if project.is_empty() {
-        return Err(AuthError::plain(
+    match project.trim() {
+        "" => Err(AuthError::plain(
             "antigravity: project ID discovery returned empty project",
-        ));
+        )),
+        project => Ok(project.to_owned()),
     }
-    Ok(build_auth(&tokens, &email, project, now))
 }
 
 /// `BuildAntigravityAuth`: file name and metadata of a new credential.

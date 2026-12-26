@@ -182,8 +182,8 @@ fn condition(state: &Management, c: &Credential, cooling: bool) -> (&'static str
         return ("error", UNSUPPORTED_TYPE, true);
     }
     // Go's terminal unauthorized state: no retry time, a fixed message.
-    if refused(state, c) {
-        return ("error", "unauthorized (refresh token invalid)", true);
+    if let Some(why) = state.rt.store().rejection(c).filter(|_| !c.disabled) {
+        return ("error", why, true);
     }
     let message = status_message(state, c);
     if switched_off(c) {

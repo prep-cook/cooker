@@ -173,7 +173,7 @@ async fn a_pool_stops_sending_on_a_credential_changed_during_its_attempt() {
             rt.control
                 .selector()
                 .upstream()
-                .reject_tokens(&c.id, &candidate::token_fingerprint(c));
+                .reject_tokens(&c.id, &candidate::token_fingerprint(c), "refused");
         }
         release.notify_one();
         let status = status_line(&mut client).await;

@@ -72,6 +72,22 @@ fn wrong_methods_are_a_bare_404_and_public_pages_stay_open() {
     }
 }
 
+/// The callback page cannot know how a sign-in ends, so a refusal is not called a success;
+/// the root names the server.
+#[test]
+fn the_callback_page_does_not_claim_success() {
+    let mock = Mock::start(vec![]);
+    let service = start(&mock, "");
+    let denied = "/anthropic/callback?error=access_denied&state=s";
+    let (status, _, body) = raw(service.port, &request("GET", denied, ""));
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("Go back to the dashboard to see the result."), "{body}");
+    assert!(!body.to_ascii_lowercase().contains("success"), "{body}");
+    let (status, _, body) = raw(service.port, &request("GET", "/", ""));
+    assert_eq!(status, 200, "{body}");
+    assert!(body.ends_with(r#""message":"cooker"}"#), "{body}");
+}
+
 /// The address a Devin sign-in returns the browser to reaches that sign-in. The user refuses
 /// here, so nothing is asked of Devin.
 #[test]

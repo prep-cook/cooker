@@ -84,6 +84,56 @@ async fn an_invalid_grant_after_a_401_blocks_the_credential_until_its_tokens_cha
     assert!(f.rt.store.can_dispatch(&f.current(ID)));
 }
 
+/// A due refresh refused for a cause that only a person can end is not sent again until the
+/// login is enabled again or refreshed by hand, with or without an access token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_due_refusal_that_needs_a_person_stops_the_refresh() {
+    let expired = r#"{"error":"invalid_grant","error_description":"Refresh token expired"}"#;
+    let held = r#"{"error":"invalid_grant","error_description":"account_on_hold"}"#;
+    for (access, body, message) in [
+        ("sk-ant-oat-old-fake", expired, "unauthorized (refresh token invalid)"),
+        ("sk-ant-oat-old-fake", held, "unauthorized (account on hold)"),
+        ("", expired, "unauthorized (refresh token invalid)"),
+    ] {
+        let document = claude_file(access, "claude-ref-A", -TimeDelta::minutes(1));
+        let f = Disk::gated(&[(ID, &document)], 1000).await;
+        f.mock.refuse.store(true, Ordering::SeqCst);
+        *f.mock.refusal.lock().unwrap() = body;
+        assert!(prepare(&f.rt, ID).await.is_err());
+        assert_eq!(f.rt.store.rejection(&f.current(ID)), Some(message));
+        assert_eq!(prepare(&f.rt, ID).await.unwrap_err().status, 401);
+        assert_eq!(calls(&f), 1, "sent again");
+        assert!(f.rt.refresh_credential(ID).await.is_err());
+        assert_eq!(calls(&f), 2, "not sent by hand");
+        let mut off = document.clone();
+        off["disabled"] = true.into();
+        for next in [off, document] {
+            f.save(ID, &next);
+            f.reload();
+        }
+        assert!(!rejected(&f), "enabled again, still blocked");
+    }
+}
+
+/// Only a Claude login is tried again for being enabled again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enabling_a_codex_login_again_keeps_its_refusal() {
+    let (days, later) = (TimeDelta::days(5), TimeDelta::days(30));
+    let document = codex_file(("keep", later), ("A", "oaiapp_x", days));
+    let f = Disk::gated(&[("codex.json", &document)], 1000).await;
+    f.mock.refuse.store(true, Ordering::SeqCst);
+    assert!(after_401(&f.rt, &f.current("codex.json")).await.is_none());
+    assert!(f.rt.store.tokens_rejected(&f.current("codex.json")));
+    let mut off = document.clone();
+    off["disabled"] = true.into();
+    for next in [off, document] {
+        f.save("codex.json", &next);
+        f.reload();
+    }
+    assert!(!f.current("codex.json").disabled);
+    assert!(f.rt.store.tokens_rejected(&f.current("codex.json")));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refreshes_queued_behind_a_refused_one_send_nothing() {
     let f = refusing(0).await;

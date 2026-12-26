@@ -183,7 +183,7 @@ fn rejected_tokens_hold_until_the_fingerprint_changes() {
     }
     let up = Upstream::new(CoolingRules::default(), fastrand::Rng::with_seed(0));
     let now = Instant::now();
-    up.reject_tokens("a", "old");
+    up.reject_tokens("a", "old", "refused");
     assert_eq!(up.ready(&[&T("old"), &T("new")], now), [false, true]);
     assert_eq!(up.acquire(Choice::Sticky { member: &T("old") }, now), None);
     assert!(up.acquire(Choice::Sticky { member: &T("new") }, now).is_some());

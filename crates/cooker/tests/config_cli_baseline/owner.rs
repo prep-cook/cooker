@@ -457,7 +457,7 @@ async fn import_vertex_while_lock_is_held(
 ) -> (serde_json::Value, Vec<u8>) {
     owner.batch_requests.notified().await;
     let mut changed: serde_json::Value = serde_json::from_str(case["input"].as_str().unwrap()).unwrap();
-    changed["client_email"] = "changed@fixture.invalid".into();
+    changed["private_key_id"] = "changed-key".into();
     std::fs::write(dir.join("account.json"), serde_json::to_vec(&changed).unwrap()).unwrap();
     let before = std::fs::read(owner.store.path().unwrap()).unwrap();
     let protocol_lock = ck_provider::codex_siwc_bind::lock_file(target).unwrap();
@@ -492,8 +492,8 @@ async fn import_vertex_while_lock_is_held(
     success(submitting.await.unwrap());
     let committed = db.read(target).unwrap().unwrap();
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&committed).unwrap()["email"],
-        "changed@fixture.invalid"
+        serde_json::from_slice::<serde_json::Value>(&committed).unwrap()["service_account"]["private_key_id"],
+        "changed-key"
     );
 
     (changed, committed)

@@ -24,8 +24,9 @@ pub(crate) struct State {
     /// Upstream dispatches so far (Go `Manager.executionSeq`).
     pub(crate) dispatched: u64,
     /// Credentials whose refresh after an upstream 401 failed with `invalid_grant` while
-    /// the refused tokens were still current, by id, with those tokens' fingerprint.
-    pub(crate) rejected: HashMap<String, String>,
+    /// the refused tokens were still current, by id, with those tokens' fingerprint and
+    /// the words that say why.
+    pub(crate) rejected: HashMap<String, (String, &'static str)>,
 }
 
 mod results;
@@ -168,18 +169,19 @@ impl State {
     /// Records that neither of the credential's tokens can recover without a new sign-in.
     /// Old `reject_tokens` kept the whole credential; this keeps the token fingerprint
     /// ck-provider computes (`Member::tokens`).
-    pub(crate) fn reject_tokens(&mut self, id: &str, tokens: &str) {
-        self.rejected.insert(id.to_owned(), tokens.to_owned());
+    pub(crate) fn reject_tokens(&mut self, id: &str, tokens: &str, why: &'static str) {
+        self.rejected.insert(id.to_owned(), (tokens.to_owned(), why));
     }
 
     /// Whether the credential still holds the tokens [`Self::reject_tokens`] recorded
     /// (old `!credentials_changed(recorded, c)`): the fingerprints are equal.
     pub(crate) fn tokens_rejected(&self, member: &dyn Member) -> bool {
-        self.rejected_tokens(member.id(), member.tokens())
+        self.rejection(member.id(), member.tokens()).is_some()
     }
 
-    pub(crate) fn rejected_tokens(&self, id: &str, tokens: &str) -> bool {
-        self.rejected.get(id).is_some_and(|r| r == tokens)
+    pub(crate) fn rejection(&self, id: &str, tokens: &str) -> Option<&'static str> {
+        let (rejected, why) = self.rejected.get(id)?;
+        (rejected == tokens).then_some(*why)
     }
 
     /// Stamps one upstream dispatch (Go `nextExecutionSeq`).

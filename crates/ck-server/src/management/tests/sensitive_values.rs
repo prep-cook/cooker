@@ -368,17 +368,19 @@ fn credential_rows(f: &Fixture, text: &str) -> Vec<(String, RequestBuilder, &'st
         "/../ck-provider/tests/fixtures/vertex_go.json"
     )))
     .unwrap();
-    let mut account: Value = serde_json::from_str(vertex["import"][0]["input"].as_str().unwrap()).unwrap();
-    account["project_id"] = text.into();
-    rows.push((
-        "import".to_owned(),
-        form(
-            f.request(Method::POST, "/admin/v0/credentials/imports"),
-            "file",
-            &[("account.json", &account.to_string())],
-        ),
-        "/project_id",
-    ));
+    for (field, pointer) in [("project_id", "/project_id"), ("client_email", "/client_email")] {
+        let mut account: Value = serde_json::from_str(vertex["import"][0]["input"].as_str().unwrap()).unwrap();
+        account[field] = text.into();
+        rows.push((
+            "import".to_owned(),
+            form(
+                f.request(Method::POST, "/admin/v0/credentials/imports"),
+                "file",
+                &[("account.json", &account.to_string())],
+            ),
+            pointer,
+        ));
+    }
     rows
 }
 

@@ -117,3 +117,62 @@ fn key_file_folded_duplicates_follow_sorted_order() {
     let token = vertex_auth::token_request(&sa, 1_700_000_000);
     assert_eq!(token.err().as_deref(), Some(r#"unknown credential type: "bogus""#));
 }
+
+/// Two accounts of one project keep their own documents, and importing one of them again,
+/// by either path, replaces its own.
+#[test]
+fn accounts_of_one_project_keep_their_own_documents() {
+    let dir = std::env::temp_dir().join(format!("cooker-vertex-accounts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut account: Value = serde_json::from_str(fixture()["import"][0]["input"].as_str().unwrap()).unwrap();
+    let mut key_of = |email: &str, id: &str| {
+        account["client_email"] = email.into();
+        account["private_key_id"] = id.into();
+        account.to_string()
+    };
+    let import = |key: String| {
+        let mut upload = vertex_auth::import_upload(&dir, key.as_bytes(), "").unwrap();
+        upload.write().unwrap();
+        upload.path
+    };
+    let stored = |path: &std::path::Path| {
+        let document: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        document["service_account"]["private_key_id"].clone()
+    };
+    let first = import(key_of("one@proj-1.example", "one-old"));
+    let second = import(key_of("two@proj-1.example", "two"));
+    assert_ne!(first, second);
+    assert_eq!(stored(&first), "one-old");
+    assert_eq!(stored(&second), "two");
+    assert_eq!(import(key_of("one@proj-1.example", "one-new")), first);
+    assert_eq!(stored(&first), "one-new");
+
+    let key = dir.join("key.json");
+    std::fs::write(&key, key_of("two@proj-1.example", "two-new")).unwrap();
+    let imported = vertex_auth::import(&dir, key.to_str().unwrap(), "", None).unwrap();
+    assert_eq!(imported, second);
+    assert_eq!(stored(&second), "two-new");
+    assert_eq!(stored(&first), "one-new");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The project and the address name the document, so the command line refuses a secret in
+/// either before it prints or writes anything.
+#[test]
+fn an_import_that_would_print_a_secret_is_refused() {
+    let dir = std::env::temp_dir().join(format!("cooker-vertex-secret-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let secret = format!("sk-{}", "0a1b2c3d".repeat(4));
+    let (key, auth_dir) = (dir.join("key.json"), dir.join("auth"));
+    for field in ["project_id", "client_email"] {
+        let mut account: Value = serde_json::from_str(fixture()["import"][0]["input"].as_str().unwrap()).unwrap();
+        account[field] = secret.as_str().into();
+        std::fs::write(&key, account.to_string()).unwrap();
+        let refused = vertex_auth::import(&auth_dir, key.to_str().unwrap(), "", None);
+        let error = format!("vertex-import: {field} holds a secret or a card number");
+        assert_eq!(refused, Err(error));
+        // The directory is made just before the path is printed.
+        assert!(!auth_dir.exists(), "{field}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

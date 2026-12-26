@@ -82,7 +82,7 @@ The answer to the options is due within 5 minutes, is at most 32 KiB, and counts
 | `POST /admin/v0/sign-ins/{id}/callback` | Paste the address the browser ended on. | |
 | `POST /admin/v0/sign-ins/siwc` | Bind Sign in with ChatGPT to a stored Codex credential. | |
 | `GET /admin/v0/sign-ins/callback`, `POST /admin/v0/sign-ins/callback` | Take a provider's answer without a management key: once, for the pending sign-in of its `state`; 30 a minute from one address, 64 KiB each. | |
-| `POST /admin/v0/credentials/imports` | Import a Vertex service account key file as a form's `file`, with an optional `location`. | |
+| `POST /admin/v0/credentials/imports` | Import a Vertex service account key file as a form's `file`, with an optional `location`. Each account of a project has its own document; importing an account again replaces it. | |
 
 ## Credentials
 

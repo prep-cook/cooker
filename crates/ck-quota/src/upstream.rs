@@ -306,15 +306,15 @@ impl Upstream {
             .record_dispatched(id, model, observed, rules, generation, seq, now);
     }
 
-    /// Whether credential `id` still holds the rejected token fingerprint `tokens` (old
+    /// Why, if credential `id` still holds the rejected token fingerprint `tokens` (old
     /// `tokens_rejected` for a credential outside a pick, e.g. the store's scan).
-    pub fn tokens_rejected_for(&self, id: &str, tokens: &str) -> bool {
-        self.lock().state.rejected_tokens(id, tokens)
+    pub fn rejection(&self, id: &str, tokens: &str) -> Option<&'static str> {
+        self.lock().state.rejection(id, tokens)
     }
 
-    /// Records rejected tokens (old `reject_tokens`).
-    pub fn reject_tokens(&self, id: &str, tokens: &str) {
-        self.lock().state.reject_tokens(id, tokens);
+    /// Records rejected tokens (old `reject_tokens`) with the words that say why.
+    pub fn reject_tokens(&self, id: &str, tokens: &str, why: &'static str) {
+        self.lock().state.reject_tokens(id, tokens, why);
     }
 
     /// Clears one credential's cooldowns and probes, returning the models that were

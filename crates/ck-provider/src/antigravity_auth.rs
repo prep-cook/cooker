@@ -30,7 +30,7 @@ pub(crate) use prepare::{must_prepare, needs_prepare, parse_retry_delay, prepare
 mod login;
 #[cfg(test)]
 pub(crate) use login::Callback as LoginCallback;
-pub use login::{LoginOptions, build_auth, complete, login, write_login};
+pub use login::{LoginOptions, build_auth, complete, login, required_project, write_login};
 
 pub const PROVIDER: &str = "antigravity";
 /// The Antigravity desktop app's OAuth client (internal/auth/antigravity/constants.go).

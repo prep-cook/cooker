@@ -93,7 +93,7 @@ Checked fields:
 
 - the revision `message`, and a resource's `description` and `id`;
 - in a `spec`: `name`, `alias`, `display-name`, `prefix`, the discovery `service-name`, and a provider key's `@id`. Headers, payload rules and metadata overrides are data and are skipped;
-- the file name of an uploaded credential document, and the `project_id` that names an imported Vertex document;
+- the file name of an uploaded credential document, and the `project_id` and `client_email` that name an imported Vertex document;
 - the label of a dashboard passkey;
 - a credential's `note`, when it is set through the credential fields or is the top-level `note` of an uploaded or batch document. A note that is already stored passes until it changes.
 

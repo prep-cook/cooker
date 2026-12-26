@@ -204,11 +204,14 @@ async fn healthz(method: Method) -> Response {
 async fn root() -> Response {
     respond::gin_json(
         200,
-        r#"{"endpoints":["POST /v1/chat/completions","POST /v1/completions","GET /v1/models"],"message":"CLI Proxy API Server"}"#.into(),
+        r#"{"endpoints":["POST /v1/chat/completions","POST /v1/completions","GET /v1/models"],"message":"cooker"}"#
+            .into(),
     )
 }
 
-const CALLBACK_HTML: &str = r#"<html><head><meta charset="utf-8"><title>Authentication successful</title><script>setTimeout(function(){window.close();},5000);</script></head><body><h1>Authentication successful!</h1><p>You can close this window.</p><p>This window will close automatically in 5 seconds.</p></body></html>"#;
+/// The code is exchanged after this page is sent, so it cannot say whether the sign-in
+/// succeeded.
+const CALLBACK_HTML: &str = r#"<html><head><meta charset="utf-8"><title>Sign-in answer received</title><script>setTimeout(function(){window.close();},5000);</script></head><body><h1>Sign-in answer received</h1><p>Go back to the dashboard to see the result.</p><p>This window will close automatically in 5 seconds.</p></body></html>"#;
 
 fn html() -> Response {
     (
@@ -243,7 +246,7 @@ fn callback_query(query: &str, trim: bool) -> (String, String, String) {
 }
 
 /// Provider OAuth redirects on the main port: the code is handed to a pending
-/// management login if one exists; the browser always sees the success page.
+/// management login if one exists; the browser always sees the same neutral page.
 async fn callback(State(rt): State<Arc<Runtime>>, OriginalUri(uri): OriginalUri) -> Response {
     let provider = match uri.path() {
         "/anthropic/callback" => "claude",
