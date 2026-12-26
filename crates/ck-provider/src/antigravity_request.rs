@@ -172,7 +172,6 @@ pub(crate) fn derived_session_id(derived: Option<&str>) -> String {
 /// session IDs on the envelope; `request.safetySettings` removed and a top-level
 /// `toolConfig` moved into the request.
 pub(crate) fn gemini_to_antigravity(model: &str, body: Vec<u8>, project: &str, derived_session: &str) -> Vec<u8> {
-    let original = body.clone();
     let mut out = payload::set_str_if_different(body, "model", model);
     out = payload::set_str_if_different(out, "userAgent", "antigravity");
     let image = model.contains("image");
@@ -195,7 +194,8 @@ pub(crate) fn gemini_to_antigravity(model: &str, body: Vec<u8>, project: &str, d
             session = derived_session.trim().to_owned();
         }
         if session.is_empty() {
-            session = stable_session_id(&original);
+            // The edits above leave `request.contents`, its only source, as it came.
+            session = stable_session_id(&out);
         }
         gj::set_str(&mut out, "request.sessionId", session);
     }
@@ -413,6 +413,62 @@ mod tests {
         assert!(!is_search_redirect(
             "https://vertexaisearch.cloud.google.com/grounding-api-redirect"
         ));
+    }
+
+    /// A call takes the first free response with its ID, or with its name when it has no
+    /// ID, whatever ID that response has; the rest keep their order.
+    #[test]
+    fn responses_follow_their_calls() {
+        // Calls and responses as the fields of their parts; the answer is the order the
+        // responses end up in, by their positions before.
+        let paired = |calls: &[&str], responses: &[&str]| -> Vec<i64> {
+            let calls: Vec<String> = calls
+                .iter()
+                .map(|fields| format!(r#"{{"functionCall":{{{fields}}}}}"#))
+                .collect();
+            let responses: Vec<String> = responses
+                .iter()
+                .enumerate()
+                .map(|(n, fields)| format!(r#"{{"functionResponse":{{{fields},"response":{{"n":{n}}}}}}}"#))
+                .collect();
+            let body = format!(
+                r#"{{"request":{{"contents":[{{"role":"model","parts":[{}]}},{{"role":"user","parts":[{}]}}]}}}}"#,
+                calls.join(","),
+                responses.join(",")
+            );
+            let out = normalize_function_response_roles(body.into_bytes());
+            gj::get(&out, "request.contents.1.parts")
+                .array()
+                .iter()
+                .map(|part| part.get("functionResponse.response.n").int())
+                .collect()
+        };
+        let order = paired(
+            &[
+                r#""name":"f""#,
+                r#""id":"a","name":"f""#,
+                r#""id":"a","name":"g""#,
+                r#""name":"f""#,
+                r#""args":{}"#,
+                r#""id":"z","name":"h""#,
+            ],
+            &[
+                r#""id":"a","name":"f""#,
+                r#""name":"f""#,
+                r#""id":"a","name":"g""#,
+                r#""name":"x""#,
+                r#""name":"h""#,
+                r#""id":"b","name":"f""#,
+            ],
+        );
+        assert_eq!(order, [0, 2, 1, 3, 4, 5]);
+        // A turn with one call pairs the same way.
+        let by_id = paired(&[r#""id":"b""#], &[r#""name":"x""#, r#""id":"b","name":"f""#]);
+        assert_eq!(by_id, [1, 0]);
+        let by_name = paired(&[r#""name":"h""#], &[r#""name":"x""#, r#""id":"c","name":"h""#]);
+        assert_eq!(by_name, [1, 0]);
+        let unmatched = paired(&[r#""id":"z","name":"h""#], &[r#""name":"x""#, r#""name":"h""#]);
+        assert_eq!(unmatched, [0, 1]);
     }
 
     #[test]

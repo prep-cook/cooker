@@ -231,7 +231,7 @@ pub(crate) fn apply_thinking(
             has_request_transformer: crate::xlate::pair(from, to).is_some(),
             updates_changed: false,
         },
-        body.to_vec(),
+        body,
     )
     .map_err(|e| ExecError::local(e.status(), FailureScope::Request, e.message))
 }

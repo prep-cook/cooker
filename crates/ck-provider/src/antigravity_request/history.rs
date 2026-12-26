@@ -1,6 +1,7 @@
 //! Repairing function calls, responses and signatures in the history.
 
 use super::*;
+use bytes::Bytes;
 
 /// One call or response of a turn: its ID and name.
 struct FunctionRef {
@@ -403,14 +404,18 @@ pub(crate) fn repair_history(body: Vec<u8>) -> Vec<u8> {
 /// `validateAntigravityRequestSignatures` for Claude clients: Gemini-family models keep
 /// only replayable Gemini carriers; Claude models drop thinking blocks without a Claude
 /// signature and, in strict bypass mode without the signature cache, invalid ones.
-pub(crate) fn validate_request_signatures(model: &str, from: Format, body: &[u8]) -> Vec<u8> {
-    validate_signatures_with(
+pub(crate) fn validate_request_signatures(model: &str, from: Format, body: &Bytes) -> Bytes {
+    // Only a Claude request is rewritten; any other keeps sharing the client's buffer.
+    if from != Format::Claude {
+        return body.clone();
+    }
+    Bytes::from(validate_signatures_with(
         model,
         from,
         body,
         crate::cache::signature_cache_enabled(),
         crate::cache::signature_bypass_strict(),
-    )
+    ))
 }
 
 /// [`validate_request_signatures`] under the given signature-cache settings.

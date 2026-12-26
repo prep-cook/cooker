@@ -69,8 +69,7 @@ impl AntigravityExecutor {
         let mut req = req;
         let model = parse_suffix(&req.model).model_name;
         let (from, to) = (req.source_format, Format::Antigravity);
-        let validated = ag::validate_request_signatures(&model, from, gemini::original_request(&req));
-        req.body = Bytes::from(validated);
+        req.body = ag::validate_request_signatures(&model, from, gemini::original_request(&req));
         let resolved = gemini::resolved(&req);
         // Go translates first, so a refused request neither looks up credits nor
         // reports the missing token (antigravity_executor_tokens.go).
@@ -80,7 +79,7 @@ impl AntigravityExecutor {
         if token.is_empty() {
             return Err(gemini::status_err(401, "missing access token"));
         }
-        let original = body.clone();
+        let original = rule_original(cfg, &body);
         let mut body = gemini::apply_thinking(&req, body, from, to, PROVIDER, resolved.as_ref())?;
         if let Some(matcher) = self.matcher(cfg) {
             body = ag::obfuscate_system_instruction(body, |text| matcher.obfuscate(text));

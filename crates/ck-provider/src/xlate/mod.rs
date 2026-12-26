@@ -227,6 +227,8 @@ pub struct RequestCtx<'a> {
 pub struct ResponseCtx<'a> {
     pub model: &'a str,
     pub original_request: &'a [u8],
+    /// Empty from the Antigravity executor for a pair that reads none of it: a translator
+    /// that starts reading it is added to that executor's `reads_translated`.
     pub translated_request: &'a [u8],
     /// The request's pinned `upstream.claude.tool-search` ([`RequestCtx::tool_search`]).
     pub tool_search: bool,
