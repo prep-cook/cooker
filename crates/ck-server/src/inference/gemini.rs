@@ -6,7 +6,7 @@ use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Path, Request, State};
 use axum::http::HeaderMap;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use ck_provider::{codec::Operation, exec::Caller};
 
 use crate::Runtime;
@@ -29,11 +29,11 @@ pub(crate) async fn action(
         "generateContent" => (Operation::Generate, false),
         "streamGenerateContent" => (Operation::Generate, true),
         "countTokens" => (Operation::CountTokens, false),
-        // The baseline extracted the body before distinguishing supported actions.
-        // For an unknown action, keep its read refusal without opening an attempt.
+        // An unknown action opens no attempt. The body is read first, so that one over
+        // the limit is refused as on a known action.
         _ => {
             return match Bytes::from_request(req, &()).await {
-                Ok(_) => ().into_response(),
+                Ok(_) => crate::http::errors::gemini(404, "Not Found"),
                 Err(rejection) => {
                     let (status, reason) = super::claude::read_error(&rejection);
                     crate::http::errors::gemini(status, &reason)

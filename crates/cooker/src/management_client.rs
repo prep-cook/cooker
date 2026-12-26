@@ -37,7 +37,8 @@ impl Client {
 
     /// Read the revision and send one conditional write to the selected owner.
     /// `export` says that `document` is a JSON export; else it is a config file.
-    pub(crate) async fn import_config(&self, document: String, export: bool) -> Result<u64> {
+    /// Returns the new revision and whether the server needs a restart to apply it.
+    pub(crate) async fn import_config(&self, document: String, export: bool) -> Result<(u64, bool)> {
         let head = self.request("/admin/v0/config/revisions?limit=1", None).await?;
         let revisions = head
             .get("revisions")
@@ -50,11 +51,14 @@ impl Client {
                 .context("invalid configuration revision response")?,
             None => 0,
         };
-        self.request("/admin/v0/config/import", Some((revision, document, export)))
-            .await?
+        let receipt = self
+            .request("/admin/v0/config/import", Some((revision, document, export)))
+            .await?;
+        let revision = receipt
             .get("revision")
             .and_then(Value::as_u64)
-            .context("configuration import response has no revision")
+            .context("configuration import response has no revision")?;
+        Ok((revision, receipt["restart_required"] == true))
     }
 
     fn request_builder(&self, method: Method, mut target: Url, with_auth: bool) -> RequestBuilder {

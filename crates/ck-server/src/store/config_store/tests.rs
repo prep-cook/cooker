@@ -386,6 +386,12 @@ fn online_backup_is_consistent_and_never_overwrites_a_path() {
     store.backup(&destination).unwrap();
     assert!(store.backup(&destination).is_err());
     assert!(store.backup(store.path().unwrap()).is_err());
+    let names = std::fs::read_dir(&dir).unwrap();
+    let left: Vec<_> = names
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
     let backup = crate::testing::config_store(&destination).unwrap();
     assert_eq!(backup.load().unwrap().config.port, 9001);
     drop(backup);

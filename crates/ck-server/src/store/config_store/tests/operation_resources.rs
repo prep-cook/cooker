@@ -43,6 +43,14 @@ mod linux {
         );
     }
 
+    /// How many unfinished backup files `directory` holds.
+    fn temporaries(directory: &Path) -> usize {
+        std::fs::read_dir(directory)
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|e| e == "tmp"))
+            .count()
+    }
+
     fn fixture() -> (PathBuf, PathBuf) {
         let directory = std::env::temp_dir().join(format!("cooker-operation-resources-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&directory).unwrap();
@@ -127,15 +135,21 @@ mod linux {
         assert_closed(&dir);
         assert!(store.backup(&dir.join("backup.db")).is_err());
         assert_closed(&dir);
-        // The output itself fits NAME_MAX, but SQLite's rollback journal does
-        // not. This fails after opening the fresh image, during schema creation.
-        let failed_output = dir.join("x".repeat(250));
-        let error = store.backup(&failed_output).unwrap_err();
-        assert!(
-            error.downcast_ref::<rusqlite::Error>().is_some(),
-            "expected SQLite encoding failure: {error}"
-        );
-        assert!(!failed_output.exists(), "failed encoding must remove its output");
+        // The private file has a short name of its own, so the longest names still work.
+        store.backup(&dir.join("x".repeat(250))).unwrap();
+        assert_closed(&dir);
+        // Cut short between the schema and the rows: the destination name never appears.
+        let interrupted = dir.join("interrupted.db");
+        let watched = interrupted.clone();
+        let fault = installation_effects::once(&dir, Stage::Encoding, move || {
+            assert!(!watched.exists(), "published before its rows were written");
+            Err(std::io::Error::other("fixture interruption"))
+        });
+        let error = store.backup(&interrupted).unwrap_err();
+        assert!(error.to_string().contains("fixture interruption"), "{error}");
+        drop(fault);
+        assert!(!interrupted.exists(), "a failed encoding must not publish");
+        assert_eq!(temporaries(&dir), 0, "backups must remove their private files");
         assert_closed(&dir);
         drop((subscription, db, store));
         let reopened = crate::testing::existing_config_store(&path).unwrap();

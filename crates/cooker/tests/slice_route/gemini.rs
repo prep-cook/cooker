@@ -347,8 +347,8 @@ fn gemini_actions_keep_the_baseline_route_and_error_surface() {
     assert_eq!(missing.status, 404);
     assert_eq!(missing.json()["error"]["status"], "NOT_FOUND");
     let unknown = action(&service, "unknown");
-    assert_eq!(unknown.status, 200);
-    assert!(unknown.body.is_empty());
+    assert_eq!(unknown.status, 404, "{}", unknown.body);
+    assert_eq!(unknown.json()["error"]["status"], "NOT_FOUND");
     assert_eq!(post("/v1/models/public-model:generateContent", CLIENT_KEY).status, 404);
     assert_eq!(
         post("/v1beta/models/public-model:generateContent", "wrong-key").status,

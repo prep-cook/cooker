@@ -77,6 +77,12 @@ const ALPN: &[u8] = b"\x02h2\x08http/1.1";
 /// byte within this.
 const HANDSHAKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long an HTTP/1.1 connection may take to deliver a whole request head. The wait of a
+/// kept-alive connection for its next request counts too, so this is longer than the 90 s
+/// after which common client pools drop an idle connection: a client does not reuse one
+/// just as the server closes it.
+const HEAD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// The configured TLS settings (`server.tls`).
 fn tls_settings(cfg: &Config) -> (bool, String, String) {
     let tls = cfg.document.get("server").and_then(|s| s.get("tls"));
@@ -363,6 +369,8 @@ where
     } else {
         drain!(
             hyper::server::conn::http1::Builder::new()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(HEAD_DEADLINE)
                 .serve_connection(io, service)
                 .with_upgrades()
         )
