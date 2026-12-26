@@ -1,19 +1,22 @@
 mod data_uri;
 mod decode;
+mod publisher;
 mod retained;
 
 pub use data_uri::{DataUriPrefix, data_uri_prefix};
 pub use decode::bytes;
-pub use decode::{Base64Fragments, InputDecoder, decode_base64, write_base64_fragments, write_encoded_chunks};
+pub use decode::{Base64Fragments, Data, InputDecoder, decode_base64, write_base64_fragments, write_encoded_chunks};
+pub(crate) use publisher::{Attributes, publish_with_attributes};
+pub use publisher::{Publisher, publish, write_reference};
 
 use super::{
     Error, Result,
     document::{Document, Text, Value},
     encode::Encoder,
-    event::{Emitter, Kind, LocalId, Scope},
+    event::{Emitter, Kind, LocalId},
 };
 use ck_stream::{MetadataPermit, Writer};
-use decode::write_payload;
+use decode::{Reencoder, text_bytes};
 
 #[derive(Clone, Copy)]
 pub enum Encoding {
@@ -36,6 +39,8 @@ pub struct Media {
 struct Entry {
     media: Media,
     lineage: [Option<(usize, u64)>; 128],
+    /// The base64 strings of the data records, once the payload has records; those of text are
+    /// children of its node instead.
     chunks: Option<super::table::Table<Text>>,
     active: bool,
 }
@@ -231,28 +236,48 @@ impl Registry {
         reader: &mut ck_stream::Reader,
     ) -> Result<Kind> {
         let (kind, event) = super::internal::next(owner, reader)?;
-        let entry = &mut self.entries[index];
         match kind {
             Kind::MediaStart => {
+                let entry = &mut self.entries[index];
                 entry.chunks = Some(super::table::Table::new(owner)?);
                 entry.media.data = None;
             }
             Kind::Data => {
-                let node = event.required(event.root(), "bytes")?;
-                let Value::String(text) = event.node(node)?.value else {
-                    return Err(Error::Schema);
-                };
-                let text = doc.retain_text(event, text)?;
-                entry.chunks.as_mut().ok_or(Error::Schema)?.push(text)?;
-                if matches!(entry.media.encoding, Encoding::Utf8) {
-                    let child = doc.add(None, Value::String(text))?;
-                    doc.append(entry.media.node, child)?;
-                }
+                let data = Data::read(&event, matches!(self.entries[index].media.encoding, Encoding::Utf8))?;
+                let text = doc.retain_text(event, data.text)?;
+                self.push(doc, index, Data { text, ..data })?;
             }
             Kind::MediaEnd => (),
             _ => return Err(Error::Schema),
         }
         Ok(kind)
+    }
+
+    /// Publishes `bytes` as one data record of the open payload `index` and binds it from the
+    /// coordinates it was written at, so it is not read back.
+    pub fn append(
+        &mut self,
+        doc: &mut Document,
+        (index, publisher): (usize, &mut Publisher),
+        bytes: &[u8],
+        emitter: &mut Emitter,
+        owner: &mut Writer,
+        reader: &mut ck_stream::Reader,
+    ) -> Result<()> {
+        let (record, data) = publisher.record(bytes, emitter, owner)?;
+        let lease = super::internal::committed(reader, record)?;
+        let text = doc.bind_text(owner, lease, data.text.span)?;
+        self.push(doc, index, Data { text, ..data })
+    }
+
+    /// Adds one data record's string to payload `index`.
+    fn push(&mut self, doc: &mut Document, index: usize, data: Data) -> Result<()> {
+        let entry = &mut self.entries[index];
+        if matches!(entry.media.encoding, Encoding::Utf8) {
+            return data.append_to(doc, entry.media.node);
+        }
+        entry.chunks.as_mut().ok_or(Error::Schema)?.push(data.text)?;
+        Ok(())
     }
 
     /// Writes a registered payload in the form its current semantics select. A data URI payload
@@ -269,16 +294,12 @@ impl Registry {
         let media = self.get(doc, node)?.ok_or(Error::Position)?;
         let entry = &self.entries[*self.active.get(&node).ok_or(Error::Position)?];
         if matches!(media.encoding, Encoding::Utf8) {
-            let Some(chunks) = &entry.chunks else {
+            if entry.chunks.is_none() {
                 let text = media.data.ok_or(Error::Position)?;
                 return e.span(doc.source(text)?, text.span);
-            };
-            return e.quoted_json(|e| {
-                for text in chunks.iter() {
-                    decode_base64(doc, *text, |bytes| e.bytes(bytes))?;
-                }
-                Ok(())
-            });
+            }
+            // Every control character of this carrier is spelled `\u00xx`, unlike in the records.
+            return e.quoted_json(|e| text_bytes(doc, node, |bytes| e.bytes(bytes)));
         }
         e.bytes(b"\"")?;
         if matches!(media.encoding, Encoding::DataUri { .. }) || (uri_carrier && mime.is_some()) {
@@ -309,27 +330,33 @@ impl Registry {
         dead_code,
         reason = "only the images codec reads parts; test crates that include this module by path do not"
     )]
-    pub fn raw_bytes(&self, doc: &Document, node: usize, mut emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    pub fn raw_bytes(&self, doc: &Document, node: usize, emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
         let media = self.get(doc, node)?.ok_or(Error::Position)?;
         let entry = &self.entries[*self.active.get(&node).ok_or(Error::Position)?];
-        match &entry.chunks {
-            Some(chunks) => {
-                for text in chunks.iter() {
-                    decode_base64(doc, *text, &mut emit)?;
-                }
-                Ok(())
-            }
-            None => bytes(doc, media, emit),
-        }
+        Self::payload(entry, doc, media, emit)
     }
 
-    /// Writes the payload's bytes as base64 without quotes, from retained records when the
-    /// payload has them and from its string otherwise.
-    fn write_bytes(entry: &Entry, doc: &Document, media: Media, e: &mut Encoder<'_, '_>) -> Result<()> {
-        match &entry.chunks {
-            Some(chunks) => write_encoded_chunks(doc, chunks.iter().copied(), e),
-            None => write_payload(doc, media, e),
+    /// The payload's decoded bytes, from retained records when the payload has them and from its
+    /// string otherwise.
+    fn payload(entry: &Entry, doc: &Document, media: Media, mut emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        let Some(chunks) = &entry.chunks else {
+            return bytes(doc, media, emit);
+        };
+        if matches!(media.encoding, Encoding::Utf8) {
+            return text_bytes(doc, media.node, emit);
         }
+        for text in chunks.iter() {
+            decode_base64(doc, *text, &mut emit)?;
+        }
+        Ok(())
+    }
+
+    /// Writes the payload's bytes as base64 without quotes and without any data URI prefix, so
+    /// the caller can write the current media type.
+    fn write_bytes(entry: &Entry, doc: &Document, media: Media, e: &mut Encoder<'_, '_>) -> Result<()> {
+        let mut encoder = Reencoder::default();
+        Self::payload(entry, doc, media, |bytes| encoder.push(bytes, e))?;
+        encoder.finish(e)
     }
 }
 
@@ -379,210 +406,4 @@ pub fn local_id(prefix: u8, mut index: u64) -> Result<LocalId> {
     start -= 1;
     bytes[start] = prefix;
     LocalId::new(std::str::from_utf8(&bytes[start..]).map_err(|_| Error::Schema)?)
-}
-
-pub fn publish(doc: &Document, media: Media, emitter: &mut Emitter, owner: &mut Writer, scope: Scope) -> Result<()> {
-    publish_with_attributes(doc, media, emitter, owner, (scope, None), None, None)
-}
-
-pub(crate) struct Attributes<'a> {
-    pub document: &'a Document,
-    pub value: usize,
-    pub mime: Option<usize>,
-}
-
-pub(crate) fn publish_with_attributes(
-    doc: &Document,
-    media: Media,
-    emitter: &mut Emitter,
-    owner: &mut Writer,
-    (mut scope, fragment): (Scope, Option<&mut Base64Fragments>),
-    attributes: Option<Attributes<'_>>,
-    transcript: Option<usize>,
-) -> Result<()> {
-    scope.media_id = Some(media.id);
-    let mut publisher = Publisher::start(emitter, owner, scope, |e| {
-        e.bytes(b",\"kind\":")?;
-        e.string(media.kind)?;
-        e.bytes(b",\"encoding\":\"base64\"")?;
-        if let Some(attributes) = &attributes {
-            if let Some(mime) = attributes.mime {
-                e.bytes(b",\"mime\":")?;
-                attributes.document.write(mime, e)?;
-            }
-            e.bytes(b",\"attributes\":")?;
-            attributes.document.write(attributes.value, e)?;
-        } else if let Some(mime) = media.mime {
-            e.bytes(b",\"mime\":")?;
-            doc.write(mime, e)?;
-        }
-        Ok(())
-    })?;
-    publisher.collect(emitter, owner, |collect| {
-        if let Some(fragment) = fragment {
-            fragment.push(doc, media.data.ok_or(Error::Position)?, collect)
-        } else {
-            bytes(doc, media, collect)
-        }
-    })?;
-    if let Some(transcript) = transcript {
-        emitter.emit(
-            owner,
-            Kind::MediaTranscript,
-            scope,
-            |e| {
-                e.bytes(b",\"text\":")?;
-                doc.write(transcript, e)?;
-                e.bytes(b",\"final\":true")
-            },
-            |_| Ok(()),
-        )?;
-    }
-    publisher.end(emitter, owner)
-}
-
-pub fn write_reference(media: Media, e: &mut Encoder<'_, '_>) -> Result<()> {
-    e.bytes(b"{\"type\":\"x_ck_media\",\"media_id\":")?;
-    e.string(media.id.as_str())?;
-    e.bytes(match media.encoding {
-        Encoding::Utf8 => b",\"value_kind\":\"utf8\"}",
-        _ => b",\"value_kind\":\"bytes\"}",
-    })
-}
-
-/// One media lifetime; payload is committed immediately, never retained on the heap.
-pub struct Publisher {
-    scope: Scope,
-    index: u64,
-    offset: u64,
-    ended: bool,
-}
-
-impl Publisher {
-    pub fn begin(doc: &Document, media: Media, emitter: &mut Emitter, owner: &mut Writer) -> Result<Self> {
-        let scope = Scope {
-            media_id: Some(media.id),
-            ..Scope::default()
-        };
-        Self::start(emitter, owner, scope, |e| {
-            e.bytes(b",\"kind\":")?;
-            e.string(media.kind)?;
-            e.bytes(b",\"encoding\":\"base64\"")?;
-            if let Some(mime) = media.mime {
-                e.bytes(b",\"mime\":")?;
-                doc.write(mime, e)?;
-            }
-            Ok(())
-        })
-    }
-
-    pub fn start(
-        emitter: &mut Emitter,
-        owner: &mut Writer,
-        scope: Scope,
-        fields: impl Fn(&mut Encoder<'_, '_>) -> Result<()>,
-    ) -> Result<Self> {
-        Self::start_with(emitter, owner, scope, fields, |_| Ok(()))
-    }
-
-    /// [`Self::start`] with `provenance` members on the `media.start` record's `x_ck`.
-    pub(crate) fn start_with(
-        emitter: &mut Emitter,
-        owner: &mut Writer,
-        scope: Scope,
-        fields: impl Fn(&mut Encoder<'_, '_>) -> Result<()>,
-        provenance: impl Fn(&mut Encoder<'_, '_>) -> Result<()>,
-    ) -> Result<Self> {
-        emitter.emit(owner, Kind::MediaStart, scope, fields, provenance)?;
-        Ok(Self {
-            scope,
-            index: 0,
-            offset: 0,
-            ended: false,
-        })
-    }
-
-    pub(crate) fn capacity(&self, emitter: &Emitter) -> Result<usize> {
-        emitter.data_capacity(self.scope, self.index, self.offset)
-    }
-
-    pub fn append(&mut self, bytes: &[u8], emitter: &mut Emitter, owner: &mut Writer) -> Result<()> {
-        use base64::Engine;
-        if self.ended {
-            return Err(Error::Closed);
-        }
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        if bytes.len() > self.capacity(emitter)? {
-            return Err(Error::EventTooLarge);
-        }
-        let mut encoded = [0; 49_152];
-        let count = base64::engine::general_purpose::STANDARD
-            .encode_slice(bytes, &mut encoded)
-            .map_err(|_| Error::Schema)?;
-        emitter.emit(
-            owner,
-            Kind::Data,
-            self.scope,
-            |e| {
-                e.bytes(b",\"index\":")?;
-                e.unsigned(self.index)?;
-                e.bytes(b",\"offset\":")?;
-                e.unsigned(self.offset)?;
-                e.bytes(b",\"bytes\":\"")?;
-                e.bytes(&encoded[..count])?;
-                e.bytes(b"\"")
-            },
-            |_| Ok(()),
-        )?;
-        self.index = self.index.checked_add(1).ok_or(Error::Limit)?;
-        self.offset = self.offset.checked_add(bytes.len() as u64).ok_or(Error::Limit)?;
-        Ok(())
-    }
-
-    pub fn collect(
-        &mut self,
-        emitter: &mut Emitter,
-        owner: &mut Writer,
-        decode: impl FnOnce(&mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>,
-    ) -> Result<()> {
-        let mut chunk = [0; super::DATA_CHUNK_BYTES];
-        let mut len = 0;
-        let mut ceiling = self.capacity(emitter)?;
-        decode(&mut |bytes| {
-            for &byte in bytes {
-                chunk[len] = byte;
-                len += 1;
-                if len == ceiling {
-                    self.append(&chunk[..len], emitter, owner)?;
-                    len = 0;
-                    ceiling = self.capacity(emitter)?;
-                }
-            }
-            Ok(())
-        })?;
-        if len != 0 {
-            self.append(&chunk[..len], emitter, owner)?;
-        }
-        Ok(())
-    }
-    pub fn end(&mut self, emitter: &mut Emitter, owner: &mut Writer) -> Result<()> {
-        if self.ended {
-            return Err(Error::Closed);
-        }
-        emitter.emit(
-            owner,
-            Kind::MediaEnd,
-            self.scope,
-            |e| {
-                e.bytes(b",\"bytes\":")?;
-                e.unsigned(self.offset)?;
-                e.bytes(b",\"status\":\"completed\"")
-            },
-            |_| Ok(()),
-        )?;
-        self.ended = true;
-        Ok(())
-    }
 }

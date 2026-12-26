@@ -251,7 +251,7 @@ impl Input {
             {
                 return Ok(());
             }
-            let mut chars = json::Decoded::fragment(
+            let chars = json::Decoded::fragment(
                 self.pending.document.input(),
                 Span {
                     start: active.offset,
@@ -260,17 +260,21 @@ impl Input {
             )?;
             let mut chunk = [0; ck_provider::codec::DATA_CHUNK_BYTES];
             let mut used = 0;
-            while let Some(c) = chars.next_scalar()? {
-                active.decoder.push(c, |bytes| {
-                    let end = used + bytes.len();
-                    chunk.get_mut(used..end).ok_or(Error::Limit)?.copy_from_slice(bytes);
-                    used = end;
-                    Ok(())
-                })?;
-            }
+            active.decoder.read(chars, |bytes| {
+                let end = used + bytes.len();
+                chunk.get_mut(used..end).ok_or(Error::Limit)?.copy_from_slice(bytes);
+                used = end;
+                Ok(())
+            })?;
             if used != 0 {
-                active.publisher.append(&chunk[..used], emitter, owner)?;
-                registry.retain_record(&mut self.pending.document, active.media, owner, reader)?;
+                registry.append(
+                    &mut self.pending.document,
+                    (active.media, &mut active.publisher),
+                    &chunk[..used],
+                    emitter,
+                    owner,
+                    reader,
+                )?;
             }
             active.offset = wire.validated_end;
             active.pending_since = None;

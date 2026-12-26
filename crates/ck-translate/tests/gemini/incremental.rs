@@ -13,12 +13,21 @@ fn ingress(mapped: &mut Mapped) -> gemini::request::Ingress {
     )
     .unwrap()
 }
+/// The payload bytes of every data record, spelled as the record or else its media start says.
 fn decoded(canonical: &[Value]) -> Vec<u8> {
-    canonical
-        .iter()
-        .filter_map(|v| v["bytes"].as_str())
-        .flat_map(|s| base64::engine::general_purpose::STANDARD.decode(s).unwrap())
-        .collect()
+    let mut utf8 = false;
+    let mut payload = Vec::new();
+    for event in canonical {
+        if event["kind"].is_string() {
+            utf8 = event["encoding"] == "utf8";
+        }
+        match event["bytes"].as_str() {
+            Some(text) if utf8 && event["encoding"].is_null() => payload.extend_from_slice(text.as_bytes()),
+            Some(text) => payload.extend(base64::engine::general_purpose::STANDARD.decode(text).unwrap()),
+            None => (),
+        }
+    }
+    payload
 }
 fn encode(ready: &codec::ValidatedRequest<'_>, mapped: &mut Mapped) -> Value {
     let output = ck_provider::codec::gemini::request::Egress {

@@ -22,19 +22,11 @@ impl Document {
             Value::String(t) => Ok(Characters::Mapped(json::Decoded::new(self.source(*t)?, t.span)?)),
             Value::Text(s) => Ok(Characters::Static(s.chars())),
             Value::Id(id) => Ok(Characters::Static(self.local_id(*id)?.as_str().chars())),
-            Value::Fragments => Ok(Characters::Fragments(FragmentCharacters {
+            Value::Fragments | Value::Utf8Media => Ok(Characters::Fragments(FragmentCharacters {
                 doc: self,
                 root: index,
                 next: self.nodes[index].first,
                 leaf: FragmentLeaf::Empty,
-            })),
-            Value::Utf8Media => Ok(Characters::Encoded(EncodedCharacters {
-                doc: self,
-                next: self.nodes[index].first,
-                decoded: None,
-                bytes: [0; 3],
-                used: 0,
-                length: 0,
             })),
             _ => Err(Error::Schema),
         }
@@ -47,7 +39,7 @@ impl Document {
     pub(crate) fn decoded_bytes_after(&self, index: usize, skip: usize) -> Result<EncodedCharacters<'_>> {
         let node = self.node(index)?;
         let (next, decoded) = match node.value {
-            Value::Base64Fragments | Value::Utf8Media if skip == 0 => (node.first, None),
+            Value::Base64Fragments if skip == 0 => (node.first, None),
             Value::String(text) => {
                 let mut decoded = json::Decoded::new(self.source(text)?, text.span)?;
                 for _ in 0..skip {
@@ -65,6 +57,17 @@ impl Document {
             used: 0,
             length: 0,
         })
+    }
+
+    /// Whether base64 node `index` holds text: a child of text media does, and any other base64
+    /// stays base64 where it is read.
+    pub(super) fn encoded_text(&self, index: usize) -> Result<bool> {
+        let node = self.node(index)?;
+        Ok(matches!(node.value, Value::Base64Fragments)
+            && match node.parent {
+                Some(parent) => matches!(self.node(parent)?.value, Value::Utf8Media),
+                None => false,
+            })
     }
 
     pub fn origins(&self, parent: usize) -> Result<Origins<'_>> {
@@ -106,7 +109,6 @@ pub enum Characters<'a> {
     Mapped(json::Decoded<'a>),
     Pointer(json::Decoded<'a>),
     Static(std::str::Chars<'a>),
-    Encoded(EncodedCharacters<'a>),
     Fragments(FragmentCharacters<'a>),
 }
 impl Characters<'_> {
@@ -114,7 +116,6 @@ impl Characters<'_> {
         match self {
             Self::Mapped(d) => d.next_scalar(),
             Self::Static(s) => Ok(s.next()),
-            Self::Encoded(s) => s.next_scalar(),
             Self::Fragments(s) => s.next_scalar(),
             Self::Pointer(d) => match d.next_scalar()? {
                 Some('~') => match d.next_scalar()? {
@@ -180,7 +181,7 @@ impl EncodedCharacters<'_> {
         }
     }
 
-    fn next_scalar(&mut self) -> Result<Option<char>> {
+    pub(super) fn next_scalar(&mut self) -> Result<Option<char>> {
         let Some(byte) = self.next_byte()? else {
             return Ok(None);
         };
@@ -236,7 +237,7 @@ impl FragmentCharacters<'_> {
             }
             let Some(index) = self.next else { return Ok(None) };
             let node = self.doc.node(index)?;
-            if matches!(node.value, Value::Fragments) && node.first.is_some() {
+            if matches!(node.value, Value::Fragments | Value::Utf8Media) && node.first.is_some() {
                 self.next = node.first;
                 continue;
             }
@@ -244,8 +245,10 @@ impl FragmentCharacters<'_> {
                 Value::String(text) => FragmentLeaf::Mapped(json::Decoded::new(self.doc.source(text)?, text.span)?),
                 Value::Text(text) => FragmentLeaf::Static(text.chars()),
                 Value::Id(_) => return Err(Error::Schema),
-                Value::Utf8Media => FragmentLeaf::Encoded(self.doc.decoded_bytes(index)?),
-                Value::Fragments => FragmentLeaf::Empty,
+                Value::Base64Fragments if self.doc.encoded_text(index)? => {
+                    FragmentLeaf::Encoded(self.doc.decoded_bytes(index)?)
+                }
+                Value::Fragments | Value::Utf8Media => FragmentLeaf::Empty,
                 _ => return Err(Error::Schema),
             };
             let mut cursor = index;

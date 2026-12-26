@@ -47,6 +47,8 @@ pub enum Value {
     Array,
     Fragments,
     Base64Fragments,
+    /// Long text kept as data records. A string child holds the text as `Encoder::escaped`
+    /// spells it, so it is copied out; a base64 child holds the text's bytes.
     Utf8Media,
     String(Text),
     Number(Text),
@@ -70,7 +72,7 @@ pub struct Node {
     pub next: Option<usize>,
     pub parent: Option<usize>,
     pub revision: u64,
-    last: Option<usize>,
+    pub(super) last: Option<usize>,
     origin: Option<(usize, Option<&'static str>)>,
     origin_next: Option<usize>,
     origins: Option<usize>,
@@ -549,14 +551,28 @@ impl Document {
         match self.node(index)?.value {
             Value::String(t) => e.string_fragment(self.source(t)?, t.span),
             Value::Text(s) => e.escaped(s),
-            Value::Utf8Media => {
-                let mut chars = self.chars(index)?;
+            Value::Base64Fragments if self.encoded_text(index)? => {
+                let mut chars = self.decoded_bytes(index)?;
                 while let Some(c) = chars.next_scalar()? {
                     e.escaped(c.encode_utf8(&mut [0; 4]))?;
                 }
                 Ok(())
             }
             Value::Base64Fragments => super::media::write_base64_fragments(self, index, e),
+            Value::Utf8Media => {
+                for child in self.children(index)? {
+                    let Value::String(t) = self.node(child)?.value else {
+                        self.write_contents(child, e)?;
+                        continue;
+                    };
+                    let contents = Span {
+                        start: t.span.start + 1,
+                        end: t.span.end - 1,
+                    };
+                    e.span(self.source(t)?, contents)?;
+                }
+                Ok(())
+            }
             Value::Fragments => {
                 for child in self.children(index)? {
                     self.write_contents(child, e)?;

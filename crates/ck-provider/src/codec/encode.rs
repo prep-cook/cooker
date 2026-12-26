@@ -18,6 +18,10 @@ pub struct Encoder<'a, 'w> {
 
 impl Encoder<'_, '_> {
     pub fn bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        // Every write to a reservation takes the stream's lock.
+        if bytes.is_empty() {
+            return Ok(());
+        }
         if self.quoted {
             self.quoted = false;
             let result = (|| {
@@ -115,61 +119,17 @@ impl Encoder<'_, '_> {
 
     /// Append decoded string contents, escaping only for the destination string.
     pub fn string_fragment(&mut self, source: &Source, span: Span) -> Result<()> {
-        let mut decoded = super::json::Decoded::new(source, span)?;
-        while let Some(scalar) = decoded.next_scalar()? {
-            self.escaped(scalar.encode_utf8(&mut [0; 4]))?;
-        }
-        Ok(())
+        super::json::Decoded::new(source, span)?.text(|text| self.escaped(text))
     }
 
+    /// Appends string contents without quotes.
     pub fn escaped(&mut self, text: &str) -> Result<()> {
-        for scalar in text.chars() {
-            match scalar {
-                '"' => self.bytes(b"\\\"")?,
-                '\\' => self.bytes(b"\\\\")?,
-                '\n' => self.bytes(b"\\n")?,
-                '\r' => self.bytes(b"\\r")?,
-                '\t' => self.bytes(b"\\t")?,
-                c if c < '\u{20}' => {
-                    const HEX: &[u8] = b"0123456789abcdef";
-                    self.bytes(&[b'\\', b'u', b'0', b'0', HEX[c as usize >> 4], HEX[c as usize & 15]])?;
-                }
-                c => self.bytes(c.encode_utf8(&mut [0; 4]).as_bytes())?,
-            }
-        }
-        Ok(())
+        escape(text, |bytes| self.bytes(bytes))
     }
+
     pub fn string(&mut self, text: &str) -> Result<()> {
         self.bytes(b"\"")?;
-        let mut start = 0;
-        for (index, byte) in text.bytes().enumerate() {
-            let escaped: Option<&[u8]> = match byte {
-                b'"' => Some(b"\\\""),
-                b'\\' => Some(b"\\\\"),
-                b'\n' => Some(b"\\n"),
-                b'\r' => Some(b"\\r"),
-                b'\t' => Some(b"\\t"),
-                _ => None,
-            };
-            if let Some(escaped) = escaped {
-                self.bytes(&text.as_bytes()[start..index])?;
-                self.bytes(escaped)?;
-                start = index + 1;
-            } else if byte < 0x20 {
-                const HEX: &[u8] = b"0123456789abcdef";
-                self.bytes(&text.as_bytes()[start..index])?;
-                self.bytes(&[
-                    b'\\',
-                    b'u',
-                    b'0',
-                    b'0',
-                    HEX[(byte >> 4) as usize],
-                    HEX[(byte & 15) as usize],
-                ])?;
-                start = index + 1;
-            }
-        }
-        self.bytes(&text.as_bytes()[start..])?;
+        self.escaped(text)?;
         self.bytes(b"\"")
     }
 
@@ -186,6 +146,36 @@ impl Encoder<'_, '_> {
         }
         self.bytes(&bytes[start..])
     }
+}
+
+/// Hands `text` to `emit` as JSON string contents, the runs between escapes whole.
+pub(super) fn escape(text: &str, mut emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    const HEX: &[u8] = b"0123456789abcdef";
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if byte >= 0x20 && byte != b'"' && byte != b'\\' {
+            continue;
+        }
+        emit(&bytes[start..index])?;
+        start = index + 1;
+        match byte {
+            b'"' => emit(b"\\\"")?,
+            b'\\' => emit(b"\\\\")?,
+            b'\n' => emit(b"\\n")?,
+            b'\r' => emit(b"\\r")?,
+            b'\t' => emit(b"\\t")?,
+            _ => emit(&[
+                b'\\',
+                b'u',
+                b'0',
+                b'0',
+                HEX[usize::from(byte >> 4)],
+                HEX[usize::from(byte & 15)],
+            ])?,
+        }
+    }
+    emit(&bytes[start..])
 }
 
 pub fn measure(encode: impl FnOnce(&mut Encoder<'_, '_>) -> Result<()>) -> Result<usize> {

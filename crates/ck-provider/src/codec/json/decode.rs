@@ -84,6 +84,38 @@ impl<'a> Decoded<'a> {
         self.cursor.offset()
     }
 
+    /// Hands every remaining character to `emit`, in runs where the input spells them without
+    /// escapes, so long text is copied by the frame and not by the character.
+    pub fn text(mut self, mut emit: impl FnMut(&str) -> Result<()>) -> Result<()> {
+        loop {
+            let run = self.next_run()?;
+            if !run.is_empty() {
+                emit(run)?;
+            }
+            let Some(scalar) = self.next_scalar()? else {
+                return Ok(());
+            };
+            emit(scalar.encode_utf8(&mut [0; 4]))?;
+        }
+    }
+
+    /// The longest unescaped run that the current frame holds. It is empty at the end and
+    /// before a character that is escaped, crosses a frame or is invalid; `next_scalar` reads
+    /// or refuses that one.
+    fn next_run(&mut self) -> Result<&'a str> {
+        let rest = self.cursor.rest()?;
+        let plain = rest
+            .iter()
+            .position(|&byte| byte < 0x20 || byte == b'"' || byte == b'\\')
+            .unwrap_or(rest.len());
+        let run = match std::str::from_utf8(&rest[..plain]) {
+            Ok(run) => run,
+            Err(error) => std::str::from_utf8(&rest[..error.valid_up_to()]).map_err(|_| Error::Utf8)?,
+        };
+        self.cursor.skip(run.len());
+        Ok(run)
+    }
+
     fn hex(&mut self) -> Result<u32> {
         let mut value = 0;
         for _ in 0..4 {
@@ -277,6 +309,30 @@ impl StringDecoder {
             }
         }
         Ok(None)
+    }
+}
+
+impl super::Scanner {
+    /// Steps over the plain ASCII that the open string holds next in `cursor`'s frame. Such a
+    /// byte is one whole character, so it moves the positions and leaves no decoder state.
+    pub(super) fn skip_plain(&mut self, cursor: &mut Cursor<'_>) -> Result<()> {
+        let super::Mode::String { node, .. } = self.mode else {
+            return Ok(());
+        };
+        if !self.string.complete() {
+            return Ok(());
+        }
+        let rest = cursor.rest()?;
+        let plain = rest
+            .iter()
+            .position(|&byte| !matches!(byte, 0x20..=0x7f) || byte == b'"' || byte == b'\\')
+            .unwrap_or(rest.len());
+        cursor.skip(plain);
+        self.offset += plain as u64;
+        if let Some(node) = node {
+            self.nodes[node].validated_end = self.offset;
+        }
+        Ok(())
     }
 }
 

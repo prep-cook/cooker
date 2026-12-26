@@ -54,22 +54,34 @@ impl Document {
             ) => Some((span, Value::String as fn(Text) -> Value)),
             (Some(_), Value::Object | Value::Array) => return Err(Error::Schema),
         };
-        let source = self.records_source(owner)?;
-        let offset = self.sources[source].push(lease, record.start..record.end)?.start;
-        let text = |span: Span| Text {
-            source,
-            span: Span {
-                start: offset + span.start,
-                end: offset + span.end,
-            },
-        };
+        let record = self.adopt_lease(owner, lease)?;
         if self.nodes[node].name.is_some() {
-            self.nodes[node].name = Some(self.pointer_name(text(field.pointer))?);
+            let pointer = record.text(Text {
+                source: 0,
+                span: field.pointer,
+            })?;
+            self.nodes[node].name = Some(self.pointer_name(pointer)?);
         }
         if let Some((span, value)) = scalar {
-            self.nodes[node].value = value(text(span));
+            self.nodes[node].value = value(record.text(Text { source: 0, span })?);
         }
         Ok(())
+    }
+
+    /// The text that a just-committed record holds at `span`, counted from the record's start.
+    pub(crate) fn bind_text(&mut self, owner: &mut Writer, lease: Lease, span: Span) -> Result<Text> {
+        if span.end > lease.record().len() {
+            return Err(Error::Position);
+        }
+        self.adopt_lease(owner, lease)?.text(Text { source: 0, span })
+    }
+
+    /// Moves a whole committed record into the records source.
+    fn adopt_lease(&mut self, owner: &mut Writer, lease: Lease) -> Result<Adopted> {
+        let record = lease.record();
+        let source = self.records_source(owner)?;
+        let offset = self.sources[source].push(lease, record.start..record.end)?.start;
+        Ok(Adopted { source, offset })
     }
 
     /// The source that holds adopted records, created on first use.

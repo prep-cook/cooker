@@ -12,6 +12,10 @@ fn ingress(mapped: &mut Mapped) -> anthropic::request::Ingress {
     .unwrap()
 }
 fn finish(mapped: &mut Mapped, ingress: &mut anthropic::request::Ingress) -> Value {
+    serde_json::from_slice(&upstream(mapped, ingress)).unwrap()
+}
+/// The body sent upstream, byte for byte.
+fn upstream(mapped: &mut Mapped, ingress: &mut anthropic::request::Ingress) -> Vec<u8> {
     let ready = ingress
         .finish(
             &mut mapped.writer,
@@ -25,7 +29,7 @@ fn finish(mapped: &mut Mapped, ingress: &mut anthropic::request::Ingress) -> Val
     }
     .encode(&ready, &mut mapped.writer)
     .unwrap();
-    serde_json::from_slice(&bytes(&out)).unwrap()
+    bytes(&out)
 }
 fn assert_prefix(mapped: &Mapped) {
     let output = mapped.output(&mapped.writer);
@@ -229,5 +233,124 @@ fn malformed_streamed_tails_never_close_media_successfully() {
         assert!(raw.contains("event: x_ck.error\n"));
         assert!(!raw.contains("event: x_ck.media.end\n"));
         assert!(!raw.contains("event: x_ck.request.end\n"));
+    }
+}
+
+/// Long text is stored as itself, or as base64 where that is shorter than its escapes: either
+/// way a record holds whole characters within the record limit and the upstream receives the
+/// text unchanged.
+#[test]
+fn long_text_is_published_as_text_in_bounded_records() {
+    use base64::Engine;
+    for (text, escaped) in [
+        ("plain ".repeat(20_000), true),
+        ("\"\\\u{1}\n".repeat(25_000), false),
+        ("a\u{e9}\u{4e2d}\u{1f680}\"\t".repeat(9_000), true),
+    ] {
+        let input =
+            json!({"model":"m","max_tokens":10,"messages":[{"role":"user","content":[{"type":"text","text":text}]}]});
+        let raw = serde_json::to_vec(&input).unwrap();
+        for piece in [1_009, raw.len()] {
+            let mut mapped = Mapped::new();
+            let mut codec = ingress(&mut mapped);
+            for chunk in raw.chunks(piece) {
+                codec.advance(&mut mapped.writer, chunk).unwrap();
+            }
+            let output = finish(&mut mapped, &mut codec);
+            assert_eq!(output["messages"], input["messages"]);
+            let wire = mapped.output(&mapped.writer);
+            let largest = std::str::from_utf8(&wire)
+                .unwrap()
+                .split("event: ")
+                .filter(|record| record.starts_with("x_ck.data\n"))
+                .map(|record| "event: ".len() + record.len())
+                .max();
+            assert!(largest.unwrap() <= 50_000, "{largest:?}");
+            let events = events(&wire);
+            assert!(events.iter().any(|e| e["kind"] == "text" && e["encoding"] == "utf8"));
+            let mut stored = String::new();
+            for (index, event) in events.iter().filter(|e| e["bytes"].is_string()).enumerate() {
+                assert_eq!(event["index"], index);
+                assert_eq!(event["offset"], stored.len());
+                let data = event["bytes"].as_str().unwrap();
+                assert_eq!(event["encoding"].is_null(), escaped);
+                if escaped {
+                    stored.push_str(data);
+                } else {
+                    let bytes = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+                    stored.push_str(std::str::from_utf8(&bytes).unwrap());
+                }
+            }
+            assert_eq!(stored, text);
+        }
+    }
+}
+
+/// A later attempt rebuilds the request from its records; long text and a text document reach
+/// its upstream like the first attempt's.
+#[test]
+fn rebuilt_request_keeps_long_text_and_text_documents() {
+    let input = json!({"model":"m","max_tokens":10,"messages":[{"role":"user","content":[
+        {"type":"text","text":"say \"\u{e9}\"\n".repeat(6_000)},
+        {"type":"document","source":{"type":"text","media_type":"text/plain","data":"line\n".repeat(9_000)}}
+    ]}]});
+    let mut mapped = Mapped::new();
+    let mut codec = ingress(&mut mapped);
+    codec
+        .advance(&mut mapped.writer, &serde_json::to_vec(&input).unwrap())
+        .unwrap();
+    let first = finish(&mut mapped, &mut codec);
+    drop(codec);
+    let mut reader = mapped.store.reader(mapped.writer.id(), 0).unwrap();
+    let (document, media) = codec::chat::request::read_request(&mut mapped.writer, &mut reader).unwrap();
+    let ready = codec::RequestFence::default()
+        .end(
+            codec::RequestView {
+                document: &document,
+                media: &media,
+                operation: Operation::Generate,
+            },
+            &codec::anthropic::request::AnthropicCapability::default(),
+        )
+        .unwrap();
+    let output = codec::anthropic::request::Egress {
+        destination: "anthropic",
+        upstream_stream: false,
+        default_max_tokens: None,
+    }
+    .encode(&ready, &mut mapped.writer)
+    .unwrap();
+    let output: Value = serde_json::from_slice(&bytes(&output)).unwrap();
+    assert_eq!(output, first);
+    assert_eq!(output["messages"], input["messages"]);
+}
+
+/// The upstream body spells long text one way whatever the client sent and however the records
+/// hold it. A text document spells every control character as `\u00xx`.
+#[test]
+fn long_text_reaches_the_upstream_in_exact_bytes() {
+    let plain = "x".repeat(60);
+    let unit = r#"\n\"\u0008\b\\\/\t\r\ud83d\ude80\u00e9"#;
+    let text = "\\n\\\"\\u0008\\u0008\\\\/\\t\\r\u{1f680}\u{e9}";
+    let document = "\\u000a\\\"\\u0008\\u0008\\\\/\\u0009\\u000d\u{1f680}\u{e9}";
+    // With the plain run a record holds text; without it the escapes make it base64.
+    for (filler, encoding) in [(plain.as_str(), Value::Null), ("", json!("base64"))] {
+        let repeat = |unit: &str| format!("{unit}{filler}").repeat(3_000);
+        let sent = repeat(unit);
+        let raw = format!(
+            r#"{{"model":"m","max_tokens":10,"messages":[{{"role":"user","content":[{{"type":"text","text":"{sent}"}},{{"type":"document","source":{{"type":"text","media_type":"text/plain","data":"{sent}"}}}}]}}]}}"#
+        );
+        for piece in [1_009, raw.len()] {
+            let mut mapped = Mapped::new();
+            let mut codec = ingress(&mut mapped);
+            for chunk in raw.as_bytes().chunks(piece) {
+                codec.advance(&mut mapped.writer, chunk).unwrap();
+            }
+            let body = String::from_utf8(upstream(&mut mapped, &mut codec)).unwrap();
+            let data = events(&mapped.output(&mapped.writer));
+            assert!(data.iter().any(|e| e["bytes"].is_string() && e["encoding"] == encoding));
+            assert!(body.contains(&format!("\"text\":\"{}\"", repeat(text))));
+            assert!(body.contains(&format!("\"data\":\"{}\"", repeat(document))));
+        }
     }
 }

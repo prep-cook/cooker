@@ -175,7 +175,7 @@ impl Ingress {
         let input = self.input.as_mut().ok_or(Error::Closed)?;
         let pending = self.active.as_mut().ok_or(Error::Schema)?;
         let scanned = input.scanner.pending_node(input.document.input(), pending.wire)?;
-        let mut chars = json::Decoded::fragment(
+        let chars = json::Decoded::fragment(
             input.document.input(),
             Span {
                 start: pending.offset,
@@ -184,21 +184,22 @@ impl Ingress {
         )?;
         let mut chunk = [0; ck_provider::codec::DATA_CHUNK_BYTES];
         let mut used = 0;
-        while let Some(c) = chars.next_scalar()? {
-            pending.decoder.push(c, |bytes| {
-                if used + bytes.len() > chunk.len() {
-                    return Err(Error::Limit);
-                }
-                chunk[used..used + bytes.len()].copy_from_slice(bytes);
-                used += bytes.len();
-                Ok(())
-            })?;
-        }
+        pending.decoder.read(chars, |bytes| {
+            let end = used + bytes.len();
+            chunk.get_mut(used..end).ok_or(Error::Limit)?.copy_from_slice(bytes);
+            used = end;
+            Ok(())
+        })?;
         if used != 0 {
             if pending.first {
-                pending.publisher.append(&chunk[..used], &mut self.emitter, owner)?;
-                self.media
-                    .retain_record(&mut input.document, pending.media, owner, &mut self.reader)?;
+                self.media.append(
+                    &mut input.document,
+                    (pending.media, &mut pending.publisher),
+                    &chunk[..used],
+                    &mut self.emitter,
+                    owner,
+                    &mut self.reader,
+                )?;
                 pending.first = false;
             } else {
                 pending.stage(
@@ -276,18 +277,22 @@ impl StringState {
         reader: &mut ck_stream::Reader,
     ) -> Result<()> {
         if let Some(buffer) = self.buffer.take() {
-            let held = self.buffered;
             // The held scratch may span frames; each of its chunks ends at a frame boundary.
-            self.publisher.collect(emitter, owner, |emit| {
-                let mut copied = 0;
-                while copied < held {
-                    let chunk = buffer.chunk(copied)?;
-                    emit(chunk)?;
-                    copied += chunk.len();
-                }
-                Ok(())
-            })?;
-            registry.retain_record(doc, self.media, owner, reader)?;
+            let mut held = [0; ck_provider::codec::DATA_CHUNK_BYTES];
+            let mut copied = 0;
+            while copied < self.buffered {
+                let chunk = buffer.chunk(copied)?;
+                held[copied..copied + chunk.len()].copy_from_slice(chunk);
+                copied += chunk.len();
+            }
+            registry.append(
+                doc,
+                (self.media, &mut self.publisher),
+                &held[..copied],
+                emitter,
+                owner,
+                reader,
+            )?;
         }
         self.buffered = 0;
         self.since = None;
@@ -308,11 +313,11 @@ impl StringState {
                 self.buffer = Some(owner.begin_scratch(self.capacity)?);
                 self.since = Some(owner.now());
             }
-            let count = remaining.len().min(self.capacity - self.buffered);
+            let count = self.publisher.split(remaining, self.capacity - self.buffered);
             self.buffer.as_mut().ok_or(Error::Schema)?.write(&remaining[..count])?;
             self.buffered += count;
             remaining = &remaining[count..];
-            if self.buffered == self.capacity {
+            if self.buffered == self.capacity || !remaining.is_empty() {
                 self.flush(doc, registry, emitter, owner, reader)?;
             }
         }

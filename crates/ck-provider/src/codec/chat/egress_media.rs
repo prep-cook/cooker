@@ -253,7 +253,9 @@ impl Projection {
             let data = if self.field == "audio" {
                 incoming.set(value, "data", Value::Base64Fragments)?
             } else {
-                value
+                let data = incoming.add(None, Value::Base64Fragments)?;
+                incoming.append(value, data)?;
+                data
             };
             incoming.append(data, bytes)?;
             return Ok(Some((incoming, value, self.field, self.choice)));

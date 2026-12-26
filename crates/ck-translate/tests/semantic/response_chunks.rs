@@ -23,10 +23,12 @@ fn buffered(mapped: &mut Mapped) -> codec::chat::response::Ingress {
     .unwrap()
 }
 
-/// Data records in publication order, checked for consecutive indexes and offsets, and their
-/// decoded bytes.
+/// Data records of base64 media in publication order, checked for consecutive indexes and
+/// offsets, and their decoded bytes.
 pub(super) fn data_records(mapped: &Mapped) -> (usize, Vec<u8>) {
     let events = canonical_values(mapped);
+    let mut encodings = events.iter().filter_map(|event| event["encoding"].as_str());
+    assert!(encodings.all(|encoding| encoding == "base64"));
     let data: Vec<&Value> = events.iter().filter(|event| event["bytes"].is_string()).collect();
     let mut bytes = Vec::new();
     for (index, event) in data.iter().enumerate() {
@@ -160,8 +162,15 @@ fn held_request_string_publishes_before_a_terminal_error() {
         };
         assert!(failed);
         assert!(ingress.flush_deadline().is_none());
-        assert_eq!(data_records(&mapped), (1, vec![b'a'; 2048]));
         let events = canonical_values(&mapped);
+        assert!(events.iter().any(|event| event["encoding"] == "utf8"));
+        let data: Vec<&Value> = events.iter().filter(|event| event["bytes"].is_string()).collect();
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0]["bytes"], "a".repeat(2048));
+        assert_eq!(
+            (data[0]["index"].as_u64(), data[0]["offset"].as_u64()),
+            (Some(0), Some(0))
+        );
         assert!(!events.iter().any(|event| event["status"] == "completed"));
     }
 }
