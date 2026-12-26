@@ -45,12 +45,13 @@ const RESPONSES: &str = concat!(
 pub(in crate::runtime) type Grants = Vec<(&'static str, String, String)>;
 
 /// Loopback token endpoints. Each grant is recorded, takes a gate permit, then answers;
-/// `refuse` makes every exchange an `invalid_grant`.
+/// `refuse` makes every exchange answer `refusal`, an `invalid_grant` unless a test sets another.
 pub(in crate::runtime) struct Tokens {
     pub base: String,
     pub grants: Arc<Mutex<Grants>>,
     pub gate: Arc<Semaphore>,
     pub refuse: Arc<AtomicBool>,
+    pub refusal: Arc<Mutex<&'static str>>,
     pub calls: Arc<AtomicUsize>,
     /// The `authorization` of every inference request, in arrival order.
     pub seen: Arc<Mutex<Vec<String>>>,
@@ -88,8 +89,10 @@ impl Tokens {
         let gate = Arc::new(Semaphore::new(permits));
         let refuse = Arc::new(AtomicBool::new(false));
         let calls = Arc::new(AtomicUsize::new(0));
+        let refusal = Arc::new(Mutex::new(INVALID_GRANT));
         let route = |partition: &'static str, answer: &'static str| {
             let (grants, gate, refuse, calls) = (grants.clone(), gate.clone(), refuse.clone(), calls.clone());
+            let refusal = refusal.clone();
             axum::routing::post(move |body: String| async move {
                 let json: Value = serde_json::from_str(&body).unwrap_or_default();
                 let field = |key: &str| match json[key].as_str() {
@@ -106,7 +109,7 @@ impl Tokens {
                     .push((partition, field("refresh_token"), field("client_id")));
                 gate.acquire().await.unwrap().forget();
                 if refuse.load(Ordering::SeqCst) {
-                    return (axum::http::StatusCode::BAD_REQUEST, INVALID_GRANT);
+                    return (axum::http::StatusCode::BAD_REQUEST, *refusal.lock().unwrap());
                 }
                 (axum::http::StatusCode::OK, answer)
             })
@@ -154,6 +157,7 @@ impl Tokens {
             grants,
             gate,
             refuse,
+            refusal,
             calls,
             seen,
             answers,

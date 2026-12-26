@@ -10,7 +10,9 @@ async fn pending_provider_writer_restores_bytes_on_error_and_respects_cancellati
     )))
     .unwrap();
     let key = fixture["import"][0]["input"].as_str().unwrap();
-    let path = db.auth_dir().join("vertex-proj-1.json");
+    let path = db
+        .auth_dir()
+        .join("vertex-proj-1-svc@proj-1.iam.gserviceaccount.com.json");
     let original = br#"{ "type":"vertex", "prefix":"team", "disabled":true }"#;
     db.save(&path, original).unwrap();
     std::fs::write(&path, br#"{"type":"vertex","prefix":"cache-edit","disabled":false}"#).unwrap();

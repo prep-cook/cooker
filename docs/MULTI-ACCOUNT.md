@@ -69,7 +69,7 @@ When a provider answers 429 (too many requests, or a used-up limit), the proxy r
 - If the provider states when to try again (a `Retry-After` header or a stated reset), the account rests for that long, at least 10 seconds but at most one hour at first ([`max-trusted-cooldown`](CONFIGURATION.md#routing)). The next request then checks the account; while that check runs, other requests go elsewhere. If the account is still limited, the next rest doubles, up to the stated reset. The dashboard shows such an account as "Limited until" the stated reset, with the time of the next check.
 - Without a stated retry time, the rest starts at one second and doubles on each further 429, up to 30 minutes.
 - An error that reports the whole account as out of quota rests the account for every model.
-- A rejected token (401 or 403) rests the account for 30 minutes. The dashboard marks it "Sign in again" when the sign-in has expired or was revoked.
+- A rejected token (401 or 403) rests the account for 30 minutes. The dashboard marks it "Sign in again" when the sign-in has expired or was revoked. A Claude account that the provider has put on hold is not refreshed on a schedule; enable it again or refresh it by hand once the hold is lifted.
 - A successful request on the account clears its cooldown for that model.
 
 `routing.retry.request-retry` (default 0) adds rounds over the accounts after every attempt in a round fails. `routing.retry.max-retry-interval` (seconds, default 0) makes the proxy wait for an account to leave cooldown instead of failing immediately. The Reset cooldown action in an account's panel on the Accounts page clears only the proxy's own record. It does not give back any provider limit.

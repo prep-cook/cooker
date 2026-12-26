@@ -3361,7 +3361,7 @@
   },
   "importCredential": {
     "200": {
-      "name": "vertex-proj-1.json",
+      "name": "vertex-proj-1-svc@proj-1.iam.gserviceaccount.com.json",
       "project_id": "proj-1",
       "email": "svc@proj-1.iam.gserviceaccount.com",
       "location": "us-central1"

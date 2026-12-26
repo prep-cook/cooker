@@ -210,7 +210,8 @@ impl CredentialStore {
 
     /// Go `updateInternalLocked` for a credential a reload, save or import
     /// replaced with other tokens or another API key (`CredentialsChanged`), enabled
-    /// before and after: its unauthorized cooldowns go, so the new token is selectable
+    /// before and after, and for a Claude login that is enabled again: its unauthorized
+    /// cooldowns and its refused tokens are forgotten, so it is selectable and refreshed
     /// at once, and every other cooldown (a model's 429, a live credential quota) stays.
     /// Called with the change, under the write lock; returns whether anything was
     /// cleared, for the caller to persist.
@@ -218,10 +219,15 @@ impl CredentialStore {
         let replaced: Vec<&str> = after
             .iter()
             .filter(|next| {
-                before
-                    .iter()
-                    .find(|c| c.id == next.id)
-                    .is_some_and(|previous| !previous.disabled && !next.disabled && credentials_changed(previous, next))
+                before.iter().find(|c| c.id == next.id).is_some_and(|old| {
+                    // Enabling is how a person says a held account is free again.
+                    !next.disabled
+                        && if old.disabled {
+                            next.provider == "claude"
+                        } else {
+                            credentials_changed(old, next)
+                        }
+                })
             })
             .map(|c| c.id.as_str())
             .collect();

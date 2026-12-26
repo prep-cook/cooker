@@ -549,3 +549,44 @@ async fn clean_process_uses_the_published_rotation() {
         .unwrap();
     settle(rt).await;
 }
+
+/// An `invalid_grant` whose cause we do not know, though its words come near a known
+/// sentence, is not recorded: the scheduler tries it again after the invalid_grant backoff.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scheduled_invalid_grant_of_unknown_cause_waits_the_backoff() {
+    use crate::runtime::par_refresh_harness::{Disk, claude_file};
+
+    let id = "claude.json";
+    let document = claude_file("sk-ant-oat-old-fake", "claude-ref-A", -chrono::TimeDelta::minutes(1));
+    let f = Disk::gated(&[(id, &document)], 1000).await;
+    f.mock.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+    *f.mock.refusal.lock().unwrap() =
+        r#"{"error":"invalid_grant","error_description":"Refresh token check failed: certificate expired"}"#;
+    let (credential, registered) = f.rt.store.get_registered(id).unwrap();
+    let identity = QueuedRefresh {
+        revision: credential.revision,
+        registered,
+        trigger: RefreshTrigger::Due,
+    };
+    let started = Instant::now();
+    f.rt.start_auto_refresh();
+    // Known only once the job has ended.
+    let next = tokio::time::timeout(WAIT, async {
+        loop {
+            let next = f.rt.proactive_refresh.state.lock().unwrap().retry_at(id, identity);
+            if let Some(next) = next {
+                break next;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("no scheduled refresh");
+    assert!(next >= started + Duration::from_secs(60), "sooner than the backoff");
+    assert!(
+        next < started + Duration::from_secs(300),
+        "not the invalid_grant backoff"
+    );
+    assert!(!f.rt.store.tokens_rejected(&f.current(id)));
+    settle(f.rt.clone()).await;
+}

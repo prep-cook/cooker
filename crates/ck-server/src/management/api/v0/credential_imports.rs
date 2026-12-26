@@ -1,7 +1,8 @@
 //! `/admin/v0/credentials/imports`: a credential from a file its provider issued.
 //!
-//! Needs no precondition: the file's project names the document, so a client cannot know
-//! which one it replaces, and an import gives that project the key of the newest file.
+//! Needs no precondition: the file's project and account address name the document, so a
+//! client cannot know which one it replaces, and an import gives that account the key of the
+//! newest file.
 
 use std::sync::{Arc, PoisonError};
 
@@ -121,11 +122,12 @@ fn store(state: &Management, sent: &CredentialImport) -> Result<Upload, AdminErr
         UploadError::ProjectMissing => invalid("project_id missing"),
         UploadError::Save(_) => AdminError::store(state),
     })?;
-    // The project names the document.
-    if auth_files::sensitive_name(state, &upload.project, &upload.path) {
-        let pointer = Some("/project_id");
-        let refused = error_at(state, 400, "sensitive_value", SENSITIVE, None, pointer, &[]);
-        return Err(AdminError(Box::new(refused)));
+    // The project and the address name the document.
+    for (part, pointer) in [(&upload.project, "/project_id"), (&upload.email, "/client_email")] {
+        if auth_files::sensitive_name(state, part, &upload.path) {
+            let refused = error_at(state, 400, "sensitive_value", SENSITIVE, None, Some(pointer), &[]);
+            return Err(AdminError(Box::new(refused)));
+        }
     }
     state
         .rt

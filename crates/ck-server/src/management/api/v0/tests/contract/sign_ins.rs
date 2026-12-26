@@ -142,9 +142,12 @@ fn importing() -> BoxFuture<'static, Served> {
     .boxed()
 }
 
+/// The document of that service account.
+const IMPORTED: &str = "vertex-proj-1-svc@proj-1.iam.gserviceaccount.com.json";
+
 /// [`importing`] where the store cannot write the document of that service account.
 fn unwritable() -> BoxFuture<'static, Served> {
-    blocked(importing(), "vertex-proj-1.json").boxed()
+    blocked(importing(), IMPORTED).boxed()
 }
 
 pub(super) const SIGN_INS: &[Case] = &[

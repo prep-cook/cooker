@@ -19,6 +19,8 @@ use serde_json::{Map, Value};
 use crate::meta_wire::{self, Slot};
 use crate::proxy::{self, GoHeaders};
 
+mod go_fs;
+use go_fs::{go_clean, go_mkdir_all, path_error};
 mod private_key;
 pub use private_key::{PemBlock, normalize_service_account, pem_decode, pem_encode, sanitize_private_key};
 use private_key::{parse_pkcs1, parse_pkcs8_rsa};
@@ -293,8 +295,16 @@ fn label(project: &str, email: &str) -> String {
     }
 }
 
+/// The file name of a service account's document. The address keeps two accounts of one
+/// project apart; a key without one is named by its project alone.
+fn document_name(prefix: &str, project: &str, email: &str) -> String {
+    let parts = [prefix, project, email].map(file_part);
+    let parts: Vec<String> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    format!("vertex-{}.json", parts.join("-"))
+}
+
 /// `-vertex-import`: reads a service-account key, normalizes its private key and writes
-/// `vertex-[<prefix>-]<project>.json` in `auth_dir`. Errors are Go's log messages.
+/// its document ([`document_name`]) in `auth_dir`. Errors are Go's log messages.
 pub fn import(
     auth_dir: &Path,
     key_path: &str,
@@ -322,6 +332,12 @@ pub fn import(
     if project.trim().is_empty() {
         return Err("vertex-import: project_id missing in service account json".into());
     }
+    // Both name the document, whose path is printed.
+    for (field, value) in [("project_id", &project), ("client_email", &email)] {
+        if ck_config::sensitive::found(value) {
+            return Err(format!("vertex-import: {field} holds a secret or a card number"));
+        }
+    }
     if email.trim().is_empty() {
         tracing::warn!("vertex-import: client_email missing in service account json");
     }
@@ -332,10 +348,7 @@ pub fn import(
             gostr_quote(prefix)
         ));
     }
-    let mut base = file_part(&project);
-    if !prefix.is_empty() {
-        base = format!("{}-{base}", file_part(prefix));
-    }
+    let name = document_name(prefix, &project, &email);
     let mut doc = BTreeMap::new();
     doc.insert("disabled".to_owned(), GoValue::Bool(false));
     doc.insert("email".to_owned(), GoValue::String(email.clone()));
@@ -347,7 +360,7 @@ pub fn import(
     doc.insert("type".to_owned(), GoValue::String("vertex".into()));
     // FileTokenStore.Save: filepath.Join (cleaned), MkdirAll of its directory, then
     // VertexCredentialStorage.SaveTokenToFile.
-    let out = go_clean(&auth_dir.join(format!("vertex-{base}.json")));
+    let out = go_clean(&auth_dir.join(name));
     let save_failed = |e: String| format!("vertex-import: save credential failed: {e}");
     let dir = out.parent().unwrap_or(Path::new("."));
     go_mkdir_all(dir).map_err(|e| save_failed(format!("auth filestore: create dir failed: {e}")))?;
@@ -473,7 +486,7 @@ pub fn import_upload(auth_dir: &Path, data: &[u8], location: &str) -> Result<Upl
     let sa = decode_service_account(data).map_err(UploadError::InvalidJson)?;
     let sa = normalize_decoded(sa).map_err(UploadError::InvalidServiceAccount)?;
     // `valueAsString`: `fmt.Sprint` for a value that is not a string, so a numeric
-    // project ID 1000000 names `vertex-1e+06.json`, as in Go.
+    // project ID 1000000 reads `1e+06`, as in Go.
     let text = |key: &str| match sa.get(key) {
         None | Some(GoValue::Null) => String::new(),
         Some(value) => go_sprint(value).trim().to_owned(),
@@ -493,7 +506,7 @@ pub fn import_upload(auth_dir: &Path, data: &[u8], location: &str) -> Result<Upl
     doc.insert("project_id".to_owned(), GoValue::String(project.clone()));
     doc.insert("service_account".to_owned(), GoValue::Object(sa));
     doc.insert("type".to_owned(), GoValue::String("vertex".into()));
-    let path = go_clean(&auth_dir.join(format!("vertex-{}.json", file_part(&project))));
+    let path = go_clean(&auth_dir.join(document_name("", &project, &email)));
     Ok(Upload {
         path,
         project,
@@ -533,67 +546,4 @@ fn first_overflow(value: &gj::Res<'_>) -> Option<String> {
         });
     }
     found
-}
-
-/// Go's `*fs.PathError` text: `<op> <path>: <errno text>`.
-fn path_error(op: &str, path: &Path, e: &std::io::Error) -> String {
-    // syscall.Errno strings are strerror in lower case.
-    let text = e.to_string();
-    let text = text.split(" (os error").next().unwrap_or_default();
-    let mut chars = text.chars();
-    let errno: String = chars
-        .next()
-        .map_or_else(String::new, |c| c.to_lowercase().chain(chars).collect());
-    format!("{op} {}: {errno}", path.display())
-}
-
-/// `filepath.Clean`, lexically: no `.` elements, `..` folded into its parent, no
-/// trailing separator; `.` for an empty result.
-fn go_clean(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out: Vec<Component<'_>> = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => match out.last() {
-                Some(Component::Normal(_)) => {
-                    out.pop();
-                }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                _ => out.push(component),
-            },
-            other => out.push(other),
-        }
-    }
-    if out.is_empty() {
-        return PathBuf::from(".");
-    }
-    out.iter().collect()
-}
-
-/// `os.MkdirAll(dir, 0o700)` with Go's error: an existing non-directory fails as
-/// `mkdir <path>: not a directory`, parents are created first, and a failed `mkdir`
-/// names the directory it could not create.
-fn go_mkdir_all(dir: &Path) -> Result<(), String> {
-    match std::fs::metadata(dir) {
-        Ok(meta) if meta.is_dir() => return Ok(()),
-        Ok(_) => return Err(format!("mkdir {}: not a directory", dir.display())),
-        Err(_) => {}
-    }
-    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-        go_mkdir_all(parent)?;
-    }
-    #[cfg(unix)]
-    let builder = {
-        let mut builder = std::fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder
-    };
-    #[cfg(not(unix))]
-    let builder = std::fs::DirBuilder::new();
-    match builder.create(dir) {
-        Ok(()) => Ok(()),
-        Err(_) if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) => Ok(()),
-        Err(e) => Err(path_error("mkdir", dir, &e)),
-    }
 }

@@ -11,8 +11,7 @@ use super::super::{
 };
 use super::{AdminError, StartedSignIn};
 
-/// Go `RequestAntigravityToken`: reuse the CLI exchange and storage, but unlike
-/// `CompleteAntigravityOAuth`, a project discovery failure does not fail the login.
+/// Go `RequestAntigravityToken`: the exchange, project check and storage of the CLI login.
 pub(super) async fn start_antigravity(state: Arc<Management>, webui: bool) -> Result<StartedSignIn, AdminError> {
     use ck_provider::antigravity_auth::{DEFAULT_CALLBACK_PORT, auth_url, redirect_uri};
     let Some(sid) = random_state() else {
@@ -43,7 +42,7 @@ pub(super) async fn start_antigravity(state: Arc<Management>, webui: bool) -> Re
 
 /// The callback's code exchanged for tokens, the account looked up and its credential saved.
 async fn finish_antigravity(worker: &Arc<Management>, flow: &str, cb: Callback, redirect: &str) -> Outcome {
-    use ck_provider::antigravity_auth::{OAuth, build_auth, write_login};
+    use ck_provider::antigravity_auth::{OAuth, build_auth, required_project, write_login};
     if !cb.error.is_empty() {
         return Outcome::Failed("Authentication failed".into());
     }
@@ -76,11 +75,11 @@ async fn finish_antigravity(worker: &Arc<Management>, flow: &str, cb: Callback, 
         Ok(email) if !email.trim().is_empty() => email,
         _ => return Outcome::Failed("Failed to fetch user info".into()),
     };
-    let project = oauth.project_id(access).await.unwrap_or_else(|_| {
+    let Ok(project) = required_project(&oauth, access).await else {
         // Upstream bodies can contain credentials; do not log the cause.
         tracing::warn!("antigravity: failed to fetch project ID during management login");
-        String::new()
-    });
+        return Outcome::Failed("Failed to fetch project ID".into());
+    };
     let record = build_auth(&tokens, &email, &project, chrono::Utc::now());
     let write = |dir: PathBuf, (name, metadata): (String, serde_json::Map<String, Value>), save: LoginSave| {
         let path = dir.join(&name);

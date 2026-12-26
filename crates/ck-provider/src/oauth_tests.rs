@@ -312,6 +312,53 @@ async fn a_refused_refresh_keeps_only_a_known_error_code() {
     );
 }
 
+/// What is kept of a refusal with `status` and this error body: the text after the fixed
+/// words, and the cause only a person can end.
+async fn kept(status: u16, code: &str, description: &str) -> (String, Option<&'static str>) {
+    let body = format!(r#"{{"error":"{code}","error_description":"{description}"}}"#);
+    let raw = format!(
+        "HTTP/1.1 {status} Refused\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let error = refresh_against_raw(Box::leak(raw.into_bytes().into_boxed_slice())).await;
+    let text = String::from_utf8(error.body.to_vec()).unwrap();
+    let rest = text.strip_prefix("Claude OAuth acquisition failed").unwrap();
+    (rest.to_owned(), needs_person(&error))
+}
+
+/// A refusal that only a person can end is named in our own words; any other
+/// `error_description` leaves the text as it was.
+#[tokio::test]
+async fn a_refresh_that_needs_a_person_says_which_kind() {
+    let dead = (": invalid_grant (sign in again)".to_owned(), Some(SIGN_IN_AGAIN));
+    for description in [
+        "Refresh token expired",
+        "Refresh token not found or invalid",
+        "Refresh token has been revoked",
+        "The refresh token has expired",
+        "The refresh token has expired.",
+        "Refresh token has expired or been revoked",
+    ] {
+        assert_eq!(kept(400, "invalid_grant", description).await, dead);
+    }
+    let held = kept(400, "invalid_grant", "account_on_hold").await;
+    assert_eq!(
+        held,
+        (": invalid_grant (account on hold)".into(), Some(ACCOUNT_ON_HOLD))
+    );
+    let held = kept(403, "access_denied", "account_on_hold").await;
+    assert_eq!(held, (" (account on hold)".into(), Some(ACCOUNT_ON_HOLD)));
+    let unknown = (": invalid_grant".to_owned(), None);
+    for description in [
+        "revoked",
+        "other (sign in again)",
+        "Refresh token is being rotated",
+        "Refresh token validation failed: signing certificate expired",
+    ] {
+        assert_eq!(kept(400, "invalid_grant", description).await, unknown);
+    }
+}
+
 #[tokio::test]
 async fn a_canceled_caller_stops_retrying() {
     let mock = Arc::new(Mock {

@@ -14,6 +14,11 @@ use super::{
     registration::credentials_changed, registration::effective_access_token,
 };
 
+/// The status message of a credential that needs a new sign-in.
+const SIGN_IN_NEEDED: &str = "unauthorized (refresh token invalid)";
+/// The status message of a credential whose account the upstream holds.
+const ON_HOLD: &str = "unauthorized (account on hold)";
+
 /// Go `isUnauthorizedError` on a classified failure (old `classify::names_unauthorized`,
 /// which reads the same status and `err.Error()` text the failure carries).
 fn names_unauthorized(failure: &Failure) -> bool {
@@ -35,17 +40,40 @@ impl CredentialStore {
             && !self.suspending(credential)
     }
 
-    /// Records that `refused`, the credential as an upstream refused it with a 401, can no
-    /// longer recover, when `error` (its refresh's) is invalid_grant and the store still
-    /// holds it with the same tokens and a non-empty access token (Go
-    /// `accessTokenRejected`), under the registration the refresh started under
+    /// Notes the failure of the refresh sent for `sent`. `refused` is the credential as an
+    /// upstream refused it with a 401, if one did; a refusal that only a person can end
+    /// counts without that.
+    pub(crate) fn note_refresh_failure(
+        &self,
+        refused: Option<&Credential>,
+        sent: &Credential,
+        registration: u64,
+        error: &ExecError,
+    ) {
+        let needs_person = ck_provider::oauth::needs_person(error).is_some();
+        if let Some(refused) = refused.or(needs_person.then_some(sent)) {
+            self.reject_refused(refused, registration, error);
+        }
+    }
+
+    /// Records that `refused`, the credential a refresh was sent for, can no longer
+    /// recover, when `error` (that refresh's) is invalid_grant or needs a person and the
+    /// store still holds it with the same tokens (Go `accessTokenRejected`; an
+    /// invalid_grant of unknown cause also needs a non-empty access token, a cause that
+    /// needs a person does not), under the registration the refresh started under
     /// (`registration`, Go `RegistrationEpoch`), so a credential removed and imported
     /// again while the exchange ran is not rejected. Checked and recorded under the
     /// store's read lock, so a replacement or removal lands entirely before or after.
     pub(crate) fn reject_refused(&self, refused: &Credential, registration: u64, error: &ExecError) -> bool {
-        if !ck_provider::classify::is_refused_grant(error.status, &String::from_utf8_lossy(&error.body)) {
+        let cause = ck_provider::oauth::needs_person(error);
+        let text = String::from_utf8_lossy(&error.body);
+        if cause.is_none() && !ck_provider::classify::is_refused_grant(error.status, &text) {
             return false;
         }
+        let why = match cause {
+            Some(ck_provider::oauth::ACCOUNT_ON_HOLD) => ON_HOLD,
+            _ => SIGN_IN_NEEDED,
+        };
         let inner = self.read();
         let Some(current) = inner.creds.iter().find(|c| c.id == refused.id) else {
             return false;
@@ -53,7 +81,7 @@ impl CredentialStore {
         let token = effective_access_token(refused);
         if current.disabled
             || self.registered(&current.id).registration != registration
-            || token.is_empty()
+            || (token.is_empty() && cause.is_none())
             || effective_access_token(current) != token
             || credentials_changed(refused, current)
         {
@@ -62,20 +90,30 @@ impl CredentialStore {
         self.control
             .selector()
             .upstream()
-            .reject_tokens(&current.id, &token_fingerprint(current));
+            .reject_tokens(&current.id, &token_fingerprint(current), why);
         true
     }
 
     /// Whether `c`'s tokens were refused for good (ck-quota `Upstream::tokens_rejected`).
     pub fn tokens_rejected(&self, c: &Credential) -> bool {
-        self.grant_blocks(c) || self.tokens_refused(c)
+        self.rejection(c).is_some()
+    }
+
+    /// The status message of a credential whose tokens were refused for good.
+    pub fn rejection(&self, c: &Credential) -> Option<&'static str> {
+        self.refusal(c)
+            .or_else(|| self.grant_blocks(c).then_some(SIGN_IN_NEEDED))
     }
 
     pub(super) fn tokens_refused(&self, c: &Credential) -> bool {
+        self.refusal(c).is_some()
+    }
+
+    fn refusal(&self, c: &Credential) -> Option<&'static str> {
         self.control
             .selector()
             .upstream()
-            .tokens_rejected_for(&c.id, &token_fingerprint(c))
+            .rejection(&c.id, &token_fingerprint(c))
     }
 
     /// The IDs in `snapshot` whose tokens were refused for good.
