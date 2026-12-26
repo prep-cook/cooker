@@ -8,6 +8,7 @@ mod encoding;
 mod masking;
 mod operation_resources;
 mod ordered;
+mod passkeys;
 mod refused;
 mod removed;
 mod sensitive;

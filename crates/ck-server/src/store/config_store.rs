@@ -18,6 +18,7 @@ mod commit;
 mod db;
 mod history;
 mod notifications;
+mod passkeys;
 mod published;
 mod state;
 
@@ -41,8 +42,9 @@ use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
-pub use ck_utils::config_db::{AlreadyOwned, Revision, StoreConnection};
+pub use ck_utils::config_db::{AlreadyOwned, Passkey, Revision, StoreConnection};
 pub use notifications::{ConfigurationChange, ConfigurationSubscription, ConfigurationView};
+pub use passkeys::{MAX_PASSKEYS, NewPasskey};
 pub use resources::{Fault, Kind, Resource};
 
 pub struct ConfigStore {

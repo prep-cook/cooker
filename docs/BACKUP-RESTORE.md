@@ -87,6 +87,28 @@ confirmed that the release CLI refused a corrupt SQLite copy. The restore proced
 rejected a missing file and a checksum mismatch before launch. Neither run proves
 recovery during a save, external credential or key-file recovery, or the final image.
 
+## Backups from a build with another database schema
+
+A build opens only databases of its own schema, which is 5. It refuses any other one,
+including a backup made with schema 4, and leaves the file unchanged:
+`config database schema 4 is not supported by this build, which reads only schema 5; start
+from a new database and import the configuration`. There is no upgrade step. Keep the image
+version recorded with each backup: that image still opens it.
+
+To move the configuration, stop the service, then export it with the old image and import it
+with the new one into a database that does not exist yet:
+
+```sh
+cooker --db /path/to/old.db config export --secrets --output /path/to/private-export.json
+cooker --db /path/to/new.db config import /path/to/private-export.json
+```
+
+The export holds settings and their secrets only. Connected accounts, their cooldowns and the
+revision history stay in the old database, so connect the accounts again. The export is
+created with mode `0600`; delete it after the import.
+Control-key balances are in neither file: keep `quota.json` at the path that the imported
+`quota.directory` names.
+
 ## Observation history when rolling back the binary
 
 This is an observations-only rollback, not a restore of configuration or balances.

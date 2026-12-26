@@ -8,6 +8,7 @@ use ck_config::resources::{Kind, Resource};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
+use super::passkeys::{self, Passkey};
 use super::schema::{all, initialize, stored_kind};
 
 #[derive(Clone)]
@@ -32,6 +33,7 @@ pub struct State {
     pub documents: BTreeMap<String, Document>,
     pub metadata: BTreeMap<String, String>,
     pub cooldowns: BTreeMap<String, String>,
+    pub passkeys: BTreeMap<String, Passkey>,
 }
 
 impl State {
@@ -97,6 +99,7 @@ impl State {
             documents,
             metadata,
             cooldowns,
+            passkeys: passkeys::read(conn)?,
         })
     }
 
@@ -211,6 +214,7 @@ impl State {
                 insert.execute(params![id, record])?;
             }
         }
+        passkeys::write(&tx, &self.passkeys)?;
         tx.commit()?;
         Ok(())
     }

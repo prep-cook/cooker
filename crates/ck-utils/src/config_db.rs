@@ -8,12 +8,14 @@
 //! this module only how.
 
 mod disk;
+mod passkeys;
 mod schema;
 mod state;
 
 #[cfg(any(test, feature = "testing"))]
 pub use disk::installation;
 pub use disk::{AlreadyOwned, Disk, StoreConnection, Workspace, install, open_workspace, publish_bootstrap};
+pub use passkeys::Passkey;
 pub use schema::{
     SCHEMA, SCHEMA_VERSION, all, check_schema, configure, delete_journal, head, initialize, private_files, stored_kind,
     user_version,
