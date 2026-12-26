@@ -72,6 +72,7 @@ flate2 = "1.1.10"
 [dev-dependencies]
 # The management answers against the OpenAPI document, JSON Schema 2020-12.
 boon = "0.6"
+ck-provider = { path = "../ck-provider", features = ["testing"] }
 ck-server = { path = ".", features = ["testing"] }
 ck-utils = { path = "../ck-utils", features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }

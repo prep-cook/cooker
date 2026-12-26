@@ -128,6 +128,12 @@ impl Relay {
         }
     }
 
+    /// The requests the connected sessions still wait on.
+    #[cfg(feature = "testing")]
+    pub fn waiting(&self) -> usize {
+        lock(&self.sessions).values().map(|s| lock(&s.pending).len()).sum()
+    }
+
     /// The connected provider names.
     pub fn providers(&self) -> Vec<String> {
         lock(&self.sessions).keys().cloned().collect()

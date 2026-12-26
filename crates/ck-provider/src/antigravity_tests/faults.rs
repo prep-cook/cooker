@@ -170,3 +170,95 @@ requests:
         assert_eq!(gj::get(&body, "request.generationConfig.topK").int(), 7, "{wire}");
     }
 }
+
+/// The input, output and total noted once a stream of `client` brought `events`.
+fn noted(client: Format, events: &[Value]) -> Option<[Option<u64>; 3]> {
+    let usage = crate::exec::UsageSink::default();
+    let mut note = crate::antigravity::stream::note_counts(usage.clone(), client);
+    for event in events {
+        note(&Ok(Bytes::from(format!("data: {event}"))));
+    }
+    let reported = usage.reported()?;
+    Some([reported.input_tokens, reported.output_tokens, reported.total_tokens])
+}
+
+/// Each count of a stream keeps its last report under either name of the usage object, and the
+/// upstream's own total goes before the sum.
+#[test]
+fn stream_counts_keep_the_last_report_of_each() {
+    let events = [
+        serde_json::json!({"response": {"cpaUsageMetadata": {"promptTokenCount": 3}}}),
+        serde_json::json!({"response": {"cpaUsageMetadata": {"candidatesTokenCount": 1, "thoughtsTokenCount": 2}}}),
+        serde_json::json!({"response": {"candidates": []}}),
+        serde_json::json!({"response": {"usageMetadata": {"candidatesTokenCount": 4, "totalTokenCount": 10}}}),
+    ];
+    let after = |count: usize| noted(Format::OpenAI, &events[..count]);
+    assert_eq!(after(0), None);
+    assert_eq!(after(1), Some([Some(3), None, Some(3)]));
+    assert_eq!(after(2), Some([Some(3), Some(3), Some(6)]));
+    assert_eq!(after(3), after(2));
+    assert_eq!(after(4), Some([Some(3), Some(6), Some(10)]));
+}
+
+/// What is no whole number from 0 up is a count the upstream did not send.
+#[test]
+fn a_stream_count_that_is_no_count_is_not_sent() {
+    let text = |text: &str| Value::from(text);
+    let absent = [
+        Value::Null,
+        true.into(),
+        false.into(),
+        (-1).into(),
+        (-0.5).into(),
+        text("many"),
+        text("-1"),
+    ];
+    for absent in absent {
+        let first = serde_json::json!({"response": {"usageMetadata":
+            {"promptTokenCount": 3, "candidatesTokenCount": 1, "totalTokenCount": absent}}});
+        let later = serde_json::json!({"response": {"usageMetadata":
+            {"promptTokenCount": absent, "candidatesTokenCount": 2}}});
+        let events = [first, later];
+        assert_eq!(
+            noted(Format::OpenAI, &events[..1]),
+            Some([Some(3), Some(1), Some(4)]),
+            "{absent}"
+        );
+        assert_eq!(
+            noted(Format::OpenAI, &events),
+            Some([Some(3), Some(2), Some(5)]),
+            "{absent}"
+        );
+    }
+}
+
+/// What tools put into the prompt is input, so that input and output make up the total.
+#[test]
+fn a_stream_counts_tool_use_as_input() {
+    let usage = serde_json::json!({"promptTokenCount": 100, "toolUsePromptTokenCount": 20,
+        "candidatesTokenCount": 10, "thoughtsTokenCount": 5, "totalTokenCount": 135});
+    let event = serde_json::json!({"response": {"usageMetadata": usage}});
+    assert_eq!(noted(Format::Gemini, &[event]), Some([Some(120), Some(15), Some(135)]));
+}
+
+/// Usage beside no `response` counts for the clients whose translator reads such an event, and
+/// never where the event has a `response` as well.
+#[test]
+fn stream_counts_without_a_response_follow_the_translator() {
+    let usage = serde_json::json!({"promptTokenCount": 3, "candidatesTokenCount": 1});
+    for name in ["usageMetadata", "cpaUsageMetadata"] {
+        let bare = [serde_json::json!({name: usage})];
+        let beside = [serde_json::json!({"response": {"candidates": []}, name: usage})];
+        for client in [Format::OpenAIResponse, Format::Gemini, Format::Interactions] {
+            assert_eq!(
+                noted(client, &bare),
+                Some([Some(3), Some(1), Some(4)]),
+                "{client:?} {name}"
+            );
+            assert_eq!(noted(client, &beside), None, "{client:?} {name}");
+        }
+        for client in [Format::OpenAI, Format::Claude] {
+            assert_eq!(noted(client, &bare), None, "{client:?} {name}");
+        }
+    }
+}

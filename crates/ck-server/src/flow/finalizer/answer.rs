@@ -105,6 +105,7 @@ impl Finalizer {
                 failed.error
             })),
             terminal = stop => {
+                let mut limit_passed = false;
                 let drained = if self.drains {
                     let until = seen
                         .drain_until
@@ -114,7 +115,9 @@ impl Finalizer {
                         Some(_) => &self.rt.response_shutdown,
                         None => &self.rt.response_cut,
                     };
-                    websocket::drain(shutdown, transport.as_ref(), until, &mut producer).await
+                    let drained = websocket::drain(shutdown, transport.as_ref(), until, &mut producer).await;
+                    limit_passed = drained.is_none() && !shutdown.is_cancelled();
+                    drained
                 } else {
                     None
                 };
@@ -131,6 +134,8 @@ impl Finalizer {
                     }
                 };
                 let cut = streams.response.cancelled().now_or_never();
+                // An answer that ended as the limit passed is whole.
+                seen.cut_at_limit = limit_passed && cut == Some(Terminal::Cancelled);
                 if self.call.socket.is_none() && (departed || cut == Some(Terminal::Cancelled)) {
                     return Err(ended(Terminal::Cancelled));
                 }

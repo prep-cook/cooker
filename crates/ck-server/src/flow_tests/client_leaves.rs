@@ -12,8 +12,8 @@ use super::*;
 const WAIT: Duration = Duration::from_secs(10);
 const SECOND: Duration = Duration::from_secs(1);
 /// A key with a quota of 100 tokens, and one without a quota.
-const METERED: &str = "demo-key";
-const PLAIN: &str = "plain-key";
+pub(super) const METERED: &str = "demo-key";
+pub(super) const PLAIN: &str = "plain-key";
 
 /// A client protocol and the upstream that answers it.
 struct Case {
@@ -148,7 +148,7 @@ async fn held(opening: Option<&'static str>, ending: &'static str) -> Held {
     }
 }
 
-async fn read_request(stream: &mut TcpStream) -> String {
+pub(super) async fn read_request(stream: &mut TcpStream) -> String {
     let mut seen = Vec::new();
     loop {
         assert_ne!(stream.read_buf(&mut seen).await.unwrap(), 0);
@@ -247,7 +247,7 @@ fn streaming(body: &str, stream: bool) -> String {
     }
 }
 
-async fn read_until(client: &mut TcpStream, text: &str) {
+pub(super) async fn read_until(client: &mut TcpStream, text: &str) {
     let mut seen = Vec::new();
     while !String::from_utf8_lossy(&seen).contains(text) {
         let read = tokio::time::timeout(WAIT, client.read_buf(&mut seen)).await;
@@ -256,7 +256,7 @@ async fn read_until(client: &mut TcpStream, text: &str) {
     }
 }
 
-fn assert_client_left(label: &str, record: &serde_json::Value, outcomes: &[Selected], tokens: u64) {
+pub(super) fn assert_client_left(label: &str, record: &serde_json::Value, outcomes: &[Selected], tokens: u64) {
     let recorded = record["tokens"]["total_tokens"].as_u64();
     assert_eq!(recorded.unwrap_or(0), tokens, "{label}: {record}");
     assert_eq!(record["failed"], true, "{label}: {record}");

@@ -197,7 +197,9 @@ pub(crate) fn gemini_lines(lines: ExecStream, output: Output, upstream: Format) 
 
 /// The Antigravity stream loop's line handling before a payload is used (Go v8.0.27,
 /// 4e4dede4): [`join_payload`] over every scanned line.
-pub(crate) fn antigravity_payloads(lines: ExecStream) -> ExecStream {
+pub(crate) fn antigravity_payloads(
+    lines: ExecStream,
+) -> impl futures_util::Stream<Item = Result<Bytes, ExecError>> + Send + 'static {
     lines
         .scan(Vec::<u8>::new(), |pending, item| {
             let out = match item {
@@ -207,7 +209,6 @@ pub(crate) fn antigravity_payloads(lines: ExecStream) -> ExecStream {
             std::future::ready(Some(out))
         })
         .filter_map(std::future::ready)
-        .boxed()
 }
 
 /// One scanned line with its non-terminal usage filtered, or a JSON payload split over
