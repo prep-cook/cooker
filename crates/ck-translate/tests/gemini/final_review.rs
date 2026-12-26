@@ -129,7 +129,7 @@ fn chat_controls_keep_their_meaning() {
 }
 
 /// Each usage update keeps only the merged snapshot: a long run of updates stays within the
-/// default stream limits (retaining every snapshot fails near 5,149 updates).
+/// default stream limits (it failed near 5,149 updates when every snapshot was retained).
 #[test]
 fn usage_updates_keep_one_snapshot() {
     let directory = std::env::temp_dir().join(format!("ck-gemini-{}", uuid::Uuid::new_v4()));

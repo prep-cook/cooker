@@ -24,7 +24,7 @@ use oauth_rules::oauth_error_rules;
 mod rules;
 pub use rules::{Rules, compat_cooling};
 
-/// What an error rule asks for: ck-quota's `Action`.
+/// Old `ErrorAction` is ck-quota's `Action` (the same four fields).
 pub type ErrorAction = Action;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -98,8 +98,8 @@ pub fn weight(c: &Credential) -> i64 {
     value.filter(|n| *n <= 1_000_000).unwrap_or(0).max(0)
 }
 
-/// Classifies an attempt's error for selection (`classify` plus `error_action`), as
-/// ck-data-control's `Failure`.
+/// Classifies an attempt's error for selection (old `apply`'s reads of `classify` plus
+/// `error_action`), as ck-data-control's `Failure`.
 pub fn classify(error: &ExecError, credential: &Credential, rules: &Rules) -> Failure {
     let go_status = crate::classify::go_status(error);
     let text = crate::classify::error_text(error);
@@ -124,9 +124,10 @@ pub fn classify(error: &ExecError, credential: &Credential, rules: &Rules) -> Fa
     }
 }
 
-/// The token fingerprint: the credential's token values, normalized and each length-prefixed
-/// with ck-data-control's `field` into one SHA-256, so equal fingerprints mean equal tokens
-/// (barring hash collisions); other attributes may differ. No secret appears in the result.
+/// The token fingerprint: every value old `credentials_changed`
+/// compares, normalized the same way, each length-prefixed with ck-data-control's `field`
+/// into one SHA-256. Two credentials have equal fingerprints exactly when the old function
+/// called them unchanged (barring hash collisions). No secret appears in the result.
 pub fn token_fingerprint(c: &Credential) -> String {
     let text = |c: &Credential, keys: &[&str]| {
         keys.iter()
@@ -208,7 +209,7 @@ pub struct ProviderCandidate {
     pub cooling_disabled: bool,
     pub selector_names: Vec<String>,
     pub prefix: String,
-    /// The cooldown-key model.
+    /// The cooldown-key model (old `admission`'s return value).
     pub model: String,
     /// The model this candidate is asked for in its own namespace: the route model, or a
     /// `load-balancers` target's model.
@@ -251,7 +252,7 @@ impl ProviderCandidate {
     }
 }
 
-/// What is wrong with the config's `providers` blocks (`routing` and
+/// Old `Providers::problems`: what is wrong with the config's `providers` blocks (`routing` and
 /// every `model-routers` entry) given `creds`: selectors that match no credential, and
 /// selectors an `order` lists twice. The runtime logs them at construction and on every publication.
 pub fn problems<C: std::borrow::Borrow<Credential>>(cfg: &ck_config::Config, creds: &[C]) -> Vec<String> {
@@ -291,13 +292,13 @@ pub fn problems<C: std::borrow::Borrow<Credential>>(cfg: &ck_config::Config, cre
     out
 }
 
-/// The `routing.providers` selectors that name `c`: a config
+/// The `routing.providers` selectors that name `c` (old `Providers::matches`): a config
 /// credential's `api-keys` entry name; a login file's type, and `type/<file>`,
 /// `type/<file>.json` and `type/<account>`.
 fn selector_names(c: &Credential, rules: &Rules) -> Vec<String> {
     match &c.source {
         crate::credential::Source::Config { .. } => {
-            // A config credential goes by its entry name in every family.
+            // The baseline Providers::name uses the config entry name across all families.
             let name = rules.entry_names.get(&c.id).map(String::as_str).or_else(|| {
                 c.attributes
                     .get("compat_name")
@@ -366,7 +367,7 @@ impl Candidate for ProviderCandidate {
     }
 }
 
-/// Admits one credential for a route model: the
+/// Old `admission` for one credential and route model: the
 /// provider serves the route and the registry supports the model; returns the cooldown-key
 /// model. Every configured credential has an executor.
 pub fn admission(
@@ -450,7 +451,7 @@ pub fn candidates(
     out
 }
 
-/// The route of `model`: the providers the registry lists
+/// The route of `model` (old `Selection` construction): the providers the registry lists
 /// for it (exact name, then lowercased), or, for a `load-balancers` name, the provider keys
 /// of its targets' entries in target order.
 pub fn route_match(

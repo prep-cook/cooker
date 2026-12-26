@@ -33,7 +33,7 @@ pub(super) struct Finalizer {
     pub(super) private: bool,
     pub(super) http_only: bool,
     pub(super) identity: Identity,
-    /// The request's context for the executor.
+    /// The request's context for the executor (old `Call`, `ExecRequest` sessions).
     pub(super) call: Arc<Call>,
     pub(super) config: Arc<Config>,
     pub(super) rules: Arc<Rules>,
@@ -224,8 +224,8 @@ impl Finalizer {
         drop(settled);
         drop(attempt.request);
         drop(streams);
-        // A committed attempt's selection result is the producer's outcome. One cut off because
-        // its client left, or by a shutdown, has none:
+        // A committed attempt's selection result is the producer's outcome (old
+        // `Committed::spawn`). One cut off because its client left, or by a shutdown, has none:
         // its lease is dropped.
         if let Some(lease) = lease.await.ok().filter(|_| !unfinished) {
             lease.complete(this.lease_result(target, &result, &seen));

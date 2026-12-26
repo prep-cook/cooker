@@ -145,7 +145,7 @@ pub(crate) fn control_blocking(config: Config) -> Arc<DataControl> {
     .unwrap()
 }
 
-/// A runtime for tests: data control over
+/// Old `Runtime::new(config, credentials, executors, db)` for tests: data control over
 /// `config` and a stream store (executors are not part of this runtime).
 pub(crate) fn runtime_new(
     config: Config,
@@ -222,7 +222,7 @@ pub(crate) fn management_runtime_with_db(
     Arc::get_mut(&mut rt).unwrap().executors = executors;
     rt
 }
-/// The flow's pick
+/// Old `CredentialStore::select(Selection { provider, model, exclude })`: the flow's pick
 /// (`Selector::pick` over the store's snapshot, flow.rs `attempts`) at the store's clock.
 pub(crate) fn select(
     control: &Arc<DataControl>,
@@ -284,7 +284,7 @@ fn store_now(store: &crate::runtime::credential_store::CredentialStore) -> std::
         .map_or_else(std::time::Instant::now, |clock| clock.now())
 }
 
-/// A store-bound lease: one pick's result goes through
+/// Old store-bound `Lease`: one pick's result goes through
 /// [`CredentialStore::record_result`](crate::runtime::credential_store::CredentialStore::record_result)
 /// and the `Selector`, as flow.rs `Lease::note` does; a lease dropped unreported reports
 /// `Cancelled`.
@@ -308,7 +308,7 @@ impl Lease {
         self.report(outcome);
     }
 
-    /// Fails the lease: the failure is classified as the flow does.
+    /// Old `complete(Outcome::Failure(error))`: the failure classified as the flow does.
     pub(crate) fn fail(self, error: ck_provider::exec::ExecError) {
         let failure = ck_provider::candidate::classify(&error, &self.candidate.credential, &self.store.rules());
         self.complete(ck_data_control::select::Outcome::Failure(failure));

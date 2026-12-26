@@ -1,5 +1,5 @@
-//! Per-attempt admission of tagged opaque items: another account's compaction item refuses
-//! the attempt, and its reasoning is dropped for that attempt.
+//! Per-attempt admission of tagged opaque items. Refusing another account's compaction item
+//! follows an owner ruling; dropping its reasoning for that attempt follows Settled 73.
 //!
 //! History projection tags every opaque provider member of a stored response, such as a thinking
 //! signature, encrypted reasoning or a compaction item, with the upstream account that produced
@@ -12,7 +12,7 @@
 //!   destination's fence, which admits only its own format.
 //!
 //! A tag is trusted because only the server writes one: client ingress builds `x_ck` itself and
-//! never copies a client's `producer`. There is no signed envelope, so a
+//! never copies a client's `producer`. The owner cut the signed envelope (2026-11-15), so a
 //! member a client replays from an earlier response carries no tag.
 use super::bound_lists;
 use crate::codec::{

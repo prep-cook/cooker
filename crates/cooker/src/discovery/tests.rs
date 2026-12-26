@@ -20,7 +20,7 @@ fn fixture(name: &str) -> Value {
         "cmd" => include_str!("../../tests/fixtures/discovery_cmd_go.json"),
         _ => include_str!("../../tests/fixtures/discovery_main_go.json"),
     };
-    // The recordings carry Go's product name and default instance prefix.
+    // The recordings name the product and the default instance prefix by their earlier ids.
     let text = text
         .replace("cook-router", PRODUCT)
         .replace("CPA-", DEFAULT_INSTANCE_PREFIX)

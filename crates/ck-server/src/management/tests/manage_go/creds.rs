@@ -300,9 +300,9 @@ fn assert_effects(replay: &Replay, step: &Value, at: &str) {
 }
 
 /// Pending v8.0.35 drift outside the config saver. Each pin names its scenario and
-/// steps, asserts Go's recorded value there, then expects cooker's
-/// value in just the differing fields, so a change in either
-/// fails here until the pin is removed.
+/// steps, asserts Go's recorded value there, then expects cooker's current
+/// (6fecc6e) value in just the differing fields, so porting the change, or losing
+/// the old behaviour some other way, fails here until the pin is removed.
 fn pin_pending_steps(mut step: Value, name: &str, i: usize, at: &str) -> Value {
     let inventory = name == "credential_inventory_and_edits";
     // Each pin is keyed by step index; the request it expects keeps a re-record

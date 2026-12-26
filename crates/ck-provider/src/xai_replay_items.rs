@@ -4,7 +4,7 @@
 //! bytes, charged to the turn's reservation before it is allocated; the only other buffer is
 //! the decoded `encrypted_content` a reasoning item is checked with, charged the same way and
 //! freed before its charge is returned. The rules are `xai_replay::normalize_item`'s for raw
-//! items on the `execute` path, which reads a call's id, name and status as Go's `Result.String()`
+//! items on the old route, which reads a call's id, name and status as Go's `Result.String()`
 //! does; see [`Text`].
 
 use crate::codec::document::{Document, Name, Text as Sent, Value};
@@ -26,7 +26,7 @@ enum Kind {
     CustomToolCall,
 }
 
-/// A call's `call_id`, `name` or `status` as the `execute` path's `text()` reads it: a string
+/// A call's `call_id`, `name` or `status` as the old route's `text()` reads it: a string
 /// without its surrounding white space, a non-integer number in Go's float format, null or
 /// absence as nothing, and any other value as its JSON text.
 enum Text {

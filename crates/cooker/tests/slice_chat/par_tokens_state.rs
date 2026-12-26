@@ -191,7 +191,7 @@ fn the_run_log_names_the_models_without_the_clients_suffix() {
     }
 }
 
-/// A request with an explicit `background: false` is answered, not refused.
+/// The earlier version dropped `background` from every rebuilt request, `false` included.
 #[test]
 fn an_explicit_background_false_is_served() {
     let chat = mock::completion(7);

@@ -163,7 +163,7 @@ fn assert_refusal_lines_name_the_cause(s: &Settings) {
 }
 
 /// A stabilized device profile forwards only the exact baseline tuple, so Go's
-/// 2.1 patch rule stays: a newer minor release is cloaked.
+/// 2.1 patch rule stays: a newer minor release is cloaked as on master.
 #[test]
 fn stabilized_profiles_keep_go_patch_rule() {
     let mut s = Settings::default();

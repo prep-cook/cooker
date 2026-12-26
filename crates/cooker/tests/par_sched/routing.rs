@@ -22,7 +22,7 @@ fn first_fails(hit: &Hit) -> Answer {
     }
 }
 
-/// The last-error half of failover within one round.
+/// Old `same_round_failover_preserves_lease_counts_and_last_error` (the last-error half).
 #[test]
 fn an_exhausted_round_returns_the_upstream_error_without_its_retry_after() {
     let up = Upstream::start(|hit| {
@@ -44,6 +44,7 @@ fn an_exhausted_round_returns_the_upstream_error_without_its_retry_after() {
     assert_eq!(up.keys(), ["sk-fake-a", "sk-fake-b"]);
 }
 
+/// Old `cap_is_per_round_and_skipped_credentials_age_by_round`.
 #[test]
 fn the_credential_cap_is_per_round_and_no_positive_wait_is_taken() {
     for (retry, status, sent) in [
@@ -71,8 +72,8 @@ fn the_credential_cap_is_per_round_and_no_positive_wait_is_taken() {
     assert_eq!(up.keys(), ["sk-fake-a"], "zero max wait prohibits a cooldown wait");
 }
 
-/// The per-credential half of the per-round cap: `b` cannot join the second round although
-/// it was never tried.
+/// The per-credential half of `cap_is_per_round_and_skipped_credentials_age_by_round`: `b`
+/// cannot join the second round although it was never tried.
 #[test]
 fn a_later_round_admits_only_credentials_with_retries_left() {
     let up = Upstream::start(first_fails);
@@ -94,6 +95,7 @@ fn a_later_round_admits_only_credentials_with_retries_left() {
     assert_eq!(up.keys(), ["sk-fake-a", "sk-fake-c"]);
 }
 
+/// Old `stop_continue_and_force_cooldown_are_independent`.
 #[test]
 fn request_scoped_rules_stop_or_continue_and_cool_independently() {
     for (action, status, first, second) in [
@@ -126,6 +128,7 @@ fn request_scoped_rules_stop_or_continue_and_cool_independently() {
 const PARTIAL: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_partial\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5-20250929\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n";
 const STREAM: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_2\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5-20250929\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"whole\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 
+/// Old `transport_and_precommit_faults_fail_over_without_poisoning`.
 #[test]
 fn transport_and_precommit_faults_fail_over_without_cooling() {
     for (name, stream) in [("transport", false), ("precommit", true)] {
@@ -218,7 +221,7 @@ fn route(service: &Service, up: &Upstream, n: usize) -> Vec<String> {
     up.keys().split_off(before)
 }
 
-/// The soonest weekly reset is used up first, then the next: each unknown account gets one
+/// Old `soonest_weekly_reset_is_used_up_first_then_the_next`: each unknown account gets one
 /// probe, then the one that resets sooner takes every request until it reports its five-hour
 /// window used up. The account probed second is the one that reports the sooner reset. Once
 /// the later account answers 429, the sooner one serves that request and the next ones.
@@ -246,6 +249,7 @@ fn soonest_reset_follows_the_reset_the_upstream_reports() {
     );
 }
 
+/// Old `management_api_and_reload_switch_the_strategy`.
 #[test]
 fn a_patched_and_an_imported_strategy_apply_to_the_next_request() {
     let up = resets(&Arc::default(), &Arc::default());

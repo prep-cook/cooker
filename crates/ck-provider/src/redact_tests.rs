@@ -93,7 +93,7 @@ fn the_authority_ends_before_the_query_and_fragment() {
     );
 }
 
-/// A malformed URL is replaced whole, because no part of it can be told apart from a secret.
+/// Owner ruling: a URL without '@' is not printed as written.
 #[test]
 fn malformed_urls_print_the_placeholder() {
     for raw in [
@@ -356,7 +356,8 @@ fn copied(pieces: &[&[u8]], hold: usize) -> String {
 }
 
 /// A text copied in pieces is redacted as [`bytes`] redacts it whole, wherever a read
-/// ends. A word longer than the hold limit prints as the placeholder on every path.
+/// ends. A word longer than the hold limit prints as the placeholder on every path
+/// (owner ruling).
 #[test]
 fn copied_text_is_redacted_wherever_reads_end() {
     // (text, hold limit, what every split gives; `None` is what `bytes` gives)

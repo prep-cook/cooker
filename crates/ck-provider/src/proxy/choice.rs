@@ -190,6 +190,15 @@ impl EnvProxy {
         }
     }
 
+    /// The hosts of the proxies.
+    pub(super) fn hosts(&self) -> Vec<String> {
+        [&self.http, &self.https]
+            .into_iter()
+            .flatten()
+            .filter_map(|proxy| url::Url::parse(proxy).ok()?.host_str().map(str::to_owned))
+            .collect()
+    }
+
     pub(super) fn apply(&self, builder: wreq::ClientBuilder) -> wreq::Result<wreq::ClientBuilder> {
         let mut builder = builder.no_proxy();
         let Some(no_proxy) = &self.no_proxy else {

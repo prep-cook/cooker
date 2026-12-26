@@ -47,7 +47,7 @@ async fn siwc_requests_match_go() {
             "headers": sent_headers,
         });
         if call == "websocket" {
-            // These Go cases record the `execute` turn path's body. Responses WebSocket turns shape
+            // These Go cases recorded the old turn path's body. Responses WebSocket turns shape
             // their frame through `codex_exec::Shape` (`tests/exec_codex/socket.rs`).
             continue;
         }

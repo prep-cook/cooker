@@ -1,5 +1,5 @@
 //! The Interactions upstream codec (ck-provider `codec::interactions`) against the recorded Go
-//! pair goldens (`fixtures/pairs/{openai,claude,gemini}-interactions.json`,
+//! pair goldens of the old execution arm (`fixtures/pairs/{openai,claude,gemini}-interactions.json`,
 //! CLIProxyAPI 6fecc6e): each client request runs through its client ingress, the destination
 //! fence and the Interactions request egress; each recorded Interactions response runs through
 //! the Interactions response ingress and the client's egress. Judged by semantic equivalence:

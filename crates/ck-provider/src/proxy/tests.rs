@@ -2,6 +2,7 @@ use super::*;
 use std::sync::Arc;
 
 mod clients;
+mod public;
 mod redirects;
 
 /// A body read line by line fails with Go's scanner text `unexpected EOF` only when

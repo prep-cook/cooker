@@ -48,7 +48,7 @@ pub struct Quota {
     /// cooker only (`max-trusted-cooldown`): bounded windows spent, 0 for none.
     /// Written on every quota record cooker saves, so its presence marks a record
     /// whose deadline restores as it is. Go's decoder ignores it; records without it
-    /// (Go's) get the first bound.
+    /// (Go's, or older) get the first bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_windows: Option<u32>,
 }

@@ -24,6 +24,25 @@ impl Clients {
     pub(crate) fn for_credential(&self, credential: &Credential, cfg: &Config) -> wreq::Client {
         self.0.get(&Proxy::effective(credential, cfg))
     }
+
+    /// [`GoClients::download`] through the credential's proxy.
+    pub(crate) async fn download(
+        &self,
+        credential: &Credential,
+        cfg: &Config,
+        base: &str,
+        url: &str,
+        refusal: &'static str,
+    ) -> Result<Upstream, ExecError> {
+        self.0
+            .download(&Proxy::effective(credential, cfg), base, url, refusal)
+            .await
+    }
+
+    /// [`GoClients::taking_for_public`].
+    pub(crate) fn taking_for_public(self, address: std::net::IpAddr) -> Self {
+        Self(self.0.taking_for_public(address))
+    }
 }
 
 impl Default for Clients {

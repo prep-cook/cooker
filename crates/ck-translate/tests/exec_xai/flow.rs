@@ -361,7 +361,7 @@ async fn reasoning_text_keeps_native_content() {
 }
 
 /// A count is refused as a destination without a token-counting endpoint: nothing goes
-/// upstream.
+/// upstream (owner tokenizer removal).
 #[tokio::test]
 async fn a_count_is_refused() {
     let streams = Streams::new();
@@ -503,8 +503,8 @@ fn the_selector_has_an_xai_arm() {
     assert_eq!(executors().destination(&exchange.attempt()), Some("xai"));
 }
 
-/// Grep gate: the executor files call neither the pair registry nor the usage sink, and
-/// the modules over the size cap do not grow (size ratchet).
+/// Grep gate: the executor files call neither the old pair registry nor the usage sink, and
+/// the legacy modules over the size cap do not grow (size ratchet).
 #[test]
 fn the_executor_uses_no_old_translation() {
     for source in [

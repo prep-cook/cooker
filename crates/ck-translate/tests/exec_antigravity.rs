@@ -1,6 +1,6 @@
 //! The Antigravity executor through the pipeline against a local upstream, checked against
-//! CLIProxyAPI's recorded behaviour (`tests/fixtures/antigravity_go.json`):
-//! the upstream request each client protocol makes, the refusal each failure
+//! CLIProxyAPI's recorded behaviour (`tests/fixtures/antigravity_go.json`, owner rulings
+//! 68-70): the upstream request each client protocol makes, the refusal each failure
 //! returns, the usage the canonical stream accounts, and the signatures and text each
 //! client receives.
 
@@ -393,7 +393,7 @@ fn usage_event(counts: &str, finished: bool) -> String {
 /// present exactly when the upstream sent it in a complete line, zero included, and holds the
 /// latest report of that field, even when a later usage object leaves it out; no estimate or
 /// default fills the gap. A total the upstream did not send is input plus output when both are
-/// known. Cut and complete answers follow the same rule.
+/// known. Cut and complete answers follow the same rule (owner ruling, 2026-11-16).
 #[tokio::test]
 async fn an_upstream_answer_publishes_its_outcome_and_reported_usage() {
     type Counts = (Option<u64>, Option<u64>, Option<u64>, Option<u64>);

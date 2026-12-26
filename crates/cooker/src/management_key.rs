@@ -7,7 +7,7 @@ const MANAGEMENT_KEY_ENV: &str = "CK_MANAGEMENT_KEY";
 
 /// The management key for an online command: `--password` when given, else
 /// `CK_MANAGEMENT_KEY`, else a prompt that does not echo on an interactive
-/// terminal. Non-interactive callers without either send no key.
+/// terminal. Non-interactive callers without either send no key, as before.
 pub(crate) fn resolve(explicit: &str) -> anyhow::Result<String> {
     use std::io::IsTerminal as _;
     resolve_management_key(

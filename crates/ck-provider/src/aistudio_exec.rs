@@ -1,11 +1,12 @@
-//! AI Studio over the internal stream. The Gemini request egress encodes the upload; the
-//! executor then shapes it (the model suffix's thinking, Gemini's default safety settings for a
-//! client of another protocol, the image aspect ratio, no `session_id`, a leading and, for a
+//! AI Studio over the internal stream. The Gemini request
+//! egress encodes the upload; the executor then shapes it as the old route shaped its
+//! translation (the model suffix's thinking, Gemini's default safety settings for a client
+//! of another protocol, the image aspect ratio, no `session_id`, a leading and, for a
 //! generation, a trailing user turn, upper-case thinking levels, a count without generation
-//! fields), the payload rules last, and relays it to the browser session the credential names.
-//! The relay's answer becomes Gemini upstream bytes for the Gemini response ingress: a buffered
-//! answer as one JSON body, a streamed one as whole SSE events. An answer the relay cut off
-//! fails, after the usage it had reported whole is published.
+//! fields), the payload rules last, and relays it to the browser session the credential
+//! names. The relay's answer becomes Gemini upstream bytes for the Gemini response ingress:
+//! a buffered answer as one JSON body, a streamed one as whole SSE events. An answer the
+//! relay cut off fails, after the usage it had reported whole is published.
 
 use bytes::Bytes;
 use ck_stream::Writer;
@@ -40,7 +41,7 @@ impl Capability for AiStudioCapability {
     }
     fn validate(&self, request: RequestView<'_>) -> codec::Result<()> {
         if request.operation == Operation::Compact {
-            // Dispatch the refusal through Execute so the client gets a 501.
+            // Dispatch the refusal through Execute so the client gets the baseline 501.
             Ok(())
         } else {
             GeminiCapability.validate(request)
@@ -136,7 +137,7 @@ impl Execute for AiStudioExecutor {
         }))
     }
 
-    /// The refusal of `/responses/compact`.
+    /// The old route's answer to `/responses/compact`.
     async fn compact(
         &self,
         _attempt: &Attempt<'_>,
@@ -156,7 +157,7 @@ fn upstream_streams(request: &Request<'_>) -> Result<bool, ExecError> {
     }
 }
 
-/// Shapes the encoded upload as Go's `translateRequest` does after translation: the
+/// The old route's `translateRequest` after its translation, on the encoded upload: the
 /// suffix's thinking, the upstream model where the body names one, Gemini's default safety
 /// settings for another protocol's client, then the AI Studio cleanup, the payload rules last.
 fn shape(
@@ -176,14 +177,14 @@ fn shape(
     if source != Format::Gemini {
         // Cross-format pairs add Gemini defaults only when the caller supplied no policy.
         upload = payload::attach_default_safety_settings(upload, "safetySettings");
-        // The caller's summary intent applies before model-aware shaping.
+        // The old pair applied the caller's summary intent before model-aware shaping.
         let summary = thinking::extract_translated_summary_config(original, source.as_str(), WIRE_FORMAT);
         upload = thinking::apply_summary_config_for_model(&upload, WIRE_FORMAT, &call.base_model, summary);
     } else {
         upload = payload::normalize_contents(&upload);
     }
     let baseline = call.baseline("", &upload);
-    // Model-aware thinking and its suffix apply after translation.
+    // As on the old route, apply model-aware thinking and its suffix after translation.
     let body = thinking::apply_thinking_with_source_payload(
         &upload,
         original,

@@ -58,7 +58,7 @@ impl Call {
     }
 }
 
-/// Codex settings read from the config snapshot (v8 paths).
+/// Codex settings read from the config snapshot (v8 paths; legacy keys are already moved).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Settings {
     pub disable_cloaking: bool,
@@ -373,7 +373,7 @@ fn translate_request(req: &ExecRequest, call: Call, is_compat: bool) -> Result<(
             crate::xlate::translate_request(req.source_format, target, &ctx, raw)
         }
         .map_err(|e| ExecError::local(400, FailureScope::Request, e.to_string()))?;
-        // The shared Chat translator also serves non-Codex provider policies.
+        // The shared legacy Chat translator also serves non-Codex provider policies.
         if req.source_format == Format::OpenAI
             && target == Format::Codex
             && crate::json::get(raw, "parallel_tool_calls").kind == crate::json::Kind::False
@@ -476,7 +476,7 @@ pub(crate) struct Shaped {
     pub finalize: Finalizer,
 }
 
-/// Applies the Codex body rules for `call` to the `execute` path's translated request.
+/// Applies the Codex body rules for `call` to the old path's translated request.
 // ponytail: the Claude-source reasoning replay cache is not applied here yet.
 // ponytail: translation, and each rule that rebuilds a changed `input` array, still make
 // body-sized copies (alloc.codex.* in bench/budgets.txt, target 3x the body). Walking the

@@ -357,7 +357,7 @@ fn provider_members_reach_only_their_producer() {
         },
         Row {
             // No producer proves a client-held call signature: it is withheld. Its thinking
-            // signature passes (an open conflict).
+            // signature passes, as before (an open conflict).
             case: "a client's own replay at Antigravity: the call signature is withheld",
             input: client_replay(),
             turns: &[],

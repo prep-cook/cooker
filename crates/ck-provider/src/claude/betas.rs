@@ -34,7 +34,7 @@ pub(crate) const EXTENDED_CACHE_TTL: &str = "extended-cache-ttl-2025-04-11";
 const PROMPT_CACHING_EVICT: &str = "prompt-caching-evict-2026-05-12";
 const CACHE_DIAGNOSIS: &str = "cache-diagnosis-2026-04-07";
 const REDACT_THINKING: &str = "redact-thinking-2026-02-12";
-/// Anthropic native compaction.
+/// Anthropic native compaction (owner ruling).
 const COMPACTION: &str = "compact-2026-09-04";
 const AFK_MODE: &str = "afk-mode-2026-01-31";
 

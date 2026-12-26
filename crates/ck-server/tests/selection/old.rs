@@ -20,7 +20,7 @@ struct Policy {
     providers: Providers,
 }
 
-/// Round-robin, affinity off.
+/// The old `Policy::default()` (round-robin, affinity off).
 impl Default for Policy {
     fn default() -> Self {
         Self {
@@ -100,7 +100,7 @@ struct Scheduler(Option<Selector>);
 
 impl Scheduler {
     /// The selector, built under `p` on first use. Later calls keep the configured
-    /// routing, as the live affinity switch overrides a lease's policy;
+    /// routing, as the old live policy (`affinity_off`) overrode a lease's policy;
     /// only [`Self::configure`] changes it.
     fn selector(&mut self, p: &Policy) -> &Selector {
         if self.0.is_none() {
@@ -114,7 +114,7 @@ impl Scheduler {
         self.0.as_ref().unwrap()
     }
 
-    /// Configures the selector when the policy changes.
+    /// Old `configure(previous, next)`.
     fn configure(&mut self, previous: &Policy, next: &Policy) {
         self.selector(previous).configure(next.routing());
     }
@@ -249,7 +249,7 @@ impl Scheduler {
 
 type Ranks<'a> = dyn Fn(&Credential) -> Windows + 'a;
 
-/// The primary affinity key.
+/// Old `session_keys` for the probes: the primary affinity key.
 struct Keys {
     primary: (String, String, String),
 }

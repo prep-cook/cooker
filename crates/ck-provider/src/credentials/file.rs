@@ -61,7 +61,7 @@ pub fn parse_weight(value: &Json) -> Result<i64, String> {
 
 /// Builds one auth-file credential as Go's `FileSynthesizer` does. `Ok(None)` is a
 /// silently ignored file; `Err` is a skipped file worth a warning. The config (Go's
-/// synthesis context) does not shape a file credential: global excluded models apply
+/// synthesis context) no longer shapes a file credential: global excluded models apply
 /// at registration (Go b015f208).
 pub fn from_file(_cfg: &Config, auth_dir: &Path, path: &Path, data: &[u8]) -> Result<Option<Credential>, String> {
     file_credential(auth_dir, path, data)

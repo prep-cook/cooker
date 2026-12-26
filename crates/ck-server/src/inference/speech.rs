@@ -30,7 +30,7 @@ const VOICES: [(&str, &str); 11] = [
     ("verse", "lumen"),
 ];
 
-/// The validation order is body size, model alias, then speech options.
+/// The baseline validation order is body size, model alias, then speech options.
 pub(crate) fn request(body: &[u8]) -> Result<(&'static str, Vec<u8>), String> {
     if body.len() > MAX_BODY {
         return Err("request body is larger than 1MB".into());

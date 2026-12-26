@@ -156,7 +156,7 @@ fn format_line(now: chrono::NaiveDateTime, level: &Level, caller: Option<(&str, 
         line.push_str(&format!("[{}:{number}] ", caller_path(file)));
     }
     // The prefix is cooker's own text. The message and fields are redacted word by word,
-    // whatever field carried a credential.
+    // whatever field carried a credential (owner ruling Settled 60).
     let prefix = line.len();
     line.push_str(fields.message.trim_end_matches(['\r', '\n']));
     let mut rest = fields.rest;

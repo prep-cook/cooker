@@ -1,4 +1,4 @@
-//! The same-protocol path against the `execute` path, and the reasoning replay of Claude
+//! The same-protocol path against the old execution path, and the reasoning replay of Claude
 //! clients keyed by the execution session.
 
 use bytes::Bytes;
@@ -27,7 +27,7 @@ fn client_headers() -> HeaderMap {
     headers
 }
 
-/// The `execute` path's upload for `body` from a `source` client.
+/// The old path's upload for `body` from a `source` client.
 async fn old_path(exchange: &Exchange, body: &[u8], stream: bool, source: Format) {
     old_path_on(&executor(), exchange, body, stream, source).await.unwrap();
 }
@@ -83,7 +83,7 @@ fn headers(captured: &Captured) -> Vec<(String, String)> {
     headers
 }
 
-/// A Responses client's request reaches the backend as the `execute` path sends it: a JSON-equal body
+/// A Responses client's request reaches the backend as the old path sent it: a JSON-equal body
 /// and the same headers, streamed and buffered. Only the output cap differs: the executor
 /// keeps it.
 #[tokio::test]
@@ -111,7 +111,7 @@ async fn a_responses_client_matches_the_old_path() {
         let cap = sent.as_object_mut().unwrap().remove("max_output_tokens");
         assert_eq!(cap, Some(100.into()), "stream {stream}");
         assert_eq!(sent, json_body(old), "stream {stream}");
-        // The Codex requirements on this body: none of them is left to the `execute` path alone.
+        // The Codex requirements on this body: none of them is left to the old path alone.
         assert_eq!(sent["input"][0]["role"], "developer", "{sent}");
         assert!(
             sent["input"][1]["content"][0].get("prompt_cache_breakpoint").is_none(),
@@ -174,7 +174,7 @@ async fn claude_reasoning_is_replayed_within_its_execution_session() {
     );
 }
 
-/// An explicit thinking switch-off reaches Codex as the `execute` path sends it: Anthropic's
+/// An explicit thinking switch-off reaches Codex as the old path sent it: Anthropic's
 /// `disabled` and Gemini's zero budget are `effort:"none"`, not the backend default.
 #[tokio::test]
 async fn explicit_thinking_off_reaches_codex_as_the_old_path_sent_it() {
@@ -205,7 +205,7 @@ async fn replay_stays_with_its_caller_and_credential() {
     replay_stays_with_its_owner(true).await;
 }
 
-/// Replay isolation on the executor, or with `old` on the `execute` path.
+/// Replay isolation on the executor, or with `old` on the old execution path.
 async fn replay_stays_with_its_owner(old: bool) {
     let first =
         br#"{"model":"client-model","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}"#;

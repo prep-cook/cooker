@@ -319,7 +319,7 @@ impl<'a> Ctx<'a> {
         } else {
             String::new()
         };
-        // A confirmed count uses the client's bytes even on the `execute` preparation path.
+        // A confirmed count uses the client's bytes even on the legacy preparation path.
         let (body, cloak) = if confirmed {
             (utf8(translated).into_owned(), false)
         } else {

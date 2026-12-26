@@ -256,7 +256,7 @@ impl<'a> Ctx<'a> {
         probe: bool,
     ) -> (String, bool) {
         // `shouldEnsureCacheControl`. The cache rewrites change only the caller's cost, so the
-        // contract path keeps them.
+        // contract path keeps them (owner question 14).
         let cpa_owns_cache = !explicit && !confirmed && (cloaked || cloak::count_cache_controls(&body) == 0);
         if cpa_owns_cache {
             body = cloak::ensure_cache_control(body);

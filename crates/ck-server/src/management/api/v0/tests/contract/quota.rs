@@ -163,7 +163,8 @@ async fn fetched(answer: fn(&str) -> String, mapping: Option<Value>) -> Value {
 }
 
 /// The upstream echoes the header it got, so the token was substituted. What is no member
-/// of a quota is dropped; the text of a quota member is passed on as sent.
+/// of a quota is dropped; the text of a quota member is passed on as sent, as before the
+/// route moved.
 #[tokio::test]
 async fn an_echoed_token_only_comes_back_in_a_quota_text() {
     let echo = |request: &str| {

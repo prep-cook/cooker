@@ -38,6 +38,8 @@ The Interactions client route (`/v1beta/interactions`) is not available yet and 
 
 A `codex` or `xai` entry needs a `base-url`; without one its keys are not used. A `meta` key defaults to `https://api.meta.ai/v1`.
 
+A finished xAI video is downloaded from the address that xAI names. The download fails with 502 when that address, or one it redirects to, is on a private network, unless the `base-url` is on a private network too; through a proxy, only an address written as an IP address or as `localhost` is checked.
+
 ### Fields of an entry
 
 An entry holds what its keys share. For a field marked "both", a key in `keys` can set its own value, which wins. Two providers accept less, and refuse the rest as unknown settings:

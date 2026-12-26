@@ -141,8 +141,8 @@ impl CredentialStore {
 
     /// The store's half of one attempt's result: the outcome counters and activity, then,
     /// while the credential is still at the revision the attempt used, `select` (the flow's
-    /// [`ck_data_control::select::Selector::record`]), the 401 that schedules a background
-    /// Codex refresh, the cooldown
+    /// [`ck_data_control::select::Selector::record`], old `record_dispatched` and
+    /// `session_result`), the 401 that schedules a background Codex refresh, the cooldown
     /// persistence when this credential's records changed, and the credential's
     /// normalization. For an applied failure that `errors` subscribers wait for, returns the
     /// credential's cooldown records after it; the lease publishes Go's error event
@@ -193,8 +193,8 @@ impl CredentialStore {
         // Go MarkResult: a 401 that cools the credential schedules a background
         // refresh of the rejected token (feb63984; the runtime checks for a refresh
         // credential). A forced cooldown counts even on a request-scoped 401.
-        // ponytail: Codex only for now; other providers (Claude's included) refresh after a 401
-        // inline only.
+        // ponytail: Codex only for now; other providers (Claude's included) still
+        // refresh after a 401 inline only, until the post-replay port.
         let rejected = matches!(outcome, Outcome::Failure(failure)
             if credential.provider == "codex" && names_unauthorized(failure) && failure.action.cooldown);
         // Go MarkResult persists only when this credential's cooldown records changed.

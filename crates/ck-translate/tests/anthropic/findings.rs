@@ -1,4 +1,4 @@
-//! Regression tests for the Anthropic codec.
+//! Regression tests for the Anthropic codec review findings.
 use crate::{
     BodyMode, Direction, Mapped, Operation, RequestEgress, RequestIngress, ResponseEgress, ResponseIngress, Value,
     anthropic, bytes, codec, events, identity, json, request, request_fragmented, response, sse,

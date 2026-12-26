@@ -8,7 +8,7 @@
 //! generation, count, compact, one-shot media and alpha search; a protocol without an
 //! operation rejects it. Live sessions have no operation: see [`live`].
 //! Count results never become generation usage, and compact is never a summary
-//! substitute.
+//! substitute. Keep the old pair registry untouched until integration cutover.
 //!
 //! Ingress consumes leased mapped spans through [`source::Source`]. Scanners keep
 //! coordinates and bounded metadata, not body-sized strings or JSON values.
@@ -40,6 +40,7 @@
 //! emit it at its native location/carrier or report a content-free diagnostic.
 //! Buffered output and final snapshots read retained positions, never accumulate
 //! payloads on the heap. Encoded output uses [`encode::publish`] on mapped storage.
+//! No protocol worker edits shared modules/manifests without the framework owner.
 //!
 //! # Storage integration
 //!

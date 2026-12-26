@@ -45,7 +45,7 @@ async fn dashboard_probes_are_rejected_without_side_effects() {
     let creds_before = credential_revisions(&rt);
     let client = wreq::Client::new();
     let mut implemented = 0usize;
-    // The sign-ins are under `/admin/v0`, where a probe is refused as well.
+    // The sign-ins moved to `/admin/v0`, where a probe is refused as well.
     let sign_ins = [
         json!({"method": "POST", "path": "/admin/v0/credentials/imports", "body": "{}", "status": 400}),
         json!({"method": "POST", "path": "/admin/v0/sign-ins", "body": "{}", "status": 400}),

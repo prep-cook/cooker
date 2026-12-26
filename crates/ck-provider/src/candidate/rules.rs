@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// The routing values selection reads for one credential: the global
-/// fallbacks, the OpenAI-compatibility entries' `disable-cooling` and
+/// The routing values the old `Policy` methods read for one credential: the global
+/// fallbacks, the OpenAI-compatibility entries' `disable-cooling` (old `compat_cooling`) and
 /// the OAuth-only `oauth.request-scoped-errors` channels.
 #[derive(Debug, Clone, Default)]
 pub struct Rules {

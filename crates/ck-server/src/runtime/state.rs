@@ -113,7 +113,7 @@ pub struct Runtime {
 impl Runtime {
     /// The runtime over data control, the process stream store and the credential
     /// database. `credentials` are the stored login files and the configured entries the
-    /// assembly synthesized; the client's key never enters them. Data control's
+    /// assembly synthesized (old `serve`); the client's key never enters them. Data control's
     /// view carries the database's `auth-dir`.
     pub fn new(
         control: Arc<DataControl>,
@@ -177,7 +177,7 @@ impl Runtime {
         &self.store
     }
 
-    /// The process stream store.
+    /// The process stream store (old `Runtime::streams`, whose registry wraps it).
     pub fn streams(&self) -> &Store {
         &self.streams
     }

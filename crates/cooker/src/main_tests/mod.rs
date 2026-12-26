@@ -343,8 +343,8 @@ async fn standalone_server_starts_without_any_secret() {
 
 /// Go `TestSIWCManagementRouteAccessControl`: the v8 SIWC bind route answers its
 /// own validation once authorized, 401 without the key, and 403 naming
-/// CK_MANAGEMENT_PASSWORD when no key exists (Go answers an empty 404; this differs on
-/// purpose).
+/// CK_MANAGEMENT_PASSWORD when no key exists (Go answers an empty 404; changed on
+/// purpose, owner ruling 2026-11-13).
 #[tokio::test]
 async fn siwc_bind_route_follows_management_availability() {
     use tower::ServiceExt as _;

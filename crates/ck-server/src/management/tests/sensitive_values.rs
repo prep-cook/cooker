@@ -500,7 +500,7 @@ fn planted_values_are_refused_on_every_write_path_and_leave_no_trace() {
     }
 }
 
-/// A document stored under a name that writes refuse can still be replaced and deleted.
+/// A document stored under such a name before it was refused can be replaced and deleted.
 #[tokio::test]
 async fn a_stored_credential_keeps_its_name() {
     let f = Fixture::new("sensitive-stored", false).await;

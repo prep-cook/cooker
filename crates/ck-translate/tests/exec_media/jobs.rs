@@ -162,6 +162,49 @@ async fn video_content_downloads_the_file_and_charges_the_job_once() {
     assert_eq!(file.captured()[0].header("authorization"), None);
 }
 
+/// A public upstream that names a file on a private network: the content request fails without
+/// the address in its text and publishes nothing, so the next one still charges the job.
+#[tokio::test]
+async fn video_content_refuses_a_private_address_from_a_public_upstream() {
+    let file = StreamUpstream::start([Reply::ok("video/mp4", "mp4-bytes")]).await;
+    let poll = |url: String| {
+        let body = json!({"status": "done", "video": {"url": url}, "usage": {"cost_in_usd_ticks": 7}});
+        Reply::json(body.to_string())
+    };
+    let upstream = StreamUpstream::start([
+        Reply::json(r#"{"request_id":"vid_1"}"#),
+        poll("http://127.0.0.9:9/file.mp4".into()),
+        poll(format!("{}/file.mp4", file.url())),
+    ])
+    .await;
+    let loopback = std::net::Ipv4Addr::LOCALHOST;
+    let xai = XaiExecutor::with_client(wreq::Client::new()).taking_for_public(loopback.into());
+    video_step(&xai, &upstream, Route::Contract, "vid_1", None).await;
+    for refused in [true, false] {
+        let streams = Streams::new();
+        let exchange = exchange(Provider::Xai, &upstream, "grok-imagine-video");
+        let ask = foreign(Media::VideoContent, "vid_1");
+        let mut held = decoded(&streams, ask);
+        let operation = Operation::Media(ask.op);
+        let (outcome, records, ..) = run_on(&xai, &streams, &exchange, &mut held, operation, false)
+            .await
+            .unwrap();
+        if refused {
+            let error = outcome.expect_err("the address is private");
+            assert_eq!((error.status, error.scope), (502, FailureScope::Request));
+            assert_eq!(
+                String::from_utf8_lossy(&error.body),
+                "xAI video response named an address on a private network"
+            );
+            assert!(records.is_empty(), "nothing published");
+        } else {
+            outcome.unwrap();
+            assert!(usages(&records).iter().any(|record| record["scope"] == "job:vid_1"));
+        }
+    }
+    assert_eq!(file.requests(), 1);
+}
+
 /// A video job id belongs to the caller that created it, and the job table is bounded:
 /// another caller's poll is not found and a create while the table is full is refused with 503,
 /// both before anything is sent.

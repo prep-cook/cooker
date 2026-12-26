@@ -487,7 +487,7 @@ async fn the_selector_runs_relays_through_the_executor() {
     );
 }
 
-/// Grep gate: the converted files call neither the pair registry nor the usage sink.
+/// Grep gate: the converted files call neither the old pair registry nor the usage sink.
 #[test]
 fn the_executor_uses_no_old_translation() {
     let source = include_str!("../../ck-provider/src/openai_compat_exec.rs");
@@ -500,7 +500,7 @@ fn the_executor_uses_no_old_translation() {
     ] {
         assert!(!source.contains(old), "{old}");
     }
-    // This module is over the size cap: it may shrink, never grow (size ratchet).
+    // The legacy module is over the size cap: it may shrink, never grow (size ratchet).
     let legacy = include_str!("../../ck-provider/src/openai_compat.rs").lines().count();
     assert!(legacy <= 1013, "openai_compat.rs has {legacy} lines");
 }

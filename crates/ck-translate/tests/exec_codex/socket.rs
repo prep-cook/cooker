@@ -211,7 +211,7 @@ enum Control {
     Interrupt,
 }
 
-/// Steering and interrupt frames reach the turn's socket as the `execute` path sends them: an
+/// Steering and interrupt frames reach the turn's socket as the old path sends them: an
 /// interrupt unchanged, a steer through the payload rules and, for a Sign in with ChatGPT
 /// credential, without its `configuration_update` items.
 #[tokio::test]

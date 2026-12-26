@@ -163,7 +163,7 @@ fn edits() -> Vec<(&'static str, Edit)> {
     ]
 }
 
-// Every normalization the token fingerprint applies.
+// Every normalization old `credentials_changed` applies.
 #[test]
 fn token_fingerprint_matches_credentials_changed() {
     let edits = edits();

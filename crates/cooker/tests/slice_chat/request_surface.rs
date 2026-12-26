@@ -35,7 +35,7 @@ fn upstream_headers_reach_the_client_only_with_passthrough() {
             "{content_type}"
         );
         if stream {
-            // The contract-arm response sets its own cache policy over the upstream's.
+            // The baseline contract-arm response sets its own cache policy over the upstream's.
             assert_eq!(header(&reply.head, "cache-control").as_deref(), Some("no-store"));
         }
     }
@@ -133,7 +133,7 @@ fn the_access_log_reaches_stdout_and_main_log() {
 
 /// A `Content-Encoding: zstd` body is decoded before the route reads it (`openai::decode_body`),
 /// and the decoded size counts against `server.max-request-body-bytes`: 413
-/// before admission.
+/// before admission, as the old handler answered.
 #[test]
 fn a_zstd_body_is_decoded_and_its_decoded_size_is_limited() {
     let mock = Mock::start(vec![sse(Some(7))]);

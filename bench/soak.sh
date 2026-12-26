@@ -14,10 +14,9 @@
 # grows from 200 KB to 2 MB in 100 KB steps and then starts over (requests average about
 # 1 MB). Batches of BATCH turns (default 160). With COUNT=4, every 4th Claude turn first
 # sends the same body to /v1/messages/count_tokens, alternating between the Claude model
-# and the Codex model. This tree has no local token counting and refuses them
+# and the Codex model: soak.field.peak_hwm_kb was set on a code base that counted both locally,
+# with these requests in the mix. This tree has no local token counting and refuses them
 # for a key with its own base-url, so COUNT defaults to 0; compare builds at one COUNT.
-# The MIX=field ceiling in bench/budgets.txt was measured with token counts in the mix;
-# a default run sends none, and its ceiling is the same.
 #
 # MIX=cloak models the large-prompt bursts of a coding agent on a Claude subscription:
 # 10 sessions of streamed /v1/messages requests for claude-opus-5-5 from a client that

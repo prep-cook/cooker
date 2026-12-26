@@ -171,7 +171,7 @@ async fn run(
     // The OAuth alias table of this request's configuration.
     let aliases = registry::global_aliases(&config);
     let session = resolve_session(&call);
-    // An image-only or speech-only model serves only its own routes.
+    // Old `route`: an image-only or speech-only model serves only its own routes.
     if let Err(failure) = check_route_only(
         gojson::trim(canonical_model_raw(&call.model)),
         media_kind(call.protocol),
@@ -246,7 +246,7 @@ fn input_ref(upload: &Upload) -> DataRef {
     }
 }
 
-/// The session, unrelated to the request ID. The usage
+/// The session (old `scheduling::session::resolve`), unrelated to the request ID. The usage
 /// records of `call` name it.
 fn resolve_session(call: &Call) -> session::Session {
     let format = call.protocol.format();
@@ -274,7 +274,7 @@ fn media_kind(protocol: Protocol) -> Option<MediaKind> {
     }
 }
 
-/// The route: the registry's providers for the name without its
+/// The route (old `route`): the registry's providers for the name without its
 /// thinking suffix, else for the name as sent; or a `load-balancers` entry's targets.
 fn route(
     call: &Call,
@@ -317,7 +317,7 @@ fn routed(
     route: RouteMatch,
     resolved: &session::Session,
 ) -> Routed {
-    // With session affinity (always on a `load-balancers` route), a
+    // Old `pickLCP`: with session affinity (always on a `load-balancers` route), a
     // request without an explicit session binds by its conversation prefix.
     let lcp = ((routing.session_affinity || route.load_balancer.is_some()) && !resolved.explicit)
         .then(|| session::lcp::lcp_request(call.protocol.format().as_str(), &call.body, &call.caller))
@@ -372,8 +372,8 @@ impl Run<'_> {
                 self.render(outcome)
             }
         };
-        // The entry that served is named only when `routing.providers`, a load balancer or a model
-        // router such as `smart` is in play; other requests are answered without it.
+        // Old `traced`: the entry that served, when `routing.providers` or a load balancer is in
+        // play, so a config without them answers exactly as before.
         let providers = &routed.routing.providers;
         let routed_header =
             !providers.exclude.is_empty() || !providers.order.is_empty() || routed.route.load_balancer.is_some();

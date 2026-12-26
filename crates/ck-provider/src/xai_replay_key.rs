@@ -1,7 +1,7 @@
 //! The reasoning replay key of the execution contract's xAI route (`xai_exec`).
 //!
-//! The `execute` path joins a trimmed session id into a `kind:value` string under a 64-bit
-//! hash of the caller (`xaiReasoningReplayIsolateSessionKey`), so `" k1 "` reads `"k1"`'s turns
+//! The old path joins a trimmed session id into a `kind:value` string under a 64-bit hash
+//! of the caller (`xaiReasoningReplayIsolateSessionKey`), so `" k1 "` reads `"k1"`'s turns
 //! and the Claude pair `("a:agent:b", "c")` reads `("a", "b:agent:c")`'s. Here every
 //! component is the exact value it was chosen from, behind its length, under the full
 //! SHA-256 of the caller and the credential, so two distinct sessions never share a key.

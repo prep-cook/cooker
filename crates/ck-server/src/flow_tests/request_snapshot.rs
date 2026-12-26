@@ -84,7 +84,7 @@ async fn a_publication_during_the_body_read_leaves_the_request_on_its_snapshot()
 }
 
 /// A request selects under the `routing` of the
-/// version it was admitted under. While its body arrives, a
+/// version it was admitted under (old `Lease::policy`). While its body arrives, a
 /// publication excludes A, or puts B first; the request is still served by A, and the
 /// next request follows the published routing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

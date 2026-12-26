@@ -18,7 +18,7 @@ pub(super) fn from_responses(doc: &Document) -> Result<bool> {
 }
 
 /// Reconstruct just the declaration sources (not the entire request) for the shared
-/// Responses declaration grammar, including its order and collision rules.
+/// baseline Responses declaration grammar, including its order and collision rules.
 pub(super) fn declarations(doc: &Document, owner: &mut Writer) -> Result<Vec<u8>> {
     let lease = encode::scratch(owner, |e| {
         let root = doc.root();

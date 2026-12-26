@@ -1,4 +1,4 @@
-//! Metadata additions over the base Codex client templates.
+//! Metadata additions over the baseline Codex client templates.
 
 use super::{Map, apply_thinking, filter_modalities, set_modalities, string};
 use ck_provider::json::GoValue;

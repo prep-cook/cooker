@@ -30,7 +30,7 @@ impl Delivery {
     /// The commitment point: encodes records until the egress emits deliverable bytes. An
     /// `error` record ends the attempt before it reaches the egress, so a failed attempt
     /// never commits. Neither does one whose producer already failed when those bytes are
-    /// ready; a later failure ends the committed body instead.
+    /// ready (old `egress::deliver`); a later failure ends the committed body instead.
     // Deferred JSON, including an empty pending 202, commits only at its validated,
     // settled Done record, not at the first document chunk.
     pub(super) async fn first(&mut self) -> Result<Vec<Bytes>, Uncommitted> {

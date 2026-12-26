@@ -13,7 +13,7 @@ pub(crate) struct Rotation {
 
 impl State {
     /// Picks among `ready`, the available members of the highest tier, each with its
-    /// provider key. `providers` is the request's
+    /// provider key (old `pick_unbound` after the tier choice). `providers` is the request's
     /// provider order, `route` its rotation key. Never empty.
     pub(crate) fn distribute<'a>(
         &mut self,
@@ -28,7 +28,7 @@ impl State {
         let providers_key = provider_keys.join(",");
         let mut ready: Vec<&'a dyn Member> = ready.to_vec();
         ready.sort_by(|a, b| a.id().cmp(b.id()));
-        // Uniform over the tier: no weights, no rotation
+        // Uniform over the tier (owner 2026-11-19): no weights, no rotation
         // state; stickiness comes from the caller's bindings.
         if strategy == Strategy::Random {
             return ready[rng.usize(..ready.len())];
@@ -52,7 +52,7 @@ impl State {
             self.rotations.clear();
             self.cursors.clear();
         }
-        // One group: its pick is the result.
+        // Old `let picked = ..; Some(picked)` returns the block directly.
         if groups.len() == 1 {
             let (provider, members) = &groups[0];
             self.pick_within(provider, &model, members, strategy)

@@ -212,7 +212,7 @@ impl DevinStream {
         Some(step)
     }
 
-    /// Fills in a late id or name; the `execute` stream announces the call again.
+    /// Fills in a late id or name; the legacy stream announces the call again.
     fn update_tool_slot(&mut self, step: i64, tc: &ToolCallDelta) -> bool {
         self.active = Some(step);
         let mut update = None;

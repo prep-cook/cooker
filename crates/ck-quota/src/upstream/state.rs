@@ -8,7 +8,7 @@ use super::windows::Probes;
 use super::{CoolingRules, Member, Observed, Strategy, canonical_model, retry_status};
 
 /// The state behind one [`super::Upstream`] lock: the cooldown, probe, dispatch, token and
-/// rotation halves of scheduling.
+/// rotation halves of the old `Scheduler`.
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) rotations: HashMap<(String, String), Rotation>,
@@ -32,7 +32,7 @@ pub(crate) struct State {
 mod results;
 
 impl State {
-    /// The candidate filter: no wait on the member's model key and no rejected
+    /// Old `ready`'s candidate filter: no wait on the member's model key and no rejected
     /// tokens.
     pub(crate) fn is_ready(&self, member: &dyn Member, now: Instant) -> bool {
         self.wait(member.id(), member.model(), now).is_none() && !self.tokens_rejected(member)
@@ -160,21 +160,21 @@ impl State {
         self.generation
     }
 
-    /// The route's own strategy, with the weight
+    /// Old `admits`, with the route's own strategy and the weight
     /// `Member::weight` supplies.
     pub(crate) fn admits(member: &dyn Member, strategy: Strategy) -> bool {
         strategy != Strategy::WeightedRoundRobin || member.weight() > 0
     }
 
     /// Records that neither of the credential's tokens can recover without a new sign-in.
-    /// The token fingerprint is what is kept, as
+    /// Old `reject_tokens` kept the whole credential; this keeps the token fingerprint
     /// ck-provider computes (`Member::tokens`).
     pub(crate) fn reject_tokens(&mut self, id: &str, tokens: &str, why: &'static str) {
         self.rejected.insert(id.to_owned(), (tokens.to_owned(), why));
     }
 
-    /// Whether the credential still holds the tokens [`Self::reject_tokens`] recorded:
-    /// the fingerprints are equal.
+    /// Whether the credential still holds the tokens [`Self::reject_tokens`] recorded
+    /// (old `!credentials_changed(recorded, c)`): the fingerprints are equal.
     pub(crate) fn tokens_rejected(&self, member: &dyn Member) -> bool {
         self.rejection(member.id(), member.tokens()).is_some()
     }

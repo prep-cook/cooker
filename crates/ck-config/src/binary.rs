@@ -15,7 +15,7 @@
 //! tag (libyaml cuts the tag there; Go keeps the NUL), and a quoted `<<` key (yaml.v3's
 //! `isMerge` reads it as a plain key; [`super::expand_merges`] cannot tell it apart).
 //! A merge operand that is an alias of a sequence fails with yaml.v3's error, which
-//! serde_yaml_ng's expanded aliases do not show.
+//! serde_yaml_ng's expanded aliases no longer show.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;

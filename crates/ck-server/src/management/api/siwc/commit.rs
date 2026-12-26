@@ -277,7 +277,7 @@ mod tests {
                 );
             }
             std::fs::remove_file(&file).unwrap();
-            std::fs::create_dir(&file).unwrap(); // The file cannot be read from here on.
+            std::fs::create_dir(&file).unwrap(); // The old working-identity precheck/restore failed here.
             let tokens = Tokens {
                 access_token: "siwc-returned".into(),
                 refresh_token: "siwc-final".into(),

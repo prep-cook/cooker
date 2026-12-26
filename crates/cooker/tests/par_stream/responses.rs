@@ -1,4 +1,5 @@
-//! Stored Responses and stream-log behaviours, asserted through the shipped listener.
+//! Old-generation stored Responses and stream-log behaviours, asserted through the shipped
+//! listener.
 
 use std::io::Write;
 use std::time::Duration;

@@ -9,6 +9,7 @@
 //! - [`send`] and [`GoHeaders`]: one exchange the way `http.Client.Do` performs it:
 //!   HTTP/1.1 header line order, custom Host, manual redirects with Referer that take no
 //!   credential to another origin, and transparent gzip only when Go would have asked for it.
+//! - [`GoClients::download`]: a file whose URL an upstream names, kept off private networks.
 //! - [`lines`]: `bufio.Scanner` line semantics for event streams.
 //!
 //! Claude's first-party Node/OpenSSL profile lives in tls.rs; it uses [`Proxy`] and
@@ -49,10 +50,12 @@ use exchange::*;
 mod body;
 use body::*;
 mod origin;
+mod public;
 pub(crate) use body::capture_line;
 pub use body::{lines, read_all};
 pub use origin::go_target;
 use origin::*;
+use public::PublicOnly;
 
 /// Bounded like Go's executor transport caches.
 pub(crate) const CACHE_CAPACITY: usize = 64;

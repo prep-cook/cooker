@@ -1,4 +1,4 @@
-//! Anthropic native compaction on the contract path:
+//! Anthropic native compaction on the contract path (owner ruling):
 //! a compact is one buffered Messages call with the compaction beta, its signed block is
 //! published unchanged, a later request replays it first, and no other destination takes it.
 
@@ -245,7 +245,7 @@ async fn streamed_and_unlimited_compactions_are_refused() {
 }
 
 /// A Responses client receives the block inside a `compaction` item's carrier, never as the
-/// native block.
+/// native block (Settled 71).
 #[tokio::test]
 async fn responses_egress_carries_the_block_in_a_compaction_item() {
     let upstream = StreamUpstream::start([Reply::json(compacted())]).await;

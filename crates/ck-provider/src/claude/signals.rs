@@ -65,7 +65,7 @@ fn any_text(value: &rawjson::Value, matches: impl Fn(&str) -> bool) -> bool {
 /// at either end (a string delimiter). JSON spells those characters as themselves or
 /// as a `\u00XX` escape, so unless such an escape occurs, a needle missing from the raw
 /// bytes is missing from every decoded string; with one the answer is yes and the
-/// caller walks the document. The answer never changes the result, only the cost.
+/// caller walks as before. The answer never changes the result, only the cost.
 ///
 /// Per call: one scan of the body per needle, plus one for `\u00`.
 pub(crate) fn may_contain(body: &str, needles: &[&str]) -> bool {

@@ -337,7 +337,8 @@ fn validate_part(view: RequestView<'_>, part: usize, foreign_opaque: bool) -> Re
             .get(doc, doc.required(source, "ref")?)?
             .ok_or(Error::Position)?;
     }
-    // Another protocol's opaque block, such as an Anthropic compaction, never goes to Responses.
+    // Another protocol's opaque block, such as an Anthropic compaction, never goes to Responses
+    // (owner ruling).
     if !supported || (!foreign_opaque && doc.string_is(kind, "opaque")? && !is(doc, part, "protocol", "responses")?) {
         return Err(Error::Unsupported);
     }

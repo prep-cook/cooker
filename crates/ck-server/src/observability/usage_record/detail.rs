@@ -116,7 +116,7 @@ fn subset(input: u64, cache_read: u64, cache_write: u64, output: u64, reasoning:
     let cache = cache_read.checked_add(cache_write);
     let Some(cache) = cache.filter(|c| input.checked_add(output) == Some(total) && *c <= input && reasoning <= output)
     else {
-        // Zero is not a missing total here. Do not
+        // Unlike the legacy parser, zero is not a missing total here. Do not
         // invent a new sum when the already-resolved upstream total disagrees.
         return Breakdown {
             quality: Quality::Inconsistent,

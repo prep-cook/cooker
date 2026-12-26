@@ -1,4 +1,4 @@
-//! A database that holds a value writes refuse still opens and can be edited.
+//! A database stored before a value was refused still opens and can be edited.
 
 use super::*;
 
@@ -63,7 +63,7 @@ fn a_database_holding_refused_values_opens_and_takes_edits() {
         .unwrap();
 }
 
-/// A config file that holds such values still starts the server.
+/// A config file from before values were refused still starts the server.
 #[test]
 fn a_first_import_takes_refused_values() {
     let dir = tempfile::tempdir().unwrap();

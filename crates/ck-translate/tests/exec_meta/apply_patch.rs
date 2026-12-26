@@ -37,7 +37,7 @@ fn responses_and_chat_apply_patch_pass_the_fence() {
     );
 }
 
-/// The `apply_patch` fence reads only the carriers the bridge rewrites: the object a
+/// The `apply_patch` fence reads only the carriers the old bridge rewrites: the object a
 /// custom patch tool is made of, held as data anywhere else, routes nowhere.
 #[test]
 fn apply_patch_is_found_only_where_it_is_declared_chosen_or_called() {
@@ -76,7 +76,7 @@ fn apply_patch_is_found_only_where_it_is_declared_chosen_or_called() {
 }
 
 /// Every carrier of the custom tool needs the bridge: a Responses client's request passes the
-/// fence for it, a Chat client's keeps the `execute` path.
+/// fence for it, a Chat client's keeps the old route.
 #[test]
 fn apply_patch_carriers_require_the_bridge() {
     let patch = r#"{"type":"custom","name":"apply_patch"}"#;
@@ -146,8 +146,8 @@ fn answered(text: &[u8]) -> Vec<Value> {
     completed["output"].as_array().cloned().unwrap_or_default()
 }
 
-/// A Responses client's custom `apply_patch` reaches Meta as the `execute` path sends it, the JSON
-/// function Meta takes, and the answer comes back with that path's items, the call as the
+/// A Responses client's custom `apply_patch` reaches Meta as the old path sent it, the JSON
+/// function Meta takes, and the answer comes back with the old path's items, the call as the
 /// custom tool: declared at the top level or in a namespace, in a continuation that replays an
 /// earlier call (as a `previous_response_id` turn is expanded), and with the call's name only
 /// in its later events.
@@ -220,8 +220,8 @@ async fn apply_patch_goes_out_as_a_function_and_comes_back_as_the_custom_tool() 
     }
 }
 
-/// The bridge writes the same function request as for any function tool, then restores the
-/// freeform tool's original client kind.
+/// The Chat pair used to fall back to the old arm for this freeform tool. The bridge
+/// writes the same function request, then restores the tool's original client kind.
 #[tokio::test]
 async fn chat_apply_patch_uses_the_contract_bridge_and_keeps_function_precedence() {
     let patch = "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch";
@@ -241,7 +241,7 @@ async fn chat_apply_patch_uses_the_contract_bridge_and_keeps_function_precedence
         let mut body =
             serde_json::json!({"model":"client-model","messages":[{"role":"user","content":"patch it"}],"tools":tools});
         let chat = body.to_string();
-        // The recorded pair vectors spell a custom declaration flat; the Chat
+        // The historical pair vectors spell a custom declaration flat; the Chat
         // codec takes the native nested `custom` field. Replay the same declaration.
         for tool in body["tools"].as_array_mut().unwrap() {
             if let Some(fields) = tool.as_object_mut().unwrap().remove("custom") {
@@ -273,7 +273,7 @@ async fn chat_apply_patch_uses_the_contract_bridge_and_keeps_function_precedence
         if keeps_function {
             assert_eq!(call[kind], want[kind]);
         } else {
-            // The recorded Chat pair represents freeform calls with wrapped JSON arguments;
+            // The old Chat pair represents freeform calls with wrapped JSON arguments;
             // the Chat codec preserves the custom kind declared by the client.
             let arguments: Value = serde_json::from_str(want["function"]["arguments"].as_str().unwrap()).unwrap();
             assert_eq!(call[kind]["input"], arguments["input"]);

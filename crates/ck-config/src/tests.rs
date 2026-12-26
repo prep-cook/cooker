@@ -44,7 +44,7 @@ fn pre_v8_keys_are_rejected() {
             "oauth: {providers: {xai: {inject-x-search: true}}}\n",
             "unknown setting config.oauth.providers.xai",
         ),
-        // There are no plugins: their section is an ordinary unknown setting.
+        // Plugins were removed: their section is an ordinary unknown setting.
         (
             "plugins: {configs: {p: {enabled: true}}}\n",
             "unknown setting config.plugins",

@@ -58,7 +58,7 @@ const RESPONSES_SSE: &str = concat!(
 );
 
 /// Runs a Go fixture's request through the contract path, `step` bytes at a time, and
-/// asserts the upload matches the `execute` path's. The fixture's answer only completes the exchange.
+/// asserts the upload matches the old path's. The fixture's answer only completes the exchange.
 async fn parity(name: &str, step: usize) {
     let fx = fixture(name);
     let upstream = StreamUpstream::start(replies(&fx)).await;
@@ -92,7 +92,7 @@ async fn unchanged_uploads_match_fixtures() {
 
 const CHAT_JSON: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"k2.5","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}"#;
 
-/// Sends `body` from a `client` (`execute` path `source`) through the `execute` path and the contract
+/// Sends `body` from a `client` (old path `source`) through the old path and the contract
 /// path, and asserts both uploads are JSON-equal with the same headers.
 async fn old_and_new(client: &str, source: &str, model: &str, body: &str, reply: Reply) {
     old_and_new_with(client, source, model, body, reply, "").await;
@@ -224,7 +224,7 @@ async fn a_stream_default_sees_the_client_request() {
     old_and_new_with("responses", "openai-response", "kimi-k3", responses, reply, yaml).await;
 }
 
-/// A Gemini client's recorded request has `stream`, so a `stream` default does not apply to it.
+/// A Gemini client's old baseline had `stream`, so a `stream` default does not apply to it.
 #[tokio::test]
 async fn a_gemini_stream_default_keeps_the_stream() {
     let fx = fixture("chat-stream-gemini-client");
@@ -257,7 +257,7 @@ async fn a_one_byte_fence_sends_the_same_upload() {
 }
 
 /// A Gemini client crosses protocols, so its upload is the shared Chat egress's: the same
-/// request as the `execute` path's except the text arrives as a content part.
+/// request as the old path's except the text arrives as a content part.
 #[tokio::test]
 async fn a_gemini_client_streams_through_chat_completions() {
     let fx = fixture("chat-stream-gemini-client");

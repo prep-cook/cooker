@@ -298,7 +298,7 @@ fn write_content(view: RequestView<'_>, content: usize, native: bool, e: &mut En
     })
 }
 /// Writes the visible thinking of another protocol's history as `reasoning_content`, blocks joined by a
-/// newline; signatures stay behind.
+/// newline; signatures stay behind (owner ruling 2026-11-15).
 fn write_reasoning(doc: &Document, content: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
     let mut first = true;
     for part in doc.children(content)? {

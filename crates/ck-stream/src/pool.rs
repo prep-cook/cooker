@@ -17,7 +17,8 @@ mod states;
 #[cfg(test)]
 mod tests;
 
-/// Frames backed at open and per growth step: 1 MiB.
+/// Frames backed at open and per growth step: 1 MiB, the size the owner ruled on
+/// 2026-11-16 (then 256 frames of 4,096 bytes).
 const EXTENT: u32 = 64;
 /// Most cold frames populated in one call for one reservation: 80 KiB, which covers a
 /// 50,000-byte data record from any offset (at most 5 frames).

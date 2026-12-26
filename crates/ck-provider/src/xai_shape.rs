@@ -1,5 +1,5 @@
 //! The xAI request shaping of `prepareResponsesRequestTo` after translation, run on a
-//! Responses body: by the `execute` path on its translation of the client body, and by the
+//! Responses body: by the old path on its translation of the client body, and by the
 //! executor (`xai_exec`) on its own encoded upload. [`Inbound`] is what shaping reads besides
 //! that body.
 
@@ -25,7 +25,7 @@ const COMPOSER_PREFIX: &str = "grok-composer-";
 pub(crate) struct Inbound<'a> {
     /// The client's protocol.
     pub source: Format,
-    /// The protocol of `payload` and `original`: the client's on the `execute` path, Responses for
+    /// The protocol of `payload` and `original`: the client's on the old path, Responses for
     /// the executor's upload.
     pub payload_format: Format,
     /// The upstream model, thinking suffix included.
@@ -41,14 +41,14 @@ pub(crate) struct Inbound<'a> {
     /// The caller's client key; empty when client auth is off.
     pub principal: &'a str,
     /// The attempt's credential on the executor path, where replay is namespaced by caller
-    /// and credential; `None` on the `execute` path.
+    /// and credential; `None` on the old path.
     pub credential: Option<&'a str>,
     /// A turn of a downstream Responses WebSocket (Go `DownstreamWebsocket(ctx)`).
     pub downstream_websocket: bool,
 }
 
 impl<'a> Inbound<'a> {
-    /// The `execute` path's facts.
+    /// The old path's facts.
     pub(crate) fn of(req: &'a ExecRequest) -> Self {
         Self {
             source: req.source_format,
@@ -96,7 +96,7 @@ impl<'a> Inbound<'a> {
         uuid::Uuid::new_v4().to_string()
     }
 
-    /// `xaiReasoningReplayIsolateSessionKey`: the `execute` path's replay key of session `key`,
+    /// `xaiReasoningReplayIsolateSessionKey`: the old path's replay key of session `key`,
     /// a client-controlled key namespaced by the caller's key; the execution contract's
     /// route keys sessions with `xai_replay_key`.
     pub(crate) fn isolate(&self, key: &str) -> String {
@@ -135,8 +135,8 @@ fn digest(value: &str) -> String {
 /// model and stream flag, the tool and input rewrites, reasoning replay and the session id.
 /// `declarations` is the Responses body whose tools decide the apply_patch winners. The
 /// payload rules are not applied: they run last, on the caller's finished body. The result's
-/// `original_payload` and `rule_original` stay empty: the `execute` path sets them, and the
-/// executor reads its upload instead.
+/// `original_payload` and `rule_original` stay empty: the old path sets them, and the executor
+/// reads its upload instead.
 pub(crate) fn shape(
     inbound: &Inbound<'_>,
     cfg: &Config,

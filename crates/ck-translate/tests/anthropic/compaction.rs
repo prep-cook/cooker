@@ -168,7 +168,7 @@ fn fenced(body: &str) -> codec::Result<(bool, Vec<u8>)> {
 /// "`cache_control` on the block places a breakpoint after the summary"; "Send exactly one
 /// `compaction` block ..., the newest". A JSON-escaped `type` is the same block. Each is a
 /// block to the one test that both the placement check and the executor's beta use, and goes
-/// upstream first, unchanged, with the turns before it left out. A block anywhere
+/// upstream first, unchanged, with the turns before it left out (Settled 71). A block anywhere
 /// else is refused, escaped or not.
 #[test]
 fn a_compaction_block_is_accepted_only_where_anthropic_reads_it_and_replays_first() {

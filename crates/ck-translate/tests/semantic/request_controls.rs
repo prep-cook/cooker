@@ -173,7 +173,7 @@ fn encoded(
     serde_json::from_slice(&raw).unwrap()
 }
 
-/// The Anthropic isolated map entries of `doc`.
+/// The Anthropic isolated map entries of `doc` (owner ruling, 2026-11-16).
 fn cache_entries(doc: &Document) -> Vec<usize> {
     let list = codec::provenance::isolated(doc, "anthropic", "cache_control")
         .unwrap()
