@@ -1,14 +1,21 @@
 //! The usage sink and what it records about a request.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
 use super::*;
+use crate::usage_snapshot::CanonicalUsage;
+
+/// What every sink of one attempt shares, whoever observes it.
+#[derive(Default)]
+struct Shared {
+    sent: AtomicBool,
+    reported: Mutex<Option<CanonicalUsage>>,
+}
 
 /// A handle executors report usage through; cloning shares the observer.
 #[derive(Clone, Default)]
-pub struct UsageSink(
-    pub(super) Option<std::sync::Arc<dyn UsageObserver>>,
-    CaptureSink,
-    std::sync::Arc<std::sync::atomic::AtomicBool>,
-);
+pub struct UsageSink(pub(super) Option<Arc<dyn UsageObserver>>, CaptureSink, Arc<Shared>);
 
 /// No payloads or credentials: keyed fingerprints and serialized byte lengths only.
 /// Replay estimates token positions offline from returned aggregate usage.
@@ -57,12 +64,13 @@ pub struct ClaudeCacheTelemetry {
 }
 
 impl UsageSink {
-    pub fn new(observer: std::sync::Arc<dyn UsageObserver>) -> Self {
-        Self(Some(observer), CaptureSink::default(), std::sync::Arc::default())
+    pub fn new(observer: Arc<dyn UsageObserver>) -> Self {
+        Self(Some(observer), CaptureSink::default(), Arc::default())
     }
 
-    /// This attempt's sink reporting to `observer` instead: the capture and the sent mark are shared.
-    pub(crate) fn observed_by(&self, observer: std::sync::Arc<dyn UsageObserver>) -> Self {
+    /// This attempt's sink reporting to `observer` instead: the capture, the sent mark
+    /// and the noted usage are shared.
+    pub(crate) fn observed_by(&self, observer: Arc<dyn UsageObserver>) -> Self {
         Self(Some(observer), self.1.clone(), self.2.clone())
     }
 
@@ -164,12 +172,22 @@ impl UsageSink {
     /// The upstream inference request is about to be sent. For executors that report no
     /// [`Self::round_trip_started`].
     pub(crate) fn mark_sent(&self) {
-        self.2.store(true, std::sync::atomic::Ordering::Release);
+        self.2.sent.store(true, Ordering::Release);
     }
 
     /// Whether an executor has begun to send the upstream request.
     pub fn sent(&self) -> bool {
-        self.2.load(std::sync::atomic::Ordering::Acquire)
+        self.2.sent.load(Ordering::Acquire)
+    }
+
+    /// Notes `usage` as what the upstream itself last reported, in place of what was noted before.
+    pub(crate) fn note_reported(&self, usage: CanonicalUsage) {
+        *self.2.reported.lock().unwrap_or_else(PoisonError::into_inner) = Some(usage);
+    }
+
+    /// The usage the upstream itself last reported, if the attempt's executor notes it.
+    pub fn reported(&self) -> Option<CanonicalUsage> {
+        self.2.reported.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub fn first_byte(&self) {

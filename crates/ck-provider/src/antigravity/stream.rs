@@ -1,6 +1,8 @@
 //! Streaming generation and its grounding addresses.
 
 use super::*;
+use crate::exec::UsageSink;
+use crate::usage_snapshot::CanonicalUsage;
 
 impl AntigravityExecutor {
     /// `ExecuteStream`: the stream endpoint's lines through the translator.
@@ -41,18 +43,20 @@ impl AntigravityExecutor {
         }
         // Usage filtering and split-payload joining come before grounding resolution, as
         // in Go, which resolves each joined payload.
-        lines = gemini::antigravity_payloads(lines);
-        if ag::resolves_grounding_urls(req.source_format, &req.body, &prepared.translated) {
+        let lines = gemini::antigravity_payloads(lines).inspect(note_counts(req.usage.clone(), req.response_format));
+        let lines = if ag::resolves_grounding_urls(req.source_format, &req.body, &prepared.translated) {
             let resolver = Grounding {
                 client: self.plain.get(&Proxy::effective(credential, cfg)),
             };
-            lines = lines
+            lines
                 .then(move |item| {
                     let resolver = resolver.clone();
                     async move { Ok(Bytes::from(resolver.line(item?).await)) }
                 })
-                .boxed();
-        }
+                .boxed()
+        } else {
+            lines.boxed()
+        };
         // The Claude input-token estimate reads the cleaned original request. Each
         // payload is one translator call, newlines included: Go v8.0.27 joins a payload
         // split over lines before translating it.
@@ -93,6 +97,92 @@ impl AntigravityExecutor {
         };
         resolver.payload(body).await
     }
+}
+
+/// The counts an answer's events reported last, read for accounting: what is no whole number
+/// from 0 up is a count not sent, which the translators read as a number, as Go does.
+#[derive(Default)]
+struct Counts {
+    prompt: Option<u64>,
+    cached: Option<u64>,
+    candidates: Option<u64>,
+    thoughts: Option<u64>,
+    tool_use: Option<u64>,
+    total: Option<u64>,
+}
+
+impl Counts {
+    /// Takes each count `usage` sends; one it does not send keeps its last value.
+    fn merge(&mut self, usage: &gj::Res<'_>) {
+        for (field, key) in [
+            (&mut self.prompt, "promptTokenCount"),
+            (&mut self.cached, "cachedContentTokenCount"),
+            (&mut self.candidates, "candidatesTokenCount"),
+            (&mut self.thoughts, "thoughtsTokenCount"),
+            (&mut self.tool_use, "toolUsePromptTokenCount"),
+            (&mut self.total, "totalTokenCount"),
+        ] {
+            let value = usage.get(key);
+            let digits = match value.kind {
+                gj::Kind::Number => &value.raw,
+                gj::Kind::String => &value.s,
+                _ => continue,
+            };
+            if let Some(count) = std::str::from_utf8(digits).ok().and_then(|d| d.parse().ok()) {
+                *field = Some(count);
+            }
+        }
+    }
+
+    /// Input includes the cache and what tools put in. A total the upstream did not send is the sum of its counts.
+    fn canonical(&self) -> CanonicalUsage {
+        let sum = |counts: &[Option<u64>]| counts.iter().copied().flatten().reduce(u64::saturating_add);
+        CanonicalUsage {
+            input_tokens: sum(&[self.prompt, self.tool_use]),
+            output_tokens: sum(&[self.candidates, self.thoughts]),
+            total_tokens: self
+                .total
+                .or_else(|| sum(&[self.prompt, self.candidates, self.thoughts, self.tool_use])),
+            cache_read_tokens: self.cached,
+            reasoning_tokens: self.thoughts,
+            ..CanonicalUsage::default()
+        }
+    }
+}
+
+/// Notes on `usage` the counts of each payload line, merged with those of the lines before.
+/// `client` names the translator that reads the lines after.
+pub(super) fn note_counts(usage: UsageSink, client: Format) -> impl FnMut(&Result<Bytes, ExecError>) + Send + 'static {
+    // The translators of the other clients pass over an event that has no `response`.
+    let bare = matches!(client, Format::OpenAIResponse | Format::Gemini | Format::Interactions);
+    let mut counts = Counts::default();
+    move |item: &Result<Bytes, ExecError>| {
+        if let Ok(line) = item
+            && let Some(payload) = sse::json_payload(line)
+            && let Some(reported) = reported_usage(payload, bare)
+        {
+            counts.merge(&reported);
+            usage.note_reported(counts.canonical());
+        }
+    }
+}
+
+/// The usage object of an event's `response`, or of the event itself if it has none and `bare`
+/// events count. The payload filter renames `usageMetadata` before the answer's end; the pattern
+/// finds both names.
+fn reported_usage(payload: &[u8], bare: bool) -> Option<gj::Res<'_>> {
+    let has = |path: &str| gj::get(payload, path).exists();
+    let paths = if has("response.*sageMetadata") {
+        ["response.usageMetadata", "response.cpaUsageMetadata"]
+    } else if bare && has("*sageMetadata") && !has("response") {
+        ["usageMetadata", "cpaUsageMetadata"]
+    } else {
+        return None;
+    };
+    paths
+        .into_iter()
+        .map(|path| gj::get(payload, path))
+        .find(gj::Res::exists)
 }
 
 /// `helps.ResolveAntigravityGroundingURLs`: Vertex Search redirect URIs in grounding

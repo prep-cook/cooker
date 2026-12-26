@@ -203,6 +203,8 @@ mod client_leaves;
 mod codex_bootstrap;
 #[path = "flow_tests/credential_changes.rs"]
 mod credential_changes;
+#[path = "flow_tests/departed_upstreams.rs"]
+mod departed_upstreams;
 #[path = "flow_tests/early_failure.rs"]
 mod early_failure;
 #[path = "flow_tests/error_events.rs"]

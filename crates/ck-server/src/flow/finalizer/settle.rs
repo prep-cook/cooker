@@ -5,6 +5,27 @@ use std::sync::PoisonError;
 use super::*;
 use crate::observability::usage_record::{AttemptReport, SessionFacts};
 
+impl Progress<'_> {
+    /// Puts the counts the upstream itself last reported, where the executor noted them, in place
+    /// of those an attempt cut at its drain limit published: a translator may hold counts back
+    /// until its answer ends, which a cut answer never does. What was published besides counts
+    /// stays.
+    pub(super) fn take_reported(&self, usage: &mut usage_snapshot::Usage) {
+        if self.cut_at_limit
+            && let Some(reported) = self.usage.reported()
+        {
+            let published = usage.attempt().cloned().unwrap_or_default();
+            let counted = usage_snapshot::CanonicalUsage {
+                service_tier: published.service_tier,
+                dimensions: published.dimensions,
+                final_snapshot: published.final_snapshot,
+                ..reported
+            };
+            usage.replace(None, counted);
+        }
+    }
+}
+
 impl Finalizer {
     /// The native binding a finished attempt may publish. An attempt whose reference the upstream
     /// did not confirm fails here. The claim on confirming storage ends with this step.
