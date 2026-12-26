@@ -2,7 +2,7 @@
 use super::{Encoding, Entry, Media, Registry, lineage, local_id};
 use crate::codec::{
     Error, Result,
-    document::{Document, Text, Value},
+    document::{Document, Text},
     event::LocalId,
     table::Table,
 };
@@ -10,10 +10,10 @@ use crate::codec::{
 impl Registry {
     /// Registers a payload rebuilt from its records at its reference `node`. `id` must be the
     /// next registry ID, so a later registration cannot reuse it. A payload whose reference did
-    /// not survive only reserves its ID.
+    /// not survive only reserves its ID. The node of a text payload already holds the text.
     pub fn adopt(
         &mut self,
-        doc: &mut Document,
+        doc: &Document,
         node: Option<usize>,
         (id, kind, encoding): (LocalId, &'static str, Encoding),
         chunks: Table<Text>,
@@ -41,13 +41,6 @@ impl Registry {
             return Ok(());
         };
         self.document = Some(doc.id());
-        if matches!(encoding, Encoding::Utf8) {
-            doc.replace(node, Value::Utf8Media)?;
-            for text in chunks.iter() {
-                let child = doc.add(None, Value::String(*text))?;
-                doc.append(node, child)?;
-            }
-        }
         self.entries.push(Entry {
             media,
             lineage: lineage(doc, node)?,

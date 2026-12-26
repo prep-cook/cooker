@@ -455,7 +455,7 @@ impl State {
                 internal::next(owner, &mut self.reader)?;
                 let id = media::local_id(b'm', self.count - 1)?;
                 self.registry.adopt(
-                    &mut self.document,
+                    &self.document,
                     part.reference,
                     (id, "document", Encoding::Base64),
                     part.chunks,

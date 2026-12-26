@@ -244,13 +244,16 @@ impl Scanner {
             start: self.offset,
             end: source.len(),
         })?;
-        while let Some(byte) = cursor.next_byte()? {
+        loop {
+            self.skip_plain(&mut cursor)?;
+            let Some(byte) = cursor.next_byte()? else {
+                return Ok(());
+            };
             let at = self.offset;
             self.utf8.push(byte)?;
             self.offset += 1;
             self.byte(source, at, byte, document)?;
         }
-        Ok(())
     }
 
     fn byte(&mut self, source: &Source, at: u64, byte: u8, document: Option<&super::document::Document>) -> Result<()> {

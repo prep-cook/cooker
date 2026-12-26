@@ -3,7 +3,7 @@ use std::{sync::Arc, task::Poll};
 use ck_stream::{FRAME_BYTES, Lease, ManualClock, Read, Store, Writer};
 
 use super::{Source, Span};
-use crate::codec::{Error, json};
+use crate::codec::{Error, encode, json};
 
 struct Fixture {
     clock: Arc<ManualClock>,
@@ -134,4 +134,68 @@ fn releasing_segments_resets_the_recent_segment() {
     source.release_range(span(FRAME_BYTES, 2 * FRAME_BYTES)).unwrap();
     assert_eq!(source.recent.load(std::sync::atomic::Ordering::Relaxed), 0);
     assert_eq!(source.slice(last).unwrap(), Some(&[2][..]));
+}
+
+/// Runs of text decode as character by character does wherever a frame boundary falls in a
+/// character or an escape, and the scanner accepts the same string.
+#[test]
+fn text_runs_match_single_characters_across_frames() {
+    let mut fixture = Fixture::new();
+    for shift in 0..24 {
+        let tail = "\u{e9}\u{1f680}\\n\\\"\\ud83d\\ude80end";
+        let raw = format!("\"{}{tail}\"", "a".repeat(FRAME_BYTES - 1 - shift));
+        let mut source = Source::new(&mut fixture.writer).unwrap();
+        source.push_bytes(&mut fixture.writer, raw.as_bytes()).unwrap();
+        let mut scanner = json::Scanner::new(&mut fixture.writer, raw.len() as u64).unwrap();
+        scanner.finish(&source).unwrap();
+        let whole = span(0, raw.len());
+        assert_eq!(scanner.nodes()[0].span, whole);
+        let mut runs = String::new();
+        json::Decoded::new(&source, whole)
+            .unwrap()
+            .text(|text| {
+                runs.push_str(text);
+                Ok(())
+            })
+            .unwrap();
+        let mut single = String::new();
+        let mut chars = json::Decoded::new(&source, whole).unwrap();
+        while let Some(c) = chars.next_scalar().unwrap() {
+            single.push(c);
+        }
+        assert_eq!(runs, single, "{shift}");
+        assert!(runs.ends_with("a\u{e9}\u{1f680}\n\"\u{1f680}end"));
+    }
+}
+
+#[test]
+fn text_runs_refuse_invalid_input() {
+    let mut fixture = Fixture::new();
+    for (raw, utf8) in [
+        (&b"ab\ncd"[..], false),
+        (b"ab\"cd", false),
+        (b"ab\xffcd", true),
+        (b"ab\xe4\xb8", true),
+    ] {
+        let mut source = Source::new(&mut fixture.writer).unwrap();
+        source.push_bytes(&mut fixture.writer, raw).unwrap();
+        let result = json::Decoded::fragment(&source, span(0, raw.len()))
+            .unwrap()
+            .text(|_| Ok(()));
+        assert!(matches!(
+            (result, utf8),
+            (Err(Error::Json), false) | (Err(Error::Utf8), true)
+        ));
+    }
+}
+
+#[test]
+fn escaped_text_keeps_the_runs_between_escapes() {
+    let written = encode::owned(|e| e.string("\"a\\b\n\r\t\u{1}c\u{e9}\u{1f680}"), |_| true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        "\"\\\"a\\\\b\\n\\r\\t\\u0001c\u{e9}\u{1f680}\""
+    );
 }

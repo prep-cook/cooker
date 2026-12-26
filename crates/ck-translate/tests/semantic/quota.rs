@@ -1,5 +1,5 @@
 //! Ordinary requests fit the default metadata quota through ingress and the trusted reader.
-use super::{ChatCapability, Ingress, Operation, RequestIngress, codec, identity};
+use super::{ChatCapability, Ingress, Mapped, Operation, RequestIngress, canonical_values, codec, identity};
 use codec::event::Direction;
 
 /// Runs ingress in `chunk`-byte pieces, finishes, and rebuilds the request from its records
@@ -85,4 +85,39 @@ fn tool_rounds_fit_the_default_quota() {
 fn messages_with_unknown_members_fit_the_default_quota() {
     let input = messages(1200, |i| format!(r#"{{"role":"user","content":"hi","x_vendor":{i}}}"#));
     fits(&input, 1 << 20).unwrap();
+}
+
+/// Text whose escapes take more room than its base64 is stored as base64, so it needs no more
+/// frames than other text of its length; the escaped form alone would overrun this pool.
+#[test]
+fn escape_dense_text_fits_a_small_pool() {
+    let mut mapped = Mapped::configured(std::sync::Arc::new(ck_stream::ManualClock::default()), 48);
+    let mut ingress = Ingress::new(
+        &mut mapped.writer,
+        &mapped.store,
+        identity(Direction::Request),
+        Operation::Generate,
+        1_000_000,
+    )
+    .unwrap();
+    let input = format!(
+        r#"{{"model":"m","messages":[{{"role":"user","content":"{}"}}]}}"#,
+        r"\b".repeat(100_000)
+    );
+    for piece in input.as_bytes().chunks(8192) {
+        ingress.advance(&mut mapped.writer, piece).unwrap();
+    }
+    ingress.finish(&mut mapped.writer, &ChatCapability).unwrap();
+    drop(ingress);
+    let data: Vec<_> = canonical_values(&mapped)
+        .into_iter()
+        .filter(|event| event["bytes"].is_string())
+        .collect();
+    assert!(!data.is_empty() && data.iter().all(|event| event["encoding"] == "base64"));
+    let mut reader = mapped.store.reader(mapped.writer.id(), 0).unwrap();
+    let (document, _) = codec::chat::request::read_request(&mut mapped.writer, &mut reader).unwrap();
+    let messages = document.required(document.root(), "messages").unwrap();
+    let message = document.children(messages).unwrap().next().unwrap();
+    let content = document.required(message, "content").unwrap();
+    assert!(document.string_is(content, &"\u{8}".repeat(100_000)).unwrap());
 }

@@ -4,7 +4,7 @@ use crate::codec::{
     document::{Document, Text, Value},
     event::{Kind, LocalId},
     internal,
-    media::{self, Encoding, Registry},
+    media::{self, Data, Encoding, Registry},
     provenance,
     table::Table,
 };
@@ -15,6 +15,9 @@ struct Payload {
     id: LocalId,
     kind: &'static str,
     encoding: Encoding,
+    /// The detached node that collects a text payload until its reference takes the text over.
+    text: Option<usize>,
+    /// The strings of any other payload.
     chunks: Option<Table<Text>>,
     next: u64,
     offset: u64,
@@ -47,7 +50,7 @@ pub fn read_request(owner: &mut Writer, reader: &mut Reader) -> Result<(Document
                 }
             }
             Kind::MediaStart if started && payloads.last().is_none_or(|open| open.ended) => {
-                payloads.push(start(owner, &event)?)?;
+                payloads.push(start(owner, &mut doc, &event)?)?;
             }
             Kind::Data | Kind::MediaEnd if started => {
                 let open = payloads.last_mut().filter(|open| !open.ended).ok_or(Error::Schema)?;
@@ -70,17 +73,19 @@ pub fn read_request(owner: &mut Writer, reader: &mut Reader) -> Result<(Document
                 {
                     return Err(Error::Schema);
                 }
-                let Value::String(text) = event.node(event.required(root, "bytes")?)?.value else {
-                    return Err(Error::Schema);
-                };
+                let data = Data::read(&event, open.text.is_some())?;
                 let mut decoded = 0u64;
-                media::decode_base64(&event, text, |bytes| {
+                data.decode(&event, |bytes| {
                     decoded += bytes.len() as u64;
                     Ok(())
                 })?;
                 open.offset = open.offset.checked_add(decoded).ok_or(Error::Limit)?;
-                let text = doc.retain_text(event, text)?;
-                open.chunks.as_mut().ok_or(Error::Schema)?.push(text)?;
+                let text = doc.retain_text(event, data.text)?;
+                if let Some(node) = open.text {
+                    Data { text, ..data }.append_to(&mut doc, node)?;
+                } else {
+                    open.chunks.as_mut().ok_or(Error::Schema)?.push(text)?;
+                }
                 open.next += 1;
             }
             Kind::RequestEnd if started => {
@@ -259,13 +264,16 @@ fn reference(doc: &Document, node: usize) -> Result<Option<LocalId>> {
     media::media_id(doc, node).map(Some)
 }
 
-/// Opens a payload from its media start; the kind and MIME presence select its encoding.
-fn start(owner: &mut Writer, event: &Document) -> Result<Payload> {
+/// Opens a payload from its media start; its form, kind and MIME presence select its encoding.
+fn start(owner: &mut Writer, doc: &mut Document, event: &Document) -> Result<Payload> {
     let root = event.root();
     let id = media::media_id(event, event.required(root, "x_ck")?)?;
     let kind = event.required(root, "kind")?;
-    let (kind, encoding) = if event.string_is(kind, "text")? {
+    let utf8 = event.string_is(event.required(root, "encoding")?, "utf8")?;
+    let (kind, encoding) = if event.string_is(kind, "text")? && utf8 {
         ("text", Encoding::Utf8)
+    } else if event.string_is(kind, "document")? && utf8 {
+        ("document", Encoding::Utf8)
     } else if event.string_is(kind, "audio")? {
         ("audio", Encoding::Base64)
     } else if event.string_is(kind, "image")? {
@@ -287,6 +295,7 @@ fn start(owner: &mut Writer, event: &Document) -> Result<Payload> {
         id,
         kind,
         encoding,
+        text: utf8.then(|| doc.add(None, Value::Utf8Media)).transpose()?,
         chunks: Some(Table::new(owner)?),
         next: 0,
         offset: 0,
@@ -321,8 +330,11 @@ fn register(
         let node = match node {
             Some(node) if reference(doc, node)? == Some(payload.id) => {
                 let utf8 = doc.string_is(doc.required(node, "value_kind")?, "utf8")?;
-                if utf8 != matches!(payload.encoding, Encoding::Utf8) {
+                if utf8 != payload.text.is_some() {
                     return Err(Error::Schema);
+                }
+                if let Some(text) = payload.text {
+                    doc.transplant(node, text)?;
                 }
                 Some(node)
             }

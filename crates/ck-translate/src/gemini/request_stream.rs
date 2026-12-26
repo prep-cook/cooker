@@ -144,7 +144,7 @@ impl Ingress {
         let input = self.input.as_mut().ok_or(Error::Closed)?;
         let pending = self.active.as_mut().ok_or(Error::Schema)?;
         let scanned = input.scanner.pending_node(input.document.input(), pending.wire)?;
-        let mut chars = json::Decoded::fragment(
+        let chars = json::Decoded::fragment(
             input.document.input(),
             Span {
                 start: pending.offset,
@@ -153,16 +153,12 @@ impl Ingress {
         )?;
         let mut chunk = [0; ck_provider::codec::DATA_CHUNK_BYTES];
         let mut used = 0;
-        while let Some(c) = chars.next_scalar()? {
-            pending.decoder.push(c, |bytes| {
-                if used + bytes.len() > chunk.len() {
-                    return Err(Error::Limit);
-                }
-                chunk[used..used + bytes.len()].copy_from_slice(bytes);
-                used += bytes.len();
-                Ok(())
-            })?;
-        }
+        pending.decoder.read(chars, |bytes| {
+            let end = used + bytes.len();
+            chunk.get_mut(used..end).ok_or(Error::Limit)?.copy_from_slice(bytes);
+            used = end;
+            Ok(())
+        })?;
         let mut sink = Sink {
             doc: &mut input.document,
             registry: &mut self.media,
@@ -172,9 +168,14 @@ impl Ingress {
         };
         if used != 0 {
             if pending.first {
-                pending.publisher.append(&chunk[..used], sink.emitter, sink.owner)?;
-                sink.registry
-                    .retain_record(sink.doc, pending.media, sink.owner, sink.reader)?;
+                sink.registry.append(
+                    sink.doc,
+                    (pending.media, &mut pending.publisher),
+                    &chunk[..used],
+                    sink.emitter,
+                    sink.owner,
+                    sink.reader,
+                )?;
                 pending.first = false;
             } else {
                 pending.stage(&chunk[..used], &mut sink)?;
@@ -236,19 +237,22 @@ struct Sink<'a> {
 impl StringState {
     fn flush(&mut self, sink: &mut Sink<'_>) -> Result<()> {
         if let Some(buffer) = self.buffer.take() {
-            let held = self.buffered;
             // The held scratch may span frames; each of its chunks ends at a frame boundary.
-            self.publisher.collect(sink.emitter, sink.owner, |emit| {
-                let mut copied = 0;
-                while copied < held {
-                    let chunk = buffer.chunk(copied)?;
-                    emit(chunk)?;
-                    copied += chunk.len();
-                }
-                Ok(())
-            })?;
-            sink.registry
-                .retain_record(sink.doc, self.media, sink.owner, sink.reader)?;
+            let mut held = [0; ck_provider::codec::DATA_CHUNK_BYTES];
+            let mut copied = 0;
+            while copied < self.buffered {
+                let chunk = buffer.chunk(copied)?;
+                held[copied..copied + chunk.len()].copy_from_slice(chunk);
+                copied += chunk.len();
+            }
+            sink.registry.append(
+                sink.doc,
+                (self.media, &mut self.publisher),
+                &held[..copied],
+                sink.emitter,
+                sink.owner,
+                sink.reader,
+            )?;
         }
         self.buffered = 0;
         self.since = None;
@@ -261,11 +265,11 @@ impl StringState {
                 self.buffer = Some(sink.owner.begin_scratch(self.capacity)?);
                 self.since = Some(sink.owner.now());
             }
-            let count = remaining.len().min(self.capacity - self.buffered);
+            let count = self.publisher.split(remaining, self.capacity - self.buffered);
             self.buffer.as_mut().ok_or(Error::Schema)?.write(&remaining[..count])?;
             self.buffered += count;
             remaining = &remaining[count..];
-            if self.buffered == self.capacity {
+            if self.buffered == self.capacity || !remaining.is_empty() {
                 self.flush(sink)?;
             }
         }

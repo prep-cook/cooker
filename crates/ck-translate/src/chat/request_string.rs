@@ -245,33 +245,31 @@ impl Ingress {
         }
         pending.held = None;
         let published = wire.validated_end > pending.offset;
-        let mut cursor = self.document.input().cursor(codec::source::Span {
-            start: pending.offset,
-            end: wire.validated_end,
-        })?;
-        let mut decoder = json::StringDecoder::default();
+        let chars = json::Decoded::fragment(
+            self.document.input(),
+            codec::source::Span {
+                start: pending.offset,
+                end: wire.validated_end,
+            },
+        )?;
         let mut chunk = [0; ck_provider::codec::DATA_CHUNK_BYTES];
         let mut used = 0;
-        while let Some(byte) = cursor.next_byte()? {
-            if let Some(c) = decoder.push(byte)? {
-                pending.decoder.push(c, |bytes| {
-                    if used + bytes.len() > chunk.len() {
-                        return Err(Error::Limit);
-                    }
-                    chunk[used..used + bytes.len()].copy_from_slice(bytes);
-                    used += bytes.len();
-                    Ok(())
-                })?;
-            }
-        }
-        if !decoder.complete() {
-            return Err(Error::Json);
-        }
+        pending.decoder.read(chars, |bytes| {
+            let end = used + bytes.len();
+            chunk.get_mut(used..end).ok_or(Error::Limit)?.copy_from_slice(bytes);
+            used = end;
+            Ok(())
+        })?;
         pending.offset = wire.validated_end;
         if used != 0 {
-            pending.publisher.append(&chunk[..used], &mut self.emitter, owner)?;
-            self.media
-                .retain_record(&mut self.document, pending.media, owner, &mut self.reader)?;
+            self.media.append(
+                &mut self.document,
+                (pending.media, &mut pending.publisher),
+                &chunk[..used],
+                &mut self.emitter,
+                owner,
+                &mut self.reader,
+            )?;
         }
         if wire.span.end != 0 {
             if !pending.decoder.complete() {

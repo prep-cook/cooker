@@ -363,9 +363,23 @@ pub struct Cursor<'a> {
     chunk: &'a [u8],
 }
 
-impl Cursor<'_> {
+impl<'a> Cursor<'a> {
     pub fn offset(&self) -> u64 {
         self.offset
+    }
+
+    /// The unread bytes that the current frame holds; empty only at the end.
+    pub(crate) fn rest(&mut self) -> Result<&'a [u8]> {
+        if self.chunk.is_empty() && self.offset != self.end {
+            self.chunk = self.source.chunk(self.offset, self.end)?;
+        }
+        Ok(self.chunk)
+    }
+
+    /// Steps over `count` bytes of [`Self::rest`].
+    pub(crate) fn skip(&mut self, count: usize) {
+        self.chunk = &self.chunk[count..];
+        self.offset += count as u64;
     }
 
     pub fn next_byte(&mut self) -> Result<Option<u8>> {
