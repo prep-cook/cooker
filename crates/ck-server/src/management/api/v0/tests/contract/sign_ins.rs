@@ -21,7 +21,7 @@ const FORM: &str = "multipart/form-data; boundary=b";
 /// Stands for the form that [`importing`] sends instead.
 const ACCOUNT: &str = "a service account";
 
-const fn case(
+pub(super) const fn case(
     operation: &'static str,
     status: u16,
     path: &'static str,

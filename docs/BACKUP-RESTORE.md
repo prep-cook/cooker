@@ -73,7 +73,9 @@ A crash can lose debits not yet saved, including debits for requests already ans
    configuration or credential changes are not in the pair. Do not reopen with an older
    balance that would grant back spent quota. Account for credential revocations and
    rotations before admitting requests; a full database restore is point-in-time recovery,
-   not a configuration-history rollback. Do not use `quota init` to repair a missing or
+   not a configuration-history rollback. A backup also holds the dashboard's passkeys: a
+   passkey deleted since then signs in again after the restore, so delete it again before
+   reopening. Do not use `quota init` to repair a missing or
    corrupt restored file.
 3. Verify that cooker starts, the authenticated model list contains an expected alias,
    and a controlled request reaches the intended upstream using the restored credential.

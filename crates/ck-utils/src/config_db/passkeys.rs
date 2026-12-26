@@ -19,7 +19,7 @@ pub struct Passkey {
     /// JSON of the public credential: key, algorithm, counter and backup flags.
     pub record: String,
     pub created_at: String,
-    /// 1 when added, one more with each change of the row.
+    /// 1 when added. A sign-in rewrites `record` and leaves this alone.
     pub rev: u64,
 }
 

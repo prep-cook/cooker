@@ -39,6 +39,7 @@ pub(crate) use oauth::{
 };
 pub mod observability;
 mod origin;
+mod passkeys;
 mod quota_probe;
 mod reconcile;
 mod session;
@@ -83,6 +84,7 @@ pub struct Management {
     pub(crate) oauth: oauth::Sessions,
     /// Sign-in callbacks without a key, by client address.
     callback_limit: v0::sign_in_callback::CallbackLimit,
+    passkeys: passkeys::Passkeys,
     /// Callback forwarders by port (Go `callbackForwarders`).
     pub(crate) forwarders: Mutex<std::collections::HashMap<u16, oauth::Forwarder>>,
     pub(crate) login_base: Option<String>,
@@ -234,6 +236,7 @@ impl Management {
             latest_release: tokio::sync::Mutex::new(None),
             oauth: oauth::Sessions::default(),
             callback_limit: Default::default(),
+            passkeys: Default::default(),
             forwarders: Mutex::default(),
             login_base,
             login_settled,

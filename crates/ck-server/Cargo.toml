@@ -52,6 +52,9 @@ uuid.workspace = true
 # The management API describes itself; `macros` is the only feature used.
 utoipa = { version = "6", default-features = false, features = ["macros"] }
 utoipa-axum = "0.3"
+# Verifies the dashboard's passkeys. `conditional-ui` holds the sign-in that names no user; the
+# default feature, attestation, is not used.
+webauthn-rs = { version = "0.6.3", default-features = false, features = ["conditional-ui"] }
 zstd = { version = "0.14", default-features = false }
 # Optional Codex Live WebRTC relay, using ring rather than a second BoringSSL.
 webrtc = { version = "0.21", default-features = false, features = ["runtime-tokio", "crypto-ring"], optional = true }

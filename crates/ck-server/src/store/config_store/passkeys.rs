@@ -13,7 +13,7 @@ pub struct NewPasskey {
     pub label: String,
     /// The layout of `record`.
     pub record_version: u32,
-    /// JSON of the public credential.
+    /// JSON of the public credential, with the signature counter as its `counter`.
     pub record: String,
 }
 
@@ -61,8 +61,10 @@ impl ConfigStore {
         })
     }
 
-    /// Replaces the public credential of the passkey at `rev`, as a sign-in does with its
-    /// counter, and raises the revision.
+    /// Replaces the public credential of the passkey at `rev` after a sign-in, which is no edit:
+    /// the revision stays. The counter is compared with the stored one within this write, so of
+    /// two answers signed with the same counter one is refused, as is an older one. An
+    /// authenticator that does not count sends 0 each time.
     pub fn update_passkey(
         &self,
         id: &str,
@@ -72,9 +74,13 @@ impl ConfigStore {
     ) -> Result<Passkey, CommitError> {
         self.write_passkeys(|passkeys| {
             let passkey = passkey_at(passkeys, id, rev)?;
+            let counts = (counter(&passkey.record), counter(&record));
+            if !matches!(counts, (Some(held), Some(new)) if new > held || (held, new) == (0, 0)) {
+                let message = "the signature counter did not increase";
+                return Err(CommitError::new(412, "precondition_failed", None, message));
+            }
             passkey.record_version = record_version;
             passkey.record = record;
-            passkey.rev += 1;
             Ok(passkey.clone())
         })
     }
@@ -100,6 +106,11 @@ impl ConfigStore {
         self.accept(candidate, &mut pending).map_err(CommitError::db)?;
         Ok(edited)
     }
+}
+
+/// The signature counter of a record; none for text that holds none.
+fn counter(record: &str) -> Option<u64> {
+    serde_json::from_str::<Json>(record).ok()?.get("counter")?.as_u64()
 }
 
 fn passkey_at<'a>(

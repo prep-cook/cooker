@@ -24,12 +24,12 @@ const BODY_LIMIT: usize = 4096;
 const SECRET_CHANGED: &str = "management key changed during sign-in; sign in again";
 
 /// One answer with the version headers every management answer carries.
-fn answer(mut response: Response) -> Response {
+pub(super) fn answer(mut response: Response) -> Response {
     version_headers(response.headers_mut());
     response
 }
 
-fn signed(cookie: HeaderValue) -> Response {
+pub(super) fn signed(cookie: HeaderValue) -> Response {
     let mut response = StatusCode::NO_CONTENT.into_response();
     let headers = response.headers_mut();
     headers.insert(header::SET_COOKIE, cookie);
@@ -37,13 +37,13 @@ fn signed(cookie: HeaderValue) -> Response {
     answer(response)
 }
 
-struct Caller {
-    ip: String,
-    local: bool,
-    trusted_proxy: bool,
+pub(super) struct Caller {
+    pub(super) ip: String,
+    pub(super) local: bool,
+    pub(super) trusted_proxy: bool,
 }
 
-fn caller(state: &Management, parts: &Parts) -> Caller {
+pub(super) fn caller(state: &Management, parts: &Parts) -> Caller {
     let peer = parts.extensions.get::<ConnectInfo<std::net::SocketAddr>>().map(|c| c.0);
     let ip = state.access.client_ip(peer, &parts.headers);
     Caller {
@@ -54,7 +54,7 @@ fn caller(state: &Management, parts: &Parts) -> Caller {
 }
 
 /// Ends the session this browser holds, if any, and returns the path of its cookie.
-fn end(state: &Management, parts: &Parts) -> Option<String> {
+pub(super) fn end(state: &Management, parts: &Parts) -> Option<String> {
     state.access.sessions.revoke(&cookie_ids(&parts.headers))
 }
 
@@ -83,6 +83,14 @@ pub(crate) struct SignIn {
     /// `Path` of the cookie: the directory the dashboard is served from, such as `/router/`.
     /// Absolute, at most 256 visible ASCII characters, without `;`. `/` when left out.
     path: Option<String>,
+}
+
+impl SignIn {
+    /// The lifetime of the session and the path of its cookie; none for a path no cookie can have.
+    pub(super) fn terms(self) -> Option<(Duration, String)> {
+        let lifetime = if self.remember { cookies::LONG } else { cookies::SHORT };
+        Some((lifetime, cookies::cookie_path(self.path)?))
+    }
 }
 
 /// Sign in to the dashboard
@@ -135,13 +143,9 @@ pub(super) async fn create(State(state): State<Arc<Management>>, req: Request) -
         Ok(bytes) => serde_json::from_slice::<SignIn>(&bytes).map_err(|_| ()),
         Err(_) => Err(()),
     };
-    let Some((remember, path)) = request
-        .ok()
-        .and_then(|r| Some((r.remember, cookies::cookie_path(r.path)?)))
-    else {
+    let Some((lifetime, path)) = request.ok().and_then(SignIn::terms) else {
         return answer(admin::error(&state, 400, "invalid_body", "invalid session request"));
     };
-    let lifetime = if remember { cookies::LONG } else { cookies::SHORT };
     open(&state, &cfg, &parts, &from, lifetime, &path)
 }
 

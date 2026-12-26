@@ -14,6 +14,8 @@
 //! live ids never reach the database snapshot or its backups. Publishing a different
 //! `management.secret-key`, or removing it, drops every record, so restoring the old secret
 //! later revives none; a sign-in checked against a secret replaced meanwhile gets no session.
+//! Deleting a passkey drops every record too, and a passkey sign-in that began before either
+//! gets no session ([`Sessions::issue_since`]).
 //! `CK_MANAGEMENT_PASSWORD` and the local password are read once at startup and cannot change
 //! while sessions live.
 //!
@@ -59,12 +61,35 @@ struct Inner {
     secret: [u8; 32],
     /// Live sessions by the SHA-256 of their id, so a lookup compares digests rather than ids.
     records: HashMap<[u8; 32], Record>,
+    /// How often every session was ended at once.
+    generation: u64,
+}
+
+impl Inner {
+    fn end_all(&mut self) {
+        self.records.clear();
+        self.generation += 1;
+    }
+
+    fn open(&mut self, lifetime: Duration, path: String, now: Instant) -> String {
+        let id = random_id();
+        let expires = now + lifetime;
+        self.records.insert(digest(id.as_bytes()), Record { expires, path });
+        id
+    }
 }
 
 pub(crate) struct Sessions(Mutex<Inner>);
 
-fn digest(bytes: &[u8]) -> [u8; 32] {
+pub(super) fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
+}
+
+/// 256 bits from the operating system's CSPRNG, as text that fits a cookie.
+pub(super) fn random_id() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("system randomness");
+    URL_SAFE_NO_PAD.encode(bytes)
 }
 
 impl Sessions {
@@ -72,6 +97,7 @@ impl Sessions {
         Self(Mutex::new(Inner {
             secret: digest(cfg.management.secret_key.as_bytes()),
             records: HashMap::new(),
+            generation: 0,
         }))
     }
 
@@ -81,53 +107,76 @@ impl Sessions {
 
     /// A published config: a different secret ends every session for good. [`Self::issue`]
     /// compares under the same lock, so no session issued under the old secret survives.
-    pub(super) fn config_published(&self, cfg: &Config) {
+    /// Returns whether it was different.
+    pub(super) fn config_published(&self, cfg: &Config) -> bool {
         let secret = digest(cfg.management.secret_key.as_bytes());
         let mut inner = self.inner();
-        if inner.secret != secret {
+        let changed = inner.secret != secret;
+        if changed {
             inner.secret = secret;
-            inner.records.clear();
+            inner.end_all();
         }
+        changed
     }
 
-    /// A new session id, 256 bits from the operating system's CSPRNG, or none when `cfg`, the
-    /// config the key was checked against, no longer holds the published secret.
+    /// Ends every session, and every passkey sign-in under way.
+    pub(super) fn end_all(&self) {
+        self.inner().end_all();
+    }
+
+    /// What [`Self::issue_since`] compares; read when a passkey sign-in begins.
+    pub(super) fn generation(&self) -> u64 {
+        self.inner().generation
+    }
+
+    /// A new session id for a passkey sign-in that began in `generation`, or none when every
+    /// session was ended since: the key was replaced or a passkey deleted. Both end the sessions
+    /// under the same lock, so neither leaves one that a sign-in under way opens later.
+    pub(super) fn issue_since(
+        &self,
+        generation: u64,
+        lifetime: Duration,
+        path: String,
+        now: Instant,
+    ) -> Option<String> {
+        let mut inner = self.inner();
+        (inner.generation == generation).then(|| inner.open(lifetime, path, now))
+    }
+
+    /// A new session id, or none when `cfg`, the config the key was checked against, no longer
+    /// holds the published secret.
     pub(super) fn issue(&self, cfg: &Config, lifetime: Duration, path: String, now: Instant) -> Option<String> {
         let mut inner = self.inner();
         if inner.secret != digest(cfg.management.secret_key.as_bytes()) {
             return None;
         }
-        let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).expect("system randomness");
-        let id = URL_SAFE_NO_PAD.encode(bytes);
-        inner.records.insert(
-            digest(id.as_bytes()),
-            Record {
-                expires: now + lifetime,
-                path,
-            },
-        );
-        Some(id)
+        Some(inner.open(lifetime, path, now))
     }
 
     /// Whether any of `ids` names a live session and `cfg` holds the published secret.
     /// Records found expired are dropped.
     pub(super) fn valid(&self, cfg: &Config, ids: &[&str], now: Instant) -> bool {
+        self.live(cfg, ids, now).is_some()
+    }
+
+    /// The digest of the first of `ids` that [`Self::valid`] accepts.
+    pub(super) fn live(&self, cfg: &Config, ids: &[&str], now: Instant) -> Option<[u8; 32]> {
         let mut inner = self.inner();
         if inner.secret != digest(cfg.management.secret_key.as_bytes()) {
-            return false;
+            return None;
         }
-        ids.iter().any(|id| {
-            let key = digest(id.as_bytes());
-            let Some(record) = inner.records.get(&key) else {
-                return false;
-            };
-            let live = now < record.expires;
+        ids.iter().map(|id| digest(id.as_bytes())).find(|key| {
+            let live = inner.records.get(key).is_some_and(|record| now < record.expires);
             if !live {
-                inner.records.remove(&key);
+                inner.records.remove(key);
             }
             live
         })
+    }
+
+    /// Whether the session of `digest`, live before, has not been ended since.
+    pub(super) fn holds(&self, digest: &[u8; 32]) -> bool {
+        self.inner().records.contains_key(digest)
     }
 
     /// Ends the sessions `ids` name; returns the cookie path of the first one found.
@@ -145,15 +194,20 @@ impl Sessions {
     }
 }
 
-/// Every value of the session cookie in the request, most specific path first as browsers
-/// send them. HTTP/2 may split cookies over several headers.
+/// Every value of the session cookie in the request.
 pub(crate) fn cookie_ids(headers: &HeaderMap) -> Vec<&str> {
+    cookie_values(headers, COOKIE)
+}
+
+/// Every value of the cookie `name` in the request, most specific path first as browsers send
+/// them. HTTP/2 may split cookies over several headers.
+pub(super) fn cookie_values<'a>(headers: &'a HeaderMap, name: &str) -> Vec<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
-        .filter_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+        .filter_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
         .filter(|id| !id.is_empty())
         .collect()
 }
@@ -171,11 +225,22 @@ pub(super) fn host<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> Option<&'a str> 
 }
 
 /// The host the browser addressed: a trusted proxy's `X-Forwarded-Host`, else [`host`].
-fn request_host<'a>(headers: &'a HeaderMap, uri: &'a Uri, trusted_proxy: bool) -> Option<&'a str> {
+pub(super) fn request_host<'a>(headers: &'a HeaderMap, uri: &'a Uri, trusted_proxy: bool) -> Option<&'a str> {
     trusted_proxy
         .then(|| forwarded(headers, "X-Forwarded-Host"))
         .flatten()
         .or_else(|| host(headers, uri))
+}
+
+/// `authority` as an origin of `scheme` has it: a browser leaves out the default port, which a
+/// proxy may name.
+pub(super) fn without_default_port<'a>(scheme: &str, authority: &'a str) -> &'a str {
+    let port = match scheme {
+        "https" => ":443",
+        "http" => ":80",
+        _ => return authority,
+    };
+    authority.strip_suffix(port).unwrap_or(authority)
 }
 
 /// The host and port of an `Origin`; none for `null`.
@@ -188,8 +253,12 @@ pub(super) fn differs(headers: &HeaderMap, uri: &Uri, trusted_proxy: bool) -> bo
     let Some(origin) = headers.get(header::ORIGIN) else {
         return false;
     };
-    match (origin_host(origin), request_host(headers, uri, trusted_proxy)) {
-        (Some(origin), Some(host)) => !origin.eq_ignore_ascii_case(host),
+    let origin = origin.to_str().ok().and_then(|origin| origin.split_once("://"));
+    match (origin, request_host(headers, uri, trusted_proxy)) {
+        (Some((scheme, origin)), Some(host)) => {
+            let [origin, host] = [origin, host].map(|authority| without_default_port(scheme, authority));
+            !origin.eq_ignore_ascii_case(host)
+        }
         _ => true,
     }
 }
@@ -231,9 +300,13 @@ pub(super) fn cookie_path(path: Option<String>) -> Option<String> {
 }
 
 pub(super) fn set_cookie(value: &str, path: &str, max_age: Duration, secure: bool) -> HeaderValue {
+    named_cookie(COOKIE, value, path, max_age, secure)
+}
+
+pub(super) fn named_cookie(name: &str, value: &str, path: &str, max_age: Duration, secure: bool) -> HeaderValue {
     let secure = if secure { "; Secure" } else { "" };
     let cookie = format!(
-        "{COOKIE}={value}; Path={path}; Max-Age={}; HttpOnly; SameSite=Strict{secure}",
+        "{name}={value}; Path={path}; Max-Age={}; HttpOnly; SameSite=Strict{secure}",
         max_age.as_secs()
     );
     HeaderValue::try_from(cookie).expect("cookie text is visible ASCII")
@@ -292,6 +365,26 @@ mod tests {
     }
 
     #[test]
+    fn a_passkey_sign_in_gets_no_session_once_every_session_was_ended() {
+        let sessions = Sessions::new(&cfg("a"));
+        let now = Instant::now();
+        let ends: [&dyn Fn(); 2] = [&|| sessions.end_all(), &|| {
+            sessions.config_published(&cfg("b"));
+            sessions.config_published(&cfg("a"));
+        }];
+        for end in ends {
+            let began = sessions.generation();
+            let id = sessions.issue_since(began, SHORT, "/".into(), now).unwrap();
+            let held = sessions.live(&cfg("a"), &["unknown", &id], now).unwrap();
+            assert!(sessions.holds(&held));
+            end();
+            assert!(!sessions.holds(&held));
+            assert!(sessions.issue_since(began, SHORT, "/".into(), now).is_none());
+            assert!(sessions.inner().records.is_empty());
+        }
+    }
+
+    #[test]
     fn a_sign_in_checked_against_a_replaced_secret_gets_no_session() {
         let sessions = Sessions::new(&cfg("a"));
         sessions.config_published(&cfg("b"));
@@ -343,6 +436,10 @@ mod tests {
         let proxied = [("x-forwarded-host", "public.example")];
         assert!(!origin("https://public.example", &proxied, true));
         assert!(origin("https://public.example", &proxied, false));
+        // The proxy may name the port that the browser leaves out.
+        let proxied = [("x-forwarded-host", "public.example:443")];
+        assert!(!origin("https://public.example", &proxied, true));
+        assert!(origin("http://public.example", &proxied, true));
     }
 
     #[test]

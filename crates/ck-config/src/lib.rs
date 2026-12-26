@@ -205,6 +205,10 @@ pub struct ManagementConfig {
     /// host name it answers to.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allowed_hosts: Vec<String>,
+    /// cooker only: the one address on which the dashboard signs in with passkeys, as a browser
+    /// writes it in `Origin`. Empty turns them off.
+    #[serde(deserialize_with = "de_go_string", skip_serializing_if = "String::is_empty")]
+    pub passkey_origin: String,
     #[serde(deserialize_with = "de_go_string")]
     pub secret_key: String,
     pub disable_control_panel: bool,
@@ -288,6 +292,7 @@ impl Config {
         routing.retry.max_retry_credentials = routing.retry.max_retry_credentials.max(0);
         validate::allowed_hosts(canonical.get("management"))?;
         validate::requests_proxy(canonical.get("requests"))?;
+        validate::passkey_origin(canonical.get("management"))?;
         let management = decode_section::<ManagementConfig>(canonical, "management")?;
         let host = string_or_empty(lookup(&root, "server.host"), "server.host")?;
         let port = match lookup(&root, "server.port") {

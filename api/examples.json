@@ -1079,6 +1079,117 @@
       ]
     }
   },
+  "deletePasskey": {
+    "204": null,
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_if_match",
+          "status": 400,
+          "title": "the If-Match header is malformed",
+          "detail": "If-Match must be a strong quoted revision, a list of them, or *",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "invalid or expired session",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "not_found",
+          "status": 404,
+          "title": "the resource or revision does not exist",
+          "detail": "no such passkey",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.10; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "412": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_failed",
+          "status": 412,
+          "title": "the stored state is not the one the request names",
+          "detail": "If-Match does not name the passkey's revision",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "428": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "precondition_required",
+          "status": 428,
+          "title": "a write does not name what it replaces",
+          "detail": "If-Match with the current revision ETag of what the request changes is required",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
   "deleteSession": {
     "204": null,
     "403": {
@@ -1707,6 +1818,210 @@
       ]
     }
   },
+  "finishPasskeyEnrolment": {
+    "201": {
+      "id": "01900000-0000-7000-8000-000000000000",
+      "label": "Laptop",
+      "rp_id": "localhost",
+      "created_at": "2026-01-01T00:00:00Z",
+      "rev": 1
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_body",
+          "status": 400,
+          "title": "the request body cannot be read or parsed",
+          "detail": "invalid JSON request body",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "invalid or expired session",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "passkeys_disabled",
+          "status": 404,
+          "title": "passkeys are not set up on this server",
+          "detail": "management.passkey-origin is not set, so passkeys are off",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.10; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "409": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "passkey_exists",
+          "status": 409,
+          "title": "the passkey is already enrolled for this host name",
+          "detail": "the passkey is already enrolled",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "finishPasskeySignIn": {
+    "204": null,
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_body",
+          "status": 400,
+          "title": "the request body cannot be read or parsed",
+          "detail": "invalid JSON request body",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "passkey_refused",
+          "status": 401,
+          "title": "the passkey or the attempt was not accepted",
+          "detail": "the passkey was not accepted; start again",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "passkeys_disabled",
+          "status": 404,
+          "title": "passkeys are not set up on this server",
+          "detail": "management.passkey-origin is not set, so passkeys are off",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.10; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "429": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "rate_limited",
+          "status": 429,
+          "title": "too many requests from this address",
+          "detail": "too many passkey requests; wait, or sign in with the management key",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
   "getApiVersion": {
     "200": {
       "versions": [
@@ -1721,7 +2036,8 @@
             }
           ]
         }
-      ]
+      ],
+      "passkeys": false
     },
     "404": {
       "errors": [
@@ -3948,6 +4264,92 @@
       ]
     }
   },
+  "listPasskeys": {
+    "200": {
+      "passkeys": [
+        {
+          "id": "01900000-0000-7000-8000-000000000000",
+          "label": "row 1",
+          "rp_id": "localhost",
+          "created_at": "2026-01-01T00:00:00Z",
+          "rev": 1
+        }
+      ],
+      "links": []
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_query",
+          "status": 400,
+          "title": "the query parameters are not valid",
+          "detail": "no passkey has the marker's id",
+          "links": []
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "missing management key",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.10; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
   "patchConfigResource": {
     "200": {
       "revision": 3,
@@ -4984,6 +5386,259 @@
           "status": 500,
           "title": "the config store could not complete the request",
           "detail": "the config store could not complete the request",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "startPasskeyEnrolment": {
+    "200": {
+      "ceremony_id": "random",
+      "public_key": {
+        "rp": {
+          "name": "Cooker",
+          "id": "localhost"
+        },
+        "user": {
+          "id": "random",
+          "name": "admin",
+          "displayName": "Cooker administrator"
+        },
+        "challenge": "random",
+        "pubKeyCredParams": [
+          {
+            "alg": -35,
+            "type": "public-key"
+          },
+          {
+            "alg": -257,
+            "type": "public-key"
+          },
+          {
+            "alg": -7,
+            "type": "public-key"
+          }
+        ],
+        "timeout": 300000,
+        "excludeCredentials": [],
+        "authenticatorSelection": {
+          "residentKey": "required",
+          "requireResidentKey": true,
+          "userVerification": "required"
+        },
+        "attestation": "none",
+        "extensions": {
+          "credentialProtectionPolicy": "userVerificationRequired",
+          "enforceCredentialProtectionPolicy": false,
+          "uvm": true,
+          "credProps": true
+        }
+      }
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_value",
+          "status": 400,
+          "title": "a field holds a value the server cannot use",
+          "detail": "the label must have 1 to 64 characters and no control character",
+          "links": [],
+          "pointer": "/label"
+        }
+      ]
+    },
+    "401": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "unauthorized",
+          "status": 401,
+          "title": "the management key is missing or wrong",
+          "detail": "invalid or expired session",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "passkeys_disabled",
+          "status": 404,
+          "title": "passkeys are not set up on this server",
+          "detail": "management.passkey-origin is not set, so passkeys are off",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.10; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "409": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "passkey_limit",
+          "status": 409,
+          "title": "no more passkeys can be enrolled",
+          "detail": "as many passkeys as the server keeps are enrolled; delete one first",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "429": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "rate_limited",
+          "status": 429,
+          "title": "too many requests from this address",
+          "detail": "too many passkey requests; wait, or sign in with the management key",
+          "links": []
+        }
+      ]
+    },
+    "503": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "shutting_down",
+          "status": 503,
+          "title": "the configuration service is shutting down",
+          "detail": "configuration service is shutting down",
+          "links": []
+        }
+      ]
+    }
+  },
+  "startPasskeySignIn": {
+    "200": {
+      "ceremony_id": "random",
+      "public_key": {
+        "challenge": "random",
+        "timeout": 300000,
+        "rpId": "localhost",
+        "allowCredentials": [],
+        "userVerification": "required",
+        "extensions": {
+          "uvm": true
+        }
+      }
+    },
+    "400": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "invalid_body",
+          "status": 400,
+          "title": "the request body cannot be read or parsed",
+          "detail": "invalid session request",
+          "links": []
+        }
+      ]
+    },
+    "403": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "forbidden",
+          "status": 403,
+          "title": "management access is refused",
+          "detail": "management key not set: start the server with CK_MANAGEMENT_PASSWORD",
+          "links": []
+        }
+      ]
+    },
+    "404": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "passkeys_disabled",
+          "status": 404,
+          "title": "passkeys are not set up on this server",
+          "detail": "management.passkey-origin is not set, so passkeys are off",
+          "links": []
+        }
+      ]
+    },
+    "406": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "api.version_mismatch",
+          "status": 406,
+          "title": "the request names another version of the API",
+          "detail": "this server speaks Ck-API-Version 0.10; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "413": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "body_too_large",
+          "status": 413,
+          "title": "the request body is over the limit",
+          "detail": "request body exceeds the limit",
+          "links": []
+        }
+      ]
+    },
+    "429": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "rate_limited",
+          "status": 429,
+          "title": "too many requests from this address",
+          "detail": "too many passkey requests; wait, or sign in with the management key",
           "links": []
         }
       ]

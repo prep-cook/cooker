@@ -146,5 +146,7 @@ for family in ["openai-compatibility", "xai"]:
 schema["fields"]["metadata"] = {"fields": {"chain": {"list": "string"}, "models": {"list": {"fields": {"match": "string", "chain": {"list": "string"}, "overrides": "opaque"}}}}}
 # cooker addition: the web sites and host names management accepts (owner decision 2026-12-24).
 put("management.allowed-hosts", {"list": "string"})
+# cooker addition: the address on which the dashboard signs in with passkeys (2026-12-25).
+put("management.passkey-origin", "string")
 Path(__file__).with_name("schema.json").write_text(json.dumps(schema, indent=2) + "\n")
 print(f"Generated schema from {revision}")

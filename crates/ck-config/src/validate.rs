@@ -1,13 +1,14 @@
 //! Go's custom checks in `ParseConfigBytes` beyond YAML shape: the Codex Live media
 //! relay (internal/config/codex_live.go) and the model catalog sources Go checks while
-//! decoding (internal/registry/catalog_config.go). Messages are Go's. [`allowed_hosts`] is
-//! cooker's own.
+//! decoding (internal/registry/catalog_config.go). Messages are Go's. [`allowed_hosts`] and
+//! [`passkey_origin`] are cooker's own.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
 use serde_yaml_ng::Value;
+use url::{Host, Url};
 
 use super::go_url;
 use super::schema::ValidationPath;
@@ -62,6 +63,31 @@ pub(super) fn client_keys(keys: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `management.passkey-origin`: empty, or an origin on which browsers offer passkeys, written as
+/// they write it in `Origin`. They accept no IP address, and plain HTTP on `localhost` only.
+pub(super) fn passkey_origin(management: Option<&Value>) -> Result<()> {
+    let origin = text(management, "passkey-origin", "");
+    if origin.is_empty() {
+        return Ok(());
+    }
+    let problem = match Url::parse(&origin) {
+        Ok(url) if matches!(url.host(), Some(Host::Ipv4(_) | Host::Ipv6(_))) => {
+            "cannot be an IP address, because browsers bind a passkey to a host name: give the dashboard a name \
+             with HTTPS, or keep signing in with the management key"
+        }
+        Ok(url) if url.scheme() != "https" && (url.scheme() != "http" || url.host_str() != Some("localhost")) => {
+            "must start with https://; only http://localhost may do without"
+        }
+        Ok(url) if url.origin().ascii_serialization() == origin => return Ok(()),
+        _ => {
+            "must be the address of the dashboard as a browser sends it in Origin, such as https://router.example or \
+             http://localhost:8317: in lower case, without a path, a slash at the end or the scheme's default port"
+        }
+    };
+    let error = anyhow::anyhow!("management.passkey-origin {problem}");
+    Err(ValidationPath::at(error, "/management/passkey-origin".to_owned()))
 }
 
 fn host_and_port(text: &str) -> bool {
@@ -491,6 +517,42 @@ mod tests {
             );
         }
         assert!(crate::Config::parse("management: {allowed-hosts: router.example}\n").is_err());
+    }
+
+    #[test]
+    fn a_passkey_origin_is_one_that_browsers_accept_for_passkeys() {
+        let parse = |origin: &str| crate::Config::parse(&format!("management: {{passkey-origin: {origin}}}\n"));
+        assert_eq!(crate::Config::parse("{}").unwrap().management.passkey_origin, "");
+        for good in [
+            "''",
+            "'https://router.example'",
+            "'https://router.example:8443'",
+            "'https://xn--bcher-kva.example'",
+            "'http://localhost'",
+            "'http://localhost:8317'",
+        ] {
+            let config = parse(good).unwrap();
+            assert_eq!(config.management.passkey_origin, good.trim_matches('\''));
+        }
+        for (bad, reason) in [
+            ("'https://192.168.1.5:8317'", "cannot be an IP address"),
+            ("'http://127.0.0.1:8317'", "cannot be an IP address"),
+            ("'https://[::1]'", "cannot be an IP address"),
+            ("'http://router.example'", "must start with https://"),
+            ("'http://sub.localhost:8317'", "must start with https://"),
+            ("'ftp://localhost'", "must start with https://"),
+            ("router.example", "must be the address"),
+            ("'https://router.example/'", "must be the address"),
+            ("'https://router.example/router'", "must be the address"),
+            ("'https://router.example:443'", "must be the address"),
+            ("'https://Router.example'", "must be the address"),
+            ("'https://user@router.example'", "must be the address"),
+            ("'https://bücher.example'", "must be the address"),
+        ] {
+            let error = parse(bad).expect_err(bad).to_string();
+            let want = format!("management.passkey-origin {reason}");
+            assert!(error.starts_with(&want), "{bad}: {error}");
+        }
     }
 
     #[test]

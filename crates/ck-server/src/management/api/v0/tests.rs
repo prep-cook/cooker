@@ -21,6 +21,7 @@ use crate::store::config_store::ConfigStore;
 
 mod contract;
 mod credentials;
+mod passkeys;
 mod refusals;
 mod session;
 mod sign_ins;
@@ -182,8 +183,10 @@ fn every_operation_is_complete() {
             let callback = path == "/admin/v0/sign-ins/callback";
             let open = path == "/admin" || callback;
             assert_eq!(operation["security"] == json!([{}]), open, "{name}: security");
-            // A sign-out needs the dashboard's header alone, so it has a 403 and no 401.
-            let no_credential = open || operation["operationId"] == "deleteSession";
+            // A sign-out and the start of a sign-in with a passkey need the dashboard's header
+            // alone, so they have a 403 and no 401.
+            let header_alone = ["deleteSession", "startPasskeySignIn"];
+            let no_credential = open || header_alone.iter().any(|id| operation["operationId"] == *id);
             for (status, absent) in [("401", no_credential), ("403", open && !callback)] {
                 assert_eq!(operation["responses"][status].is_null(), absent, "{name} {status}");
                 assert_eq!(operation["responses"][status].is_null(), absent, "{name} {status}");

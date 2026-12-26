@@ -101,6 +101,23 @@ claude
 - The dashboard is built into the binary, and cooker never downloads code to run. CLIProxyAPI downloads its dashboard from GitHub every three hours by default. cooker does fetch model lists from the CLIProxyAPI project's mirrors at startup and every three hours, as CLIProxyAPI does. The lists are JSON data, checked before use, and `--local-model` disables the fetch.
 - SQLite holds configuration secrets, client keys and OAuth tokens. Keep its directory, published snapshot, temporary working databases and backups private. Copying the `--db` snapshot, or `config backup`, saves SQLite only, not control-key balances; for a complete backup, follow [Back up and restore](BACKUP-RESTORE.md). Config revisions do not contain credential state and never restore a revoked token. Logical deletion does not guarantee physical disk erasure. See [database safety](CONFIGURATION.md#database-safety-and-backup).
 
+## Sign in with a passkey
+
+A passkey signs you in to the dashboard with a fingerprint, a face or a device PIN in place of the management key. Browsers accept one only for a host name over HTTPS, so the server needs a domain. At an IP address, sign in with the management key.
+
+1. Serve the dashboard over HTTPS at a host name, with `server.tls` or a reverse proxy.
+2. Behind a reverse proxy, list its address in `server.trusted-proxies` and restart, as described [above](#running-it-safely). The proxy has to send `X-Forwarded-Proto`, and `X-Forwarded-Host` if it rewrites `Host`; have it replace these headers when a client sends them. Without this the server does not know that the browser used HTTPS, and offers no passkeys.
+3. Set the name and the address in `management`, with the commands shown above:
+
+   ```json
+   {"allowed-hosts": ["router.example"], "passkey-origin": "https://router.example"}
+   ```
+
+   The address is the one the browser shows, without a path; add the port if it is not 443. To try passkeys on the server's own computer, use `http://localhost:8317` and open the dashboard at that address, not at `127.0.0.1`.
+4. Open the dashboard at that address and sign in with the management key. Adding a passkey asks for the key once more, so that a stolen session cannot add one. The server keeps up to 16.
+
+Keep the management key. It always signs in, also when passkeys are off or the domain is gone, and the terminal UI and command-line commands need it. If you lose a device, sign in with the key and delete its passkey. That needs the key again and signs out every dashboard session, including the lost device's. Changing the management key also signs out every session, but the passkeys stay: delete those you do not trust. An old backup brings deleted passkeys back; see [Back up and restore](BACKUP-RESTORE.md#restore-into-independent-storage).
+
 ## Next
 
 - [MULTI-ACCOUNT.md](MULTI-ACCOUNT.md): several Claude or Codex accounts, routing, quotas and remote access.

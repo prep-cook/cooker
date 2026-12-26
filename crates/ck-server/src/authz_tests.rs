@@ -65,8 +65,9 @@ const METHODS: [&str; 9] = [
 /// the remote policy, an unset key and a handler's own 401.
 const NO_CLIENT_KEY: &str = "Missing API key";
 const NO_MANAGEMENT_KEY: &str = "missing management key";
-/// The session check has a credential of its own, the dashboard's cookie, and this answer.
-const SESSION: &str = "/admin/v0/session";
+/// The session check and the end of an enrolment have a credential of their own, the dashboard's
+/// cookie, and this answer.
+const SESSION: [&str; 2] = ["/admin/v0/session", "/admin/v0/passkeys/register/finish"];
 const NO_SESSION: &str = "invalid or expired session";
 
 /// The value of every path parameter. No route has it as a literal segment, which would take
@@ -176,7 +177,9 @@ async fn audit(app: &Router, routes: &[Route]) -> Vec<String> {
         // The answer to a HEAD has no text to compare.
         let text = String::from_utf8_lossy(&body);
         let refused = status == StatusCode::UNAUTHORIZED
-            && (method == "head" || text.contains(route.refusal) || route.path == SESSION && text.contains(NO_SESSION));
+            && (method == "head"
+                || text.contains(route.refusal)
+                || SESSION.contains(&route.path.as_str()) && text.contains(NO_SESSION));
         // No handler: a bare 404 or 405, `/admin`'s `unknown_route` error, or the CORS
         // layer's answer to every OPTIONS. HEAD is registered on management paths only to
         // give that 404.

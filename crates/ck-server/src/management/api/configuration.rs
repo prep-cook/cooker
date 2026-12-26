@@ -71,7 +71,9 @@ impl Management {
         self.lock_auth_dir(&mut cfg);
         if cfg != *previous {
             ck_config::config_diff::log(&previous, &cfg);
-            self.access.config_published(&cfg);
+            if self.access.config_published(&cfg) {
+                self.passkeys.ceremonies.end_all();
+            }
             crate::observability::logging::configure(&cfg);
             self.rt.usage_queue().configure(self.access.available(), &cfg);
         }

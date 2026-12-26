@@ -111,6 +111,7 @@ pub(super) fn start_purge(state: &std::sync::Arc<Management>) {
             let Some(state) = state_ref.upgrade() else { return };
             state.access.purge_stale(Instant::now());
             state.access.sessions.purge(Instant::now());
+            state.passkeys.ceremonies.purge(Instant::now());
         }
     });
 }
@@ -141,11 +142,11 @@ impl Access {
     /// Go's reload rule: CK_MANAGEMENT_PASSWORD keeps routes on; otherwise availability
     /// follows the config secret alone. A `--password` that enabled routes at startup
     /// no longer counts after the first reload, exactly as in server_reload.go, except
-    /// in the standalone TUI. A changed secret ends every dashboard session.
-    pub(crate) fn config_published(&self, cfg: &Config) {
+    /// in the standalone TUI. A changed secret ends every dashboard session; returns whether it did.
+    pub(crate) fn config_published(&self, cfg: &Config) -> bool {
         let enabled = !self.env_secret.is_empty() || !cfg.management.secret_key.is_empty() || self.local_secret;
         self.enabled.store(enabled, Ordering::SeqCst);
-        self.sessions.config_published(cfg);
+        self.sessions.config_published(cfg)
     }
 
     pub(crate) fn available(&self) -> bool {
@@ -215,7 +216,7 @@ impl Access {
 
     /// The checks before any credential: an active ban, the remote policy and a missing
     /// secret, each 403.
-    fn admit(&self, cfg: &Config, ip: &str, local: bool) -> Result<(), (StatusCode, String)> {
+    pub(super) fn admit(&self, cfg: &Config, ip: &str, local: bool) -> Result<(), (StatusCode, String)> {
         {
             let now = Instant::now();
             let mut attempts = self.attempts();

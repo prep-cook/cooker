@@ -120,7 +120,8 @@
         "base-url": "string",
         "allowed-hosts": {
           "list": "string"
-        }
+        },
+        "passkey-origin": "string"
       }
     },
     "access": {

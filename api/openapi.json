@@ -12,7 +12,7 @@
           "server"
         ],
         "summary": "API version",
-        "description": "Each version that this server speaks, with its `0.N`. Needs no key. Answers 404 while\nmanagement is disabled.",
+        "description": "Each version that this server speaks, with its `0.N`, and whether a sign-in page at this\naddress can offer passkeys. Needs no key. Answers 404 while management is disabled.",
         "operationId": "getApiVersion",
         "responses": {
           "200": {
@@ -2943,6 +2943,333 @@
         }
       }
     },
+    "/admin/v0/passkeys": {
+      "get": {
+        "tags": [
+          "passkeys"
+        ],
+        "summary": "List the passkeys",
+        "description": "The passkeys that can sign in to the dashboard, oldest first. All of them without `limit`.",
+        "operationId": "listPasskeys",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many passkeys to answer at most.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "marker",
+            "in": "query",
+            "description": "Answer the passkeys after the one with this id.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The passkeys.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardPasskeys"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
+    "/admin/v0/passkeys/register/finish": {
+      "post": {
+        "tags": [
+          "passkeys"
+        ],
+        "summary": "Finish adding a passkey",
+        "description": "Stores the passkey that the browser created. Needs the session that asked for the options,\nwhich stand for the management key this once. An attempt is spent by its first answer, right\nor wrong; 401 `passkey_refused` says to start again. A 409 says that the passkey is there\nalready or that 16 are. After a 503 the passkey is not confirmed and may still appear later:\nlook at the list before adding it again. No precondition applies: the passkey is new.",
+        "operationId": "finishPasskeyEnrolment",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The browser's answer, at most 32 KiB.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyCreation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The passkey is stored.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The passkey, relative to the URL of this request."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardPasskey"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        },
+        "security": [
+          {
+            "dashboardHeader": [],
+            "dashboardSession": []
+          }
+        ]
+      }
+    },
+    "/admin/v0/passkeys/register/options": {
+      "post": {
+        "tags": [
+          "passkeys"
+        ],
+        "summary": "Start adding a passkey",
+        "description": "Answers the options with which the browser creates a passkey. Needs a live session and, beside\nit, the management key again as `Authorization: Bearer <key>`; a wrong or missing key counts\ntoward the ban of the address. Only the page at `management.passkey-origin` may ask, and 404\n`passkeys_disabled` says that the setting is empty. An address may have 8 attempts under way.\nNo precondition applies: nothing is stored yet.",
+        "operationId": "startPasskeyEnrolment",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The passkey to add.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyEnrolment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The options for the browser.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyCeremony"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "429": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        },
+        "security": [
+          {
+            "dashboardHeader": [],
+            "dashboardSession": [],
+            "managementKey": []
+          }
+        ]
+      }
+    },
+    "/admin/v0/passkeys/{id}": {
+      "delete": {
+        "tags": [
+          "passkeys"
+        ],
+        "summary": "Delete a passkey",
+        "description": "The passkey signs in no more. Needs a live session and, beside it, the management key again,\nas adding one does. Every dashboard session ends, the caller's too, and so does every passkey\nsign-in or enrolment under way, because one of them may be the lost device's. That holds after\na 503 as well, when the deletion itself is not confirmed. Works while passkeys are off.",
+        "operationId": "deletePasskey",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the passkey.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The passkey's `rev` as an ETag, such as `\"1\"`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The passkey is gone and every session has ended.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "412": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "428": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        },
+        "security": [
+          {
+            "dashboardHeader": [],
+            "dashboardSession": [],
+            "managementKey": []
+          }
+        ]
+      }
+    },
     "/admin/v0/probes": {
       "post": {
         "tags": [
@@ -3230,6 +3557,163 @@
             "$ref": "#/components/responses/Errors"
           },
           "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        },
+        "security": [
+          {
+            "dashboardHeader": []
+          }
+        ]
+      }
+    },
+    "/admin/v0/session/passkey/finish": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Sign in with a passkey",
+        "description": "Checks the browser's answer and sets the session cookie, as `POST /admin/v0/session` does. It\nreplaces the session whose cookie the request carries. An attempt is spent by its first\nanswer, right or wrong. 401 `passkey_refused` is the one refusal, for an unknown passkey as for\na wrong signature; it counts toward no ban, and the management key signs in as before. After a\n503 no session is open. No precondition applies.",
+        "operationId": "finishPasskeySignIn",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The browser's answer, at most 32 KiB.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyAssertion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Signed in.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session cookie, `cooker_session`. `cooker_passkey` is cleared unless another sign-in of the browser waits."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "429": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        },
+        "security": [
+          {
+            "dashboardHeader": []
+          }
+        ]
+      }
+    },
+    "/admin/v0/session/passkey/options": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Start signing in with a passkey",
+        "description": "Answers the options with which the browser uses a passkey, and a cookie that the answer has to\ncome back with. They are the same whether or not a passkey exists. Needs no key and no\nsession; only the page at `management.passkey-origin` may ask, and 404 `passkeys_disabled`\nsays that the setting is empty. An address may send 30 of these requests and of those that\nfinish a sign-in a minute, all addresses 300 together, and an address may have 8 attempts under\nway. The management key signs in as before, whatever happens here. No precondition applies.",
+        "operationId": "startPasskeySignIn",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "requestBody": {
+          "description": "The options of the session. An empty body leaves each at its default.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The options for the browser.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The cookie of this attempt, `cooker_passkey`, for 5 minutes."
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyCeremony"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "404": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "429": {
             "$ref": "#/components/responses/Errors"
           },
           "503": {
@@ -4050,9 +4534,14 @@
         "type": "object",
         "description": "The versions of the management API that this server speaks.",
         "required": [
-          "versions"
+          "versions",
+          "passkeys"
         ],
         "properties": {
+          "passkeys": {
+            "type": "boolean",
+            "description": "Whether the dashboard can use passkeys at the address of this request: it is the one that\n`management.passkey-origin` names. Says nothing about whether a passkey exists."
+          },
           "versions": {
             "type": "array",
             "items": {
@@ -5377,6 +5866,65 @@
           }
         }
       },
+      "DashboardPasskey": {
+        "type": "object",
+        "description": "A passkey of the dashboard. The credential itself is not shown.",
+        "required": [
+          "id",
+          "label",
+          "rp_id",
+          "created_at",
+          "rev"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "description": "When it was added, RFC 3339."
+          },
+          "id": {
+            "type": "string",
+            "description": "Id of the passkey here; not the id its authenticator knows it by."
+          },
+          "label": {
+            "type": "string",
+            "description": "What the owner called it."
+          },
+          "rev": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its revision, which a deletion names in `If-Match`. A sign-in does not change it.",
+            "minimum": 0
+          },
+          "rp_id": {
+            "type": "string",
+            "description": "The host name it was made for. It signs in at `management.passkey-origin` only while\nthat has this host name."
+          }
+        }
+      },
+      "DashboardPasskeys": {
+        "type": "object",
+        "description": "Passkeys, oldest first.",
+        "required": [
+          "passkeys",
+          "links"
+        ],
+        "properties": {
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "description": "`next`, when more follow."
+          },
+          "passkeys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DashboardPasskey"
+            },
+            "description": "The passkeys of this page."
+          }
+        }
+      },
       "DrainedUsage": {
         "type": "object",
         "description": "Records taken off the usage queue.",
@@ -5848,6 +6396,71 @@
             "description": "Whether a budget of zero is accepted."
           }
         }
+      },
+      "PasskeyAssertion": {
+        "type": "object",
+        "description": "The browser's answer to the options of a sign-in.",
+        "required": [
+          "ceremony_id",
+          "credential"
+        ],
+        "properties": {
+          "ceremony_id": {
+            "type": "string",
+            "description": "The `ceremony_id` that came with the options."
+          },
+          "credential": {
+            "description": "The `toJSON()` form of the credential that `navigator.credentials.get()` gave."
+          }
+        }
+      },
+      "PasskeyCeremony": {
+        "type": "object",
+        "description": "What a browser needs to create or use a passkey.",
+        "required": [
+          "ceremony_id",
+          "public_key"
+        ],
+        "properties": {
+          "ceremony_id": {
+            "type": "string",
+            "description": "Names this attempt in the request that finishes it. Good for one answer within 5 minutes."
+          },
+          "public_key": {
+            "description": "The options for the browser, in the JSON form of WebAuthn: the argument of\n`PublicKeyCredential.parseCreationOptionsFromJSON()` for a new passkey, and of\n`parseRequestOptionsFromJSON()` for a sign-in."
+          }
+        }
+      },
+      "PasskeyCreation": {
+        "type": "object",
+        "description": "The browser's answer to the options of a new passkey.",
+        "required": [
+          "ceremony_id",
+          "credential"
+        ],
+        "properties": {
+          "ceremony_id": {
+            "type": "string",
+            "description": "The `ceremony_id` that came with the options."
+          },
+          "credential": {
+            "description": "The `toJSON()` form of the credential that `navigator.credentials.create()` gave."
+          }
+        }
+      },
+      "PasskeyEnrolment": {
+        "type": "object",
+        "description": "A passkey to add.",
+        "required": [
+          "label"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "A name to tell it from the others, such as the device's. From 1 to 64 characters."
+          }
+        },
+        "additionalProperties": false
       },
       "PastedCallback": {
         "type": "object",

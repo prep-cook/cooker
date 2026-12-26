@@ -1,4 +1,4 @@
-//! Passkey rows: their limits, their revision, what a failed publication leaves, and that they
+//! Passkey rows: their limits, their revision, their counter, what a failed publication leaves, and that they
 //! travel with the database only.
 use super::*;
 use ck_utils::config_db::installation::{self, Stage};
@@ -81,22 +81,45 @@ fn a_change_needs_the_current_revision() {
     let store = ConfigStore::memory();
     let added = store.add_passkey(passkey("a.example", 1)).unwrap();
     assert_eq!(added.rev, 1);
-    let counted = || r#"{"counter":1}"#.to_owned();
-    let updated = store.update_passkey(&added.id, 1, 2, counted()).unwrap();
-    assert_eq!((updated.rev, updated.record_version), (2, 2));
-    assert_eq!(updated.record, counted());
     assert_eq!(
-        refused(store.update_passkey(&added.id, 1, 2, counted())),
+        refused(store.update_passkey(&added.id, 2, 1, counted(1))),
         (412, "precondition_failed")
     );
     assert_eq!(
-        refused(store.delete_passkey(&added.id, 1)),
+        refused(store.delete_passkey(&added.id, 2)),
         (412, "precondition_failed")
     );
-    assert!(store.passkeys() == [updated]);
-    store.delete_passkey(&added.id, 2).unwrap();
+    assert!(store.passkeys() == [added.clone()]);
+    store.delete_passkey(&added.id, 1).unwrap();
     assert!(store.passkeys().is_empty());
-    assert_eq!(refused(store.delete_passkey(&added.id, 2)), (404, "not_found"));
+    assert_eq!(refused(store.delete_passkey(&added.id, 1)), (404, "not_found"));
+    assert_eq!(
+        refused(store.update_passkey(&added.id, 1, 1, counted(1))),
+        (404, "not_found")
+    );
+}
+
+fn counted(counter: u32) -> String {
+    format!(r#"{{"counter":{counter}}}"#)
+}
+
+#[test]
+fn a_new_counter_leaves_the_revision_and_only_rises() {
+    let store = ConfigStore::memory();
+    let added = store.add_passkey(passkey("a.example", 1)).unwrap();
+    // An authenticator that does not count sends 0 each time.
+    store.update_passkey(&added.id, 1, 1, counted(0)).unwrap();
+    let updated = store.update_passkey(&added.id, 1, 2, counted(7)).unwrap();
+    assert_eq!((updated.rev, updated.record_version), (1, 2));
+    assert_eq!(updated.record, counted(7));
+    for stale in [counted(7), counted(6), counted(0), "{}".to_owned(), "?".to_owned()] {
+        assert_eq!(
+            refused(store.update_passkey(&added.id, 1, 2, stale)),
+            (412, "precondition_failed")
+        );
+    }
+    assert!(store.passkeys() == [updated]);
+    store.update_passkey(&added.id, 1, 2, counted(8)).unwrap();
 }
 
 #[test]
@@ -159,7 +182,7 @@ fn a_restart_and_a_restored_backup_hold_the_same_passkeys() {
     let held = store.passkeys();
     let backup = dir.join("backup.db");
     store.backup(&backup).unwrap();
-    store.delete_passkey(&first.id, 2).unwrap();
+    store.delete_passkey(&first.id, 1).unwrap();
     drop(store);
 
     let restarted = crate::testing::existing_config_store(&path).unwrap();

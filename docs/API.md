@@ -36,6 +36,23 @@ curl -i -c cookies.txt -H "Authorization: Bearer $CK_MANAGEMENT_KEY" \
   -d '{"remember":true}' http://127.0.0.1:8317/admin/v0/session
 ```
 
+### Passkeys
+
+A passkey opens the same session in place of the key, at the one address that [`management.passkey-origin`](CONFIGURATION.md#management) names. `GET /admin` answers `"passkeys": true` when the request came to that address; it does not say whether a passkey exists. The terminal UI and CLI do not use passkeys.
+
+Every route except the list needs `X-Ck-Dashboard`, and every `POST` comes from a page of that address. `public_key` is the JSON form that `PublicKeyCredential.parseCreationOptionsFromJSON()` and `parseRequestOptionsFromJSON()` read, and `credential` is the browser credential's `toJSON()`.
+
+| Route | Who may call it | Request | Answer | Refusals to handle |
+|---|---|---|---|---|
+| `POST /admin/v0/session/passkey/options` | Anyone at that address. | Optional JSON, as for `POST /admin/v0/session`. | `200` with `ceremony_id` and `public_key`, and a cookie for the answer. | `403`, `404 passkeys_disabled`, `429` |
+| `POST /admin/v0/session/passkey/finish` | The browser that asked for the options. | `{"ceremony_id": "...", "credential": {...}}` | `204` and `Set-Cookie: cooker_session=...` | `401 passkey_refused` (start again), `403`, `404`, `429`, `503` |
+| `GET /admin/v0/passkeys` | A holder of the key or a session. | `limit` and `marker` in the query. | `200` with `passkeys` and `links` | `400`, `401`, `403` |
+| `POST /admin/v0/passkeys/register/options` | A live session that sends the management key again, as a bearer key. | `{"label": "Laptop"}` | `200` with `ceremony_id` and `public_key` | `400 sensitive_value`, `401`, `403`, `404`, `409 passkey_limit`, `429` |
+| `POST /admin/v0/passkeys/register/finish` | The session that asked for the options. | `{"ceremony_id": "...", "credential": {...}}` | `201` with the passkey, and `Location` | `401`, `403`, `409 passkey_exists` or `passkey_limit`, `503` |
+| `DELETE /admin/v0/passkeys/{id}` | A live session that sends the management key again. | `If-Match` with the passkey's `rev`. | `204`; every dashboard session has ended, the caller's too. | `401`, `403`, `404`, `412`, `428`, `503` |
+
+The answer to the options is due within 5 minutes, is at most 32 KiB, and counts once, right or wrong. A refused passkey does not count towards the ban of an address. One address may have 8 answers outstanding and send 30 sign-in requests a minute; all addresses together may have 256 outstanding and send 300. A `429` says in `Retry-After` when to try again. After a `503` the change is not confirmed and may still appear with the next write: read the list before repeating it.
+
 ## Configuration and credential sources
 
 [Administration API](CONFIGURATION.md#administration-api) describes preconditions, pagination, dry runs and secrets.

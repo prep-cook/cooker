@@ -30,6 +30,7 @@ use crate::routes::{REDIRECT, public};
 
 pub(super) mod credentials;
 mod logs;
+mod passkeys;
 mod quota;
 mod quota_probes;
 mod session;
@@ -51,6 +52,9 @@ const SESSION_HEADER: &str = "dashboardHeader";
 pub(crate) struct AdminVersions {
     /// One entry per version.
     versions: Vec<AdminVersion>,
+    /// Whether the dashboard can use passkeys at the address of this request: it is the one that
+    /// `management.passkey-origin` names. Says nothing about whether a passkey exists.
+    passkeys: bool,
 }
 
 /// One version of the management API.
@@ -77,8 +81,8 @@ pub(crate) struct Link {
 
 /// API version
 ///
-/// Each version that this server speaks, with its `0.N`. Needs no key. Answers 404 while
-/// management is disabled.
+/// Each version that this server speaks, with its `0.N`, and whether a sign-in page at this
+/// address can offer passkeys. Needs no key. Answers 404 while management is disabled.
 #[utoipa::path(
     get,
     path = "/admin",
@@ -91,7 +95,7 @@ pub(crate) struct Link {
     ),
     security(()),
 )]
-async fn api_version(State(state): State<Arc<Management>>) -> Response {
+async fn api_version(State(state): State<Arc<Management>>, req: Request) -> Response {
     if !state.access.available() {
         return admin::unknown_route();
     }
@@ -104,7 +108,12 @@ async fn api_version(State(state): State<Arc<Management>>) -> Response {
             href: "admin/v0".into(),
         }],
     };
-    let answer = AdminVersions { versions: vec![v0] };
+    let (parts, _) = req.into_parts();
+    let from = session::caller(&state, &parts);
+    let answer = AdminVersions {
+        versions: vec![v0],
+        passkeys: super::passkeys::offered(&state.rt.config(), &parts, from.trusted_proxy),
+    };
     ([(header::CACHE_CONTROL, "no-store")], Json(answer)).into_response()
 }
 
@@ -176,13 +185,15 @@ pub(crate) struct ErrorObject {
 /// Every operation: the handlers of `/admin/v0` passed through `guard`, the one that needs
 /// no key through `open`, and the callback that a browser without a key reaches through
 /// `redirect`. The dashboard's session checks a credential itself: it passes through
-/// `own_check`, and its sign-out through `sign_out`.
+/// `own_check`, its sign-out through `sign_out`, and its sign-in with a passkey, whose
+/// credential is the passkey, through `keyless`.
 fn operations(
     guard: impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
     open: impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
     own_check: impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
     sign_out: impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
     redirect: impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
+    keyless: impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
 ) -> OpenApiRouter<Arc<Management>> {
     let info = InfoBuilder::new()
         .title("Cooker management API")
@@ -221,6 +232,7 @@ fn operations(
         .routes(routes!(observability::latest_version).map(&guard))
         .routes(routes!(session::check, session::create).map(&own_check))
         .routes(routes!(session::revoke).map(&sign_out))
+        .merge(passkeys::operations(&guard, &own_check, &keyless))
         .routes(routes!(logs::read_logs, logs::clear_logs).map(&guard))
         .routes(routes!(logs::list_error_logs).map(&guard))
         .routes(routes!(logs::download_error_log).map(&guard))
@@ -265,7 +277,11 @@ pub(super) fn router(state: &Arc<Management>) -> Router<Arc<Management>> {
         let handler = handler.route_layer(available());
         methods().merge(handler.route_layer(public(REDIRECT)))
     };
-    operations(guard, open, own_check, sign_out, redirect)
+    let keyless = |handler: MethodRouter<Arc<Management>>| {
+        let handler = handler.route_layer(available());
+        methods().merge(handler.route_layer(public("the passkey is the credential, checked by the operation")))
+    };
+    operations(guard, open, own_check, sign_out, redirect, keyless)
         .split_for_parts()
         .0
 }
@@ -386,7 +402,7 @@ fn add_shared_errors(api: &mut OpenApi) {
 /// `api/openapi.json`: the same bytes on every run, as the maps of the document are sorted.
 #[cfg(test)]
 pub(crate) fn document() -> String {
-    let mut api = operations(|it| it, |it| it, |it| it, |it| it, |it| it).into_openapi();
+    let mut api = operations(|it| it, |it| it, |it| it, |it| it, |it| it, |it| it).into_openapi();
     add_shared_errors(&mut api);
     complete_operations(&mut api);
     describe_version(&mut api);

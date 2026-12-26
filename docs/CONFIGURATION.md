@@ -87,13 +87,14 @@ A path or method that no route answers returns `404` with `unknown_route`. A req
 
 ### Text that is refused
 
-A secret or a card number in a plain text field is refused with `400` before anything is stored or logged. On `/admin/v0` the error's `code` is `sensitive_value` and `pointer` names the field: `/message`, `/description`, `/id`, a path in the resource's `spec`, or `/documents/N/name` or `/documents/N/note` in a credential batch. The answer never repeats the text; `resource` is only the kind when the id itself is refused.
+A secret or a card number in a plain text field is refused with `400` before anything is stored or logged. On `/admin/v0` the error's `code` is `sensitive_value` and `pointer` names the field: `/message`, `/description`, `/id`, a path in the resource's `spec`, `/documents/N/name` or `/documents/N/note` in a credential batch, or `/label` of a passkey. The answer never repeats the text; `resource` is only the kind when the id itself is refused.
 
 Checked fields:
 
 - the revision `message`, and a resource's `description` and `id`;
 - in a `spec`: `name`, `alias`, `display-name`, `prefix`, a control key's `ref`, the discovery `service-name`, and a provider key's `@id`. Headers, payload rules and metadata overrides are data and are skipped;
 - the file name of an uploaded credential document, and the `project_id` that names an imported Vertex document;
+- the label of a dashboard passkey;
 - a credential's `note`, when it is set through the credential fields or is the top-level `note` of an uploaded or batch document. A note that is already stored passes until it changes.
 
 Fields that hold secrets, URLs and headers are not checked. Neither is the rest of a credential document.
@@ -213,6 +214,7 @@ The balance follows the `ref`: changing the `key`, or removing and adding the en
 | `secret-key` | The dashboard and Management API password. A plaintext imported value is stored as its bcrypt hash and is not rewritten into YAML. The `CK_MANAGEMENT_PASSWORD` environment variable also works. When neither is set, every management request answers 403 ("management key not set"). Changing or removing the key signs out every dashboard session permanently: restoring the old value later brings none back. |
 | `allow-remote` | `false` (the default) accepts management requests from this computer only, unless `CK_MANAGEMENT_PASSWORD` is nonempty: it also allows remote requests. |
 | `allowed-hosts` | The host names management answers to and the other web sites that may call it, as a list of `name` or `name:port`; empty by default. IP addresses and `localhost` always work. Add the name when you open the dashboard or call the Management API through a domain, a machine name or a reverse proxy, and add a panel's host when it runs on another site and sends the key. For example, `[router.example, "panel.example:8443"]`. An entry without a port covers every port. Browsers leave out ports 80 and 443, so `name:443` also matches `https://name`, `name:80` matches `http://name`, and either matches a request for `name`. International names use their `xn--` form. There are no wildcards. Behind a proxy in `server.trusted-proxies`, the names in both `Host` and `X-Forwarded-Host` need an entry. Any other request gets 403 before its key is read and does not count towards the ban. Changes apply to the next request. |
+| `passkey-origin` | The address at which passkeys sign in to the dashboard, as the browser shows it: `https://` with a host name, and the port unless it is 443, such as `https://router.example`. Empty, the default, turns passkeys off. `http://localhost`, with or without a port, also works, for this computer only. An IP address is refused, because browsers accept no passkey for one. A name other than `localhost` also needs an entry in `allowed-hosts`. A passkey works only at the host name it was made for: another name here needs new passkeys. See [signing in with a passkey](GETTING-STARTED.md#sign-in-with-a-passkey). |
 | `disable-control-panel` | `true` stops serving the dashboard at `/management.html`; the Management API keeps working. |
 
 ## oauth

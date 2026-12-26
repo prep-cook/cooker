@@ -340,3 +340,18 @@ impl Write for SharedWriter {
         Ok(())
     }
 }
+
+/// The passkey library writes what the browser sent, some of it at the error level.
+#[test]
+fn no_line_of_the_passkey_library_is_written() {
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let writer = captured.clone();
+    let log = subscriber(LevelFilter::TRACE.boxed(), move || SharedWriter(writer.clone()));
+    tracing::subscriber::with_default(log, || {
+        tracing::error!(target: "webauthn_rs_core::internals", "planted-core");
+        tracing::trace!(target: "webauthn_rs::interface", "planted-api");
+        tracing::trace!("kept");
+    });
+    let text = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("kept") && !text.contains("planted"), "{text}");
+}
