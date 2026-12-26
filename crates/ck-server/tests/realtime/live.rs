@@ -290,6 +290,8 @@ enum Ending {
 #[tokio::test]
 async fn live_session_end_is_logged_once_with_cause() {
     use wreq::ws::message::{CloseFrame, Message};
+    // With one subscriber alone, a callsite's interest is what the thread that first reaches it says.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     let capture = LogCapture::default();
     let writer = capture.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -348,8 +350,6 @@ async fn live_session_end_is_logged_once_with_cause() {
     let client = wreq::Client::new();
     for (ending, causes, field, upstream_last) in rows {
         capture.0.lock().unwrap().clear();
-        // Another test's thread may have cached the end log's callsite as uninteresting.
-        tracing::callsite::rebuild_interest_cache();
         let mut socket = match ending {
             Ending::Hangup => {
                 let created = client
