@@ -5,12 +5,10 @@ use super::*;
 /// Antigravity's two buffered paths: one answer, and a merged stream.
 const ANTIGRAVITY: [&str; 2] = ["gemini-3-flash", "claude-sonnet-4-6"];
 
-/// The earlier version counted a buffered Messages answer with its cache read twice (input 140,
-/// total 210).
 /// `promptTokenCount` includes `cachedContentTokenCount` (an answer with
 /// `{"promptTokenCount":142871,"cachedContentTokenCount":140830,"candidatesTokenCount":0,
 /// "thoughtsTokenCount":0,"totalTokenCount":142871}` is in the claude-antigravity fixtures), so
-/// it is counted as the stream is.
+/// a buffered Messages answer counts its cache read once, as the stream does.
 #[test]
 fn antigravity_usage_matches_the_old_counts() {
     let usage = gemini_usage(true);

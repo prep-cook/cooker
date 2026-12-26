@@ -478,7 +478,7 @@ fn has_key(value: &Value, key: &str) -> bool {
 /// (source, destination, input, member, restored location and value).
 type IsolationRow<'a> = (P, P, &'a Value, &'a str, Option<(&'a str, Value)>);
 
-/// Owner ruling 2026-11-16: a provider's own members live in its isolated map. Only that
+/// A provider's own members live in its isolated map. Only that
 /// provider's request egress restores them; every other destination accepts the request and
 /// never sees them. Rows: (source, destination, input, member, restored location and value, or
 /// `None` when the member must appear nowhere in the upstream body).

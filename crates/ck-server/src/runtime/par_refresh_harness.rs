@@ -317,15 +317,15 @@ pub(in crate::runtime) fn claude_file(access: &str, refresh: &str, expires_in: c
     })
 }
 
-/// Old `Runtime::prepare_credential(id, cfg, None)`: a due preparation.
+/// A due preparation.
 pub(in crate::runtime) async fn prepare(rt: &Runtime, id: &str) -> Result<Arc<Credential>, ExecError> {
     rt.prepare_credential_with(id, &rt.config(), None, false, None, None)
         .await
         .map(RefreshAdmission::credential)
 }
 
-/// Old `Runtime::refresh_after_unauthorized` over the forced preparation the background
-/// 401 job uses: the replacement of the refused revision, if any.
+/// The forced preparation the background 401 job uses: the replacement of the refused
+/// revision, if any.
 pub(in crate::runtime) async fn after_401(rt: &Runtime, refused: &Credential) -> Option<Arc<Credential>> {
     rt.prepare_credential_with(
         &refused.id,

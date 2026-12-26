@@ -13,7 +13,7 @@ impl Run<'_> {
         self.router_tokens.is_some() && self.call.protocol == Protocol::Chat && self.call.stream
     }
 
-    /// The upstream refused before answering: settled first (old `settle_spawn`).
+    /// The upstream refused before answering: settled first.
     pub(super) async fn refused_start(
         &mut self,
         mut flight: Flight,
@@ -71,8 +71,8 @@ impl Run<'_> {
             }
         };
         delivery.committed();
-        // A good first response answers a bounded window's probe now (old
-        // `Committed::spawn`); the finalizer reports the producer's outcome.
+        // A good first response answers a bounded window's probe now; the finalizer reports the
+        // producer's outcome.
         flight.lease.accepted();
         flight.lease.hand_over();
         let id = self

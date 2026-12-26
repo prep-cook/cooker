@@ -131,7 +131,7 @@ fn response_format(raw: &str) -> Delivery {
     }
 }
 
-/// JSON edits use content decoding; the baseline reads multipart bodies as sent.
+/// JSON edits use content decoding; multipart bodies are read as sent.
 pub(crate) fn edit_content_type(headers: &HeaderMap) -> Result<Option<Cow<'_, str>>, Box<Response>> {
     let content_type = headers
         .get(header::CONTENT_TYPE)
@@ -150,7 +150,7 @@ pub(crate) fn edit_content_type(headers: &HeaderMap) -> Result<Option<Cow<'_, st
     }
 }
 
-/// Baseline `edits_form`: require a prompt and an input file before entering the image codec.
+/// Go `imagesEditsFromMultipart`: require a prompt and an input file before entering the image codec.
 pub(crate) fn form_request(
     content_type: &str,
     body: &[u8],

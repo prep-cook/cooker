@@ -264,7 +264,7 @@ enum PartFate {
 }
 
 /// SanitizeAntigravityClaudeGeminiRequestSignatures for one part, except that a thinking part's
-/// valid Claude signature goes upstream as the client holds it (Settled 68): only the legacy
+/// valid Claude signature goes upstream as the client holds it: only the legacy
 /// `<group>#` prefix comes off, and it moves to the part's own `thoughtSignature`. CLIProxyAPI
 /// re-wraps the single-layer form (`antigravity_gemini_request.go:419-441`). Other signatures,
 /// a function call's included, are removed: no producer proves who minted them.

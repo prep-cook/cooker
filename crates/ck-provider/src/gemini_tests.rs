@@ -2,7 +2,7 @@
 //! Gemini and Interactions executors (tests/reference/gemini). Each scenario replays the
 //! scripted upstream answer to the Rust executor and compares the raw upstream request,
 //! the output, the client stream bytes and errors. Unsupported effort expectations follow
-//! the 2026-11-15 owner ruling instead of Go's rejection.
+//! this program's effort rules instead of Go's rejection.
 
 use std::sync::{Arc, Mutex};
 
@@ -403,7 +403,7 @@ fn missing(s: &Value) -> Vec<String> {
 
 /// Go v8.0.35 (f62d4d28) dropped `gemini-3.7-flash`: with no registry entry
 /// `capGeminiMaxOutputTokens` leaves the request's limit alone, while the
-/// `gemini-3.8-flash` the historical golden now uses is capped at its completion limit.
+/// `gemini-3.8-flash` the golden uses is capped at its completion limit.
 #[test]
 fn a_removed_model_has_no_output_cap() {
     let body = br#"{"generationConfig":{"maxOutputTokens":70000}}"#.to_vec();

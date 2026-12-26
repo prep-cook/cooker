@@ -43,15 +43,15 @@ fn expected_step(scenario: &Value, i: usize) -> Value {
         assert_eq!(step["update"], scenario["yaml"]);
         assert_eq!(step["status"], 404);
         // Reimporting identical YAML creates no SQLite revision, so it
-        // cannot trigger Go's former watched-file availability change.
+        // cannot trigger Go's watched-file availability change.
         for key in ["status", "resp_body", "resp_headers"] {
             step[key] = scenario["steps"][0][key].clone();
         }
     }
     if name == "availability_follows_secret_across_reloads" && step["status"] == 404 {
         // Go hides management behind an empty 404 while no key exists. cooker
-        // answers 403 naming CK_MANAGEMENT_PASSWORD instead: a deliberate change
-        // (owner ruling 2026-11-13), so the recording is untouched and these steps
+        // answers 403 naming CK_MANAGEMENT_PASSWORD instead: a deliberate change,
+        // so the recording is untouched and these steps
         // take the recorded 403 refusal's headers.
         let refusal = &fixture()["routes"]
             .as_array()
@@ -70,7 +70,7 @@ fn expected_step(scenario: &Value, i: usize) -> Value {
         step["resp_headers"] = scenario["steps"][0]["resp_headers"].clone();
     }
     if step["path"] == "/v8/management/credentials/status" && step["method"] == "PATCH" {
-        // The route is `PATCH` of the credential now, behind the same guard.
+        // The route is `PATCH` of the credential, behind the same guard.
         step["path"] = "/admin/v0/credentials/a.json".into();
     }
     step

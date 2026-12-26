@@ -53,8 +53,8 @@ pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// `codexResponsesWebsocketHandshakeTO`.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bound on one upstream frame write. Go sets no write
-/// deadline, so a write into a half-open socket held the turn until the 300 s read
-/// deadline. A large frame gets as long as it takes at `rate` bytes per second.
+/// deadline, so there a write into a half-open socket holds the turn until the 300 s
+/// read deadline. A large frame gets as long as it takes at `rate` bytes per second.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WriteLimit {
     pub(crate) floor: Duration,

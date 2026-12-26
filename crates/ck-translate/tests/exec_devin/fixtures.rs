@@ -194,7 +194,7 @@ pub(super) async fn run_fixture(fx: &Value) -> (Vec<Captured>, Outcome) {
             h[1].as_str().unwrap().parse().unwrap(),
         );
     }
-    // The old test's `bind_session`: the session the server derives from the client.
+    // Binds the session the server derives from the client.
     let session = ck_provider::session::extract_session_id(&headers, body, &Default::default());
     exchange.session = (!session.is_empty()).then(|| ck_provider::session::bound_session_identity(&session));
     exchange.headers = headers;
@@ -348,8 +348,8 @@ fn assert_client_meaning(name: &str, fx: &Value, outcome: &Outcome) {
     let mut want = meaning(&go_values(fx));
     match name {
         "chat-nonstream" => {
-            // The canonical Chat renderer preserves text alongside a tool call. The old
-            // Interactions pair cleared it; see CHAT_TEXT in the response goldens.
+            // The canonical Chat renderer preserves text alongside a tool call. The recorded
+            // Interactions pair clears it; see CHAT_TEXT in the response goldens.
             assert_eq!(want["text"], "");
             want["text"] = json!("Answer: Done.");
         }
@@ -366,7 +366,7 @@ fn assert_client_meaning(name: &str, fx: &Value, outcome: &Outcome) {
                 json!([{"modality":"TEXT", "tokenCount":usage["promptTokenCount"]}])
             );
             if name == "gemini-stream" {
-                // The legacy translator emitted duplicate empty calls; the Connect frame
+                // The recording holds duplicate empty calls; the Connect frame
                 // actually reports the single argument JSON below (as for all other clients).
                 let old = json!({"id":"call_1","name":"get_weather","arguments":{}});
                 assert_eq!(want["tools"], json!([old, old]));

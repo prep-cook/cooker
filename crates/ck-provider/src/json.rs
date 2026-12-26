@@ -46,7 +46,7 @@ mod query;
 pub use query::{Query, canonical, parse_query};
 
 /// A gjson/sjson path. Go paths are byte strings, so keys taken from documents may not be
-/// UTF-8; text paths work as before.
+/// UTF-8.
 pub trait JsonPath {
     fn as_path(&self) -> &[u8];
 }

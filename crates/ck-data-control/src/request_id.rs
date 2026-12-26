@@ -63,8 +63,8 @@ struct Claim {
 impl RequestIds {
     /// At most this many requests hold an ID at once when the assembly layer gives no other
     /// bound.
-    // ponytail: fixed at 65536 (owner decision 2026-11-19); make it a setting only when one
-    // process must hold more requests in flight.
+    // ponytail: fixed at 65536; make it a setting only when one process must hold more
+    // requests in flight.
     pub const DEFAULT_CAPACITY: usize = 1 << 16;
 
     /// The u64 domain with at most `capacity` live IDs, starting at 0.

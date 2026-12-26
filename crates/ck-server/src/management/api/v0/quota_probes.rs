@@ -327,7 +327,7 @@ pub(crate) async fn create_probe(
     })?;
     let outgoing = prepare(&state, &body).map_err(refuse)?;
     let probe = send(outgoing).await.map_err(refuse)?;
-    // Written with Go's string escapes, as the answer always was.
+    // Written with Go's string escapes.
     let probe = serde_json::to_value(probe).expect("strings, lists and maps");
     Ok(json_ordered(StatusCode::OK, &probe))
 }

@@ -1,4 +1,4 @@
-//! Baseline cooker fixtures over the replacement's public assembly and storage APIs.
+//! cooker fixtures over the public assembly and storage APIs.
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;

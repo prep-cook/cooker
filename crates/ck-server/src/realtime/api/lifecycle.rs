@@ -1,4 +1,4 @@
-//! Live-session runtime (Settled 55): the producer that
+//! Live-session runtime: the producer that
 //! carries one Realtime, Live or WebRTC sideband session, and the admission of each client
 //! message before it reaches the upstream.
 //!

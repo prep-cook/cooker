@@ -97,7 +97,7 @@ impl Management {
         self.published.lock().unwrap_or_else(PoisonError::into_inner).0
     }
 
-    /// Checks canonical configuration validity for the legacy reload adapter and
+    /// Checks canonical configuration validity for the reload adapter and
     /// supplies the already accepted runtime view. The caller holds `disk`.
     pub(crate) fn stored_config(&self) -> Result<Config, crate::store::config_store::Fault> {
         let loaded = self.config.load()?;

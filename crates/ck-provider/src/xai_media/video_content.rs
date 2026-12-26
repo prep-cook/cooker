@@ -3,7 +3,7 @@
 use super::*;
 
 /// The finished file's URL a job body names (`xaiVideoContentURLFromPayload`): an absolute http(s)
-/// URL with a host. Without one the content request fails as the old route's did, with 502.
+/// URL with a host. Without one the content request fails with 502.
 fn content_url(polled: &[u8]) -> Result<String, ExecError> {
     let raw = text(&gj::get(polled, "video.url")).trim().to_owned();
     let message = if raw.is_empty() {
@@ -17,7 +17,7 @@ fn content_url(polled: &[u8]) -> Result<String, ExecError> {
 }
 
 impl XaiExecutor {
-    /// A finished video's bytes, as the old route fetched them: a poll of the job, admitted against
+    /// A finished video's bytes: a poll of the job, admitted against
     /// the job table like any poll, names the file's URL, which is downloaded through this
     /// credential's HTTP client and proxy without its credentials. The poll's usage is the job's
     /// charge when the table finds the job uncharged, as a poll's is.

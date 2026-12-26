@@ -110,7 +110,7 @@ impl Usage {
             ttl_5m,
             ttl_1h,
         } = self.counts;
-        // An omitted cache component counts as 0 (owner ruling, 2026-11-15).
+        // An omitted cache component counts as 0.
         let input = match uncached {
             Some(a) => Some(
                 a.checked_add(read.unwrap_or(0))

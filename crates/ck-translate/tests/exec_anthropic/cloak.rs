@@ -1,5 +1,5 @@
 //! A request the OAuth cloak or the Claude Code identity shapes is prepared from
-//! the client's own bytes and reaches the upstream exactly as the old route sent it: URL,
+//! the client's own bytes and reaches the upstream exactly as the `execute` path sends it: URL,
 //! headers in wire order, and body, `cch` signature and cache markers included. Each route
 //! sends to Anthropic's origin through a proxy that refuses every connection, so the capture
 //! sink records the request and nothing leaves the host.
@@ -135,7 +135,7 @@ fn at(origin: &str, credential: &Credential, model: &str, headers: &[(&str, &str
     (fixture, recorder)
 }
 
-/// The request `body` sends upstream on the old route; a count when `count`.
+/// The request `body` sends upstream on the `execute` path; a count when `count`.
 async fn old_wire(credential: &Credential, model: &str, headers: &[(&str, &str)], body: &Value, count: bool) -> Wire {
     let (fixture, recorder) = at(ORIGIN, credential, model, headers);
     let operation = if count {
@@ -206,7 +206,7 @@ async fn shaped_requests_reach_the_upstream_byte_for_byte_as_on_the_old_route() 
             let new = new_wire(&credential, model, &[], &streamed, false).await;
             assert_eq!(new, old_wire(&credential, model, &[], &streamed, false).await, "{name}");
             if name == "plain" {
-                // The cloak ran: the old route's automatic cache marker (`cpa_owns_cache`).
+                // The cloak ran: its automatic cache marker (`cpa_owns_cache`) is there.
                 assert!(new.body.contains("cache_control"), "{}", new.body);
             }
             let new = new_wire(&credential, model, &[], &body, false).await;
@@ -302,7 +302,7 @@ async fn a_shaped_count_away_from_anthropic_is_refused_as_on_the_old_route() {
     );
 }
 
-/// A buffered generation the cloak may shape runs on the contract path (owner ruling):
+/// A buffered generation the cloak may shape runs on the contract path:
 /// the fence, the re-fence and the start accept it, and start sends it upstream.
 #[tokio::test]
 async fn a_buffered_generation_the_cloak_may_shape_takes_the_contract_path() {
@@ -337,7 +337,7 @@ async fn a_buffered_generation_the_cloak_may_shape_takes_the_contract_path() {
     }
 }
 
-/// Claude Code header signals no longer pick the old arm: the executor reads the
+/// Claude Code header signals do not pick the `execute` path: the executor reads the
 /// client's own body instead.
 #[tokio::test]
 async fn claude_code_header_signals_take_the_contract_path() {
@@ -358,7 +358,7 @@ async fn claude_code_header_signals_take_the_contract_path() {
 }
 
 /// A Codex client's integer tool parameters are rewritten before the cloak renames the tools,
-/// as on the old route (`normalize_codex_tool_integer_types`).
+/// as on the `execute` path (`normalize_codex_tool_integer_types`).
 #[tokio::test]
 async fn a_codex_clients_tool_integers_are_rewritten_before_the_cloak() {
     let tools = json!([{"name": "exec_command", "description": "Run a command", "input_schema":
@@ -380,7 +380,7 @@ async fn a_codex_clients_tool_integers_are_rewritten_before_the_cloak() {
 #[tokio::test]
 async fn only_a_completed_turn_records_thread_state() {
     // `message_stop` while a content block is still open: the relay reads the message ID, the
-    // ingress rejects the turn. (Baseline: `message_stop` without a `message_delta`, which
+    // ingress rejects the turn. (`message_stop` without a `message_delta`, which
     // completes a message.)
     const CUT: &str = concat!(
         "event: message_start\n",
@@ -418,7 +418,7 @@ async fn only_a_completed_turn_records_thread_state() {
     assert_eq!(upstream.requests(), 3);
 }
 
-/// A buffered cloaked turn (owner ruling): the client reads its own tool names, and a
+/// A buffered cloaked turn: the client reads its own tool names, and a
 /// continuation of the turn finds the thread the completed response recorded. A name that
 /// cannot be restored fails the attempt.
 #[tokio::test]
@@ -439,7 +439,7 @@ async fn a_buffered_cloaked_turn_restores_tool_names_and_records_its_thread() {
     let alias = sent_tools[0]["name"].as_str().unwrap().to_owned();
     assert_ne!(alias, "lookup_file");
     // The server part of an alias the cloak minted: `mcp__<server>__query` matches both
-    // declared `query` tools, which the old route refuses to restore.
+    // declared `query` tools, which the `execute` path refuses to restore.
     let server = sent_tools[1]["name"].as_str().unwrap()["mcp__".len()..]
         .split("__")
         .next()
@@ -505,7 +505,7 @@ async fn a_buffered_cloaked_body_over_the_stream_quota_fails_visibly() {
 /// A compaction on an OAuth credential is prepared like any cloaked request and still asks
 /// for native compaction; it, an Anthropic client asking for one itself, and a cloaked request
 /// replaying a compaction block carry the compaction beta. A cloaked replay goes upstream as the client sent it
-/// (Settled 72), so the block keeps its place, escaped or not, and the cloak's own insertions
+/// so the block keeps its place, escaped or not, and the cloak's own insertions
 /// go behind a block that opens the first user turn. Anthropic refuses `compaction` with
 /// `context_management`, so the cloak adds none to it, even with thinking on through the
 /// model's thinking suffix. One a payload rule adds is refused in words that name neither the

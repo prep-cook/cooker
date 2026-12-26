@@ -111,7 +111,7 @@ fn codex_restores_its_options_without_losing_public_stream_options() {
     );
 }
 
-/// Settled 62: reasoning only Antigravity can read (a Claude signature, CLIProxyAPI's Gemini
+/// Reasoning only Antigravity can read (a Claude signature, CLIProxyAPI's Gemini
 /// carriers, its compaction capsule) reaches only the Antigravity destination; every other
 /// Responses destination receives the request without that reasoning item. Other encrypted
 /// reasoning stays where it was.

@@ -197,7 +197,6 @@ fn credits_case(switch: bool, path: &str, model: &str) -> (Response, Vec<Hit>) {
     (reply, hits)
 }
 
-/// Old `claude_quota_falls_back_to_credits`.
 #[test]
 fn antigravity_claude_quota_falls_back_to_credits() {
     let (reply, hits) = credits_case(true, "/v1/messages", "claude-sonnet-4-6");
@@ -208,8 +207,6 @@ fn antigravity_claude_quota_falls_back_to_credits() {
     assert!(hits[1].body.contains(CREDITS), "{}", hits[1].body);
 }
 
-/// Old `gemini_quota_does_not_use_credits`, `credits_switch_off_keeps_the_quota_error` and
-/// `token_counts_do_not_use_credits`.
 #[test]
 fn antigravity_quota_stays_an_error_without_a_credits_fallback() {
     for (switch, path, model) in [

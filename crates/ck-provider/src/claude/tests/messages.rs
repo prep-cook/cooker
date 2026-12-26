@@ -309,8 +309,7 @@ async fn api_key_cloak_keeps_the_caller_prompt_in_place_across_turns() {
     );
 }
 
-/// The old route, which force-mapped aliases still take, invents no `max_tokens` (owner ruling):
-/// only the `model-catalog` default or a registered limit fills a missing one.
+/// No `max_tokens` is invented: only the `model-catalog` default or a registered limit fills a missing one.
 #[test]
 fn a_missing_max_tokens_takes_only_a_configured_limit() {
     let without = r#"{"model":"m","messages":[]}"#;

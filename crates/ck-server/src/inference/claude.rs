@@ -57,7 +57,7 @@ pub(crate) async fn count_tokens(
 
 const DD_PREFIX: &str = "claude-fable-5-dd-";
 
-/// Baseline `EnsureClaudeModelIDPrefix`: non-Claude models in an Anthropic catalog
+/// Go `EnsureClaudeModelIDPrefix`: non-Claude models in an Anthropic catalog
 /// use the same reversible spelling the Messages handler accepts.
 pub(super) fn ensure_dd(id: &str) -> String {
     if id.is_empty() || id.starts_with("claude-") {

@@ -65,10 +65,9 @@ pub(crate) enum Unit {
 }
 
 /// The billing dimensions accounting records besides the token counts: `(source protocol, path
-/// in its native usage, record name, unit)`. Both accounting paths read these rows:
-/// the canonical snapshot's `native` value, which keeps provider fields isolated, and the
-/// legacy parsers' upstream usage object. A provider unit adds a row for each billed unit its
-/// usage reports.
+/// in its native usage, record name, unit)`. They are read from the canonical snapshot's
+/// `native` value, which keeps provider fields isolated. A provider unit adds a row for each
+/// billed unit its usage reports.
 const DIMENSIONS: &[(&str, &[&str], &str, Unit)] = &[
     (
         "chat",

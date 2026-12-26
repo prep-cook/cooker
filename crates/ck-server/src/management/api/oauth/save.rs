@@ -51,7 +51,7 @@ impl std::fmt::Display for LoginRejected {
 }
 impl std::error::Error for LoginRejected {}
 
-// ponytail: legacy writers expose strings, not typed effects. Keep opaque
+// ponytail: the writers expose strings, not typed effects. Keep opaque
 // failures retryable; migrate this boundary when adding another validation code.
 pub(crate) fn login_render_error(error: String) -> anyhow::Error {
     if error.starts_with("auth filestore: invalid metadata weight:")
@@ -79,7 +79,7 @@ type Destinations = Arc<Mutex<BTreeMap<String, [u8; 32]>>>;
 type LoginRenderer = dyn Fn(&crate::store::config_store::State) -> anyhow::Result<Documents> + Send + Sync;
 
 /// The returned provider value stays captured here until complete bytes reach the
-/// pending candidate. Cache repair and legacy merge failures can then be retried
+/// pending candidate. Cache repair and merge failures can then be retried
 /// without exchanging another grant.
 pub(crate) struct HeldLogin {
     backend: std::sync::Weak<crate::store::credential_store::CredentialDb>,

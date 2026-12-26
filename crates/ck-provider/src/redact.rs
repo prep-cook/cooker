@@ -1,9 +1,9 @@
 //! URLs in error and log text. A configured URL can carry credentials in its userinfo
 //! (`https://user:key@host`), its query (`?key=`) or its fragment. [`url`] renders a
 //! URL the caller names with only its scheme, host, port and path, every query value and
-//! a fragment masked (owner ruling). Free text ([`bytes`], [`Pieces`]) is
+//! a fragment masked. Free text ([`bytes`], [`Pieces`]) is
 //! redacted word by word: a word that may hold a credential prints as [`UNPRINTABLE`]
-//! whole (owner ruling, 2026-11-16).
+//! whole.
 
 use std::borrow::Cow;
 
@@ -71,10 +71,10 @@ pub fn urls_in(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// `text` (any bytes) redacted word by word, for errors, captures and logs (owner ruling,
-/// 2026-11-16). A word is the bytes between whitespace and `"`; a byte after
-/// a `\` belongs to the word, so an escaped quote (`\"`) never ends one. A word prints
-/// as [`UNPRINTABLE`] whole when it holds `://`, an `@`, a `?` or a `#`, a `//` at its
+/// `text` (any bytes) redacted word by word, for errors, captures and logs. A word is the
+/// bytes between whitespace and `"`; a byte after a `\` belongs to the word, so an escaped
+/// quote (`\"`) never ends one. A word prints as [`UNPRINTABLE`]
+/// whole when it holds `://`, an `@`, a `?` or a `#`, a `//` at its
 /// start or after punctuation (`//user:key`), or a scheme (a letter, then letters,
 /// digits, `+`, `-` or `.`) and `:` with a byte after them (`https:key`,
 /// `example.com:443`), and when it is longer than 1 MiB. The value it belongs to may go

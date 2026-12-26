@@ -1,4 +1,4 @@
-//! The items of `gemini_chat_request` the Antigravity pairs reach (owner ruling 68-70: Antigravity keeps
+//! The items of `gemini_chat_request` the Antigravity pairs reach (Antigravity keeps
 //! its pair conversions as adapter internals).
 
 use crate::json::{self as gj, Res};

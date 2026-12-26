@@ -1,4 +1,4 @@
-//! Old-generation usage export, stored Responses, stream-log and media behaviours, asserted
+//! Usage export, stored Responses, stream-log and media behaviours, asserted
 //! through the shipped listener.
 
 use std::time::Duration;

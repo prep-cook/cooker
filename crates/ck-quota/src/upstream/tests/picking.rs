@@ -42,7 +42,7 @@ fn smooth_weights_keep_signed_credits_across_temporary_exclusions() {
     assert_eq!(s.pick(&tag(&[&b, &c]), &selection("m"), &p, now).unwrap().id, "b");
     assert_eq!(s.pick(&tag(&[&a, &b, &c]), &selection("m"), &p, now).unwrap().id, "a");
     assert_eq!(s.pick(&tag(&[&a, &b, &c]), &selection("m"), &p, now).unwrap().id, "c");
-    // The weight parsing and `admits` half moved to ck-provider candidate tests
+    // The weight parsing and `admits` half is tested with the ck-provider candidates
     // (`weight_parsing_and_admission_match_baseline`).
 }
 

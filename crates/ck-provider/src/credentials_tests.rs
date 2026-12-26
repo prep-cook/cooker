@@ -96,7 +96,7 @@ fn every_key_is_a_credential_in_go_order() {
 }
 
 /// The provider name lowercases with Go's Unicode tables (`go_lower`), not with
-/// Rust's lowercase (owner 2026-11-19).
+/// Rust's lowercase.
 #[test]
 fn provider_names_lowercase_like_go() {
     let got =

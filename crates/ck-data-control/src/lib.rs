@@ -277,8 +277,7 @@ impl DataControl {
         self.view.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Installs a published configuration (old `install_config_and_policy`'s config swap and
-    /// `publish_policy`): the key map is rebuilt
+    /// Installs a published configuration: the key map is rebuilt
     /// from its client keys, the ledger takes their limits, and the selector and upstream state take its `routing` as the
     /// installed one. Requests already running keep the view they took, select and record
     /// their results under that view's `routing`, and keep their admission.
@@ -352,7 +351,7 @@ impl DataControl {
         }
     }
 
-    /// Old `next_pool_offset`: the rotation of an alias pool, once per selection.
+    /// The rotation of an alias pool, once per selection.
     pub fn next_pool_offset(&self, key: &str, size: usize) -> usize {
         if size <= 1 || key.trim().is_empty() {
             return 0;

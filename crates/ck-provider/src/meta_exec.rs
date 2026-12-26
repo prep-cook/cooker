@@ -4,12 +4,12 @@
 //!
 //! Request controls follow Meta policy, not Codex defaults. Upstream events pass through
 //! the Codex event layer with Meta's failure and completion rules. Credential enrichment,
-//! inline mint, headers and transport remain shared with the old path.
+//! inline mint, headers and transport are shared with the `execute` path.
 //!
 //! Codex's freeform `apply_patch` tool goes upstream as the JSON function Meta takes, and the
-//! apply_patch bridge in the event layer turns the calls back into the custom tool. Only a
-//! Responses client's request takes this path; any other client's keeps the old route, whose
-//! request translation prefers a Chat client's ordinary `apply_patch` function.
+//! apply_patch bridge in the event layer turns the calls back into the custom tool,
+//! for a Responses and for a Chat client. Where a Chat client also declares an ordinary function of
+//! that name, the function wins.
 
 use crate::codec::document::Document;
 use crate::codec::responses::request::Egress;
@@ -190,7 +190,7 @@ fn shape(
         text_parts(&mut body);
     }
     if source == Format::OpenAI {
-        // The old Chat upload opted out of strict schemas when the client omitted it.
+        // A Chat client that omits `strict` opts out of strict schemas.
         let non_strict: Vec<_> = gj::get(&body, "tools")
             .array()
             .iter()
@@ -263,7 +263,7 @@ fn think(model: &str, caps: Option<&ModelCaps>, upload: Vec<u8>) -> Result<Vec<u
     apply_request_thinking(&request, upload).map_err(|e| ExecError::local(e.status(), FailureScope::Request, e.message))
 }
 
-/// The old path's content parts (its request translators): every message item's string content
+/// Content parts as the request translators write them: every message item's string content
 /// becomes one text part, `output_text` for the assistant and `input_text` otherwise. The body
 /// grows once and its bytes move back to front; only the contents' offsets are collected.
 fn text_parts(body: &mut Vec<u8>) {
@@ -314,7 +314,7 @@ fn string_content(item: &[u8]) -> Option<(&[u8], bool)> {
     let (mut kind, mut role, mut content) = (None, None, None);
     gj::object_members(item, |key, escaped, value| {
         let key: std::borrow::Cow<'_, [u8]> = if escaped { gj::unescape(key).into() } else { key.into() };
-        // The first of duplicate members wins, as the old path's reads.
+        // The first of duplicate members wins.
         let slot = match &*key {
             b"type" => &mut kind,
             b"role" => &mut role,

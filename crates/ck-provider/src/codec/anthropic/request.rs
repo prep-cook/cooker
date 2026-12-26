@@ -12,7 +12,7 @@ pub(super) mod thinking;
 #[derive(Clone, Default)]
 pub struct AnthropicCapability {
     /// `max_tokens` for a generation request without one: the per-model setting, else the
-    /// model's output maximum (owner ruling 2026-11-15). `None` refuses such a request with
+    /// model's output maximum. `None` refuses such a request with
     /// [`Error::MaxTokensRequired`].
     pub default_max_tokens: Option<u64>,
     /// Thinking support of the upstream model, not the client alias.

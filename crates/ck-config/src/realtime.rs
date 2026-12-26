@@ -1,5 +1,5 @@
-//! `realtime.*`: liveness and limits of realtime client sockets (Settled 58,
-//! `REQUIREMENTS.md`, "Deploy-only realtime settings"). Read once at startup.
+//! `realtime.*`: liveness and limits of realtime client sockets (`REQUIREMENTS.md`,
+//! "Deploy-only realtime settings"). Read once at startup.
 
 use std::time::Duration;
 

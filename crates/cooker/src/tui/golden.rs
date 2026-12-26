@@ -237,7 +237,7 @@ fn tabs_render_like_go() {
                     .replace("[c] Copy", "[c] Reveal & Copy")
                     .replace("[c] 复制", "[c] 显示并复制");
             }
-            // Resource reads no longer disclose any prefix or suffix of key material.
+            // Resource reads disclose no prefix or suffix of key material.
             let mut raw_keys = strings(&case["input"]["keys"]);
             for (_, family) in keys::PROVIDERS {
                 for entry in objects(&case["input"][format!("{family}-api-key")]) {

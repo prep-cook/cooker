@@ -513,7 +513,7 @@ const NATIVE: &str = r#"{"id":"resp_upstream_private","object":"response","creat
 const RESPONSES_PATH: &str = "/v1/responses";
 const CHAT_PATH: &str = "/v1/chat/completions";
 
-// Events follow the baseline Responses ingress fixture shape, with one canonical usage report.
+// Events follow the Responses ingress fixture shape, with one canonical usage report.
 fn native_sse() -> Reply {
     let completed: Value = serde_json::from_str(NATIVE).unwrap();
     use serde_json::json;

@@ -1,9 +1,9 @@
-//! Recorded Go replay sequences and old-route wire parity.
+//! Recorded Go replay sequences and wire parity with the `execute` path.
 
 use super::*;
 
-/// The old route's normalizers still shape a replayed request (sampling, thinking history): the
-/// contract path sends it upstream exactly as the old arm did.
+/// The `execute` path's normalizers shape a replayed request too (sampling, thinking history): the
+/// contract path sends it upstream exactly as they do.
 #[tokio::test]
 async fn a_replayed_request_reaches_the_upstream_as_the_old_route_sent_it() {
     let body = json!({"model": "m", "max_tokens": 64, "temperature": 0.5, "top_p": 0.9, "messages": [
@@ -169,7 +169,7 @@ fn replay_exchange<'a>(scenario: &'a Value, root: &std::path::Path) -> (Exchange
         })
         .collect();
     exchange.caller.principal = scenario["client_key"].as_str().unwrap().into();
-    // The server's session facts (old `enrich`).
+    // The server's session facts.
     {
         use ck_provider::session::{self as shared, Meta};
         let scope = shared::caller_scope(&exchange.caller.principal);

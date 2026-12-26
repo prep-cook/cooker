@@ -232,7 +232,7 @@ impl CredentialDb {
             .collect()
     }
 
-    /// Synthesizes all canonical documents through the same parser as legacy file scans.
+    /// Synthesizes all canonical documents through the same parser as file scans.
     pub fn scan(&self, config: &ck_config::Config) -> anyhow::Result<ck_provider::credentials::AuthScan> {
         Ok(ck_provider::credentials::scan_documents(config, self.documents()?))
     }

@@ -1,9 +1,9 @@
-//! The old route, which only Kimi's delegation still takes.
+//! The `execute` path, which only Kimi's delegation takes.
 
 use super::*;
 
 impl ClaudeExecutor {
-    /// The old route, which only Kimi's delegation still takes: every Claude request runs on the
+    /// The `execute` path, which only Kimi's delegation takes: every Claude request runs on the
     /// contract path (`claude/execute.rs`). Everything only it reaches goes with it: `run`,
     /// `generate_with`, `count_tokens`, the `translate` module, `crate::xlate::pair` and the
     /// `UsageSink::response_*` calls.
@@ -47,9 +47,8 @@ impl ClaudeExecutor {
                 || crate::antigravity_compaction::has_trigger(&req.body)
                 || crate::antigravity_compaction::has_trigger(&req.original_body)
             {
-                // Messages has no native compaction, and the gateway writes no summary in its
-                // place (owner question 7): refused before any upstream call, as the
-                // contract's fence refuses it.
+                // This path does not compact, and the gateway writes no summary in its place:
+                // refused before any upstream call.
                 req.usage.discard();
                 return Err(ExecError::local(400, FailureScope::Request, execute::NO_COMPACT));
             }

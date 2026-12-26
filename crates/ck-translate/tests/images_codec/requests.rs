@@ -122,7 +122,7 @@ fn native_and_reference_cases(edit: &Value) -> Vec<EncodingCase> {
 fn geometry_and_nullable_cases() -> Vec<EncodingCase> {
     vec![
         // xAI: `stream` only selects the client's delivery, `user` is a documented xAI member; a
-        // generation names its format, ratio and resolution as the old path did.
+        // generation names its format, ratio and resolution.
         (
             Mode::Generate,
             json!({"model":"grok-imagine-image","prompt":"a cat","stream":true,"user":"u"}),

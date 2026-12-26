@@ -1,4 +1,4 @@
-//! Old-generation usage export behaviours, asserted through the shipped listener: one mock
+//! Usage export behaviours, asserted through the shipped listener: one mock
 //! upstream answer, one client request, then the record the management usage queue returns.
 
 use std::time::Duration;
@@ -401,8 +401,8 @@ fn gemini_tool_use_prompt_and_tier_reach_the_record() {
     ]);
 }
 
-/// The privileged record keeps the facts of the request and the response that the old
-/// generation exported beside the token counts.
+/// The privileged record keeps the facts of the request and the response that are exported
+/// beside the token counts.
 #[test]
 fn record_keeps_request_and_response_facts() {
     let mock = Mock::start(vec![Reply::Sse {

@@ -485,7 +485,7 @@ async fn compact_is_refused_on_both_routes() {
     }
 }
 
-/// Grep gate: the converted file calls neither the old pair registry nor the usage sink.
+/// Grep gate: the converted file calls neither the pair registry nor the usage sink.
 #[test]
 fn the_executor_uses_no_old_translation() {
     let source = include_str!("../../ck-provider/src/vertex_exec.rs");

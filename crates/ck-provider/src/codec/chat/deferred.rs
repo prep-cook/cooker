@@ -101,7 +101,7 @@ impl Ingress {
             false
         };
         self.start_response(owner, doc, &job)?;
-        // The old endpoint returned the provider's entity byte for byte, even after a poll
+        // The endpoint returns the provider's entity byte for byte, even after a poll
         // already charged the job. The media lifetime carries those bytes independently of usage.
         let scope = Scope {
             media_id: Some(LocalId::new("m0")?),

@@ -84,7 +84,7 @@ impl ConfigStore {
     }
 
     pub(crate) fn hold_login(&self, grant: crate::management::api::HeldLogin) {
-        // Before the legacy renderer identifies its exact filename, withhold the
+        // Before the renderer identifies its exact filename, withhold the
         // provider's existing sources. Failure to create a render workspace must
         // not permit dispatch of a token this returned login may have invalidated.
         let pending = self.writer.lock().unwrap_or_else(PoisonError::into_inner);

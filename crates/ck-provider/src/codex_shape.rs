@@ -1,4 +1,4 @@
-//! The Codex body rules shared by the old execution path and the executor (`codex_exec`),
+//! The Codex body rules shared by the `execute` path and the executor (`codex_exec`),
 //! over an [`Inbound`] view of the request, and the session identities they key on: the
 //! prompt cache key and the reasoning replay's session and owner.
 
@@ -18,7 +18,7 @@ use crate::codex_request::{
     sanitize_reasoning, siwc_body,
 };
 
-/// What the Codex body rules read besides the body they shape. The old execution path takes
+/// What the Codex body rules read besides the body they shape. The `execute` path takes
 /// it from an `ExecRequest`; the executor (`codex_exec`) from its attempt and request handle,
 /// with the facts of its own encoded upload, since no executor reads client body bytes.
 pub(crate) struct Inbound<'a> {
@@ -99,7 +99,7 @@ impl<'a> Inbound<'a> {
     }
 }
 
-/// The client-side body the checks read: the body itself on the old path; on the
+/// The client-side body the checks read: the body itself on the `execute` path; on the
 /// executor's, the facts taken from its upload, whose buffer the shaping then takes.
 #[derive(Clone, Copy)]
 pub(crate) enum ClientBody<'a> {

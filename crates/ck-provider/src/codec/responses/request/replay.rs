@@ -32,14 +32,14 @@ pub(super) enum Provenance {
     /// No encrypted part, or one no producer tagged in a form any destination may read.
     None,
     /// A producer tag: history the server stored and `codec::provenance::admit` admitted for
-    /// this attempt's account (Settled 73).
+    /// this attempt's account.
     Producer,
     /// No producer tag, and a form only the Antigravity steps read.
     AntigravityForm,
 }
 
 /// The provenance of `message`'s encrypted parts. A client replaying an item itself sends no
-/// tag (the owner cut the signed envelope on 2026-11-15).
+/// tag, and there is no signed envelope to carry one.
 pub(super) fn provenance(doc: &Document, message: usize, content: usize, replay: &mut Replay) -> Result<Provenance> {
     if !matches!(doc.node(content)?.value, Value::Array) {
         return Ok(Provenance::None);

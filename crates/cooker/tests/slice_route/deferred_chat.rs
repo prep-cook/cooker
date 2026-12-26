@@ -216,7 +216,7 @@ fn deferred_chat_http_shares_body_and_quota_admission() {
     ]);
     let other = Mock::start(vec![]);
     let mut service = start_with_balance(&xai, &other, 5);
-    // Plain valid JSON with Content-Encoding would use the baseline JSON fallback.
+    // Plain valid JSON with Content-Encoding would use the JSON fallback.
     let invalid = || {
         http::post_to(
             service.port,

@@ -1,4 +1,4 @@
-# Items over the caps when the gate was adopted (tools/check-rust-size.py).
+# Items over the caps that are allowed (tools/check-rust-size.py).
 fn crates/ck-config/src/binary.rs::Walk::node 157
 fn crates/ck-config/src/binary/events.rs::events_with 152
 fn crates/ck-config/src/yaml/tests.rs::plain_timestamps_read_as_in_go 111
@@ -223,7 +223,7 @@ fn crates/cooker/src/tui/dashboard.rs::Dashboard::render 123
 fn crates/cooker/src/tui/golden.rs::tabs_render_like_go 97
 fn crates/cooker/src/tui/keys.rs::KeysTab::key 116
 
-# Realtime: sizes when the code was taken over.
+# Realtime.
 file crates/ck-server/src/realtime/api/dialer.rs 825
 file crates/ck-server/src/realtime/api/media_tests.rs 1048
 file crates/ck-server/src/realtime/api/tunnel_tests.rs 687

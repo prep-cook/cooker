@@ -50,7 +50,7 @@ fn convert(model: &str, raw: &[u8], stream: bool) -> Result<Vec<u8>, Error> {
         copy_generation_config(&mut out, &config, model);
     }
     // Without a client limit the body carries none: the executor fills the configured or
-    // registered one, never a guess (owner ruling).
+    // registered one, never a guess.
     if !config.get("maxOutputTokens").exists() {
         gj::delete(&mut out, "max_tokens");
     }

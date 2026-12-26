@@ -27,7 +27,7 @@ pub(crate) async fn chat_completions(
     response
 }
 
-/// Baseline speech aliases share admission and delivery; keep their actual route in telemetry.
+/// Speech aliases share admission and delivery; keep their actual route in telemetry.
 pub(crate) async fn speech(
     State(rt): State<Arc<Runtime>>,
     Extension(caller): Extension<Caller>,

@@ -61,8 +61,7 @@ fn namespace_and_session_hashes_match_baseline() {
     assert_eq!(last_window(&fps), fps);
 }
 
-/// Old `Request::new` returned `None` for an anonymous caller or unusable turns;
-/// `from_parts` keeps both refusals.
+/// `from_parts` refuses an anonymous caller and unusable turns.
 #[test]
 fn from_parts_refuses_what_the_old_constructor_refused() {
     assert!(Request::from_parts(String::new(), prepared(&[0xfa], 1)).is_none());
@@ -234,7 +233,7 @@ mod matcher {
             let Some((m, test)) = matchers.get_mut(id) else {
                 continue;
             };
-            // These edit groups behind the public API (ported below through it). The
+            // These edit groups behind the public API (driven below through it). The
             // recorder leaves TestMerklePrefixMatcherConcurrentAccess out: its goroutines race.
             if [
                 "TestMerklePrefixMatcher_LookupSession_ConflictingTrajectories",

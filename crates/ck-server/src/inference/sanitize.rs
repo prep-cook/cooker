@@ -119,7 +119,7 @@ fn no_truncate(s: &str) -> String {
     if s.is_empty() {
         return String::new();
     }
-    // Every URL drops its userinfo and query values first (owner ruling).
+    // Every URL drops its userinfo and query values first.
     let s = ck_provider::redact::urls_in(s);
     let mut s = SCHEME_AUTH.replace_all(&s, "${1}[REDACTED_AUTH]@").into_owned();
     s = QUERY_PARAM.replace_all(&s, "${1}[REDACTED]").into_owned();
@@ -229,7 +229,7 @@ mod tests {
         for (input, expected) in cases {
             let got = super::summary(&input);
             // A word that may hold a credential prints as the placeholder before Go's
-            // rules run (owner ruling), so those inputs no longer match Go.
+            // rules run, so those inputs do not match Go.
             if ck_provider::redact::urls_in(&input) == input {
                 assert_eq!(got, expected, "input: {input:?}");
             } else {

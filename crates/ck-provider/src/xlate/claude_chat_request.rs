@@ -101,7 +101,7 @@ fn convert(model: &str, raw: &[u8], stream: bool, preserve_thinking: bool) -> Re
     thinking_config(&mut out, &root, model);
     gj::set_str(&mut out, "model", model);
     // Go's firstExisting: a JSON null does not count. Without a client limit the body carries
-    // none: the executor fills the configured or registered one, never a guess (owner ruling).
+    // none: the executor fills the configured or registered one, never a guess.
     let max_tokens = [root.get("max_tokens"), root.get("max_completion_tokens")]
         .into_iter()
         .find(|r| r.exists() && r.kind != Kind::Null);

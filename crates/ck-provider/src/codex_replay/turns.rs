@@ -209,7 +209,7 @@ fn keep_call(call: &Res<'_>, calls: &mut HashSet<String>, outputs: &HashSet<Stri
     true
 }
 
-/// `filterCodexReasoningReplayItemsForInput` for unmarked (legacy) entries.
+/// `filterCodexReasoningReplayItemsForInput` for unmarked entries.
 fn filter_items_for_input(inputs: &[Res<'_>], items: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let has_reasoning = inputs.iter().any(|item| {
         let encrypted = item.get("encrypted_content");

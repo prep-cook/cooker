@@ -1,4 +1,4 @@
-//! Request policy between Chat and Anthropic: owner rulings of 2026-11-15 and related fixes.
+//! Request policy between Chat and Anthropic.
 use crate::codec::event::Direction;
 use crate::{Mapped, Operation, RequestEgress, RequestIngress, Value, anthropic, bytes, codec, identity, json};
 use ck_provider::codec::anthropic::request::AnthropicCapability;

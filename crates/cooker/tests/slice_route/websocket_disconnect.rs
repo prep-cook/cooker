@@ -405,7 +405,7 @@ async fn a_gemini_turn_settles_when_its_client_left_before_the_answer() {
     left_before_the_answer("gemini", "gemini-2.5-flash", &[GEMINI]).await;
 }
 
-/// A control: the turn was never sent before the drain existed either.
+/// A control for the drain: a turn left before its socket is open is never sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_left_while_its_socket_is_dialed_is_never_sent() {
     let script = Script {

@@ -1,4 +1,4 @@
-//! The items of `gemini_responses_response` the Antigravity pairs reach (owner ruling 68-70: Antigravity keeps
+//! The items of `gemini_responses_response` the Antigravity pairs reach (Antigravity keeps
 //! its pair conversions as adapter internals).
 
 use crate::gostr::GoStr;
@@ -325,7 +325,7 @@ pub fn go_stream(ctx: &ResponseCtx<'_>) -> Box<dyn GoStream> {
 }
 
 /// The `encrypted_content` carrying an upstream thought signature. A Claude model's signature
-/// reaches the client as the upstream sent it (Settled 68), so the client can return it
+/// reaches the client as the upstream sent it, so the client can return it
 /// unchanged; CLIProxyAPI's carrier would make the next turn drop it. Other models keep the
 /// carrier.
 fn encrypted_content(model: &str, signature: &[u8], direction: &str, target: &str) -> Vec<u8> {
@@ -336,7 +336,7 @@ fn encrypted_content(model: &str, signature: &[u8], direction: &str, target: &st
 }
 
 /// An upstream thought signature, or empty when it is blank. A Claude model's keeps the bytes
-/// the upstream sent (Settled 68); CLIProxyAPI trims every signature.
+/// the upstream sent; CLIProxyAPI trims every signature.
 fn upstream_signature(model: &str, raw: &[u8]) -> Vec<u8> {
     let trimmed = trim_space(raw);
     if trimmed.is_empty() || provider_from_model_name(model) != Provider::Claude {

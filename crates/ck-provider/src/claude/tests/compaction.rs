@@ -75,9 +75,9 @@ fn compaction_input(items: &str) -> String {
 const COMPACTION_USER: &str =
     r#"{"type":"message","role":"user","content":[{"type":"input_text","text":"Check the build next."}]}"#;
 
-/// Messages has no native compaction, so a compaction trigger or `responses/compact` is
-/// refused with 400 before any upstream call or usage report, streamed or not; the gateway
-/// writes no summary in its place (owner question 7).
+/// The `execute` path does not compact: a compaction trigger or `responses/compact` is refused
+/// with 400 before any upstream call or usage report, streamed or not; the gateway writes no
+/// summary in its place.
 #[tokio::test]
 async fn responses_compaction_is_refused() {
     let with_trigger = compaction_input(&format!(r#"{COMPACTION_USER},{{"type":"compaction_trigger"}}"#));

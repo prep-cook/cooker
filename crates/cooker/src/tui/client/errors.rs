@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::Client;
 
 impl Client {
-    /// Go's `HTTP <code>: <body>`, with every URL in the body redacted (owner ruling):
+    /// Go's `HTTP <code>: <body>`, with every URL in the body redacted:
     /// the body is an upstream error the TUI displays. An `/admin` error shows its detail.
     pub(super) fn http_error(&self, code: u16, data: &[u8]) -> String {
         let answer: Option<Value> = serde_json::from_slice(data).ok();

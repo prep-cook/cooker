@@ -1,4 +1,4 @@
-//! Helpers for the Kimi executor tests: the Go fixtures of the old path, the client fence for
+//! Helpers for the Kimi executor tests: the Go fixtures, the client fence for
 //! each protocol, the pipeline run against a local upstream, and client egress.
 
 use ck_config::Config;
@@ -317,7 +317,7 @@ const MASKED: [&str; 5] = [
     "user-agent",
 ];
 
-/// Asserts the request Go's old path sent: target, header names and values in order (the
+/// Asserts the request Go sent: target, header names and values in order (the
 /// masked ones by name only), and a JSON-equal body.
 pub fn assert_same_request(name: &str, go: &Value, ours: &Captured) {
     assert_eq!(ours.method, go["method"].as_str().unwrap(), "{name}: method");
@@ -348,7 +348,7 @@ pub fn assert_same_request(name: &str, go: &Value, ours: &Captured) {
     assert_eq!(body, go_body, "{name}: body");
 }
 
-/// The request the old path sends for `body` from a `source` client on `exchange`'s
+/// The request the `execute` path sends for `body` from a `source` client on `exchange`'s
 /// credential, config and model, at `upstream`.
 pub async fn old_upload(upstream: &StreamUpstream, exchange: &Exchange, source: &str, body: &[u8]) -> Captured {
     old_upload_resolved(upstream, exchange, source, body, None).await

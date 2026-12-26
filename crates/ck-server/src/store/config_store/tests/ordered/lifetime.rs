@@ -45,7 +45,7 @@ fn last_management_pin_outlives_admission_and_joins_same_owner_cooldown() {
         let (at_hook, hook_entered) = mpsc::channel();
         let (dropped, drop_done) = mpsc::channel();
         let _hold = installation_effects::once(&f.db.auth_dir(), Stage::RuntimeDerivedTail, move || {
-            // The combined publication now starts the writer after reconciliation.
+            // The combined publication starts the writer after reconciliation.
             receive(&waiting); // The save needs this command's database owner.
             at_hook.send(()).unwrap();
             receive(&drop_done);

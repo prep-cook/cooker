@@ -1,4 +1,4 @@
-//! A configuration that held a secret in a plain text before such text was refused.
+//! A configuration that holds a secret in a plain text, which writes refuse.
 use super::*;
 
 /// Made-up values, assembled so that no source file holds one.

@@ -1,6 +1,6 @@
 //! The Antigravity executor over the internal stream.
 //!
-//! Antigravity keeps CLIProxyAPI's behaviour (owner rulings):
+//! Antigravity keeps CLIProxyAPI's behaviour:
 //! its translators send signed Claude thinking back and cache the signatures, its reasoning
 //! replay ledger is keyed by model and client session, and compact is answered from a local
 //! summary. An attempt therefore re-fences the client view against the client's own protocol

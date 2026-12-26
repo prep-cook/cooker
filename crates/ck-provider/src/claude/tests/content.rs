@@ -386,7 +386,7 @@ async fn fallback_billing_matches_before_cleanup() {
         &cfg,
         Default::default(),
     );
-    // The old order read the first text before cleanup. Only cch depends on the final bytes.
+    // Billing reads the first text before cleanup. Only cch depends on the final bytes.
     let old = ctx.fallback_billing(
         &req.headers,
         body,

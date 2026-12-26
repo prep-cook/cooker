@@ -354,7 +354,7 @@ fn an_unchanged_body_is_handed_back() {
 }
 
 fn replay_all(lines: impl Iterator<Item = String>, suite: &str) -> std::collections::BTreeMap<String, usize> {
-    // The 2026-11-15 owner ruling replaces these Go effort outcomes, not their inputs.
+    // Level snapping replaces these Go effort outcomes, not their inputs.
     let snapping: Value = serde_json::from_str(include_str!("../../tests/fixtures/thinking_level_snap.json")).unwrap();
     let mut ran = std::collections::BTreeMap::<String, usize>::new();
     let mut failures = Vec::new();

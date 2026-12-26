@@ -117,7 +117,7 @@ async fn sent_signatures(source: &str, payload: &Value) -> Vec<String> {
     strings(&body, &["thoughtSignature"])
 }
 
-/// Ruling 68: signed thinking goes back upstream exactly as the client holds it, byte for byte,
+/// Signed thinking goes back upstream exactly as the client holds it, byte for byte,
 /// on every client protocol that carries it (Chat carries none); CLIProxyAPI would wrap the
 /// single-layer form. Only CLIProxyAPI's legacy `<group>#` prefix comes off. Thinking without a
 /// Claude signature is dropped, as CLIProxyAPI and OmniRoute both drop it, and no cached
@@ -165,7 +165,7 @@ async fn signed_thinking_goes_upstream_as_the_client_holds_it() {
     }
 }
 
-/// Ruling 68: the client receives a Claude model's thinking and tool-call signatures as the
+/// The client receives a Claude model's thinking and tool-call signatures as the
 /// upstream sent them, buffered or streamed, and a later turn that drops the signature does
 /// not get it back from a cache.
 #[tokio::test]
@@ -201,7 +201,7 @@ async fn upstream_signatures_reach_the_client_unchanged_and_no_cache_restores_th
     );
 }
 
-/// Ruling 68 on a Responses client: reasoning items carry the upstream's thinking and tool-call
+/// On a Responses client, reasoning items carry the upstream's thinking and tool-call
 /// signatures in `encrypted_content` as sent, buffered or streamed, so the client can return
 /// them unchanged on the next turn.
 #[tokio::test]

@@ -138,8 +138,8 @@ pub(super) fn meaning(source: &str, docs: &[Value]) -> Meaning {
     m
 }
 
-/// Historical transport fields stay exact; request policy comes from the client input
-/// (the baseline's `aistudio_expectations::frame`).
+/// Recorded transport fields stay exact; request policy comes from the client input
+/// (`aistudio_expectations::frame`).
 pub(super) fn check_frame(s: &Value, actual: &str, recorded: &str) {
     let mut actual: Value = serde_json::from_str(actual).unwrap();
     let mut recorded: Value = serde_json::from_str(recorded).unwrap();
@@ -236,7 +236,7 @@ pub(super) async fn assert_outcome(s: &Value, name: &str, outcome: Outcome) {
     });
     if s["source"] == "claude" && name.contains("malformed") {
         // The producer reports the sanitized canonical message. The Anthropic
-        // renderer recreates the legacy protocol error object.
+        // renderer recreates the protocol error object.
         let (_, body) = want_error.as_ref().unwrap();
         let error: Value = serde_json::from_str(body).unwrap();
         assert_eq!(
@@ -263,8 +263,8 @@ pub(super) async fn assert_outcome(s: &Value, name: &str, outcome: Outcome) {
     } else if let Some(error) = want_error {
         assert_eq!(outcome.error, Some(error), "{name}: error");
     } else if name == MULTI_EVENT_CHAT {
-        // The owner chose to deliver both valid events instead of reproducing the old
-        // relay-chunk truncation. Keep the original recording as the comparison oracle.
+        // Both valid events are delivered; the recording truncates at a relay chunk and stays
+        // the comparison oracle.
         assert_eq!(meaning("openai", &recorded(s)).text, "he");
         assert_eq!(outcome.error, None);
         let answer = meaning("openai", &documents(&outcome.client));

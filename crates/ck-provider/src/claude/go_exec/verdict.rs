@@ -31,7 +31,7 @@ pub(super) fn go_outcome(
             error: go_error(&recorded["error"]),
         }
     };
-    // No local tokenizer (owner decision): a count Go answered (or whose input its local counter
+    // No local tokenizer: a count Go answered (or whose input its local counter
     // rejected) without an upstream request may be the refusal of `pipeline::local_count_refused`.
     let refused = matches!(result, Err(error) if crate::pipeline::refused_local_count(error));
     if kind == "count_tokens" && offline && refused {

@@ -1,4 +1,4 @@
-//! Log lines drop URL credentials whatever field carries them (owner ruling Settled 60).
+//! Log lines drop URL credentials whatever field carries them.
 
 use super::GoFormat;
 use super::tests::SharedWriter;

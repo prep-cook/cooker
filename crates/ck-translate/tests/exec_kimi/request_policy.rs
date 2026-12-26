@@ -193,7 +193,7 @@ async fn request_nonce_is_forwarded_only_when_single_and_not_overridden() {
 }
 
 /// K3 models take `reasoning_effort` and never the K2 `thinking` object; a level outside the
-/// model's `low`/`high`/`max` list snaps to the nearest one, ties to the lower (Settled 59), on
+/// model's `low`/`high`/`max` list snaps to the nearest one, ties to the lower, on
 /// both products and in every client dialect.
 #[tokio::test]
 async fn reasoning_follows_the_model_dialect_and_snaps_to_its_levels() {
