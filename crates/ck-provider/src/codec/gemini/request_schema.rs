@@ -1,4 +1,4 @@
-use super::request_foreign::{SystemRun, following, gemini_source, omitted, omitted_part};
+use super::request_foreign::{SystemRun, following, gemini_source, has_calls, omitted, omitted_part, signed_reasoning};
 use crate::codec::{
     Error, Operation, RequestView, Result,
     client_tools::from_responses,
@@ -101,8 +101,11 @@ fn content(view: RequestView<'_>, message: usize, run: Option<usize>) -> Result<
         // its other parts only while the results stand together.
         Value::Array => {
             let (mut blocks, mut inside) = (0, false);
+            let signed = signed_reasoning(doc, message)?;
             for part in doc.children(content)? {
-                validate_part(view, part, run)?;
+                if !omitted_part(doc, part, signed)? {
+                    validate_part(view, part, run)?;
+                }
                 let result = is_result(doc, part)?;
                 blocks += usize::from(result && !inside);
                 inside = result;
@@ -129,15 +132,26 @@ fn content(view: RequestView<'_>, message: usize, run: Option<usize>) -> Result<
 /// Whether assistant `message`, next to the model turn that starts at `start`, belongs to it. A
 /// Responses client sends each call and text of one answer as its own item, which ingress wraps
 /// in its own message; Gemini states them as one turn with the results right behind it. The
-/// turn starts with a call, so it already has a part. Gemini's own turns stay as sent.
+/// turn starts with a call or signed reasoning, so it already has a part. Gemini's own turns
+/// stay as sent.
 fn continues(doc: &Document, start: usize, message: usize) -> Result<bool> {
     for m in [start, message] {
         if !super::is(doc, m, "role", "assistant")? || super::origin(doc, m, "parts")?.is_some() {
             return Ok(false);
         }
     }
-    let calls = doc.member(start, "tool_calls")?;
-    Ok(calls.map(|c| doc.node(c)).transpose()?.and_then(|c| c.first).is_some())
+    Ok(has_calls(doc, start)? || signed_reasoning(doc, start)?.is_some())
+}
+/// Whether the model turn that starts at `start` holds a call before `message`.
+pub(super) fn called(doc: &Document, start: usize, message: usize) -> Result<bool> {
+    let mut at = Some(start);
+    while let Some(m) = at.filter(|&m| m != message) {
+        if has_calls(doc, m)? {
+            return Ok(true);
+        }
+        at = next_in_turn(doc, start, m)?;
+    }
+    Ok(false)
 }
 /// The one call with `id` in the model turn starting at message `run`; none when no call or
 /// several carry it.
@@ -369,11 +383,14 @@ fn responses_parameters(doc: &Document, native: usize) -> Result<()> {
 }
 fn validate_part(view: RequestView<'_>, part: usize, run: Option<usize>) -> Result<()> {
     let doc = view.document;
-    if omitted_part(doc, part)? {
+    let kind = doc.required(part, "type")?;
+    if doc.string_is(kind, "encrypted")? {
         return Ok(());
     }
-    let kind = doc.required(part, "type")?;
-    if doc.string_is(kind, "text")? || doc.string_is(kind, "reasoning")? {
+    if ["text", "reasoning", "reasoning_summary"]
+        .iter()
+        .try_fold(false, |yes, name| Ok::<_, Error>(yes || doc.string_is(kind, name)?))?
+    {
         return super::string(doc, doc.required(part, "text")?);
     }
     if doc.string_is(kind, "tool_result")? {

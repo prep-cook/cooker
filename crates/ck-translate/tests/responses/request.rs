@@ -257,7 +257,8 @@ fn typed_tool_results_preserve_text_and_file_data() {
 
 #[test]
 fn compact_requests_replay_compaction_items_without_generation_controls() {
-    let input = json!({"model":"m","instructions":"retain facts","input":[{"id":"c","type":"compaction","encrypted_content":"exact+/=\n","vendor":null}]});
+    // Only a reasoning item's content may start with the mark of a call's signature.
+    let input = json!({"model":"m","instructions":"retain facts","input":[{"id":"c","type":"compaction","encrypted_content":"ck.signs-next-call.v1.exact+/=\n","vendor":null}]});
     let (output, _) = request(&input, Operation::Compact);
     assert_eq!(output["input"], input["input"]);
     assert_eq!(output["instructions"], "retain facts");

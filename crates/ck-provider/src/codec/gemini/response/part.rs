@@ -44,16 +44,16 @@ fn groups(doc: &Document, part: usize) -> Result<(Groups, usize)> {
     Ok((groups, count))
 }
 
-/// What a part may add to its candidate's open block: text of one thought state
-/// (`Some(Some(thought))`), or a signature alone (`Some(None)`). A part with any other member,
-/// which only its own block start can carry, takes a block of its own (`None`); so does one that
-/// says `"thought": false`.
-fn continuation(doc: &Document, part: usize) -> Result<Option<Option<bool>>> {
-    let (mut text, mut signature, mut thought) = (false, false, None);
+/// The thought state of a part that may join its candidate's open block. A part with a member
+/// that only its own block start can carry takes a block of its own (`None`), and so does one that
+/// says `"thought": false`. So does a signature without text, or with an empty answer text: in
+/// the open block it would sign text it did not come with.
+fn continuation(doc: &Document, part: usize) -> Result<Option<bool>> {
+    let (mut text, mut signature, mut thought) = (None, false, None);
     for member in doc.children(part)? {
         let name = doc.node(member)?.name.ok_or(Error::Schema)?;
         if doc.name_is(name, "text")? {
-            text = true;
+            text = Some(member);
         } else if doc.name_is(name, "thoughtSignature")? {
             signature = true;
         } else if doc.name_is(name, "thought")? {
@@ -62,11 +62,11 @@ fn continuation(doc: &Document, part: usize) -> Result<Option<Option<bool>>> {
             return Ok(None);
         }
     }
-    Ok(if text {
-        (thought != Some(false)).then_some(Some(thought.is_some()))
-    } else {
-        (signature && thought.is_none()).then_some(None)
-    })
+    let Some(text) = text.filter(|_| thought != Some(false)) else {
+        return Ok(None);
+    };
+    let alone = signature && thought.is_none() && doc.string_is(text, "")?;
+    Ok((!alone).then_some(thought.is_some()))
 }
 
 /// Whether a part holds a signature and at most says beside it whether it is a thought.
@@ -101,13 +101,13 @@ impl State {
         };
         let join = continuation(doc, part)?;
         if let Some(open) = self.choices[slot].open
-            && !join.is_some_and(|thought| thought.is_none_or(|thought| thought == open.thought))
+            && join != Some(open.thought)
         {
             self.close(owner, slot)?;
         }
         let open = self.choices[slot].open;
         // Whether the part's block may stay open for the next part.
-        let joins = join.is_some_and(|thought| thought.is_some() || open.is_some());
+        let joins = join.is_some();
         let signature = doc.member(part, "thoughtSignature")?;
         let choice = &mut self.choices[slot];
         let index = choice.index;
@@ -185,7 +185,9 @@ impl State {
         scope: Scope,
         reasoning: bool,
     ) -> Result<()> {
-        let kind = if doc.member(part, "text")?.is_some() {
+        let bare = bare_signature(doc, part)?;
+        // Without a thought, a signature alone signs the answer text.
+        let kind = if doc.member(part, "text")?.is_some() || bare && !reasoning {
             if reasoning { "thinking" } else { "text" }
         } else if doc.member(part, "functionCall")?.is_some() {
             "function"
@@ -207,7 +209,7 @@ impl State {
         let (groups, count) = groups(doc, part)?;
         let missing_index = self.missing_index(scope);
         // A call or a signature alone gives a Responses message nothing to show.
-        let call_only = kind == "function" || bare_signature(doc, part)?;
+        let call_only = kind == "function" || bare;
         self.emitter.emit(
             owner,
             Kind::BlockStart,

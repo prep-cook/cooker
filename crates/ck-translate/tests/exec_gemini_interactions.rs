@@ -23,6 +23,8 @@ use support::{Exchange, Streams, credential, fence, identity};
 mod completion;
 #[path = "exec_gemini_interactions/responses_tools.rs"]
 mod responses_tools;
+#[path = "exec_gemini_interactions/signatures.rs"]
+mod signatures;
 
 const LIMIT: u64 = 1 << 20;
 const FIXTURE: &str = include_str!("../../ck-provider/tests/fixtures/gemini_go.json");

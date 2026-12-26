@@ -1,5 +1,5 @@
 use super::request::originals;
-use super::request_foreign::{self as foreign, SystemRun, omitted, omitted_part};
+use super::request_foreign::{self as foreign, SystemRun, empty, has_calls, omitted, omitted_part};
 use crate::codec::{
     Error, RequestView, Result,
     client_tools::ClientTools,
@@ -64,12 +64,12 @@ fn contents(view: RequestView<'_>, tools: &ClientTools, e: &mut Encoder<'_, '_>)
     // waiting for the results it stands before.
     let (mut run, mut results, mut open) = (None, false, false);
     let (mut leading, mut pending) = (true, None);
-    // The signature a replayed reasoning item holds for the model part after it.
+    // The signature a replayed reasoning item holds for the call after it.
     let mut carried = None;
     let mut system_run = SystemRun::default();
     for message in doc.children(messages)? {
         if omitted(doc, message)? {
-            carried = foreign::carried_signature(doc, message)?.or(carried);
+            carried = foreign::reasoning_signature(doc, message)?.or(carried);
             continue;
         }
         leading &= super::request_schema::system(doc, message)?;
@@ -81,13 +81,8 @@ fn contents(view: RequestView<'_>, tools: &ClientTools, e: &mut Encoder<'_, '_>)
             continue;
         }
         let tool = super::is(doc, message, "role", "tool")?;
-        let model = super::is(doc, message, "role", "assistant")?;
-        // An empty message in an open turn is left out, so the signature waits for the next one.
-        let signature = if open && empty(doc, message)? {
-            None
-        } else {
-            carried.take().filter(|_| model)
-        };
+        // An empty message may stand between the two.
+        let signature = if has_calls(doc, message)? { carried.take() } else { None };
         if results && !tool {
             e.bytes(b"]}")?;
             write_deferred(view, pending.take(), Some(message), tools, e)?;
@@ -268,7 +263,7 @@ fn comma(first: &mut bool, e: &mut Encoder<'_, '_>) -> Result<()> {
 }
 /// Writes a content turn, or with `joined` adds the parts to the open one; `previous` is the
 /// first message of the open turn, or else of the model turn its tool results answer, and
-/// `signature` a replayed one for the first part. Returns whether the next message joins this
+/// `signature` a replayed one for the first call. Returns whether the next message joins this
 /// turn.
 fn write_message(
     view: RequestView<'_>,
@@ -297,33 +292,7 @@ fn write_message(
     e.bytes(b"}")?;
     Ok(false)
 }
-/// Whether `message` has no call and no content but empty text.
-fn empty(doc: &Document, message: usize) -> Result<bool> {
-    let calls = doc.member(message, "tool_calls")?;
-    if calls
-        .map(|c| doc.node(c))
-        .transpose()?
-        .is_some_and(|c| c.first.is_some())
-    {
-        return Ok(false);
-    }
-    let Some(content) = doc.member(message, "content")? else {
-        return Ok(true);
-    };
-    if !matches!(doc.node(content)?.value, Value::Array) {
-        return Ok(doc.chars(content)?.next_scalar()?.is_none());
-    }
-    for part in doc.children(content)? {
-        if omitted_part(doc, part)? {
-            continue;
-        }
-        if !super::is(doc, part, "type", "text")? || doc.chars(doc.required(part, "text")?)?.next_scalar()?.is_some() {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-/// Writes a message's parts into the open turn; `carried` signs the first of them.
+/// Writes a message's parts into the open turn; `carried` signs its first call.
 fn write_parts(
     view: RequestView<'_>,
     message: usize,
@@ -334,9 +303,11 @@ fn write_parts(
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
     let doc = view.document;
-    // A message that joins an open turn follows that turn's calls, so only one that opens a turn
-    // holds its first call.
-    let mut opens = *first;
+    // Whether the next call is the first of its turn; a message without one need not ask.
+    let mut opens = match previous.filter(|_| !*first) {
+        Some(start) if has_calls(doc, message)? => !super::request_schema::called(doc, start, message)?,
+        _ => true,
+    };
     // A null content beside tool calls carries no text.
     let content = match doc.member(message, "content")? {
         Some(n) if matches!(doc.node(n)?.value, Value::Null) => None,
@@ -354,7 +325,8 @@ fn write_parts(
             write_part(view, part, Some(entry), None, false, tools, e)?;
         }
     }
-    let own = foreign::message_signature(doc, message)?;
+    let reasoning = foreign::signed_reasoning(doc, message)?;
+    let signed = reasoning.or(foreign::message_signature(doc, message)?);
     if let Some(content) = content {
         if matches!(doc.node(content)?.value, Value::Array) {
             // A block of results is written at its first part, ordered by call.
@@ -363,26 +335,21 @@ fn write_parts(
                 let result = super::request_schema::is_result(doc, part)?;
                 let written = result && block;
                 block = result;
-                if written || super::origin(doc, part, "part")?.is_some() || omitted_part(doc, part)? {
+                if written || super::origin(doc, part, "part")?.is_some() || omitted_part(doc, part, reasoning)? {
                     continue;
                 }
                 comma(first, e)?;
                 if result {
                     function_results(view, part, previous, tools, e)?;
                 } else {
-                    let replayed = carried.take();
-                    let own = own.and_then(|(text, signature)| (text == part).then_some(signature));
-                    write_part(view, part, None, own.or(replayed), false, tools, e)?;
+                    let replayed = signed.and_then(|(of, signature)| (of == part).then_some(signature));
+                    write_part(view, part, None, replayed, false, tools, e)?;
                 }
             }
         } else {
             comma(first, e)?;
             e.bytes(b"{\"text\":")?;
             doc.write(content, e)?;
-            if let Some(signature) = carried.take() {
-                e.bytes(b",\"thoughtSignature\":")?;
-                doc.write(signature, e)?;
-            }
             e.bytes(b"}")?;
         }
     }
@@ -434,16 +401,20 @@ fn write_part(
     e.bytes(b"{")?;
     let mut first = false;
     let call = doc.string_is(kind, "function")? || doc.string_is(kind, "custom")?;
+    let thought = doc.string_is(kind, "reasoning")? || doc.string_is(kind, "reasoning_summary")?;
     if call {
         function_call(doc, part, flag("synthetic_id")?, tools, e)?;
     } else if doc.string_is(kind, "tool_result")? {
         function_response(doc, part, flag("synthetic_id")?, e)?;
-    } else if doc.string_is(kind, "text")? || doc.string_is(kind, "reasoning")? {
+    } else if doc.string_is(kind, "encrypted")? {
+        // The part of a signature that came without a text.
+        e.bytes(b"\"text\":\"\"")?;
+    } else if thought || doc.string_is(kind, "text")? {
         first = flag("signature_only")?;
         if !first {
             e.bytes(b"\"text\":")?;
             doc.write(doc.required(part, "text")?, e)?;
-            if doc.string_is(kind, "reasoning")? {
+            if thought {
                 e.bytes(b",\"thought\":true")?;
             }
         }

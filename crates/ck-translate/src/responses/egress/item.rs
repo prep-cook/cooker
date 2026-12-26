@@ -1,3 +1,4 @@
+use super::super::opaque::{SIGNS_NEXT, SIGNS_PREVIOUS};
 use super::*;
 
 impl<F: FnMut(&'static str, u64)> Egress<F> {
@@ -64,7 +65,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
     ) -> Result<()> {
         let At { node, x, .. } = at;
         if self.pending == Some(at.item) {
-            self.signature_item(owner, at, output)?;
+            self.signature_item(owner, at, Some(SIGNS_NEXT), output)?;
         }
         let doc = &mut self.document;
         if is(doc, node, "kind", "server")? && super::super::response::Server::from_item(doc, at.item)?.is_some() {
@@ -252,6 +253,11 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
     pub(super) fn signature(&mut self, at: At) -> Result<()> {
         let At { node, item, .. } = at;
         let doc = &mut self.document;
+        // One that comes after its call was shown waits on the call's message for the block's end.
+        let item = match self.pending {
+            Some(message) if is(doc, node, "kind", "gemini")? && split_call(doc, item)? => message,
+            _ => item,
+        };
         let fragment = doc.required(node, "fragment")?;
         doc.detach(node, fragment)?;
         // A provisional null from the item's start attributes gives way to the content.
@@ -313,8 +319,8 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
         let At { x, item, index, .. } = at;
-        if self.pending == Some(item) {
-            return self.end_silent_block(owner, at, output);
+        if let Some(message) = self.silent(item)? {
+            return self.end_silent_block(owner, at, message, output);
         }
         let doc = &mut self.document;
         if let Some((part, summary, block)) = find_part(doc, item, x)? {
@@ -387,16 +393,25 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         self.emit(owner, "response.output_item.done", |e| write_lease(&payload, e), output)
     }
 
-    /// Ends a block of the unannounced message: its part showed nothing and is dropped, and a
-    /// signature the message holds moves to an item of its own.
+    /// The unannounced message a block of output item `item` belongs to, if there is one.
+    fn silent(&self, item: usize) -> Result<Option<usize>> {
+        let call = split_call(&self.document, item)?;
+        Ok(self.pending.filter(|&message| message == item || call))
+    }
+
+    /// Ends a block of the unannounced `message`: its part showed nothing and is dropped, and a
+    /// signature the message holds moves to an item of its own. It signs the call of `at` when it
+    /// waited for a call already shown.
     fn end_silent_block(
         &mut self,
         owner: &mut Writer,
         at: At,
+        message: usize,
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
-        drop_part(&mut self.document, at.item, at.x)?;
-        self.signature_item(owner, at, output)
+        let mark = (at.item != message).then_some(SIGNS_PREVIOUS);
+        drop_part(&mut self.document, message, at.x)?;
+        self.signature_item(owner, At { item: message, ..at }, mark, output)
     }
 
     /// Publishes the done event of a call's arguments or input.
@@ -423,7 +438,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             item_fields(doc, item, index, e)?;
             super::super::member(doc, item, field, e)
         })?;
-        let item_done = if doc.origin(item)?.is_some_and(|(_, carrier)| carrier == Some(CALL_ITEM)) {
+        let item_done = if split_call(doc, item)? {
             let status = doc.node(doc.required(node, "status")?)?.value;
             doc.set(item, "status", status)?;
             Some(encode::scratch(owner, |e| {
@@ -559,6 +574,11 @@ fn text_done(doc: &Document, part: usize) -> Result<Option<(&'static str, &'stat
         }
     }
     Ok(None)
+}
+
+/// Whether output item `item` is a call split out of its message.
+fn split_call(doc: &Document, item: usize) -> Result<bool> {
+    Ok(doc.origin(item)?.is_some_and(|(_, carrier)| carrier == Some(CALL_ITEM)))
 }
 
 /// Appends a function call output item for the call that `x` starts inside a message item.

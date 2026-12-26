@@ -102,12 +102,20 @@ struct Step {
     item: u64,
     tool: Option<u64>,
     custom: Option<Box<CustomInput>>,
+    signature: CallSignature,
+}
+
+/// The signature published for a call so far, which tells a repeated one.
+struct CallSignature {
+    bytes: Vec<u8>,
+    permit: ck_stream::MetadataPermit,
 }
 
 /// An upstream may send arguments before assigning a Responses tool's name.
 struct PendingCall {
     index: u64,
     id: Vec<u8>,
+    signature: Vec<u8>,
     raw: Vec<u8>,
     invalid: bool,
     permit: ck_stream::MetadataPermit,

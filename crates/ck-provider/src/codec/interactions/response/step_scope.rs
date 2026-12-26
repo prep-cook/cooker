@@ -1,13 +1,26 @@
 use super::super::tools::utf8;
-use super::{CustomInput, PROTOCOL, PendingCall, State, Step, StepKind, first_nonblank, node_bytes, tool_name};
+use super::{
+    CallSignature, CustomInput, PROTOCOL, PendingCall, State, Step, StepKind, first_nonblank, node_bytes, signature,
+    tool_name,
+};
 use crate::codec::{
     Error, Result,
     document::Document,
+    encode::Encoder,
     event::{Emitter, Kind, Scope},
     media,
 };
 use crate::xlate::{apply_patch::InputDecoder, responses_tools::Identity};
 use ck_stream::Writer;
+
+/// What a function step says of its call.
+#[derive(Clone, Copy)]
+pub(super) struct Call<'a> {
+    pub(super) doc: &'a Document,
+    pub(super) name: Option<usize>,
+    pub(super) id: Option<usize>,
+    pub(super) signature: Option<usize>,
+}
 
 impl State {
     pub(super) fn slot(&self, index: u64) -> Option<usize> {
@@ -30,14 +43,17 @@ impl State {
     }
 
     /// Opens a step: its item, its block and, for a call, the tool with its name and native id.
+    /// A call's signature goes ahead of the call: an egress that gives it an item of its own
+    /// publishes that item first. `pending` holds the id and signature that came before its name.
     pub(super) fn open(
         &mut self,
         owner: &mut Writer,
         index: u64,
         kind: StepKind,
-        call: Option<(&Document, Option<usize>, Option<usize>)>,
-        fallback_id: &[u8],
+        call: Option<Call<'_>>,
+        pending: Option<&PendingCall>,
     ) -> Result<usize> {
+        let fallback_id: &[u8] = pending.map_or(&[], |p| p.id.as_slice());
         let item = self.next_item;
         self.next_item += 1;
         let tool = if kind == StepKind::Function {
@@ -48,15 +64,15 @@ impl State {
         } else {
             None
         };
-        let wire_name = match call {
-            Some((doc, Some(name), _)) if !self.tools.is_empty() => node_bytes(doc, name)?,
+        let wire_name = match call.and_then(|c| Some((c.doc, c.name?))) {
+            Some((doc, name)) if !self.tools.is_empty() => node_bytes(doc, name)?,
             _ => Vec::new(),
         };
         let identity = self.tools.get(&wire_name);
         let custom = match identity {
             Some(identity) if identity.custom => {
-                let id = match call {
-                    Some((doc, _, Some(id))) => node_bytes(doc, id)?,
+                let id = match call.and_then(|c| Some((c.doc, c.id?))) {
+                    Some((doc, id)) => node_bytes(doc, id)?,
                     _ => fallback_id.to_vec(),
                 };
                 let bytes = wire_name.capacity().checked_add(id.capacity()).ok_or(Error::Limit)?;
@@ -77,10 +93,20 @@ impl State {
             item,
             tool,
             custom,
+            signature: CallSignature {
+                bytes: Vec::new(),
+                permit: owner.reserve_metadata(0)?,
+            },
         })?;
         let scope = self.scope(slot)?;
         emit_step_start(&mut self.emitter, owner, scope, kind)?;
         if let Some(call) = call {
+            let signature = match call.signature {
+                Some(signature) => node_bytes(call.doc, signature)?,
+                None => pending.map_or_else(Vec::new, |p| p.signature.clone()),
+            };
+            let held = &mut self.steps[slot].signature;
+            emit_call_signature(&mut self.emitter, owner, scope, held, &signature)?;
             emit_tool_start(
                 &mut self.emitter,
                 owner,
@@ -141,14 +167,16 @@ impl State {
         (0..self.pending_calls.len()).find(|&slot| self.pending_calls[slot].index == index)
     }
 
-    pub(super) fn pending(&mut self, owner: &mut Writer, index: u64, id: Vec<u8>) -> Result<usize> {
+    pub(super) fn pending(&mut self, owner: &mut Writer, index: u64, id: Vec<u8>, signature: Vec<u8>) -> Result<usize> {
         if let Some(slot) = self.pending_slot(index) {
             return Ok(slot);
         }
+        let bytes = id.capacity().checked_add(signature.capacity()).ok_or(Error::Limit)?;
         self.pending_calls.push(PendingCall {
             index,
-            permit: owner.reserve_metadata(id.capacity())?,
+            permit: owner.reserve_metadata(bytes)?,
             id,
+            signature,
             raw: Vec::new(),
             invalid: false,
         })
@@ -184,8 +212,13 @@ impl State {
             owner,
             index,
             StepKind::Function,
-            Some((doc, Some(name), id)),
-            &pending.id,
+            Some(Call {
+                doc,
+                name: Some(name),
+                id,
+                signature: signature(doc, step)?,
+            }),
+            Some(&pending),
         )?;
         if !pending.raw.is_empty() {
             self.argument_fragment(owner, slot, pending.raw)?;
@@ -225,11 +258,50 @@ fn emit_step_start(emitter: &mut Emitter, owner: &mut Writer, scope: Scope, kind
     Ok(())
 }
 
+/// A thought signature: Gemini's, carried to clients that take Gemini signatures.
+pub(super) fn emit_signature(
+    emitter: &mut Emitter,
+    owner: &mut Writer,
+    scope: Scope,
+    signature: impl Fn(&mut Encoder<'_, '_>) -> Result<()>,
+) -> Result<()> {
+    emitter.emit(
+        owner,
+        Kind::ReasoningSignature,
+        scope,
+        |e| {
+            e.bytes(b",\"kind\":\"gemini\",\"final\":true,\"fragment\":")?;
+            signature(e)
+        },
+        |_| Ok(()),
+    )?;
+    Ok(())
+}
+
+/// A call's thought signature. An upstream may state it at the call's start and again in deltas;
+/// one equal to what the call already `held` adds nothing.
+pub(super) fn emit_call_signature(
+    emitter: &mut Emitter,
+    owner: &mut Writer,
+    scope: Scope,
+    held: &mut CallSignature,
+    signature: &[u8],
+) -> Result<()> {
+    if held.bytes == signature {
+        return Ok(());
+    }
+    let len = held.bytes.len().checked_add(signature.len()).ok_or(Error::Limit)?;
+    held.permit.resize(len.checked_mul(2).ok_or(Error::Limit)?)?;
+    held.bytes.extend_from_slice(signature);
+    let signature = utf8(signature)?;
+    emit_signature(emitter, owner, scope, |e| e.string(signature))
+}
+
 fn emit_tool_start(
     emitter: &mut Emitter,
     owner: &mut Writer,
     scope: Scope,
-    (doc, name, id): (&Document, Option<usize>, Option<usize>),
+    Call { doc, name, id, .. }: Call<'_>,
     identity: Option<&Identity>,
     antigravity: bool,
     fallback_id: &[u8],

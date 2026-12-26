@@ -65,7 +65,7 @@ pub fn admit(doc: &Document, producer: Producer<'_>) -> Result<Admission> {
 
 /// Removes every member another producer tagged and what it signs: a reasoning or redacted part,
 /// or a message's reasoning parts. A signature riding on readable content, such as a Gemini text
-/// or call part, leaves that content. A message left with nothing goes too.
+/// or call part, leaves that content unless it is an empty text. A message left with nothing goes too.
 pub fn drop_foreign(owner: &mut Writer, doc: &mut Document, producer: Producer<'_>) -> Result<()> {
     let Some(replay) = replay(doc)? else {
         return Ok(());
@@ -90,14 +90,18 @@ pub fn drop_foreign(owner: &mut Writer, doc: &mut Document, producer: Producer<'
 }
 
 /// Removes the content a foreign entry bound. `carried`: the entry is a signature member of
-/// `node`, which stays unless it is reasoning.
+/// `node`, which stays unless it is reasoning or an empty text.
 fn withdraw(doc: &mut Document, node: usize, carried: bool) -> Result<()> {
     if !attached(doc, node)? {
         return Ok(());
     }
     let parent = doc.node(node)?.parent.ok_or(Error::Schema)?;
     if doc.member(node, "role")?.is_none() {
-        if !carried || is(doc, node, "reasoning")? {
+        let empty = match doc.member(node, "text")? {
+            Some(text) => doc.string_is(text, "")?,
+            None => false,
+        };
+        if !carried || empty || is(doc, node, "reasoning")? {
             doc.detach(parent, node)?;
             vacate(doc, doc.node(parent)?.parent)?;
         }

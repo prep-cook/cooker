@@ -59,7 +59,7 @@ impl Rig {
                 let mut i = ck_provider::codec::responses::response::Ingress::new(&mut w, id, op, mode, limit).unwrap();
                 feed(&mut i, &mut w);
             }
-            Source::Gemini | Source::GeminiText => {
+            Source::Gemini | Source::GeminiText | Source::GeminiTrailing => {
                 let mut i = ck_provider::codec::gemini::response::Ingress::new(&mut w, id, op, mode, limit).unwrap();
                 feed(&mut i, &mut w);
             }
@@ -191,6 +191,8 @@ pub(super) enum Source {
     Chat,
     /// A Gemini answer whose signature rides on its text part.
     GeminiText,
+    /// A Gemini answer whose signature comes behind its text, in a part of its own.
+    GeminiTrailing,
     Compaction,
     /// Anthropic signed thinking and text, without a call.
     AnthropicText,
@@ -271,6 +273,12 @@ impl Source {
                 ]}, "finishReason": "STOP"}],
                 "modelVersion": "gemini"
             }),
+            Self::GeminiTrailing => json!({
+                "candidates": [{"content": {"role": "model", "parts": [
+                    {"text": "hi"}, {"thoughtSignature": "TSIG=="}
+                ]}, "finishReason": "STOP"}],
+                "modelVersion": "gemini"
+            }),
             Self::Compaction => json!({
                 "id": "resp_c", "object": "response.compaction",
                 "output": [{"id": "cmp_1", "type": "compaction", "encrypted_content": "CMP=="}],
@@ -294,6 +302,7 @@ pub(super) enum To {
     Anthropic,
     Responses,
     Gemini,
+    Interactions,
     Chat,
     /// The Antigravity steps for a Claude model: their Responses egress, then the translator.
     Antigravity,
@@ -439,6 +448,14 @@ pub(super) fn attempt(
             &fence(view, &ck_provider::codec::gemini::request::GeminiCapability),
             owner,
         ),
+        To::Interactions => ck_provider::codec::interactions::request::Egress {
+            model: "m",
+            upstream_stream: false,
+        }
+        .encode(
+            &fence(view, &ck_provider::codec::interactions::request::InteractionsCapability),
+            owner,
+        ),
         To::Chat => ck_provider::codec::chat::request::Egress {
             destination: "chat",
             upstream_stream: false,
@@ -490,7 +507,7 @@ fn fence<'a>(view: RequestView<'a>, capability: &impl Capability) -> ck_provider
 pub(super) fn history(out: &Value, to: To) -> Value {
     let list = match to {
         To::Anthropic | To::Chat => &out["messages"],
-        To::Responses => &out["input"],
+        To::Responses | To::Interactions => &out["input"],
         To::Gemini => &out["contents"],
         To::Antigravity => &out["request"]["contents"],
     };

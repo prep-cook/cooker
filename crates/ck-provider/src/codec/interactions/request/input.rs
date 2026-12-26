@@ -8,6 +8,7 @@ use crate::codec::{
     Error, Result,
     document::{Document, Value},
     encode::Encoder,
+    gemini::reasoning_signature,
 };
 use crate::gostr::GoStr;
 
@@ -224,7 +225,7 @@ fn assistant(ctx: &Ctx<'_>, message: usize, steps: &mut Steps, e: &mut Encoder<'
         if string_like(doc, reasoning)? {
             if !empty(doc, reasoning)? {
                 steps.begin(e)?;
-                thought(doc, reasoning, e)?;
+                thought(doc, None, &[reasoning], e)?;
             }
         } else if matches!(doc.node(reasoning)?.value, Value::Array) {
             for item in doc.children(reasoning)? {
@@ -236,13 +237,16 @@ fn assistant(ctx: &Ctx<'_>, message: usize, steps: &mut Steps, e: &mut Encoder<'
                     && !blank(doc, text)?
                 {
                     steps.begin(e)?;
-                    thought(doc, text, e)?;
+                    thought(doc, None, &[text], e)?;
                 }
             }
         }
     }
     if gemini_turn(ctx, message, "model_output", steps, e)? {
         return Ok(());
+    }
+    if let Some(signature) = reasoning_signature(doc, message)? {
+        return reasoning_item(ctx, message, signature, steps, e);
     }
     if let Some(content) = doc.member(message, "content")? {
         content_steps(ctx, content, "model_output", steps, e)?;
@@ -255,6 +259,28 @@ fn assistant(ctx: &Ctx<'_>, message: usize, steps: &mut Steps, e: &mut Encoder<'
         }
     }
     Ok(())
+}
+
+/// A reasoning item a Responses client replays with its Gemini signature: one thought step, as
+/// the upstream sent it.
+fn reasoning_item(
+    ctx: &Ctx<'_>,
+    message: usize,
+    signature: usize,
+    steps: &mut Steps,
+    e: &mut Encoder<'_, '_>,
+) -> Result<()> {
+    let doc = ctx.doc;
+    let mut texts = Vec::new();
+    for part in doc.children(doc.required(message, "content")?)? {
+        if let Some(text) = doc.member(part, "text")?
+            && !empty(doc, text)?
+        {
+            texts.push(text);
+        }
+    }
+    steps.begin(e)?;
+    thought(doc, Some(signature), &texts, e)
 }
 
 fn user(ctx: &Ctx<'_>, message: usize, steps: &mut Steps, e: &mut Encoder<'_, '_>) -> Result<()> {
@@ -294,7 +320,7 @@ fn gemini_turn(ctx: &Ctx<'_>, message: usize, kind: &str, steps: &mut Steps, e: 
     Ok(true)
 }
 
-/// A history call: a Gemini signature as a thought step first, then the `function_call` step.
+/// A history call: its Gemini signature as a thought step first, then the `function_call` step.
 fn call_step(ctx: &Ctx<'_>, message: usize, call: usize, steps: &mut Steps, e: &mut Encoder<'_, '_>) -> Result<()> {
     let doc = ctx.doc;
     if let Some(kind) = doc.member(call, "type")?
@@ -306,11 +332,9 @@ fn call_step(ctx: &Ctx<'_>, message: usize, call: usize, steps: &mut Steps, e: &
     let Some(function) = doc.member(call, "function")? else {
         return Ok(());
     };
-    if ctx.src == Source::Gemini
-        && let Some(signature) = signature(doc, call)?
-    {
+    if let Some(signature) = signature(doc, call)? {
         steps.begin(e)?;
-        signature_step(doc, signature, e)?;
+        thought(doc, Some(signature), &[], e)?;
     }
     steps.begin(e)?;
     function_call(ctx, message, call, function, e)
@@ -353,14 +377,12 @@ fn content_part(
     match part_kind(doc, part)? {
         Part::Text => {
             let text = doc.required(part, "text")?;
-            // The Claude and Gemini pairs leave out an empty text part (Gemini keeps its
-            // signature as a thought); Chat keeps it.
+            // The Claude and Gemini pairs leave out an empty text part (its signature stays as
+            // a thought); Chat keeps it.
             if ctx.src != Source::Chat && empty(doc, text)? {
-                if ctx.src == Source::Gemini
-                    && let Some(signature) = signature(doc, part)?
-                {
+                if let Some(signature) = signature(doc, part)? {
                     steps.begin(e)?;
-                    signature_step(doc, signature, e)?;
+                    thought(doc, Some(signature), &[], e)?;
                 }
                 return Ok(());
             }
@@ -370,14 +392,18 @@ fn content_part(
             e.bytes(b"}")
         }
         Part::Reasoning => {
-            let Some(text) = doc.member(part, "text")? else {
-                return Ok(());
-            };
-            if empty(doc, text)? {
+            let mut text = doc.member(part, "text")?;
+            if let Some(t) = text
+                && empty(doc, t)?
+            {
+                text = None;
+            }
+            let signature = signature(doc, part)?;
+            if text.is_none() && signature.is_none() {
                 return Ok(());
             }
             steps.begin(e)?;
-            thought(doc, text, e)
+            thought(doc, signature, text.as_slice(), e)
         }
         Part::Media => {
             steps.part(kind, ctx.src == Source::Gemini, e)?;
@@ -466,28 +492,21 @@ fn signature(doc: &Document, node: usize) -> Result<Option<usize>> {
     Ok(None)
 }
 
-/// `{"type":"thought","signature":...}` (Gemini `geminiThoughtStepJSON` without text).
-fn signature_step(doc: &Document, signature: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
-    e.bytes(b"{\"type\":\"thought\",\"signature\":")?;
-    trimmed(doc, signature, e)?;
-    e.bytes(b"}")
-}
-
-/// Writes a string trimmed of whitespace.
-fn trimmed(doc: &Document, node: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
-    let mut text = String::new();
-    let mut chars = doc.chars(node)?;
-    while let Some(c) = chars.next_scalar()? {
-        text.push(c);
+/// `{"type":"thought","signature":...,"content":[{"type":"text","text":...}]}`, without the
+/// member it has no value for.
+fn thought(doc: &Document, signature: Option<usize>, texts: &[usize], e: &mut Encoder<'_, '_>) -> Result<()> {
+    e.bytes(b"{\"type\":\"thought\"")?;
+    if let Some(signature) = signature {
+        e.bytes(b",\"signature\":")?;
+        doc.write(signature, e)?;
     }
-    e.string(text.trim())
-}
-
-/// `{"type":"thought","content":[{"type":"text","text":...}]}`.
-fn thought(doc: &Document, text: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
-    e.bytes(b"{\"type\":\"thought\",\"content\":[{\"type\":\"text\",\"text\":")?;
-    quoted(doc, text, e)?;
-    e.bytes(b"}]}")
+    for (i, &text) in texts.iter().enumerate() {
+        e.bytes(if i == 0 { b",\"content\":[" } else { b"," })?;
+        e.bytes(b"{\"type\":\"text\",\"text\":")?;
+        quoted(doc, text, e)?;
+        e.bytes(b"}")?;
+    }
+    e.bytes(if texts.is_empty() { b"}" } else { b"]}" })
 }
 
 /// A media part: inline data as `data` with its `mime_type`; a URI as `uri` (a Chat client's

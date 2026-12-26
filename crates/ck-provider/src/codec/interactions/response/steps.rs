@@ -1,4 +1,5 @@
 use super::super::tools::utf8;
+use super::step_scope::{Call, emit_call_signature, emit_signature};
 use super::{
     PROTOCOL, State, StepKind, argument_bytes, first_nonblank, first_nonempty, members, node_bytes, path, signature,
     step_kind, write_synthetic,
@@ -33,23 +34,34 @@ impl State {
                 let name = first_nonblank(doc, &[doc.member(step, "name")?])?;
                 let id = first_nonblank(doc, &[doc.member(step, "call_id")?, doc.member(step, "id")?])?;
                 if self.has_patch_bridge && name.is_none() {
-                    self.pending(
-                        owner,
-                        index,
-                        match id {
-                            Some(id) => node_bytes(doc, id)?,
-                            None => Vec::new(),
-                        },
-                    )?;
+                    let bytes = |node: Option<usize>| node.map_or(Ok(Vec::new()), |n| node_bytes(doc, n));
+                    self.pending(owner, index, bytes(id)?, bytes(signature(doc, step)?)?)?;
                     return Ok(());
                 }
                 match self.resolve_pending(owner, doc, index, step)? {
                     Some(slot) => slot,
-                    None => self.open(owner, index, kind, Some((doc, name, id)), b"")?,
+                    None => {
+                        let signature = signature(doc, step)?;
+                        let call = Call {
+                            doc,
+                            name,
+                            id,
+                            signature,
+                        };
+                        self.open(owner, index, kind, Some(call), None)?
+                    }
                 }
             }
-            (StepKind::Function, None) => self.open(owner, index, kind, Some((doc, None, None)), b"")?,
-            _ => self.open(owner, index, kind, None, b"")?,
+            (StepKind::Function, None) => {
+                let call = Call {
+                    doc,
+                    name: None,
+                    id: None,
+                    signature: None,
+                };
+                self.open(owner, index, kind, Some(call), None)?
+            }
+            _ => self.open(owner, index, kind, None, None)?,
         };
         if let Some(step) = step
             && let Some(custom) = &mut self.steps[slot].custom
@@ -65,7 +77,7 @@ impl State {
                 custom.snapshot = Some(bytes);
             }
         }
-        if let Some(step) = step
+        if let Some(step) = step.filter(|_| kind != StepKind::Function)
             && let Some(signature) = signature(doc, step)?
         {
             self.signature(owner, doc, slot, signature)?;
@@ -95,9 +107,15 @@ impl State {
                 Some(step) => doc.member(step, "name")?,
                 None => None,
             };
-            return self.open(owner, index, kind, Some((doc, name, None)), b"");
+            let call = Call {
+                doc,
+                name,
+                id: None,
+                signature: None,
+            };
+            return self.open(owner, index, kind, Some(call), None);
         }
-        self.open(owner, index, kind, None, b"")
+        self.open(owner, index, kind, None, None)
     }
 
     /// `step.delta`: text, a reasoning summary, call arguments or a thought signature.
@@ -171,7 +189,7 @@ impl State {
         if self.has_patch_bridge && self.slot(index).is_none() && resolved.is_none() {
             let name = step.map(|n| doc.member(n, "name")).transpose()?.flatten();
             if first_nonblank(doc, &[name])?.is_none() {
-                let at = self.pending(owner, index, Vec::new())?;
+                let at = self.pending(owner, index, Vec::new(), Vec::new())?;
                 let pending = &mut self.pending_calls[at];
                 if let Some(args) = arguments {
                     let bytes = argument_bytes(owner, doc, args)?;
@@ -179,11 +197,9 @@ impl State {
                     if len > self.limit {
                         return Err(Error::EventTooLarge);
                     }
+                    let held = pending.id.capacity().checked_add(pending.signature.capacity());
                     pending.permit.resize(
-                        pending
-                            .id
-                            .capacity()
-                            .checked_add(len.saturating_mul(2))
+                        held.and_then(|n| n.checked_add(len.saturating_mul(2)))
                             .ok_or(Error::Limit)?,
                     )?;
                     pending.raw.extend_from_slice(&bytes);
@@ -207,8 +223,8 @@ impl State {
         self.arguments(owner, doc, slot, arguments, false)
     }
 
-    /// One whole step of a body: text and reasoning blocks per content element, a call with
-    /// its arguments, and the step's signature.
+    /// One whole step of a body: a text block per content element, one reasoning block for a
+    /// signed thought, whose signature signs all of it, or a signed call with its arguments.
     pub(super) fn whole_step(&mut self, owner: &mut Writer, doc: &Document, ordinal: u64, step: usize) -> Result<()> {
         let kind = step_kind(doc, step)?;
         let signature = signature(doc, step)?;
@@ -222,7 +238,13 @@ impl State {
                     doc.member(step, "tool_use_id")?,
                 ],
             )?;
-            let slot = self.open(owner, ordinal, kind, Some((doc, name, id)), b"")?;
+            let call = Call {
+                doc,
+                name,
+                id,
+                signature,
+            };
+            let slot = self.open(owner, ordinal, kind, Some(call), None)?;
             if self.steps[slot].custom.as_ref().is_some_and(|c| c.patch.is_some())
                 && doc.member(step, "invalid_json_str")?.is_some()
             {
@@ -233,9 +255,6 @@ impl State {
                 None => doc.member(step, "args")?,
             };
             self.arguments(owner, doc, slot, arguments, true)?;
-            if let Some(signature) = signature {
-                self.signature(owner, doc, slot, signature)?;
-            }
             return self.close(owner, slot);
         }
         if doc
@@ -244,32 +263,22 @@ impl State {
         {
             return Ok(());
         }
-        let Some(content) = doc.member(step, "content")? else {
-            return Ok(());
-        };
-        let mut texts = Vec::new();
-        match doc.node(content)?.value {
-            Value::String(_) => texts.push(content),
-            Value::Array => {
-                for part in doc.children(content)? {
-                    if matches!(doc.node(part)?.value, Value::Object)
-                        && let Some(text) =
-                            first_nonblank(doc, &[doc.member(part, "text")?, path(doc, part, "content.text")?])?
-                    {
-                        texts.push(text);
-                    }
-                }
+        let mut texts = step_texts(doc, step, "content")?;
+        if let Some(signature) = signature.filter(|_| kind == StepKind::Thinking) {
+            // The signature signs the text wherever it stands; an unsigned summary is left out.
+            if texts.is_empty() {
+                texts = step_texts(doc, step, "summary")?;
             }
-            _ => {}
+            let slot = self.open(owner, ordinal, kind, None, None)?;
+            for text in texts {
+                self.text(owner, doc, slot, text, true)?;
+            }
+            self.signature(owner, doc, slot, signature)?;
+            return self.close(owner, slot);
         }
         for text in texts {
-            let slot = self.open(owner, ordinal, kind, None, b"")?;
+            let slot = self.open(owner, ordinal, kind, None, None)?;
             self.text(owner, doc, slot, text, kind == StepKind::Thinking)?;
-            if kind == StepKind::Thinking
-                && let Some(signature) = signature
-            {
-                self.signature(owner, doc, slot, signature)?;
-            }
             self.close(owner, slot)?;
         }
         Ok(())
@@ -405,20 +414,13 @@ impl State {
         })
     }
 
-    /// A thought signature: Gemini's, carried to clients that take Gemini signatures.
     fn signature(&mut self, owner: &mut Writer, doc: &Document, slot: usize, signature: usize) -> Result<()> {
         let scope = self.scope(slot)?;
-        self.emitter.emit(
-            owner,
-            Kind::ReasoningSignature,
-            scope,
-            |e| {
-                e.bytes(b",\"kind\":\"gemini\",\"final\":true,\"fragment\":")?;
-                doc.write(signature, e)
-            },
-            |_| Ok(()),
-        )?;
-        Ok(())
+        if self.steps[slot].kind == StepKind::Function {
+            let held = &mut self.steps[slot].signature;
+            return emit_call_signature(&mut self.emitter, owner, scope, held, &node_bytes(doc, signature)?);
+        }
+        emit_signature(&mut self.emitter, owner, scope, |e| doc.write(signature, e))
     }
 
     fn chunk(
@@ -467,4 +469,27 @@ impl State {
         )?;
         Ok(())
     }
+}
+
+/// The texts of a whole step's `key`: a string, or the text of each element.
+fn step_texts(doc: &Document, step: usize, key: &str) -> Result<Vec<usize>> {
+    let mut texts = Vec::new();
+    let Some(content) = doc.member(step, key)? else {
+        return Ok(texts);
+    };
+    match doc.node(content)?.value {
+        Value::String(_) => texts.push(content),
+        Value::Array => {
+            for part in doc.children(content)? {
+                if matches!(doc.node(part)?.value, Value::Object)
+                    && let Some(text) =
+                        first_nonblank(doc, &[doc.member(part, "text")?, path(doc, part, "content.text")?])?
+                {
+                    texts.push(text);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(texts)
 }
