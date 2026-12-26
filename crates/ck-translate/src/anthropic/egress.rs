@@ -289,6 +289,8 @@ impl Egress {
                 let index = self.find(&doc, x)?;
                 self.close_block(owner, index, Some(&doc), output)?;
             }
+            // A tool's or a job's usage is accounting, not this response's own.
+            Kind::Usage if doc.member(root, "scope")?.is_some() => {}
             Kind::Usage => {
                 let usage = doc.required(root, "usage")?;
                 self.usage = Some(mapped(owner, |e| doc.write(usage, e))?);

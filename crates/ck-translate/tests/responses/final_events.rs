@@ -300,3 +300,61 @@ fn function_tool_choice_keeps_its_extensions() {
     let (output, _) = request(&input, Operation::Generate);
     assert_eq!(output["tool_choice"], input["tool_choice"]);
 }
+
+#[test]
+fn image_tool_usage_is_published_once_apart_from_the_responses_own() {
+    let own = json!({"input_tokens":5,"output_tokens":6,"total_tokens":11});
+    // OpenAI writes a report of zeros into a response that ran no image tool.
+    for (status, tokens, reports) in [("completed", 1106, 1), ("incomplete", 1106, 1), ("completed", 0, 0)] {
+        let body = json!({"id":"r","model":"m","status":status,"output":[],"usage":own,
+            "tools":[{"type":"image_generation","model":"gpt-image-2"}],
+            "tool_usage":{"image_gen":{"input_tokens":0,"output_tokens":tokens,"total_tokens":tokens}}});
+        let buffered = body.to_string();
+        let streamed = wire(&[json!({"type":format!("response.{status}"),"response":body})]);
+        for (input, mode) in [(buffered, BodyMode::Buffered), (streamed, BodyMode::Streaming)] {
+            let (out, canonical) = response(input.as_bytes(), mode, BodyMode::Buffered, Operation::Generate);
+            let usage: Vec<_> = canonical.iter().filter(|e| e["usage"].is_object()).collect();
+            assert_eq!(usage.len(), 1 + reports, "{canonical:?}");
+            assert!(usage[0].get("scope").is_none(), "{canonical:?}");
+            for report in &usage[1..] {
+                assert_eq!(report["scope"], "tool:gpt-image-2");
+                assert_eq!(report["usage"]["total_tokens"], tokens);
+            }
+            let out: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(out["usage"]["total_tokens"], 11, "{out}");
+            assert_eq!(out["tool_usage"], body["tool_usage"], "{out}");
+        }
+    }
+}
+
+/// Accounting never fails an answer: a report of another shape counts nothing, and one whose tool
+/// names no model is the image tool's.
+#[test]
+fn an_unusual_image_tool_report_leaves_the_answer_whole() {
+    let tokens = json!({"image_gen":{"total_tokens":1106}});
+    let painter = json!([{"type":"image_generation","model":null}]);
+    for (tool_usage, tools, scope) in [
+        (json!([]), painter.clone(), None),
+        (json!({"image_gen":[]}), painter.clone(), None),
+        (tokens.clone(), painter, Some("tool:image_generation")),
+        (
+            tokens.clone(),
+            json!(["image_generation"]),
+            Some("tool:image_generation"),
+        ),
+        (tokens, Value::Null, Some("tool:image_generation")),
+    ] {
+        let body = json!({"id":"r","model":"m","status":"completed","output":[],
+            "usage":{"total_tokens":11},"tools":tools,"tool_usage":tool_usage});
+        let (out, canonical) = response(
+            body.to_string().as_bytes(),
+            BodyMode::Buffered,
+            BodyMode::Buffered,
+            Operation::Generate,
+        );
+        let scopes: Vec<_> = canonical.iter().filter_map(|e| e["scope"].as_str()).collect();
+        assert_eq!(scopes, Vec::from_iter(scope), "{canonical:?}");
+        let out: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(out["tool_usage"], body["tool_usage"], "{out}");
+    }
+}

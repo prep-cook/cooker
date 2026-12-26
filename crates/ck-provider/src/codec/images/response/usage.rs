@@ -12,6 +12,7 @@ use crate::{
         document::{Document, Value},
         encode::Encoder,
         event::{Emitter, Kind, Scope},
+        images::request::present,
     },
 };
 
@@ -55,28 +56,30 @@ impl State {
         })?;
         Ok(())
     }
+}
 
-    /// The image tool's usage, apart from the model's, under the `tool:<model>` scope.
-    pub(super) fn tool_usage(
-        &mut self,
-        owner: &mut Writer,
-        doc: &Document,
-        node: usize,
-        model: Option<usize>,
-    ) -> Result<()> {
-        if matches!(doc.node(node)?.value, Value::Null) {
-            return Ok(());
-        }
-        snapshot(
-            &mut self.emitter,
-            self.wire.protocol(),
-            owner,
-            doc,
-            node,
-            Some(model),
-            None,
-        )
+/// The image tool's report in `response`, which stands beside the model's `usage`. A member of
+/// another shape is no report.
+pub(in crate::codec) fn tool_report(doc: &Document, response: usize) -> Result<Option<usize>> {
+    let object = |node: &usize| matches!(doc.node(*node).map(|node| node.value), Ok(Value::Object));
+    match present(doc, response, "tool_usage")?.filter(object) {
+        Some(tools) => Ok(present(doc, tools, "image_gen")?.filter(object)),
+        None => Ok(None),
     }
+}
+
+/// Publishes the image tool's `report` of `response`, apart from the model's, under the
+/// `tool:<model>` scope.
+pub(in crate::codec) fn publish_tool(
+    emitter: &mut Emitter,
+    protocol: &'static str,
+    owner: &mut Writer,
+    doc: &Document,
+    response: usize,
+    report: usize,
+) -> Result<()> {
+    let model = tool_model(doc, response)?;
+    snapshot(emitter, protocol, owner, doc, report, Some(model), None)
 }
 
 /// One snapshot: the response's own, the image tool's (`tool`) or a deferred job's (`job`).
@@ -162,6 +165,18 @@ fn reports(doc: &Document, node: usize) -> Result<bool> {
     Ok(count(doc, node, &["cost_in_usd_ticks"])?.is_some())
 }
 
+/// Whether a report counts any token. One of another shape counts none.
+pub(in crate::codec) fn counts_tokens(doc: &Document, report: usize) -> Result<bool> {
+    for (_, path) in COUNTS {
+        if let Some(count) = count(doc, report, path)?
+            && doc.unsigned(count)? > 0
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The unsigned count at `path`, when the native usage reports one: null and absent counts stay
 /// out of the snapshot, and the native value keeps them.
 fn count(doc: &Document, mut node: usize, path: &[&str]) -> Result<Option<usize>> {
@@ -181,15 +196,19 @@ fn count(doc: &Document, mut node: usize, path: &[&str]) -> Result<Option<usize>
 }
 
 /// The image tool's model: the `model` of the response's `image_generation` tool, when it names one.
-pub(super) fn tool_model(doc: &Document, response: usize) -> Result<Option<usize>> {
+fn tool_model(doc: &Document, response: usize) -> Result<Option<usize>> {
     let Some(tools) = doc.member(response, "tools")? else {
         return Ok(None);
     };
+    if !matches!(doc.node(tools)?.value, Value::Array) {
+        return Ok(None);
+    }
     for tool in doc.children(tools)? {
-        if boundary::is(doc, tool, "type", "image_generation")?
+        if matches!(doc.node(tool)?.value, Value::Object)
+            && boundary::is(doc, tool, "type", "image_generation")?
             && let Some(model) = doc.member(tool, "model")?
+            && matches!(doc.node(model)?.value, Value::String(_))
         {
-            boundary::string(doc, model)?;
             return Ok(Some(model));
         }
     }

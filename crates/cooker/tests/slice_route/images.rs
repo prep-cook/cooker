@@ -370,11 +370,17 @@ fn deferred_image_first_report_claims_the_named_usage_and_only_token_debit() {
 }
 
 /// A client key with a limit of 10,000 tokens and one Codex account. A Codex model under an
-/// xAI image name is served by the `image_generation` tool, not by an Images endpoint.
-fn tool_service(mock: &Mock, keys: &str) -> Service {
+/// xAI image name is served by the `image_generation` tool, not by an Images endpoint;
+/// `painter` is a text model.
+pub(super) fn tool_service(mock: &Mock, keys: &str) -> Service {
+    tool_service_with(mock, keys, "")
+}
+
+/// [`tool_service`] with the lines `extra` in its configuration.
+pub(super) fn tool_service_with(mock: &Mock, keys: &str, extra: &str) -> Service {
     let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGER}}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\napi-keys:\n  codex:\n    - name: codex-1\n      base-url: {}\n      models: [{{name: gpt-5.5, alias: {XAI}}}]\n      keys: [{keys}]\n",
+            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGER}}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\napi-keys:\n  codex:\n    - name: codex-1\n      base-url: {}\n      models: [{{name: gpt-5.5, alias: {XAI}}}, {{name: gpt-5.4, alias: painter}}]\n      keys: [{keys}]\n{extra}",
             mock.base_url()
         )
     });
@@ -384,7 +390,7 @@ fn tool_service(mock: &Mock, keys: &str) -> Service {
 }
 
 /// A Codex response of the image tool: 11 tokens of the model and 1,106 of the tool.
-fn tool_response(status: &str) -> serde_json::Value {
+pub(super) fn tool_response(status: &str) -> serde_json::Value {
     json!({"created_at":5,"status":status,"tools":[{"type":"image_generation","model":"gpt-image-2"}],
         "usage":{"input_tokens":5,"output_tokens":6,"total_tokens":11},
         "tool_usage":{"image_gen":{"input_tokens":50,"output_tokens":1056,"total_tokens":1106}}})
@@ -414,7 +420,7 @@ fn draw(service: &Service) -> Response {
 }
 
 /// The scope and total of every usage record, sorted.
-fn record_totals(service: &Service) -> Vec<(String, Option<u64>)> {
+pub(super) fn record_totals(service: &Service) -> Vec<(String, Option<u64>)> {
     let path = "/admin/v0/usage/queue/drain?count=20";
     let queue = http::post_to(service.port, path, Some(MANAGER), &[], "");
     assert_eq!(queue.status, 200, "{}", queue.body);
@@ -431,7 +437,7 @@ fn record_totals(service: &Service) -> Vec<(String, Option<u64>)> {
     rows
 }
 
-fn model_and_tool() -> Vec<(String, Option<u64>)> {
+pub(super) fn model_and_tool() -> Vec<(String, Option<u64>)> {
     vec![(String::new(), Some(11)), ("tool:gpt-image-2".to_owned(), Some(1106))]
 }
 

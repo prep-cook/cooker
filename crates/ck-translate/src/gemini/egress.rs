@@ -201,6 +201,8 @@ impl Egress {
             Kind::MediaEnd => self.media_end(owner, &event, output)?,
             Kind::BlockEnd => self.block_end(owner, &event, output)?,
             Kind::Grounding | Kind::UrlContext | Kind::Annotation => self.annotation(owner, kind, &event, output)?,
+            // A tool's or a job's usage is accounting, not this response's own.
+            Kind::Usage if event.member(root, "scope")?.is_some() => (),
             Kind::Usage => self.usage(owner, &event)?,
             Kind::CountTokens => self.count(owner, &event)?,
             Kind::Opaque => self.opaque(owner, &event, output)?,

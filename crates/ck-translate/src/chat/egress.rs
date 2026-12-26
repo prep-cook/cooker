@@ -98,6 +98,8 @@ impl Egress {
             track_tool(&mut self.open_tools, kind, &doc, x)?;
         }
         match kind {
+            // A tool's or a job's usage is accounting, not this response's own.
+            Kind::Usage if doc.member(root, "scope")?.is_some() => {}
             Kind::ResponseStart
             | Kind::Chunk
             | Kind::ToolStart

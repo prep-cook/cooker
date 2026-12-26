@@ -82,6 +82,13 @@ impl Events {
         if gjson::get(&failed, "response.usage").kind() == gjson::Kind::Object {
             return Some(failed);
         }
-        Some(crate::codex_json::set_raw(&failed, "response.usage", &hold.usage?))
+        if let Some(usage) = hold.usage {
+            return Some(crate::codex_json::set_raw(&failed, "response.usage", &usage));
+        }
+        let tool = gjson::get(&failed, "response.tool_usage.image_gen");
+        ["total_tokens", "input_tokens", "output_tokens"]
+            .iter()
+            .any(|count| tool.get(count).i64() > 0)
+            .then_some(failed)
     }
 }
