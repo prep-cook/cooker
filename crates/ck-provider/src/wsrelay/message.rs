@@ -177,6 +177,21 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
+impl HttpResponse {
+    pub(super) fn succeeded(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    /// The bytes this answer's body may hold when a successful one may hold `limit`.
+    pub(super) fn body_limit(&self, limit: usize) -> usize {
+        if self.succeeded() {
+            limit
+        } else {
+            limit.min(MAX_ERROR_BODY)
+        }
+    }
+}
+
 /// One event of a streamed relay response (`wsrelay.StreamEvent`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StreamEvent {

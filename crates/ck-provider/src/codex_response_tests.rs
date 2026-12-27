@@ -57,3 +57,31 @@ fn an_events_error_headers_stay_out_of_the_body() {
         assert_eq!(body, r#"{"error":{"code":"x","message":"m"}}"#, "{event}");
     }
 }
+
+/// The capacity words of a client, repeated in a refusal, leave the model alone.
+#[test]
+fn only_the_code_or_the_whole_message_means_the_model_is_at_capacity() {
+    const FULL: &str = "Selected model is at capacity. Please try a different model.";
+    let status = |body: &str| {
+        let got = status_error(400, body.as_bytes(), HeaderMap::new(), false);
+        (got.status, got.scope)
+    };
+    for body in [
+        format!(r#"{{"error":{{"message":"{FULL}"}}}}"#),
+        r#"{"error":{"code":"model_at_capacity","message":"x"}}"#.to_owned(),
+        r#"{"error":{"type":"invalid_request_error","code":"model_at_capacity","message":"x"}}"#.to_owned(),
+    ] {
+        assert_eq!(status(&body), (429, FailureScope::Model), "{body}");
+    }
+    for body in [
+        format!(r#"{{"error":{{"type":"invalid_request_error","message":"Unknown parameter: '{FULL}'"}}}}"#),
+        format!(r#"{{"error":{{"type":"invalid_request_error","message":"{FULL}"}}}}"#),
+        r#"{"error":{"message":"Invalid value: 'model_at_capacity'"}}"#.to_owned(),
+        format!(r#"{{"error":{{"message":"bad input","param":"{FULL}"}}}}"#),
+    ] {
+        assert_eq!(status(&body).0, 400, "{body}");
+        let event = format!(r#"{{"type":"response.failed","response":{body}}}"#);
+        let (error, _) = terminal_failure("response.failed", &event, false).expect("a failure");
+        assert_ne!(error.status, 429, "{event}");
+    }
+}

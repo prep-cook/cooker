@@ -242,3 +242,16 @@ async fn a_disconnect_with_a_full_queue_keeps_the_oldest_message() {
     assert_eq!(outcome.error, Some((500, RELAY_ERROR.to_owned())));
     assert_eq!(outcome.total_tokens, Some(5));
 }
+
+/// A private exchange's reply limit holds before the relay's whole answer is collected.
+#[tokio::test]
+async fn a_private_reply_past_its_limit_is_refused() {
+    let mut scenario = scenarios().into_iter().find(|s| s["name"] == "execute_gemini").unwrap();
+    scenario["reply_limit"] = json!(LLO.len());
+    let outcome = paced(scenario.clone(), &[LLO], End::Stream, Duration::ZERO).await;
+    assert_eq!(outcome.error, None);
+    scenario["reply_limit"] = json!(LLO.len() - 1);
+    let outcome = paced(scenario, &[LLO], End::Stream, Duration::ZERO).await;
+    let refused = (502, "private upstream reply exceeds its byte limit".to_owned());
+    assert_eq!(outcome.error, Some(refused));
+}

@@ -3,11 +3,10 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
-use ck_data_control::select::{Failure, Outcome};
+use ck_data_control::select::Outcome;
 use ck_provider::candidate::token_fingerprint;
 use ck_provider::credential::Credential;
 use ck_provider::exec::ExecError;
-use ck_provider::gostr::GoStr;
 
 use super::{
     AttemptStats, CredentialActivity, CredentialStore, RECENT_BUCKET_SECONDS, RECENT_BUCKETS,
@@ -18,13 +17,6 @@ use super::{
 const SIGN_IN_NEEDED: &str = "unauthorized (refresh token invalid)";
 /// The status message of a credential whose account the upstream holds.
 const ON_HOLD: &str = "unauthorized (account on hold)";
-
-/// Go `isUnauthorizedError` on a classified failure (old `classify::names_unauthorized`,
-/// which reads the same status and `err.Error()` text the failure carries).
-fn names_unauthorized(failure: &Failure) -> bool {
-    let raw = failure.text.go_lower();
-    failure.go_status == 401 || raw.contains("status 401") || raw.contains("401 unauthorized")
-}
 
 impl CredentialStore {
     /// The dispatch fence: the selected revision still exists and is not disabled or
@@ -196,7 +188,7 @@ impl CredentialStore {
         // ponytail: Codex only for now; other providers (Claude's included) still
         // refresh after a 401 inline only, until the post-replay port.
         let rejected = matches!(outcome, Outcome::Failure(failure)
-            if credential.provider == "codex" && names_unauthorized(failure) && failure.action.cooldown);
+            if credential.provider == "codex" && failure.go_status == 401 && failure.action.cooldown);
         // Go MarkResult persists only when this credential's cooldown records changed.
         let changed =
             before.is_some_and(|before| before != upstream.records(&credential.id, &credential.provider, now, wall));

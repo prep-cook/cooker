@@ -361,3 +361,84 @@ async fn a_browser_that_stops_reading_refuses_new_requests() {
         open.push(relay.stream("aistudio-a", &request).await.unwrap());
     }
 }
+
+/// A browser that never ends its answer: a successful one fails at the limit, and a refusal
+/// keeps its status with a cut body. Either ends the relayed request.
+#[tokio::test]
+async fn an_endless_buffered_answer_stops_at_its_limit() {
+    let relay = Arc::new(Relay::default());
+    let (session, mut frames) = relay.connect_as("aistudio-endless".into());
+    let data = "x".repeat((1 << 20) + 1);
+    for status in [200, 403] {
+        let relay = relay.clone();
+        let call = tokio::spawn(async move { relay.non_stream("aistudio-endless", &HttpRequest::default()).await });
+        let id = next(&mut frames).await.id;
+        let start = format!(r#"{{"id":"{id}","type":"stream_start","payload":{{"status":{status}}}}}"#);
+        session.receive(start.as_bytes()).await.unwrap();
+        while !call.is_finished() {
+            session.receive(&chunk(&id, &data)).await.unwrap();
+        }
+        match call.await.unwrap() {
+            Ok(refused) => assert_eq!((refused.status, refused.body.len()), (403, MAX_ERROR_BODY)),
+            Err(error) => assert_eq!((status, error.as_str()), (200, TOO_LARGE)),
+        }
+        assert!(lock(&session.pending).is_empty(), "{status}");
+    }
+}
+
+/// An answer in one message has the same limits, and one of exactly the limit passes.
+#[tokio::test]
+async fn a_whole_answer_past_its_limit_is_refused_or_cut() {
+    let relay = Arc::new(Relay::default());
+    let (session, mut frames) = relay.connect_as("aistudio-whole".into());
+    let request = HttpRequest::default();
+    for (status, body, want) in [
+        (200, "12345678", Ok("12345678")),
+        (200, "123456789", Err(TOO_LARGE)),
+        (500, "123456789", Ok("12345678")),
+    ] {
+        let mut received = Vec::new();
+        let answer = async {
+            let id = next(&mut frames).await.id;
+            let frame =
+                format!(r#"{{"id":"{id}","type":"http_response","payload":{{"status":{status},"body":"{body}"}}}}"#);
+            session.receive(frame.as_bytes()).await.unwrap();
+        };
+        let (got, ()) = tokio::join!(
+            relay.non_stream_into("aistudio-whole", &request, 8, &mut received),
+            answer
+        );
+        let got = got.map(|resp| String::from_utf8(resp.body).unwrap());
+        assert_eq!(got.as_deref().map_err(String::as_str), want, "{status}");
+    }
+}
+
+/// The body of a start message counts towards the limit, and a refusal that fills the limit
+/// exactly is returned without waiting for its end, which never comes here.
+#[tokio::test]
+async fn a_streamed_answer_counts_its_start_and_a_full_refusal_returns_at_once() {
+    let relay = Arc::new(Relay::default());
+    let (session, mut frames) = relay.connect_as("aistudio-start".into());
+    let request = HttpRequest::default();
+    for (status, start, data, want) in [
+        (200, "1234", "12345", Err(TOO_LARGE)),
+        (200, "123456789", "", Err(TOO_LARGE)),
+        (403, "", "12345678", Ok("12345678")),
+        (403, "1234", "12345", Ok("1234")),
+    ] {
+        let mut received = Vec::new();
+        let answer = async {
+            let id = next(&mut frames).await.id;
+            let frame =
+                format!(r#"{{"id":"{id}","type":"stream_start","payload":{{"status":{status},"body":"{start}"}}}}"#);
+            session.receive(frame.as_bytes()).await.unwrap();
+            session.receive(&chunk(&id, data)).await.unwrap();
+        };
+        let (got, ()) = tokio::join!(
+            relay.non_stream_into("aistudio-start", &request, 8, &mut received),
+            answer
+        );
+        let got = got.map(|resp| String::from_utf8(resp.body).unwrap());
+        assert_eq!(got.as_deref().map_err(String::as_str), want, "{status} {start} {data}");
+    }
+}

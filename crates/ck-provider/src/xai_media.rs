@@ -38,7 +38,7 @@ pub(crate) use jobs::{Admission, jobs_full, unknown_job};
 pub use jobs::{JobBinding, JobKind, VideoJobs};
 mod image_jobs;
 mod speech;
-use speech::speech_model_unavailable;
+use speech::{speech_model_unavailable, speech_voice};
 mod media_call;
 use media_call::MediaCall;
 mod video_content;
@@ -218,7 +218,11 @@ impl XaiExecutor {
         let (status, headers, data) = wire::read_error_body(upstream).await;
         capture.chunk(&data);
         let mut error = response::status_error(status, &data);
-        if speech && error.status == 404 && !speech_model_unavailable(&data) {
+        let request_fault = speech && error.status == 404 && {
+            let voice = speech_voice(call.request.validated().view().document).map_err(xai_exec::encoding)?;
+            !speech_model_unavailable(&data, &parse_suffix(call.attempt.model).model_name, &voice)
+        };
+        if request_fault {
             // A request scope without upstream headers is the explicit marker
             // (classify::explicit_request_scoped); Go's xAI status errors carry none.
             error.scope = FailureScope::Request;

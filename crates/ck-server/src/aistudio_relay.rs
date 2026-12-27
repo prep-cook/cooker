@@ -78,7 +78,7 @@ fn observe(rt: &Weak<Runtime>, provider: &str, cause: Option<&str>) {
                 tracing::info!("websocket provider connected: {provider}");
             }
         }
-        Some(cause) if cause.contains("replaced by new connection") => {
+        Some(wsrelay::REPLACED) => {
             tracing::info!("websocket provider replaced: {provider}");
         }
         Some(cause) => {
