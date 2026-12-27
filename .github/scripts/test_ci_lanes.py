@@ -63,8 +63,9 @@ class Paths(unittest.TestCase):
     def test_the_dependency_table_runs_the_check_lane(self):
         self.assertEqual(lanes("crates/AGENTS.md"), {"check"})
 
-    def test_embedded_example_runs_the_tests(self):
-        self.assertEqual(lanes("docs/examples/slice-1.yaml"), {"check", "test"})
+    def test_shared_config_fixtures_run_the_tests(self):
+        for name in ("slice-1.yaml", "slice-2.yaml"):
+            self.assertEqual(lanes(f"crates/ck-config/tests/fixtures/{name}"), {"check", "test"})
 
     def test_other_workflows_reach_actionlint(self):
         for path in (".github/workflows/other.yml", ".github/workflows/changes.yml"):

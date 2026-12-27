@@ -1,6 +1,7 @@
 //! Usage records and request capture.
 
 use super::*;
+use crate::rawjson;
 
 /// Records what the executor reports to the attempt's usage record.
 #[derive(Default)]
@@ -124,7 +125,11 @@ async fn usage_records_the_payload_override_reasoning_effort() {
             ResponseBody::Buffered(_) => {}
         }
         let sent = String::from_utf8(mock.take().pop().unwrap().body.to_vec()).unwrap();
-        assert_eq!(gjson::get(&sent, "reasoning.effort").str(), "high", "{name}: upstream");
+        assert_eq!(
+            rawjson::get(&sent, "reasoning.effort").str(),
+            "high",
+            "{name}: upstream"
+        );
         let reports = recorded.0.lock().unwrap().clone();
         assert_eq!(reports[0].0, "request", "{name}");
         assert_eq!(reports[0].2, sent, "{name}: the usage record reads the sent body");

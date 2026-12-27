@@ -434,7 +434,7 @@ pub(crate) fn error_event(name: &str) -> bool {
 
 /// `openAICompatStreamDataError`: the status to report when a data frame is an error.
 pub(crate) fn stream_data_error(payload: &[u8], event: &str) -> Option<u16> {
-    if payload.is_empty() || !go::json_valid(payload) {
+    if payload.is_empty() || !crate::json::std_valid(payload) {
         return None;
     }
     // gjson finds no object keys in an array or scalar; skip parsing hostile nesting.

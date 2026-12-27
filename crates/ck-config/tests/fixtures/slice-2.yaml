@@ -1,10 +1,6 @@
-# Configuration for the slice-1 manual run.
-# Copy it to /var/tmp/cooker-slice1/config.yaml and start
-# tools/mock-openai.py on port 18081 first. The keys below are demonstration values only.
 server:
   host: 127.0.0.1
   port: 9100
-  max-request-body-bytes: 67108864
 access:
   api-keys:
     # Plain text: no limits.
@@ -16,10 +12,17 @@ access:
         reset: month
 api-keys:
   openai-compatibility:
-    - name: mock
+    - name: up-a
       base-url: http://127.0.0.1:18081/v1
       keys:
-        - api-key: sk-mock-upstream
+        - api-key: sk-mock-a
       models:
-        - name: up-model
+        - name: model-a            # the upstream's own model name
+          alias: fast              # the public route name (the path)
+    - name: up-b
+      base-url: http://127.0.0.1:18082/v1
+      keys:
+        - api-key: sk-mock-b
+      models:
+        - name: model-b            # the same public name, a different upstream model
           alias: fast

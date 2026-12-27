@@ -53,12 +53,10 @@ fn crates/ck-provider/src/json/number.rs::parse_hex_float 121
 fn crates/ck-provider/src/json/object_path.rs::parse_object 146
 fn crates/ck-provider/src/json/query.rs::Query::matches 86
 fn crates/ck-provider/src/json/set.rs::append_raw_paths 117
-fn crates/ck-provider/src/json/valid.rs::valid 179
 fn crates/ck-provider/src/json/value.rs::GoValue::decode 113
 fn crates/ck-provider/src/kimi_fixture/mock.rs::Mock::start_replacing 116
 fn crates/ck-provider/src/meta_auth.rs::MetaAuth::wait_for_authorization 100
 fn crates/ck-provider/src/meta_wire.rs::Scanner::step 124
-fn crates/ck-provider/src/openai_compat_go.rs::json_valid 139
 fn crates/ck-provider/src/payload.rs::edit 109
 fn crates/ck-provider/src/payload/codex_tools.rs::normalize_tool 83
 fn crates/ck-provider/src/payload/targets.rs::resolve_targets 82

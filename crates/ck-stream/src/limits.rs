@@ -47,12 +47,7 @@ impl Config {
     pub fn from_environment() -> io::Result<Self> {
         let directory = std::env::var_os("XDG_RUNTIME_DIR")
             .filter(|v| !v.is_empty())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "set XDG_RUNTIME_DIR or an explicit stream.pool_directory",
-                )
-            })?;
+            .ok_or_else(|| invalid("set XDG_RUNTIME_DIR"))?;
         Ok(Self::new(PathBuf::from(directory).join("cooker")))
     }
 

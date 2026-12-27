@@ -53,6 +53,15 @@ fn error_frames_match_go() {
     }
 }
 
+#[test]
+fn fixed_path_reads_classify_nested_errors_and_keep_header_bytes() {
+    let payload = r#"{"type":"error","status":"429","headers":{"sample":1e1},"error":{"message":"quota"},"error":{"code":"websocket_connection_limit_reached"}}"#;
+    let error = ws_error(payload, false).unwrap();
+    assert_eq!(error.status, 429);
+    assert_eq!(error.headers["sample"], "1e1");
+    assert_eq!(error.retry_after, Some(std::time::Duration::ZERO));
+}
+
 /// `buildCodexResponsesWebsocketURL` answers, recorded from Go v8.0.35 with the inputs of `url.Parse` and
 /// `URL.String()` (tests/reference/go_url).
 #[test]

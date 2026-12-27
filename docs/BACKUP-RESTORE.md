@@ -52,37 +52,17 @@ A rehearsal confirmed that the release CLI refused a corrupt SQLite copy. The re
 procedure rejected a missing file and a checksum mismatch before launch. It does not prove
 recovery during a save, external credential or key-file recovery, or the final image.
 
-## Backups from a build with another database schema
+## Backup compatibility
 
-A build opens only databases of its own schema, which is 6. It refuses any other one,
-including a backup made with schema 5, and leaves the file unchanged:
-`config database schema 5 is not supported by this build, which reads only schema 6; start
-from a new database and import the configuration`. There is no upgrade step. Keep the image
-version recorded with each backup: that image still opens it.
+Restore the whole SQLite backup with a build that supports its database schema.
+A build refuses an incompatible database without changing it. Keep the image
+version recorded with the backup so you can restore with the same build.
 
-To move the configuration, stop the service, then export it with the old image and import it
-with the new one into a database that does not exist yet:
+## Observation history
 
-```sh
-cooker --db /path/to/old.db config export --secrets --output /path/to/private-export.json
-cooker --db /path/to/new.db config import /path/to/private-export.json
-```
-
-The export holds settings and their secrets only. Connected accounts, their cooldowns, the
-usage of the client keys and the revision history stay in the old database, so connect the accounts again. The export is
-created with mode `0600`; delete it after the import.
-
-## Observation history when rolling back the binary
-
-This is an observations-only rollback, not a restore of configuration or usage counts.
-Before upgrading, cleanly stop the sole writer and keep a named, verified,
-operator-owned snapshot of its `obs1.v1` observation directory. Preserve its
-private ownership, permissions and complete directory layout.
-
-An old binary cannot recover observation history containing an `obs1.v2` Count
-record. It reports observation retention unavailable, not an empty history. Do
-not remove individual records, hot-share the directory, or try to downgrade it.
-Stop the newer writer and preserve its complete observation state separately.
-Start the old binary only with a verified compatible pre-upgrade observation
-snapshot on the existing owned mount. Check known records through the authorized
-reader. Leave the current configuration database in place.
+Back up observation history separately. Stop the sole writer before copying the
+whole observation directory, and preserve its private ownership, permissions and
+layout. Restore only a verified snapshot that the build can read. An incompatible
+record makes retention unavailable; it does not mean the history is empty.
+Do not mix records from different snapshots, delete individual records to make
+one readable, or share the directory between writers.

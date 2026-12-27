@@ -20,11 +20,11 @@ use std::time::Duration;
 
 use crate::credential::{AccountId, Credential};
 use crate::exec::{ExecError, FailureScope};
+use crate::rawjson::{self, Kind};
 use bytes::Bytes;
 use ck_config::Config;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use gjson::Kind;
 use http::HeaderMap;
 use tokio::sync::mpsc;
 use tokio_tungstenite::WebSocketStream;
@@ -178,7 +178,7 @@ pub(crate) struct Link {
 
 /// A provider-recognized terminal with a non-empty response ID.
 fn terminal_response_id(payload: &str, accepts_done: bool) -> Option<String> {
-    let kind = gjson::get(payload, "type");
+    let kind = rawjson::get(payload, "type");
     if !matches!(
         kind.str(),
         "response.completed" | "response.incomplete" | "response.failed"
@@ -186,7 +186,7 @@ fn terminal_response_id(payload: &str, accepts_done: bool) -> Option<String> {
     {
         return None;
     }
-    let id = gjson::get(payload, "response.id");
+    let id = rawjson::get(payload, "response.id");
     (id.kind() == Kind::String && !id.str().is_empty()).then(|| id.str().to_owned())
 }
 
@@ -323,12 +323,12 @@ fn request_frame(body: String) -> String {
 /// `buildCodexWebsocketErrorPayload` for an `error` frame with a positive status: the
 /// status and the body Go classifies (and clears the reasoning replay with).
 fn ws_error_body(payload: &str) -> Option<(u16, String)> {
-    if gjson::get(payload, "type").str().trim() != "error" {
+    if rawjson::get(payload, "type").str().trim() != "error" {
         return None;
     }
-    let mut status = gjson::get(payload, "status").i64();
+    let mut status = rawjson::get(payload, "status").i64();
     if status == 0 {
-        status = gjson::get(payload, "status_code").i64();
+        status = rawjson::get(payload, "status_code").i64();
     }
     // Go accepts any positive status; larger than u16 cannot be represented here.
     let Ok(status) = u16::try_from(status) else {
@@ -338,8 +338,8 @@ fn ws_error_body(payload: &str) -> Option<(u16, String)> {
         return None;
     }
     let mut out = set_raw("{}", "status", &status.to_string());
-    let body = gjson::get(payload, "body");
-    let error = gjson::get(payload, "error");
+    let body = rawjson::get(payload, "body");
+    let error = rawjson::get(payload, "error");
     if body.exists() {
         out = set_raw(&out, "body", body.json());
     }
@@ -348,7 +348,7 @@ fn ws_error_body(payload: &str) -> Option<(u16, String)> {
     } else if error.exists() {
         out = set_raw(&out, "error", error.json());
     } else if let Some(top) = response::top_level_error_body(payload).filter(|b| response::is_limit(b)) {
-        out = set_raw(&out, "error", gjson::get(&top, "error").json());
+        out = set_raw(&out, "error", rawjson::get(&top, "error").json());
     } else {
         out = set_str(&out, "error.type", "server_error");
         out = set_str(&out, "error.message", response::go_status_text(status));
@@ -364,7 +364,7 @@ fn ws_error_body(payload: &str) -> Option<(u16, String)> {
 pub(crate) fn ws_error(payload: &str, model_level_cooling: bool) -> Option<ExecError> {
     let (status, out) = ws_error_body(payload)?;
     let mut headers = HeaderMap::new();
-    let raw_headers = gjson::get(payload, "headers");
+    let raw_headers = rawjson::get(payload, "headers");
     if raw_headers.kind() == Kind::Object {
         raw_headers.each(|k, v| {
             let value = match v.kind() {
@@ -391,7 +391,7 @@ pub(crate) fn ws_error(payload: &str, model_level_cooling: bool) -> Option<ExecE
         "error",
     ]
     .iter()
-    .any(|p| gjson::get(payload, p).str().trim() == "websocket_connection_limit_reached");
+    .any(|p| rawjson::get(payload, p).str().trim() == "websocket_connection_limit_reached");
     // Go `statusErrWithHeaders`: the frame's headers reach the client under passthrough.
     let addon = (!headers.is_empty()).then(|| Box::new(headers.clone()));
     let mut error = response::status_error_raw(status, &out, headers, model_level_cooling);

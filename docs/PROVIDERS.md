@@ -64,7 +64,7 @@ An entry holds what its keys share. For a field marked "both", a key in `keys` c
 | `request-scoped-errors` | both | [Error rules](#error-rules), for this entry. |
 | `support-prompt-cache-key` | `openai-compatibility` entry | Sends `prompt_cache_key` to the service. |
 | `native-continuation` | `openai-compatibility` or `xai` entry | `false` turns [native continuation](CONFIGURATION.md#responses) off. |
-| `websockets` | `codex`, `xai`, `meta` key | `true` allows the upstream WebSocket. |
+| `websockets` | `codex`, `xai` key | `true` allows the upstream WebSocket. |
 | `alpha-search` | `codex` key | `true` offers the key to the Codex alpha search route. |
 | `disable-codex-cloaking` | `codex` key | Instead of `upstream.codex.disable-codex-cloaking` for this key: `true` sends its requests without the Codex client disguise. |
 | `cloak.mode` | `claude` key | `auto` (default), `always` or `never`: whether requests are shaped as Claude Code requests. |
@@ -121,7 +121,7 @@ oauth:
 
 ## Error rules
 
-A rule in `request-scoped-errors` decides what an upstream error does. It needs a `status`, an `action` and at least one of `match` (substrings of the error body) or `match-regexr` (regular expressions). The first matching rule applies.
+A rule in `request-scoped-errors` decides what an upstream error does. It needs a `status`, an `action` and at least one of `match` (substrings of the error body) or `match-regex` (regular expressions). The first matching rule applies.
 
 | `action` | Tries another credential | Cools this one down |
 |---|---|---|
@@ -142,17 +142,17 @@ Uncomment the block to use it. `(?s).*` matches any body, including an empty one
 # oauth:
 #   request-scoped-errors:
 #     claude: &plan-limits-only
-#       - {status: 429, match-regexr: ["(?s).*"], action: continue-and-cooldown}
-#       - {status: 400, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 401, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 402, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 403, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 404, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 408, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 500, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 502, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 503, match-regexr: ["(?s).*"], action: stop}
-#       - {status: 504, match-regexr: ["(?s).*"], action: stop}
+#       - {status: 429, match-regex: ["(?s).*"], action: continue-and-cooldown}
+#       - {status: 400, match-regex: ["(?s).*"], action: stop}
+#       - {status: 401, match-regex: ["(?s).*"], action: stop}
+#       - {status: 402, match-regex: ["(?s).*"], action: stop}
+#       - {status: 403, match-regex: ["(?s).*"], action: stop}
+#       - {status: 404, match-regex: ["(?s).*"], action: stop}
+#       - {status: 408, match-regex: ["(?s).*"], action: stop}
+#       - {status: 500, match-regex: ["(?s).*"], action: stop}
+#       - {status: 502, match-regex: ["(?s).*"], action: stop}
+#       - {status: 503, match-regex: ["(?s).*"], action: stop}
+#       - {status: 504, match-regex: ["(?s).*"], action: stop}
 #     codex: *plan-limits-only
 ```
 

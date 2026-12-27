@@ -1,4 +1,5 @@
 use super::*;
+use crate::rawjson;
 
 /// tungstenite's reports of a peer that went away without a close frame, which
 /// gorilla/websocket reads as close 1006 "unexpected EOF".
@@ -177,6 +178,6 @@ fn token_list_contains(headers: &HeaderMap, name: http::HeaderName, value: &str)
 
 /// The id of a `response.created`.
 fn created_response_id(payload: &str) -> Option<String> {
-    (gjson::get(payload, "type").str() == "response.created")
-        .then(|| gjson::get(payload, "response.id").str().to_owned())
+    (rawjson::get(payload, "type").str() == "response.created")
+        .then(|| rawjson::get(payload, "response.id").str().to_owned())
 }

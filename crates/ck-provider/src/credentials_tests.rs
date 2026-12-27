@@ -127,7 +127,7 @@ fn provider_names_lowercase_like_go() {
 /// `api_key`.
 #[test]
 fn the_example_upstream_is_one_credential() {
-    let got = creds(include_str!("../../../docs/examples/slice-1.yaml"));
+    let got = creds(include_str!("../../ck-config/tests/fixtures/slice-1.yaml"));
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].provider, "openai-compatible-mock");
     let attributes = &got[0].attributes;

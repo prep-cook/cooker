@@ -1,5 +1,6 @@
 //! Codex input item identity normalization.
 use super::*;
+use crate::rawjson;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -10,7 +11,7 @@ const PRESERVED: u8 = 2;
 /// `helps.SanitizeCodexInputItemIDs`: type prefixes, the 64-char limit, collision suffixes
 /// and dropping over-long encrypted reasoning items.
 pub(crate) fn sanitize_input_ids(body: String) -> String {
-    let input = gjson::get(&body, "input");
+    let input = rawjson::get(&body, "input");
     if input.kind() != Kind::Array {
         return body;
     }
@@ -50,7 +51,7 @@ pub(crate) fn sanitize_input_ids(body: String) -> String {
     set_raw(body, "input", &joined)
 }
 
-fn normalize(item: &gjson::Value<'_>, id: &str) -> String {
+fn normalize(item: &rawjson::Value<'_>, id: &str) -> String {
     let prefix = match item.get("type").str() {
         "message" => "msg",
         "reasoning" => "rs",
@@ -66,7 +67,7 @@ fn normalize(item: &gjson::Value<'_>, id: &str) -> String {
     }
 }
 
-fn dropped(item: &gjson::Value<'_>) -> bool {
+fn dropped(item: &rawjson::Value<'_>) -> bool {
     let id = item.get("id");
     let enc = item.get("encrypted_content");
     item.get("type").str() == "reasoning"
@@ -76,7 +77,7 @@ fn dropped(item: &gjson::Value<'_>) -> bool {
         && !enc.str().is_empty()
 }
 
-fn occupied(items: &[gjson::Value<'_>]) -> HashMap<String, u8> {
+fn occupied(items: &[rawjson::Value<'_>]) -> HashMap<String, u8> {
     let mut states = HashMap::new();
     for item in items {
         let id = item.get("id");

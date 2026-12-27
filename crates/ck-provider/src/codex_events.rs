@@ -30,11 +30,11 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use crate::exec::{ExecError, FailureScope};
+use crate::rawjson::{self, Kind};
 use crate::xlate::apply_patch_responses as apply_patch;
 use bytes::Bytes;
 use ck_stream::{ScratchLease, Writer};
 use futures_util::StreamExt;
-use gjson::Kind;
 
 use crate::codex_replay::{Cache, Scope};
 use crate::codex_response::{self as response, SCANNER_MAX_LINE};
@@ -286,7 +286,7 @@ impl Events {
 
     /// Go's rules on one data payload, in Go's order; queues the line it becomes.
     fn payload(&mut self, payload: &str) -> Result<(), ExecError> {
-        let kind = gjson::get(payload, "type");
+        let kind = rawjson::get(payload, "type");
         let failure = match self.backend {
             Backend::Codex { model_level_cooling } => self.codex_failure(kind.str(), payload, model_level_cooling),
             Backend::Meta => crate::meta::stream_event_error(payload.as_bytes()),
@@ -295,7 +295,7 @@ impl Events {
             // The classified failure is the error, whatever patch call it cuts off.
             self.bridge = None;
             // Only JSON the ingress can parse, so its decoding never replaces this error.
-            let failed = kind.str() == "response.failed" && gjson::valid(payload);
+            let failed = kind.str() == "response.failed" && crate::json::valid_nested(payload.as_bytes());
             self.failed(failed.then(|| payload.to_owned()));
             return Err(error);
         }
@@ -322,7 +322,7 @@ impl Events {
 
     /// Keeps an announced item in a scratch lease, replacing an earlier one at its index.
     fn collect(&mut self, payload: &str) -> Result<(), ExecError> {
-        let item = gjson::get(payload, "item");
+        let item = rawjson::get(payload, "item");
         if !matches!(item.kind(), Kind::Object | Kind::Array) {
             return Ok(());
         }
@@ -335,7 +335,7 @@ impl Events {
             json: reservation.complete().map_err(stored)?,
             id,
         };
-        let index = gjson::get(payload, "output_index");
+        let index = rawjson::get(payload, "output_index");
         if index.exists() {
             self.items.by_index.insert(index.i64(), item);
         } else {
@@ -347,8 +347,8 @@ impl Events {
     /// Queues the completion: a listed output gets the announced items' ids where it lacks
     /// them (`hydrateCodexCompletedOutputItemIDs`); an empty one gets the items.
     fn completion(&mut self, payload: String, incomplete: bool) -> Result<(), ExecError> {
-        let output = gjson::get(&payload, "response.output");
-        let listed = output.kind() == Kind::Array && !output.array().is_empty();
+        let output = rawjson::get(&payload, "response.output");
+        let listed = output.kind() == Kind::Array && !output.items().is_empty();
         if listed || self.items.len() == 0 || self.bridge.is_some() {
             // A bridged completion keeps its empty output: the Responses ingress answers with
             // the items the stream announced, which the bridge already converted.
@@ -393,8 +393,8 @@ impl Events {
 
     /// Fills missing ids of a listed output from the items announced at the same index.
     fn hydrate(&self, payload: String) -> String {
-        let output = gjson::get(&payload, "response.output");
-        let outputs = output.array();
+        let output = rawjson::get(&payload, "response.output");
+        let outputs = output.items();
         let mut patched = payload.clone();
         for (i, item) in outputs.iter().enumerate() {
             let id = item.get("id");

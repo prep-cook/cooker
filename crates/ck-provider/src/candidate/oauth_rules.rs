@@ -45,7 +45,7 @@ fn error_rule(raw: &serde_yaml_ng::Value) -> Option<ErrorRule> {
     let rule = ErrorRule {
         status: raw.get("status").and_then(Yaml::as_i64).unwrap_or(0),
         r#match: words("match"),
-        match_regex: words("match-regexr"),
+        match_regex: words("match-regex"),
         action: raw
             .get("action")
             .and_then(Yaml::as_str)

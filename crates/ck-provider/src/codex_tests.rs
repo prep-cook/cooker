@@ -5,6 +5,7 @@
 use super::*;
 use crate::codex_testkit::{Captured, GO, Mock, Reply, Tap, Wiretap};
 use crate::exec::Caller;
+use crate::rawjson;
 use ck_config::gostr::GoStr;
 use serde_json::Value;
 use std::path::Path;
@@ -584,11 +585,14 @@ async fn payload_filters_remove_late_codex_additions() {
                 ResponseBody::Buffered(_) => {}
             }
             let sent = String::from_utf8(mock.take().pop().unwrap().body.to_vec()).unwrap();
-            let image = gjson::get(&sent, r#"tools.#(type=="image_generation")"#).exists();
+            let image = rawjson::get(&sent, "tools")
+                .items()
+                .iter()
+                .any(|tool| tool.get("type").str() == "image_generation");
             assert_eq!(image, model == "gpt-5.6-luna", "{model} stream={stream}: {sent}");
             if model == "gpt-5.6-sol" {
-                assert!(!gjson::get(&sent, "instructions").exists(), "{sent}");
-                assert!(!gjson::get(&sent, "prompt_cache_key").exists(), "{sent}");
+                assert!(!rawjson::get(&sent, "instructions").exists(), "{sent}");
+                assert!(!rawjson::get(&sent, "prompt_cache_key").exists(), "{sent}");
             }
         }
     }

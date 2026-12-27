@@ -5,7 +5,7 @@
 use crate::exec::ExecRequest;
 use crate::format::Format;
 use crate::json as gj;
-use gjson::Kind;
+use crate::rawjson::{self, Kind};
 use http::HeaderMap;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -80,7 +80,7 @@ impl<'a> Inbound<'a> {
         match self.client_body {
             ClientBody::Whole(body) => {
                 let body = String::from_utf8_lossy(body);
-                let key = gjson::get(&body, "prompt_cache_key");
+                let key = rawjson::get(&body, "prompt_cache_key");
                 key.exists().then(|| key.str().to_owned())
             }
             ClientBody::Read(facts) => facts.prompt_cache_key.clone(),
@@ -236,7 +236,7 @@ fn call_rules(mut body: String, call: Call, model: &str, drops_cap: bool) -> Str
     let present = members_present(&body, dropped);
     // The one member of `stream_options` that stays.
     let delivery = present.contains(&"stream_options").then(|| {
-        let delivery = gjson::get(&body, "stream_options.reasoning_summary_delivery");
+        let delivery = rawjson::get(&body, "stream_options.reasoning_summary_delivery");
         delivery
             .exists()
             .then(|| (delivery.kind(), delivery.str().to_owned(), delivery.json().to_owned()))
@@ -252,7 +252,7 @@ fn call_rules(mut body: String, call: Call, model: &str, drops_cap: bool) -> Str
             set_raw(body, "stream_options.reasoning_summary_delivery", &raw)
         };
     }
-    let cap = gjson::get(&body, "max_output_tokens");
+    let cap = rawjson::get(&body, "max_output_tokens");
     // A fractional cap does not parse and stays as sent, for the upstream to refuse.
     let small = |cap: i64| (1..MIN_OUTPUT_TOKENS).contains(&cap);
     if !drops_cap && cap.kind() == Kind::Number && cap.json().parse().is_ok_and(small) {
@@ -310,7 +310,7 @@ pub(crate) fn prompt_cache_for(
     let client_key = inbound.prompt_cache_key();
     let mut id = match inbound.source {
         Format::Claude => {
-            let mut model = gjson::get(&body, "model").str().trim().to_owned();
+            let mut model = rawjson::get(&body, "model").str().trim().to_owned();
             if model.is_empty() {
                 model = base_model(inbound.model);
             }

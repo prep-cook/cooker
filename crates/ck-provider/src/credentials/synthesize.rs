@@ -80,7 +80,7 @@ fn rules_json(rules: &[Value]) -> Json {
                 if let Some(status) = int(r.get("status")).filter(|s| *s != 0) {
                     out.insert("status".into(), status.into());
                 }
-                for key in ["match", "match-regexr"] {
+                for key in ["match", "match-regex"] {
                     let list = strings(r.get(key));
                     if !list.is_empty() {
                         out.insert(key.into(), list.into());

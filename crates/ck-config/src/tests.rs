@@ -338,10 +338,10 @@ fn a_setting_nothing_reads_is_refused_by_name() {
 }
 
 #[test]
-fn the_example_configurations_import() {
+fn the_shared_test_configurations_import() {
     for text in [
-        include_str!("../../../docs/examples/slice-1.yaml"),
-        include_str!("../../../docs/examples/slice-2.yaml"),
+        include_str!("../tests/fixtures/slice-1.yaml"),
+        include_str!("../tests/fixtures/slice-2.yaml"),
     ] {
         resources::import_yaml(text, &[]).unwrap();
     }

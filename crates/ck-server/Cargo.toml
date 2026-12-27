@@ -14,7 +14,6 @@ anyhow.workspace = true
 base64 = "0.22"
 bcrypt = "0.19"
 getrandom = "0.3"
-gjson = "0.8.1"
 url = "2"
 wreq.workspace = true
 axum = { version = "0.8.9", features = ["ws"] }

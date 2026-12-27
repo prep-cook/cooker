@@ -1,5 +1,6 @@
 //! Codex HTTP and WebSocket request headers.
 use super::*;
+use crate::rawjson;
 fn set(headers: &mut HeaderMap, name: &str, value: &str) {
     if let (Ok(name), Ok(value)) = (HeaderName::try_from(name), HeaderValue::from_bytes(value.as_bytes())) {
         headers.insert(name, value);
@@ -214,7 +215,7 @@ fn routing_hint(h: &mut HeaderMap, view: &View<'_>, client: &HeaderMap, body: &s
         return;
     }
     let mut hint = format!("model={model}");
-    let tier = gjson::get(body, "service_tier");
+    let tier = rawjson::get(body, "service_tier");
     if tier.kind() == Kind::String && !tier.str().trim().is_empty() {
         hint.push_str(";tier=");
         hint.push_str(tier.str().trim());

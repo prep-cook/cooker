@@ -78,7 +78,7 @@ sudo cp -p data/cooker.db "$backup/" &&
 docker rm cooker
 ```
 
-Start the new version on the same `data` directory with the `docker run` command of the installation, and check `/healthz` again. Keep the old version number with the backup: a new version can [refuse an older database](BACKUP-RESTORE.md#backups-from-a-build-with-another-database-schema).
+Start the new version on the same `data` directory with the `docker run` command of the installation, and check `/healthz` again. Keep the old version number with the backup: a new version can [refuse an older database](BACKUP-RESTORE.md#backup-compatibility).
 
 Remove: these commands show the folder mounted at `/data`, then remove the container. Your data stays.
 
@@ -149,7 +149,7 @@ Set up the database by hand:
    `--db` overrides `CK_DB`. Without either, the default is `cooker.db` beside the config file (`./config.yaml` unless `--config` names another). `--config FILE` selects the file that a first start imports; the file must exist. Without `--config`, a missing `./config.yaml` starts the server with the defaults on `127.0.0.1:8317`: without a client key it accepts this computer only. To accept others, add a client key or set `server.host`, then restart. Once the database exists, the server does not read or watch the file. `curl http://127.0.0.1:8317/healthz` returns `{"status":"ok"}`.
 3. Connect accounts from `/management.html`, or from a terminal through the running server with `--management-base-url http://127.0.0.1:8317` (it reads the management key from `CK_MANAGEMENT_KEY` or prompts for it) and one of `--claude-login`, `--codex-login`, `--codex-device-login`, `--antigravity-login`, `--kimi-login`, `--kimi-ai-login`, `--meta-login`, `--xai-login` or `--devin-login`. Import a Vertex service account with `--vertex-import key.json`. Add `--no-browser` on a machine without a browser. With the server stopped, the same flags with `--db ~/.cooker/cooker.db` write the database directly. Sign-ins and refresh tokens are stored in SQLite, not in a watched directory.
 
-Change configuration through the dashboard or `/admin/v0/config`; the old v0/v8 config endpoints are removed. `RUST_LOG=debug` enables debug logging; the default is `info`.
+Change configuration through the dashboard or `/admin/v0/config`. `RUST_LOG=debug` enables debug logging; the default is `info`.
 
 ## Running as a system service
 

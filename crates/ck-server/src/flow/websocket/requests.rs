@@ -59,7 +59,7 @@ fn http_status_text(status: u16) -> &'static str {
 /// `handlers.BuildErrorResponseBodyWithError` (no terminal-auth classification).
 fn error_body(status: u16, text: &str) -> String {
     let trimmed = text.trim();
-    if !trimmed.is_empty() && gjson::valid(trimmed) {
+    if !trimmed.is_empty() && gj::valid_nested(trimmed.as_bytes()) {
         return compact_json(trimmed);
     }
     let (kind, code) = match status {
@@ -104,15 +104,15 @@ pub(crate) fn error_payload(status: u16, message: &str, addon: Option<&axum::htt
         }
         payload = set_raw(&payload, "headers", &headers);
     }
-    if gjson::valid(&body) {
-        let error = gjson::get(&body, "error");
+    if gj::valid_nested(body.as_bytes()) {
+        let error = gj::get(body.as_bytes(), "error");
         payload = if error.exists() {
-            set_raw(&payload, "error", error.json())
+            set_raw(&payload, "error", &String::from_utf8_lossy(error.raw()))
         } else {
             set_raw(&payload, "error", &body)
         };
     }
-    if !gjson::get(&payload, "error").exists() {
+    if !gj::get(payload.as_bytes(), "error").exists() {
         payload = set_str(&payload, "error.type", "server_error");
         payload = set_str(&payload, "error.message", &text);
     }

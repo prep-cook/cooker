@@ -26,7 +26,7 @@ Decisions that govern the code and that neither the code nor another document ex
 
 - **An observation counts what the gateway dispatched to an executor, not what was sent on the wire.** Physical sends are recorded as unknown, and the outbound model as unavailable unless an executor states it. Reason: an executor can retry or stop before it sends, and only proven facts are recorded. Where: `ck-server/src/observability/capture/projection.rs`.
 - **A model that the catalog does not know is recorded as a number that has a meaning only within its request.** Neither the name nor a hash of it is kept; past the limit the observation is dropped and the request goes on. Reason: a client can put any text in a model name. Where: `ck-server/src/flow/call.rs`.
-- **Token count observations use schema `obs1.v2`, all others `obs1.v1`.** Reason: only the count record changed its form. A binary that knows only `obs1.v1` needs an older snapshot; see [Back up and restore](BACKUP-RESTORE.md#observation-history-when-rolling-back-the-binary). Where: `ck-server/src/observability/capture/object.rs`.
+- **Token count observations use schema `obs1.v2`, all others `obs1.v1`.** Reason: only the count record changed its form. Restore only a compatible, complete snapshot; see [Observation history](BACKUP-RESTORE.md#observation-history). Where: `ck-server/src/observability/capture/object.rs`.
 - **A token count rejection that does not count against the account still appears on the RESP channel `errors`.** Reason: the outcome of the attempt already shows the rejection, whether or not observations are on. Where: `ck-server/src/flow/attempts.rs`, `ck-server/src/flow/lease.rs`.
 
 ## Debug listener

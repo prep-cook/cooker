@@ -1,6 +1,7 @@
 //! Codex stream bootstrap buffering (`codex.stream-bootstrap-buffering`): the events that show
 //! the client nothing yet wait here, so an early rejection can move to another credential.
 
+use crate::rawjson;
 use std::time::{Duration, Instant};
 
 use super::Events;
@@ -57,8 +58,8 @@ impl Events {
             self.hold = None;
             return;
         }
-        let usage = gjson::get(payload, "response.usage");
-        if usage.kind() == gjson::Kind::Object {
+        let usage = rawjson::get(payload, "response.usage");
+        if usage.kind() == rawjson::Kind::Object {
             hold.usage = Some(usage.json().to_owned());
         }
     }
@@ -79,13 +80,13 @@ impl Events {
         self.out.clear();
         let failed =
             failed.unwrap_or_else(|| r#"{"type":"response.failed","response":{"status":"failed"}}"#.to_owned());
-        if gjson::get(&failed, "response.usage").kind() == gjson::Kind::Object {
+        if rawjson::get(&failed, "response.usage").kind() == rawjson::Kind::Object {
             return Some(failed);
         }
         if let Some(usage) = hold.usage {
             return Some(crate::codex_json::set_raw(&failed, "response.usage", &usage));
         }
-        let tool = gjson::get(&failed, "response.tool_usage.image_gen");
+        let tool = rawjson::get(&failed, "response.tool_usage.image_gen");
         ["total_tokens", "input_tokens", "output_tokens"]
             .iter()
             .any(|count| tool.get(count).i64() > 0)

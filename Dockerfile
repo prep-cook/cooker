@@ -6,7 +6,7 @@
 #   dashboard     the dashboard package that dashboard.lock pins, checked and unpacked
 #   notices       the licenses of the shipped Rust, C, dashboard and catalog inputs
 #   requirements  the requirements check (REQUIREMENTS.md) and its tests
-#   fmt-clippy    fmt and clippy over all targets
+#   fmt-clippy    fmt and clippy over all targets, plus a check of the login harness
 #   crate-deps    the crate dependency directions
 #   rust-size     the Rust file and function length caps
 #   scripts       actionlint and the script tests
@@ -64,7 +64,7 @@ archives=(/tmp/archive/*.tar.gz)
 python3 -I tools/dashboard.py ${archives:+--archive "${archives[0]}"}
 EOF
 
-# The Cargo manifests and the lock file, and an empty file for each crate root cargo looks
+# The Cargo manifests and lockfiles, and an empty file for each crate root cargo looks
 # for, so the fetch below reruns only when one of them changes. bench/stream is a
 # separate workspace that no stage builds yet.
 FROM base AS manifests
@@ -73,10 +73,10 @@ RUN --mount=type=bind,target=/tmp/tree <<'EOF'
 set -euo pipefail
 shopt -s nullglob
 cd /tmp/tree
-for f in Cargo.toml Cargo.lock crates/*/Cargo.toml vendor/gjson/Cargo.{toml,lock}; do
+for f in Cargo.toml Cargo.lock crates/*/Cargo.toml tools/login-harness/Cargo.{toml,lock}; do
   install -D -m 0644 "$f" "/home/builder/manifests/$f"
 done
-for f in crates/*/src/{lib,main}.rs vendor/gjson/src/lib.rs; do
+for f in crates/*/src/{lib,main}.rs tools/login-harness/src/main.rs; do
   install -D -m 0644 /dev/null "/home/builder/manifests/$f"
 done
 EOF
@@ -86,7 +86,7 @@ EOF
 FROM base AS fetch
 COPY --from=manifests --chown=builder:builder /home/builder/manifests/ ./
 RUN cargo fetch --locked \
- && cargo fetch --locked --manifest-path vendor/gjson/Cargo.toml
+ && cargo fetch --locked --manifest-path tools/login-harness/Cargo.toml
 
 # The tree over the empty crate roots above. Cargo unpacks the fetched crates into
 # registry/src, a cache mount in each stage below, so the unpacked sources stay out of the
@@ -135,6 +135,7 @@ RUN --network=none \
 set -euo pipefail
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --features ck-server/media-relay,cooker/pprof ${BUILD_JOBS:+--jobs "$BUILD_JOBS"} -- -D warnings
+cargo check --locked --manifest-path tools/login-harness/Cargo.toml --target-dir target ${BUILD_JOBS:+--jobs "$BUILD_JOBS"}
 touch /tmp/fmt-clippy-ok
 EOF
 
@@ -185,9 +186,8 @@ COPY --from=scripts /tmp/scripts-ok /tmp/
 # The workspace tests with no network: a test that tries to reach a real provider fails
 # instead of sending anything. Nextest assigns each test to one of SHARDS shards by a hash of
 # its name (.config/nextest.toml sets the exclusive tests); the last shard also runs the doc
-# tests, the patched gjson in vendor/, which is outside the workspace, and the stream gate's
-# self-test. CK_TEST_NO_SKIP turns a skipped media relay IPv6 test into a failure. /tmp is a
-# tmpfs: the ck-stream pool tests check page prefaulting and reclamation, which hold on tmpfs
+# tests and the stream gate's self-test. CK_TEST_NO_SKIP turns a skipped media relay IPv6
+# test into a failure. /tmp is a tmpfs: the ck-stream pool tests check page prefaulting and reclamation, which hold on tmpfs
 # (the runtime's pool directory, see below) and not on every filesystem a builder's storage
 # sits on. The observation tests need a private /data/observations on a mount of its own that is
 # not a tmpfs (crates/ck-server/src/observability/capture/retention.rs): a cache mount per shard,
@@ -222,7 +222,6 @@ if [ "$SHARD" = "$SHARDS" ]; then
     tests::debug_listener::serve_respects_the_pprof_feature -- --exact 2>&1 | tee "$out/no-pprof.log"
   grep -q "^test result: ok\. 1 passed" "$out/no-pprof.log"
   cargo test --workspace --doc --locked $features 2>&1 | tee -a "$out/test.log"
-  cargo test --locked --manifest-path vendor/gjson/Cargo.toml --target-dir target 2>&1 | tee -a "$out/test.log"
   python3 -I bench/stream/gate.py --self-test 2>&1 | tee -a "$out/test.log"
 fi
 python3 .github/scripts/test-counts.py shard "$SHARD" "$out/nextest-list.json" "$out/test.log" > "$out/counts-$SHARD.json"

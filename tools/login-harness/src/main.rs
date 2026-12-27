@@ -2,7 +2,7 @@
 //! endpoints at a local fake. Test tool, never shipped. Run it inside
 //! `scripts/isolated.sh` of prep-cook/gnocchi, whose sign-in checks use it: only the logins are
 //! redirected, so the network itself must be shut off.
-//! Build: cp ../../Cargo.lock . && CARGO_TARGET_DIR=../../target cargo build
+//! Build: cargo build --locked --manifest-path tools/login-harness/Cargo.toml --target-dir target
 //! Run:   login-harness <config.yaml> http://127.0.0.1:9102   (the fake is its scripts/fake-logins.mjs)
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ async fn main() -> anyhow::Result<()> {
     let credentials = CredentialDb::initialize(store.clone())?;
     config.auth_dir = credentials.auth_dir();
     let config = Arc::new(config);
-    let assembly = cooker::assemble(config.clone()).await?;
+    let assembly = cooker::assemble(config.clone(), store.clone()).await?;
     let options = ServeOptions {
         management: ck_server::management::api::Options {
             login_base: Some(login_base),

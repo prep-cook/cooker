@@ -34,7 +34,7 @@ pub struct ErrorRule {
     pub status: i64,
     #[serde(default)]
     pub r#match: Vec<String>,
-    #[serde(default, rename = "match-regexr")]
+    #[serde(default, rename = "match-regex")]
     pub match_regex: Vec<String>,
     #[serde(default)]
     pub action: String,

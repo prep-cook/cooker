@@ -14,7 +14,7 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
-  # The workspace. vendor/gjson is a patched copy and is updated by hand. A dependency bump
+  # The workspace. A dependency bump
   # changes the binary, and THIRD-PARTY-NOTICES has to be regenerated on the branch
   # (`python3 -I tools/third-party-notices.py`). No changelog fragment is needed.
   - package-ecosystem: cargo

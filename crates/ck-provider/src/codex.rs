@@ -4,6 +4,7 @@
 //! HTTP paths port codex_executor_execute.go and codex_executor_stream.go. The WebSocket
 //! upstream lives in `codex_ws`.
 
+use crate::rawjson;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -211,7 +212,7 @@ impl CodexExecutor {
         timing: Option<&crate::exec::UsageSink>,
     ) -> Result<crate::proxy::Upstream, ExecError> {
         // The shaped body names the base model, the key of per-model quota snapshots.
-        let model = gjson::get(&body, "model").str().to_owned();
+        let model = rawjson::get(&body, "model").str().to_owned();
         wire.request(&url, &headers, body.as_bytes());
         // Edits in place keep the buffer a body started with, and the transport holds it
         // for the whole exchange.
