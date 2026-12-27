@@ -13,11 +13,13 @@ use tokio::sync::OwnedSemaphorePermit;
 use crate::{Error, FRAME_BYTES, Limits, Position, Record, Terminal, cache::Retention, pool::Pool};
 
 mod final_room;
+mod metadata;
 mod reader;
 mod scratch;
 mod wakeup;
 mod writer;
 use final_room::FinalRoom;
+use metadata::{ChargeError, reserve_metadata};
 use reader::Pinned;
 pub use reader::{Lease, Read, Reader};
 pub use scratch::{MetadataPermit, ScratchLease, ScratchReservation};
@@ -71,49 +73,6 @@ impl Index {
     }
 }
 
-/// The fewest entries a metadata table grows by, so small tables do not reallocate per push.
-const MIN_GROWTH: usize = 4;
-
-/// Grows `entries` to hold `needed` within `budget` bytes. A step adds a quarter of `needed`,
-/// at least [`MIN_GROWTH`]: each step multiplies the capacity by at least 1.25, so pushes stay
-/// amortized O(1), while the unused tail stays within a quarter of the use rather than the
-/// half of a doubling step, leaving that headroom to the stream's other metadata.
-///
-/// With a `stream`, the growth is charged to its exchange quota before it is allocated, and the
-/// charge then follows the capacity actually retained, also when the allocation fails.
-fn reserve_metadata<T>(
-    entries: &mut VecDeque<T>,
-    needed: usize,
-    budget: usize,
-    stream: Option<&Stream>,
-) -> Result<(), Error> {
-    if needed <= entries.capacity() {
-        return Ok(());
-    }
-    let size = std::mem::size_of::<T>();
-    let maximum = budget / size;
-    if needed > maximum {
-        return Err(Error::StorageExhausted);
-    }
-    let before = entries.capacity();
-    let capacity = needed.saturating_add((needed / 4).max(MIN_GROWTH)).min(maximum);
-    let charged = (capacity - before) * size;
-    if let Some(stream) = stream {
-        stream.charge_metadata(charged)?;
-    }
-    let reserved = entries.try_reserve_exact(capacity - entries.len());
-    if let Some(stream) = stream {
-        let retained = (entries.capacity() - before) * size;
-        if retained > charged {
-            // The capacity exists either way; the next charge sees the ceiling exceeded.
-            stream.quota().metadata.fetch_add(retained - charged, Ordering::AcqRel);
-        } else {
-            stream.release_metadata(charged - retained);
-        }
-    }
-    reserved.map_err(|_| Error::StorageExhausted)
-}
-
 pub(crate) struct State {
     frames: VecDeque<Frame>,
     base_frame: u64,
@@ -162,8 +121,18 @@ impl State {
     }
 
     /// Header slots that invalidation would return now.
-    pub(crate) fn slot_count(_: &Stream, state: &Self) -> usize {
-        usize::from(state.slot.is_some())
+    pub(crate) fn slot_count(&self) -> usize {
+        usize::from(self.slot.is_some())
+    }
+
+    /// Readers and permits keep their own charges after invalidation.
+    pub(crate) fn reclaimable_metadata(&self) -> usize {
+        Stream::tables(self)
+            + usize::from(self.holding) * DEPENDENCY_BYTES
+            + self
+                .final_room
+                .as_ref()
+                .map_or(0, |room| final_room::final_metadata(room.frames.len()))
     }
 }
 
@@ -319,21 +288,6 @@ impl Stream {
         self.quota().frames.fetch_sub(frames, Ordering::AcqRel);
     }
 
-    pub(super) fn charge_metadata(&self, bytes: usize) -> Result<(), Error> {
-        charge(&self.quota().metadata, bytes, self.limits.max_metadata_bytes)
-    }
-
-    /// Exchange metadata bytes not yet charged.
-    pub(super) fn metadata_available(&self) -> usize {
-        self.limits
-            .max_metadata_bytes
-            .saturating_sub(self.quota().metadata.load(Ordering::Acquire))
-    }
-
-    pub(super) fn release_metadata(&self, bytes: usize) {
-        self.quota().metadata.fetch_sub(bytes, Ordering::AcqRel);
-    }
-
     /// Frames reader leases keep pinned: owned ones with another reference, and detached ones
     /// only leases still hold. Every record spans a frame, so this is zero exactly when no lease
     /// on the stream is outstanding. Counted here rather than per lease: an atomic update on
@@ -389,14 +343,14 @@ impl Stream {
 
     /// Reference every frame of a published record for a new lease, or name the terminal
     /// that ends the reader instead.
-    fn pin(&self, state: &mut State, record: Record) -> Result<Pinned, Terminal> {
+    fn pin(&self, state: &mut State, record: Record) -> Result<Pinned, ChargeError> {
         let first = (record.start.frame - state.base_frame) as usize;
         let last = (record.last_frame() - state.base_frame) as usize;
         let frames = (first..=last).map(|index| state.frames[index].pool);
         for frame in frames.clone() {
             match frame {
-                None => return Err(Terminal::Gone),
-                Some(index) if self.pool.saturated(index) => return Err(Terminal::StorageExhausted),
+                None => return Err(Error::Gone.into()),
+                Some(index) if self.pool.saturated(index) => return Err(Error::StorageExhausted.into()),
                 Some(_) => {}
             }
         }
@@ -415,9 +369,7 @@ impl Stream {
         }
         // A scattered list outlives its reader, so it is charged until the lease frees it.
         let bytes = (last - first + 1) * std::mem::size_of::<u32>();
-        if self.charge_metadata(bytes).is_err() {
-            return Err(Terminal::StorageExhausted);
-        }
+        self.try_charge_metadata(bytes)?;
         let frames: Box<[u32]> = frames.flatten().collect();
         frames.iter().for_each(|&index| self.pool.retain(index));
         state.external_metadata += bytes;
@@ -434,14 +386,6 @@ impl Stream {
                 self.release_frames(1);
             }
         }
-    }
-
-    /// Metadata bytes this stream charges to the exchange quota.
-    fn metadata(&self, state: &State) -> usize {
-        Self::tables(state)
-            + state.readers * READER_BYTES
-            + state.external_metadata
-            + if self.request.is_some() { DEPENDENCY_BYTES } else { 0 }
     }
 
     fn tables(state: &State) -> usize {
@@ -505,7 +449,11 @@ impl Stream {
         for frame in &mut state.frames {
             self.detach(frame);
         }
-        state.records.clear();
+        // Handles can outlive eviction. Free both allocations before returning their charge.
+        let metadata = state.reclaimable_metadata();
+        state.frames = VecDeque::new();
+        state.records = VecDeque::new();
+        self.release_metadata(metadata);
         state.slot = None;
         self.release_request(state);
         self.notify.wake();
@@ -528,13 +476,14 @@ impl Drop for Stream {
         // Readers, leases and permits hold the stream, so only owned frames and tables remain.
         let mut state = std::mem::replace(self.state.get_mut(), State::empty());
         let frames = self.live_frames(&state);
-        let metadata = self.metadata(&state);
+        let metadata = state.reclaimable_metadata() + state.readers * READER_BYTES + state.external_metadata;
         for frame in &mut state.frames {
             if let Some(index) = frame.pool.take() {
                 self.pool.release(index);
             }
         }
         self.release_request(&mut state);
+        drop(state);
         self.release_frames(frames);
         self.release_metadata(metadata);
         if self.request.is_none() {

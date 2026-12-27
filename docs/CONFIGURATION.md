@@ -553,3 +553,11 @@ cooker has no plugin interface. To add a provider or route, modify the source an
 - `CK_DB`: the database path when `--db` is not supplied.
 - `CK_LISTEN_ALL`: `1` listens on every interface when neither `server.host` nor a client key is configured, instead of on `127.0.0.1`. The Docker image sets it, because a published port does not reach the container's loopback. A written `server.host` takes precedence.
 - `XDG_RUNTIME_DIR`: required to serve. cooker keeps its stream pool in `$XDG_RUNTIME_DIR/cooker`; the Docker image sets it.
+
+## Stream memory
+
+At startup, cooker sets aside 64 MiB of the lowest finite cgroup `memory.max` for the rest of the process. The frame pool can use up to four fifths of the remainder. With or without a cgroup limit, the pool cannot exceed 4 GiB or half the backing filesystem's capacity. cooker rounds the pool down to whole 16 KiB frames.
+
+The shared metadata limit is what remains of the cgroup memory limit after the pool and the 64 MiB reserve. Without a cgroup limit, the shared metadata limit is one quarter of the pool or 8 MiB, whichever is larger. Each request and its dependent responses still share an 8 MiB limit.
+
+When metadata runs short, cooker evicts the least recently read streams first. It skips protected streams and groups with outstanding reader leases. If eviction cannot free enough space, the allocation fails with `stream.storage_exhausted`.

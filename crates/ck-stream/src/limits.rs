@@ -8,6 +8,7 @@ use crate::{
 pub const MAX_POOL_BYTES: usize = 4 * 1024 * 1024 * 1024;
 /// 256 MiB per exchange (Settled 41).
 pub const MAX_STREAM_FRAMES: u32 = 16_384;
+const DEFAULT_METADATA_BYTES: usize = 8 * 1024 * 1024;
 const HEAP_HEADROOM: usize = 64 * 1024 * 1024;
 
 /// Deploy-only settings. `None` selects the capped default, not an unlimited pool.
@@ -36,7 +37,7 @@ impl Config {
             max_frames: None,
             max_event_bytes: 1024 * 1024,
             // Codex-style requests carry hundreds of tool rounds, and 1 MiB held about 73 Chat rounds.
-            max_metadata_bytes: 8 * 1024 * 1024,
+            max_metadata_bytes: DEFAULT_METADATA_BYTES,
             cache_ttl: Duration::from_secs(3600),
             header_slots: 4096,
             workers: std::thread::available_parallelism().map_or(1, usize::from),
@@ -78,13 +79,22 @@ impl Config {
         {
             return Err(invalid("pool_bytes must be a nonzero multiple of 16384 at most 4 GiB"));
         }
+        // A 1 MiB answer with varying 300-byte records spends about 15% on tables.
+        // Budget a quarter of the pool to include readers and scratch.
+        let available = cgroup.unwrap_or(usize::MAX).saturating_sub(HEAP_HEADROOM);
         let bytes = self
             .pool_bytes
             .unwrap_or(MAX_POOL_BYTES)
             .min(fs_cap)
-            .min(cgroup.unwrap_or(usize::MAX));
+            .min(available - available.div_ceil(5));
         let pool_frames = u32::try_from(bytes / FRAME_BYTES).map_err(|_| invalid("pool capacity overflow"))?;
         let capacity_bytes = pool_frames as usize * FRAME_BYTES;
+        let total_metadata_bytes = match cgroup {
+            Some(_) => available - capacity_bytes,
+            None => (capacity_bytes / 4)
+                .max(DEFAULT_METADATA_BYTES)
+                .max(self.max_metadata_bytes),
+        };
         let reserve_bytes = self.startup_reserve_bytes.unwrap_or_default();
         if reserve_bytes > capacity_bytes {
             return Err(invalid("startup_reserve_bytes exceeds the resolved pool capacity"));
@@ -116,6 +126,7 @@ impl Config {
             max_frames,
             max_event_bytes: self.max_event_bytes,
             max_metadata_bytes: self.max_metadata_bytes,
+            total_metadata_bytes,
             cache_ttl: self.cache_ttl,
             header_slots: self.header_slots,
         })
@@ -124,6 +135,8 @@ impl Config {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
+    /// Metadata bytes shared by all exchanges in the store.
+    pub total_metadata_bytes: usize,
     pub pool_frames: u32,
     pub startup_reserve_frames: u32,
     pub max_frames: u32,
@@ -150,8 +163,7 @@ fn cgroup_cap() -> io::Result<Option<usize>> {
         match std::fs::read_to_string(path.join("memory.max")) {
             Ok(value) if value.trim() != "max" => {
                 let value: usize = value.trim().parse().map_err(|_| invalid("invalid cgroup memory.max"))?;
-                let available = value.saturating_sub(HEAP_HEADROOM);
-                cap = Some(cap.map_or(available, |old: usize| old.min(available)));
+                cap = Some(cap.map_or(value, |old: usize| old.min(value)));
             }
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -171,6 +183,42 @@ mod tests {
     const F: usize = FRAME_BYTES;
 
     #[test]
+    fn pool_and_metadata_share_the_memory_limit() {
+        let config = Config::new(PathBuf::from("/unused"));
+        for (mib, frames) in [(128, 3276), (512, 22937), (2048, 101580)] {
+            let limit = mib << 20;
+            let limits = config.resolve_caps(MAX_POOL_BYTES, Some(limit)).unwrap();
+            assert_eq!(limits.pool_frames, frames);
+            let pool = frames as usize * F;
+            assert_eq!(pool + limits.total_metadata_bytes + HEAP_HEADROOM, limit);
+        }
+        let limits = config.resolve_caps(MAX_POOL_BYTES, None).unwrap();
+        assert_eq!(limits.pool_frames, 262_144);
+        assert_eq!(limits.total_metadata_bytes, 1 << 30);
+        let tiny = config.resolve_caps(1 << 20, None).unwrap();
+        assert_eq!(tiny.total_metadata_bytes, config.max_metadata_bytes);
+        let tight = config.resolve_caps(1 << 20, Some(66 << 20)).unwrap();
+        assert_eq!(tight.total_metadata_bytes, 1 << 20);
+        assert!(config.resolve_caps(MAX_POOL_BYTES, Some(HEAP_HEADROOM)).is_err());
+    }
+
+    #[test]
+    fn metadata_uses_the_memory_left_by_a_filesystem_limited_pool() {
+        let config = Config::new(PathBuf::from("/unused"));
+        let limits = config.resolve_caps(32 << 20, Some(2048 << 20)).unwrap();
+        assert_eq!(limits.pool_frames, 2048);
+        assert_eq!(limits.total_metadata_bytes, 1952 << 20);
+    }
+
+    #[test]
+    fn metadata_without_a_cgroup_allows_one_large_exchange() {
+        let mut config = Config::new(PathBuf::from("/unused"));
+        config.max_metadata_bytes = 64 << 20;
+        let limits = config.resolve_caps(64 << 20, None).unwrap();
+        assert_eq!(limits.total_metadata_bytes, config.max_metadata_bytes);
+    }
+
+    #[test]
     fn small_pool_derives_quota_and_rejects_explicit_overcommit() {
         let mut config = Config::new(PathBuf::from("/unused"));
         config.max_event_bytes = 2 * F;
@@ -180,7 +228,13 @@ mod tests {
         config.max_frames = Some(11);
         assert!(config.resolve_caps(10 * F, None).is_err());
         config.max_frames = None;
-        assert_eq!(config.resolve_caps(10 * F, Some(6 * F)).unwrap().max_frames, 6);
+        assert_eq!(
+            config
+                .resolve_caps(10 * F, Some(HEAP_HEADROOM + 8 * F))
+                .unwrap()
+                .max_frames,
+            6
+        );
         assert!(config.resolve_caps(3 * F, None).is_err());
         config.startup_reserve_bytes = Some(10 * F);
         assert_eq!(config.resolve_caps(10 * F, None).unwrap().startup_reserve_frames, 10);

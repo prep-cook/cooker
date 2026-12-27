@@ -24,18 +24,20 @@ pub struct Reader {
 
 impl Reader {
     pub(crate) fn new(stream: Arc<Stream>, after: u64, egress: bool) -> Result<Self, Error> {
-        let result = stream.retention.reading(&stream, |state| {
-            if stream.invalidated.load(Ordering::Acquire) || after < state.base_sequence {
-                return (Err(Error::Gone), false);
-            }
-            if after > state.next_sequence {
-                return (Err(Error::InvalidPosition), false);
-            }
-            if let Err(error) = stream.charge_metadata(READER_BYTES) {
-                return (Err(error), false);
-            }
-            state.readers += 1;
-            (Ok(()), true)
+        let result = stream.with_metadata(|| {
+            stream.retention.reading(&stream, |state| {
+                if stream.invalidated.load(Ordering::Acquire) || after < state.base_sequence {
+                    return (Err(Error::Gone.into()), false);
+                }
+                if after > state.next_sequence {
+                    return (Err(Error::InvalidPosition.into()), false);
+                }
+                if let Err(error) = stream.try_charge_metadata(READER_BYTES) {
+                    return (Err(error), false);
+                }
+                state.readers += 1;
+                (Ok(()), true)
+            })
         });
         if matches!(result, Err(Error::StorageExhausted)) {
             stream.exhausted();
@@ -56,27 +58,34 @@ impl Reader {
         let stream = &self.stream;
         // Decide under the lock; build the lease after it, so the critical section moves
         // only a record and its frames.
-        let step = stream.retention.reading(stream, |state| {
-            if stream.invalidated.load(Ordering::Acquire) || self.next < state.base_sequence {
-                return (Step::Terminal(Terminal::Gone), false);
-            }
-            // The index holds published records only.
-            let index = state.records.partition_point(|run| run.next_sequence <= self.next);
-            if let Some(record) = state
-                .records
-                .get(index)
-                .and_then(|run| run.record(stream.id, self.next))
-            {
-                return match stream.pin(state, record) {
-                    Ok(pinned) => (Step::Record(record, pinned), true),
-                    Err(terminal) => (Step::Terminal(terminal), false),
-                };
-            }
-            match state.terminal {
-                Some(terminal) => (Step::Terminal(terminal), false),
-                None => (Step::Pending, true),
-            }
-        });
+        let step = stream
+            .with_metadata(|| {
+                stream.retention.reading(stream, |state| {
+                    if stream.invalidated.load(Ordering::Acquire) || self.next < state.base_sequence {
+                        return (Ok(Step::Terminal(Terminal::Gone)), false);
+                    }
+                    // The index holds published records only.
+                    let index = state.records.partition_point(|run| run.next_sequence <= self.next);
+                    if let Some(record) = state
+                        .records
+                        .get(index)
+                        .and_then(|run| run.record(stream.id, self.next))
+                    {
+                        return match stream.pin(state, record) {
+                            Ok(pinned) => (Ok(Step::Record(record, pinned)), true),
+                            Err(error) => (Err(error), false),
+                        };
+                    }
+                    match state.terminal {
+                        Some(terminal) => (Ok(Step::Terminal(terminal)), false),
+                        None => (Ok(Step::Pending), true),
+                    }
+                })
+            })
+            .unwrap_or_else(|error| match error {
+                Error::Gone => Step::Terminal(Terminal::Gone),
+                _ => Step::Terminal(Terminal::StorageExhausted),
+            });
         match step {
             Step::Record(record, pinned) => {
                 self.next += 1;

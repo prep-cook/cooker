@@ -5,7 +5,32 @@ use std::{
 };
 
 use super::Inner;
-use crate::publication::{State, Stream};
+use crate::publication::Stream;
+
+pub(super) enum Need {
+    Slot,
+    Frames(usize),
+    Metadata(usize),
+}
+
+impl Need {
+    // Rebuilding a request can charge metadata before the response reader opens.
+    fn protects_dependent(&self, stream: &Stream, exclude: Option<u64>) -> bool {
+        matches!(self, Need::Metadata(_)) && stream.request().is_some_and(|request| Some(request.id) == exclude)
+    }
+
+    fn shortage(&self, inner: &Inner) -> usize {
+        // Another eviction may have freed bytes while we waited for the fence.
+        match *self {
+            Need::Slot => 1,
+            Need::Frames(count) => count,
+            Need::Metadata(bytes) => {
+                let used = inner.retention.metadata.load(std::sync::atomic::Ordering::Acquire);
+                bytes.saturating_sub(inner.limits.total_metadata_bytes.saturating_sub(used))
+            }
+        }
+    }
+}
 
 /// A request stream and the dependents holding it, as far as an eviction walk has reached them.
 #[derive(Default)]
@@ -29,15 +54,15 @@ fn root(stream: &Arc<Stream>, exclude: Option<u64>, cached: impl Fn(u64) -> bool
 }
 
 impl Inner {
-    /// Invalidate the least recently read streams whose `gain` (what invalidation returns now)
-    /// together covers `wanted`. Streams that would return nothing stay cached; if every
-    /// candidate together cannot cover the request, nothing is invalidated and this returns false.
+    /// Invalidate the least recently read streams that together cover the shortage.
+    /// Skip units that return nothing. If the rest cannot cover the request, evict none.
     /// A request stream and its dependents are one unit, chosen for what invalidating all of
     /// them returns once the walk has reached every member, the request included, so its
     /// position is that of its most recently read member. A unit with an outstanding reader
     /// lease on any member stays whole.
-    pub(super) fn evict(&self, exclude: Option<u64>, wanted: usize, gain: fn(&Stream, &State) -> usize) -> bool {
+    pub(super) fn evict(&self, exclude: Option<u64>, need: Need) -> bool {
         let _retention = self.retention.retain();
+        let wanted = need.shortage(self);
         let mut cache = self.cache.lock();
         let mut victims = Vec::new();
         let mut chosen = HashSet::new();
@@ -57,8 +82,7 @@ impl Inner {
                 continue;
             }
             let stream = cache.streams[&key.1].stream.clone();
-            // A kept stream never returns frames, so neither does its unit.
-            if stream.is_kept() {
+            if stream.is_kept() || need.protects_dependent(&stream, exclude) {
                 continue;
             }
             let state = stream.state.lock();
@@ -70,8 +94,13 @@ impl Inner {
                 cache.requeue(key, last_read);
                 continue;
             }
-            let own = gain(&stream, &state);
             let leased = stream.leased_frames(&state) > 0;
+            let own = match need {
+                Need::Slot => state.slot_count(),
+                Need::Frames(_) => stream.reclaimable(&state),
+                Need::Metadata(_) if leased => 0,
+                Need::Metadata(_) => state.reclaimable_metadata(),
+            };
             drop(state);
             let root = root(&stream, exclude, |id| cache.streams.contains_key(&id));
             let (returned, members) = match root {
