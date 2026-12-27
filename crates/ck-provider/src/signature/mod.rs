@@ -92,52 +92,13 @@ pub enum BlockKind {
     GptReasoning,
 }
 
-impl BlockKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unknown => "unknown",
-            Self::ClaudeThinking => "claude_thinking",
-            Self::GeminiModelPart => "gemini_model_part",
-            Self::GeminiFunctionCall => "gemini_function_call",
-            Self::GptReasoning => "gpt_reasoning",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Action {
-    #[default]
-    None,
-    Preserve,
+#[derive(Debug, PartialEq, Eq)]
+enum Decision {
+    Preserve(String),
     DropBlock,
     DropSignature,
     ReplaceWithGeminiBypass,
     NoCompatibleReplacement,
-}
-
-impl Action {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "",
-            Self::Preserve => "preserve",
-            Self::DropBlock => "drop_block",
-            Self::DropSignature => "drop_signature",
-            Self::ReplaceWithGeminiBypass => "replace_with_gemini_bypass",
-            Self::NoCompatibleReplacement => "no_compatible_replacement",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Decision {
-    pub target_provider: Provider,
-    pub detected_provider: Provider,
-    pub block_kind: BlockKind,
-    pub compatible: bool,
-    pub action: Action,
-    pub replacement_signature: String,
-    pub normalized_signature: String,
-    pub reason: String,
 }
 
 /// `SignatureProviderFromModelName`.
@@ -184,14 +145,8 @@ pub(crate) fn maybe_self_describing_envelope(sig: &[u8]) -> bool {
     sig.first().is_some_and(|b| SELF_DESCRIBING_FIRST_CHARS.contains(b))
 }
 
-/// `DetectSignatureProvider`.
+/// Identifies a replay signature by its envelope, independent of the block it came from.
 pub fn detect_provider(raw: impl AsRef<[u8]>) -> Provider {
-    detect_provider_for_block(raw, BlockKind::Unknown)
-}
-
-/// `DetectSignatureProviderForBlock`. UUID-shaped payloads are never claimed as
-/// replay-safe; Gemini targets replace them with the bypass sentinel.
-pub fn detect_provider_for_block(raw: impl AsRef<[u8]>, block_kind: BlockKind) -> Provider {
     let sig = trim_space(raw.as_ref());
     if sig.is_empty() {
         return Provider::Unknown;
@@ -203,7 +158,7 @@ pub fn detect_provider_for_block(raw: impl AsRef<[u8]>, block_kind: BlockKind) -
         }
         return match prefixed {
             Provider::Gemini if is_gemini_bypass(unprefixed) => Provider::GeminiBypass,
-            Provider::Gemini if is_recognized_gemini_signature(unprefixed, block_kind) => Provider::Gemini,
+            Provider::Gemini if is_recognized_gemini_signature(unprefixed) => Provider::Gemini,
             Provider::Claude
                 if is_valid_claude_thinking_signature(unprefixed, ClaudeValidation::STRICT)
                     || is_valid_claude_cais_signature(unprefixed) =>
@@ -234,7 +189,7 @@ pub fn detect_provider_for_block(raw: impl AsRef<[u8]>, block_kind: BlockKind) -
         if is_valid_claude_thinking_signature(sig, ClaudeValidation::STRICT) {
             return Provider::Claude;
         }
-        if is_recognized_gemini_signature(sig, block_kind) {
+        if is_recognized_gemini_signature(sig) {
             return Provider::Gemini;
         }
     }
@@ -244,92 +199,35 @@ pub fn detect_provider_for_block(raw: impl AsRef<[u8]>, block_kind: BlockKind) -
     Provider::Unknown
 }
 
-/// `DecideSignatureCompatibility`.
-pub fn decide_compatibility(target: Provider, raw: impl AsRef<[u8]>, block_kind: BlockKind) -> Decision {
-    decide_compatibility_for_model(target, "", raw, block_kind)
-}
-
-/// `DecideSignatureCompatibilityForModel`.
-pub fn decide_compatibility_for_model(
-    target: Provider,
-    target_model: &str,
-    raw: impl AsRef<[u8]>,
-    block_kind: BlockKind,
-) -> Decision {
-    let raw = raw.as_ref();
+fn decide_compatibility(target: Provider, raw: &[u8], block_kind: BlockKind) -> Decision {
     let target = normalize_target(target);
-    let detected = detect_provider_for_block(raw, block_kind);
-    let mut decision = Decision {
-        target_provider: target,
-        detected_provider: detected,
-        block_kind,
-        compatible: false,
-        action: Action::None,
-        replacement_signature: String::new(),
-        normalized_signature: String::new(),
-        reason: String::new(),
-    };
-    // A Claude envelope in Antigravity's `Q` wrapper is replayable only to Antigravity
-    // (compatible_antigravity_claude_thinking_signature), never to a native Claude target.
+    let detected = detect_provider(raw);
+    // The double-wrapped envelope cannot be replayed to native Claude.
     if target == Provider::Claude
         && detected == Provider::Claude
         && payload_without_provider_prefix(raw).starts_with(b"Q")
     {
-        decision.action = Action::DropBlock;
-        decision.reason = "Antigravity CAQS wrapper requires Antigravity replay".into();
-        return decision;
+        return Decision::DropBlock;
     }
-    // A matching family must also normalize, or a sanitizer would keep the input as is.
     if provider_matches_target(target, detected) {
-        let normalized = normalize_compatible_signature(target, raw, block_kind);
+        let normalized = normalize_compatible_signature(target, raw);
         if !normalized.is_empty() {
-            decision.compatible = true;
-            decision.action = Action::Preserve;
-            decision.normalized_signature = normalized;
-            decision.reason = claude_compatible_reason(target, raw, target_model);
-            return decision;
+            return Decision::Preserve(normalized);
         }
     }
-    let (action, reason) = match target {
-        Provider::Gemini => {
+    match target {
+        Provider::Gemini
             if matches!(
                 block_kind,
                 BlockKind::GeminiFunctionCall | BlockKind::GeminiModelPart | BlockKind::Unknown
-            ) {
-                decision.replacement_signature = GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.into();
-                (Action::ReplaceWithGeminiBypass, "missing or incompatible signature")
-            } else {
-                (
-                    Action::DropBlock,
-                    "signature is not compatible with Gemini and this block is not a bypass-safe Gemini model part",
-                )
-            }
+            ) =>
+        {
+            Decision::ReplaceWithGeminiBypass
         }
-        Provider::Claude => (
-            Action::DropBlock,
-            "Claude has no cross-provider bypass sentinel for thinking blocks",
-        ),
-        Provider::Gpt => (
-            Action::DropBlock,
-            "GPT reasoning encrypted_content cannot be synthesized from another provider signature",
-        ),
-        Provider::Swe => (
-            Action::DropBlock,
-            "SWE requires sealed.v1 signature from its own backend",
-        ),
-        Provider::Kimi => (
-            Action::DropSignature,
-            "Kimi does not validate replayed thinking signatures, so the block survives without one",
-        ),
-        Provider::Grok => (
-            Action::DropBlock,
-            "xAI verifies encrypted_content on replay and rejects foreign or mutated blobs",
-        ),
-        _ => (Action::NoCompatibleReplacement, "unknown target provider"),
-    };
-    decision.action = action;
-    decision.reason = reason.into();
-    decision
+        Provider::Gemini | Provider::Claude | Provider::Gpt | Provider::Swe | Provider::Grok => Decision::DropBlock,
+        Provider::Kimi => Decision::DropSignature,
+        _ => Decision::NoCompatibleReplacement,
+    }
 }
 
 /// `SplitSignatureProviderPrefix`: `Some((provider, rest))` for this proxy's
@@ -374,44 +272,20 @@ pub fn compatible_signature_for_provider_block(
     raw: impl AsRef<[u8]>,
     block_kind: BlockKind,
 ) -> Option<String> {
-    let decision = decide_compatibility(target, raw, block_kind);
-    (decision.compatible && !decision.normalized_signature.is_empty()).then_some(decision.normalized_signature)
+    match decide_compatibility(target, raw.as_ref(), block_kind) {
+        Decision::Preserve(signature) => Some(signature),
+        _ => None,
+    }
 }
 
 /// `CompatibleAntigravityClaudeThinkingSignature`: the double-layer `R` form, or a `Q`
 /// envelope unchanged, only for signatures strictly identifiable as Claude.
 pub fn compatible_antigravity_claude_thinking_signature(raw: impl AsRef<[u8]>) -> Option<String> {
     let raw = raw.as_ref();
-    if detect_provider_for_block(raw, BlockKind::ClaudeThinking) != Provider::Claude {
+    if detect_provider(raw) != Provider::Claude {
         return None;
     }
     normalize_claude_thinking_signature(payload_without_provider_prefix(raw), ClaudeValidation::STRICT).ok()
-}
-
-fn claude_compatible_reason(target: Provider, raw: &[u8], target_model: &str) -> String {
-    const GENERIC: &str = "signature provider matches target provider";
-    if target != Provider::Claude {
-        return GENERIC.into();
-    }
-    let Ok(info) = inspect_claude_cais_signature(payload_without_provider_prefix(raw)) else {
-        return GENERIC.into();
-    };
-    let mut reason = if !info.model_text.is_empty() {
-        format!(
-            "valid Claude CAIS signature with embedded model {} is compatible with any Claude target",
-            info.model_text
-        )
-    } else if info.envelope_version >= 4 {
-        "valid Claude CAQS signature is compatible with any Claude target".into()
-    } else {
-        "valid Claude CAIS signature is compatible with any Claude target".into()
-    };
-    let model = target_model.trim();
-    if !model.is_empty() {
-        reason.push_str(", including target model ");
-        reason.push_str(model);
-    }
-    reason
 }
 
 pub(crate) fn normalize_target(provider: Provider) -> Provider {
@@ -435,7 +309,7 @@ pub(crate) fn ascii(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn normalize_compatible_signature(target: Provider, raw: &[u8], block_kind: BlockKind) -> String {
+fn normalize_compatible_signature(target: Provider, raw: &[u8]) -> String {
     let payload = payload_without_provider_prefix(raw);
     let ok = |valid: bool| if valid { ascii(payload) } else { String::new() };
     match normalize_target(target) {
@@ -446,7 +320,7 @@ fn normalize_compatible_signature(target: Provider, raw: &[u8], block_kind: Bloc
             normalize_claude_provider_native_thinking_signature(payload, ClaudeValidation::default())
                 .unwrap_or_default()
         }
-        Provider::Gemini => ok(is_gemini_bypass(payload) || is_recognized_gemini_signature(payload, block_kind)),
+        Provider::Gemini => ok(is_gemini_bypass(payload) || is_recognized_gemini_signature(payload)),
         Provider::Gpt => ok(is_valid_gpt_reasoning_signature(payload)),
         Provider::Swe => ok(payload.starts_with(b"sealed.v1.")),
         Provider::Kimi => ok(is_valid_kimi_thinking_signature(payload)),
@@ -454,17 +328,8 @@ fn normalize_compatible_signature(target: Provider, raw: &[u8], block_kind: Bloc
     }
 }
 
-pub(crate) fn is_recognized_gemini_signature(raw: &[u8], _block_kind: BlockKind) -> bool {
-    if is_valid_claude_cais_signature(raw) {
-        return false;
-    }
-    is_valid_gemini_thought_signature(
-        raw,
-        GeminiValidation {
-            require_known_envelope: true,
-            ..Default::default()
-        },
-    )
+pub(crate) fn is_recognized_gemini_signature(raw: &[u8]) -> bool {
+    validate_gemini_signature(raw).is_ok()
 }
 
 /// `IsRecognizedReasoningSignature`: structurally valid for any known provider.

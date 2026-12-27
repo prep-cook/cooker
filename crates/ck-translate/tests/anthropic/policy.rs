@@ -361,6 +361,8 @@ fn anthropic_thinking_types_and_a_zero_limit_reach_anthropic_as_sent() {
         assert_eq!(output["thinking"], thinking);
         assert_eq!(output["output_config"], json!({"effort":"low"}), "{thinking}");
     }
+    let bare = json!({"model":"m","max_tokens":2048,"thinking":{"type":"between_tools"},"messages":[{"role":"user","content":"q"}]});
+    assert_eq!(anthropic_to_anthropic(&bare).unwrap()["thinking"], bare["thinking"]);
     // An explicit zero pre-warms the prompt cache.
     let prewarm = json!({"model":"m","max_tokens":0,"messages":[{"role":"user","content":"q"}]});
     assert_eq!(anthropic_to_anthropic(&prewarm).unwrap()["max_tokens"], 0);

@@ -56,6 +56,34 @@ async fn a_split_antigravity_answer_publishes_its_served_model() {
     assert_eq!(data["model"], served);
 }
 
+#[tokio::test]
+async fn between_tools_uses_antigravitys_off_setting_unless_effort_is_explicit() {
+    for (kind, effort, expected) in [
+        ("disabled", None, "minimal"),
+        ("between_tools", None, "minimal"),
+        ("between_tools", Some("high"), "high"),
+    ] {
+        let mut s = scenario("claude_stream_gemini_model");
+        s["resolve_model"] = true.into();
+        let mut payload: Value = serde_json::from_str(s["payload"].as_str().unwrap()).unwrap();
+        payload["thinking"] = serde_json::json!({"type": kind});
+        if let Some(effort) = effort {
+            payload["output_config"] = serde_json::json!({"effort": effort});
+        }
+        s["payload"] = payload.to_string().into();
+        let streams = Streams::new();
+        let run = run(&streams, &s).await;
+        let _started = run.started.expect("the upstream answers");
+        let sent: Value = serde_json::from_slice(&run.captured[0].body).unwrap();
+        assert_eq!(
+            sent.pointer("/request/generationConfig/thinkingConfig/thinkingLevel")
+                .and_then(Value::as_str),
+            Some(expected),
+            "{kind} with effort {effort:?}"
+        );
+    }
+}
+
 /// CLIProxyAPI's random and versioned values, as its own replay tests normalize them.
 fn normalize(text: &str) -> String {
     let rules = [

@@ -125,7 +125,7 @@ pub(crate) fn is_google_host(base: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    match crate::xai_url::parse(trimmed) {
+    match crate::endpoint_url::parse(trimmed) {
         Ok(url) if !url.host.is_empty() => {
             let host = url.hostname.go_lower();
             host == "aiplatform.googleapis.com"

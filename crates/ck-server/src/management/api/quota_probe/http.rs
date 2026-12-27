@@ -1,9 +1,9 @@
 //! The errors Go's `http.Client.Do` reports for a probe request: refused before
 //! dialing, failed in transport, or failed while reading the body.
 
+use ck_provider::endpoint_url::{self as go_url, GoUrl};
 use ck_provider::gostr::quote;
 use ck_provider::proxy::SendError;
-use ck_provider::xai_url::{self as go_url, GoUrl};
 
 use super::gojson::Header;
 

@@ -77,10 +77,16 @@ fn canonical_turns_and_fingerprints_match_go() {
             "fingerprint" => {
                 fingerprints += 1;
                 let turn = turns(&Value::Array(vec![r["turn"].clone()])).remove(0);
-                assert_eq!(hex(&fingerprint(&turn)), r["out"].as_str().unwrap(), "{}", r["test"]);
+                assert_eq!(
+                    hex(&fingerprint(&normalize_turn(&turn))),
+                    r["out"].as_str().unwrap(),
+                    "{}",
+                    r["test"]
+                );
             }
             "prepare" | "prepare_ext" => {
                 let input = turns(&r["turns"]);
+                let input: Vec<_> = input.iter().map(normalize_turn).collect();
                 let got = prepare(&input);
                 assert_eq!(hexes(&got.fingerprints), strings(&r["fps"]), "{}", r["m"]);
                 assert_eq!(got.min_prefix, r["min"].as_u64().unwrap() as usize);
@@ -111,6 +117,7 @@ fn turns_past_the_cap_reach_the_tails_and_the_environment() {
     let late = MAX_TURNS + 4;
     turns[0] = turn("system", "first".into());
     turns[late] = turn("system", "late".into());
+    let turns: Vec<_> = turns.iter().map(normalize_turn).collect();
     let got = prepare(&turns);
     let all: Vec<Fingerprint> = turns.iter().map(fingerprint).collect();
     assert_eq!(got.fingerprints, all[..MAX_TURNS]);
@@ -138,7 +145,7 @@ fn tool_parts_sort_by_value_then_digest() {
     };
     assert_eq!(normalize_turn(&one).parts[0].digest, "digest_a");
     assert_eq!(normalize_turn(&two).parts[0].digest, "digest_a");
-    assert_eq!(fingerprint(&one), fingerprint(&two));
+    assert_eq!(fingerprint(&normalize_turn(&one)), fingerprint(&normalize_turn(&two)));
 }
 
 /// A Gemini turn nested far deeper than any conversation skips the matcher instead of
@@ -192,6 +199,7 @@ mod matcher {
                     ..Part::default()
                 }],
             })
+            .map(|turn| normalize_turn(&turn))
             .collect();
         prepare(&turns)
     }

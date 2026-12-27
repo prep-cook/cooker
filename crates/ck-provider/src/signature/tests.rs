@@ -1,6 +1,4 @@
-//! Replays every signature call Go's own test suites made at v8.0.27, whose signature
-//! package is 6fecc6e's plus the Antigravity CAQS commits (see tests/reference/record),
-//! comparing outputs and error text exactly.
+//! Replays recorded signatures against the validation and sanitizing paths in use.
 
 use serde_json::{Value, json};
 
@@ -47,26 +45,23 @@ fn block_kind(v: &str) -> BlockKind {
 fn claude_opt(v: &Value) -> ClaudeValidation {
     ClaudeValidation {
         prefix_only: v["prefix_only"].as_bool().unwrap(),
-        base64_only: v["base64_only"].as_bool().unwrap(),
-        allow_empty_signature_with_empty_text: v["allow_empty"].as_bool().unwrap(),
         strict: v["strict"].as_bool().unwrap(),
     }
 }
 
-fn gemini_opt(v: &Value) -> GeminiValidation {
-    GeminiValidation {
-        allow_bypass_sentinel: v["allow_bypass_sentinel"].as_bool().unwrap(),
-        require_known_envelope: v["require_known_envelope"].as_bool().unwrap(),
-        require_observed_marker: v["require_observed_marker"].as_bool().unwrap(),
-    }
-}
-
-fn decision_json(d: &Decision) -> Value {
-    json!({
-        "target": d.target_provider.as_str(), "detected": d.detected_provider.as_str(),
-        "block_kind": d.block_kind.as_str(), "compatible": d.compatible, "action": d.action.as_str(),
-        "replacement": d.replacement_signature, "normalized": d.normalized_signature, "reason": d.reason,
-    })
+fn decision_json(decision: Decision) -> Value {
+    let (action, normalized, replacement) = match decision {
+        Decision::Preserve(signature) => ("preserve", signature, ""),
+        Decision::DropBlock => ("drop_block", String::new(), ""),
+        Decision::DropSignature => ("drop_signature", String::new(), ""),
+        Decision::ReplaceWithGeminiBypass => (
+            "replace_with_gemini_bypass",
+            String::new(),
+            GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR,
+        ),
+        Decision::NoCompatibleReplacement => ("no_compatible_replacement", String::new(), ""),
+    };
+    json!({"action": action, "normalized": normalized, "replacement": replacement})
 }
 
 fn err<T>(r: &Result<T, Error>) -> Value {
@@ -76,26 +71,12 @@ fn err<T>(r: &Result<T, Error>) -> Value {
     }
 }
 
-fn tree_json(t: &ClaudeSignatureTree) -> Value {
-    json!({
-        "encoding_layers": t.encoding_layers, "channel_id": t.channel_id, "field2": t.field2,
-        "routing_class": t.routing_class, "infrastructure_class": t.infrastructure_class,
-        "schema_features": t.schema_features, "model_text": t.model_text,
-        "legacy_route_hint": t.legacy_route_hint, "has_field7": t.has_field7,
-    })
-}
-
-fn tree_result(r: Result<ClaudeSignatureTree, Error>) -> Value {
-    json!({"tree": r.as_ref().ok().map(tree_json), "err": err(&r)})
-}
-
 fn replay(fn_name: &str, input: &Value) -> Option<Value> {
     Some(match fn_name {
-        "detect" => json!(detect_provider_for_block(b(&input["raw"]), block_kind(s(&input["block_kind"]))).as_str()),
-        "decide" => decision_json(&decide_compatibility_for_model(
+        "detect" => json!(detect_provider(b(&input["raw"])).as_str()),
+        "decide" => decision_json(decide_compatibility(
             provider(s(&input["target"])),
-            s(&input["model"]),
-            b(&input["raw"]),
+            &b(&input["raw"]),
             block_kind(s(&input["block_kind"])),
         )),
         "antigravity_claude" => {
@@ -140,36 +121,15 @@ fn replay(fn_name: &str, input: &Value) -> Option<Value> {
         }
         "inspect_claude_payload" => {
             let payload = wire::STD.decode(s(&input["payload"]).as_bytes()).unwrap();
-            tree_result(inspect_claude_signature_payload(
-                &payload,
-                input["layers"].as_i64().unwrap(),
-            ))
+            err(&validate_claude_signature_payload(&payload))
         }
-        "inspect_claude_double" => tree_result(inspect_claude_double_layer_signature(b(input))),
-        "inspect_claude_single" => tree_result(inspect_claude_single_layer_signature(b(input))),
-        "valid_claude" => json!(is_valid_claude_thinking_signature(
+        "valid_claude" if input["opt"]["base64_only"] == false => json!(is_valid_claude_thinking_signature(
             b(&input["raw"]),
             claude_opt(&input["opt"])
         )),
-        "decodable_claude" => json!(has_decodable_claude_thinking_signature(b(input))),
-        "validate_claude" => err(&validate_claude_thinking_signatures(
-            &b(&input["body"]),
-            claude_opt(&input["opt"]),
-        )),
-        "inspect_gemini" => {
-            let r = inspect_gemini_thought_signature(b(&input["raw"]), gemini_opt(&input["opt"]));
-            let info = r.as_ref().ok().map(|i| {
-                json!({"is_bypass_sentinel": i.is_bypass_sentinel, "bypass_sentinel": i.bypass_sentinel,
-                    "decoded_len": i.decoded_len, "first_byte": i.first_byte, "has_observed_marker": i.has_observed_marker,
-                    "known_envelope": i.known_envelope, "envelope": i.envelope.map_or("", GeminiEnvelope::as_str),
-                    "record_count": i.record_count, "opaque_payload_len": i.opaque_payload_len})
-            });
-            json!({"info": info, "err": err(&r)})
+        "inspect_gemini" if input["opt"]["require_known_envelope"] == true => {
+            json!(is_recognized_gemini_signature(&b(&input["raw"])))
         }
-        "validate_gemini" => err(&validate_gemini_thought_signatures(
-            &b(&input["body"]),
-            gemini_opt(&input["opt"]),
-        )),
         "validate_pairing" => err(&validate_gemini_function_call_pairing(&b(input))),
         "inspect_gpt" => {
             let r = inspect_gpt_reasoning_signature(b(input));
@@ -203,32 +163,15 @@ fn replay(fn_name: &str, input: &Value) -> Option<Value> {
             b(&input["raw"]),
             block_kind(s(&input["block_kind"]))
         )),
-        "sanitize_claude_messages" => {
-            let target = s(&input["target"]);
-            let (out, report) = sanitize_claude_messages_signatures_for_target(
-                &b(&input["body"]),
-                &ClaudeMessagesSanitizeOptions {
-                    target_provider: provider(target),
-                    target_model: s(&input["model"]).into(),
-                    drop_empty_messages: input["drop_empty_messages"].as_bool().unwrap(),
-                    drop_tool_signatures: input["drop_tool_signatures"].as_bool().unwrap(),
-                    drop_empty_thinking_placeholders: input["drop_empty_thinking_placeholders"].as_bool().unwrap(),
-                    preserve_empty_thinking_blocks: input["preserve_empty_thinking_blocks"].as_bool().unwrap(),
-                },
-            );
-            json!({"body": enc(&out), "target": report.target_provider.as_str(), "preserved": report.preserved,
-                "dropped_blocks": report.dropped_blocks, "dropped_signatures": report.dropped_signatures,
-                "replaced_signatures": report.replaced_signatures,
-                "decisions": report.decisions.iter().map(decision_json).collect::<Vec<_>>()})
+        "sanitize_claude_messages" if input["target"] == "claude" && input["drop_tool_signatures"] == true => {
+            let body = b(&input["body"]);
+            let preserve = input["preserve_empty_thinking_blocks"].as_bool().unwrap();
+            let out = sanitize_claude_messages_for_claude_upstream(&body, preserve);
+            enc(out.as_deref().unwrap_or(&body))
         }
-        "strip_claude" => enc(&strip_invalid_claude_thinking_blocks(
-            &b(&input["body"]),
-            claude_opt(&input["opt"]),
-        )),
-        "strip_claude_empty" => enc(&strip_invalid_claude_thinking_blocks_and_empty_messages(
-            &b(&input["body"]),
-            claude_opt(&input["opt"]),
-        )),
+        "strip_claude" if input["opt"]["base64_only"] == false && input["opt"]["allow_empty"] == false => enc(
+            &strip_invalid_claude_thinking_blocks(&b(&input["body"]), claude_opt(&input["opt"])),
+        ),
         _ => return None,
     })
 }
@@ -252,9 +195,9 @@ fn normalize_proto_separator(v: &mut Value) {
 }
 
 #[test]
-fn replays_every_go_signature_call() {
+fn replays_live_signature_calls() {
     let ran = replay_all(crate::go_calls().map(str::to_owned));
-    assert!(ran.len() >= 25, "{ran:?}");
+    assert!(ran["sanitize_claude_messages"] >= 30, "{ran:?}");
 }
 
 /// Every corpus signature through every target, block kind and validator option
@@ -278,12 +221,20 @@ fn replay_all(lines: impl Iterator<Item = String>) -> std::collections::BTreeMap
             continue;
         };
         *ran.entry(fn_name.to_owned()).or_default() += 1;
-        let mut want = record["out"].clone();
-        if fn_name == "validate_pairing" || fn_name == "validate_claude" || fn_name == "validate_gemini" {
-            // These return the error string itself as the output.
-            if let Value::String(text) = &mut want {
-                *text = text.replace("proto:\u{a0}", "proto: ");
+        let out = &record["out"];
+        let mut want = match fn_name {
+            "decide" => {
+                json!({"action": out["action"], "normalized": out["normalized"], "replacement": out["replacement"]})
             }
+            "inspect_claude_payload" => out["err"].clone(),
+            "inspect_gemini" => json!(out["err"].is_null()),
+            "sanitize_claude_messages" => out["body"].clone(),
+            _ => out.clone(),
+        };
+        if let Value::String(text) = &mut want
+            && matches!(fn_name, "validate_pairing" | "inspect_claude_payload")
+        {
+            *text = text.replace("proto:\u{a0}", "proto: ");
         }
         normalize_proto_separator(&mut want);
         if got != want {
@@ -314,13 +265,14 @@ fn length_caps_reject_before_decoding() {
         "signature exceeds maximum length (33554432 bytes)"
     );
     assert_eq!(
-        inspect_gemini_thought_signature(&huge, GeminiValidation::default())
-            .unwrap_err()
-            .0,
+        validate_gemini_signature(huge.as_bytes()).unwrap_err().0,
         "Gemini thought signature exceeds maximum length (33554432 bytes)"
     );
     let exact = "A".repeat(MAX_CLAUDE_THINKING_SIGNATURE_LEN - 4) + "AAA=";
-    assert!(inspect_gemini_thought_signature(&exact, GeminiValidation::default()).is_ok());
+    assert_eq!(
+        validate_gemini_signature(exact.as_bytes()).unwrap_err().0,
+        "invalid Gemini thought signature: unknown envelope"
+    );
 }
 
 /// The two recorded sanitizer calls over 64 KiB (translator tests at 6fecc6e), rebuilt

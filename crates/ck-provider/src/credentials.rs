@@ -170,8 +170,6 @@ struct Key {
     rebuild_mid_system_message: bool,
     native_tool_search: bool,
     fingerprint_profile: String,
-    /// `vertex-api-key` `interactions` (Go 2d5351b3): native Interactions routing.
-    interactions: bool,
 }
 
 #[cfg(test)]

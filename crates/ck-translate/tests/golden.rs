@@ -1,4 +1,4 @@
-//! Replays Go-generated goldens (tests/reference) for the four Antigravity pairs.
+//! Replays recorded inputs and outputs for the four Antigravity pairs.
 #[path = "golden/dynamic.rs"]
 mod dynamic;
 #[path = "golden/translation_cases.rs"]

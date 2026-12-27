@@ -100,8 +100,7 @@ pub(super) fn prepare_content(mut body: String, first_party: bool, caller: &[u8]
 pub(super) fn sanitize_for_upstream(mut body: String, base_model: &str, preserve_empty_thinking: bool) -> String {
     use crate::signature::{Provider, provider_from_model_name, sanitize_claude_messages_for_claude_upstream};
     if (provider_from_model_name(base_model) == Provider::Claude || preserve_empty_thinking)
-        && let Some(sanitized) =
-            sanitize_claude_messages_for_claude_upstream(body.as_bytes(), base_model, preserve_empty_thinking).0
+        && let Some(sanitized) = sanitize_claude_messages_for_claude_upstream(body.as_bytes(), preserve_empty_thinking)
     {
         body = text(sanitized);
     }

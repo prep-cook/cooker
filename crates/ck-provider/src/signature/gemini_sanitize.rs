@@ -1,23 +1,16 @@
 //! Gemini replay policy for request history (gemini_sanitize.go).
 
 use super::{
-    Action, BlockKind, GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR, Provider, compatible_signature_for_provider_block,
-    decide_compatibility, is_gemini_bypass, payload_without_provider_prefix,
+    BlockKind, GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR, Provider, compatible_signature_for_provider_block,
+    is_gemini_bypass, payload_without_provider_prefix,
 };
 use crate::json::{self, Res};
 
 /// `GeminiReplaySignatureOrBypass`: a Gemini-replayable signature, or the bypass
 /// sentinel for missing, unknown or foreign signatures.
 pub fn gemini_replay_signature_or_bypass(raw: impl AsRef<[u8]>, block_kind: BlockKind) -> String {
-    let raw = raw.as_ref();
-    if let Some(signature) = compatible_signature_for_provider_block(Provider::Gemini, raw, block_kind) {
-        return signature;
-    }
-    let decision = decide_compatibility(Provider::Gemini, raw, block_kind);
-    if decision.action == Action::ReplaceWithGeminiBypass && !decision.replacement_signature.is_empty() {
-        return decision.replacement_signature;
-    }
-    GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.into()
+    compatible_signature_for_provider_block(Provider::Gemini, raw, block_kind)
+        .unwrap_or_else(|| GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.into())
 }
 
 const PART_SIGNATURE_PATHS: [&str; 7] = [
@@ -131,14 +124,10 @@ pub fn sanitize_gemini_request_thought_signatures(payload: &[u8], contents_path:
             } else {
                 BlockKind::GeminiModelPart
             };
-            let decision = decide_compatibility(Provider::Gemini, &raw, kind);
             let replay = if first_call {
                 gemini_replay_signature_or_bypass(&raw, kind)
-            } else if has_sig
-                && decision.action == Action::Preserve
-                && !is_gemini_bypass(payload_without_provider_prefix(&raw))
-            {
-                decision.normalized_signature.clone()
+            } else if has_sig && !is_gemini_bypass(payload_without_provider_prefix(&raw)) {
+                compatible_signature_for_provider_block(Provider::Gemini, &raw, kind).unwrap_or_default()
             } else {
                 String::new()
             };
@@ -215,11 +204,10 @@ fn needs_sanitize(contents: &Res<'_>) -> bool {
             } else {
                 BlockKind::GeminiModelPart
             };
-            let decision = decide_compatibility(Provider::Gemini, &raw, kind);
-            if decision.action != Action::Preserve || is_gemini_bypass(payload_without_provider_prefix(&raw)) {
+            let Some(signature) = compatible_signature_for_provider_block(Provider::Gemini, &raw, kind) else {
                 return true;
-            }
-            if !has_normalized_part_signature(&part, decision.normalized_signature.as_bytes()) {
+            };
+            if is_gemini_bypass(&signature) || !has_normalized_part_signature(&part, signature.as_bytes()) {
                 return true;
             }
         }

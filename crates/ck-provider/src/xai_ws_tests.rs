@@ -242,3 +242,36 @@ async fn a_credential_removed_during_the_handshake_gets_no_socket() {
     assert!(session.current().is_none());
     server.abort();
 }
+
+#[test]
+fn websocket_handshake_uses_an_upgrade_capable_base() {
+    let caller = crate::exec::Caller {
+        principal: String::new(),
+        source: "",
+        provider: String::new(),
+    };
+    let client = Client {
+        caller: &caller,
+        headers: &HeaderMap::new(),
+        route: "/v1/responses",
+        alt: None,
+        streaming: None,
+        session: None,
+        execution_session: None,
+        derived_session: None,
+        usage: &crate::exec::UsageSink::default(),
+        original: b"",
+    };
+    for (base, expected) in [
+        ("https://cli-chat-proxy.grok.com/v1", "wss://api.x.ai/v1/responses"),
+        (
+            "https://relay.example.test/api/",
+            "wss://relay.example.test/api/responses",
+        ),
+    ] {
+        let mut credential = credential(serde_json::json!({}));
+        credential.metadata.insert("base_url".into(), base.into());
+        let (target, _) = XaiExecutor::handshake_target(&credential, "session", &Config::default(), &client).unwrap();
+        assert_eq!(target.url, expected);
+    }
+}

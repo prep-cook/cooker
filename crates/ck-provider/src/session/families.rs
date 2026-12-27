@@ -89,88 +89,48 @@ pub(super) const FORK_PATHS: &[&str] = &[
     "extra_body.previousSessionId",
 ];
 
-/// A header-keyed client family: its session header, prefix, parent headers and the
-/// agent name used when there is no parent.
+/// A client family with its own session and parent headers.
 pub(super) struct Family {
     pub(super) header: &'static [&'static str],
-    pub(super) client: &'static str,
     pub(super) prefix: &'static str,
     pub(super) parents: &'static [&'static str],
-    pub(super) main: &'static str,
 }
 
 /// Go steps 5 (generic headers) in priority order.
 pub(super) const FAMILIES: &[Family] = &[
     Family {
         header: &["X-Session-ID"],
-        client: "generic",
         prefix: "header:",
-        parents: &[
-            "X-Parent-Session-ID",
-            "X-Parent-Session-Id",
-            "X-Parent-ID",
-            "X-Parent-Id",
-        ],
-        main: "main",
+        parents: &["X-Parent-Session-ID", "X-Parent-ID"],
     },
     Family {
         header: &["X-Session-Affinity"],
-        client: "opencode",
         prefix: "affinity:",
-        parents: &[
-            "X-Parent-Session-Affinity",
-            "X-Parent-Session-ID",
-            "X-Parent-ID",
-            "X-Parent-Id",
-        ],
-        main: "main",
+        parents: &["X-Parent-Session-Affinity", "X-Parent-Session-ID", "X-Parent-ID"],
     },
     Family {
         header: &["X-Slot-Session-Id"],
-        client: "pi",
         prefix: "slot:",
-        parents: &[
-            "X-Parent-Slot-Session-Id",
-            "X-Parent-Session-ID",
-            "X-Parent-Session-Id",
-            "X-Parent-ID",
-            "X-Parent-Id",
-        ],
-        main: "slot",
+        parents: &["X-Parent-Slot-Session-Id", "X-Parent-Session-ID", "X-Parent-ID"],
     },
     Family {
-        header: &["X-Task-ID", "X-Task-Id", "X-Task_ID"],
-        client: "task",
+        header: &["X-Task-ID", "X-Task_ID"],
         prefix: "task:",
-        parents: &[
-            "X-Parent-Task-ID",
-            "X-Parent-Task-Id",
-            "X-Parent-Session-ID",
-            "X-Parent-Session-Id",
-            "X-Parent-ID",
-            "X-Parent-Id",
-        ],
-        main: "main",
+        parents: &["X-Parent-Task-ID", "X-Parent-Session-ID", "X-Parent-ID"],
     },
     Family {
         header: &["X-Conversation-Id"],
-        client: "conv",
         prefix: "conv:",
         parents: &["X-Parent-Conversation-Id", "X-Parent-ID"],
-        main: "main",
     },
     Family {
         header: &["X-Thread-Id"],
-        client: "openai-thread",
         prefix: "thread:",
         parents: &["X-Parent-Thread-Id", "X-Parent-ID"],
-        main: "main",
     },
     Family {
         header: &["X-Client-Request-Id"],
-        client: "generic",
         prefix: "clientreq:",
-        parents: &["X-Parent-Session-ID", "X-Parent-ID", "X-Parent-Id"],
-        main: "main",
+        parents: &["X-Parent-Session-ID", "X-Parent-ID"],
     },
 ];

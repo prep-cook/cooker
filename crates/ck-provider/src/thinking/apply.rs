@@ -23,113 +23,6 @@ use extract::{effort_from_config, parse_suffix_to_config};
 pub(in crate::thinking) use extract::{extract_codex_usage_config, extract_source_thinking_config};
 pub use extract::{extract_reasoning_effort, extract_thinking_config, extract_translated_reasoning_effort};
 
-/// `ApplyThinking`: summary intent comes from the target body itself.
-pub fn apply_thinking(body: &[u8], model: &str, from: &str, to: &str, provider: &str) -> Result<Vec<u8>, Error> {
-    let summary = extract_summary_config(body, to);
-    run(
-        body.to_vec(),
-        Some(b""),
-        model,
-        from,
-        to,
-        provider,
-        None,
-        summary,
-        false,
-    )
-}
-
-/// `ApplyThinkingWithSummary`.
-pub fn apply_thinking_with_summary(
-    body: &[u8],
-    model: &str,
-    from: &str,
-    to: &str,
-    provider: &str,
-    summary: SummaryConfig,
-) -> Result<Vec<u8>, Error> {
-    run(
-        body.to_vec(),
-        Some(b""),
-        model,
-        from,
-        to,
-        provider,
-        None,
-        summary,
-        false,
-    )
-}
-
-/// `ApplyThinkingWithSourceAndSummary`.
-#[allow(clippy::too_many_arguments)]
-pub fn apply_thinking_with_source_and_summary(
-    body: &[u8],
-    source: &[u8],
-    model: &str,
-    from: &str,
-    to: &str,
-    provider: &str,
-    summary: SummaryConfig,
-    updates_changed: bool,
-) -> Result<Vec<u8>, Error> {
-    run(
-        body.to_vec(),
-        Some(source),
-        model,
-        from,
-        to,
-        provider,
-        None,
-        summary,
-        updates_changed,
-    )
-}
-
-/// `ApplyThinkingWithModelInfo`: the exact model definition bound to this attempt.
-pub fn apply_thinking_with_model_info(
-    body: &[u8],
-    source: &[u8],
-    model: &str,
-    from: &str,
-    to: &str,
-    provider: &str,
-    info: Option<&ModelCaps>,
-) -> Result<Vec<u8>, Error> {
-    let summary = if source.is_empty() {
-        extract_summary_config(body, to)
-    } else {
-        extract_summary_config(source, from)
-    };
-    apply_thinking_with_model_info_and_summary(body, source, model, from, to, provider, info, summary, false)
-}
-
-/// `ApplyThinkingWithModelInfoAndSummary`.
-#[allow(clippy::too_many_arguments)]
-pub fn apply_thinking_with_model_info_and_summary(
-    body: &[u8],
-    source: &[u8],
-    model: &str,
-    from: &str,
-    to: &str,
-    provider: &str,
-    info: Option<&ModelCaps>,
-    summary: SummaryConfig,
-    updates_changed: bool,
-) -> Result<Vec<u8>, Error> {
-    run(
-        body.to_vec(),
-        Some(source),
-        model,
-        from,
-        to,
-        provider,
-        Some(info),
-        summary,
-        updates_changed,
-    )
-}
-
 /// Inputs to `helps.ApplyRequestThinking` besides the translated provider body.
 pub struct RequestThinking<'a> {
     /// The request payload that was translated (`req.Payload`); `None` when it is the body.
@@ -203,7 +96,17 @@ pub fn apply_thinking_with_source_payload(
         to,
         has_request_transformer,
     );
-    apply_thinking_with_summary(body, model, from, to, provider, summary)
+    run(
+        body.to_vec(),
+        Some(b""),
+        model,
+        from,
+        to,
+        provider,
+        None,
+        summary,
+        false,
+    )
 }
 
 /// `helps.translatedRequestSummaryConfig`: the translated body wins, so a normalizer can
@@ -361,10 +264,7 @@ pub(super) fn run(
         ));
     }
     let requested_off = config.mode == Mode::None || (config.mode == Mode::Budget && config.budget == 0);
-    let validated = validate_config(config, Some(info), &from, &target, suffix.has_suffix).map_err(|mut e| {
-        e.body = Some(body.clone());
-        e
-    })?;
+    let validated = validate_config(config, Some(info), &from, &target, suffix.has_suffix)?;
     let mut applied = apply_fn(body, &validated, Some(info))?;
     if fully_disabled(&validated) || native_responses {
         return Ok(applied);

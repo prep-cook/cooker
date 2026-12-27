@@ -17,7 +17,6 @@ mod summary;
 mod validate;
 
 pub use apply::*;
-pub use providers::apply_provider;
 pub use summary::*;
 pub use validate::{snap_level, validate_config};
 
@@ -106,21 +105,17 @@ impl Config {
 /// `ErrorCode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
-    InvalidSuffix,
     UnknownLevel,
     ThinkingNotSupported,
     BudgetOutOfRange,
-    ProviderMismatch,
 }
 
 impl ErrorCode {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::InvalidSuffix => "INVALID_SUFFIX",
             Self::UnknownLevel => "UNKNOWN_LEVEL",
             Self::ThinkingNotSupported => "THINKING_NOT_SUPPORTED",
             Self::BudgetOutOfRange => "BUDGET_OUT_OF_RANGE",
-            Self::ProviderMismatch => "PROVIDER_MISMATCH",
         }
     }
 }
@@ -132,9 +127,6 @@ pub struct Error {
     pub code: Option<ErrorCode>,
     pub message: String,
     pub model: String,
-    /// The processed body Go returns alongside the error (ApplyThinking returns the target
-    /// with configuration updates already stripped). Go's executors discard it.
-    pub body: Option<Vec<u8>>,
 }
 
 impl Error {
@@ -143,7 +135,6 @@ impl Error {
             code: Some(code),
             message: message.into(),
             model: String::new(),
-            body: None,
         }
     }
     /// HTTP status for the client, as `ThinkingError.StatusCode()`.

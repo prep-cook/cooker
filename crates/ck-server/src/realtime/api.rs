@@ -518,12 +518,7 @@ fn session_hierarchy(headers: &HeaderMap, body: &[u8], execution_session: Option
         execution_session,
         derived: None,
     };
-    let (primary, parent, fork) = ck_provider::session::explicit_session_ids(headers, body, &meta);
-    if !primary.is_empty() {
-        return (primary, parent, fork);
-    }
-    let (primary, parent) = ck_provider::session::session_ids(headers, body, &meta);
-    (primary, parent, fork)
+    ck_provider::session::session_ids(headers, body, &meta)
 }
 
 /// The session a call remembers.

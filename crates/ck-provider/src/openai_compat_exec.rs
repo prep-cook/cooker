@@ -487,8 +487,8 @@ async fn post(
     let url = compat::endpoint(&route.base_url, path);
     // Refused before anything is sent, so the key never reaches a host the url crate
     // reads differently from Go.
-    crate::xai_url::new_request(&url)?;
-    if let Some(error) = crate::xai_url::transport_refusal(&url) {
+    crate::endpoint_url::new_request(&url)?;
+    if let Some(error) = crate::endpoint_url::transport_refusal(&url) {
         return Err(error);
     }
     let usage = request.client.usage;

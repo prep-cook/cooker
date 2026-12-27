@@ -22,20 +22,16 @@ pub(super) struct MediaCall<'r> {
 }
 
 impl MediaCall<'_> {
-    /// Where a job this create makes is polled: the attempt's credential, and the model the
-    /// client named, else the routed one.
+    /// A poll uses the credential and routed upstream model fixed at creation.
     pub(super) fn binding(&self) -> JobBinding {
         JobBinding {
             credential: self.attempt.credential.id.clone(),
-            model: media_exec::requested_model(self.request.validated().view().document)
-                .ok()
-                .filter(|model| !model.is_empty())
-                .unwrap_or_else(|| self.attempt.model.trim().to_owned()),
+            model: self.attempt.model.trim().to_owned(),
             openai: false,
         }
     }
 
-    pub(super) fn admit_job(&self, jobs: &VideoJobs, kind: JobKind, job: &str) -> Result<Admission, ExecError> {
+    pub(super) fn admit_job(&self, jobs: &JobTable, kind: JobKind, job: &str) -> Result<Admission, ExecError> {
         jobs.admit_matching(self.request.client.caller, kind, job, |binding| {
             binding.credential == self.attempt.credential.id && binding.model == self.attempt.model
         })

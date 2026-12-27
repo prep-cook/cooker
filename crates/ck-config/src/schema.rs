@@ -283,4 +283,14 @@ mod tests {
         validate(&on, true).unwrap();
         assert!(validate(&yaml("observability: {usage: {claude-cache-telemetry: [true]}}"), true).is_err());
     }
+
+    #[test]
+    fn strict_validation_rejects_vertex_key_interactions() {
+        let config = yaml("api-keys: {vertex: [{keys: [{api-key: fixture, interactions: true}]}]}");
+        let err = validate(&config, true).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<ValidationPath>().unwrap().pointer,
+            "/api-keys/vertex/0/keys/0/interactions"
+        );
+    }
 }

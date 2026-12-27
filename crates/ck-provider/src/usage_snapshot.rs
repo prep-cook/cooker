@@ -1,7 +1,7 @@
 //! Canonical input for usage accounting: the provider
 //! normalizes usage once, and accounting reads only these snapshots.
 
-use ck_stream::{Read, Reader, Writer};
+use ck_stream::{Lease, Read, Reader, Writer};
 
 use crate::codec::document::{Document, Value};
 use crate::codec::event::Kind;
@@ -333,6 +333,31 @@ impl Usage {
     }
 }
 
+/// Canonical chunk producers write the key literally. Keep the end of each span
+/// so a key split across frames still reaches the decoder.
+fn may_have_service_tier(owner: &Writer, lease: &Lease) -> codec::Result<bool> {
+    if lease.record().start.generation != owner.id() {
+        return Err(codec::Error::Position);
+    }
+    const KEY: &[u8] = b"\"service_tier\"";
+    const OVERLAP: usize = KEY.len() - 1;
+    let mut boundary = [0; OVERLAP * 2];
+    let mut left = 0;
+    let mut found = false;
+    lease.visit(|chunk| {
+        if found {
+            return;
+        }
+        let right = chunk.len().min(OVERLAP);
+        boundary[OVERLAP..OVERLAP + right].copy_from_slice(&chunk[..right]);
+        found = memchr::memmem::find(chunk, KEY).is_some()
+            || memchr::memmem::find(&boundary[OVERLAP - left..OVERLAP + right], KEY).is_some();
+        left = right;
+        boundary[OVERLAP - left..OVERLAP].copy_from_slice(&chunk[chunk.len() - left..]);
+    })?;
+    Ok(found)
+}
+
 /// Reads one attempt's response stream from its first record to its terminal: the last
 /// usage snapshot of each scope, and the response facts. `stream` is an allocation handle on
 /// the stream and `reader` attaches at its start. The runtime runs this once per attempt
@@ -349,19 +374,29 @@ pub async fn read(mut stream: Writer, mut reader: Reader) -> (Usage, ResponseFac
         {
             continue;
         }
-        let observed = internal::decode(&mut stream, lease).and_then(|(kind, doc)| match kind {
-            Kind::Usage => observe(&doc, &mut usage),
-            Kind::ResponseStart => text(&doc, "model").map(|model| {
-                if let Some(model) = model {
-                    facts.model = model;
-                }
-            }),
-            Kind::Chunk => text(&doc, "service_tier").map(|tier| {
-                if let Some(tier) = tier {
-                    facts.service_tier = tier;
-                }
-            }),
-            _ => Ok(()),
+        let candidate = if kind == Kind::Chunk as u32 {
+            may_have_service_tier(&stream, &lease)
+        } else {
+            Ok(true)
+        };
+        let observed = candidate.and_then(|found| {
+            if !found {
+                return Ok(());
+            }
+            internal::decode(&mut stream, lease).and_then(|(kind, doc)| match kind {
+                Kind::Usage => observe(&doc, &mut usage),
+                Kind::ResponseStart => text(&doc, "model").map(|model| {
+                    if let Some(model) = model {
+                        facts.model = model;
+                    }
+                }),
+                Kind::Chunk => text(&doc, "service_tier").map(|tier| {
+                    if let Some(tier) = tier {
+                        facts.service_tier = tier;
+                    }
+                }),
+                _ => Ok(()),
+            })
         });
         if let Err(error) = observed {
             // The producer validated every record it published; only storage loss gets here.

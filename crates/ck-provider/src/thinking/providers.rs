@@ -31,16 +31,6 @@ pub(crate) fn applier(provider: &str) -> Option<ApplyFn> {
     native(&provider.trim().go_lower())
 }
 
-/// Public entry for callers that need one applier directly (Go `GetProviderApplier`).
-pub fn apply_provider(
-    provider: &str,
-    body: Vec<u8>,
-    config: &Config,
-    info: Option<&ModelCaps>,
-) -> Option<Result<Vec<u8>, Error>> {
-    applier(provider).map(|f| f(body, config, info))
-}
-
 fn object_or_empty(body: Vec<u8>) -> Vec<u8> {
     if body.is_empty() || !json::valid(&body) {
         b"{}".to_vec()

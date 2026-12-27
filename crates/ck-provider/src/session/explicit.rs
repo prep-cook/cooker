@@ -30,12 +30,6 @@ pub(super) fn finalize(mut info: SessionInfo) -> Option<SessionInfo> {
     if !info.parent_session_id.is_empty() {
         info.parent_session_id = bound_session_identity(&info.parent_session_id);
     }
-    if info.agent_name.is_empty() {
-        info.agent_name = "main".into();
-    }
-    if info.client_type.is_empty() {
-        info.client_type = "generic";
-    }
     if info.parent_session_id == info.session_id {
         info.parent_session_id.clear();
     }
@@ -64,20 +58,13 @@ pub struct Meta<'a> {
     pub derived: Option<&'a str>,
 }
 
-/// Go `extractExplicitSessionIDs`: the explicit identity and its fallback (the parent,
-/// or the conversation alias of a prompt-cache-key session), plus the fork flag.
-pub fn explicit_session_ids(headers: &HeaderMap, payload: &[u8], meta: &Meta<'_>) -> (String, String, bool) {
-    let (primary, fallback, fork, _) = explicit_session(headers, &Body::new(payload), meta);
-    (primary, fallback, fork)
-}
-
-/// [`explicit_session_ids`] and where the identity came from ([`SessionInfo::source`]).
+/// The explicit identity, parent or alias, fork flag and source.
 pub(super) fn explicit_session(
     headers: &HeaderMap,
     body: &Body<'_>,
-    meta: &Meta<'_>,
+    execution_session: Option<&str>,
 ) -> (String, String, bool, &'static str) {
-    let Some(info) = extract::extract_from(headers, body, meta.execution_session) else {
+    let Some(info) = extract::extract_from(headers, body, execution_session) else {
         return Default::default();
     };
     let mut fallback = info.parent_session_id;
@@ -87,19 +74,19 @@ pub(super) fn explicit_session(
     (info.session_id, fallback, info.is_fork, info.source)
 }
 
-/// Go `extractSessionIDs`: explicit identity, then `derived:<id>`, then the
-/// first-messages hash. Returns `(primary, fallback)`.
-pub fn session_ids(headers: &HeaderMap, payload: &[u8], meta: &Meta<'_>) -> (String, String) {
-    let (primary, fallback, _) = explicit_session_ids(headers, payload, meta);
+/// Resolve the session hierarchy without computing a derived identity.
+pub fn session_ids(headers: &HeaderMap, payload: &[u8], meta: &Meta<'_>) -> (String, String, bool) {
+    let (primary, parent, fork, _) = explicit_session(headers, &Body::new(payload), meta.execution_session);
     if !primary.is_empty() {
-        return (primary, fallback);
+        return (primary, parent, fork);
     }
-    fallback_session_ids(payload, meta)
+    let (primary, parent) = fallback_session_ids(payload, meta.derived);
+    (primary, parent, false)
 }
 
-/// [`session_ids`] for a request already known to name no session.
-pub(super) fn fallback_session_ids(payload: &[u8], meta: &Meta<'_>) -> (String, String) {
-    let derived = normalize_explicit_id(meta.derived.unwrap_or_default());
+/// Use a derived identity or the first-messages hash when there is no explicit identity.
+pub(super) fn fallback_session_ids(payload: &[u8], derived: Option<&str>) -> (String, String) {
+    let derived = normalize_explicit_id(derived.unwrap_or_default());
     if !derived.is_empty() {
         return (format!("derived:{derived}"), String::new());
     }
@@ -129,109 +116,19 @@ pub fn is_subagent_session(primary: &str, fallback: &str) -> bool {
     }
 }
 
-/// Headers that name a session, its parent or its agent.
-const SESSION_HEADERS: &[&str] = &[
-    "X-Claude-Code-Session-Id",
-    "X-Claude-Code-Agent-Id",
-    "X-Claude-Code-Parent-Agent-Id",
-    "Session-Id",
-    "Session_id",
-    "x-codex-parent-thread-id",
-    "X-Codex-Turn-Metadata",
-    "X-Openai-Subagent",
-    "X-Http-Session-Id",
-    "X-Session-ID",
-    "X-Session-Affinity",
-    "X-Parent-Session-ID",
-    "X-Parent-Session-Affinity",
-    "X-Parent-ID",
-    "X-Slot-Session-Id",
-    "X-Parent-Slot-Session-Id",
-    "X-Task-ID",
-    "X-Parent-Task-ID",
-    "X-Conversation-Id",
-    "X-Parent-Conversation-Id",
-    "X-Thread-Id",
-    "X-Parent-Thread-Id",
-    "Thread-Id",
-    "X-Client-Request-Id",
-];
-
-/// Body fields that do.
-const SESSION_PATHS: &[&str] = &[
-    "session_id",
-    "sessionId",
-    "sessionID",
-    "child_session_id",
-    "childSessionId",
-    "task_id",
-    "taskId",
-    "taskID",
-    "action_id",
-    "actionId",
-    "cachedContent",
-    "cached_content",
-    "thread_id",
-    "threadId",
-    "conversation_id",
-    "conversationId",
-    "chat_id",
-    "chatId",
-    "prompt_cache_key",
-    "promptCacheKey",
-    "parent_session_id",
-    "parentSessionId",
-    "parent_thread_id",
-    "parentThreadId",
-    "parent_id",
-    "parentId",
-    "parentID",
-    "parent_task_id",
-    "parentTaskId",
-    "parent_action_id",
-    "parentActionId",
-    "parent_session",
-    "parentSession",
-    "parent_subagent_id",
-    "forkSource.sessionId",
-    "previousSessionId",
-    "forked_from_thread_id",
-    "forked_from_id",
-    "metadata.session_id",
-    "metadata.sessionId",
-    "metadata.task_id",
-    "metadata.taskId",
-    "metadata.thread_id",
-    "metadata.conversation_id",
-    "metadata.parent_id",
-    "metadata.parent_task_id",
-    "metadata.parent_agent_id",
-    "extra_body.session_id",
-    "extra_body.task_id",
-    "extra_body.parent_id",
-    "extra_body.parent_task_id",
-];
-
-/// Go `hasExplicitSession`: whether headers or body carry any session signal, so the
-/// derived identity is not computed.
-pub fn has_explicit_session(headers: &HeaderMap, payload: &[u8]) -> bool {
-    names_session(headers, &Body::new(payload))
-}
-
-/// [`has_explicit_session`] on a body already read.
-pub(super) fn names_session(headers: &HeaderMap, body: &Body<'_>) -> bool {
-    if SESSION_HEADERS.iter().any(|h| !header(headers, h).is_empty()) {
-        return true;
-    }
-    if !body.first(SESSION_PATHS).is_empty() {
-        return true;
-    }
-    if !body.claude_identities().0.is_empty() {
-        return true;
-    }
-    let mut user = body.get("metadata.user_id").str().trim().to_owned();
-    if user.is_empty() && body.nested {
-        user = body.get("request").get("metadata.user_id").str().trim().to_owned();
-    }
-    !normalize_explicit_id(&user).is_empty() || !conversation_alias(body).is_empty()
+/// A request can name a parent or fork source without naming its own session.
+pub(super) fn has_standalone_session_signal(headers: &HeaderMap, body: &Body<'_>) -> bool {
+    const HEADERS: &[&str] = &[
+        "X-Claude-Code-Agent-Id",
+        "X-Claude-Code-Parent-Agent-Id",
+        "X-Codex-Parent-Thread-Id",
+        "X-Codex-Turn-Metadata",
+        "X-Openai-Subagent",
+    ];
+    HEADERS
+        .iter()
+        .chain(FAMILIES.iter().flat_map(|family| family.parents))
+        .any(|name| !header(headers, name).is_empty())
+        || !body.first(PARENT_PATHS).is_empty()
+        || !body.first(FORK_PATHS).is_empty()
 }

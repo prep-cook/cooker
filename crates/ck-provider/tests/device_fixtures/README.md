@@ -27,49 +27,23 @@ Each executor fixture records:
 `devin/paste_vectors.json` comes from `sdk/auth` (`parseDevinManualPaste`). Devin request
 and response bodies are Connect frames, recorded as base64 (`body_b64`).
 
-## Regenerating
-
-```sh
-git clone https://github.com/router-for-me/CLIProxyAPI && cd CLIProxyAPI
-git checkout 6fecc6e
-G=<cooker>/crates/ck-exec/tests/device_fixtures/go
-cp $G/zz_rsfix_frames_test.go sdk/api/handlers/openai/
-cp $G/zz_rsfix_devin_paste_test.go sdk/auth/
-for f in $G/zz_rsfix_*_test.go; do case $(basename $f) in zz_rsfix_frames_test.go|zz_rsfix_devin_paste_test.go|zz_rsfix_devin_view_test.go) ;; *) cp $f internal/runtime/executor/ ;; esac; done
-# Run the generators with external network denied (loopback only), after `go mod download`;
-# with GOTOOLCHAIN=local, put a Go >= 1.26 toolchain first on PATH. For example:
-#   unshare -rn sh -c 'ip link set lo up && exec unshare --user --map-user='"$(id -u)"' \
-#     --map-group='"$(id -g)"' -- env GOPROXY=off GOTOOLCHAIN=local sh'
-RSFIX_OUT=/tmp/rsfix go test -count=1 -run 'TestRSFix' ./internal/runtime/executor/
-RSFIX_OUT=/tmp/rsfix go test -count=1 -run 'TestRSFixDevinPaste' ./sdk/auth/
-# Adds downstream.frames: Responses-route joining of the recorded stream chunks.
-RSFIX_OUT=/tmp/rsfix go test -count=1 -run 'TestRSFixResponsesFrames' ./sdk/api/handlers/openai/
-cp -r /tmp/rsfix/* <cooker>/crates/ck-exec/tests/device_fixtures/
-```
+## Recording provenance
 
 These files come from v8.0.35 (`ae3ee3be`) instead, after Go moved the payload rules
 to the end of the pipeline (`868e137`):
 `kimi/{chat,responses}-payload-override-after-normalize.json` (a configured temperature
-survives the temperature normalization). Record them the same way from a v8.0.35 checkout
-and copy only those files, with `-run 'TestRSFixKimi$/payload-override-after-normalize'`.
+survives the temperature normalization).
 
 Devin's request logs follow v8.0.35 too, where Go logs the payload rules' JSON view of
 the protobuf (`FinalizeDevinPayload`) instead of its readable request summary:
 
 - `devin/{chat-payload-rules,chat-payload-nan,interactions-payload-bad-signature,interactions-temperature-infinite}.json`
-  are v8.0.35 recordings (`TestRSFixDevin`, copied whole).
+  are complete v8.0.35 recordings.
 - `devin/user-turn-*.json` (refusals of user turns left with media Devin cannot send, Go
   f51624aa) and `devin/user_turns.json` (`CheckDevinUserTurns` after
-  `parseInteractionsPayload`) are v8.0.35 recordings too, made with
-  `-run 'TestRSFixDevin$/user-turn|TestRSFixDevinUserTurns'` and copied whole.
+  `parseInteractionsPayload`) are also complete v8.0.35 recordings.
 - In every other Devin fixture, only the `Body:` section of `extra.capture.request` is
   replaced, by v8.0.35's view of the frame that fixture's `upstream` recorded:
-
-  ```sh
-  cp $G/zz_rsfix_devin_view_test.go internal/runtime/executor/helps/
-  RSFIX_IN=<cooker>/crates/ck-exec/tests/device_fixtures/devin RSFIX_OUT=/tmp/views.json \
-    go test -count=1 -run '^TestRSFixDevinView$' ./internal/runtime/executor/helps/
-  ```
 
   The view comes from the 6fecc6e frame rather than a v8.0.35 recording because v8.0.35
   also changed what Devin sends (its catalog caps `max_tokens` lower), which is not
@@ -80,12 +54,9 @@ carry the `downstream` of a recording at `6fecc6e` with `ed4d972e` and `b0db5448
 cherry-picked in that order (both apply cleanly): the Interactions to Responses
 translator's reasoning summary events and per-response fallback item IDs
 (`item_<uuid>_<n>`) of v8.0.35, without the Devin request changes that are not ported
-yet. Record as above in that tree with `-run 'TestRSFixDevin$/responses-stream'`, after
-deleting `TestRSFixDevinUserTurns` from the copied generator (it needs v8.0.35 helpers),
-then run `TestRSFixResponsesFrames`, and replace only `downstream` (the other sections
-stay as described above).
+yet. The other sections retain the recordings described above.
 
-The generator pins `buildinfo.Version` to `0.1.0`, and the fixture loader puts the running
+The fixtures record `buildinfo.Version` as `0.1.0`. The fixture loader puts the running
 crate version in its place, so `User-Agent` and `X-Msh-Version` still compare exactly after a
 release bump. Values that depend on the machine (Host port, hostname,
 OS/arch, random device IDs, timestamps, Devin message IDs, Sentry traces and unseeded

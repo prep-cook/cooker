@@ -35,7 +35,7 @@ use jobs::JobLedger;
 #[cfg(test)]
 pub(crate) use jobs::Slot;
 pub(crate) use jobs::{Admission, jobs_full, unknown_job};
-pub use jobs::{JobBinding, JobKind, VideoJobs};
+pub use jobs::{JobBinding, JobKind, JobTable};
 mod image_jobs;
 mod speech;
 use speech::{speech_model_unavailable, speech_voice};
@@ -195,8 +195,8 @@ impl XaiExecutor {
     ) -> Result<wire::Upstream, ExecError> {
         let credential = call.attempt.credential;
         let url = endpoint(&media_base_url(credential, speech), path);
-        crate::xai_url::new_request(&url)?;
-        if let Some(error) = crate::xai_url::transport_refusal(&url) {
+        crate::endpoint_url::new_request(&url)?;
+        if let Some(error) = crate::endpoint_url::transport_refusal(&url) {
             return Err(error);
         }
         let headers = call.headers(speech);

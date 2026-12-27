@@ -1,7 +1,5 @@
-//! Replays `src/tests/fixtures/go_helpers.json` against the Rust ports of Go's translator
-//! helpers. Each record is a call one of Go's own tests made to a helper, with the
-//! arguments and results Go saw (recorded by `tests/reference/harvest` in value mode; see
-//! tests/reference/README.md). Arguments arrive tagged: `s` string, `sb`/`b` base64 bytes
+//! Replays the translator helper calls and results in `src/tests/fixtures/go_helpers.json`.
+//! Arguments arrive tagged: `s` string, `sb`/`b` base64 bytes
 //! (`b` also carries Go's nil), `json` a gjson.Result (`jb` its raw bytes), `bool`, `err`
 //! an error, `null` a nil interface.
 

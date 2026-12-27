@@ -44,29 +44,10 @@ fn go_str(s: &str) -> GoValue {
     GoValue::String(s.to_owned())
 }
 
-/// The credential Go's login saves before any existing file is merged: `TokenStorage`
-/// fields (omitempty) overlaid by the login metadata (sdk/auth/xai.go).
+/// The initial credential document, before merging it with an existing file.
 pub fn login_record(tokens: &TokenData, last_refresh: &str, token_endpoint: &str, now_ms: i64) -> LoginRecord {
     let email = tokens.email.trim();
     let mut out = BTreeMap::new();
-    // TokenStorage with omitempty.
-    for (k, v) in [
-        ("id_token", tokens.id_token.as_str()),
-        ("token_type", &tokens.token_type),
-        ("expired", &tokens.expire),
-        ("last_refresh", last_refresh),
-        ("email", email),
-        ("sub", &tokens.subject),
-        ("base_url", DEFAULT_API_BASE_URL),
-        ("token_endpoint", token_endpoint),
-    ] {
-        if !v.is_empty() {
-            out.insert(k.to_owned(), go_str(v));
-        }
-    }
-    if tokens.expires_in != 0 {
-        out.insert("expires_in".into(), GoValue::Number(tokens.expires_in.to_string()));
-    }
     // Login metadata, always present.
     for (k, v) in [
         ("type", "xai"),

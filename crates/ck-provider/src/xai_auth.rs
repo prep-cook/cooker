@@ -2,7 +2,7 @@
 //! (internal/auth/xai, sdk/auth/xai.go, internal/runtime/executor/xai_executor_auth.go).
 //!
 //! Discovered endpoints must be HTTPS on `x.ai` or a subdomain, decided with Go's
-//! `net/url` rules (Go `ValidateOAuthEndpoint`, see xai_url.rs). The discovered token
+//! `net/url` rules (Go `ValidateOAuthEndpoint`, see endpoint_url.rs). The discovered token
 //! endpoint is saved with the credential and reused for refresh.
 
 use std::collections::{BTreeMap, HashMap};
@@ -13,7 +13,7 @@ use std::time::Duration;
 use crate::credential::{Credential, MetadataPatch};
 use crate::exec::{ExecError, FailureScope};
 use crate::gostr::{GoStr, quote};
-use crate::json::{self as gj, GoValue, Kind};
+use crate::json::GoValue;
 use base64::Engine;
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -22,11 +22,11 @@ use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 use serde_json::{Value, json};
 
+use crate::endpoint_url;
 use crate::proxy::{GoClients, GoHeaders, Proxy};
-use crate::xai_url;
 
 mod decode;
-use decode::{DISCOVERY_TYPE, Decoded, Field, REFRESH_TYPE, TOKEN_FIELDS, TOKEN_TYPE, go_unmarshal};
+use decode::{DeviceReply, DiscoveryReply, TokenReply, Tokens, decode};
 mod record;
 pub use record::{
     LoginRecord, credential_file_name, login_record, needs_refresh, refresh, refresh_patch, saved_document,
@@ -64,7 +64,7 @@ pub fn validate_endpoint(raw: &str, field: &str) -> Result<String, String> {
     if raw.is_empty() {
         return Err(format!("xai discovery {field} is empty"));
     }
-    let parsed = xai_url::parse(raw).map_err(|e| format!("xai discovery {field} is invalid: {e}"))?;
+    let parsed = endpoint_url::parse(raw).map_err(|e| format!("xai discovery {field} is invalid: {e}"))?;
     if parsed.scheme != "https" {
         return Err(format!(
             "xai discovery {field} must use https: {}",
@@ -210,9 +210,9 @@ fn go_seconds(seconds: i64) -> i64 {
 }
 
 /// `buildTokenData`. Identity comes from the untrimmed ID token, as in Go.
-fn token_data(decoded: &Decoded, now: DateTime<Utc>) -> TokenData {
-    let (email, subject) = parse_jwt_identity(&decoded.s("id_token"));
-    let expires_in = decoded.i("expires_in");
+fn token_data(decoded: &Tokens, now: DateTime<Utc>) -> TokenData {
+    let (email, subject) = parse_jwt_identity(decoded.id_token.as_deref().unwrap_or_default());
+    let expires_in = decoded.expires_in.unwrap_or_default();
     let expire = (expires_in > 0).then(|| {
         let at = now
             .checked_add_signed(chrono::Duration::nanoseconds(go_seconds(expires_in)))
@@ -220,10 +220,10 @@ fn token_data(decoded: &Decoded, now: DateTime<Utc>) -> TokenData {
         rfc3339_utc(at)
     });
     TokenData {
-        access_token: decoded.s("access_token").trim().to_owned(),
-        refresh_token: decoded.s("refresh_token").trim().to_owned(),
-        id_token: decoded.s("id_token").trim().to_owned(),
-        token_type: decoded.s("token_type").trim().to_owned(),
+        access_token: decoded.access_token.as_deref().unwrap_or_default().trim().to_owned(),
+        refresh_token: decoded.refresh_token.as_deref().unwrap_or_default().trim().to_owned(),
+        id_token: decoded.id_token.as_deref().unwrap_or_default().trim().to_owned(),
+        token_type: decoded.token_type.as_deref().unwrap_or_default().trim().to_owned(),
         expires_in,
         expire: expire.unwrap_or_default(),
         email,
@@ -284,7 +284,7 @@ impl XaiAuth {
     // ponytail: the request target is the WHATWG form of the URL, so dot segments and
     // backslashes in an accepted path are normalized where Go sends them as given.
     fn target(&self, url: &str) -> Result<String, ()> {
-        if !crate::xai_url::same_authority(url) {
+        if !crate::endpoint_url::same_authority(url) {
             return Err(());
         }
         Ok(match (&self.issuer_origin, url.strip_prefix(ISSUER)) {
@@ -350,22 +350,14 @@ impl XaiAuth {
                 String::from_utf8_lossy(&body).trim()
             )));
         }
-        let wire = go_unmarshal(
-            &body,
-            &[
-                ("device_authorization_endpoint", Field::Str),
-                ("token_endpoint", Field::Str),
-            ],
-            DISCOVERY_TYPE,
-            "",
-        )
-        .map_err(|e| fail(format!("xai discovery: parse response: {e}")))?;
+        let wire: DiscoveryReply = decode(&body, "xai discovery: invalid JSON response")?;
         let device = validate_endpoint(
-            &wire.s("device_authorization_endpoint"),
+            wire.device_authorization_endpoint.as_deref().unwrap_or_default(),
             "device_authorization_endpoint",
         )
         .map_err(fail)?;
-        let token = validate_endpoint(&wire.s("token_endpoint"), "token_endpoint").map_err(fail)?;
+        let token =
+            validate_endpoint(wire.token_endpoint.as_deref().unwrap_or_default(), "token_endpoint").map_err(fail)?;
         Ok(Discovery {
             device_authorization_endpoint: device,
             token_endpoint: token,
@@ -402,27 +394,14 @@ impl XaiAuth {
                 String::from_utf8_lossy(&body).trim()
             )));
         }
-        let wire = go_unmarshal(
-            &body,
-            &[
-                ("device_code", Field::Str),
-                ("user_code", Field::Str),
-                ("verification_uri", Field::Str),
-                ("verification_uri_complete", Field::Str),
-                ("expires_in", Field::Int),
-                ("interval", Field::Int),
-            ],
-            "xai.DeviceCodeResponse",
-            "DeviceCodeResponse",
-        )
-        .map_err(|e| fail(format!("xai device code: parse response: {e}")))?;
+        let wire: DeviceReply = decode(&body, "xai device code: invalid JSON response")?;
         let code = DeviceCode {
-            device_code: wire.s("device_code"),
-            user_code: wire.s("user_code"),
-            verification_uri: wire.s("verification_uri"),
-            verification_uri_complete: wire.s("verification_uri_complete"),
-            expires_in: wire.i("expires_in"),
-            interval: wire.i("interval"),
+            device_code: wire.device_code.unwrap_or_default(),
+            user_code: wire.user_code.unwrap_or_default(),
+            verification_uri: wire.verification_uri.unwrap_or_default(),
+            verification_uri_complete: wire.verification_uri_complete.unwrap_or_default(),
+            expires_in: wire.expires_in.unwrap_or_default(),
+            interval: wire.interval.unwrap_or_default(),
             token_endpoint: token_endpoint.trim().to_owned(),
         };
         if code.device_code.trim().is_empty() {
@@ -461,9 +440,8 @@ impl XaiAuth {
             .post_form(token_endpoint.trim(), body)
             .await
             .map_err(|_| auth_error(502, "xai device token request failed"))?;
-        let wire = go_unmarshal(&body, &TOKEN_FIELDS, TOKEN_TYPE, "")
-            .map_err(|e| auth_error(502, format!("xai device token: parse response: {e}")))?;
-        match wire.s("error").as_str() {
+        let wire: TokenReply = decode(&body, "xai device token: invalid JSON response")?;
+        match wire.error.as_deref().unwrap_or_default() {
             "" => {}
             "authorization_pending" => return Ok(None),
             "slow_down" => {
@@ -473,8 +451,7 @@ impl XaiAuth {
             "expired_token" => return Err(fail("xai device code expired".into())),
             "access_denied" => return Err(auth_error(403, "xai device authorization denied")),
             other => {
-                let description = wire.s("error_description");
-                let description = description.trim();
+                let description = wire.error_description.as_deref().unwrap_or_default().trim();
                 return Err(fail(if description.is_empty() {
                     format!("xai device token error: {other}")
                 } else {
@@ -491,10 +468,11 @@ impl XaiAuth {
                 ),
             ));
         }
-        if wire.s("access_token").trim().is_empty() {
+        let tokens = token_data(&wire.tokens, Utc::now());
+        if tokens.access_token.is_empty() {
             return Err(auth_error(502, "xai device token response missing access_token"));
         }
-        Ok(Some(token_data(&wire, Utc::now())))
+        Ok(Some(tokens))
     }
 
     /// `PollForToken`: the first poll is immediate, then at the device interval (at least
@@ -584,12 +562,12 @@ impl XaiAuth {
                 format!("xai token request failed with status {status}"),
             ));
         }
-        let wire = go_unmarshal(&body, &TOKEN_FIELDS[2..], REFRESH_TYPE, "")
-            .map_err(|e| auth_error(502, format!("xai token response: parse body: {e}")))?;
-        if wire.s("access_token").trim().is_empty() {
+        let wire: Tokens = decode(&body, "xai token response: invalid JSON response")?;
+        let tokens = token_data(&wire, Utc::now());
+        if tokens.access_token.is_empty() {
             return Err(auth_error(502, "xai token response missing access_token"));
         }
-        Ok(token_data(&wire, Utc::now()))
+        Ok(tokens)
     }
 }
 

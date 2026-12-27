@@ -9,7 +9,7 @@ use crate::codec::{
     encode::{self, Encoder},
     table::Table,
 };
-use crate::signature::{BlockKind, MAX_GEMINI_THOUGHT_SIGNATURE_LEN, is_recognized_gemini_signature};
+use crate::signature::{MAX_GEMINI_THOUGHT_SIGNATURE_LEN, is_recognized_gemini_signature};
 
 /// Tool types a provider runs itself; Gemini has no form for them, so they leave the list.
 const HOSTED: &[&str] = &[
@@ -74,7 +74,7 @@ fn gemini_signature(doc: &Document, value: usize) -> Result<bool> {
     while let Some(c) = chars.next_scalar()? {
         text.push(c);
     }
-    Ok(is_recognized_gemini_signature(text.as_bytes(), BlockKind::Unknown))
+    Ok(is_recognized_gemini_signature(text.as_bytes()))
 }
 /// The Gemini signature of a reasoning item a Responses client replays. Stored history names its
 /// producer instead and binds a signature to its part.

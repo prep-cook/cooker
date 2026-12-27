@@ -83,19 +83,19 @@ struct Table {
 // configuration and credentials only. A durable job ledger (F06-1) lifts this; its store awaits
 // an owner decision.
 #[derive(Clone)]
-pub struct VideoJobs {
+pub struct JobTable {
     table: Arc<Mutex<Table>>,
     clock: Clock,
     capacity: usize,
 }
 
-impl Default for VideoJobs {
+impl Default for JobTable {
     fn default() -> Self {
         Self::with_clock(Arc::new(Instant::now), JOB_CAPACITY)
     }
 }
 
-impl VideoJobs {
+impl JobTable {
     pub(crate) fn with_clock(clock: Clock, capacity: usize) -> Self {
         Self {
             table: Arc::default(),
@@ -175,7 +175,7 @@ impl VideoJobs {
 /// A create's reserved place in the table, from before its send until its response names the
 /// job. Dropped unused, as when the create fails, it frees the place.
 pub(crate) struct Slot {
-    jobs: VideoJobs,
+    jobs: JobTable,
     owner: String,
     kind: JobKind,
     /// Taken when the slot becomes a job.
@@ -225,7 +225,7 @@ impl Drop for Slot {
 /// One request's hold on a job's record: the record outlives expiry until every admission to it
 /// is dropped.
 pub(crate) struct Admission {
-    jobs: VideoJobs,
+    jobs: JobTable,
     key: (String, String),
 }
 
@@ -267,7 +267,7 @@ impl Drop for Admission {
 
 /// The job table as a video or deferred image response's [`video::Ledger`]: an accepted job takes
 /// the create's reserved slot, and a reported usage is the job's charge only when its admission
-/// settles it first. Both routes settle against the same [`VideoJobs`], so one job is charged once whichever
+/// settles it first. Both routes settle against the same [`JobTable`], so one job is charged once whichever
 /// route polls it.
 pub(super) struct JobLedger {
     /// A create's reserved slot, until the response names the job.
@@ -290,7 +290,7 @@ impl video::Ledger for JobLedger {
     }
 }
 
-/// The 404 for a poll of a `kind` job [`VideoJobs`] does not know for this caller, in the error
+/// The 404 for a poll of a `kind` job [`JobTable`] does not know for this caller, in the error
 /// shape OpenAI and xAI give an unknown ID. It is the request's fault: no other credential is tried.
 pub(crate) fn unknown_job(kind: JobKind, job: &str) -> ExecError {
     let message = match kind {

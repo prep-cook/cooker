@@ -31,7 +31,6 @@ pub(super) fn extract_from(
     // 1. Claude Code headers.
     let sid = header(headers, "X-Claude-Code-Session-Id");
     if !sid.is_empty() {
-        info.client_type = "claude";
         info.source = "header";
         let mut agent = header(headers, "X-Claude-Code-Agent-Id");
         if agent.is_empty() && body.exists {
@@ -45,7 +44,6 @@ pub(super) fn extract_from(
             parent_agent = body.root_then_req(&["metadata.parent_agent_id", "metadata.parentAgentId"]);
         }
         if !agent.is_empty() && agent != "main" {
-            info.agent_name = agent.clone();
             info.parent_session_id = format!("claude:{sid}");
             if !parent_agent.is_empty() && parent_agent != "main" && parent_agent != agent {
                 info.parent_session_id = format!("claude:{sid}:agent:{parent_agent}");
@@ -54,11 +52,9 @@ pub(super) fn extract_from(
             }
             info.session_id = format!("claude:{sid}:agent:{agent}");
         } else {
-            info.agent_name = "main".into();
             info.session_id = format!("claude:{sid}");
             if !parent.is_empty() && parent != sid {
                 info.parent_session_id = format!("claude:{parent}");
-                info.agent_name = "subagent".into();
             }
         }
         return finalize(info);
@@ -68,7 +64,6 @@ pub(super) fn extract_from(
     if !payload.is_empty() {
         let (sid, parent_sid, mut agent) = body.claude_identities().clone();
         if !sid.is_empty() {
-            info.client_type = "claude";
             info.source = "metadata";
             if agent.is_empty() {
                 agent = header(headers, "X-Claude-Code-Agent-Id");
@@ -90,17 +85,12 @@ pub(super) fn extract_from(
                 } else if !parent.is_empty() && parent != sid {
                     info.parent_session_id = format!("claude:{parent}");
                 }
-                info.agent_name = agent;
             } else {
                 info.session_id = format!("claude:{sid}");
                 if !parent_sid.is_empty() && parent_sid != sid {
                     info.parent_session_id = format!("claude:{parent_sid}");
-                    info.agent_name = "subagent".into();
                 } else if !parent.is_empty() && parent != sid {
                     info.parent_session_id = format!("claude:{parent}");
-                    info.agent_name = "subagent".into();
-                } else {
-                    info.agent_name = "main".into();
                 }
             }
             return finalize(info);
@@ -115,19 +105,10 @@ pub(super) fn extract_from(
     // 4. Antigravity CLI.
     let sid = header(headers, "X-Http-Session-Id");
     if !sid.is_empty() {
-        info.client_type = "agy";
         info.source = "header";
         info.session_id = format!("agy:{sid}");
-        let parent_sid = first_header(
-            headers,
-            &[
-                "X-Parent-Session-ID",
-                "X-Parent-Session-Id",
-                "X-Parent-ID",
-                "X-Parent-Id",
-            ],
-        );
-        child_of(&mut info, "agy:", &sid, &parent_sid, parent, "main");
+        let parent_sid = first_header(headers, &["X-Parent-Session-ID", "X-Parent-ID"]);
+        child_of(&mut info, "agy:", &sid, &parent_sid, parent);
         return finalize(info);
     }
 
@@ -137,11 +118,10 @@ pub(super) fn extract_from(
         if sid.is_empty() {
             continue;
         }
-        info.client_type = family.client;
         info.source = "header";
         info.session_id = format!("{}{sid}", family.prefix);
         let parent_sid = first_header(headers, family.parents);
-        child_of(&mut info, family.prefix, &sid, &parent_sid, parent, family.main);
+        child_of(&mut info, family.prefix, &sid, &parent_sid, parent);
         return finalize(info);
     }
 
@@ -156,26 +136,20 @@ pub(super) fn extract_from(
 
     // 7. Execution session metadata.
     if let Some(id) = execution_session.map(normalize_explicit_id).filter(|id| !id.is_empty()) {
-        info.client_type = "generic";
         info.source = "execution";
         info.session_id = format!("execution:{id}");
-        info.agent_name = "main".into();
         return finalize(info);
     }
     None
 }
 
 /// Shared parent handling of the header families: an explicit parent header, else the
-/// body parent candidate, else the family's main agent name.
-fn child_of(info: &mut SessionInfo, prefix: &str, sid: &str, parent_sid: &str, parent: &str, main: &str) {
+/// body parent candidate.
+fn child_of(info: &mut SessionInfo, prefix: &str, sid: &str, parent_sid: &str, parent: &str) {
     if !parent_sid.is_empty() && parent_sid != sid {
         info.parent_session_id = format!("{prefix}{parent_sid}");
-        info.agent_name = "subagent".into();
     } else if !parent.is_empty() && parent != sid {
         info.parent_session_id = format!("{prefix}{parent}");
-        info.agent_name = "subagent".into();
-    } else {
-        info.agent_name = main.into();
     }
 }
 
@@ -211,11 +185,10 @@ pub(super) fn codex(headers: &HeaderMap, body: &Body<'_>, parent: &str) -> Optio
         return None;
     }
     let mut info = SessionInfo {
-        client_type: "codex",
         source: "header",
         ..Default::default()
     };
-    let mut parent_thread = first_header(headers, &["x-codex-parent-thread-id", "X-Codex-Parent-Thread-Id"]);
+    let mut parent_thread = header(headers, "X-Codex-Parent-Thread-Id");
     if parent_thread.is_empty() {
         parent_thread = turn_get("parent_thread_id");
     }
@@ -257,7 +230,6 @@ pub(super) fn codex(headers: &HeaderMap, body: &Body<'_>, parent: &str) -> Optio
         info.source = source(&fork_session);
         info.session_id = format!("codex:{fork_session}");
         info.parent_session_id = format!("codex:{forked_from}");
-        info.agent_name = "main".into();
         info.is_fork = true;
         return Some(info);
     }
@@ -274,7 +246,6 @@ pub(super) fn codex(headers: &HeaderMap, body: &Body<'_>, parent: &str) -> Optio
         };
         if !agent_name.is_empty() && !sid.is_empty() {
             info.session_id = format!("codex:{sid}:agent:{agent_name}");
-            info.agent_name = agent_name;
             if !parent_sid.is_empty() {
                 info.parent_session_id = format!("codex:{parent_sid}");
             } else if !parent.is_empty() && parent != sid {
@@ -283,18 +254,12 @@ pub(super) fn codex(headers: &HeaderMap, body: &Body<'_>, parent: &str) -> Optio
         } else {
             info.source = source(&child);
             info.session_id = format!("codex:{child}");
-            info.agent_name = if agent_name.is_empty() {
-                "subagent".into()
-            } else {
-                agent_name
-            };
             if !parent_sid.is_empty() && parent_sid != child {
                 info.parent_session_id = format!("codex:{parent_sid}");
             } else if !parent.is_empty() && parent != child {
                 info.parent_session_id = format!("codex:{parent}");
             }
         }
-        info.is_subagent = true;
         return Some(info);
     }
 
@@ -302,32 +267,14 @@ pub(super) fn codex(headers: &HeaderMap, body: &Body<'_>, parent: &str) -> Optio
     info.session_id = format!("codex:{session}");
     if !parent_thread.is_empty() && parent_thread != session {
         info.parent_session_id = format!("codex:{parent_thread}");
-        info.agent_name = "subagent".into();
-        info.is_subagent = true;
     } else if !parent.is_empty() && parent != session {
         info.parent_session_id = format!("codex:{parent}");
-        info.agent_name = "subagent".into();
-        info.is_subagent = true;
-    } else {
-        info.agent_name = "main".into();
     }
     Some(info)
 }
 
 fn is_body_fork(body: &Body<'_>) -> bool {
     body.exists && !body.first(FORK_PATHS).is_empty()
-}
-
-/// A body-keyed child: a fork when the body names a fork source, else a subagent.
-fn body_child(info: &mut SessionInfo, body: &Body<'_>) {
-    if is_body_fork(body) {
-        info.is_fork = true;
-        info.is_subagent = false;
-        info.agent_name = "main".into();
-    } else {
-        info.agent_name = "subagent".into();
-        info.is_subagent = true;
-    }
 }
 
 fn payload_session(headers: &HeaderMap, body: &Body<'_>, parent: &str) -> Option<SessionInfo> {
@@ -340,13 +287,9 @@ fn payload_session(headers: &HeaderMap, body: &Body<'_>, parent: &str) -> Option
             cache = body.req(path);
         }
         if !cache.is_empty() {
-            info.client_type = "gemini";
             info.session_id = format!("geminicache:{cache}");
             if !parent.is_empty() && parent != cache {
                 info.parent_session_id = format!("geminicache:{parent}");
-                info.agent_name = "subagent".into();
-            } else {
-                info.agent_name = "main".into();
             }
             return Some(info);
         }
@@ -355,13 +298,10 @@ fn payload_session(headers: &HeaderMap, body: &Body<'_>, parent: &str) -> Option
     // OpenAI thread in the body.
     let tid = body.first(&["thread_id", "threadId", "metadata.thread_id"]);
     if !tid.is_empty() {
-        info.client_type = "openai-thread";
         info.session_id = format!("thread:{tid}");
         if !parent.is_empty() && parent != tid {
             info.parent_session_id = format!("thread:{parent}");
-            body_child(&mut info, body);
-        } else {
-            info.agent_name = "main".into();
+            info.is_fork = is_body_fork(body);
         }
         return Some(info);
     }
@@ -395,21 +335,17 @@ fn payload_session(headers: &HeaderMap, body: &Body<'_>, parent: &str) -> Option
         "extra_body.sessionID",
     ]);
     if !sid.is_empty() {
-        info.client_type = "generic";
         if !agent.is_empty() && agent != "main" {
             info.session_id = format!("session:{sid}:agent:{agent}");
             info.parent_session_id = format!("session:{sid}");
             if !parent.is_empty() && parent != sid {
                 info.parent_session_id = format!("session:{parent}");
             }
-            info.agent_name = agent;
         } else {
             info.session_id = format!("session:{sid}");
             if !parent.is_empty() && parent != sid {
                 info.parent_session_id = format!("session:{parent}");
-                body_child(&mut info, body);
-            } else {
-                info.agent_name = "main".into();
+                info.is_fork = is_body_fork(body);
             }
         }
         return Some(info);
@@ -434,13 +370,10 @@ fn payload_session(headers: &HeaderMap, body: &Body<'_>, parent: &str) -> Option
         "extra_body.taskID",
     ]);
     if !tid.is_empty() {
-        info.client_type = "task";
         info.session_id = format!("task:{tid}");
         if !parent.is_empty() && parent != tid {
             info.parent_session_id = format!("task:{parent}");
-            body_child(&mut info, body);
-        } else {
-            info.agent_name = "main".into();
+            info.is_fork = is_body_fork(body);
         }
         return Some(info);
     }
@@ -458,23 +391,15 @@ fn payload_session(headers: &HeaderMap, body: &Body<'_>, parent: &str) -> Option
         }
     }
     if !pck.is_empty() {
-        info.client_type = "generic";
         info.session_id = format!("pck:{pck}");
         if !parent.is_empty() && parent != pck {
             info.parent_session_id = format!("pck:{parent}");
-            info.agent_name = "subagent".into();
-        } else {
-            info.agent_name = "main".into();
         }
         return Some(info);
     }
     if !conversation.is_empty() {
-        info.client_type = "conv";
         if !parent.is_empty() && format!("conv:{parent}") != conversation {
             info.parent_session_id = format!("conv:{parent}");
-            info.agent_name = "subagent".into();
-        } else {
-            info.agent_name = "main".into();
         }
         info.session_id = conversation;
         return Some(info);
@@ -486,10 +411,8 @@ fn payload_session(headers: &HeaderMap, body: &Body<'_>, parent: &str) -> Option
         user = body.req("metadata.user_id");
     }
     if !user.is_empty() {
-        info.client_type = "generic";
         info.source = "user_id";
         info.session_id = format!("user:{user}");
-        info.agent_name = "main".into();
         return Some(info);
     }
 
@@ -503,13 +426,9 @@ fn payload_session(headers: &HeaderMap, body: &Body<'_>, parent: &str) -> Option
         "extra_body.conversation_id",
     ]);
     if !cid.is_empty() {
-        info.client_type = "conv";
         info.session_id = format!("conv:{cid}");
         if !parent.is_empty() && parent != cid {
             info.parent_session_id = format!("conv:{parent}");
-            info.agent_name = "subagent".into();
-        } else {
-            info.agent_name = "main".into();
         }
         return Some(info);
     }

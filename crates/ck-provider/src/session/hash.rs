@@ -11,19 +11,20 @@ pub fn derived_id(
     execution_session: Option<&str>,
     caller_scope: &str,
 ) -> Option<String> {
-    derived_from(format, headers, &Body::new(payload), execution_session, caller_scope)
+    let body = Body::new(payload);
+    if !explicit_session(headers, &body, execution_session).0.is_empty() {
+        return None;
+    }
+    derive_unnamed(format, headers, &body, caller_scope)
 }
 
-/// [`derived_id`] on a body already read.
-pub(super) fn derived_from(
+pub(super) fn derive_unnamed(
     format: Format,
     headers: &HeaderMap,
     body: &Body<'_>,
-    execution_session: Option<&str>,
     caller_scope: &str,
 ) -> Option<String> {
-    let execution = execution_session.map(normalize_explicit_id).unwrap_or_default();
-    if !execution.is_empty() || names_session(headers, body) {
+    if has_standalone_session_signal(headers, body) {
         return None;
     }
     Some(derive_id(format, body.json, caller_scope)).filter(|id| !id.is_empty())

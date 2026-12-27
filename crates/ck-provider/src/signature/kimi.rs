@@ -3,9 +3,8 @@
 use super::grok::byte_entropy_ratio;
 use super::wire::RAW_STD;
 use super::{
-    ClaudeValidation, Error, GeminiValidation, err, first_invalid_char, is_valid_claude_cais_signature,
-    is_valid_claude_thinking_signature, is_valid_gemini_thought_signature, maybe_self_describing_envelope,
-    split_provider_prefix,
+    ClaudeValidation, Error, err, first_invalid_char, is_recognized_gemini_signature, is_valid_claude_cais_signature,
+    is_valid_claude_thinking_signature, maybe_self_describing_envelope, split_provider_prefix,
 };
 use crate::gostr::trim_space;
 
@@ -72,11 +71,7 @@ pub fn inspect_kimi_thinking_signature(raw: impl AsRef<[u8]>) -> Result<KimiSign
         if is_valid_claude_thinking_signature(sig, ClaudeValidation::STRICT) {
             return err("Kimi thinking signature looks like Claude thinking signature");
         }
-        let known = GeminiValidation {
-            require_known_envelope: true,
-            ..Default::default()
-        };
-        if is_valid_gemini_thought_signature(sig, known) {
+        if is_recognized_gemini_signature(sig) {
             return err("Kimi thinking signature looks like Gemini thoughtSignature");
         }
     }

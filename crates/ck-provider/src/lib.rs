@@ -10,6 +10,7 @@ pub mod credential;
 pub mod credentials;
 #[cfg(test)]
 mod debug_redaction_tests;
+pub mod endpoint_url;
 pub mod exec;
 pub mod format;
 pub mod gemini_schema;
@@ -41,7 +42,6 @@ pub mod thinking;
 pub mod types;
 mod upstream;
 pub mod usage_snapshot;
-pub mod xai_url;
 
 /// Calls recorded from Go's own test suites at v8.0.27, where the recorded thinking
 /// functions are unchanged since 6fecc6e, one JSON object per line

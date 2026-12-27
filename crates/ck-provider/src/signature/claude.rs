@@ -6,7 +6,7 @@
 use super::wire::{self, BYTES, STD, STD_STRICT, VARINT, WireError};
 use super::{Error, ascii, err};
 use crate::gostr::{quote, trim_space};
-use crate::json::{self, Res};
+use crate::json;
 
 mod cais;
 pub use cais::{
@@ -20,10 +20,6 @@ pub const MAX_CLAUDE_THINKING_SIGNATURE_LEN: usize = 32 * 1024 * 1024;
 pub struct ClaudeValidation {
     /// Only check for an `E`/`R` prefix after an optional cache prefix.
     pub prefix_only: bool,
-    /// Accept any decodable `E`/`R` signature without inspecting the protobuf tree.
-    pub base64_only: bool,
-    /// Keep empty thinking placeholders with no signature.
-    pub allow_empty_signature_with_empty_text: bool,
     /// Require the full Claude protobuf tree.
     pub strict: bool,
 }
@@ -31,24 +27,8 @@ pub struct ClaudeValidation {
 impl ClaudeValidation {
     pub const STRICT: Self = Self {
         prefix_only: false,
-        base64_only: false,
-        allow_empty_signature_with_empty_text: false,
         strict: true,
     };
-}
-
-/// `ClaudeSignatureTree`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ClaudeSignatureTree {
-    pub encoding_layers: i64,
-    pub channel_id: u64,
-    pub field2: Option<u64>,
-    pub routing_class: String,
-    pub infrastructure_class: String,
-    pub schema_features: String,
-    pub model_text: String,
-    pub legacy_route_hint: String,
-    pub has_field7: bool,
 }
 
 /// `IsValidClaudeThinkingSignature`.
@@ -57,27 +37,7 @@ pub fn is_valid_claude_thinking_signature(raw: impl AsRef<[u8]>, opt: ClaudeVali
     if opt.prefix_only {
         return has_claude_thinking_signature_prefix(raw);
     }
-    if opt.base64_only {
-        return has_decodable_claude_thinking_signature(raw);
-    }
     normalize_claude_thinking_signature(raw, opt).is_ok()
-}
-
-/// `HasDecodableClaudeThinkingSignature`.
-pub fn has_decodable_claude_thinking_signature(raw: impl AsRef<[u8]>) -> bool {
-    let sig = strip_cache_prefix(raw.as_ref());
-    if sig.is_empty() || sig.len() > MAX_CLAUDE_THINKING_SIGNATURE_LEN {
-        return false;
-    }
-    match sig[0] {
-        b'Q' => inspect_antigravity_claude_caqs_signature(sig).is_ok(),
-        b'E' => STD.decode(sig).is_ok_and(|d| !d.is_empty()),
-        b'R' => match STD.decode(sig) {
-            Ok(decoded) if decoded.first() == Some(&b'E') => STD.decode(&decoded).is_ok_and(|d| !d.is_empty()),
-            _ => false,
-        },
-        _ => false,
-    }
 }
 
 /// `HasClaudeThinkingSignaturePrefix`: an `E`/`R` prefix, or a structurally valid `Q`
@@ -97,34 +57,6 @@ pub(crate) fn strip_cache_prefix(raw: &[u8]) -> &[u8] {
         Some(i) => trim_space(&sig[i + 1..]),
         None => sig,
     }
-}
-
-/// `ValidateClaudeThinkingSignatures`.
-pub fn validate_claude_thinking_signatures(body: &[u8], opt: ClaudeValidation) -> Result<(), Error> {
-    let messages = json::get(body, "messages");
-    if !messages.is_array() {
-        return Ok(());
-    }
-    for (i, message) in messages.array().iter().enumerate() {
-        let content = message.get("content");
-        if !content.is_array() {
-            continue;
-        }
-        for (j, part) in content.array().iter().enumerate() {
-            if &*part.get("type").bytes() != b"thinking" {
-                continue;
-            }
-            let raw = part.get("signature").bytes();
-            let raw = trim_space(&raw);
-            if raw.is_empty() {
-                return err(format!("messages[{i}].content[{j}]: missing thinking signature"));
-            }
-            if let Err(e) = normalize_claude_thinking_signature(raw, opt) {
-                return err(format!("messages[{i}].content[{j}]: {e}"));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Go `%q` of `string(sig[0])`: the first byte converted as a rune (U+0000..U+00FF).
@@ -159,7 +91,7 @@ pub fn normalize_claude_thinking_signature(raw: impl AsRef<[u8]>, opt: ClaudeVal
             Ok(ascii(sig))
         }
         b'E' => {
-            validate_single_layer_content(sig, 1, opt)?;
+            validate_single_layer_content(sig, opt)?;
             Ok(wire::std_encode(sig))
         }
         _ => err(format!(
@@ -178,7 +110,7 @@ pub fn normalize_claude_provider_native_thinking_signature(
     check_len(sig)?;
     match sig[0] {
         b'E' => {
-            validate_single_layer_content(sig, 1, opt)?;
+            validate_single_layer_content(sig, opt)?;
             Ok(ascii(sig))
         }
         b'R' => {
@@ -211,10 +143,10 @@ fn double_layer_inner(sig: &[u8]) -> Result<Vec<u8>, Error> {
 
 fn validate_double_layer(sig: &[u8], opt: ClaudeValidation) -> Result<(), Error> {
     let inner = double_layer_inner(sig)?;
-    validate_single_layer_content(&inner, 2, opt)
+    validate_single_layer_content(&inner, opt)
 }
 
-fn validate_single_layer_content(sig: &[u8], layers: i64, opt: ClaudeValidation) -> Result<(), Error> {
+fn validate_single_layer_content(sig: &[u8], opt: ClaudeValidation) -> Result<(), Error> {
     let decoded = STD
         .decode(sig)
         .map_err(|e| Error(format!("invalid single-layer signature: base64 decode failed: {e}")))?;
@@ -230,32 +162,10 @@ fn validate_single_layer_content(sig: &[u8], layers: i64, opt: ClaudeValidation)
     if !opt.strict {
         return Ok(());
     }
-    inspect_claude_signature_payload(&decoded, layers).map(|_| ())
+    validate_claude_signature_payload(&decoded)
 }
 
-/// `InspectClaudeDoubleLayerSignature`.
-pub fn inspect_claude_double_layer_signature(sig: impl AsRef<[u8]>) -> Result<ClaudeSignatureTree, Error> {
-    let inner = double_layer_inner(sig.as_ref())?;
-    inspect_single_layer(&inner, 2)
-}
-
-/// `InspectClaudeSingleLayerSignature`.
-pub fn inspect_claude_single_layer_signature(sig: impl AsRef<[u8]>) -> Result<ClaudeSignatureTree, Error> {
-    inspect_single_layer(sig.as_ref(), 1)
-}
-
-fn inspect_single_layer(sig: &[u8], layers: i64) -> Result<ClaudeSignatureTree, Error> {
-    let decoded = STD
-        .decode(sig)
-        .map_err(|e| Error(format!("invalid single-layer signature: base64 decode failed: {e}")))?;
-    if decoded.is_empty() {
-        return err("invalid single-layer signature: empty after decode");
-    }
-    inspect_claude_signature_payload(&decoded, layers)
-}
-
-/// `InspectClaudeSignaturePayload`.
-pub fn inspect_claude_signature_payload(payload: &[u8], layers: i64) -> Result<ClaudeSignatureTree, Error> {
+pub(super) fn validate_claude_signature_payload(payload: &[u8]) -> Result<(), Error> {
     match payload.first() {
         None => return err("invalid Claude signature: empty payload"),
         Some(&0x12) => {}
@@ -267,53 +177,40 @@ pub fn inspect_claude_signature_payload(payload: &[u8], layers: i64) -> Result<C
     }
     let container = extract_bytes_field(payload, 2, "top-level protobuf")?;
     let channel = extract_bytes_field(container, 1, "Claude Field 2 container")?;
-    inspect_channel_block(channel, layers)
+    validate_channel_block(channel)
 }
 
-fn inspect_channel_block(channel: &[u8], layers: i64) -> Result<ClaudeSignatureTree, Error> {
-    let mut tree = ClaudeSignatureTree {
-        encoding_layers: layers,
-        routing_class: "unknown".into(),
-        infrastructure_class: "infra_unknown".into(),
-        schema_features: "unknown_schema_features".into(),
-        ..Default::default()
-    };
+fn validate_channel_block(channel: &[u8]) -> Result<(), Error> {
     let mut have_channel = false;
-    let mut has6 = false;
-    let mut has7 = false;
     walk_fields(channel, |num, typ, raw| {
         match num {
             1 => {
                 if typ != VARINT {
                     return err("invalid Claude signature: Field 2.1.1 channel_id must be varint");
                 }
-                tree.channel_id = varint_field(raw, "Field 2.1.1 channel_id")?;
+                varint_field(raw, "Field 2.1.1 channel_id")?;
                 have_channel = true;
             }
             2 => {
                 if typ != VARINT {
                     return err("invalid Claude signature: Field 2.1.2 field2 must be varint");
                 }
-                tree.field2 = Some(varint_field(raw, "Field 2.1.2 field2")?);
+                varint_field(raw, "Field 2.1.2 field2")?;
             }
             6 => {
                 if typ != BYTES {
                     return err("invalid Claude signature: Field 2.1.6 model_text must be bytes");
                 }
                 let bytes = bytes_field(raw, "Field 2.1.6 model_text")?;
-                let Ok(text) = std::str::from_utf8(bytes) else {
+                if std::str::from_utf8(bytes).is_err() {
                     return err("invalid Claude signature: Field 2.1.6 model_text is not valid UTF-8");
-                };
-                tree.model_text = text.to_owned();
-                has6 = true;
+                }
             }
             7 => {
                 if typ != VARINT {
                     return err("invalid Claude signature: Field 2.1.7 must be varint");
                 }
                 varint_field(raw, "Field 2.1.7")?;
-                has7 = true;
-                tree.has_field7 = true;
             }
             _ => {}
         }
@@ -322,34 +219,7 @@ fn inspect_channel_block(channel: &[u8], layers: i64) -> Result<ClaudeSignatureT
     if !have_channel {
         return err("invalid Claude signature: missing Field 2.1.1 channel_id");
     }
-    match tree.channel_id {
-        11 => tree.routing_class = "routing_class_11".into(),
-        12 => tree.routing_class = "routing_class_12".into(),
-        _ => {}
-    }
-    tree.infrastructure_class = match tree.field2 {
-        None => "infra_default",
-        Some(1) => "infra_aws",
-        Some(2) => "infra_google",
-        Some(_) => "infra_unknown",
-    }
-    .into();
-    if has6 {
-        tree.schema_features = "extended_model_tagged_schema".into();
-    } else if !has7 && (70..=72).contains(&channel.len()) {
-        tree.schema_features = "compact_schema".into();
-    }
-    if tree.channel_id == 11 {
-        tree.legacy_route_hint = match (tree.field2, tree.encoding_layers) {
-            (None, _) => "legacy_default_group",
-            (Some(1), _) => "legacy_aws_group",
-            (Some(2), 2) => "legacy_vertex_direct",
-            (Some(2), 1) => "legacy_vertex_proxy",
-            _ => "",
-        }
-        .into();
-    }
-    Ok(tree)
+    Ok(())
 }
 
 fn extract_bytes_field<'a>(msg: &'a [u8], field: i64, scope: &str) -> Result<&'a [u8], Error> {
@@ -437,7 +307,9 @@ pub fn strip_invalid_claude_thinking_blocks(payload: &[u8], opt: ClaudeValidatio
         let mut kept_parts = Vec::new();
         let mut stripped = false;
         for part in content.array() {
-            if &*part.get("type").bytes() == b"thinking" && should_strip(&part, opt) {
+            if &*part.get("type").bytes() == b"thinking"
+                && !is_valid_claude_thinking_signature(&*part.get("signature").bytes(), opt)
+            {
                 stripped = true;
                 continue;
             }
@@ -458,59 +330,4 @@ pub fn strip_invalid_claude_thinking_blocks(payload: &[u8], opt: ClaudeValidatio
     let mut out = payload.to_vec();
     json::set_raw(&mut out, "messages", json::join(&kept_messages));
     out
-}
-
-/// `StripInvalidClaudeThinkingBlocksAndEmptyMessages`.
-pub fn strip_invalid_claude_thinking_blocks_and_empty_messages(payload: &[u8], opt: ClaudeValidation) -> Vec<u8> {
-    let mut stripped = strip_invalid_claude_thinking_blocks(payload, opt);
-    if stripped == payload {
-        return stripped;
-    }
-    let messages = json::get(&stripped, "messages");
-    if !messages.is_array() {
-        return stripped;
-    }
-    let kept: Vec<Vec<u8>> = messages
-        .array()
-        .iter()
-        .filter(|m| {
-            let content = m.get("content");
-            !(content.is_array() && content.array().is_empty())
-        })
-        .map(|m| m.raw().to_vec())
-        .collect();
-    json::set_raw(&mut stripped, "messages", json::join(&kept));
-    stripped
-}
-
-fn should_strip(part: &Res<'_>, opt: ClaudeValidation) -> bool {
-    if opt.allow_empty_signature_with_empty_text && is_empty_thinking_placeholder(part) {
-        return false;
-    }
-    !is_valid_claude_thinking_signature(&*part.get("signature").bytes(), opt)
-}
-
-pub(crate) fn is_empty_thinking_placeholder(part: &Res<'_>) -> bool {
-    trim_space(&part.get("signature").bytes()).is_empty() && trim_space(&thinking_block_text(part)).is_empty()
-}
-
-/// `claudeThinkingBlockText` (same rules as `thinking.GetThinkingText`).
-pub fn thinking_block_text(part: &Res<'_>) -> Vec<u8> {
-    let text = part.get("text");
-    if text.kind == json::Kind::String {
-        return text.bytes().into_owned();
-    }
-    let thinking = part.get("thinking");
-    if thinking.kind == json::Kind::String {
-        return thinking.bytes().into_owned();
-    }
-    if thinking.is_object() {
-        for key in ["text", "thinking"] {
-            let inner = thinking.get(key);
-            if inner.kind == json::Kind::String {
-                return inner.bytes().into_owned();
-            }
-        }
-    }
-    Vec::new()
 }

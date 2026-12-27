@@ -39,8 +39,7 @@ use crate::codex_ws::{self, Pool, Read, Session, Target, Upstream};
 use crate::exec_session::{CancelTurn, Turn, Turns};
 use crate::openai_compat_payload::ensure_responses_usage_details;
 use crate::types::{self, Attempt, Client, Request, Streams};
-use crate::xai::{MAX_LINE, XaiExecutor, creds};
-use crate::xai_auth::DEFAULT_API_BASE_URL;
+use crate::xai::{MAX_LINE, XaiExecutor, compact_base_url, creds, endpoint};
 use crate::xai_events::{Events, XaiIngress};
 use crate::xai_exec::{Call, encode, encoding};
 use crate::xai_response::{self as response, text};
@@ -115,24 +114,24 @@ fn plain(message: impl Into<String>) -> ExecError {
 
 /// `buildXAIResponsesWebsocketURL`.
 fn ws_url(http_url: &str) -> Result<String, ExecError> {
-    let mut parsed = crate::xai_url::parse(http_url.trim()).map_err(crate::xai_url::statusless)?;
+    let mut parsed = crate::endpoint_url::parse(http_url.trim()).map_err(crate::endpoint_url::statusless)?;
     parsed.scheme = match parsed.scheme.as_str() {
         "http" => "ws".to_owned(),
         "https" => "wss".to_owned(),
         "ws" | "wss" => parsed.scheme.clone(),
         other => {
-            return Err(crate::xai_url::statusless(format!(
+            return Err(crate::endpoint_url::statusless(format!(
                 "xai websockets executor: unsupported responses websocket URL scheme {}",
                 crate::gostr::quote(other)
             )));
         }
     };
     if parsed.host.trim().is_empty() {
-        return Err(crate::xai_url::statusless(
+        return Err(crate::endpoint_url::statusless(
             "xai websockets executor: responses websocket URL host is empty",
         ));
     }
-    Ok(crate::xai_url::string(&parsed))
+    Ok(crate::endpoint_url::string(&parsed))
 }
 
 /// `buildXAIWebsocketRequestBody`: every turn is a `response.create`; the payload rules
@@ -518,12 +517,9 @@ impl XaiExecutor {
         cfg: &ck_config::Config,
         client: &Client<'_>,
     ) -> Result<(Target, HeaderMap), ExecError> {
-        // The official API (or an explicit base_url): cli-chat-proxy refuses upgrades.
-        let (token, mut base) = creds(credential);
-        if base.is_empty() {
-            base = DEFAULT_API_BASE_URL.to_owned();
-        }
-        let http_url = format!("{}/responses", base.strip_suffix('/').unwrap_or(&base));
+        // The chat proxy does not accept WebSocket upgrades.
+        let (token, _) = creds(credential);
+        let http_url = endpoint(&compact_base_url(credential), "/responses");
         let target = Target::new(credential, ws_url(&http_url)?, cfg);
         let headers = handshake_headers(credential, &token, session_id, client);
         Ok((target, headers))
