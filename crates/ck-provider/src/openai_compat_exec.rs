@@ -33,8 +33,8 @@ use crate::native_responses::{self, Target, Wire};
 mod capability;
 pub use capability::{ModelCapability, RelayCapability, RelayIngress};
 mod relay;
-pub(crate) use relay::encoding;
-use relay::{Relay, copy, source, streaming};
+use relay::{Relay, copy, streaming};
+pub(crate) use relay::{encoding, source};
 
 /// The capability key of OpenAI-compatible relays.
 pub const DESTINATION: &str = "openai-compat";

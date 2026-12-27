@@ -103,7 +103,13 @@ A `models` entry with an `alias` sets a per-file model alias in any auth file, t
 
 These settings are under `oauth` and apply to account sign-ins, not to API keys. Each is a map keyed by provider, such as `claude`, `codex`, `vertex` or `kimi`.
 
-A GitHub Copilot account (`copilot`) can sign in from the dashboard's API, the TUI or `cooker --copilot-login`. Its token is renewed five minutes before it expires, and an account whose GitHub token is refused has to sign in again. No model is served from it yet, so no request is routed to it.
+A GitHub Copilot account (`copilot`) can sign in from the dashboard's API, the TUI or `cooker --copilot-login`. Its token is renewed five minutes before it expires, and an account whose GitHub token is refused has to sign in again.
+
+Use `GET /v1/models` to find Copilot models. Their names start with `copilot/`, for example `copilot/gemini-4-argon`, `copilot/gpt-5.3-codex` and `copilot/claude-sonnet-5`. Use the full names in `oauth.model-alias.copilot` and `oauth.excluded-models.copilot`.
+
+The proxy reads each account's `/models` at startup or sign-in and every three hours. Until the first successful read, it uses the bundled list. A successful read limits that account to supported models that its policy and picker allow. An empty list means the account serves no models. A failed read leaves the last list in use until the next refresh. The proxy skips malformed entries and rejects lists larger than 8 MiB or 512 entries.
+
+All client protocols can use Copilot's Chat Completions, Responses and Messages models. The proxy prefers the client's own protocol when the model offers it. Otherwise it selects the first available endpoint in this order: Responses, Chat Completions, Messages. It selects the nearest supported reasoning level. For a stored Responses continuation, the proxy resends the earlier turn rather than asking Copilot to retrieve it. Token counting and compaction are unavailable.
 
 ```yaml
 oauth:

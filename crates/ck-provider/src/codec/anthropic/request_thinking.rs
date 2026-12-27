@@ -40,7 +40,10 @@ impl Thinking {
         }
         let effort = effort.or(chat_effort(doc, x, t)?);
         let level = match effort {
-            Some(n) if !matches!(doc.node(n)?.value, Value::Null) => Some(level(doc, n)?),
+            Some(n) if !matches!(doc.node(n)?.value, Value::Null) => match level(doc, n) {
+                Err(Error::Schema) if matches!(policy, Budget::BestEffort(_)) => None,
+                result => Some(result?),
+            },
             _ => None,
         };
         let budget = doc.member(t, "budget_tokens")?.map(|n| doc.unsigned(n)).transpose()?;
@@ -50,8 +53,8 @@ impl Thinking {
         }
         let support = match policy {
             Budget::Unknown => None,
-            Budget::Unsupported => return Ok(Self::Unset),
-            Budget::Supported(s) => Some(s.as_ref()),
+            Budget::Unsupported | Budget::BestEffort(None) => return Ok(Self::Unset),
+            Budget::Supported(s) | Budget::BestEffort(Some(s)) => Some(s.as_ref()),
         };
         let levels = support.map_or(&[][..], |s| s.levels.as_slice());
         if level == Some("none")

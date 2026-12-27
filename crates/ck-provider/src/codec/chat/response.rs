@@ -93,6 +93,7 @@ impl Ingress {
                 usage: Accounting::default(),
                 terminal: false,
                 glm: false,
+                copilot: false,
                 tools: ClientTools::default(),
                 network_error: false,
                 identity,
@@ -109,6 +110,12 @@ impl Ingress {
     /// Selects GLM's abnormal finish-reason contract for this response.
     pub fn with_glm(mut self, glm: bool) -> Self {
         self.state.glm = glm;
+        self
+    }
+
+    /// Also reads Copilot's `reasoning_text`, and its `"error": null` as no error.
+    pub(crate) fn with_copilot_spelling(mut self) -> Self {
+        self.state.copilot = true;
         self
     }
 
@@ -236,6 +243,7 @@ struct State {
     usage: Accounting,
     terminal: bool,
     glm: bool,
+    copilot: bool,
     tools: ClientTools,
     network_error: bool,
     identity: Identity,
@@ -342,7 +350,7 @@ impl State {
         if self.terminal {
             return Err(Error::Closed);
         }
-        if doc.member(doc.root(), "error")?.is_some() {
+        if self.reports_error(doc)? {
             return Err(Error::Schema);
         }
         let changed = self.ensure_start(owner, Some(doc))?;
@@ -351,7 +359,7 @@ impl State {
         if !matches!(doc.node(choices)?.value, Value::Array) {
             return Err(Error::Schema);
         }
-        reasoning::normalize_choices(doc, choices, |node| self.published_scope(node).is_some())?;
+        reasoning::normalize_choices(doc, choices, self.copilot, |node| self.published_scope(node).is_some())?;
         if !buffered {
             // All deltas precede validation; no snapshot suffix or close may escape a
             // contradiction in a later choice in this same source record.

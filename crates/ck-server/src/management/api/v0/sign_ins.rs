@@ -56,7 +56,7 @@ pub(super) struct NoQuery {}
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SignInRequest {
-    /// `claude`, `codex`, `antigravity`, `kimi`, `kimi-ai`, `meta`, `xai` or `devin`.
+    /// `claude`, `codex`, `antigravity`, `kimi`, `kimi-ai`, `meta`, `xai`, `devin` or `copilot`.
     provider: String,
     /// The Kimi site, for `kimi` alone: `kimi.com`, which is the default, or `kimi.ai`.
     domain: Option<String>,

@@ -294,17 +294,16 @@ fn checked_catalog(json: &str) -> Result<Map<String, Value>, String> {
 /// Go `tryRefreshModels` after a fetch: parses and validates a remote models.json,
 /// keeps the current `meta` section when the remote one is empty, and swaps it in when
 /// it differs. Returns the changed providers (Go's refresh callback argument).
+///
+/// Keep the bundled `copilot` presets: remote catalogs lack their endpoint defaults.
 pub fn refresh_catalog(json: &str) -> Result<Vec<String>, String> {
     let mut root = checked_catalog(json)?;
     let old = pinned();
+    let current = |name: &str| Value::Array(old.channel(name).iter().map(|m| Value::Object(m.raw.clone())).collect());
     if root.get("meta").and_then(Value::as_array).is_none_or(Vec::is_empty) && !old.channel("meta").is_empty() {
-        let meta = old
-            .channel("meta")
-            .iter()
-            .map(|m| Value::Object(m.raw.clone()))
-            .collect();
-        root.insert("meta".into(), Value::Array(meta));
+        root.insert("meta".into(), current("meta"));
     }
+    root.insert("copilot".into(), current("copilot"));
     let new = Catalog::from_root(root).map_err(|e| e.to_string())?;
     let changed = changed_providers(old, &new);
     let same =

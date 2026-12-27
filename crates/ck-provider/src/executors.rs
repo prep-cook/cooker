@@ -114,7 +114,6 @@ pub struct DeviceExecutors {
     pub kimi: kimi::KimiExecutor,
     pub meta: meta::MetaExecutor,
     pub devin: devin::DevinExecutor,
-    /// Sign-in and token renewal only: it serves no model yet.
     pub copilot: copilot::CopilotExecutor,
 }
 
@@ -135,6 +134,7 @@ impl Executors {
             xai::PROVIDER => Some(pipeline::destination(&self.openai.xai, attempt)),
             meta::PROVIDER => Some(pipeline::destination(&self.devices.meta, attempt)),
             devin::PROVIDER => Some(pipeline::destination(&self.devices.devin, attempt)),
+            copilot::PROVIDER => Some(pipeline::destination(&self.devices.copilot, attempt)),
             p if vertex::handles(p) => Some(pipeline::destination(&self.google.vertex, attempt)),
             p if kimi::PROVIDERS.contains(&p) => Some(pipeline::destination(
                 &crate::kimi_exec::Contract(&self.devices.kimi, &self.claude),
@@ -166,6 +166,7 @@ impl Executors {
             xai::PROVIDER => pipeline::refence(&self.openai.xai, attempt, view),
             meta::PROVIDER => pipeline::refence(&self.devices.meta, attempt, view),
             devin::PROVIDER => pipeline::refence(&self.devices.devin, attempt, view),
+            copilot::PROVIDER => pipeline::refence(&self.devices.copilot, attempt, view),
             p if vertex::handles(p) => pipeline::refence(&self.google.vertex, attempt, view),
             p if kimi::PROVIDERS.contains(&p) => pipeline::refence(
                 &crate::kimi_exec::Contract(&self.devices.kimi, &self.claude),
@@ -205,6 +206,9 @@ impl Executors {
             xai::PROVIDER => pipeline::start(&self.openai.xai, attempt, request, upload, response, readers).await,
             meta::PROVIDER => pipeline::start(&self.devices.meta, attempt, request, upload, response, readers).await,
             devin::PROVIDER => pipeline::start(&self.devices.devin, attempt, request, upload, response, readers).await,
+            copilot::PROVIDER => {
+                pipeline::start(&self.devices.copilot, attempt, request, upload, response, readers).await
+            }
             p if vertex::handles(p) => {
                 pipeline::start(&self.google.vertex, attempt, request, upload, response, readers).await
             }
@@ -324,7 +328,7 @@ impl Executors {
     pub fn supports(&self, provider: &str) -> bool {
         matches!(
             provider,
-            "claude" | "codex" | meta::PROVIDER | xai::PROVIDER | devin::PROVIDER
+            "claude" | "codex" | meta::PROVIDER | xai::PROVIDER | devin::PROVIDER | copilot::PROVIDER
         ) || kimi::PROVIDERS.contains(&provider)
             || openai_compat::handles(provider)
             || gemini::handles(provider)

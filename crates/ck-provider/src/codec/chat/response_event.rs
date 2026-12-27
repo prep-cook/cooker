@@ -1,6 +1,13 @@
 use super::*;
 
 impl State {
+    pub(super) fn reports_error(&self, doc: &Document) -> Result<bool> {
+        Ok(match doc.member(doc.root(), "error")? {
+            Some(node) => !(self.copilot && matches!(doc.node(node)?.value, Value::Null)),
+            None => false,
+        })
+    }
+
     pub(super) fn event(&mut self, owner: &mut Writer, source: &Source, event: &sse::Event) -> Result<()> {
         if self.terminal {
             return Err(Error::Closed);
@@ -64,7 +71,7 @@ impl State {
         }
         let length = data.len();
         let mut doc = Document::parse(owner, data, length)?;
-        if error_event || doc.member(doc.root(), "error")?.is_some() {
+        if error_event || self.reports_error(&doc)? {
             return Err(Error::Schema);
         }
         self.document(owner, &mut doc, false, Some((source, event)))

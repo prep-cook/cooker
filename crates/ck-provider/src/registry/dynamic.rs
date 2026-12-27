@@ -36,7 +36,7 @@ mod definitions;
 pub use definitions::static_definitions;
 use definitions::*;
 mod models;
-pub use models::{capabilities_generation, for_each_model_name, models_for, set_web_search_hints};
+pub use models::{account_models, capabilities_generation, for_each_model_name, models_for, set_web_search_hints};
 mod clients;
 pub use clients::{Registry, Suspension};
 mod resolve;
@@ -56,6 +56,7 @@ fn provider_web_search_path(provider: &str) -> Option<bool> {
         | "kimi-ai"
         | "kimi.ai"
         | "kimi.com"
+        | "copilot"
         | "interactions"
         | "gemini-interactions" => Some(false),
         p if p.starts_with("openai-compatible-") => Some(false),

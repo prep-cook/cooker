@@ -17,6 +17,7 @@ pub(super) fn static_channel(name: &str) -> Vec<Spec> {
         "xai" | "x-ai" | "grok" => with_xai_builtins(channel("xai")),
         "devin" => super::super::devin::models().iter().map(Spec::from_static).collect(),
         "meta" | "muse" => channel("meta"),
+        "copilot" => channel("copilot"),
         _ => Vec::new(),
     }
 }
@@ -111,6 +112,7 @@ pub fn static_definitions(channel: &str) -> Option<Vec<ModelInfo>> {
         "xai" | "x-ai" | "grok" => upsert(section("xai"), info(xai_builtins()), |m| &m.id),
         "devin" => super::super::devin::models(),
         "meta" | "muse" => section("meta"),
+        "copilot" => section("copilot"),
         _ => return None,
     })
 }

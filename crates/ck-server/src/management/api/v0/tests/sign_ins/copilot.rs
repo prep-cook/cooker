@@ -52,7 +52,7 @@ impl Served {
 }
 
 #[tokio::test]
-async fn a_copilot_sign_in_stores_one_account_that_serves_no_model_yet() {
+async fn a_copilot_sign_in_stores_one_active_account() {
     let (log, _guard) = logged();
     let server = with_provider(&github(200).await);
     for _ in 0..2 {
@@ -74,11 +74,7 @@ async fn a_copilot_sign_in_stores_one_account_that_serves_no_model_yet() {
     assert_eq!(row["name"], "copilot-7.json");
     assert_eq!(row["label"], "octo-fake");
     assert_eq!(row["status"], "active");
-    assert_eq!(
-        row["status_message"],
-        "signed in; no model is served for this provider yet"
-    );
-    assert_eq!(row["unavailable"], true);
+    assert_eq!(row["unavailable"], false);
 
     let written = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
     for secret in [

@@ -54,6 +54,17 @@ fn with_web_search_hints(credential: &str, mut models: Vec<Spec>) -> Vec<Spec> {
 
 /// The models one credential registers (Go `registerModelsForAuth`), or none.
 pub fn models_for(cfg: &Config, aliases: &HashMap<String, Vec<OAuthAlias>>, c: &Credential, now: i64) -> Vec<Spec> {
+    account_models(cfg, aliases, c, now, &crate::copilot::Catalogs::default())
+}
+
+/// Apply account capabilities before exclusions, aliases and prefixes.
+pub fn account_models(
+    cfg: &Config,
+    aliases: &HashMap<String, Vec<OAuthAlias>>,
+    c: &Credential,
+    now: i64,
+    catalogs: &crate::copilot::Catalogs,
+) -> Vec<Spec> {
     if c.disabled {
         return Vec::new();
     }
@@ -109,6 +120,12 @@ pub fn models_for(cfg: &Config, aliases: &HashMap<String, Vec<OAuthAlias>>, c: &
         "kimi" | "kimi-ai" | "kimi.ai" | "kimi.com" => channel("kimi"),
         "xai" => with_config(with_xai_builtins(channel("xai")), "xai", "xai", "xai"),
         "meta" => with_config(channel("meta"), "meta", "meta", "meta"),
+        // Some presets need the account to name an endpoint before they can be offered.
+        "copilot" => catalogs.get(c).unwrap_or_else(|| {
+            let mut models = channel("copilot");
+            models.retain(|m| !m.supported_endpoints.is_empty());
+            models
+        }),
         // Go `registry.GetDevinModels()`: the live Devin catalog, never config models.
         "devin" => super::super::devin::models().iter().map(Spec::from_static).collect(),
         _ => Vec::new(),

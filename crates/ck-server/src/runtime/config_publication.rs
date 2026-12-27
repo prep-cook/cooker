@@ -17,7 +17,7 @@ use super::state::Runtime;
 use crate::inference::model_router::BenchmarkCatalog;
 
 /// The config view and credential epoch a registry was built from.
-pub(crate) type RegistryCache = (Arc<Config>, (u64, u64, u64), Arc<Registry>);
+pub(crate) type RegistryCache = (Arc<Config>, (u64, u64, u64, u64), Arc<Registry>);
 
 /// One runtime configuration publication: the installed view and its place in
 /// publication order.
@@ -321,11 +321,12 @@ impl Runtime {
     ) -> Arc<Registry> {
         // A refreshed static catalog re-registers every credential (Go's model refresh
         // callback), so the catalog generation is part of the key.
-        // Capability probes (Antigravity web search) refine registered models later.
+        let catalogs = self.executors.devices.copilot.catalogs();
         let generation = (
             epoch,
             ck_provider::registry::catalog_generation(),
             ck_provider::registry::dynamic::capabilities_generation(),
+            catalogs.generation(),
         );
         let mut cache = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((cfg, g, registry)) = cache.as_ref()
@@ -334,7 +335,7 @@ impl Runtime {
         {
             return registry.clone();
         }
-        let registry = Arc::new(Registry::build(config, credentials));
+        let registry = Arc::new(Registry::with_catalogs(config, credentials, &catalogs));
         if Arc::ptr_eq(config, &self.config()) && epoch == self.store.epoch() {
             *cache = Some((config.clone(), generation, registry.clone()));
         }

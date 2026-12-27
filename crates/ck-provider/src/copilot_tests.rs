@@ -102,3 +102,28 @@ async fn a_refusal_whose_body_never_arrives_still_asks_for_a_new_sign_in() {
         assert_eq!(needs_person(&error), Some(SIGN_IN_AGAIN), "{status}");
     }
 }
+
+#[test]
+fn a_token_goes_only_to_a_copilot_host() {
+    let executor = CopilotExecutor::default();
+    let with = |base: &str, token: &str| {
+        let mut credential = credential(TimeDelta::hours(1));
+        credential.metadata.insert("base_url".into(), json!(base));
+        credential.metadata.insert("access_token".into(), json!(token));
+        executor.target(&credential, "/chat/completions")
+    };
+    for host in ["api", "api.individual", "api.business", "api.enterprise"] {
+        let base = format!("https://{host}.githubcopilot.com");
+        let (url, token) = with(&base, "fake-token").unwrap();
+        assert_eq!(url, format!("{base}/chat/completions"));
+        assert_eq!(token, "fake-token");
+    }
+    for (base, token) in [
+        ("", "fake-token"),
+        ("http://api.githubcopilot.com", "fake-token"),
+        ("https://api.githubcopilot.com.evil.example", "fake-token"),
+        ("https://api.githubcopilot.com", ""),
+    ] {
+        assert_eq!(with(base, token).unwrap_err().status, 401, "{base}");
+    }
+}

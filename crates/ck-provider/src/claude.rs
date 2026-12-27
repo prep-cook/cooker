@@ -21,6 +21,7 @@
 mod alias;
 mod betas;
 mod cloak;
+pub(crate) use cloak::{count_cache_controls, ensure_cache_control};
 mod detect;
 mod execute;
 mod headers;

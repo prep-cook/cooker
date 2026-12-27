@@ -4,6 +4,8 @@
 pub(crate) mod claude;
 pub(crate) mod codex_alpha;
 mod codex_models;
+#[cfg(test)]
+mod copilot_tests;
 pub mod dispatch;
 pub mod errors;
 pub mod gemini;

@@ -219,6 +219,16 @@ pub(super) struct Pending {
     pub(super) message_id: Arc<Mutex<Option<String>>>,
 }
 
+impl From<Ingress> for ClaudeIngress {
+    fn from(inner: Ingress) -> Self {
+        Self {
+            inner,
+            pending: None,
+            replay: None,
+        }
+    }
+}
+
 impl ClaudeIngress {
     fn settle(&mut self, step: codec::Result<()>) -> codec::Result<()> {
         if self.inner.completed()

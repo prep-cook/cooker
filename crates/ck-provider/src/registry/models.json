@@ -6251,5 +6251,1030 @@
         "text"
       ]
     }
+  ],
+  "copilot": [
+    {
+      "id": "copilot/gemini-4-argon",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Gemini 4 Argon",
+      "description": "Gemini 4 Argon through GitHub Copilot",
+      "context_length": 1048576,
+      "inputTokenLimit": 983040,
+      "outputTokenLimit": 65536,
+      "max_completion_tokens": 65536,
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high"
+        ]
+      },
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "supported_endpoints": [
+        "/chat/completions"
+      ]
+    },
+    {
+      "id": "copilot/gemini-4-carbon",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Gemini 4 Carbon",
+      "description": "Gemini 4 Carbon through GitHub Copilot",
+      "context_length": 1000000,
+      "inputTokenLimit": 936000,
+      "outputTokenLimit": 64000,
+      "max_completion_tokens": 64000,
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high"
+        ]
+      },
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "supported_endpoints": [
+        "/chat/completions"
+      ]
+    },
+    {
+      "id": "copilot/gemini-4-hydrogen",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Gemini 4 Hydrogen",
+      "description": "Gemini 4 Hydrogen through GitHub Copilot",
+      "context_length": 1048576,
+      "inputTokenLimit": 983040,
+      "outputTokenLimit": 65536,
+      "max_completion_tokens": 65536,
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high"
+        ]
+      },
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "supported_endpoints": [
+        "/chat/completions"
+      ]
+    },
+    {
+      "id": "copilot/gemini-4-neon",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Gemini 4 Neon",
+      "description": "Gemini 4 Neon through GitHub Copilot",
+      "context_length": 1048576,
+      "inputTokenLimit": 983040,
+      "outputTokenLimit": 65536,
+      "max_completion_tokens": 65536,
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high"
+        ]
+      },
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "supported_endpoints": [
+        "/chat/completions"
+      ]
+    },
+    {
+      "id": "copilot/gemini-helium",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Gemini Helium",
+      "description": "Gemini Helium through GitHub Copilot",
+      "context_length": 1048576,
+      "inputTokenLimit": 983040,
+      "outputTokenLimit": 65536,
+      "max_completion_tokens": 65536,
+      "thinking": {
+        "levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ]
+      },
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "supported_endpoints": [
+        "/chat/completions"
+      ]
+    },
+    {
+      "id": "copilot/kimi-k3",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Kimi K3",
+      "description": "Kimi K3 through GitHub Copilot",
+      "context_length": 1048576,
+      "inputTokenLimit": 917504,
+      "outputTokenLimit": 131072,
+      "max_completion_tokens": 131072,
+      "thinking": {
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ]
+      },
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "supported_endpoints": [
+        "/chat/completions"
+      ]
+    },
+    {
+      "id": "copilot/claude-fable-5",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Claude Fable 5",
+      "context_length": 1000000,
+      "inputTokenLimit": 936000,
+      "outputTokenLimit": 64000,
+      "max_completion_tokens": 64000,
+      "max_non_streaming_output_tokens": 16000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "Claude Fable 5 through GitHub Copilot",
+      "supported_endpoints": [
+        "/v1/messages"
+      ]
+    },
+    {
+      "id": "copilot/claude-fable-5.1",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Claude Fable 5.1",
+      "context_length": 1000000,
+      "inputTokenLimit": 936000,
+      "outputTokenLimit": 64000,
+      "max_completion_tokens": 64000,
+      "max_non_streaming_output_tokens": 16000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "Claude Fable 5.1 through GitHub Copilot",
+      "supported_endpoints": [
+        "/v1/messages"
+      ]
+    },
+    {
+      "id": "copilot/claude-fable-5.2",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Claude Fable 5.2",
+      "context_length": 1000000,
+      "inputTokenLimit": 1000000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "max_non_streaming_output_tokens": 16000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "Claude Fable 5.2 through GitHub Copilot",
+      "supported_endpoints": [
+        "/v1/messages"
+      ]
+    },
+    {
+      "id": "copilot/claude-haiku-4.5",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Claude Haiku 4.5",
+      "context_length": 144000,
+      "inputTokenLimit": 128000,
+      "outputTokenLimit": 32000,
+      "max_completion_tokens": 32000,
+      "max_non_streaming_output_tokens": 16000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "min": 1024,
+        "max": 32000,
+        "zero_allowed": true
+      },
+      "description": "Claude Haiku 4.5 through GitHub Copilot",
+      "supported_endpoints": [
+        "/v1/messages"
+      ]
+    },
+    {
+      "id": "copilot/claude-haiku-5.5",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Claude Haiku 5.5",
+      "context_length": 1000000,
+      "inputTokenLimit": 936000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "max_non_streaming_output_tokens": 16000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "Claude Haiku 5.5 through GitHub Copilot",
+      "supported_endpoints": [
+        "/v1/messages"
+      ]
+    },
+    {
+      "id": "copilot/claude-opus-4.8-fast",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Claude Opus 4.8 (fast mode)",
+      "context_length": 1000000,
+      "inputTokenLimit": 936000,
+      "outputTokenLimit": 64000,
+      "max_completion_tokens": 64000,
+      "max_non_streaming_output_tokens": 16000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "zero_allowed": true
+      },
+      "description": "Claude Opus 4.8 (fast mode) through GitHub Copilot",
+      "supported_endpoints": [
+        "/v1/messages"
+      ]
+    },
+    {
+      "id": "copilot/claude-opus-5",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Claude Opus 5",
+      "context_length": 1000000,
+      "inputTokenLimit": 936000,
+      "outputTokenLimit": 64000,
+      "max_completion_tokens": 64000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "zero_allowed": true
+      },
+      "description": "Claude Opus 5 through GitHub Copilot"
+    },
+    {
+      "id": "copilot/claude-opus-5.6",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Claude Opus 5.6",
+      "context_length": 1000000,
+      "inputTokenLimit": 1000000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "max_non_streaming_output_tokens": 16000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "Claude Opus 5.6 through GitHub Copilot",
+      "supported_endpoints": [
+        "/v1/messages"
+      ]
+    },
+    {
+      "id": "copilot/claude-opus-5.5",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Claude Opus 5.5",
+      "context_length": 1000000,
+      "inputTokenLimit": 1000000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "max_non_streaming_output_tokens": 16000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "Claude Opus 5.5 through GitHub Copilot",
+      "supported_endpoints": [
+        "/v1/messages"
+      ]
+    },
+    {
+      "id": "copilot/claude-sonnet-5",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Claude Sonnet 5",
+      "context_length": 1000000,
+      "inputTokenLimit": 936000,
+      "outputTokenLimit": 64000,
+      "max_completion_tokens": 64000,
+      "max_non_streaming_output_tokens": 16000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "zero_allowed": true
+      },
+      "description": "Claude Sonnet 5 through GitHub Copilot",
+      "supported_endpoints": [
+        "/v1/messages"
+      ]
+    },
+    {
+      "id": "copilot/claude-sonnet-5.6",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Claude Sonnet 5.6",
+      "context_length": 1000000,
+      "inputTokenLimit": 936000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "max_non_streaming_output_tokens": 16000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "Claude Sonnet 5.6 through GitHub Copilot",
+      "supported_endpoints": [
+        "/v1/messages"
+      ]
+    },
+    {
+      "id": "copilot/claude-sonnet-5.5",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Claude Sonnet 5.5",
+      "context_length": 1000000,
+      "inputTokenLimit": 936000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "max_non_streaming_output_tokens": 16000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "Claude Sonnet 5.5 through GitHub Copilot",
+      "supported_endpoints": [
+        "/v1/messages"
+      ]
+    },
+    {
+      "id": "copilot/gpt-5.3-codex",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "GPT-5.3-Codex",
+      "context_length": 400000,
+      "inputTokenLimit": 272000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ]
+      },
+      "description": "GPT-5.3-Codex through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    },
+    {
+      "id": "copilot/gpt-5.6-luna",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "GPT-5.6 Luna",
+      "context_length": 1050000,
+      "inputTokenLimit": 922000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "zero_allowed": true
+      },
+      "description": "GPT-5.6 Luna through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    },
+    {
+      "id": "copilot/gpt-5.6-sol",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "GPT-5.6 Sol",
+      "context_length": 1050000,
+      "inputTokenLimit": 922000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "zero_allowed": true
+      },
+      "description": "GPT-5.6 Sol through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    },
+    {
+      "id": "copilot/gpt-6-astra",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "GPT-6 Astra",
+      "context_length": 1050000,
+      "inputTokenLimit": 1050000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "GPT-6 Astra through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    },
+    {
+      "id": "copilot/gpt-6-luna",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "GPT-6 Luna",
+      "context_length": 1000000,
+      "inputTokenLimit": 872000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "zero_allowed": true
+      },
+      "description": "GPT-6 Luna through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    },
+    {
+      "id": "copilot/gpt-6-sol",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "GPT-6 Sol",
+      "context_length": 1000000,
+      "inputTokenLimit": 872000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "zero_allowed": true
+      },
+      "description": "GPT-6 Sol through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    },
+    {
+      "id": "copilot/gpt-6.1-sol",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "GPT-6.1 Sol",
+      "context_length": 1050000,
+      "inputTokenLimit": 922000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "GPT-6.1 Sol through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    },
+    {
+      "id": "copilot/gpt-6.1-terra",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "GPT-6.1 Terra",
+      "context_length": 1000000,
+      "inputTokenLimit": 1000000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "GPT-6.1 Terra through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    },
+    {
+      "id": "copilot/gpt-6.2-astra",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "GPT-6.2 Astra",
+      "context_length": 1050000,
+      "inputTokenLimit": 1050000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "GPT-6.2 Astra through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    },
+    {
+      "id": "copilot/gpt-6.2-sol",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "GPT-6.2 Sol",
+      "context_length": 1050000,
+      "inputTokenLimit": 1050000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "GPT-6.2 Sol through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    },
+    {
+      "id": "copilot/grok-4.6",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Grok 4.6",
+      "context_length": 500000,
+      "inputTokenLimit": 372000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ]
+      },
+      "description": "Grok 4.6 through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    },
+    {
+      "id": "copilot/grok-4.7",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "Grok 4.7",
+      "context_length": 500000,
+      "inputTokenLimit": 372000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ]
+      },
+      "description": "Grok 4.7 through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    },
+    {
+      "id": "copilot/mai-code-1.1-flash",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "MAI-Code-1.1-Flash",
+      "context_length": 256000,
+      "inputTokenLimit": 128000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high"
+        ]
+      },
+      "description": "MAI-Code-1.1-Flash through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    },
+    {
+      "id": "copilot/mai-code-2",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "MAI Code 2",
+      "context_length": 1050000,
+      "inputTokenLimit": 922000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "MAI Code 2 through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    },
+    {
+      "id": "copilot/mai-code-2-flash",
+      "object": "model",
+      "owned_by": "copilot",
+      "type": "copilot",
+      "display_name": "MAI Code 2 Flash",
+      "context_length": 1050000,
+      "inputTokenLimit": 922000,
+      "outputTokenLimit": 128000,
+      "max_completion_tokens": 128000,
+      "supportedInputModalities": [
+        "text",
+        "image"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "thinking": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "description": "MAI Code 2 Flash through GitHub Copilot",
+      "supported_endpoints": [
+        "/responses"
+      ]
+    }
   ]
 }

@@ -192,7 +192,7 @@ fn provider_session_uuid(provider: &str, (execution, derived): (Option<&str>, Op
 }
 
 /// The client's protocol, as `Format` names it.
-pub(super) fn source(doc: &Document) -> codec::Result<&'static str> {
+pub(crate) fn source(doc: &Document) -> codec::Result<&'static str> {
     let x = doc.required(doc.root(), "x_ck")?;
     let protocol = doc.required(x, "original_protocol")?;
     for (name, format) in [
