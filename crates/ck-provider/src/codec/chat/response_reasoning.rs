@@ -1,18 +1,26 @@
 //! Chat reasoning aliases. Providers spell reasoning text as `reasoning_content`, `reasoning`
-//! or `reasoning_details`; the first that yields text is canonical `reasoning_content`.
+//! or `reasoning_details`, and Copilot also as `reasoning_text`; the first that yields text
+//! is canonical `reasoning_content`.
 use super::*;
 
-const ALIASES: [&str; 3] = ["reasoning_content", "reasoning", "reasoning_details"];
+/// The last one is read only from an upstream that asks for it.
+const ALIASES: [&str; 4] = ["reasoning_content", "reasoning", "reasoning_details", "reasoning_text"];
 
 /// Normalizes the delta and message of every choice before any of them is published.
 /// `published` reports a long buffered value whose text was already published.
-pub(super) fn normalize_choices(doc: &mut Document, choices: usize, published: impl Fn(usize) -> bool) -> Result<()> {
+pub(super) fn normalize_choices(
+    doc: &mut Document,
+    choices: usize,
+    reasoning_text: bool,
+    published: impl Fn(usize) -> bool,
+) -> Result<()> {
+    let aliases = &ALIASES[..if reasoning_text { 4 } else { 3 }];
     let mut next = doc.node(choices)?.first;
     while let Some(choice) = next {
         next = doc.node(choice)?.next;
         for key in ["delta", "message"] {
             if let Some(body) = doc.member(choice, key)? {
-                normalize(doc, body, &published)?;
+                normalize(doc, body, aliases, &published)?;
             }
         }
     }
@@ -23,11 +31,11 @@ pub(super) fn normalize_choices(doc: &mut Document, choices: usize, published: i
 /// selected alias's position. The selected alias is consumed; a `reasoning_content` without
 /// text gives way to it. Unselected aliases stay native unknown members. Text nodes keep their
 /// source positions: the canonical value is a fragment list over them, not a copy.
-fn normalize(doc: &mut Document, body: usize, published: &impl Fn(usize) -> bool) -> Result<()> {
+fn normalize(doc: &mut Document, body: usize, aliases: &[&str], published: &impl Fn(usize) -> bool) -> Result<()> {
     if !matches!(doc.node(body)?.value, Value::Object) {
         return Ok(());
     }
-    for key in ALIASES {
+    for &key in aliases {
         let Some(field) = doc.member(body, key)? else {
             continue;
         };

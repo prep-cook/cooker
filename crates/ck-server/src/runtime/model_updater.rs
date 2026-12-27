@@ -12,7 +12,7 @@ use tokio_util::task::TaskTracker;
 
 use super::state::Runtime;
 
-const REFRESH_INTERVAL: Duration = Duration::from_secs(3 * 3600);
+pub(super) const REFRESH_INTERVAL: Duration = Duration::from_secs(3 * 3600);
 
 // The stores are process-wide. Claiming a service lifetime and applying catalog bytes
 // share this lock, so a predecessor cannot publish after the handover.

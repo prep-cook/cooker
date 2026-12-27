@@ -33,7 +33,7 @@ On a new server, the Overview shows a Get started card with three steps: connect
   <img src="img/connect-light.webp" alt="The Add an account dialog: sign in to Claude, Codex, Antigravity, xAI, Devin, Meta or Kimi, or add Vertex AI or an API key" width="880">
 </picture>
 
-On the dashboard's Accounts page, choose Add account, then select a provider. Claude, ChatGPT (Codex) and Devin open the provider's own sign-in page; Kimi, Meta, xAI and GitHub Copilot show a device code to enter on their site. A GitHub Copilot account can sign in, but the proxy serves no model from it yet. The proxy stores sign-in and refresh tokens in SQLite, not in files. It never sees your password.
+On the dashboard's Accounts page, choose Add account, then select a provider. Claude, ChatGPT (Codex) and Devin open the provider's own sign-in page; Kimi, Meta, xAI and GitHub Copilot show a device code to enter on their site. A GitHub Copilot account serves the models listed under [Models of account sign-ins](PROVIDERS.md#models-of-account-sign-ins). The proxy stores sign-in and refresh tokens in SQLite, not in files. It never sees your password.
 
 You can also sign in from a terminal, which is useful on a server without a browser. The running proxy owns its database, so the terminal sign-in goes through the proxy:
 

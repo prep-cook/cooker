@@ -28,7 +28,9 @@ pub struct Spec {
     #[serde(skip)]
     pub max_context_length: i64,
     pub max_completion_tokens: i64,
+    pub max_non_streaming_output_tokens: u32,
     pub supported_parameters: Vec<String>,
+    pub supported_endpoints: Vec<String>,
     #[serde(rename = "supportedInputModalities")]
     pub supported_input_modalities: Vec<String>,
     #[serde(rename = "supportedOutputModalities")]
@@ -60,7 +62,7 @@ pub struct Spec {
 }
 
 impl Spec {
-    pub(super) fn from_static(info: &ModelInfo) -> Self {
+    pub(crate) fn from_static(info: &ModelInfo) -> Self {
         let raw = super::super::go_integers(&info.raw);
         let mut spec = serde_json::from_value(Value::Object(raw)).unwrap_or_else(|_| Self {
             id: info.id.clone(),
@@ -92,6 +94,7 @@ impl Spec {
                 raw.insert(k.into(), v);
             }
         };
+        put("supported_endpoints", self.supported_endpoints.clone().into());
         put("display_name", self.display_name.clone().into());
         put("name", self.name.clone().into());
         put("version", self.version.clone().into());
@@ -105,6 +108,10 @@ impl Spec {
         put("context_length", self.context_length.into());
         put("max_context_length", self.max_context_length.into());
         put("max_completion_tokens", self.max_completion_tokens.into());
+        put(
+            "max_non_streaming_output_tokens",
+            self.max_non_streaming_output_tokens.into(),
+        );
         put("supported_parameters", self.supported_parameters.clone().into());
         put(
             "supportedInputModalities",

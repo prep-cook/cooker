@@ -16,7 +16,7 @@ use ck_provider::registry::dynamic::{self, Registry, Spec};
 
 /// Providers whose Go executor implements `SupportsApplyPatch` (AI Studio and Gemini CLI
 /// do not).
-const APPLY_PATCH_PROVIDERS: [&str; 10] = [
+const APPLY_PATCH_PROVIDERS: [&str; 11] = [
     "codex",
     "claude",
     "gemini",
@@ -27,6 +27,7 @@ const APPLY_PATCH_PROVIDERS: [&str; 10] = [
     "meta",
     "devin",
     "xai",
+    "copilot",
 ];
 
 fn flag(cfg: &Config, path: &[&str]) -> bool {

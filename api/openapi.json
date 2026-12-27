@@ -3,7 +3,7 @@
   "info": {
     "title": "Cooker management API",
     "description": "The `/admin/v0` operations. EXPERIMENTAL.",
-    "version": "0.13"
+    "version": "0.14"
   },
   "paths": {
     "/admin": {
@@ -4728,7 +4728,7 @@
         "type": "string",
         "description": "The version of `/admin/v0`: `0.N`.",
         "enum": [
-          "0.13"
+          "0.14"
         ]
       },
       "BatchResult": {
@@ -7083,7 +7083,7 @@
           },
           "provider": {
             "type": "string",
-            "description": "`claude`, `codex`, `antigravity`, `kimi`, `kimi-ai`, `meta`, `xai` or `devin`."
+            "description": "`claude`, `codex`, `antigravity`, `kimi`, `kimi-ai`, `meta`, `xai`, `devin` or `copilot`."
           },
           "webui": {
             "type": "boolean",

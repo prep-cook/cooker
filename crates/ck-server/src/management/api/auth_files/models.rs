@@ -43,14 +43,20 @@ pub(in crate::management::api) fn models_for(state: &Management, c: &Credential)
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     let mut seen = std::collections::HashSet::new();
-    ck_provider::registry::dynamic::models_for(&cfg, &aliases, c, now)
-        .into_iter()
-        .filter(|m| !m.id.is_empty() && seen.insert(m.id.clone()))
-        .map(|m| CredentialModel {
-            id: m.id,
-            display_name: m.display_name,
-            kind: m.kind,
-            owned_by: m.owned_by,
-        })
-        .collect()
+    ck_provider::registry::dynamic::account_models(
+        &cfg,
+        &aliases,
+        c,
+        now,
+        &state.rt.executors.devices.copilot.catalogs(),
+    )
+    .into_iter()
+    .filter(|m| !m.id.is_empty() && seen.insert(m.id.clone()))
+    .map(|m| CredentialModel {
+        id: m.id,
+        display_name: m.display_name,
+        kind: m.kind,
+        owned_by: m.owned_by,
+    })
+    .collect()
 }

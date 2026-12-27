@@ -28,6 +28,8 @@ pub enum Budget {
     /// The model is known not to support thinking.
     Unsupported,
     Supported(std::sync::Arc<crate::registry::ThinkingSupport>),
+    /// The executor adjusts budgets after encoding and uses model defaults for unknown levels.
+    BestEffort(Option<std::sync::Arc<crate::registry::ThinkingSupport>>),
 }
 impl Capability for AnthropicCapability {
     fn destination(&self) -> &'static str {
@@ -38,6 +40,9 @@ impl Capability for AnthropicCapability {
     }
     fn validate(&self, view: RequestView<'_>) -> Result<()> {
         super::request_schema::validate_for(view, self)?;
+        if matches!(self.budget, Budget::BestEffort(_)) {
+            return Ok(());
+        }
         self.budget(view)
     }
 }

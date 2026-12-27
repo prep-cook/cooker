@@ -69,13 +69,17 @@ pub struct Registry {
 
 impl Registry {
     pub fn build(cfg: &Config, credentials: &[Arc<Credential>]) -> Self {
+        Self::with_catalogs(cfg, credentials, &crate::copilot::Catalogs::default())
+    }
+
+    pub fn with_catalogs(cfg: &Config, credentials: &[Arc<Credential>], catalogs: &crate::copilot::Catalogs) -> Self {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         let aliases = global_aliases(cfg);
         let mut registry = Self::default();
         for c in credentials {
-            let models = models_for(cfg, &aliases, c, now);
+            let models = account_models(cfg, &aliases, c, now, catalogs);
             if !models.is_empty() {
                 registry.register(&c.id, &provider_key(c), models);
                 if openai_compat(c) {

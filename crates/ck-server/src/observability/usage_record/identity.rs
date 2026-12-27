@@ -16,6 +16,7 @@ pub(in crate::observability) fn executor_identity(c: &Credential) -> (String, &'
         "meta" => "MetaExecutor",
         "xai" => "XAIExecutor",
         "devin" => "DevinExecutor",
+        "copilot" => "CopilotExecutor",
         _ => {
             return (dynamic::provider_key(c), "OpenAICompatExecutor");
         }

@@ -23,7 +23,7 @@ const GITHUB_HOST: &str = "https://github.com";
 const GITHUB_API: &str = "https://api.github.com";
 const CLIENT_ID: &str = "Iv1.b507a08c87ecfe98";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
-const USER_AGENT: &str = "copilot/1.0.117 (linux v24.22.3) term/unknown";
+pub(crate) const USER_AGENT: &str = "copilot/1.0.117 (linux v24.22.3) term/unknown";
 /// The address of an account whose exchange names none.
 const DEFAULT_API: &str = "https://api.individual.githubcopilot.com";
 /// The only hosts a Copilot token may be sent to.
@@ -112,7 +112,7 @@ impl Bundle {
 /// The address inference goes to: the exchange's `endpoints.api`, else the `proxy-ep`
 /// field of the token, else the individual host. Anything but `https://` and one of
 /// [`API_HOSTS`] is refused.
-fn api_address(endpoint: &str, token: &str) -> Option<String> {
+pub(crate) fn api_address(endpoint: &str, token: &str) -> Option<String> {
     let from_token = || -> Option<String> {
         let proxy = token.split(';').find_map(|field| field.strip_prefix("proxy-ep="))?;
         Some(match proxy.strip_prefix("proxy.") {

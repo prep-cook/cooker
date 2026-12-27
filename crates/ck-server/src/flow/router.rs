@@ -61,14 +61,17 @@ impl Run<'_> {
         self.selected = None;
     }
 
-    /// The capability of a routed request's target. A direct request has one only for a
-    /// configured model that declares its thinking, whose levels bound the request's.
+    /// A direct request needs the account's own endpoints or an explicit thinking policy.
     pub(super) fn target_capability(&self, candidate: &ProviderCandidate, alias: &str) -> Option<ResolvedModel> {
         let credential = &candidate.credential;
         let spec = self
             .registry
             .execution_model(credential, &candidate.route_model, alias)
-            .filter(|spec| self.router_tokens.is_some() || spec.explicit_thinking)?;
+            .filter(|spec| {
+                self.router_tokens.is_some()
+                    || spec.explicit_thinking
+                    || credential.provider == ck_provider::copilot::PROVIDER
+            })?;
         let source = if registry::is_api_key(credential) || ck_provider::openai_compat::handles(&credential.provider) {
             ResolvedSource::ApiKey
         } else if credential.provider == "codex" {

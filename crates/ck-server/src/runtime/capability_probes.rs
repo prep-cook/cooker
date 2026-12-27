@@ -20,9 +20,16 @@ impl Runtime {
                 // The logins first: a login is never probed with settings older than it is.
                 let logins = rt.store.snapshot();
                 while config.try_next().is_some() {}
-                rt.executors.models_registered(&logins, &config.current().config);
+                let cfg = &config.current().config;
+                rt.executors.models_registered(&logins, cfg);
+                let probes =
+                    rt.executors
+                        .devices
+                        .copilot
+                        .probe_models(&logins, cfg, super::model_updater::REFRESH_INTERVAL);
                 drop(rt);
                 let open = tokio::select! {
+                    () = probes => true,
                     changed = store.changed() => changed.is_ok(),
                     changed = config.next() => changed.is_some(),
                 };

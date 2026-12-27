@@ -33,7 +33,7 @@ pub static MODELS_JSON: &str = include_str!("models.json");
 /// `codex-plus` are not searched; Go reaches them only through per-channel getters.
 /// After the `devin` section Go searches `staticDevinModels` ([`devin::static_models`]),
 /// not the `devin_models.json` catalog.
-const LOOKUP_ORDER: [&str; 10] = [
+const LOOKUP_ORDER: [&str; 11] = [
     "claude",
     "gemini",
     "vertex",
@@ -44,6 +44,8 @@ const LOOKUP_ORDER: [&str; 10] = [
     "xai",
     "devin",
     "meta",
+    // Its ids all start with `copilot/`, so it answers for no other section's model.
+    "copilot",
 ];
 
 /// Thinking budget and level support (`ThinkingSupport` in model_registry.go), as the
@@ -396,6 +398,7 @@ mod tests {
                 ("antigravity", 15),
                 ("xai", 15),
                 ("meta", 11),
+                ("copilot", 33),
             ]
         );
     }
