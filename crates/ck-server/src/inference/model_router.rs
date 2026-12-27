@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use ck_config::routing::{Routing, parse_providers};
 use ck_config::{Config, gostr::GoStr};
-use ck_provider::registry::dynamic::Spec;
+use ck_provider::registry::dynamic::{Registry, Spec, Suspension};
 use serde_yaml_ng::Value;
 
 use ranking::{Variant, cheaper, cheapest, effort, effort_shift, heuristic, requirement, split_suffix, variants};
@@ -65,6 +65,28 @@ impl Settings {
         let (base, suffix) = split_suffix(model);
         let at = self.listed.iter().position(|spec| spec.id == base.trim())?;
         Some((&self.routers[at], suffix.map(str::trim).filter(|s| !s.is_empty())))
+    }
+
+    pub(crate) fn routers(&self) -> &[Router] {
+        &self.routers
+    }
+
+    pub(crate) fn targets<'a>(
+        &'a self,
+        router: &'a Router,
+        registry: &'a Registry,
+    ) -> impl Iterator<Item = (&'a str, Option<&'a Entry>)> {
+        let configured = router.entries.iter().map(|entry| (entry.model.as_str(), Some(entry)));
+        let implicit = router
+            .entries
+            .is_empty()
+            .then(|| registry.available_with(|_, _| Suspension::None))
+            .into_iter()
+            .flatten()
+            .map(|spec| (spec.id.as_str(), None));
+        configured
+            .chain(implicit)
+            .filter(|(model, _)| self.router(model).is_none())
     }
 }
 

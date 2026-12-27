@@ -342,6 +342,118 @@ async fn the_accounts_of_a_provider_are_shown_together_once_the_setting_is_on() 
     assert_eq!(ask(&app, "fake-plain").await.body.get("accounts"), None);
 }
 
+#[tokio::test]
+async fn quota_counts_only_accounts_serving_the_keys_models() {
+    let config = format!(
+        "access:
+  show-account-quota: true
+  api-keys:
+    - fake-plain
+    - {{key: fake-exact, models: [gpt-6-astra]}}
+    - {{key: fake-pattern, models: ['GPT-6*']}}
+    - {{key: fake-alias, models: [sonnet]}}
+    - {{key: fake-prefixed, models: ['team/sonnet']}}
+    - {{key: fake-upstream, models: [claude-sonnet-4-6]}}
+    - {{key: fake-missing, models: [no-such-model]}}
+{ENTRY}oauth: {{model-alias: {{claude: [{{name: claude-sonnet-4-6, alias: sonnet}}]}}}}
+"
+    );
+    let (rt, _) = with_accounts(&config, SystemTime::now()).await;
+    prefix_claude_account(&rt);
+    let app = served(&rt);
+    for (key, expected) in [
+        ("fake-plain", &["claude", "codex"][..]),
+        ("fake-exact", &["codex"]),
+        ("fake-pattern", &["codex"]),
+        ("fake-alias", &["claude"]),
+        ("fake-prefixed", &["claude"]),
+        ("fake-upstream", &[]),
+        ("fake-missing", &[]),
+    ] {
+        assert_providers(&app, key, expected).await;
+    }
+    let prefixed = ask(&app, "fake-prefixed").await.body;
+    assert_eq!(prefixed["accounts"][0]["windows"][0]["remaining_percent"], 55);
+}
+
+#[tokio::test]
+async fn quota_counts_codex_accounts_ready_for_live_and_realtime() {
+    let config = format!(
+        "access:
+  show-account-quota: true
+  api-keys:
+    - {{key: fake-realtime, models: [gpt-realtime]}}
+    - {{key: fake-pattern, models: ['gpt-realtime*']}}
+    - {{key: fake-live, models: [gpt-live-1-codex]}}
+    - {{key: fake-missing, models: [no-such-model]}}
+{ENTRY}oauth: {{excluded-models: {{codex: ['*']}}}}
+"
+    );
+    let (rt, _) = with_accounts(&config, SystemTime::now()).await;
+    let app = served(&rt);
+    let live_keys = ["fake-realtime", "fake-pattern", "fake-live"];
+    for key in live_keys {
+        assert_providers(&app, key, &["codex"]).await;
+    }
+    assert_providers(&app, "fake-missing", &[]).await;
+
+    publish(&rt, &format!("routing: {{providers: {{exclude: [codex]}}}}\n{config}"));
+    for key in live_keys {
+        assert_providers(&app, key, &[]).await;
+    }
+}
+
+#[tokio::test]
+async fn quota_counts_accounts_reachable_by_the_keys_router_names() {
+    let config = format!(
+        "access:
+  show-account-quota: true
+  api-keys:
+    - {{key: fake-router, models: [pick-codex]}}
+    - {{key: fake-implicit, models: [pick-any]}}
+    - {{key: fake-excluded, models: [pick-neither]}}
+{ENTRY}model-routers:
+  - {{name: pick-codex, judge: claude-sonnet-4-6, models: ['gpt-6-astra(high)']}}
+  - {{name: pick-any, judge: claude-sonnet-4-6}}
+  - {{name: pick-neither, judge: claude-sonnet-4-6, models: ['team/claude-sonnet-4-6'], providers: {{exclude: [claude]}}}}
+"
+    );
+    let (rt, _) = with_accounts(&config, SystemTime::now()).await;
+    prefix_claude_account(&rt);
+    let app = served(&rt);
+    assert_providers(&app, "fake-router", &["codex"]).await;
+    assert_providers(&app, "fake-implicit", &["claude", "codex"]).await;
+    assert_providers(&app, "fake-excluded", &[]).await;
+}
+
+fn prefix_claude_account(rt: &Runtime) {
+    let prefix = claude_login(rt, "someone-a@example.com", "fake-access", json!({"prefix": "team"}));
+    let credentials = rt.store().snapshot();
+    let credentials = credentials
+        .iter()
+        .map(|c| {
+            if c.id == prefix.id {
+                prefix.clone()
+            } else {
+                (**c).clone()
+            }
+        })
+        .collect();
+    rt.store().reconcile(credentials);
+}
+
+async fn assert_providers(app: &Router, key: &str, expected: &[&str]) {
+    let answer = ask(app, key).await;
+    assert_eq!(answer.status, 200, "{key}");
+    let providers: Vec<_> = answer.body["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|account| account["provider"].as_str().unwrap())
+        .collect();
+    assert_eq!(providers, expected, "{key}");
+}
+
 const SHOWN: &str = "access: {api-keys: [fake-plain], show-account-quota: true}\n";
 
 /// Whether the answer to a key shows a quota, which can only be that of the sign-in `a`.

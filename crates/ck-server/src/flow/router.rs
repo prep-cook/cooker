@@ -121,22 +121,9 @@ impl Run<'_> {
     ) -> (Vec<String>, Vec<Rated>) {
         let mut available = Vec::new();
         let mut rated = Vec::new();
-        let configured = router.entries.iter().map(|e| (e.model.as_str(), Some(e)));
-        let implicit = self
-            .registry
-            .available_with(|_, _| registry::Suspension::None)
-            .map(|spec| (spec.id.as_str(), None));
-        let entries: Box<dyn Iterator<Item = _>> = if router.entries.is_empty() {
-            Box::new(implicit)
-        } else {
-            Box::new(configured)
-        };
         let control = self.rt.control.selector();
         let now = Instant::now();
-        for (model, entry) in entries {
-            if settings.router(model).is_some() {
-                continue;
-            }
+        for (model, entry) in settings.targets(router, &self.registry) {
             let (route, targets) =
                 candidate::route_match(&self.registry, credentials, model, self.config.load_balancers());
             let members = build_candidates(
@@ -151,7 +138,12 @@ impl Run<'_> {
             let fitting = members
                 .iter()
                 .filter_map(|member| {
-                    let specs = self.ready_specs(member, &route, router, tokens, now);
+                    if !self.rt.store.can_dispatch(&member.credential) {
+                        return None;
+                    }
+                    let specs = router.ready_specs(&self.registry, self.aliases, member, &route, tokens, |state| {
+                        control.blocked(member.as_ref(), state, now)
+                    });
                     (!specs.is_empty()).then_some((member, specs))
                 })
                 .collect::<Vec<_>>();
@@ -186,31 +178,6 @@ impl Run<'_> {
             }
         }
         (available, rated)
-    }
-
-    fn ready_specs(
-        &self,
-        c: &ProviderCandidate,
-        route: &RouteMatch,
-        router: &Router,
-        tokens: usize,
-        now: Instant,
-    ) -> Vec<Arc<registry::Spec>> {
-        if c.disabled() || balance::excludes(&router.routing.providers, c) || !self.rt.store.can_dispatch(&c.credential)
-        {
-            return Vec::new();
-        }
-        let model = attempt_model(c, route);
-        let (aliases, _) = registry::execution_models(self.aliases, &c.credential, &model);
-        let pooled = aliases.len() > 1;
-        aliases
-            .iter()
-            .filter_map(|alias| {
-                let state = registry::state_model(&c.model, &model, alias, pooled);
-                let spec = self.registry.execution_model(&c.credential, &c.route_model, alias)?;
-                (fits(&spec, tokens) && !self.rt.control.selector().blocked(c, &state, now)).then_some(spec)
-            })
-            .collect()
     }
 
     pub(super) async fn routed_attempts(
@@ -452,6 +419,33 @@ impl Run<'_> {
             headers,
             body: body.into(),
         }))
+    }
+}
+
+impl Router {
+    pub(crate) fn ready_specs(
+        &self,
+        registry: &Registry,
+        aliases: &HashMap<String, Vec<registry::OAuthAlias>>,
+        c: &ProviderCandidate,
+        route: &RouteMatch,
+        tokens: usize,
+        blocked: impl Fn(&str) -> bool,
+    ) -> Vec<Arc<registry::Spec>> {
+        if c.disabled() || balance::excludes(&self.routing.providers, c) {
+            return Vec::new();
+        }
+        let model = attempt_model(c, route);
+        let (aliases, _) = registry::execution_models(aliases, &c.credential, &model);
+        let pooled = aliases.len() > 1;
+        aliases
+            .iter()
+            .filter_map(|alias| {
+                let state = registry::state_model(&c.model, &model, alias, pooled);
+                let spec = registry.execution_model(&c.credential, &c.route_model, alias)?;
+                (fits(&spec, tokens) && !blocked(&state)).then_some(spec)
+            })
+            .collect()
     }
 }
 

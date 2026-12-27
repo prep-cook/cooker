@@ -204,7 +204,7 @@ observability:
 | Setting | What it does |
 |---|---|
 | `api-keys` | The client keys that your tools send, as `Authorization: Bearer <key>`, `x-api-key`, `x-goog-api-key` or `?key=`. Keep at least one key here: when the list is empty, any program that can reach the server can use it. Web pages are kept out: while the list is empty, the client API answers 403 to a request that a browser sent for another web site, preflights and WebSocket upgrades included, and to a `Host` that is not an IP address, `localhost` or a name in `management.allowed-hosts`. So add a name there when programs or a reverse proxy reach the server by it, and add a client key for an app that runs in a browser. Health checks are not affected. Adding or removing keys applies to the next request. A list whose keys are all disabled or expired is not empty, and the server then refuses everyone. List each key once; a repeated one is refused. An entry is the key itself, or a mapping, as below. |
-| `show-account-quota` | `false` by default. `true` adds to the answer of [`GET /v1/key/usage`](CLIENTS.md#see-what-a-key-has-left) how much of their quota the signed-in accounts have left, for each provider as a whole. Every holder of a client key can then see it. A change applies to the next request. |
+| `show-account-quota` | `false` by default. `true` adds the mean remaining quota per provider to [`GET /v1/key/usage`](CLIENTS.md#see-what-a-key-has-left). Only signed-in accounts that can serve at least one model the client key may request count. Every holder of a client key can see the quota of the accounts its models can use. A change applies to the next request. |
 
 ### Limits of a client key
 
