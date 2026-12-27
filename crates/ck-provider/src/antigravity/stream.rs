@@ -3,6 +3,11 @@
 use super::*;
 use crate::exec::UsageSink;
 use crate::usage_snapshot::CanonicalUsage;
+use futures_util::stream;
+use std::collections::HashSet;
+
+const GROUNDING_BUDGET: Duration = Duration::from_secs(1);
+const GROUNDING_CONCURRENCY: usize = 4;
 
 impl AntigravityExecutor {
     /// `ExecuteStream`: the stream endpoint's lines through the translator.
@@ -43,19 +48,21 @@ impl AntigravityExecutor {
         }
         // Usage filtering and split-payload joining come before grounding resolution, as
         // in Go, which resolves each joined payload.
-        let lines = gemini::antigravity_payloads(lines).inspect(note_counts(req.usage.clone(), req.response_format));
+        let lines = gemini::antigravity_payloads(lines)
+            .inspect(note_counts(req.usage.clone(), req.response_format))
+            .boxed();
         let lines = if ag::resolves_grounding_urls(req.source_format, &req.body, &prepared.translated) {
-            let resolver = Grounding {
-                client: self.plain.get(&Proxy::effective(credential, cfg)),
-            };
-            lines
-                .then(move |item| {
-                    let resolver = resolver.clone();
-                    async move { Ok(Bytes::from(resolver.line(item?).await)) }
-                })
-                .boxed()
+            let resolver = Grounding::new(self.plain.get(&Proxy::effective(credential, cfg)));
+            stream::unfold((lines, resolver), |(mut lines, mut resolver)| async move {
+                let item = match lines.next().await? {
+                    Ok(line) => Ok(resolver.line(line).await),
+                    Err(error) => Err(error),
+                };
+                Some((item, (lines, resolver)))
+            })
+            .boxed()
         } else {
-            lines.boxed()
+            lines
         };
         let mut output = Output::new(&req, &prepared.translated);
         if let Some(commit) = commit {
@@ -82,10 +89,9 @@ impl AntigravityExecutor {
         if !ag::resolves_grounding_urls(from, &req.body, translated) {
             return body;
         }
-        let resolver = Grounding {
-            client: self.plain.get(&Proxy::effective(credential, cfg)),
-        };
-        resolver.payload(body).await
+        Grounding::new(self.plain.get(&Proxy::effective(credential, cfg)))
+            .payload(body)
+            .await
     }
 }
 
@@ -175,78 +181,141 @@ fn reported_usage(payload: &[u8], bare: bool) -> Option<gj::Res<'_>> {
         .find(gj::Res::exists)
 }
 
-/// `helps.ResolveAntigravityGroundingURLs`: Vertex Search redirect URIs in grounding
-/// chunks replaced by their targets, one HEAD request per distinct URI of a payload.
-#[derive(Clone)]
+/// Resolve Vertex Search redirects without carrying their targets across answers.
 struct Grounding {
-    pub(super) client: wreq::Client,
+    client: wreq::Client,
+    resolved: HashMap<String, String>,
+    remaining: Duration,
 }
 
 impl Grounding {
-    /// `resolveAntigravityGroundingURL`: the `Location` of a 3xx answer when it is an
-    /// absolute `https` URL; the URI itself otherwise.
-    async fn target(&self, raw: &str) -> String {
-        if !ag::is_search_redirect(raw) {
-            return raw.to_owned();
-        }
-        let Ok(answer) = proxy::request_once(&self.client, wreq::Method::HEAD, raw, GoHeaders::new(), None, None).await
-        else {
-            return raw.to_owned();
-        };
-        if !(300..400).contains(&answer.status) {
-            return raw.to_owned();
-        }
-        let location = answer
-            .headers
-            .get(http::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .unwrap_or_default();
-        match url::Url::parse(location) {
-            Ok(parsed) if parsed.scheme() == "https" && parsed.host_str().is_some_and(|h| !h.is_empty()) => {
-                location.to_owned()
-            }
-            _ => raw.to_owned(),
+    fn new(client: wreq::Client) -> Self {
+        Self {
+            client,
+            resolved: HashMap::new(),
+            remaining: GROUNDING_BUDGET,
         }
     }
 
-    pub(super) async fn payload(&self, body: Vec<u8>) -> Vec<u8> {
-        if body.is_empty() {
-            return body;
+    /// Use only an absolute HTTPS Location, without following the redirect.
+    async fn target(client: &wreq::Client, raw: &str) -> Option<String> {
+        let answer = proxy::request_once(client, wreq::Method::HEAD, raw, GoHeaders::new(), None, None)
+            .await
+            .ok()?;
+        if !(300..400).contains(&answer.status) {
+            return None;
         }
+        let location = answer.headers.get(http::header::LOCATION)?.to_str().ok()?.trim();
+        let parsed = url::Url::parse(location).ok()?;
+        (parsed.scheme() == "https" && parsed.host_str().is_some_and(|h| !h.is_empty())).then(|| location.to_owned())
+    }
+
+    async fn payload(&mut self, mut body: Vec<u8>) -> Vec<u8> {
         let Some((base, uris)) = ag::grounding_uris(&body) else {
             return body;
         };
-        let mut out = body;
-        let mut resolved: HashMap<String, String> = HashMap::new();
-        for (i, uri) in uris.iter().enumerate() {
-            if uri.is_empty() {
-                continue;
-            }
-            let target = match resolved.get(uri) {
-                Some(target) => target.clone(),
-                None => {
-                    let target = self.target(uri).await;
-                    resolved.insert(uri.clone(), target.clone());
-                    target
-                }
-            };
-            if target != *uri {
-                gj::set_str(&mut out, &format!("{base}.{i}.web.uri"), target);
+        if !self.remaining.is_zero() {
+            let mut seen = HashSet::new();
+            let unresolved: Vec<_> = uris
+                .iter()
+                .filter(|uri| !self.resolved.contains_key(*uri) && ag::is_search_redirect(uri) && seen.insert(*uri))
+                .cloned()
+                .collect();
+            if !unresolved.is_empty() {
+                self.resolve(unresolved).await;
             }
         }
-        out
+        for (i, uri) in uris.iter().enumerate() {
+            if let Some(target) = self.resolved.get(uri)
+                && target != uri
+            {
+                gj::set_str(&mut body, &format!("{base}.{i}.web.uri"), target);
+            }
+        }
+        body
     }
 
-    /// A stream line with its JSON payload resolved in place. Only `web.uri` values
-    /// change, so filtering usage before or after resolution gives the same payload.
-    pub(super) async fn line(&self, line: Bytes) -> Vec<u8> {
+    async fn resolve(&mut self, uris: Vec<String>) {
+        let client = &self.client;
+        let mut targets = stream::iter(uris)
+            .map(|uri| async move {
+                let target = Self::target(client, &uri).await;
+                (uri, target)
+            })
+            .buffer_unordered(GROUNDING_CONCURRENCY);
+        // Charge only resolution time, not time spent waiting for upstream answer lines.
+        let start = tokio::time::Instant::now();
+        let _ = tokio::time::timeout_at(start + self.remaining, async {
+            while let Some((uri, target)) = targets.next().await {
+                if let Some(target) = target {
+                    self.resolved.insert(uri, target);
+                }
+            }
+        })
+        .await;
+        self.remaining = self.remaining.saturating_sub(start.elapsed());
+    }
+
+    /// Replace only the JSON payload so the caller's SSE framing stays intact.
+    async fn line(&mut self, line: Bytes) -> Bytes {
         let Some(payload) = sse::json_payload(&line) else {
-            return line.to_vec();
+            return line;
         };
         let start = payload.as_ptr() as usize - line.as_ptr() as usize;
         let end = start + payload.len();
         let resolved = self.payload(payload.to_vec()).await;
-        [&line[..start], &resolved, &line[end..]].concat()
+        Bytes::from([&line[..start], &resolved, &line[end..]].concat())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn grounding_keeps_fast_targets_when_slow_lookups_exhaust_the_answer_budget() {
+        let path = "/grounding-api-redirect/";
+        let host = "vertexaisearch.cloud.google.com";
+        let target = "https://example.com/result";
+        let (ca, addr, seen) = crate::antigravity::tests::redirect_host(HashMap::from([(
+            format!("{path}fast"),
+            (302, target.to_owned()),
+        )]))
+        .await;
+        let clients = GoClients::new(Hooks {
+            trust: Some(wreq::tls::trust::CertStore::from_pem_certs([ca.as_slice()]).unwrap()),
+            resolve: vec![(host.to_owned(), addr)],
+        });
+        let mut resolver = Grounding::new(clients.get(&Proxy::Direct));
+        let uri = |id: &str| format!("https://{host}{path}{id}");
+        let payload = |uris: &[String]| {
+            let chunks: Vec<_> = uris.iter().map(|uri| json!({"web": {"uri": uri}})).collect();
+            json!({"response": {"candidates": [{"groundingMetadata": {"groundingChunks": chunks}}]}})
+        };
+        let line = |uris: &[String]| Bytes::from(format!("data: {}\r\n\r\n", payload(uris)));
+
+        let mut expected = ["1", "fast", "2", "3", "4", "5", "fast"].map(uri);
+        let input = line(&expected);
+        expected[1] = target.to_owned();
+        expected[6] = target.to_owned();
+        let resolved = tokio::time::timeout(GROUNDING_BUDGET * 3, resolver.line(input))
+            .await
+            .expect("redirect lookups did not stop at the budget");
+        assert_eq!(resolved, line(&expected));
+        assert!(resolver.remaining.is_zero());
+        assert_eq!(
+            resolver.line(line(&[uri("fast"), uri("6")])).await,
+            line(&[target.to_owned(), uri("6")])
+        );
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 5);
+        let seen: HashSet<_> = seen
+            .iter()
+            .map(|head| head.split_ascii_whitespace().nth(1).unwrap())
+            .collect();
+        let expected = ["1", "fast", "2", "3", "4"].map(|id| format!("{path}{id}"));
+        assert_eq!(seen, expected.iter().map(String::as_str).collect());
     }
 }

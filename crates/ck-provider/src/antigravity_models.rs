@@ -3,7 +3,7 @@
 //! its models support native web search. The result lands in the model registry
 //! (`crate::registry::dynamic::set_web_search_hints`), which marks those models.
 //!
-//! Probes are shared like Go's: one result per base URLs and proxy for 5 minutes (1
+//! Probes are shared like Go's: one result per base URL and proxy for 5 minutes (1
 //! minute after a failure), one probe at a time per key, and a 1-minute backoff for a
 //! credential whose token was rejected.
 // ponytail: Go probes on each registration, which also resets the flags until the probe
@@ -15,18 +15,16 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::antigravity_request::BASE_URL_DAILY;
 use crate::credential::Credential;
 use crate::gostr::{GoStr, trim_space};
 use crate::json::{self as gj, Kind};
 use bytes::Bytes;
 use ck_config::Config;
-use futures_util::StreamExt;
-use futures_util::stream::FuturesUnordered;
 use sha2::{Digest, Sha256};
 
 use crate::proxy::{self, GoClients, GoHeaders, Proxy};
 
-const DAILY_BASE_URL: &str = "https://daily-cloudcode-pa.googleapis.com";
 const MODELS_PATH: &str = "/v1internal:fetchAvailableModels";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const CACHE_TTL: Duration = Duration::from_secs(300);
@@ -101,8 +99,8 @@ impl Capabilities {
         if token.is_empty() {
             return None;
         }
-        let urls = base_urls(credential);
-        let key = format!("{}#{proxy_url}", urls.join("|"));
+        let base = base_url(credential);
+        let key = format!("{base}#{proxy_url}");
         let failure_key = format!(
             "{}#{key}#{}",
             credential.id,
@@ -126,7 +124,7 @@ impl Capabilities {
             let flight = lock(&self.flights).entry(key.clone()).or_default().clone();
             let (hints, status, probed) = flight
                 .get_or_init(|| async {
-                    let result = self.lead(client, &urls, &key, token).await;
+                    let result = self.lead(client, &base, &key, token).await;
                     let mut flights = lock(&self.flights);
                     if flights.get(&key).is_some_and(|current| Arc::ptr_eq(current, &flight)) {
                         flights.remove(&key);
@@ -151,7 +149,7 @@ impl Capabilities {
 
     /// The singleflight body: the cache once more, else a probe whose success or
     /// transient failure is cached (5 minutes or 1).
-    async fn lead(&self, client: &wreq::Client, urls: &[String], key: &str, token: &str) -> Shared {
+    async fn lead(&self, client: &wreq::Client, base: &str, key: &str, token: &str) -> Shared {
         let inside = self.now();
         if let Some(cached) = self.cached(key, inside) {
             let status = if cached.is_some() {
@@ -161,7 +159,9 @@ impl Capabilities {
             };
             return (cached.unwrap_or_default(), status, token.to_owned());
         }
-        let (hints, status) = probe(client, urls, token, self.timeout).await;
+        let (hints, status) = tokio::time::timeout(self.timeout, probe(client, base, token, self.timeout))
+            .await
+            .unwrap_or((Hints::new(), Status::Transient));
         if status != Status::Success {
             // Nothing of the account is logged: no token, address or proxy.
             tracing::debug!(?status, "antigravity: web search probe failed");
@@ -190,63 +190,28 @@ pub(crate) fn shared() -> &'static Capabilities {
     &SHARED
 }
 
-/// `antigravityModelBaseURLs`: `base_urls` (comma separated), else the credential's
-/// base URL, else the daily endpoint.
-fn base_urls(credential: &Credential) -> Vec<String> {
-    let trim = |s: &str| s.trim().trim_end_matches('/').to_owned();
-    if let Some(raw) = credential.attributes.get("base_urls").filter(|r| !r.trim().is_empty()) {
-        let urls: Vec<String> = raw.split(',').map(trim).filter(|u| !u.is_empty()).collect();
-        if !urls.is_empty() {
-            return urls;
-        }
-    }
-    let own = credential
-        .attributes
-        .get("base_url")
-        .map(|v| trim(v))
-        .filter(|v| !v.is_empty())
-        .or_else(|| credential.str("base_url").map(trim).filter(|v| !v.is_empty()));
-    vec![own.unwrap_or_else(|| DAILY_BASE_URL.to_owned())]
+/// Use the daily endpoint when neither credential field has a usable base URL.
+fn base_url(credential: &Credential) -> String {
+    [
+        credential.attributes.get("base_url").map(String::as_str),
+        credential.str("base_url"),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|url| url.trim().trim_end_matches('/'))
+    .find(|url| !url.is_empty())
+    .unwrap_or(BASE_URL_DAILY)
+    .to_owned()
 }
 
-/// `probeAntigravityModelCapabilityHints`: every base URL at once within 5 seconds; the
-/// first answer naming models wins, else the first successful one.
-async fn probe(client: &wreq::Client, urls: &[String], token: &str, timeout: Duration) -> (Hints, Status) {
-    let all = async {
-        if let [url] = urls {
-            return fetch_one(client, url, token, timeout).await;
-        }
-        let mut pending: FuturesUnordered<_> = urls.iter().map(|url| fetch_one(client, url, token, timeout)).collect();
-        let (mut first, mut status) = (None, Status::Transient);
-        while let Some((hints, outcome)) = pending.next().await {
-            match outcome {
-                Status::Success if !hints.is_empty() => return (hints, Status::Success),
-                Status::Success => {
-                    first.get_or_insert(hints);
-                }
-                Status::AuthError => status = Status::AuthError,
-                Status::Transient => {}
-            }
-        }
-        match first {
-            Some(hints) => (hints, Status::Success),
-            None => (Hints::new(), status),
-        }
-    };
-    tokio::time::timeout(timeout, all)
-        .await
-        .unwrap_or((Hints::new(), Status::Transient))
-}
-
-/// `fetchAntigravityModelHintsFromURL`.
-async fn fetch_one(client: &wreq::Client, base: &str, token: &str, timeout: Duration) -> (Hints, Status) {
+async fn probe(client: &wreq::Client, base: &str, token: &str, timeout: Duration) -> (Hints, Status) {
     let mut headers = GoHeaders::new();
     headers.set("Content-Type", "application/json");
     headers.set("Authorization", format!("Bearer {token}"));
     headers.set("User-Agent", crate::antigravity_version::user_agent());
     // req.Close.
     headers.set("Connection", "close");
-    let url = format!("{}{MODELS_PATH}", base.trim_end_matches('/'));
+    let url = format!("{base}{MODELS_PATH}");
     let body = Some(Bytes::from_static(b"{}"));
     // A plain http.Client: redirects are followed.
     let Ok(answer) = proxy::request(client, wreq::Method::POST, &url, headers, body, Some(timeout)).await else {

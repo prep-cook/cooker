@@ -66,6 +66,7 @@ pub struct AuthError {
     pub status: Option<u16>,
     pub message: String,
     pub retry_after: Option<Duration>,
+    transport: bool,
 }
 
 impl AuthError {
@@ -74,14 +75,21 @@ impl AuthError {
             status: None,
             message: message.into(),
             retry_after: None,
+            transport: false,
         }
     }
 
     fn http(status: u16, message: impl Into<String>) -> Self {
         Self {
             status: Some(status),
-            message: message.into(),
-            retry_after: None,
+            ..Self::plain(message)
+        }
+    }
+
+    fn load_code_assist_io(step: &str, error: &ExecError) -> Self {
+        Self {
+            transport: error.scope == FailureScope::Transport,
+            ..Self::plain(format!("{step}: {}", transport_text(error)))
         }
     }
 
@@ -414,11 +422,11 @@ impl OAuth {
         let upstream = self
             .post(&url, headers, body, None)
             .await
-            .map_err(|e| AuthError::plain(format!("execute request: {}", transport_text(&e))))?;
+            .map_err(|e| AuthError::load_code_assist_io("execute request", &e))?;
         let status = upstream.status;
         let data = proxy::read_all(upstream.body, proxy::MAX_ERROR_BODY, false)
             .await
-            .map_err(|e| AuthError::plain(format!("read response: {}", transport_text(&e))))?;
+            .map_err(|e| AuthError::load_code_assist_io("read response", &e))?;
         if !(200..300).contains(&status) {
             return Err(AuthError::http(
                 status,

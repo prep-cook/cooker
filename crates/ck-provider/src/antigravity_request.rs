@@ -47,8 +47,8 @@ pub(crate) const COUNT_TOKENS_PATH: &str = "/v1internal:countTokens";
 
 /// `antigravityShortQuotaCooldownThreshold`.
 const SHORT_COOLDOWN_THRESHOLD: Duration = Duration::from_secs(300);
-/// `antigravityInstantRetryThreshold`.
-const INSTANT_RETRY_THRESHOLD: Duration = Duration::from_secs(3);
+/// Shorter delays do not cool down the credential.
+const MIN_SHORT_COOLDOWN: Duration = Duration::from_secs(3);
 
 fn lower_contains(model: &str, needle: &str) -> bool {
     model.go_lower().contains(needle)
@@ -281,8 +281,7 @@ pub(crate) fn obfuscate_system_instruction(body: Vec<u8>, obfuscate: impl Fn(&[u
 /// What a 429 answer means for the credential (`antigravity429DecisionKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RateLimit {
-    SoftRetry,
-    InstantRetrySameAuth,
+    NoLocalAction,
     ShortCooldownSwitchAuth,
     FullQuotaExhausted,
 }
@@ -290,11 +289,11 @@ pub(crate) enum RateLimit {
 /// `decideAntigravity429`: what the answer's body and its retry delay call for.
 pub(crate) fn decide_429(body: &[u8], retry: Option<Duration>) -> RateLimit {
     if body.is_empty() {
-        return RateLimit::SoftRetry;
+        return RateLimit::NoLocalAction;
     }
     let status = gj::get(body, "error.status").bytes().into_owned();
     if !trim_space(&status).eq_ignore_ascii_case(b"RESOURCE_EXHAUSTED") {
-        return RateLimit::SoftRetry;
+        return RateLimit::NoLocalAction;
     }
     let details = gj::get(body, "error.details");
     if details.is_array() {
@@ -308,10 +307,9 @@ pub(crate) fn decide_429(body: &[u8], retry: Option<Duration>) -> RateLimit {
             }
             if reason.eq_ignore_ascii_case(b"RATE_LIMIT_EXCEEDED") {
                 return match retry {
-                    None => RateLimit::SoftRetry,
-                    Some(d) if d < INSTANT_RETRY_THRESHOLD => RateLimit::InstantRetrySameAuth,
-                    Some(d) if d < SHORT_COOLDOWN_THRESHOLD => RateLimit::ShortCooldownSwitchAuth,
-                    Some(_) => RateLimit::FullQuotaExhausted,
+                    Some(d) if d >= SHORT_COOLDOWN_THRESHOLD => RateLimit::FullQuotaExhausted,
+                    Some(d) if d >= MIN_SHORT_COOLDOWN => RateLimit::ShortCooldownSwitchAuth,
+                    _ => RateLimit::NoLocalAction,
                 };
             }
         }
@@ -320,7 +318,7 @@ pub(crate) fn decide_429(body: &[u8], retry: Option<Duration>) -> RateLimit {
     if ["quota_exhausted", "quota exhausted"].iter().any(|k| lower.contains(k)) {
         return RateLimit::FullQuotaExhausted;
     }
-    RateLimit::SoftRetry
+    RateLimit::NoLocalAction
 }
 
 #[cfg(test)]
@@ -490,7 +488,7 @@ mod tests {
                 r#"{{"error":{{"status":"RESOURCE_EXHAUSTED","details":[{{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}},{{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"{delay}"}}]}}}}"#
             )
         };
-        assert_eq!(decide(body("2.9s").as_bytes()), RateLimit::InstantRetrySameAuth);
+        assert_eq!(decide(body("2.9s").as_bytes()), RateLimit::NoLocalAction);
         assert_eq!(decide(body("3s").as_bytes()), RateLimit::ShortCooldownSwitchAuth);
         assert_eq!(decide(body("299s").as_bytes()), RateLimit::ShortCooldownSwitchAuth);
         assert_eq!(decide(body("300s").as_bytes()), RateLimit::FullQuotaExhausted);
@@ -500,7 +498,7 @@ mod tests {
         );
         assert_eq!(
             decide(br#"{"error":{"status":"UNAVAILABLE","message":"quota exhausted"}}"#),
-            RateLimit::SoftRetry
+            RateLimit::NoLocalAction
         );
     }
 

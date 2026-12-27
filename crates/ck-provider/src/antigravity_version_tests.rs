@@ -59,7 +59,7 @@ fn user_agents_match_go() {
                 "request {input:?}"
             );
             assert_eq!(
-                load_code_assist_user_agent(input),
+                request_user_agent(input),
                 case["load_code_assist"].as_str().unwrap(),
                 "load {input:?}"
             );
@@ -82,7 +82,7 @@ fn user_agents_match_go() {
 fn user_agents_follow_the_fetched_version() {
     with_cached("2.2.1", fresh(), || {
         assert_eq!(user_agent(), "antigravity/hub/2.2.1 darwin/arm64");
-        assert_eq!(load_code_assist_user_agent(""), "antigravity/hub/2.2.1 darwin/arm64");
+        assert_eq!(request_user_agent(""), "antigravity/hub/2.2.1 darwin/arm64");
         assert_eq!(
             onboard_user_user_agent(""),
             "antigravity/hub/2.2.1 darwin/arm64 google-api-nodejs-client/10.3.0"
