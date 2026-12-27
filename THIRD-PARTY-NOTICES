@@ -83,7 +83,7 @@ group of crates right after them.
   0.29.0, typenum 1.20.1, unicase 2.10.0, unicode-ident 1.0.26,
   unicode-segmentation 1.13.3, unicode-truncate 2.0.1, unicode-width 0.2.3,
   universal-hash 0.6.1, url 2.5.9, utf8_iter 1.0.4, utf8parse 0.2.2, utoipa
-  6.0.0, utoipa-axum 0.3.0, utoipa-gen 6.0.1, uuid 1.29.3, webrtc 0.21.5, wnaf
+  6.0.0, utoipa-axum 0.3.0, utoipa-gen 6.0.1, uuid 1.30.0, webrtc 0.21.5, wnaf
   0.14.1, wreq 6.0.0-rc.31, wreq-proto 0.2.6, wreq-rt 0.2.2-rc.4, x509-cert
   0.3.2, x509-parser 0.18.1, yasna 0.6.0, zerocopy 0.8.59, zerocopy-derive
   0.8.59, zeroize 1.9.0
@@ -317,7 +317,7 @@ Apache License
   tungstenite 0.29.0, unicase 2.10.0, unicode-ident 1.0.26,
   unicode-segmentation 1.13.3, unicode-truncate 2.0.1, unicode-width 0.2.3,
   universal-hash 0.6.1, url 2.5.9, utf8_iter 1.0.4, utf8parse 0.2.2, utoipa
-  6.0.0, utoipa-axum 0.3.0, utoipa-gen 6.0.1, uuid 1.29.3, webrtc 0.21.5, wnaf
+  6.0.0, utoipa-axum 0.3.0, utoipa-gen 6.0.1, uuid 1.30.0, webrtc 0.21.5, wnaf
   0.14.1, x509-cert 0.3.2, x509-parser 0.18.1, yasna 0.6.0, zeroize 1.9.0
 ------------------------------------------------------------------------------
 
@@ -2047,7 +2047,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 3 packages:
-  zstd 0.14.5, zstd-safe 8.5.0, zstd-sys 2.2.1+zstd.1.6.0
+  zstd 0.14.6, zstd-safe 8.5.0, zstd-sys 2.2.1+zstd.1.6.0
 ------------------------------------------------------------------------------
 
 BSD 3-Clause License
