@@ -142,7 +142,22 @@ fn logins_blocked_for_different_reasons_reach_credits() {
     assert_eq!(sent(&up).0.len(), 2);
     let reply = message(&service, CLAUDE, "nothing selectable");
     assert_eq!(reply.status, 200, "{}", reply.body);
-    assert_eq!(sent(&up).0.len(), 2);
+    let after = sent(&up);
+    assert_eq!(after.0.len(), 2, "{after:?}");
+}
+
+/// An answer paid with credits leaves the model's quota cooldown: the next request goes straight
+/// to credits.
+#[test]
+fn a_paid_answer_does_not_end_the_quota_cooldown() {
+    let up = Upstream::start(antigravity);
+    let service = start(SWITCH, &[("a.json", login(&up, "a", "", FRESH))]);
+    for (text, paid) in [("first", 1), ("second", 2)] {
+        let reply = message(&service, CLAUDE, text);
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let (plain, credits) = sent(&up);
+        assert_eq!((plain.len(), credits.len()), (1, paid), "{text}");
+    }
 }
 
 /// A login named by its prefix, or left by `routing.providers`, is the only one paid with.
