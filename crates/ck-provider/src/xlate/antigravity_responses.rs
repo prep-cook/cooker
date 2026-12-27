@@ -20,7 +20,6 @@ use crate::xlate::stream::GoStream;
 use crate::xlate::{Error, Registered, RequestCtx, ResponseCtx, thinking};
 
 pub static PAIR: Registered = registered!(
-    OpenAIResponse -> Antigravity,
     request: |ctx, body| convert(ctx.model, body, None),
     non_stream: non_stream,
     go_stream: go_stream,
@@ -376,7 +375,6 @@ fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> {
         model: ctx.model,
         original_request: &original,
         translated_request: &translated,
-        tool_search: false,
     };
     crate::xlate::antigravity_support::gemini_responses_response::non_stream(&inner, &body)
 }
@@ -399,10 +397,6 @@ impl GoStream for Unwrap {
             return self.0.line(&inner);
         }
         self.0.line(line)
-    }
-
-    fn report_usage_only(&mut self) {
-        self.0.report_usage_only();
     }
 
     fn tool_input_failed(&self) -> bool {

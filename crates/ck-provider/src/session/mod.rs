@@ -7,7 +7,7 @@
 //! fallbacks for affinity: the execution session, the context-derived identity
 //! ([`derive_id`]) and the first-messages hash.
 //!
-//! The server sets `ExecRequest::session` to [`extract_session_id`]'s result, so
+//! The server sets [`crate::types::Attempt::session`] to [`extract_session_id`]'s result, so
 //! executors read Go's `ExtractSessionID` from there. A value `derived:<id>` carries
 //! Go's `derived_session_id` metadata `<id>`.
 //!

@@ -1,5 +1,4 @@
-//! The items of `claude_responses` the Antigravity pairs reach (owner ruling 68-70: Antigravity keeps
-//! its pair conversions as adapter internals).
+//! Steps of the Responses to Claude request conversion the Antigravity translators use.
 
 use crate::json::{self as gj, Res};
 use crate::xlate::common::trim_space;

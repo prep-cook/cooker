@@ -12,9 +12,8 @@ impl AntigravityExecutor {
         mut req: ExecRequest,
         cfg: &Config,
         model: &str,
-        reported_usage: bool,
     ) -> Result<ExecResponse, ExecError> {
-        let prepared = self.prepare_request(credential, &mut req, cfg, model, true)?;
+        let prepared = self.prepare_request(credential, &mut req, cfg, model)?;
         let accumulator = replay::Accumulator::new(&prepared.replay, &prepared.body);
         let upstream = self
             .send(
@@ -58,21 +57,11 @@ impl AntigravityExecutor {
         } else {
             lines.boxed()
         };
-        // The Claude input-token estimate reads the cleaned original request. Each
-        // payload is one translator call, newlines included: Go v8.0.27 joins a payload
-        // split over lines before translating it.
-        let options = crate::xlate::stream::StreamOptions {
-            whole_events: true,
-            reported_usage,
-            ..Default::default()
-        };
-        let mut output = Output::with_options(&req, Format::Antigravity, &prepared.translated, options)
-            .with_claude_original(req.body.clone())
-            .fail_on_client_drop(gemini::DropRule::Antigravity { delivered: false });
+        let mut output = Output::new(&req, &prepared.translated);
         if let Some(commit) = commit {
             output = output.with_replay(commit);
         }
-        let body = gemini::gemini_lines(lines, output, Format::Antigravity);
+        let body = gemini::gemini_lines(lines, output);
         Ok(ExecResponse {
             status: 200,
             headers,

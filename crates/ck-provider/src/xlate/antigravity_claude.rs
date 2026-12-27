@@ -40,7 +40,6 @@ use web_search::*;
 pub(crate) use web_search::{has_typed_web_search_tool, web_search_request};
 
 pub static PAIR: Registered = registered!(
-    Claude -> Antigravity,
     request: |ctx, body| convert(ctx.model, body),
     non_stream: response::non_stream,
     go_stream: response::go_stream,

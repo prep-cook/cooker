@@ -87,11 +87,9 @@ struct Stream {
     pub(super) model: String,
     names: HashMap<Vec<u8>, Vec<u8>>,
     web_search_mode: bool,
-    /// Usage events hold only the counts the upstream sent (`report_usage_only`).
-    reported_usage: bool,
-    /// The latest count of each usage field the upstream sent, in reported-only mode.
+    /// The latest count of each usage field the upstream sent; usage events hold only these.
     sent: Sent,
-    /// What the last usage event carried, in reported-only mode.
+    /// What the last usage event carried.
     emitted: Option<Sent>,
     pub(super) out: Vec<u8>,
     has_first_response: bool,
@@ -100,11 +98,6 @@ struct Stream {
     has_finish_reason: bool,
     finish_reason: Vec<u8>,
     has_usage: bool,
-    prompt_tokens: i64,
-    candidates_tokens: i64,
-    thoughts_tokens: i64,
-    pub(super) total_tokens: i64,
-    cached_tokens: i64,
     sent_final: bool,
     has_tool_use: bool,
     has_content: bool,
@@ -339,43 +332,20 @@ impl Stream {
         } else {
             "end_turn"
         };
-        let mut output = self.candidates_tokens.wrapping_add(self.thoughts_tokens);
-        if output == 0 && self.total_tokens > 0 {
-            // The total includes the cached tokens input_tokens leave out (Go 912a038b).
-            output = self
-                .total_tokens
-                .wrapping_sub(self.prompt_tokens.wrapping_add(self.cached_tokens))
-                .max(0);
-        }
-        let mut delta = format!(
-            r#"{{"type":"message_delta","delta":{{"stop_reason":"{stop_reason}","stop_sequence":null}},"usage":{{"input_tokens":{},"output_tokens":{output}}}}}"#,
-            self.prompt_tokens
-        )
-        .into_bytes();
+        let mut delta =
+            format!(r#"{{"type":"message_delta","delta":{{"stop_reason":"{stop_reason}","stop_sequence":null}}}}"#)
+                .into_bytes();
+        // Only the counts the upstream sent, whether the stream completes or is cut.
+        let mut usage = self.sent.usage();
         if self.web_search_requests > 0 {
             gj::set_int(
-                &mut delta,
-                "usage.server_tool_use.web_search_requests",
+                &mut usage,
+                "server_tool_use.web_search_requests",
                 self.web_search_requests,
             );
         }
-        if self.cached_tokens > 0 {
-            gj::set_int(&mut delta, "usage.cache_read_input_tokens", self.cached_tokens);
-        }
-        if self.reported_usage {
-            // Only the counts the upstream sent, whether the stream completes or is cut
-            // (owner ruling P7-4-1, 2026-11-16).
-            let mut usage = self.sent.usage();
-            if self.web_search_requests > 0 {
-                gj::set_int(
-                    &mut usage,
-                    "server_tool_use.web_search_requests",
-                    self.web_search_requests,
-                );
-            }
-            gj::set_raw(&mut delta, "usage", &usage);
-            self.emitted = Some(self.sent);
-        }
+        gj::set_raw(&mut delta, "usage", &usage);
+        self.emitted = Some(self.sent);
         self.event("message_delta", &delta);
         self.sent_final = true;
     }
@@ -403,24 +373,11 @@ impl Stream {
             return vec![std::mem::take(&mut self.out)];
         }
         let root = gj::parse(raw);
-        if self.reported_usage {
-            self.sent.merge(raw);
-        }
+        self.sent.merge(raw);
         if !self.has_first_response {
-            let mut start = br#"{"type": "message_start", "message": {"id": "msg_1nZdL29xx5MUA1yADyHTEsnR8uuvGzszyY", "type": "message", "role": "assistant", "content": [], "model": "claude-3-5-sonnet-20241022", "stop_reason": null, "stop_sequence": null, "usage": {"input_tokens": 0, "output_tokens": 0}}}"#.to_vec();
-            if self.reported_usage {
-                gj::set_raw(&mut start, "message.usage", self.sent.usage());
-                self.emitted = Some(self.sent);
-            } else {
-                let prompt = gj::get(raw, "response.cpaUsageMetadata.promptTokenCount");
-                if prompt.exists() {
-                    gj::set_int(&mut start, "message.usage.input_tokens", prompt.int());
-                }
-                let candidates = gj::get(raw, "response.cpaUsageMetadata.candidatesTokenCount");
-                if candidates.exists() && !self.web_search_mode {
-                    gj::set_int(&mut start, "message.usage.output_tokens", candidates.int());
-                }
-            }
+            let mut start = br#"{"type": "message_start", "message": {"id": "msg_1nZdL29xx5MUA1yADyHTEsnR8uuvGzszyY", "type": "message", "role": "assistant", "content": [], "model": "claude-3-5-sonnet-20241022", "stop_reason": null, "stop_sequence": null, "usage": {}}}"#.to_vec();
+            gj::set_raw(&mut start, "message.usage", self.sent.usage());
+            self.emitted = Some(self.sent);
             let version = gj::get(raw, "response.modelVersion");
             if version.exists() {
                 gj::set_str(&mut start, "message.model", version.bytes());
@@ -469,24 +426,8 @@ impl Stream {
             self.has_finish_reason = true;
             self.finish_reason = finish.bytes().into_owned();
         }
-        let usage = gj::get(raw, "response.usageMetadata");
-        if usage.exists() {
+        if gj::get(raw, "response.usageMetadata").exists() {
             self.has_usage = true;
-            // Go 912a038b: input_tokens leave the cache out and stop at 0; the candidates
-            // fallback uses the raw prompt, which totalTokenCount includes.
-            let raw_prompt = usage.get("promptTokenCount").int();
-            self.cached_tokens = usage.get("cachedContentTokenCount").int();
-            self.prompt_tokens = raw_prompt.wrapping_sub(self.cached_tokens).max(0);
-            self.candidates_tokens = usage.get("candidatesTokenCount").int();
-            self.thoughts_tokens = usage.get("thoughtsTokenCount").int();
-            self.total_tokens = usage.get("totalTokenCount").int();
-            if self.candidates_tokens == 0 && self.total_tokens > 0 {
-                self.candidates_tokens = self
-                    .total_tokens
-                    .wrapping_sub(raw_prompt)
-                    .wrapping_sub(self.thoughts_tokens)
-                    .max(0);
-            }
         }
         if self.web_search_mode
             && !self.has_web_search_tool
@@ -507,13 +448,9 @@ impl Stream {
 }
 
 impl GoStream for Stream {
-    fn report_usage_only(&mut self) {
-        self.reported_usage = true;
-    }
-
     /// Usage the upstream reported since the last usage event, so a cut stream accounts it.
     fn flush_before_error(&mut self) -> Vec<Vec<u8>> {
-        if !self.reported_usage || !self.has_first_response || self.emitted == Some(self.sent) {
+        if !self.has_first_response || self.emitted == Some(self.sent) {
             return vec![];
         }
         self.emitted = Some(self.sent);

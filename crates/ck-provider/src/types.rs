@@ -58,8 +58,8 @@ pub struct Client<'a> {
     /// Derived session (`ctx:v1:<sha256>`), set only when no explicit session exists.
     pub derived_session: Option<&'a str>,
     /// Request-side usage facts and upstream capture. An executor calls only
-    /// `request`, `upstream_model`, `claude_cache`, `delegated_executor`, `round_trip_started`,
-    /// `first_byte` and the capture calls; response usage comes from the canonical stream, never `response_*`.
+    /// `request`, `upstream_model`, `claude_cache`, `round_trip_started`, `first_byte` and the
+    /// capture calls; response usage comes from the canonical stream.
     pub usage: &'a UsageSink,
     /// The client's body as the server received it. Executors encode the fenced view for
     /// upload; AI Studio and Meta also read original request policy that is not kept there.

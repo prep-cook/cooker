@@ -56,6 +56,26 @@ async fn an_error_event_without_data_after_the_finish_is_an_error() {
     assert_eq!(errors(&published), 1);
 }
 
+#[tokio::test]
+async fn a_read_error_after_usage_keeps_the_counts_without_completing_chat() {
+    let reply = Reply::sse(chat_sse(true)).cut_after(chat_sse(false).len());
+    let upstream = StreamUpstream::start([reply]).await;
+    let exchange = exchange(&upstream, "kimi-k2");
+    let streams = Streams::new();
+    let (started, id, _request) = run(&streams, &exchange, "chat", CHAT, usize::MAX).await;
+    let (outcome, published, _) = finish(&streams, started.unwrap(), id).await;
+    assert_eq!(outcome.unwrap_err().scope, FailureScope::Transport);
+    assert_eq!(published.terminal, Some(Terminal::UpstreamError));
+    assert_eq!(errors(&published), 1);
+    let records = records(&published);
+    let last = records.iter().rfind(|r| r.starts_with("event: x_ck.usage")).unwrap();
+    let data = last.lines().find_map(|l| l.strip_prefix("data: ")).unwrap();
+    let event: Value = serde_json::from_str(data).unwrap();
+    assert_eq!(event["usage"]["input_tokens"], 3);
+    assert_eq!(event["usage"]["output_tokens"], 2);
+    assert_eq!(event["usage"]["total_tokens"], 5);
+}
+
 /// SGLang reports `reasoning_tokens` beside the totals, without the details object.
 #[tokio::test]
 async fn top_level_reasoning_tokens_reach_the_usage_record() {

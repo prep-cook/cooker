@@ -3,7 +3,6 @@
 use super::compare::Failure;
 use super::upstream::Seen;
 use super::*;
-use crate::exec::ExecResponse;
 use std::collections::HashSet;
 
 type Headers = BTreeMap<String, Vec<String>>;
@@ -11,12 +10,7 @@ type Headers = BTreeMap<String, Vec<String>>;
 pub(super) type Sent = (Headers, Headers, String, String);
 
 /// Go's result, or the refusal Rust owes for a count no tokenizer can give.
-pub(super) fn go_outcome(
-    record: &Value,
-    kind: &str,
-    offline: bool,
-    result: &Result<ExecResponse, ExecError>,
-) -> Outcome {
+pub(super) fn go_outcome(record: &Value, kind: &str, offline: bool, result: &Result<Answered, ExecError>) -> Outcome {
     let recorded = &record["result"];
     let go = if kind == "execute_stream" && recorded["error"].is_null() {
         let chunks = record["exchanges"]["chunks"].as_array().cloned().unwrap_or_default();
@@ -44,40 +38,15 @@ pub(super) fn go_outcome(
     }
 }
 
-/// Rust's result, its stream read to the end.
-pub(super) async fn rust_outcome(
-    result: Result<ExecResponse, ExecError>,
-    go_error: Option<&Failure>,
-    chat: bool,
-) -> Outcome {
-    match result {
-        Err(error) => Outcome {
-            payload: String::new(),
-            error: Some(rust_error(&error, go_error)),
-        },
-        Ok(response) => match response.body {
-            ResponseBody::Buffered(body) => Outcome {
-                payload: text(&body),
-                error: None,
-            },
-            ResponseBody::Stream(mut events) => {
-                let (mut payload, mut error) = (Vec::new(), None);
-                while let Some(event) = events.next().await {
-                    match event {
-                        Ok(chunk) => payload.extend_from_slice(&chunk),
-                        Err(e) => {
-                            error = Some(rust_error(&e, go_error));
-                            break;
-                        }
-                    }
-                }
-                let payload = text(&payload);
-                Outcome {
-                    payload: if chat { unframe_chat(&payload) } else { payload },
-                    error,
-                }
-            }
-        },
+/// Rust's result.
+pub(super) fn rust_outcome(result: Result<Answered, ExecError>, go_error: Option<&Failure>) -> Outcome {
+    let (payload, error) = match result {
+        Ok(answer) => (text(&answer.body), answer.error),
+        Err(error) => (String::new(), Some(error)),
+    };
+    Outcome {
+        payload,
+        error: error.map(|error| rust_error(&error, go_error)),
     }
 }
 
@@ -85,7 +54,6 @@ pub(super) async fn rust_outcome(
 /// Host, Content-Length, Accept-Encoding and its default User-Agent), then the body.
 pub(super) fn sent_exchanges(
     test: &str,
-    record: &Value,
     api_key_identity: bool,
     seen: &[Seen],
     exchanges: &[Value],
@@ -97,8 +65,7 @@ pub(super) fn sent_exchanges(
     for (i, (rust, go)) in seen.iter().zip(exchanges).enumerate() {
         line_diff(i, rust, go, diffs);
         let (got, want) = compared_headers(rust, go, &version, api_key_identity);
-        let (rust_body, go_body) = compared_bodies(test, record, i, rust, go, diffs);
-        sent.push((got, want, rust_body, go_body));
+        sent.push((got, want, text(&rust.body), go_body(test, go)));
     }
     sent
 }
@@ -144,18 +111,9 @@ fn compared_headers(rust: &Seen, go: &Value, version: &regex::Regex, api_key_ide
     (got, want)
 }
 
-/// Both bodies of one exchange, without the differences cooker intends.
-fn compared_bodies(
-    test: &str,
-    record: &Value,
-    i: usize,
-    rust: &Seen,
-    go: &Value,
-    diffs: &mut Vec<String>,
-) -> (String, String) {
-    let source = format(record["options"]["source_format"].as_str().unwrap_or_default());
-    let payload = bytes(&record["request"]["payload"]);
-    let mut go_body = without_guessed_max_tokens(source, &payload, &text(&bytes(&go["body"])));
+/// Go's body of one exchange, with the differences cooker intends.
+fn go_body(test: &str, go: &Value) -> String {
+    let mut go_body = text(&bytes(&go["body"]));
     if RELOCATES_API_KEY_SYSTEM.contains(&test) {
         go_body = super::super::tests::with_relocated_system(&go_body);
     }
@@ -164,21 +122,7 @@ fn compared_bodies(
         go_body = crate::rawjson::set_str(&go_body, "system.1.cache_control.ttl", "1h");
         go_body = crate::rawjson::set_str(&go_body, "messages.0.content.1.cache_control.ttl", "1h");
     }
-    let mut rust_body = text(&rust.body);
-    let ruled = record["config"]
-        .as_str()
-        .is_some_and(|c| c.contains("max_tokens: 16384"));
-    if PAYLOAD_DEFAULT_MAX_TOKENS.contains(&test) && ruled && guesses_max_tokens(source, &payload) {
-        let mut body = rust_body.into_bytes();
-        if crate::json::get(&body, "max_tokens").int() != 16384 {
-            diffs.push(format!(
-                "exchange {i}: the payload default rule's max_tokens is missing"
-            ));
-        }
-        crate::json::delete(&mut body, "max_tokens");
-        rust_body = String::from_utf8(body).expect("a sent body is UTF-8");
-    }
-    (rust_body, go_body)
+    go_body
 }
 
 /// Identifiers to keep verbatim: the recorded inputs (config, credential, request,

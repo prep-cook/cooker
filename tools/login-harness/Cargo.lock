@@ -621,7 +621,6 @@ dependencies = [
  "httpdate",
  "libc",
  "memchr",
- "rand 0.9.5",
  "regex",
  "ryu",
  "serde",
@@ -719,7 +718,6 @@ dependencies = [
  "ck-stream",
  "nostd-multipart",
  "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]

@@ -33,8 +33,8 @@ use crate::native_responses::{self, Target, Wire};
 mod capability;
 pub use capability::{ModelCapability, RelayCapability, RelayIngress};
 mod relay;
+pub(crate) use relay::encoding;
 use relay::{Relay, copy, source, streaming};
-pub(crate) use relay::{encoding, session_cache_key};
 
 /// The capability key of OpenAI-compatible relays.
 pub const DESTINATION: &str = "openai-compat";
@@ -292,7 +292,7 @@ async fn refusal(upstream: wire::Upstream, wire: &Wire, native: Option<&NativeAt
     if wire.refused(native, status, &body) {
         return ExecError::local(400, FailureScope::Request, "upstream rejected native continuation");
     }
-    compat::status_error(status, headers, body, true)
+    compat::status_error(status, headers, body)
 }
 
 /// The error of a 404, 405 or 501 when it shows a missing endpoint; any other fails here.
@@ -300,7 +300,7 @@ async fn absent_endpoint(upstream: wire::Upstream, model: &str) -> Result<ExecEr
     let limit = crate::proxy::MAX_ERROR_BODY;
     let body = crate::proxy::read_all(upstream.body, limit, false).await;
     let complete = body.as_ref().is_ok_and(|body| body.len() < limit);
-    let error = compat::status_error(upstream.status, upstream.headers, body.unwrap_or_default(), true);
+    let error = compat::status_error(upstream.status, upstream.headers, body.unwrap_or_default());
     if !complete || !endpoint_absent(&error, model) {
         return Err(error);
     }
@@ -449,7 +449,7 @@ pub(crate) async fn send(
     }
     upstream.body = crate::pipeline::bounded_reply(upstream.body, request.reply_limit);
     let (status, headers, body) = wire::read_error_body(upstream).await;
-    Err(compat::status_error(status, headers, body, true))
+    Err(compat::status_error(status, headers, body))
 }
 
 fn request_headers(route: &Route, attempt: &Attempt<'_>, request: &Request<'_>, content_type: &str) -> GoHeaders {
@@ -486,7 +486,7 @@ async fn post(
 ) -> Result<wire::Upstream, ExecError> {
     let url = compat::endpoint(&route.base_url, path);
     // Refused before anything is sent, so the key never reaches a host the url crate
-    // reads differently from Go (`openai_compat::chat_with`).
+    // reads differently from Go.
     crate::xai_url::new_request(&url)?;
     if let Some(error) = crate::xai_url::transport_refusal(&url) {
         return Err(error);

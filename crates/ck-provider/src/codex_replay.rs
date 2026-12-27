@@ -12,8 +12,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::exec::ExecRequest;
-use crate::format::Format;
 use crate::gostr::trim_space;
 use crate::json::{self as gj, Kind, Res};
 use sha2::{Digest, Sha256};
@@ -279,38 +277,8 @@ impl Scope {
     }
 }
 
-/// `codexReasoningReplayScopeFromRequest`: Claude clients only.
-fn scope(req: &ExecRequest, credential: &str, body: &[u8]) -> Scope {
-    if req.source_format != Format::Claude {
-        return Scope::default();
-    }
-    let owner = crate::codex_shape::replay_owner(&req.caller.principal, credential);
-    Scope::of(&req.model, body, &session_key(req, body), &owner)
-}
-
-/// `codexReasoningReplaySessionKey` for a Claude request: the Claude Code agent, the
-/// execution session, prompt-cache or window ids in the upstream body or the client
-/// body, then the client's session headers.
-fn session_key(req: &ExecRequest, body: &[u8]) -> String {
-    crate::replay::claude_code_session(&req.body, &req.headers)
-        .or_else(|| {
-            let execution = req.execution_session.as_deref().map(str::trim).unwrap_or_default();
-            (!execution.is_empty()).then(|| format!("execution:{execution}"))
-        })
-        .or_else(|| crate::replay::payload_session(body))
-        .or_else(|| crate::replay::payload_session(&req.body))
-        .or_else(|| crate::replay::header_session(&req.headers))
-        .unwrap_or_default()
-}
-
-/// `applyCodexReasoningReplayCacheRequired`: cached turns of `credential`'s and the caller's
-/// session inserted into the upstream body. The scope is returned for caching and clearing.
-pub(crate) fn apply(cache: &Cache, req: &ExecRequest, credential: &str, body: String) -> (String, Scope) {
-    let scope = scope(req, credential, body.as_bytes());
-    insert(cache, scope, body)
-}
-
-/// Inserts the cached turns of `scope` into `body`.
+/// Inserts the cached turns of `scope` into `body`. The scope is returned for caching and
+/// clearing.
 pub(crate) fn insert(cache: &Cache, scope: Scope, body: String) -> (String, Scope) {
     if !scope.valid() {
         return (body, scope);
@@ -321,17 +289,6 @@ pub(crate) fn insert(cache: &Cache, scope: Scope, body: String) -> (String, Scop
     match insert_turns(body.as_bytes(), &items).and_then(|b| String::from_utf8(b).ok()) {
         Some(updated) => (updated, scope),
         None => (body, scope),
-    }
-}
-
-/// `cacheCodexReasoningReplayFromCompleted`: the turn of a `response.completed` payload.
-pub(crate) fn cache_completed(cache: &Cache, scope: &Scope, completed: &[u8]) {
-    let output = gj::get(completed, "response.output");
-    if output.is_array()
-        && let Some(turn) =
-            crate::codex_shape::replay_turn(scope, output.array().iter().map(|item| item.raw().to_vec()))
-    {
-        keep(cache, scope, &turn);
     }
 }
 

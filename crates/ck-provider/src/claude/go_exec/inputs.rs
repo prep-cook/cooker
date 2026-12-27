@@ -1,6 +1,6 @@
 //! A recorded call's inputs: the upstream's replies, the credential and the request.
 
-use super::super::{Ctx, Delegation, tests};
+use super::super::tests;
 use super::*;
 
 /// Anthropic's hosts, and every other HTTPS host Go's test intercepted.
@@ -74,12 +74,20 @@ pub(super) fn recorded_credential(auth: &Value) -> Credential {
     }
 }
 
-pub(super) fn recorded_request(record: &Value) -> ExecRequest {
+/// Whether another protocol's client sent the request or reads the answer. The executor gets
+/// such a request as an encoded Messages body, which Go's recording does not hold.
+pub(in crate::claude) fn foreign(record: &Value) -> bool {
+    let other = |name: &str| {
+        let format = record["options"][name].as_str().and_then(Format::parse);
+        format.is_some_and(|format| format != Format::Claude)
+    };
+    other("source_format") || other("response_format")
+}
+
+pub(super) fn recorded_request(record: &Value) -> ClientRequest {
     let request = &record["request"];
-    let options = &record["options"];
-    let metadata = &options["metadata"];
+    let metadata = &record["options"]["metadata"];
     let payload = Bytes::from(bytes(&request["payload"]));
-    let original = bytes(&options["original_request"]);
     let headers: http::HeaderMap = header_pairs(&record["headers"])
         .into_iter()
         .filter_map(|(k, v)| {
@@ -90,7 +98,6 @@ pub(super) fn recorded_request(record: &Value) -> ExecRequest {
         })
         .collect();
     let kind = record["kind"].as_str().unwrap();
-    let source = format(options["source_format"].as_str().unwrap_or_default());
     let execution = metadata["execution_session_id"].as_str().map(str::to_owned);
     let session = Some(crate::session::extract_session_id(
         &headers,
@@ -103,27 +110,12 @@ pub(super) fn recorded_request(record: &Value) -> ExecRequest {
     .filter(|s| !s.is_empty())
     .map(|s| crate::session::bound_session_identity(&s));
     let model = request["model"].as_str().unwrap_or_default().to_owned();
-    ExecRequest {
-        operation: if kind.starts_with("count_tokens") {
-            Operation::CountTokens
-        } else {
-            Operation::Generate
-        },
-        source_format: source,
-        response_format: options["response_format"]
-            .as_str()
-            .and_then(Format::parse)
-            .unwrap_or(source),
+    ClientRequest {
+        count: kind.starts_with("count_tokens"),
         requested_model: metadata["requested_model"].as_str().unwrap_or(&model).to_owned(),
         model,
-        original_body: if original.is_empty() {
-            payload.clone()
-        } else {
-            Bytes::from(original)
-        },
         body: payload,
         stream: kind == "execute_stream",
-        alt: options["alt"].as_str().filter(|a| !a.is_empty()).map(str::to_owned),
         session,
         execution_session: execution,
         derived_session: None,
@@ -131,11 +123,7 @@ pub(super) fn recorded_request(record: &Value) -> ExecRequest {
         resolved_model: resolved(&request["metadata"]),
         usage: Default::default(),
         headers,
-        caller: Caller {
-            principal: record["caller"].as_str().unwrap_or_default().to_owned(),
-            source: "authorization",
-            provider: String::new(),
-        },
+        principal: record["caller"].as_str().unwrap_or_default().to_owned(),
     }
 }
 
@@ -144,25 +132,12 @@ pub(super) fn sends_as_cooker(
     executor: &ClaudeExecutor,
     credential: &Credential,
     cfg: &Config,
-    req: &ExecRequest,
-    delegation: Delegation,
-    kind: &str,
+    req: &ClientRequest,
 ) -> bool {
     let config = if crate::registry::dynamic::auth_kind(credential) == Some("apikey") {
         cfg.for_api_key()
     } else {
         cfg
     };
-    let ctx = Ctx::new(
-        executor,
-        credential,
-        (
-            &req.model,
-            req.resolved_model.as_ref(),
-            req.execution_session.as_deref(),
-        ),
-        config,
-        delegation,
-    );
-    tests::api_key_identity(&ctx, req, kind.starts_with("count_tokens"))
+    tests::api_key_identity(&req.ctx(executor, credential, config), req)
 }

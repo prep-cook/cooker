@@ -1,5 +1,5 @@
-//! The `gemini-interactions` executor on the contract arm, against the recorded Go executor
-//! scenarios its old arm passed (`ck-provider/tests/fixtures/gemini_go.json`, provider
+//! The `gemini-interactions` executor against the recorded Go executor scenarios
+//! (`ck-provider/tests/fixtures/gemini_go.json`, provider
 //! `gemini-interactions`): a Chat, Anthropic or Gemini client's request through the
 //! Interactions request egress to `{base}/v1beta/interactions`, the upstream answer through
 //! the Interactions response ingress and the client's egress. The upstream request is compared
@@ -96,7 +96,7 @@ fn meaning(values: &[Value]) -> Value {
             }
         }
         if text.is_empty() {
-            // The legacy streaming egress delivered the text as deltas but emitted an
+            // Go's streaming egress delivered the text as deltas but emitted an
             // empty output list in its completed event.
             for value in values.iter().filter(|v| v["type"] == "response.output_text.delta") {
                 text.push_str(value["delta"].as_str().unwrap_or(""));
@@ -193,7 +193,7 @@ async fn deliver<E: ResponseEgress>(mut egress: E, stream: &mut Writer, mut read
     Ok(String::from_utf8(out).unwrap())
 }
 
-/// One scenario on the contract arm: the request the upstream got and the client output.
+/// One scenario: the request the upstream got and the client output.
 async fn run(s: &Value) -> (Vec<support::upstream::Captured>, Result<String, String>) {
     let upstream = StreamUpstream::start([reply(&s["upstream"])]).await;
     // The recorded key and custom header of the config entry Go selected.
@@ -358,8 +358,8 @@ async fn deliver_response(
         "responses" => {
             let mut egress = support::responses_egress(out_stream, operation, mode).unwrap();
             if !stream {
-                // The buffered old Responses pair preferred the attempt model; request
-                // logs still see the canonical model the upstream actually served.
+                // The recorded buffered answer names the attempt model. Request logs
+                // still see the model the upstream actually served.
                 egress.show_model(model);
             }
             deliver(egress, out_stream, reader).await

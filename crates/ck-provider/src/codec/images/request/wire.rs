@@ -179,8 +179,7 @@ fn originals(doc: &Document, x: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
     Ok(())
 }
 
-/// xAI names a reference's address `url` (and also accepts `image_url`), typed `image_url` as the
-/// old path sent it.
+/// xAI names a reference's address `url` (and also accepts `image_url`), typed `image_url`.
 fn xai_ref(doc: &Document, node: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
     if let Some(url) = address(doc, node)? {
         e.bytes(b"{\"type\":\"image_url\",\"url\":")?;

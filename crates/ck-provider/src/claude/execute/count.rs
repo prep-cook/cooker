@@ -1,4 +1,4 @@
-//! Token counting on the contract path.
+//! Token counting.
 
 use super::*;
 

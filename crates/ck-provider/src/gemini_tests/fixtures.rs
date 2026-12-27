@@ -2,17 +2,9 @@ use super::*;
 
 const FIXTURE: &str = include_str!("../../tests/fixtures/gemini_go.json");
 
-/// `gemini_go.json` with the scenarios the payload barrier changed taken from their
-/// v8.0.35 recording.
 pub(super) fn fixture() -> &'static Value {
     static PARSED: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    PARSED.get_or_init(|| {
-        crate::payload_barrier::with_v8_0_35(
-            FIXTURE,
-            include_str!("../../tests/fixtures/gemini_go_v8.0.35.json"),
-            "scenarios",
-        )
-    })
+    PARSED.get_or_init(|| serde_json::from_str(FIXTURE).unwrap())
 }
 
 /// One-shot raw HTTP/1.1 capture server answering with the scripted response.
@@ -104,76 +96,5 @@ impl Mock {
     pub(crate) fn request(&self) -> Option<String> {
         let raw = self.raw.lock().unwrap().clone()?;
         Some(String::from_utf8(raw).unwrap().replace(&self.addr, "UPSTREAM"))
-    }
-}
-
-pub(super) fn credential(s: &Value, cfg: &Config, addr: &str) -> Credential {
-    let provider = s["provider"].as_str().unwrap();
-    let index = s["config_auth"].as_i64().unwrap();
-    if index >= 0 {
-        let matching: Vec<Credential> = crate::credentials::from_config(cfg)
-            .into_iter()
-            .filter(|c| c.provider == provider)
-            .collect();
-        return matching[index as usize].clone();
-    }
-    let mut metadata = serde_json::Map::new();
-    metadata.insert("type".into(), provider.into());
-    let mut c = Credential::from_file(
-        std::path::Path::new("/fixture"),
-        std::path::Path::new("/fixture/gemini.json"),
-        metadata,
-    )
-    .unwrap();
-    for (k, v) in s["attributes"].as_object().into_iter().flatten() {
-        c.attributes
-            .insert(k.clone(), v.as_str().unwrap().replace("UPSTREAM", addr));
-    }
-    c
-}
-
-pub(super) fn request(s: &Value) -> ExecRequest {
-    let op = s["op"].as_str().unwrap();
-    let source = Format::parse(s["source"].as_str().unwrap()).unwrap();
-    let response = s["response"].as_str().and_then(Format::parse).unwrap_or(source);
-    let model = s["model"].as_str().unwrap().to_owned();
-    let body = Bytes::from(s["payload"].as_str().unwrap().to_owned());
-    let original = s["original"]
-        .as_str()
-        .map(|o| Bytes::from(o.to_owned()))
-        .unwrap_or_else(|| body.clone());
-    let mut headers = http::HeaderMap::new();
-    for (k, v) in s["headers"].as_object().into_iter().flatten() {
-        headers.insert(
-            http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
-            v.as_str().unwrap().parse().unwrap(),
-        );
-    }
-    ExecRequest {
-        operation: if op == "count" {
-            Operation::CountTokens
-        } else {
-            Operation::Generate
-        },
-        source_format: source,
-        response_format: response,
-        requested_model: s["requested_model"].as_str().unwrap_or(&model).to_owned(),
-        model,
-        original_body: original,
-        body,
-        stream: op == "stream",
-        alt: s["alt"].as_str().map(str::to_owned),
-        session: s["session"].as_str().map(str::to_owned),
-        execution_session: None,
-        derived_session: None,
-        resolved_model: resolved_model(s),
-        usage: Default::default(),
-        request_path: String::new(),
-        headers,
-        caller: Caller {
-            principal: "fake-client-key".into(),
-            source: "authorization",
-            provider: String::new(),
-        },
     }
 }

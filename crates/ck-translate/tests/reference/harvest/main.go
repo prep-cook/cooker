@@ -284,21 +284,15 @@ func main() {
 			}
 		}
 	}
-	// Helpers whose Rust counterparts tests/go_helpers replays: their results are logged too.
+	// Record results for the helpers replayed by ck-provider's go_helper_tests.
 	values := map[string][]string{
-		"internal/client/codex/apply-patch": {"IsCustomTool", "Description", "WrapInput", "UnwrapInput", "EscapeInputFragment", "Parameters"},
-		"internal/translator/common": {"DeriveClaudeUserID", "AttachCacheControl", "AttachMessageCacheControl", "AttachToolMessageCacheControl",
-			"SystemReminderText", "RequestModelName", "ContainsJSONRef", "BuildClaudeStructuredOutputInstruction",
-			"AntigravityToolNameToUpstream", "AntigravityUpstreamToolNameToClient", "SanitizeDevinToolDescription", "NormalizeOpenAIFileData",
-			"ObfuscateExecCommandDescription", "ObfuscateWriteStdinDescription", "IsDevinCodexAppAutomationUpdate",
+		"internal/client/codex/apply-patch": {"IsCustomTool", "Description", "WrapInput", "UnwrapInput", "Parameters"},
+		"internal/translator/common": {"SystemReminderText", "RequestModelName", "ContainsJSONRef", "NormalizeOpenAIFileData",
 			"MergeAdjacentGeminiContents", "ContentHasGeminiFunctionResponse", "ReorderGeminiUserParts", "MergeAdjacentGeminiUserContents",
-			"SplitGeminiFunctionResponseTurns", "SetGeminiFunctionResponseResult", "AlignOpenAIToolCallMessages"},
-		"internal/util":                                           {"NormalizeClaudeToolInputSchema", "HasUnsupportedUnicodePropertyEscape", "GeminiClaudeToolUseID", "IsClaudeCodeAttributionSystemText", "CleanClaudeToolArgumentsWithTranslated"},
+			"SplitGeminiFunctionResponseTurns", "SetGeminiFunctionResponseResult"},
+		"internal/util":                                           {"HasUnsupportedUnicodePropertyEscape", "GeminiClaudeToolUseID", "IsClaudeCodeAttributionSystemText"},
 		"internal/translator/antigravity/gemini":                  {"fixCLIToolResponse", "removeEmptyGeminiFunctionTools", "rewriteGeminiFunctionNames", "restoreUsageMetadata"},
 		"internal/translator/antigravity/openai/chat-completions": {"normalizeAntigravityOpenAIThinkingConfig"},
-		"internal/translator/claude/gemini":                       {"normalizeClaudeToolSchema", "lowercaseClaudeToolSchemaTypes"},
-		"internal/translator/codex/claude":                        {"normalizeToolParameters"},
-		"internal/translator/codex/gemini":                        {"cleanGeminiCodexToolParameters"},
 	}
 	valued := map[string]bool{}
 	for rel, names := range values {

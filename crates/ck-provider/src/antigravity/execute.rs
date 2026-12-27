@@ -3,43 +3,18 @@
 use super::*;
 
 impl AntigravityExecutor {
-    pub async fn execute(
-        &self,
-        credential: &Credential,
-        req: ExecRequest,
-        cfg: &Config,
-    ) -> Result<ExecResponse, ExecError> {
-        self.execute_with(credential, req, cfg, false).await
-    }
-
-    /// `execute` for the execution contract: the canonical stream accounts the usage in the
-    /// answer, so the answer carries only counts the upstream sent, with no Claude
-    /// input-token estimate and no zero default.
+    /// The canonical stream accounts the usage in the answer, so the answer carries only
+    /// counts the upstream sent, with no zero default.
     pub(crate) async fn execute_reported(
         &self,
         credential: &Credential,
         req: ExecRequest,
         cfg: &Config,
     ) -> Result<ExecResponse, ExecError> {
-        self.execute_with(credential, req, cfg, true).await
-    }
-
-    /// `reported_usage`: the answer's usage holds only counts the upstream sent. Otherwise a
-    /// Claude client's answer is presented as Go does: zero defaults and the O200kBase
-    /// estimate of the request's input.
-    pub(super) async fn execute_with(
-        &self,
-        credential: &Credential,
-        req: ExecRequest,
-        cfg: &Config,
-        reported_usage: bool,
-    ) -> Result<ExecResponse, ExecError> {
         if req.operation == Operation::CountTokens {
             return self.count_tokens(credential, req, cfg).await;
         }
-        // Go rejects both of these before it creates the usage reporter.
         if req.stream && req.alt.as_deref() == Some(gemini::COMPACT_ALT) {
-            req.usage.discard();
             return Err(gemini::status_err(
                 400,
                 "streaming not supported for /responses/compact",
@@ -47,13 +22,7 @@ impl AntigravityExecutor {
         }
         let mut req = req;
         if compaction::has_item(&req.body) {
-            let expanded = match compaction::expand(&req.body) {
-                Ok(expanded) => expanded,
-                Err(e) => {
-                    req.usage.discard();
-                    return Err(gemini::status_err(400, e));
-                }
-            };
+            let expanded = compaction::expand(&req.body).map_err(|e| gemini::status_err(400, e))?;
             if !req.original_body.is_empty() {
                 req.original_body =
                     Bytes::from(compaction::expand(&req.original_body).unwrap_or_else(|_| expanded.clone()));
@@ -62,16 +31,16 @@ impl AntigravityExecutor {
         }
         let triggered = compaction::has_trigger(&req.body) || compaction::has_trigger(&req.original_body);
         if triggered || (!req.stream && req.alt.as_deref() == Some(gemini::COMPACT_ALT)) {
-            return self.compact(credential, req, cfg, reported_usage).await;
+            return self.compact(credential, req, cfg).await;
         }
         let model = parse_suffix(&req.model).model_name;
         self.check_cooldown(credential, cfg, &model)?;
         if req.stream {
-            self.stream(credential, req, cfg, &model, reported_usage).await
+            self.stream(credential, req, cfg, &model).await
         } else if ag::merges_stream(&model) {
-            self.merged(credential, req, cfg, &model, reported_usage).await
+            self.merged(credential, req, cfg, &model).await
         } else {
-            self.generate(credential, req, cfg, &model, reported_usage).await
+            self.generate(credential, req, cfg, &model).await
         }
     }
 
@@ -85,14 +54,13 @@ impl AntigravityExecutor {
         req: &mut ExecRequest,
         cfg: &Config,
         model: &str,
-        envelope_stream: bool,
     ) -> Result<Prepared, ExecError> {
         let (from, to) = (req.source_format, Format::Antigravity);
         req.body = ag::validate_request_signatures(model, from, gemini::original_request(req));
         let resolved = gemini::resolved(req);
         // Go translates the original request once: it is both the payload-rule baseline
         // and, after thinking, the working body.
-        let original_translated = self.translate(req, cfg, model, envelope_stream)?;
+        let original_translated = self.translate(req, cfg, model)?;
         // ensureAccessToken's credits lookup, after a translation refusal would have
         // returned (Go f51624aa); every execute path prepares exactly once.
         self.maybe_refresh_credits(credential, cfg);
@@ -132,19 +100,9 @@ impl AntigravityExecutor {
     // token first, and a failed refresh answers instead of Go's 400.
     // Upgrade path: a pre-acquire translation check that refuses before credential
     // preparation, as Go translates before ensureAccessToken.
-    pub(super) fn translate(
-        &self,
-        req: &ExecRequest,
-        cfg: &Config,
-        model: &str,
-        stream: bool,
-    ) -> Result<Vec<u8>, ExecError> {
-        let ctx = RequestCtx {
-            model,
-            stream,
-            tool_search: false,
-        };
-        let client = crate::codex_client::Client::new(&req.headers, cfg, "", false);
+    pub(super) fn translate(&self, req: &ExecRequest, cfg: &Config, model: &str) -> Result<Vec<u8>, ExecError> {
+        let ctx = RequestCtx { model };
+        let client = crate::codex_client::Client::new(&req.headers, cfg);
         let info = req.resolved_model.as_ref().map(|r| &r.info);
         gemini::deep_stack(&req.body, || {
             crate::codex_client::translate_request_envelope(
@@ -221,9 +179,8 @@ impl AntigravityExecutor {
         mut req: ExecRequest,
         cfg: &Config,
         model: &str,
-        reported_usage: bool,
     ) -> Result<ExecResponse, ExecError> {
-        let prepared = self.prepare_request(credential, &mut req, cfg, model, false)?;
+        let prepared = self.prepare_request(credential, &mut req, cfg, model)?;
         let accumulator = replay::Accumulator::new(&prepared.replay, &prepared.body);
         let upstream = self
             .send(
@@ -263,8 +220,7 @@ impl AntigravityExecutor {
                 data.to_vec(),
             )
             .await;
-        req.usage.response_body(Format::Antigravity, &data);
-        let out = buffered(&req, &prepared.translated, &data, reported_usage)?;
+        let out = buffered(&req, &prepared.translated, &data)?;
         Ok(ExecResponse {
             status: 200,
             headers,
@@ -280,9 +236,8 @@ impl AntigravityExecutor {
         mut req: ExecRequest,
         cfg: &Config,
         model: &str,
-        reported_usage: bool,
     ) -> Result<ExecResponse, ExecError> {
-        let prepared = self.prepare_request(credential, &mut req, cfg, model, true)?;
+        let prepared = self.prepare_request(credential, &mut req, cfg, model)?;
         let mut accumulator = replay::Accumulator::new(&prepared.replay, &prepared.body);
         let upstream = self
             .send(
@@ -331,8 +286,7 @@ impl AntigravityExecutor {
         let merged = self
             .resolve_grounding(credential, cfg, req.source_format, &req, &prepared.translated, merged)
             .await;
-        req.usage.response_body(Format::Antigravity, &merged);
-        let out = buffered(&req, &prepared.translated, &merged, reported_usage)?;
+        let out = buffered(&req, &prepared.translated, &merged)?;
         Ok(ExecResponse {
             status: 200,
             headers,

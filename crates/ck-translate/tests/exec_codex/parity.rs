@@ -1,99 +1,22 @@
-//! The same-protocol path against the old execution path, and the reasoning replay of Claude
-//! clients keyed by the execution session.
+//! The body rules of a Responses client's request, and the reasoning replay of Claude clients
+//! keyed by the execution session.
 
-use bytes::Bytes;
 use ck_provider::codec::Operation;
-use ck_provider::exec::{ExecRequest, Operation as ExecOperation};
-use ck_provider::format::Format;
-use futures_util::StreamExt;
-use http::{HeaderMap, HeaderValue};
+use http::HeaderValue;
 
 use crate::common::*;
-use crate::support::upstream::{Captured, Reply, StreamUpstream};
-use crate::support::{Exchange, Streams};
+use crate::support::Streams;
+use crate::support::upstream::{Reply, StreamUpstream};
 
 const RICH: &str = r#"{"model":"client-model","stream":STREAM,"instructions":"be brief","input":[{"type":"message","role":"system","content":[{"type":"input_text","text":"rules"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"hi","prompt_cache_breakpoint":{"ttl":"5m"}}]},{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":"found"}],"tools":[{"type":"function","name":"lookup","description":"Look up","parameters":{"type":"object","properties":{"q":{"type":"string"}}}},{"type":"web_search_preview"}],"tool_choice":"auto","max_output_tokens":100,"temperature":0.5,"reasoning":{"effort":"high","summary":"auto"},"store":true,"service_tier":"fast","prompt_cache_key":"pk-1","text":{"verbosity":"low"},"user":"u1","truncation":"auto","include":["web_search_call.action.sources"],"client_metadata":{"x-codex-window-id":"w1"}}"#;
 
-fn client_headers() -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    for (name, value) in [
-        ("user-agent", "codex_cli_rs/0.50.0 (Linux; x86_64)"),
-        ("originator", "codex_cli_rs"),
-        ("x-codex-window-id", "w1"),
-        ("version", "0.50.0"),
-    ] {
-        headers.insert(name, HeaderValue::from_static(value));
-    }
-    headers
-}
-
-/// The old path's upload for `body` from a `source` client.
-async fn old_path(exchange: &Exchange, body: &[u8], stream: bool, source: Format) {
-    old_path_on(&executor(), exchange, body, stream, source).await.unwrap();
-}
-
-async fn old_path_on(
-    executor: &ck_provider::codex::CodexExecutor,
-    exchange: &Exchange,
-    body: &[u8],
-    stream: bool,
-    source: Format,
-) -> Result<Vec<u8>, ck_provider::exec::ExecError> {
-    let request = ExecRequest {
-        operation: ExecOperation::Generate,
-        source_format: source,
-        response_format: source,
-        requested_model: "client-model".into(),
-        model: exchange.model.clone(),
-        original_body: Bytes::copy_from_slice(body),
-        body: Bytes::copy_from_slice(body),
-        stream,
-        alt: None,
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        request_path: exchange.route.clone(),
-        headers: exchange.headers.clone(),
-        caller: exchange.caller.clone(),
-        resolved_model: None,
-        usage: Default::default(),
-    };
-    let response = executor.execute(&exchange.credential, request, &exchange.cfg).await?;
-    match response.body {
-        ck_provider::exec::ResponseBody::Buffered(body) => Ok(body.to_vec()),
-        ck_provider::exec::ResponseBody::Stream(mut events) => {
-            let mut body = Vec::new();
-            while let Some(event) = events.next().await {
-                body.extend_from_slice(&event?);
-            }
-            Ok(body)
-        }
-    }
-}
-
-/// Headers both paths send, without those of the connection.
-fn headers(captured: &Captured) -> Vec<(String, String)> {
-    let mut headers: Vec<_> = captured
-        .headers
-        .iter()
-        .filter(|(n, _)| !n.eq_ignore_ascii_case("host") && !n.eq_ignore_ascii_case("content-length"))
-        .map(|(n, v)| (n.to_ascii_lowercase(), v.clone()))
-        .collect();
-    headers.sort();
-    headers
-}
-
-/// A Responses client's request reaches the backend as the old path sent it: a JSON-equal body
-/// and the same headers, streamed and buffered. Only the output cap differs: the executor
-/// keeps it.
+/// The Codex rules on a Responses client's body, streamed and buffered.
 #[tokio::test]
-async fn a_responses_client_matches_the_old_path() {
+async fn a_responses_body_takes_the_codex_rules() {
     for stream in [true, false] {
         let body = RICH.replace("STREAM", if stream { "true" } else { "false" });
-        let upstream = StreamUpstream::start([Reply::sse(sse()), Reply::sse(sse())]).await;
-        let mut exchange = exchange(&upstream);
-        exchange.headers = client_headers();
-        let streams = Streams::new();
+        let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
+        let (streams, exchange) = (Streams::new(), exchange(&upstream));
         let (started, id, _request) = run(
             &streams,
             &exchange,
@@ -104,23 +27,57 @@ async fn a_responses_client_matches_the_old_path() {
         )
         .await;
         finish(&streams, started.unwrap(), id).await.0.unwrap();
-        old_path(&exchange, body.as_bytes(), stream, Format::OpenAIResponse).await;
-        let captured = upstream.captured();
-        let (new, old) = (&captured[0], &captured[1]);
-        let mut sent = json_body(new);
-        let cap = sent.as_object_mut().unwrap().remove("max_output_tokens");
-        assert_eq!(cap, Some(100.into()), "stream {stream}");
-        assert_eq!(sent, json_body(old), "stream {stream}");
-        // The Codex requirements on this body: none of them is left to the old path alone.
-        assert_eq!(sent["input"][0]["role"], "developer", "{sent}");
-        assert!(
-            sent["input"][1]["content"][0].get("prompt_cache_breakpoint").is_none(),
-            "{sent}"
-        );
-        assert_eq!(sent["tools"][1]["type"], "web_search", "{sent}");
-        assert_eq!(sent["service_tier"], "priority", "{sent}");
-        assert_eq!(headers(new), headers(old), "stream {stream}");
-        assert_eq!(new.path, old.path);
+        let want = serde_json::json!({
+            "model": MODEL,
+            "stream": true,
+            "store": false,
+            "instructions": "be brief",
+            "input": [
+                {"type":"message","role":"developer","content":[{"type":"input_text","text":"rules"}]},
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},
+                {"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},
+                {"type":"function_call_output","call_id":"call_1","output":"found"},
+            ],
+            "tools": [
+                {"type":"function","name":"lookup","description":"Look up","parameters":{"type":"object","properties":{"q":{"type":"string"}}}},
+                {"type":"web_search"},
+                {"type":"image_generation","output_format":"png"},
+            ],
+            "tool_choice": "auto",
+            "parallel_tool_calls": true,
+            "max_output_tokens": 100,
+            "reasoning": {"effort":"high","summary":"auto"},
+            "service_tier": "priority",
+            "prompt_cache_key": "pk-1",
+            "text": {"verbosity":"low"},
+            "include": ["reasoning.encrypted_content","web_search_call.action.sources"],
+            "client_metadata": {"x-codex-window-id":"w1"},
+        });
+        assert_eq!(json_body(&upstream.captured()[0]), want, "stream {stream}");
+    }
+}
+
+/// A payload filter removes what the executor itself adds: the image tool and the empty
+/// instructions, for the model it names only.
+#[tokio::test]
+async fn payload_filters_remove_what_the_executor_adds() {
+    let filter = "requests:\n  payload:\n    filter:\n      - models: [{name: gpt-5.6-sol}]\n        params: ['tools.#(type==\"image_generation\")#', instructions, prompt_cache_key]\n";
+    for (model, filtered) in [("gpt-5.6-sol", true), ("gpt-5.6-luna", false)] {
+        let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
+        let (streams, mut exchange) = (Streams::new(), exchange(&upstream));
+        exchange.model = model.into();
+        exchange.cfg = ck_config::Config::parse(filter).unwrap();
+        let body = br#"{"model":"client-model","stream":true,"input":"hi","prompt_cache_key":"pk"}"#;
+        let (started, id, _request) = run(&streams, &exchange, "responses", Operation::Generate, body, 9).await;
+        finish(&streams, started.unwrap(), id).await.0.unwrap();
+        let sent = json_body(&upstream.captured()[0]);
+        let image = sent["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool["type"] == "image_generation"));
+        assert_eq!(image, !filtered, "{model}: {sent}");
+        for name in ["instructions", "prompt_cache_key"] {
+            assert_eq!(sent.get(name).is_none(), filtered, "{model}: {sent}");
+        }
     }
 }
 
@@ -174,25 +131,19 @@ async fn claude_reasoning_is_replayed_within_its_execution_session() {
     );
 }
 
-/// An explicit thinking switch-off reaches Codex as the old path sent it: Anthropic's
-/// `disabled` and Gemini's zero budget are `effort:"none"`, not the backend default.
+/// An explicit thinking switch-off reaches Codex: Anthropic's `disabled` and Gemini's zero
+/// budget are `effort:"none"`, not the backend default.
 #[tokio::test]
-async fn explicit_thinking_off_reaches_codex_as_the_old_path_sent_it() {
+async fn explicit_thinking_off_reaches_codex() {
     let anthropic = br#"{"model":"client-model","max_tokens":64,"stream":true,"thinking":{"type":"disabled"},"messages":[{"role":"user","content":"hi"}]}"#;
     let gemini = br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":0}}}"#;
-    for (protocol, source, body) in [
-        ("anthropic", Format::Claude, &anthropic[..]),
-        ("gemini", Format::Gemini, &gemini[..]),
-    ] {
-        let upstream = StreamUpstream::start([Reply::sse(sse()), Reply::sse(sse())]).await;
+    for (protocol, body) in [("anthropic", &anthropic[..]), ("gemini", &gemini[..])] {
+        let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
         let (streams, exchange) = (Streams::new(), exchange(&upstream));
         let (started, id, _request) = run(&streams, &exchange, protocol, Operation::Generate, body, 9).await;
         finish(&streams, started.unwrap(), id).await.0.unwrap();
-        old_path(&exchange, body, true, source).await;
-        let captured = upstream.captured();
-        let (new, old) = (json_body(&captured[0]), json_body(&captured[1]));
-        assert_eq!(new["reasoning"]["effort"], "none", "{protocol}: {new}");
-        assert_eq!(new["reasoning"], old["reasoning"], "{protocol}: {old}");
+        let sent = json_body(&upstream.captured()[0]);
+        assert_eq!(sent["reasoning"]["effort"], "none", "{protocol}: {sent}");
     }
 }
 
@@ -201,12 +152,6 @@ async fn explicit_thinking_off_reaches_codex_as_the_old_path_sent_it() {
 /// its reasoning.
 #[tokio::test]
 async fn replay_stays_with_its_caller_and_credential() {
-    replay_stays_with_its_owner(false).await;
-    replay_stays_with_its_owner(true).await;
-}
-
-/// Replay isolation on the executor, or with `old` on the old execution path.
-async fn replay_stays_with_its_owner(old: bool) {
     let first =
         br#"{"model":"client-model","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
     let next = br#"{"model":"client-model","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"},{"role":"user","content":"more"}]}"#;
@@ -237,12 +182,6 @@ async fn replay_stays_with_its_owner(old: bool) {
         (&other_credential, &next[..]),
         (&owner, &next[..]),
     ] {
-        if old {
-            old_path_on(&executor, exchange, body, true, Format::Claude)
-                .await
-                .unwrap();
-            continue;
-        }
         let (started, id, _request) = run_on(
             (&executor, None),
             &streams,
@@ -263,31 +202,28 @@ async fn replay_stays_with_its_owner(old: bool) {
             .iter()
             .any(|i| i["type"] == "reasoning")
     };
-    assert!(!reasoning(1), "old {old}: another caller");
-    assert!(!reasoning(2), "old {old}: another credential");
-    assert!(reasoning(3), "old {old}: the owner still gets its turn back");
+    assert!(!reasoning(1), "another caller");
+    assert!(!reasoning(2), "another credential");
+    assert!(reasoning(3), "the owner still gets its turn back");
 }
 
-async fn supported_option(key: &str, value: serde_json::Value, tools: bool, source: Format) {
+async fn supported_option(key: &str, value: serde_json::Value, tools: bool, protocol: &str) {
     for (stream, siwc) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut body = serde_json::json!({"model":"client-model","stream":stream,"input":"hi",
             "tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]});
         if !tools {
             body.as_object_mut().unwrap().remove("tools");
         }
-        let protocol = if source == Format::OpenAI {
+        if protocol == "chat" {
             body.as_object_mut().unwrap().remove("input");
             body["messages"] = serde_json::json!([{"role":"user","content":"hi"}]);
             if tools {
                 body["tools"] = serde_json::json!([{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]);
             }
-            "chat"
-        } else {
-            "responses"
-        };
+        }
         body[key] = value.clone();
         let body = serde_json::to_vec(&body).unwrap();
-        let upstream = StreamUpstream::start([Reply::sse(sse()), Reply::sse(sse())]).await;
+        let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
         let (streams, mut exchange) = (Streams::new(), exchange(&upstream));
         if siwc {
             exchange.credential.attributes.insert("use_siwc".into(), "true".into());
@@ -298,23 +234,16 @@ async fn supported_option(key: &str, value: serde_json::Value, tools: bool, sour
         }
         let (started, id, _request) = run(&streams, &exchange, protocol, Operation::Generate, &body, 9).await;
         finish(&streams, started.unwrap(), id).await.0.unwrap();
-        old_path(&exchange, &body, stream, source).await;
-        let captured = upstream.captured();
-        assert_eq!(captured.len(), 2, "both execution paths must send upstream");
-        for captured in captured {
-            let sent = json_body(&captured);
-            if key == "include" {
-                assert!(sent[key].as_array().unwrap().contains(&value[0]), "{sent}");
-                assert!(
-                    sent[key]
-                        .as_array()
-                        .unwrap()
-                        .contains(&serde_json::json!("reasoning.encrypted_content")),
-                    "{sent}"
-                );
-            } else {
-                assert_eq!(sent[key], value, "stream {stream}: {sent}");
-            }
+        let sent = json_body(&upstream.captured()[0]);
+        if key == "include" {
+            let include = sent[key].as_array().unwrap();
+            assert!(include.contains(&value[0]), "{sent}");
+            assert!(
+                include.contains(&serde_json::json!("reasoning.encrypted_content")),
+                "{sent}"
+            );
+        } else {
+            assert_eq!(sent[key], value, "stream {stream}: {sent}");
         }
     }
 }
@@ -325,7 +254,7 @@ async fn c4_prompt_cache_options() {
         "prompt_cache_options",
         serde_json::json!({"ttl":"24h"}),
         true,
-        Format::OpenAIResponse,
+        "responses",
     )
     .await;
 }
@@ -336,16 +265,16 @@ async fn c5_output_encrypted_content() {
         "include",
         serde_json::json!(["output.encrypted_content"]),
         true,
-        Format::OpenAIResponse,
+        "responses",
     )
     .await;
 }
 
 #[tokio::test]
 async fn c6_explicit_parallel_false() {
-    for source in [Format::OpenAIResponse, Format::OpenAI] {
+    for protocol in ["responses", "chat"] {
         for tools in [true, false] {
-            supported_option("parallel_tool_calls", serde_json::json!(false), tools, source).await;
+            supported_option("parallel_tool_calls", serde_json::json!(false), tools, protocol).await;
         }
     }
 }
@@ -356,42 +285,9 @@ async fn c8_buffered_reasoning_summary_delivery() {
         "stream_options",
         serde_json::json!({"reasoning_summary_delivery":"sequential_cutoff"}),
         true,
-        Format::OpenAIResponse,
+        "responses",
     )
     .await;
-}
-
-#[tokio::test]
-async fn c11_legacy_terminals_preserve_completion_boundaries() {
-    for stream in [true, false] {
-        for (kind, status, succeeds) in [
-            ("response.done", "completed", false),
-            ("response.completed", "completed", true),
-            ("response.incomplete", "incomplete", true),
-        ] {
-            let reply = event(
-                kind,
-                &serde_json::json!({"type":kind,"response":{
-                "id":"resp_1","object":"response","created_at":1,"status":status,
-                "model":MODEL,"output":[]}})
-                .to_string(),
-            );
-            let upstream = StreamUpstream::start([Reply::sse(reply)]).await;
-            let exchange = exchange(&upstream);
-            let outcome = old_path_on(&executor(), &exchange, RESPONSES, stream, Format::OpenAIResponse).await;
-            assert_eq!(outcome.is_ok(), succeeds, "{kind}, stream {stream}");
-            assert_eq!(upstream.captured().len(), 1);
-            if succeeds {
-                let output = String::from_utf8(outcome.unwrap()).unwrap();
-                if stream {
-                    assert!(output.contains(kind), "{output}");
-                } else {
-                    let output: serde_json::Value = serde_json::from_str(&output).unwrap();
-                    assert_eq!(output["status"], status);
-                }
-            }
-        }
-    }
 }
 
 #[tokio::test]
@@ -399,47 +295,31 @@ async fn c11_incomplete_turns_never_enter_reasoning_replay() {
     let first =
         br#"{"model":"client-model","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
     let next = br#"{"model":"client-model","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"},{"role":"user","content":"more"}]}"#;
-    for old in [true, false] {
-        let upstream = StreamUpstream::start([
-            Reply::sse(reasoning_turn().replace("completed", "incomplete")),
-            Reply::sse(sse()),
-        ])
-        .await;
-        let (streams, mut exchange) = (Streams::new(), exchange(&upstream));
-        exchange.headers.insert(
-            "x-claude-code-session-id",
-            HeaderValue::from_static("incomplete-session"),
-        );
-        let executor = executor();
-        for body in [&first[..], &next[..]] {
-            if old {
-                old_path_on(&executor, &exchange, body, true, Format::Claude)
-                    .await
-                    .unwrap();
-            } else {
-                let (started, id, _request) = run_on(
-                    (&executor, None),
-                    &streams,
-                    &exchange,
-                    "anthropic",
-                    Operation::Generate,
-                    body,
-                    64,
-                )
-                .await;
-                finish(&streams, started.unwrap(), id).await.0.unwrap();
-            }
-        }
-        let captured = upstream.captured();
-        assert_eq!(captured.len(), 2);
-        let sent = json_body(&captured[1]);
-        assert!(
-            sent["input"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|item| item["type"] != "reasoning"),
-            "{sent}"
-        );
+    let upstream = StreamUpstream::start([
+        Reply::sse(reasoning_turn().replace("completed", "incomplete")),
+        Reply::sse(sse()),
+    ])
+    .await;
+    let (streams, mut exchange) = (Streams::new(), exchange(&upstream));
+    exchange.headers.insert(
+        "x-claude-code-session-id",
+        HeaderValue::from_static("incomplete-session"),
+    );
+    let executor = executor();
+    for body in [&first[..], &next[..]] {
+        let on = (&executor, None);
+        let (started, id, _request) = run_on(on, &streams, &exchange, "anthropic", Operation::Generate, body, 64).await;
+        finish(&streams, started.unwrap(), id).await.0.unwrap();
     }
+    let captured = upstream.captured();
+    assert_eq!(captured.len(), 2);
+    let sent = json_body(&captured[1]);
+    assert!(
+        sent["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["type"] != "reasoning"),
+        "{sent}"
+    );
 }

@@ -48,6 +48,60 @@ async fn upstream_refusals_fail_the_attempt_before_commitment() {
     }
 }
 
+/// An error body that breaks off is a transport failure: its status alone does not blame the
+/// credential.
+#[tokio::test]
+async fn a_cut_error_body_is_a_transport_failure() {
+    let reply = Reply::status(401, "application/json", r#"{"error":{"message":"no"}}"#).cut_after(9);
+    let upstream = StreamUpstream::start([reply]).await;
+    let (streams, exchange) = (Streams::new(), exchange(&upstream));
+    let (started, _, _request) = run(&streams, &exchange, "chat", Operation::Generate, CHAT, 64).await;
+    let error = started.err().expect("the attempt fails");
+    assert_eq!(error.scope, FailureScope::Transport, "{error}");
+    assert_ne!(error.status, 401);
+}
+
+/// With `stream-bootstrap-buffering` the events before any content wait, so an overload after
+/// them ends the attempt with nothing shown. The wait ends at 48 lines or 1 MiB, and the
+/// client then sees the overload in its stream.
+#[tokio::test]
+async fn the_bootstrap_hold_is_bounded() {
+    let created = event(
+        "response.created",
+        r#"{"type":"response.created","response":{"id":"resp_1","object":"response","created_at":1,"status":"in_progress","model":"gpt-5","output":[]}}"#,
+    );
+    let overload = event(
+        "error",
+        r#"{"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"busy","param":null},"sequence_number":2}"#,
+    );
+    let split = |lines: usize| {
+        format!(
+            "data: {{\"type\":\"response.in_progress\",\"items\":[\n{}data: ]}}\n\n",
+            "data: \n".repeat(lines)
+        )
+    };
+    let padding = |bytes: usize| format!(": {}\n", "p".repeat(bytes));
+    for (name, held, shown) in [
+        ("nothing between", String::new(), false),
+        ("30 comments", ": k\n".repeat(30), false),
+        ("60 comments", ": k\n".repeat(60), true),
+        ("an event of 30 lines", split(30), false),
+        ("an event of 60 lines", split(60), true),
+        ("512 KiB", padding(512 << 10), false),
+        ("1 MiB", padding(1 << 20), true),
+    ] {
+        let upstream = StreamUpstream::start([Reply::sse(format!("{created}{held}{overload}"))]).await;
+        let (streams, mut exchange) = (Streams::new(), exchange(&upstream));
+        exchange.cfg = ck_config::Config::parse("upstream:\n  codex:\n    stream-bootstrap-buffering: true\n").unwrap();
+        let (started, id, _request) = run(&streams, &exchange, "responses", Operation::Generate, RESPONSES, 64).await;
+        let (outcome, published, _stream) = finish(&streams, started.unwrap(), id).await;
+        assert_eq!(outcome.unwrap_err().status, 502, "{name}");
+        let records = records(&published);
+        let before_error = records.iter().take_while(|r| !r.contains("event: x_ck.error")).count();
+        assert_eq!(before_error > 0, shown, "{name}: {records:?}");
+    }
+}
+
 /// A failure event after the upstream answered ends the stream with one `error` carrying Go's
 /// status, and the attempt fails with Go's scope: an in-stream usage limit is the credential's
 /// 429, not a gateway 502. A `response.failed` publishes its usage before the `error`, whatever

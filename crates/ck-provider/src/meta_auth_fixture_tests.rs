@@ -1,17 +1,10 @@
 use super::*;
-/// The minted key the fixture's mint endpoint answered with.
-fn minted(r: &Run, index: usize) -> MintedKey {
-    let body = replace_origin(&r.fx["responses"][index]["body"], &r.origin, &r.url);
-    MintedKey::decode(body.as_str().unwrap().as_bytes()).unwrap()
-}
 
-fn assert_metadata_after(r: &Run, name: &str, patch: &MetadataPatch) {
-    let mut after = r.credential.metadata.clone();
+/// The credential metadata `patch` leaves, against the recorded one of `fx`.
+fn assert_metadata_after(name: &str, fx: &Value, credential: &Credential, patch: &MetadataPatch) {
+    let mut after = credential.metadata.clone();
     patch.apply(&mut after);
-    let mut go = replace_origin(&r.fx["extra"]["metadata_after"], &r.origin, &r.url)
-        .as_object()
-        .cloned()
-        .unwrap();
+    let mut go = fx["extra"]["metadata_after"].as_object().cloned().unwrap();
     let stamp = after.remove("last_refresh").and_then(|v| v.as_str().map(str::to_owned));
     assert!(
         stamp.is_some_and(|s| chrono::DateTime::parse_from_rfc3339(&s).is_ok()),
@@ -25,13 +18,17 @@ fn assert_metadata_after(r: &Run, name: &str, patch: &MetadataPatch) {
     );
 }
 
-#[tokio::test]
-async fn remint_patch_matches_go_metadata() {
+#[test]
+fn remint_patch_matches_go_metadata() {
     for name in ["remint-from-dca", "remint-access-token-dca-minted-base"] {
-        let r = run(name).await;
-        let dca = dca_token(&r.credential).unwrap();
-        let patch = refresh_patch(&r.credential, &dca, &minted(&r, 0), "2026-10-02T00:00:00Z".into());
-        assert_metadata_after(&r, name, &patch);
+        let fx = fixture("meta", name);
+        let origin = go_origin(&fx).unwrap();
+        let credential = meta_credential(&fx, &origin, &origin);
+        let dca = dca_token(&credential).unwrap();
+        let answer = fx["responses"][0]["body"].as_str().unwrap();
+        let minted = MintedKey::decode(answer.as_bytes()).unwrap();
+        let patch = refresh_patch(&credential, &dca, &minted, "2026-10-02T00:00:00Z".into());
+        assert_metadata_after(name, &fx, &credential, &patch);
     }
 }
 
@@ -47,19 +44,13 @@ async fn prepare_remints_and_matches_go_refresh() {
         "a usable key and no refresh interval: nothing to prepare (RefreshLead nil)"
     );
     let patch = exec.prepare(&credential, &cfg()).await.unwrap();
-    let r = Run {
-        usage: Default::default(),
-        captured: mock.captured(),
-        url: mock.url,
-        fx,
-        origin,
-        credential,
-        body: None,
-        chunks: Vec::new(),
-        error: None,
-    };
-    assert_upstream(&r, "refresh-direct");
-    assert_metadata_after(&r, "refresh-direct", &patch);
+    let fx = replace_origin(&fx, &origin, &mock.url);
+    let (go, rust) = (fx["upstream"].as_array().unwrap(), mock.captured());
+    assert_eq!(rust.len(), go.len(), "upstream request count");
+    for (go, rust) in go.iter().zip(&rust) {
+        assert_same_request("refresh-direct", &Captured::from_fixture(go), rust, &["Host"]);
+    }
+    assert_metadata_after("refresh-direct", &fx, &credential, &patch);
 }
 
 #[test]

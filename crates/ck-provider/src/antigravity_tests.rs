@@ -10,7 +10,6 @@
 
 use std::sync::Arc;
 
-use crate::exec::Caller;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -22,6 +21,8 @@ mod faults;
 mod pool;
 #[path = "antigravity_tests/replay.rs"]
 mod replay;
+use replay::answered;
+
 use crate::gemini::tests::{Captured, Captures, Mock, UsageReports, check_attempt, client_bytes};
 
 fn fixture() -> &'static Value {
@@ -100,11 +101,6 @@ fn request(s: &Value) -> ExecRequest {
         usage: Default::default(),
         request_path: String::new(),
         headers,
-        caller: Caller {
-            principal: "fake-client-key".into(),
-            source: "authorization",
-            provider: String::new(),
-        },
     }
 }
 
@@ -125,12 +121,6 @@ fn normalize(text: &str) -> String {
             (r"srvtoolu_[0-9]+", "srvtoolu_<nano>"),
             // Gemini-to-Responses IDs: `resp_<UnixNano hex>_<n>`, n a process-wide counter.
             (r"resp_[0-9a-f]{16}_[0-9]+", "resp_<nano>_<n>"),
-            // Interactions: `interaction_<UnixNano>` and RFC 3339 wall-clock stamps.
-            (r"interaction_1[0-9]{18}", "interaction_<nano>"),
-            (
-                r#""(created|updated)":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[^"]*""#,
-                r#""$1":"<time>""#,
-            ),
             // Responses function-call IDs: `call_<UnixNano>_<n>`, n a process-wide counter
             // other tests in this binary advance too.
             (r"call_1[0-9]{18}_[0-9]+", "call_<nano>_<n>"),
@@ -228,25 +218,17 @@ async fn redirect_host(
 }
 
 /// The installed registry answering only Antigravity's available models, which carry
-/// native web search, and `gemini-3.1-pro-low`; every other lookup falls through to the
-/// pinned catalog as with no registry installed.
+/// native web search; every other lookup falls through to the pinned catalog as with no
+/// registry installed.
 struct WebSearchModels;
 
 impl crate::registry::Overlay for WebSearchModels {
-    /// Some scenarios were recorded with 6fecc6e's catalog, which listed
-    /// `gemini-3.1-pro-low` for Antigravity; Go v8.0.35 (f62d4d28) drops it. This is its
-    /// definition from that catalog.
-    fn lookup(&self, id: &str, provider: Option<&str>) -> Option<crate::registry::ModelInfo> {
-        if id != "gemini-3.1-pro-low" || provider != Some("antigravity") {
-            return None;
-        }
-        let raw = r#"{"id":"gemini-3.1-pro-low","object":"model","owned_by":"antigravity","type":"antigravity","supports_web_search":true,"display_name":"Gemini 3.1 Pro (Low)","name":"gemini-3.1-pro-low","description":"Gemini 3.1 Pro (Low)","context_length":1048576,"max_completion_tokens":65535,"thinking":{"min":1,"max":65535,"dynamic_allowed":true,"levels":["low","medium","high"]},"supportedInputModalities":["text","image","audio","video"],"supportedOutputModalities":["text"],"native_capabilities":{"web_search":true}}"#;
-        crate::registry::ModelInfo::from_raw(serde_json::from_str(raw).unwrap()).ok()
+    fn lookup(&self, _id: &str, _provider: Option<&str>) -> Option<crate::registry::ModelInfo> {
+        None
     }
 
-    fn model_providers(&self, model: &str) -> Vec<String> {
-        let known = self.lookup(model, Some("antigravity"));
-        known.map(|info| info.kind).into_iter().collect()
+    fn model_providers(&self, _model: &str) -> Vec<String> {
+        Vec::new()
     }
 
     fn available_by_provider(&self, provider: &str) -> Vec<crate::registry::ModelInfo> {
@@ -297,13 +279,13 @@ async fn web_search_grounding_matches_go() {
     });
     let cfg = Config::parse("").unwrap();
     let cred = credential(s, mock.addr());
-    let response = executor.execute(&cred, request(s), &cfg).await.unwrap();
+    let response = executor.execute_reported(&cred, request(s), &cfg).await.unwrap();
     let ResponseBody::Buffered(out) = response.body else {
         panic!("buffered answer")
     };
     assert_eq!(
-        normalize(&String::from_utf8_lossy(&out)),
-        normalize(s["output"].as_str().unwrap()),
+        answered(&String::from_utf8_lossy(&out)),
+        answered(s["output"].as_str().unwrap()),
         "output"
     );
     // The generate request: Go's header map plus what its transport adds.
@@ -378,7 +360,7 @@ async fn credits_lookup_loads_the_hint() {
     let cred = credential(&s, "");
     assert!(credits::hint(&cred.id).is_none());
     let executor = AntigravityExecutor::default();
-    executor.execute(&cred, request(&s), &cfg).await.unwrap();
+    executor.execute_reported(&cred, request(&s), &cfg).await.unwrap();
     let mut hint = None;
     for _ in 0..200 {
         hint = credits::hint(&cred.id);
@@ -417,7 +399,7 @@ async fn credits_lookup_loads_the_hint() {
     assert_eq!(header("content-type"), "application/json");
     assert_eq!(header("user-agent"), "antigravity/1.23.2 windows/amd64");
     // A known hint: no second lookup.
-    executor.execute(&cred, request(&s), &cfg).await.unwrap();
+    executor.execute_reported(&cred, request(&s), &cfg).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     let requests = seen.lock().unwrap().clone();
     let count = |path: &str| requests.iter().filter(|(p, ..)| p == path).count();
@@ -460,7 +442,7 @@ async fn a_refused_request_makes_no_credits_lookup() {
             r#"{"model":"gemini-3-flash","max_tokens":8,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.test/a.png"}}]}]}"#.into(),
         );
         let cred = credential(&s, "");
-        let err = match executor.execute(&cred, request(&s), &cfg).await {
+        let err = match executor.execute_reported(&cred, request(&s), &cfg).await {
             Ok(_) => panic!("{op}: the refused request succeeded"),
             Err(e) => e,
         };
@@ -539,7 +521,10 @@ async fn bound_level_model_keeps_the_thinking_level() {
         source: crate::exec::ResolvedSource::ApiKey,
     });
     let executor = AntigravityExecutor::default();
-    executor.execute(&cred, req, &Config::parse("").unwrap()).await.unwrap();
+    executor
+        .execute_reported(&cred, req, &Config::parse("").unwrap())
+        .await
+        .unwrap();
     let wire = mock.request().unwrap();
     let body = wire.split_once("\r\n\r\n").unwrap().1.as_bytes().to_vec();
     let thinking = gj::get(&body, "request.generationConfig.thinkingConfig");
@@ -577,7 +562,10 @@ requests:
     let req = request(&serde_json::json!({
         "op": "execute", "source": "gemini", "model": "gemini-3.1-pro-preview", "payload": payload,
     }));
-    AntigravityExecutor::default().execute(&cred, req, &cfg).await.unwrap();
+    AntigravityExecutor::default()
+        .execute_reported(&cred, req, &cfg)
+        .await
+        .unwrap();
     let wire = mock.request().unwrap();
     let body = wire.split_once("\r\n\r\n").unwrap().1.as_bytes().to_vec();
     assert_eq!(

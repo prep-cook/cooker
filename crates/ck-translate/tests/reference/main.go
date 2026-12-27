@@ -651,20 +651,12 @@ func main() {
 	if len(os.Args) < 4 {
 		panic("usage: generate REFERENCE_ROOT OUTPUT_DIR client:upstream...")
 	}
-	if os.Args[3] == "sdk" {
-		sdkRegistry(os.Args[1], os.Args[2])
-		return
-	}
 	if os.Args[3] == "helpers" {
 		helperFixtures(filepath.Join(os.Args[2], "..", "go_helpers.json"))
 		return
 	}
 	if os.Args[3] == "apply_patch_responses" {
 		applyPatchResponses(os.Args[2])
-		return
-	}
-	if os.Args[3] == "tool_search" {
-		toolSearchFixtures(os.Args[1], os.Args[2])
 		return
 	}
 	// Pairs are regenerated as their ports land, so each file names the commit it

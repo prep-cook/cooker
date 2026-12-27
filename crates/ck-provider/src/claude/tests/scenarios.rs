@@ -90,8 +90,8 @@ const GO_EXECUTOR: &str = include_str!("../testdata/go_executor.json");
 
 #[tokio::test]
 async fn executor_scenarios_match_go() {
-    // Sequenced through execute(): compat_replay_sequence_matches_go; config keys:
-    // m1_0041_to_m1_0056_config_keys_match_go.
+    // The replay sequence runs in ck-translate (exec_anthropic/replay/go_recordings.rs), the
+    // config keys in m1_0041_to_m1_0056_config_keys_match_go.
     scenarios_match_go(GO_EXECUTOR, "all", |name| {
         !name.starts_with("replay-")
             && !is_config_scenario(name)
@@ -212,14 +212,17 @@ async fn m1_0041_to_m1_0056_config_keys_match_go() {
     scenarios_match_go(GO_EXECUTOR, "config", is_config_scenario).await;
 }
 
-pub(super) async fn scenarios_match_go(fixture: &str, run: &str, selected: fn(&str) -> bool) {
+/// Replays the selected scenarios of an Anthropic client. Another client's request reaches the
+/// executor as an encoded Messages body, which its recording does not hold.
+async fn scenarios_match_go(fixture: &str, run: &str, selected: fn(&str) -> bool) {
     let fixture: Value = serde_json::from_str(fixture).unwrap();
     let root = std::env::temp_dir().join(format!("cooker-claude-go-{run}-{}", std::process::id()));
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
     let prompt_id = regex::Regex::new(r"cc_prompt_id=[0-9a-f-]{36};").unwrap();
     for scenario in fixture["scenarios"].as_array().unwrap() {
         let name = scenario["name"].as_str().unwrap();
-        if !selected(name) {
+        let foreign = scenario["source"].as_str().is_some_and(|source| source != "claude");
+        if foreign || !selected(name) {
             continue;
         }
         check_scenario(&executor, &root.join(name), run, name, scenario, &prompt_id).await;
@@ -236,31 +239,24 @@ async fn check_scenario(
     prompt_id: &regex::Regex,
 ) {
     let (cfg, credential) = scenario_credential(dir, run, name, scenario);
-    let mut req = scenario_request(scenario);
-    let count = matches!(req.operation, Operation::CountTokens);
-    let source = req.source_format;
-    let stream = req.stream;
-    let mut ctx = Ctx::new(
-        executor,
-        &credential,
-        (
-            req.model.as_str(),
-            req.resolved_model.as_ref(),
-            req.execution_session.as_deref(),
-        ),
-        &cfg,
-        Default::default(),
-    );
+    let req = scenario_request(scenario);
+    let mut ctx = req.ctx(executor, &credential, &cfg);
     ctx.today = scenario["date"].as_str().unwrap().into();
-    if let (true, true, Some(output)) = (count, scenario["upstream"].is_null(), scenario["output"].as_array()) {
+    if req.count && scenario["upstream"].is_null() && scenario["output"].is_array() {
         // Counted locally by Go without an upstream request: no local tokenizer, so the
         // destination without a token-counting endpoint refuses (Go's count in `output`).
-        let _ = output;
-        let error = executor.count_tokens(ctx, req, false).await.err().expect("a refusal");
+        assert!(!ctx.first_party, "{name}: Anthropic's origin counts upstream");
+        let counted = answer(executor, &credential, &cfg, &req, Delegation::default()).await;
+        let error = counted.err().expect("a refusal");
         assert!(crate::pipeline::refused_local_count(&error), "{name}: count");
         return;
     }
-    let prepared = prepare_scenario(&mut ctx, &mut req, count, source, stream).await;
+    let prepared = if req.count {
+        ctx.prepare_count(&req.input(), &req.body, &req.body).await
+    } else {
+        ctx.prepare_messages(&req.input(), &req.body, &req.body, req.stream)
+            .await
+    };
     if scenario["upstream"].as_array().is_none_or(Vec::is_empty) {
         // Go failed before sending (thinking validation and the like).
         let error = prepared
@@ -276,9 +272,9 @@ async fn check_scenario(
     }
     let prepared = prepared.unwrap_or_else(|e| panic!("{name}: {e}"));
     let upstream = &scenario["upstream"][0];
-    assert_scenario_body(name, scenario, upstream, &prepared, source, prompt_id);
-    assert_scenario_headers(name, upstream, &prepared, &ctx, &req, count);
-    assert_scenario_reply(name, scenario, upstream, &ctx, prepared, Mode { count, stream, source }).await;
+    assert_scenario_body(name, scenario, upstream, &prepared, prompt_id);
+    assert_scenario_headers(name, upstream, &prepared, &ctx, &req);
+    assert_scenario_reply(name, scenario, &ctx, prepared, &req).await;
 }
 
 fn scenario_credential(dir: &Path, run: &str, name: &str, scenario: &Value) -> (Config, Credential) {
@@ -303,111 +299,23 @@ fn scenario_credential(dir: &Path, run: &str, name: &str, scenario: &Value) -> (
     (cfg, credential)
 }
 
-fn scenario_request(scenario: &Value) -> ExecRequest {
-    let body = Bytes::from(scenario["body"].as_str().unwrap().to_owned());
-    let source = match scenario["source"].as_str() {
-        Some("openai") => Format::OpenAI,
-        Some("openai-response") => Format::OpenAIResponse,
-        _ => Format::Claude,
-    };
-    let headers: http::HeaderMap = scenario["headers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|h| {
-            (
-                h[0].as_str().unwrap().parse().unwrap(),
-                h[1].as_str().unwrap().parse().unwrap(),
-            )
-        })
-        .collect();
-    let count = scenario["count"].as_bool().unwrap();
-    let stream = scenario["stream"].as_bool().unwrap();
-    let req = ExecRequest {
-        operation: if count {
-            Operation::CountTokens
-        } else {
-            Operation::Generate
-        },
-        source_format: source,
-        response_format: source,
-        requested_model: scenario["requested_model"]
-            .as_str()
-            .or(scenario["model"].as_str())
-            .unwrap()
-            .into(),
-        model: scenario["model"].as_str().unwrap().into(),
-        original_body: body.clone(),
-        body,
-        stream,
-        alt: None,
-        session: None,
+fn scenario_request(scenario: &Value) -> ClientRequest {
+    let model = scenario["model"].as_str().unwrap();
+    ClientRequest {
+        count: scenario["count"].as_bool().unwrap(),
+        requested_model: scenario["requested_model"].as_str().unwrap_or(model).into(),
+        model: model.into(),
+        stream: scenario["stream"].as_bool().unwrap(),
         execution_session: scenario["execution_session"].as_str().map(str::to_owned),
-        derived_session: None,
         resolved_model: resolved(scenario),
-        usage: Default::default(),
-        request_path: String::new(),
-        headers,
-        caller: Caller {
-            principal: scenario["client_key"].as_str().unwrap().into(),
-            source: "authorization",
-            provider: String::new(),
-        },
-    };
-    enrich(req)
-}
-
-async fn prepare_scenario(
-    ctx: &mut Ctx<'_>,
-    req: &mut ExecRequest,
-    count: bool,
-    source: Format,
-    stream: bool,
-) -> Result<Prepared, ExecError> {
-    // The stages below run inside generate() and count_tokens(), which drop
-    // tool_search first; count_tokens() itself is driven above and in go_unit.
-    ctx.tool_search_fallback(req);
-    let translated = translate::request(req, ctx.codex, &ctx.base_model, ctx.is_compat, ctx.tool_search()).unwrap();
-    if count {
-        let baseline = translate::count_original(
-            req,
-            &translated,
-            ctx.codex,
-            &ctx.base_model,
-            ctx.is_compat,
-            ctx.tool_search(),
-        )
-        .unwrap();
-        ctx.prepare_count(&Input::of(req), &translated, &baseline).await
-    } else {
-        // generate(): translated clients always stream upstream.
-        let original = translate::original(
-            req,
-            &translated,
-            ctx.codex,
-            &ctx.base_model,
-            ctx.is_compat,
-            ctx.tool_search(),
-        )
-        .unwrap();
-        ctx.prepare_messages(
-            &Input::of(req),
-            &translated,
-            &original,
-            stream || source != Format::Claude,
-        )
-        .await
+        headers: recorded_headers(&scenario["headers"]),
+        principal: scenario["client_key"].as_str().unwrap().into(),
+        ..ClientRequest::new(scenario["body"].as_str().unwrap().to_owned())
     }
+    .enriched()
 }
 
-fn assert_scenario_body(
-    name: &str,
-    scenario: &Value,
-    upstream: &Value,
-    prepared: &Prepared,
-    source: Format,
-    prompt_id: &regex::Regex,
-) {
+fn assert_scenario_body(name: &str, scenario: &Value, upstream: &Value, prepared: &Prepared, prompt_id: &regex::Regex) {
     // With execution metadata a new turn takes the continuity store's fresh random
     // prompt ID (uuid.NewString in Go) instead of the deterministic fingerprint one.
     let random_prompt = |text: &str| {
@@ -417,11 +325,7 @@ fn assert_scenario_body(
             text.to_owned()
         }
     };
-    let mut go_body = super::go_exec::without_guessed_max_tokens(
-        source,
-        scenario["body"].as_str().unwrap().as_bytes(),
-        upstream["body"].as_str().unwrap(),
-    );
+    let mut go_body = upstream["body"].as_str().unwrap().to_owned();
     if RELOCATES_API_KEY_SYSTEM.contains(&name) {
         let relocated = with_relocated_system(&go_body);
         assert_ne!(relocated, go_body, "{name}: Go kept no caller system text top-level");
@@ -445,14 +349,7 @@ fn assert_scenario_body(
     );
 }
 
-fn assert_scenario_headers(
-    name: &str,
-    upstream: &Value,
-    prepared: &Prepared,
-    ctx: &Ctx<'_>,
-    req: &ExecRequest,
-    count: bool,
-) {
+fn assert_scenario_headers(name: &str, upstream: &Value, prepared: &Prepared, ctx: &Ctx<'_>, req: &ClientRequest) {
     let mut ours: Vec<(String, String)> = prepared.headers.clone();
     ours.sort_by(|a, b| a.0.cmp(&b.0));
     let theirs: Vec<(String, String)> = upstream["headers"]
@@ -464,7 +361,7 @@ fn assert_scenario_headers(
     let names = |h: &[(String, String)]| h.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
     assert_eq!(names(&ours), names(&theirs), "{name}: header names and casing");
     for ((k, a), (_, b)) in ours.iter().zip(&theirs) {
-        if k.eq_ignore_ascii_case("user-agent") && api_key_identity(ctx, req, count) {
+        if k.eq_ignore_ascii_case("user-agent") && api_key_identity(ctx, req) {
             assert_eq!(a, "cooker", "{name}: API-key identity");
             continue;
         }
@@ -488,30 +385,12 @@ fn assert_scenario_headers(
     }
 }
 
-/// The request shape a scenario was recorded with.
-struct Mode {
-    count: bool,
-    stream: bool,
-    source: Format,
-}
-
-async fn assert_scenario_reply(
-    name: &str,
-    scenario: &Value,
-    upstream: &Value,
-    ctx: &Ctx<'_>,
-    prepared: Prepared,
-    mode: Mode,
-) {
-    let reply = upstream["reply"].as_str().unwrap();
+async fn assert_scenario_reply(name: &str, scenario: &Value, ctx: &Ctx<'_>, prepared: Prepared, req: &ClientRequest) {
+    let reply = scenario["upstream"][0]["reply"].as_str().unwrap();
     let output: Vec<String> = scenario["output"]
         .as_array()
         .map(|o| o.iter().map(|v| v.as_str().unwrap().to_owned()).collect())
         .unwrap_or_default();
-    if mode.source != Format::Claude {
-        // Translated clients: only the upstream request is compared here.
-        return;
-    }
     let finished = finish_reply(scenario, ctx, &prepared).await;
     if let Some(info) = scenario["error_info"].as_object() {
         let error = finished
@@ -528,8 +407,8 @@ async fn assert_scenario_reply(
         else {
             panic!("{name}: Rust failed where Go succeeded");
         };
-        let decoded = collect(raw).await.unwrap();
-        assert_eq!(decoded, output[0].as_bytes(), "{name}: decoded body");
+        let decoded: Vec<Bytes> = raw.map(Result::unwrap).collect().await;
+        assert_eq!(decoded.concat(), output[0].as_bytes(), "{name}: decoded body");
         return;
     }
     let request_id = scenario["reply"]["headers"]
@@ -537,9 +416,9 @@ async fn assert_scenario_reply(
         .and_then(|h| h.iter().find(|kv| kv[0] == "Request-Id"))
         .map(|kv| kv[1].as_str().unwrap().to_owned())
         .unwrap_or_default();
-    if mode.count {
+    if req.count {
         assert_eq!(output, [reply], "{name}: count passthrough");
-    } else if mode.stream {
+    } else if req.stream {
         let raw = futures_util::stream::iter([Ok(Bytes::from(reply.to_owned()))]).boxed();
         let mut prepared = prepared;
         let completion = ctx.completion(&mut prepared);
@@ -547,7 +426,6 @@ async fn assert_scenario_reply(
             raw,
             prepared.reverse.clone(),
             Box::new(move |id| completion.complete(&id, &request_id)),
-            Default::default(),
             Default::default(),
         )
         .map(|e| String::from_utf8(e.unwrap().to_vec()).unwrap())

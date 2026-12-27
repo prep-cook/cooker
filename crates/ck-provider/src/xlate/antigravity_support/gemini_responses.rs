@@ -1,5 +1,4 @@
-//! The items of `gemini_responses` the Antigravity pairs reach (owner ruling 68-70: Antigravity keeps
-//! its pair conversions as adapter internals).
+//! Steps of the Responses to Gemini request conversion the Antigravity translators use.
 
 use crate::codec::responses::request::PROVEN;
 use crate::json::{self as gj, Kind, Res};

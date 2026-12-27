@@ -85,10 +85,8 @@ fn pure_functions_match_go_vectors() {
                 .map_err(|e| String::from_utf8_lossy(&e.body).into_owned()),
             "temperature" => continue, // Superseded by the K5 wire regression.
             "responses_input" => Ok(text(normalize_responses_input(bytes.to_vec()))),
-            "thinking" => continue, // Kimi dialects are covered by the execution contract tests.
-            "restore_model" => Ok(text(
-                restore_response_model(bytes, v["model"].as_str().unwrap()).to_vec(),
-            )),
+            // Kimi dialects and the model a client sees are covered by the execution contract tests.
+            "thinking" | "restore_model" => continue,
             "sjson_delete" => Ok(text(gj::try_delete(bytes, path()).unwrap_or_else(|_| bytes.to_vec()))),
             "sjson_set_str" => gj::try_set_str(bytes, path(), value()).map(text),
             "sjson_set_raw" => gj::try_set_raw(bytes, path(), value()).map(text),

@@ -41,6 +41,20 @@ async fn upstream_refusals_fail_the_attempt_before_commitment() {
     }
 }
 
+/// A refusal whose body is cut is a transport failure: half a quota message must not cool the
+/// whole credential.
+#[tokio::test]
+async fn a_cut_refusal_is_not_classified_by_status() {
+    let quota = r#"{"error":{"message":"subscription quota exhausted","resets_at":4102444800}}"#;
+    let upstream = StreamUpstream::start([Reply::status(429, "application/json", quota).short_by(100)]).await;
+    let (streams, exchange) = (Streams::new(), exchange(&upstream));
+    let (started, _id, _request) = run(&streams, &exchange, "chat", Operation::Generate, CHAT, 64).await;
+    let error = started.err().expect("the attempt fails");
+    assert_ne!(error.status, 429);
+    assert_eq!(error.scope, FailureScope::Transport);
+    assert_eq!(error.retry_after, None);
+}
+
 /// A failure event after the upstream answered ends the stream with one `error` after the text
 /// already published, with Meta's status (`error.code` when it is an HTTP status, else 502),
 /// scope and reset time, all read from one error object: `response.error` in
@@ -242,15 +256,6 @@ impl Observed {
 }
 
 impl UsageObserver for Observed {
-    fn response_body(&self, _: Format, _: &[u8]) {
-        self.push("response_body".into());
-    }
-    fn response_line(&self, _: Format, _: &[u8]) {
-        self.push("response_line".into());
-    }
-    fn response_usage_line(&self, _: Format, _: &[u8]) {
-        self.push("response_usage_line".into());
-    }
     fn response_model(&self, _: &str) {
         self.push("response_model".into());
     }
@@ -279,11 +284,11 @@ impl CaptureObserver for Observed {
     }
 }
 
-/// Request-side facts and the captured exchange reach the usage sink, never a
-/// `response_*` call. As on the old path, a streaming client's first byte is only the round
+/// Request-side facts and the captured exchange reach the usage sink, never the response
+/// model, which the canonical stream carries. A streaming client's first byte is only the round
 /// trip's packet, and a buffered client's is its first byte.
 #[tokio::test]
-async fn request_side_facts_reach_the_usage_sink_and_response_usage_does_not() {
+async fn request_side_facts_reach_the_usage_sink_and_the_response_model_does_not() {
     let buffered = br#"{"model":"client-model","input":"hi"}"#;
     for (body, first) in [(RESPONSES, "token_event false"), (&buffered[..], "first_byte")] {
         let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
@@ -304,7 +309,7 @@ async fn request_side_facts_reach_the_usage_sink_and_response_usage_does_not() {
         ] {
             assert!(calls.contains(&call), "{call} missing from {calls:?}");
         }
-        assert!(!calls.iter().any(|c| c.starts_with("response_")), "{calls:?}");
+        assert!(!calls.contains(&"response_model".to_owned()), "{calls:?}");
     }
 }
 

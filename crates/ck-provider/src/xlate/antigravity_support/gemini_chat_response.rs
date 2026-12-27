@@ -1,5 +1,4 @@
-//! The items of `gemini_chat_response` the Antigravity pairs reach (owner ruling 68-70: Antigravity keeps
-//! its pair conversions as adapter internals).
+//! Steps of the Gemini to Chat response conversion the Antigravity translators use.
 
 use crate::json::{self as gj, Res};
 use crate::xlate::{

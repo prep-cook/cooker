@@ -1,5 +1,5 @@
-//! Helpers for the Kimi executor tests: the Go fixtures of the old path, the client fence for
-//! each protocol, the pipeline run against a local upstream, and client egress.
+//! Helpers for the Kimi executor tests: the Go fixtures, the client fence for each protocol,
+//! the pipeline run against a local upstream, and client egress.
 
 use ck_config::Config;
 use ck_provider::codec::event::Direction;
@@ -317,7 +317,7 @@ const MASKED: [&str; 5] = [
     "user-agent",
 ];
 
-/// Asserts the request Go's old path sent: target, header names and values in order (the
+/// Asserts the request Go sent: target, header names and values in order (the
 /// masked ones by name only), and a JSON-equal body.
 pub fn assert_same_request(name: &str, go: &Value, ours: &Captured) {
     assert_eq!(ours.method, go["method"].as_str().unwrap(), "{name}: method");
@@ -346,53 +346,4 @@ pub fn assert_same_request(name: &str, go: &Value, ours: &Captured) {
     let go_body: Value = serde_json::from_str(go["body"].as_str().unwrap()).unwrap();
     let body: Value = serde_json::from_slice(&ours.body).unwrap();
     assert_eq!(body, go_body, "{name}: body");
-}
-
-/// The request the old path sends for `body` from a `source` client on `exchange`'s
-/// credential, config and model, at `upstream`.
-pub async fn old_upload(upstream: &StreamUpstream, exchange: &Exchange, source: &str, body: &[u8]) -> Captured {
-    old_upload_resolved(upstream, exchange, source, body, None).await
-}
-
-/// [`old_upload`] with the registry facts the server attaches to an attempt.
-pub async fn old_upload_resolved(
-    upstream: &StreamUpstream,
-    exchange: &Exchange,
-    source: &str,
-    body: &[u8],
-    resolved_model: Option<ck_provider::exec::ResolvedModel>,
-) -> Captured {
-    let format = ck_provider::format::Format::parse(source).unwrap();
-    let body = bytes::Bytes::copy_from_slice(body);
-    let stream = serde_json::from_slice::<Value>(&body).unwrap()["stream"] == Value::Bool(true);
-    let request = ck_provider::exec::ExecRequest {
-        operation: ck_provider::exec::Operation::Generate,
-        source_format: format,
-        response_format: format,
-        requested_model: exchange.model.clone(),
-        model: exchange.model.clone(),
-        original_body: body.clone(),
-        body,
-        stream,
-        alt: None,
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        request_path: String::new(),
-        headers: exchange.headers.clone(),
-        caller: exchange.caller.clone(),
-        resolved_model,
-        usage: Default::default(),
-    };
-    let claude = ck_provider::claude::ClaudeExecutor::new("http://127.0.0.1:1").unwrap();
-    let executor = KimiExecutor::with_client(ck_provider::proxy::default_client());
-    let before = upstream.captured().len();
-    let response = executor
-        .execute(&claude, &exchange.credential, request, &exchange.cfg)
-        .await
-        .unwrap();
-    if let ck_provider::exec::ResponseBody::Stream(mut stream) = response.body {
-        while futures_util::StreamExt::next(&mut stream).await.is_some() {}
-    }
-    upstream.captured().remove(before)
 }

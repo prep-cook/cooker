@@ -15,7 +15,6 @@ async fn request_logs_record_lines_then_the_ending_error() {
             body,
             reverse,
             Box::new(|_| {}),
-            Default::default(),
             crate::exec::CaptureSink::new(captured.clone()),
         )
         .collect()
@@ -53,39 +52,15 @@ async fn request_logs_record_lines_then_the_ending_error() {
 }
 
 #[tokio::test]
-async fn translated_streams_end_on_the_message_stop_line() {
-    // Go's translated loop breaks right after the message_stop data line; the
-    // native loop waits for the event's blank line. The upstream stays open.
+async fn a_stop_line_waits_for_its_blank_line() {
     let input = b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n";
-    let open = || {
-        futures_util::stream::iter([Ok(Bytes::from_static(input))])
-            .chain(futures_util::stream::pending())
-            .boxed()
-    };
-    let out: Vec<_> = relay_translated(
-        open(),
-        Arc::default(),
-        Box::new(|_| {}),
-        Default::default(),
-        Default::default(),
-    )
-    .map(Result::unwrap)
-    .collect()
-    .await;
-    assert_eq!(
-        out[1],
-        Bytes::from_static(b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n")
-    );
-    let mut native = relay(
-        open(),
-        Arc::default(),
-        Box::new(|_| {}),
-        Default::default(),
-        Default::default(),
-    );
+    let open = futures_util::stream::iter([Ok(Bytes::from_static(input))])
+        .chain(futures_util::stream::pending())
+        .boxed();
+    let mut native = relay(open, Arc::default(), Box::new(|_| {}), Default::default());
     assert!(native.next().await.is_some());
     let waited = tokio::time::timeout(std::time::Duration::from_millis(50), native.next()).await;
-    assert!(waited.is_err(), "native output waits for the blank line");
+    assert!(waited.is_err(), "the event ends at its blank line");
 }
 
 #[tokio::test]
@@ -100,7 +75,6 @@ async fn crlf_terminal_and_truncation_follow_go() {
         body,
         Arc::default(),
         Box::new(move |id| *seen.lock().unwrap() = Some(id)),
-        Default::default(),
         Default::default(),
     )
     .map(Result::unwrap)
@@ -120,50 +94,26 @@ async fn crlf_terminal_and_truncation_follow_go() {
 
 /// A read error drops the line and the event it cut, `message_stop` included, and ends
 /// the body with `unexpected EOF`; only a relay that already finished ignores it.
-/// Rows: bytes before the error, translated relay, events relayed, error reported.
+/// Rows: bytes before the error, events relayed, error reported.
 #[tokio::test]
 async fn a_read_error_drops_the_unterminated_line_and_event() {
     const DELTA: &[u8] = b"event: content_block_delta\ndata: {}\n\n";
-    type Row = (&'static [u8], bool, &'static [&'static [u8]], bool);
-    let rows: [Row; 6] = [
+    type Row = (&'static [u8], &'static [&'static [u8]], bool);
+    let rows: [Row; 4] = [
         (
             b"event: content_block_delta\ndata: {}\n\nevent: x\ndata: {",
-            false,
             &[DELTA],
             true,
         ),
-        (
-            b"event: message_stop\ndata: {\"type\":\"message_stop\"}",
-            false,
-            &[],
-            true,
-        ),
-        (
-            b"event: message_stop\ndata: {\"type\":\"message_stop\"}",
-            true,
-            &[],
-            true,
-        ),
-        (
-            b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n",
-            false,
-            &[],
-            true,
-        ),
-        (
-            b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n",
-            true,
-            &[b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n"],
-            false,
-        ),
+        (b"event: message_stop\ndata: {\"type\":\"message_stop\"}", &[], true),
+        (b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n", &[], true),
         (
             b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
-            false,
             &[b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"],
             false,
         ),
     ];
-    for (input, translated, want, failed) in rows {
+    for (input, want, failed) in rows {
         let body = chunks(vec![
             Ok(input),
             Err(ExecError::local(
@@ -175,29 +125,25 @@ async fn a_read_error_drops_the_unterminated_line_and_event() {
         let completed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let seen = completed.clone();
         let done: OnComplete = Box::new(move |_| seen.store(true, std::sync::atomic::Ordering::Relaxed));
-        let relayed = match translated {
-            true => relay_translated(body, Arc::default(), done, None, Default::default()),
-            false => relay(body, Arc::default(), done, None, Default::default()),
-        };
-        let out: Vec<_> = relayed.collect().await;
+        let out: Vec<_> = relay(body, Arc::default(), done, Default::default()).collect().await;
         let row = String::from_utf8_lossy(input);
         let events: Vec<&[u8]> = out.iter().filter_map(|r| r.as_ref().ok()).map(|b| b.as_ref()).collect();
-        assert_eq!(events, want, "{row:?} translated={translated}");
+        assert_eq!(events, want, "{row:?}");
         let errors: Vec<&[u8]> = out
             .iter()
             .filter_map(|r| r.as_ref().err())
             .map(|e| e.body.as_ref())
             .collect();
         let want_errors: &[&[u8]] = if failed { &[b"unexpected EOF"] } else { &[] };
-        assert_eq!(errors, want_errors, "{row:?} translated={translated}");
+        assert_eq!(errors, want_errors, "{row:?}");
         let finished = completed.load(std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(finished, !failed, "{row:?} translated={translated}: completion");
+        assert_eq!(finished, !failed, "{row:?}: completion");
     }
 }
 
 #[tokio::test]
-async fn every_upstream_line_is_reported_before_alias_restore() {
-    let usage = std::sync::Arc::new(crate::claude::tests::Usage::default());
+async fn every_upstream_line_is_logged_before_alias_restore() {
+    let captured = std::sync::Arc::new(crate::claude::tests::Captured::default());
     let mut reverse = Reverse::new();
     reverse.insert("mcp__poem_real__leisure_fixture_lookup".into(), "fixture_lookup".into());
     let body = chunks(vec![
@@ -208,25 +154,24 @@ async fn every_upstream_line_is_reported_before_alias_restore() {
         body,
         Arc::new(reverse),
         Box::new(|_| {}),
-        Some(crate::exec::UsageSink::new(usage.clone())),
-        Default::default(),
+        crate::exec::CaptureSink::new(captured.clone()),
     )
     .map(Result::unwrap)
     .collect()
     .await;
     assert!(String::from_utf8_lossy(&out[0]).contains("\"name\":\"fixture_lookup\""));
-    let lines: Vec<String> = usage.0.lock().unwrap().iter().map(|(_, _, l)| l.clone()).collect();
+    let lines = captured.0.lock().unwrap().clone();
     // Scanner lines (CR dropped), the alias as upstream sent it, up to the terminal
     // event's blank line where the relay stops reading.
     assert_eq!(
         lines,
         [
-            "event: content_block_start",
-            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"mcp__poem_real__leisure_fixture_lookup\",\"input\":{}}}",
-            "",
-            "event: message_stop",
-            "data: {\"type\":\"message_stop\"}",
-            "",
+            "chunk event: content_block_start\n",
+            "chunk data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"mcp__poem_real__leisure_fixture_lookup\",\"input\":{}}}\n",
+            "chunk \n",
+            "chunk event: message_stop\n",
+            "chunk data: {\"type\":\"message_stop\"}\n",
+            "chunk \n",
         ]
     );
 }
@@ -243,7 +188,6 @@ async fn chunk_cuts_change_nothing_and_an_invalid_stop_completes_nothing() {
             chunks(BODY.chunks(step).map(Ok).collect()),
             Arc::default(),
             Box::new(move |id| *seen.lock().unwrap() = Some(id)),
-            Default::default(),
             Default::default(),
         )
         .map(Result::unwrap)
@@ -274,9 +218,7 @@ fn a_large_event_takes_its_buffers_with_it() {
         message_id: String::new(),
         completed: false,
         finished: false,
-        eager_terminal: false,
         done: None,
-        usage: None,
         capture: Default::default(),
     };
     let large = format!("data: {}\n\n", "x".repeat(2 * KEPT_BUFFER));

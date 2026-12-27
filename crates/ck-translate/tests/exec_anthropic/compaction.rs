@@ -1,6 +1,6 @@
-//! Anthropic native compaction on the contract path (owner ruling):
-//! a compact is one buffered Messages call with the compaction beta, its signed block is
-//! published unchanged, a later request replays it first, and no other destination takes it.
+//! Anthropic native compaction: a compact is one buffered Messages call with the compaction
+//! beta, its signed block is published unchanged, a later request replays it
+//! first, and no other destination takes it.
 
 use super::replay::ReplayKey;
 use super::*;
@@ -149,7 +149,7 @@ struct Row {
 }
 
 /// Compact, then replay on the same credential: an API key, and one thinking replay serves,
-/// whose compaction and continuation both take the contract path. The rolling cache marker
+/// which leaves the compaction and its continuation alone. The rolling cache marker
 /// never lands inside the signed block, even when the block ends the conversation, and the
 /// compaction beta goes with the block however its type is spelled.
 #[tokio::test]

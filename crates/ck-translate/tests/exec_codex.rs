@@ -23,6 +23,8 @@ mod failures;
 mod fields;
 #[path = "exec_codex/parity.rs"]
 mod parity;
+#[path = "exec_codex/recorded.rs"]
+mod recorded;
 #[path = "exec_codex/socket.rs"]
 mod socket;
 #[path = "exec_codex/usage.rs"]

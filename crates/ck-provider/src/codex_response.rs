@@ -1,26 +1,21 @@
 //! Codex responses: Go's status and terminal-event error classification
-//! (codex_executor_terminal.go, codex_websockets_errors.go), per-event SSE processing,
-//! bootstrap buffering, and buffered (non-streaming) assembly.
+//! (codex_executor_terminal.go, codex_websockets_errors.go) and the events a held stream
+//! may start with.
 
-use ck_config::gostr::GoStr;
-use std::collections::{BTreeMap, VecDeque};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::exec::{ExecError, ExecStream, FailureScope};
+use crate::exec::{ExecError, FailureScope};
 use crate::rawjson::{self, Kind};
 use bytes::Bytes;
-use futures_util::StreamExt;
 use http::HeaderMap;
 
 use crate::codex_json::{delete, set_raw, set_str};
 
 mod processor;
 mod quota;
-mod transport;
-pub(crate) use processor::{Gate, OutputItems, Processor, SCANNER_MAX_LINE, Step, restore};
+pub(crate) use processor::{SCANNER_MAX_LINE, restore};
 use quota::{POLICY_CODES, after, has, is_account_quota, is_policy_refusal, is_turn_rate_limit};
 pub(crate) use quota::{event_retry_after, is_limit, plan_lacks_model, without_error_headers};
-pub(crate) use transport::{Bootstrap, bootstrap, processed};
 
 pub(crate) const INCOMPLETE_MESSAGE: &str =
     "stream error: stream disconnected before completion: stream closed before response.completed";
@@ -415,29 +410,6 @@ pub(crate) fn terminal_failure(kind: &str, event: &str, model_level_cooling: boo
     Some((error, body))
 }
 
-/// `isCodexOverloadBootstrapFailure`: transient capacity rejections another credential may serve.
-pub(crate) fn is_overload(body: &str) -> bool {
-    if is_capacity(body) {
-        return true;
-    }
-    let kind = lower(&rawjson::get(body, "error.type"));
-    let code = lower(&rawjson::get(body, "error.code"));
-    let mut message = lower(&rawjson::get(body, "error.message"));
-    if message.is_empty() {
-        message = lower(&rawjson::get(body, "message"));
-    }
-    kind == "service_unavailable_error"
-        || code == "server_is_overloaded"
-        || kind == "rate_limit_error"
-        || code == "rate_limit_exceeded"
-        || ((kind == "server_error" || code == "server_error") && message.contains("you can retry your request"))
-}
-
-/// `newCodexBootstrapOverloadErr`: the 503 the upstream refused to put on the wire.
-pub(crate) fn bootstrap_overload(body: &str) -> ExecError {
-    status_error(503, body.as_bytes(), HeaderMap::new(), false)
-}
-
 /// `isCodexBootstrapBufferableEvent`: frames that show the client nothing yet. `kind` is the
 /// payload's `type`.
 pub(crate) fn bufferable(kind: &str, payload: &str) -> bool {
@@ -482,51 +454,6 @@ pub(crate) fn bufferable(kind: &str, payload: &str) -> bool {
     }
 }
 
-/// `EnsureResponsesUsageDetails` for one JSON object payload.
-pub(crate) fn ensure_usage_details(payload: String) -> String {
-    let trimmed = payload.trim();
-    if !trimmed.starts_with('{') || rawjson::get(trimmed, "object").str() == "response.compaction" {
-        return payload;
-    }
-    let mut out = trimmed.to_owned();
-    for path in ["response.usage", "usage"] {
-        let usage = rawjson::get(&out, path);
-        if usage.kind() != Kind::Object {
-            continue;
-        }
-        let (output, input) = (usage.get("output_tokens_details"), usage.get("input_tokens_details"));
-        let output = (
-            output.exists(),
-            output.kind(),
-            output.get("reasoning_tokens").exists() && output.get("reasoning_tokens").kind() != Kind::Null,
-        );
-        let input = (
-            input.exists(),
-            input.kind(),
-            input.get("cached_tokens").exists() && input.get("cached_tokens").kind() != Kind::Null,
-        );
-        out = match output {
-            (false, ..) => set_raw(&out, &format!("{path}.output_tokens_details.reasoning_tokens"), "0"),
-            (true, kind, _) if kind != Kind::Object => set_raw(
-                &out,
-                &format!("{path}.output_tokens_details"),
-                r#"{"reasoning_tokens":0}"#,
-            ),
-            (true, _, false) => set_raw(&out, &format!("{path}.output_tokens_details.reasoning_tokens"), "0"),
-            _ => out,
-        };
-        out = match input {
-            (false, ..) => set_raw(&out, &format!("{path}.input_tokens_details.cached_tokens"), "0"),
-            (true, kind, _) if kind != Kind::Object => {
-                set_raw(&out, &format!("{path}.input_tokens_details"), r#"{"cached_tokens":0}"#)
-            }
-            (true, _, false) => set_raw(&out, &format!("{path}.input_tokens_details.cached_tokens"), "0"),
-            _ => out,
-        };
-    }
-    if out == trimmed { payload } else { out }
-}
-
 /// Go `http.StatusText` (where the `http` crate's reason phrases differ).
 pub(crate) fn go_status_text(status: u16) -> &'static str {
     match status {
@@ -542,50 +469,6 @@ pub(crate) fn go_status_text(status: u16) -> &'static str {
             .and_then(|s| s.canonical_reason())
             .unwrap_or_default(),
     }
-}
-
-/// `EnsureResponsesUsageDetails` over one stream chunk: a JSON object, or SSE `data:`
-/// lines (Go applies it to every chunk sent to an OpenAI Responses client).
-pub(crate) fn ensure_usage_details_chunk(chunk: Bytes) -> Bytes {
-    let text = String::from_utf8_lossy(&chunk);
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return chunk;
-    }
-    if trimmed.starts_with('{') {
-        let out = ensure_usage_details(trimmed.to_owned());
-        return if out == trimmed { chunk } else { Bytes::from(out) };
-    }
-    if !text.contains("data:") {
-        return chunk;
-    }
-    let mut modified = false;
-    let lines: Vec<String> = text
-        .split('\n')
-        .map(|line| {
-            if !line.trim().starts_with("data:") {
-                return line.to_owned();
-            }
-            let prefix = if line.starts_with("data: ") {
-                "data: "
-            } else if line.starts_with("data:") {
-                "data:"
-            } else {
-                return line.to_owned();
-            };
-            let data = line[prefix.len()..].trim();
-            if !data.starts_with('{') {
-                return line.to_owned();
-            }
-            let updated = ensure_usage_details(data.to_owned());
-            if updated == data {
-                return line.to_owned();
-            }
-            modified = true;
-            format!("{prefix}{updated}")
-        })
-        .collect();
-    if modified { Bytes::from(lines.join("\n")) } else { chunk }
 }
 
 #[cfg(test)]

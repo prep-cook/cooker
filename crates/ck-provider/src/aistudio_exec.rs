@@ -1,6 +1,5 @@
-//! AI Studio over the internal stream. The Gemini request
-//! egress encodes the upload; the executor then shapes it as the old route shaped its
-//! translation (the model suffix's thinking, Gemini's default safety settings for a client
+//! AI Studio over the internal stream. The Gemini request egress encodes the upload; the
+//! executor then shapes it (the model suffix's thinking, Gemini's default safety settings for a client
 //! of another protocol, the image aspect ratio, no `session_id`, a leading and, for a
 //! generation, a trailing user turn, upper-case thinking levels, a count without generation
 //! fields), the payload rules last, and relays it to the browser session the credential
@@ -150,7 +149,7 @@ impl Execute for AiStudioExecutor {
         }))
     }
 
-    /// The old route's answer to `/responses/compact`.
+    /// AI Studio has no compaction: the refusal of `/responses/compact`.
     async fn compact(
         &self,
         _attempt: &Attempt<'_>,
@@ -170,9 +169,9 @@ fn upstream_streams(request: &Request<'_>) -> Result<bool, ExecError> {
     }
 }
 
-/// The old route's `translateRequest` after its translation, on the encoded upload: the
-/// suffix's thinking, the upstream model where the body names one, Gemini's default safety
-/// settings for another protocol's client, then the AI Studio cleanup, the payload rules last.
+/// Go's `translateRequest` after its translation, on the encoded upload: the suffix's
+/// thinking, the upstream model where the body names one, Gemini's default safety settings
+/// for another protocol's client, then the AI Studio cleanup, the payload rules last.
 fn shape(
     attempt: &Attempt<'_>,
     request: &Request<'_>,
@@ -188,16 +187,16 @@ fn shape(
         gj::set_str(&mut upload, "model", &call.base_model);
     }
     if source != Format::Gemini {
-        // Cross-format pairs add Gemini defaults only when the caller supplied no policy.
+        // Another protocol's client gets the Gemini defaults only when it supplied no policy.
         upload = payload::attach_default_safety_settings(upload, "safetySettings");
-        // The old pair applied the caller's summary intent before model-aware shaping.
+        // The caller's summary intent goes in before the model-aware shaping below reads it.
         let summary = thinking::extract_translated_summary_config(original, source.as_str(), WIRE_FORMAT);
         upload = thinking::apply_summary_config_for_model(&upload, WIRE_FORMAT, &call.base_model, summary);
     } else {
         upload = payload::normalize_contents(&upload);
     }
     let baseline = call.baseline("", &upload);
-    // As on the old route, apply model-aware thinking and its suffix after translation.
+    // Model-aware thinking and its suffix apply to the encoded upload.
     let body = thinking::apply_thinking_with_source_payload(
         &upload,
         original,

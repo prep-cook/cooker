@@ -20,24 +20,6 @@ const DATA: &[u8] = b"data:";
 /// Go's `codexSSEDiagnosticLines`: data lines one invalid-event warning describes.
 const DIAGNOSTIC_LINES: usize = 8;
 
-/// One delivered line and the physical lines and bytes it was read from (Go's `RawLines`
-/// and `RawBytes`), which the bootstrap budget spends.
-pub(crate) struct Scanned<'a> {
-    pub line: Cow<'a, [u8]>,
-    pub raw_lines: usize,
-    pub raw_bytes: usize,
-}
-
-impl<'a> Scanned<'a> {
-    fn read(line: &'a [u8]) -> Self {
-        Self {
-            line: Cow::Borrowed(line),
-            raw_lines: 1,
-            raw_bytes: line.len(),
-        }
-    }
-}
-
 /// The scanner's state between physical lines.
 pub(crate) struct DataLines {
     max: usize,
@@ -66,30 +48,25 @@ impl DataLines {
         }
     }
 
-    /// Data lines held for an unfinished event, and their bytes.
-    pub(crate) fn holding(&self) -> (usize, usize) {
-        (self.count, self.size)
-    }
-
     /// One physical line, its terminator and a trailing CR removed. Appends the lines it
     /// completes to `out`, in the order Go's `Scan` delivers them.
-    pub(crate) fn push<'a>(&mut self, line: &'a [u8], out: &mut Vec<Scanned<'a>>) {
+    pub(crate) fn push<'a>(&mut self, line: &'a [u8], out: &mut Vec<Cow<'a, [u8]>>) {
         if !line.starts_with(DATA) {
             if line.is_empty() && self.count > 0 {
                 self.release(out);
             }
-            out.push(Scanned::read(line));
+            out.push(Cow::Borrowed(line));
             return;
         }
         if self.count == 0 {
             if !incomplete_json(trim_space(&line[DATA.len()..])) {
-                out.push(Scanned::read(line));
+                out.push(Cow::Borrowed(line));
                 return;
             }
         } else if self.size + line.len() > self.max {
             // Bounded like a single line: stop collecting and deliver this line on its own.
             self.release(out);
-            out.push(Scanned::read(line));
+            out.push(Cow::Borrowed(line));
             return;
         }
         if self.hold(line) {
@@ -98,7 +75,7 @@ impl DataLines {
     }
 
     /// The input ended: an event still being collected is delivered.
-    pub(crate) fn finish(&mut self, out: &mut Vec<Scanned<'_>>) {
+    pub(crate) fn finish(&mut self, out: &mut Vec<Cow<'_, [u8]>>) {
         if self.count > 0 {
             self.release(out);
         }
@@ -119,17 +96,12 @@ impl DataLines {
         self.nesting.feed(value)
     }
 
-    fn release(&mut self, out: &mut Vec<Scanned<'_>>) {
+    fn release(&mut self, out: &mut Vec<Cow<'_, [u8]>>) {
         let held = std::mem::take(&mut self.held);
         let joined = std::mem::take(&mut self.joined);
-        let (lines, raw_bytes) = (self.count, self.size);
+        let lines = self.count;
         (self.count, self.size, self.nesting) = (0, 0, Nesting::default());
-        let line = self.assemble(held, lines, joined);
-        out.push(Scanned {
-            line: Cow::Owned(line),
-            raw_lines: lines,
-            raw_bytes,
-        });
+        out.push(Cow::Owned(self.assemble(held, lines, joined)));
     }
 
     /// Go's `assemble`: the event compacted onto one line when its data is valid JSON,

@@ -23,15 +23,6 @@ impl Observed {
 }
 
 impl UsageObserver for Observed {
-    fn response_body(&self, _format: Format, _body: &[u8]) {
-        self.push("response_body".into());
-    }
-    fn response_line(&self, _format: Format, _line: &[u8]) {
-        self.push("response_line".into());
-    }
-    fn response_usage_line(&self, _format: Format, _line: &[u8]) {
-        self.push("response_usage_line".into());
-    }
     fn response_model(&self, _model: &str) {
         self.push("response_model".into());
     }
@@ -148,6 +139,34 @@ async fn the_openapi_route_reports_its_request_side_facts() {
             "capture chunk".into(),
         ],
     );
+}
+
+/// A base URL refused before sending names neither its password nor its query key in the
+/// failure or its capture.
+#[tokio::test]
+async fn a_refused_base_url_never_prints_its_credentials() {
+    const SECRET: &str = "sk-review-secret";
+    for (base, want) in [
+        (
+            format!("http://user:{SECRET}@127.0.0.1:bad/?api_key={SECRET}"),
+            r#"parse "<redacted url>": invalid port after host"#,
+        ),
+        (
+            format!("ftp://user:{SECRET}@127.0.0.1/?api_key={SECRET}"),
+            r#"Post "ftp://127.0.0.1/?api_key=***": unsupported protocol scheme "ftp""#,
+        ),
+    ] {
+        let streams = Streams::new();
+        let mut exchange = Exchange::new(credential("vertex", &base, KEY), MODEL, "/client");
+        let observed = observed(&mut exchange);
+        let run = run_on(&streams, &exchange, Client::Gemini, Operation::Generate, GEMINI, 64).await;
+        let error = run.started.err().expect("the base URL fails the attempt");
+        assert_eq!(String::from_utf8_lossy(&error.body), want, "{base}");
+        // A request capture carries the URL as sent; the log writer masks it.
+        let calls = observed.calls();
+        let errors = calls.iter().filter(|c| c.starts_with("capture error"));
+        assert!(!errors.clone().any(|c| c.contains(SECRET)), "{calls:?}");
+    }
 }
 
 /// A redirect `Location` may carry credentials; neither the failure nor its capture names it.

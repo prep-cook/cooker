@@ -69,13 +69,7 @@ impl UsageSink {
         Self(Some(observer), CaptureSink::default(), Arc::default())
     }
 
-    /// This attempt's sink reporting to `observer` instead: the capture, the sent mark
-    /// and the noted usage are shared.
-    pub(crate) fn observed_by(&self, observer: Arc<dyn UsageObserver>) -> Self {
-        Self(Some(observer), self.1.clone(), self.2.clone())
-    }
-
-    /// Attach request capture without changing ExecRequest construction sites.
+    /// Attaches request capture.
     pub fn with_capture(mut self, capture: CaptureSink) -> Self {
         self.1 = capture;
         self
@@ -101,40 +95,9 @@ impl UsageSink {
         }
     }
 
-    pub fn response_body(&self, format: Format, body: &[u8]) {
-        if let Some(o) = &self.0 {
-            o.response_body(format, body);
-        }
-    }
-
-    pub fn response_line(&self, format: Format, line: &[u8]) {
-        if let Some(o) = &self.0 {
-            o.response_line(format, line);
-        }
-    }
-
-    /// [`UsageObserver::response_usage_line`].
-    pub fn response_usage_line(&self, format: Format, line: &[u8]) {
-        if let Some(o) = &self.0 {
-            o.response_usage_line(format, line);
-        }
-    }
-
     pub fn request(&self, format: Format, payload: &[u8]) {
         if let Some(o) = &self.0 {
             o.request(format, payload);
-        }
-    }
-
-    pub fn delegated_executor(&self, executor_type: &str, model: &str) {
-        if let Some(o) = &self.0 {
-            o.delegated_executor(executor_type, model);
-        }
-    }
-
-    pub fn publish_failure_with_usage(&self, status: u16, body: &str) {
-        if let Some(o) = &self.0 {
-            o.publish_failure_with_usage(status, body);
         }
     }
 
@@ -153,13 +116,6 @@ impl UsageSink {
     pub fn response_model(&self, model: &str) {
         if let Some(o) = &self.0 {
             o.response_model(model);
-        }
-    }
-
-    /// [`UsageObserver::response_model_line`].
-    pub fn response_model_line(&self, line: &[u8]) {
-        if let Some(o) = &self.0 {
-            o.response_model_line(line);
         }
     }
 
@@ -214,28 +170,9 @@ impl UsageSink {
         }
     }
 
-    pub fn publish(&self) {
-        if let Some(o) = &self.0 {
-            o.publish();
-        }
-    }
-
-    pub fn publish_failure(&self, status: u16, body: &str) {
-        if let Some(o) = &self.0 {
-            o.publish_failure(status, body);
-        }
-    }
-
     pub fn usage_required(&self) {
         if let Some(o) = &self.0 {
             o.usage_required();
-        }
-    }
-
-    /// See [`UsageObserver::discard`].
-    pub fn discard(&self) {
-        if let Some(o) = &self.0 {
-            o.discard();
         }
     }
 

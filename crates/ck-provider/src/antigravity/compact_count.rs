@@ -10,7 +10,6 @@ impl AntigravityExecutor {
         credential: &Credential,
         req: ExecRequest,
         cfg: &Config,
-        reported_usage: bool,
     ) -> Result<ExecResponse, ExecError> {
         let model = parse_suffix(&req.model).model_name;
         let source = if req.body.is_empty() && !req.original_body.is_empty() {
@@ -26,7 +25,7 @@ impl AntigravityExecutor {
         summary.source_format = Format::OpenAIResponse;
         summary.response_format = Format::OpenAIResponse;
         let stream = req.stream;
-        let answer = Box::pin(self.execute_with(credential, summary, cfg, reported_usage)).await?;
+        let answer = Box::pin(self.execute_reported(credential, summary, cfg)).await?;
         let ResponseBody::Buffered(payload) = answer.body else {
             return Err(gemini::bad_gateway());
         };
@@ -143,13 +142,9 @@ impl AntigravityExecutor {
     /// `translate` for a count: a native Gemini fragment keeps its unmatched responses.
     fn translate_count(&self, req: &ExecRequest, cfg: &Config, model: &str) -> Result<Vec<u8>, ExecError> {
         if req.source_format != Format::Gemini {
-            return self.translate(req, cfg, model, false);
+            return self.translate(req, cfg, model);
         }
-        let ctx = crate::xlate::RequestCtx {
-            model,
-            stream: false,
-            tool_search: false,
-        };
+        let ctx = crate::xlate::RequestCtx { model };
         gemini::deep_stack(&req.body, || crate::xlate::translate_antigravity_count(&ctx, &req.body))
             .map_err(|e| gemini::status_err(400, e.to_string()))
     }

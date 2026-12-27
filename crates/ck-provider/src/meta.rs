@@ -1,46 +1,26 @@
 //! Meta Muse executor (internal/runtime/executor/meta_executor*.go).
 //!
-//! Every client format is translated to Meta Responses and sent, always streaming, to
-//! `{base}/responses`. Non-streaming clients get the completed response collected from
-//! that SSE stream. A credential holds either a minted API key or only the DCA token
+//! Credentials, headers and failure rules of `{base}/responses`, which `meta_exec` calls.
+//! A credential holds either a minted API key or only the DCA token
 //! (`dca:...`) a key is minted from: by [`MetaExecutor::prepare`] (persisted), or inline
 //! for one request as Go's ensureAuth does when preparation did not run.
-//!
-//! Request translation uses Meta policy; response translation keeps the registered Codex
-//! pairs. The apply_patch bridge runs around the Responses wire: a client's
-//! custom `apply_patch` tool goes upstream as a JSON function and its calls come back as
-//! the custom tool.
 
 use ck_config::gostr::GoStr;
-use std::collections::VecDeque;
 use std::time::Duration;
 
 use crate::credential::{Credential, MetadataPatch, Source};
-use crate::exec::{ExecError, ExecRequest, ExecResponse, ExecStream, FailureScope, Operation, ResponseBody};
-use crate::format::Format;
+use crate::exec::{ExecError, FailureScope};
 use crate::json::{self as gj, Kind};
-use crate::thinking::{ModelCaps, RequestThinking, apply_request_thinking, parse_suffix};
-use crate::xlate::{Pair, RequestCtx, ResponseCtx, StreamTranslator, apply_patch_responses};
 use bytes::Bytes;
 use ck_config::Config;
-use futures_util::StreamExt;
 use serde_json::Value;
 
-use crate::codex_response::OutputItems;
-use crate::kimi_http::{
-    DeferredUsage, UsageRule, defer_usage, payload_rules, read_all_strict, refresh_due, report_model, rfc3339_local_now,
-};
+use crate::kimi_http::{refresh_due, rfc3339_local_now};
 use crate::meta_auth::{DEFAULT_API_BASE_URL, MetaAuth, MintedKey};
-use crate::meta_codex::go_trim_space;
-use crate::openai_compat_payload::{ensure_responses_usage_details, sanitize_reasoning_encrypted_content};
-use crate::proxy::{GoClients, GoHeaders, MAX_ERROR_BODY, Proxy, default_client, lines, read_all, send};
-use crate::wire_codex_client::normalize_codex_instructions;
+use crate::proxy::{GoClients, GoHeaders, Proxy, default_client};
 #[path = "meta_request.rs"]
 mod request;
-use request::prepare;
 pub(crate) use request::sanitize_web_search_tools;
-#[path = "meta_response.rs"]
-mod response;
 
 /// Provider string served by this executor.
 pub const PROVIDER: &str = "meta";
@@ -174,105 +154,6 @@ impl MetaExecutor {
             .or_insert_with(|| USER_AGENT.into());
         Ok(c)
     }
-
-    pub async fn execute(
-        &self,
-        credential: &Credential,
-        req: ExecRequest,
-        cfg: &Config,
-    ) -> Result<ExecResponse, ExecError> {
-        if req.operation == Operation::CountTokens {
-            return self.count_tokens(credential, req, cfg).await;
-        }
-        if req.alt.as_deref() == Some("responses/compact") {
-            return Err(ExecError::local(
-                501,
-                FailureScope::Request,
-                "/responses/compact not supported",
-            ));
-        }
-        let enriched = self.ensure_auth(credential, cfg).await?;
-        let prepared = prepare(&req, cfg, true)?;
-        req.usage.request(Format::Codex, &prepared.body);
-        let (base, token) = creds(&enriched);
-        if base.trim().is_empty() {
-            return Err(ExecError::local(
-                401,
-                FailureScope::Credential,
-                "meta executor: missing provider baseURL",
-            ));
-        }
-        let url = format!("{}/responses", base.strip_suffix('/').unwrap_or(&base));
-        let client = self.clients.get(&Proxy::effective(&enriched, cfg));
-        let body = Bytes::from(prepared.body);
-        // Go: TrackHTTPClient for Execute; ExecuteStream uses TrackHTTPClientRoundTripOnly,
-        // so its first body byte only records the first-packet fallback.
-        use crate::kimi_http::{capture_chunk, capture_error, capture_metadata, capture_request};
-        let capture = req.capture();
-        let request_headers = headers(credential, &req.headers, req.session.as_deref(), &token);
-        // recordMetaRequest: the enriched credential's account info.
-        let (auth_type, auth_value) = crate::registry::dynamic::account_info(&enriched);
-        capture_request(
-            capture,
-            &enriched,
-            &url,
-            &request_headers,
-            &body,
-            PROVIDER,
-            (auth_type, &auth_value),
-        );
-        req.usage.round_trip_started();
-        let mut upstream = send(&client, &url, request_headers, body.clone(), None)
-            .await
-            .inspect_err(|e| capture_error(capture, e))?;
-        capture_metadata(capture, upstream.status, &upstream.headers);
-        upstream.body = crate::kimi_http::track_first_byte(upstream.body, &req.usage, req.stream);
-        if !(200..300).contains(&upstream.status) {
-            let headers = upstream.headers.clone();
-            // Go returns a failed error-body read as is, never classified by status.
-            let error_body = read_all_strict(upstream.body, MAX_ERROR_BODY)
-                .await
-                .inspect_err(|e| capture_error(capture, e))?;
-            // ponytail: the MAX_ERROR_BODY prefix (proxy.rs ceiling); Go logs the whole body.
-            capture_chunk(capture, &error_body);
-            // Go observes the response model on every non-stream body, errors included.
-            if !req.stream {
-                report_model(&req.usage, Format::Codex, &error_body);
-            }
-            let mut error = upstream_error(upstream.status, &error_body);
-            error.headers = Box::new(headers);
-            return Err(error);
-        }
-        response::finish(&req, &body, upstream, prepared.response, prepared.apply_patch).await
-    }
-
-    /// CountTokens: no local tokenizer: refused like a destination without a token-counting endpoint.
-    async fn count_tokens(
-        &self,
-        _credential: &Credential,
-        _req: ExecRequest,
-        _cfg: &Config,
-    ) -> Result<ExecResponse, ExecError> {
-        Err(crate::pipeline::local_count_refused())
-    }
-}
-
-fn response_ctx<'a>(req: &'a ExecRequest, translated: &'a [u8]) -> ResponseCtx<'a> {
-    ResponseCtx {
-        model: &req.model,
-        original_request: original(req),
-        translated_request: translated,
-        tool_search: false,
-    }
-}
-
-/// `opts.OriginalRequest`, falling back to the request payload when empty.
-fn original(req: &ExecRequest) -> &Bytes {
-    if req.original_body.is_empty() {
-        &req.body
-    } else {
-        &req.original_body
-    }
 }
 
 /// `SetStringIfDifferent`.
@@ -282,15 +163,6 @@ pub(crate) fn set_string_if_different(body: &mut Vec<u8>, path: &str, value: &st
         return;
     }
     gj::set_str(body, path, value);
-}
-
-/// `SetBoolIfDifferent`.
-fn set_bool_if_different(body: &mut Vec<u8>, path: &str, value: bool) {
-    let kind = gj::get(body, path).kind;
-    if (value && kind == Kind::True) || (!value && kind == Kind::False) {
-        return;
-    }
-    gj::set_bool(body, path, value);
 }
 
 /// The upstream request headers; `client` and `session` are the client's request headers

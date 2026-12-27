@@ -227,43 +227,29 @@ fn the_schemas_of_one_request_share_the_work() {
     assert_eq!(gs::for_gemini(small, &mut work), small);
 }
 
+/// The Responses and Claude translators clean the schemas themselves; a Chat client's are
+/// cleaned with the finished request (`antigravity_request`).
 #[test]
 fn the_tools_of_one_translated_request_share_the_work() {
     let costly: Value = serde_json::from_str(&costly_schema()).unwrap();
-    let chat = |name: &str| json!({"type": "function", "function": {"name": name, "parameters": costly}});
     let claude = |name: &str| json!({"name": name, "input_schema": costly});
     let responses = |name: &str| json!({"type": "function", "name": name, "parameters": costly});
     let turn = json!([{"role": "user", "content": "hi"}]);
     let claude = json!({"max_tokens": 10, "messages": turn, "tools": [claude("a"), claude("b")]});
     let cases = [
         (
-            Format::OpenAI,
-            Format::Gemini,
-            json!({"messages": turn, "tools": [chat("a"), chat("b")]}),
-        ),
-        (
             Format::OpenAIResponse,
-            Format::Gemini,
             json!({"input": turn, "tools": [responses("a"), responses("b")]}),
         ),
-        (Format::Claude, Format::Gemini, claude.clone()),
-        (Format::Claude, Format::Antigravity, claude),
+        (Format::Claude, claude),
     ];
-    for (client, upstream, body) in cases {
-        let ctx = RequestCtx {
-            model: "gemini-3-pro",
-            stream: false,
-            tool_search: false,
-        };
-        let out = parsed(&translate_request(client, upstream, &ctx, body.to_string().as_bytes()).unwrap());
-        let root = if upstream == Format::Antigravity {
-            &out["request"]
-        } else {
-            &out
-        };
-        let declarations = &root["tools"][0]["functionDeclarations"];
+    for (client, body) in cases {
+        let ctx = RequestCtx { model: "gemini-3-pro" };
+        let body = translate_request(client, Format::Antigravity, &ctx, body.to_string().as_bytes()).unwrap();
+        let out = parsed(&body);
+        let declarations = &out["request"]["tools"][0]["functionDeclarations"];
         let properties = |i: usize| declarations[i]["parametersJsonSchema"]["properties"].as_object();
-        let route = format!("{} to {}", client.as_str(), upstream.as_str());
+        let route = client.as_str();
         assert_eq!(properties(0).map(|p| p.len()), Some(11_000), "{route}");
         assert!(properties(1).is_none_or(|p| p.len() <= 1), "{route}");
     }

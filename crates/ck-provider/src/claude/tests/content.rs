@@ -16,22 +16,14 @@ async fn prepare_with(
     cfg: &str,
 ) -> Result<Prepared, ExecError> {
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
-    let mut req = client_request(body.into(), Default::default());
+    let req = client_request(body.into());
     let cfg = Config::parse(cfg).unwrap();
-    let mut ctx = Ctx::new(
-        &executor,
-        credential,
-        (&req.model, None, None),
-        &cfg,
-        Default::default(),
-    );
+    let mut ctx = req.ctx(&executor, credential, &cfg);
     ctx.contract = contract;
     if count {
-        req.operation = Operation::CountTokens;
-        ctx.prepare_count(&Input::of(&req), &req.body, &req.original_body).await
+        ctx.prepare_count(&req.input(), &req.body, &req.body).await
     } else {
-        ctx.prepare_messages(&Input::of(&req), &req.body, &req.original_body, false)
-            .await
+        ctx.prepare_messages(&req.input(), &req.body, &req.body, false).await
     }
 }
 
@@ -377,15 +369,9 @@ async fn fallback_billing_matches_before_cleanup() {
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
     let credential = uncloaked_cli_key();
     let body = r#"{"model":"claude-sonnet-4-6","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":""},{"type":"text","text":"aaaaaaaaaaaaaaaaaaaaa"}]}]}"#;
-    let req = client_request(body.into(), Default::default());
+    let req = client_request(body.into());
     let cfg = Config::parse("").unwrap();
-    let ctx = Ctx::new(
-        &executor,
-        &credential,
-        (&req.model, None, None),
-        &cfg,
-        Default::default(),
-    );
+    let ctx = req.ctx(&executor, &credential, &cfg);
     // The old order read the first text before cleanup. Only cch depends on the final bytes.
     let old = ctx.fallback_billing(
         &req.headers,
@@ -395,7 +381,7 @@ async fn fallback_billing_matches_before_cleanup() {
         None,
     );
     let sent = ctx
-        .prepare_messages(&Input::of(&req), &req.body, &req.original_body, false)
+        .prepare_messages(&req.input(), &req.body, &req.body, false)
         .await
         .unwrap();
     assert_eq!(rawjson::get(&sent.body, "messages.0.content").items().len(), 1);
@@ -486,8 +472,8 @@ async fn fallback_billing_preserves_ordered_system_durations() {
 #[tokio::test]
 async fn confirmed_count_preserves_client_bytes() {
     let body = r#"{ "model":"claude-opus-5-5", "thinking":{"type":"adaptive"}, "messages":[{"role":"user","content":"x"},{"role":"assistant","content":[{"type":"redacted_thinking","data":"old"},{"type":"text","text":"y"}]},{"role":"user","content":"z"}] }"#;
-    let mut req = client_request(body.into(), Default::default());
-    req.operation = Operation::CountTokens;
+    let mut req = client_request(body.into());
+    req.count = true;
     for (name, value) in [
         ("user-agent", "claude-cli/2.1.280 (external, cli)"),
         ("x-app", "cli"),
@@ -498,18 +484,9 @@ async fn confirmed_count_preserves_client_bytes() {
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
     let credential = harness_credential();
     let cfg = Config::parse("").unwrap();
-    let ctx = Ctx::new(
-        &executor,
-        &credential,
-        (&req.model, None, None),
-        &cfg,
-        Default::default(),
-    );
+    let ctx = req.ctx(&executor, &credential, &cfg);
     assert!(detect::detect(&req.headers, body, true, &ctx.settings).confirmed);
-    let sent = ctx
-        .prepare_count(&Input::of(&req), &req.body, &req.original_body)
-        .await
-        .unwrap();
+    let sent = ctx.prepare_count(&req.input(), &req.body, &req.body).await.unwrap();
     assert!(!rawjson::get(&sent.body, "thinking.block_binding").exists());
     assert!(sent.body == body);
 }

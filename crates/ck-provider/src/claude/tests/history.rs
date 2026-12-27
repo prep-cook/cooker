@@ -59,17 +59,11 @@ fn a_long_marked_tool_run_records_four_breakpoints() {
     let part = r#"{"type":"tool_use","id":"t","name":"r","input":{},"cache_control":{"type":"ephemeral"}}"#;
     let parts = vec![part; 20_000].join(",");
     let body = format!(r#"{{"model":"claude-opus-5-5","messages":[{{"role":"assistant","content":[{parts}]}}]}}"#);
-    let req = client_request(body.clone(), Default::default());
+    let req = client_request(body.clone());
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
     let credential = harness_credential();
     let cfg = Config::parse("").unwrap();
-    let ctx = Ctx::new(
-        &executor,
-        &credential,
-        (&req.model, None, None),
-        &cfg,
-        Default::default(),
-    );
+    let ctx = req.ctx(&executor, &credential, &cfg);
     let prepared = Prepared {
         body,
         headers: Vec::new(),
@@ -83,7 +77,7 @@ fn a_long_marked_tool_run_records_four_breakpoints() {
         fast: false,
         stream: false,
     };
-    let telemetry = telemetry::collect(&ctx, &Input::of(&req), &prepared).unwrap();
+    let telemetry = telemetry::collect(&ctx, &req.input(), &prepared).unwrap();
     let lookbacks: Vec<usize> = telemetry.breakpoints.iter().map(|b| b.lookback.len()).collect();
     assert_eq!(lookbacks, [0, 1, 2, 3]);
     assert_eq!(telemetry.breakpoints[3].path, "messages.0.content.3");
@@ -110,7 +104,7 @@ async fn rejected_history_retries_once_without_completed_thinking() {
     ]}"#;
     let telemetry = Arc::new(CacheUsage::default());
     let with_usage = |body: String| {
-        let mut request = client_request(body, Default::default());
+        let mut request = client_request(body);
         request.usage = crate::exec::UsageSink::new(telemetry.clone());
         request
     };
@@ -130,8 +124,6 @@ async fn rejected_history_retries_once_without_completed_thinking() {
 #[derive(Default)]
 struct CacheUsage(std::sync::Mutex<Vec<crate::exec::ClaudeCacheTelemetry>>);
 impl crate::exec::UsageObserver for CacheUsage {
-    fn response_body(&self, _: Format, _: &[u8]) {}
-    fn response_line(&self, _: Format, _: &[u8]) {}
     fn request(&self, _: Format, _: &[u8]) {}
 
     fn wants_claude_cache(&self) -> bool {
@@ -243,11 +235,20 @@ fn assert_recovered_history(seen: &HistoryAttempts, telemetry: &CacheUsage) {
     assert_ne!(observations[0].history_prefix.hash, observations[1].history_prefix.hash);
 }
 
+/// The refusal `req` ends with.
+async fn refused(executor: &ClaudeExecutor, credential: &Credential, req: ClientRequest) -> ExecError {
+    let cfg = Config::parse("").unwrap();
+    answer(executor, credential, &cfg, &req, Delegation::default())
+        .await
+        .err()
+        .unwrap()
+}
+
 async fn assert_rejected_recoveries(
     executor: &ClaudeExecutor,
     credential: &Credential,
     body: &str,
-    with_usage: impl Fn(String) -> ExecRequest,
+    with_usage: impl Fn(String) -> ClientRequest,
     seen: &HistoryAttempts,
     telemetry: &CacheUsage,
 ) {
@@ -257,23 +258,11 @@ async fn assert_rejected_recoveries(
             r#""type":"adaptive","block_binding":{"prefix_mismatch_behavior":"error"}"#,
         )
         .replace("first", "reject_always");
-    let error = executor
-        .execute(credential, with_usage(explicit), &Config::parse("").unwrap())
-        .await
-        .err()
-        .unwrap();
+    let error = refused(executor, credential, with_usage(explicit)).await;
     assert_eq!(error.status, 400);
     assert_eq!(seen.lock().unwrap().len(), 3, "explicit error must not retry");
 
-    let error = executor
-        .execute(
-            credential,
-            with_usage(body.replace("first", "reject_always")),
-            &Config::parse("").unwrap(),
-        )
-        .await
-        .err()
-        .unwrap();
+    let error = refused(executor, credential, with_usage(body.replace("first", "reject_always"))).await;
     assert_eq!(error.status, 400);
     assert_eq!(
         seen.lock().unwrap().len(),
@@ -281,15 +270,7 @@ async fn assert_rejected_recoveries(
         "a rejected recovery must not retry again"
     );
 
-    let error = executor
-        .execute(
-            credential,
-            with_usage(body.replace("first", "recover_429")),
-            &Config::parse("").unwrap(),
-        )
-        .await
-        .err()
-        .unwrap();
+    let error = refused(executor, credential, with_usage(body.replace("first", "recover_429"))).await;
     assert_eq!(error.status, 429, "the final error must keep its status");
     assert!(String::from_utf8_lossy(&error.body).contains("second quota"));
     assert_eq!(seen.lock().unwrap().len(), 7, "a 429 recovery must stop");
@@ -312,7 +293,7 @@ async fn assert_retry_exclusions(
     executor: &ClaudeExecutor,
     credential: &Credential,
     body: &str,
-    with_usage: impl Fn(String) -> ExecRequest,
+    with_usage: impl Fn(String) -> ClientRequest,
     seen: &HistoryAttempts,
 ) {
     let explicit_drop = body
@@ -321,11 +302,7 @@ async fn assert_retry_exclusions(
             r#""type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}"#,
         )
         .replace("first", "reject_always");
-    let error = executor
-        .execute(credential, with_usage(explicit_drop), &Config::parse("").unwrap())
-        .await
-        .err()
-        .unwrap();
+    let error = refused(executor, credential, with_usage(explicit_drop)).await;
     assert_eq!(error.status, 400);
     assert_eq!(
         seen.lock().unwrap().len(),
@@ -333,15 +310,12 @@ async fn assert_retry_exclusions(
         "caller-owned drop_block must not be rewritten"
     );
 
-    let error = executor
-        .execute(
-            credential,
-            with_usage(body.replace("first", "reject_invalid")),
-            &Config::parse("").unwrap(),
-        )
-        .await
-        .err()
-        .unwrap();
+    let error = refused(
+        executor,
+        credential,
+        with_usage(body.replace("first", "reject_invalid")),
+    )
+    .await;
     assert_eq!(error.status, 400);
     assert_eq!(
         seen.lock().unwrap().len(),

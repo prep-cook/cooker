@@ -1,5 +1,4 @@
-//! The items of `openai_claude` the Antigravity pairs reach (owner ruling 68-70: Antigravity keeps
-//! its pair conversions as adapter internals).
+//! The Claude token count the Antigravity translators answer with.
 
 /// common.ClaudeInputTokensJSON (Go's ClaudeTokenCount).
 pub(crate) fn claude_input_tokens(count: i64) -> Vec<u8> {

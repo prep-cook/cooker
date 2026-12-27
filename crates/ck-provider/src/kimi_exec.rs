@@ -195,11 +195,11 @@ impl<'r> Shape<'r> {
         })
     }
 
-    /// The old path's Chat Completions body (`execute_chat`).
+    /// The Chat Completions body sent upstream.
     fn chat(&self, upload: Vec<u8>, stream: bool) -> Result<Vec<u8>, ExecError> {
         let (baseline, requested) = self.baseline(&upload);
         let mut body = self.model(upload);
-        // The egress writes `stream`; the old path sends it only when the client did.
+        // The egress writes `stream`; a buffered request carries it only when the client sent it.
         if !(stream || self.stream_member) {
             drop_stream(&mut body);
         }
@@ -217,12 +217,10 @@ impl<'r> Shape<'r> {
         self.rules(Format::OpenAI, body, baseline, &requested)
     }
 
-    /// The old path's native Responses body (`execute_responses`), which forwarded the
-    /// client's own body.
+    /// The native Responses body sent upstream.
     fn responses(&self, mut upload: Vec<u8>) -> Result<Vec<u8>, ExecError> {
         client_input(&mut upload, self.request.validated().view().document).map_err(encoding)?;
         let (baseline, requested) = self.baseline(&upload);
-        // The egress wrote `stream` as the old path set it.
         let mut body = self.model(upload);
         body = self.thinking(body, Format::OpenAIResponse.as_str(), Format::Codex.as_str())?;
         body = kimi::normalize_responses_input(body);
@@ -230,10 +228,9 @@ impl<'r> Shape<'r> {
         self.rules(Format::OpenAIResponse, body, baseline, &requested)
     }
 
-    /// The client's model, and the client's request as the old path's default rules read it
+    /// The client's model, and the client's request as default rules read it
     /// (`Rules::baseline`, when a default rule is configured): the upload without the `stream`
-    /// the egress wrote for a Chat or Responses client that sent none (a Gemini client's old
-    /// baseline had one).
+    /// the egress wrote for a Chat or Responses client that sent none.
     fn baseline(&self, upload: &[u8]) -> (Option<Vec<u8>>, String) {
         let requested = gj::get(upload, "model").str().trim().to_owned();
         let mut baseline = crate::payload::Rules::of(self.attempt.cfg).baseline("", upload);
@@ -340,7 +337,7 @@ fn drop_stream(body: &mut Vec<u8>) {
 }
 
 /// A Responses client's string `input`, which the egress writes as the one message it became,
-/// goes as the string, as the old path forwarded it: the string moves into place in the body.
+/// goes as the string: the string moves into place in the body.
 /// Responses ingress marks that message's content with an `/input` original.
 fn client_input(body: &mut Vec<u8>, doc: &Document) -> codec::Result<()> {
     if !string_input(doc)? {

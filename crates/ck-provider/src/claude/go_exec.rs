@@ -13,56 +13,25 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use crate::credential::{Credential, Source};
-use crate::exec::{Caller, ExecError, ExecRequest, Operation, ResolvedModel, ResolvedSource, ResponseBody};
+use crate::exec::{ExecError, ResolvedModel, ResolvedSource};
 use crate::format::Format;
 use bytes::Bytes;
 use ck_config::Config;
-use futures_util::StreamExt;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::ClaudeExecutor;
+use super::tests::client::{Answer as Answered, ClientRequest, answer};
 
 mod upstream;
 use upstream::{Answer, End, Reply, Upstream, bytes, header_pairs};
 mod compare;
-use compare::{
-    Masker, Outcome, format, go_error, ids, relocate, relocate_json, resolved, rust_error, text, unframe_chat,
-};
+use compare::{Masker, Outcome, go_error, ids, relocate, relocate_json, resolved, rust_error, text};
 mod inputs;
+pub(super) use inputs::foreign;
 use inputs::{intercepted_hosts, recorded_credential, recorded_request, replies, sends_as_cooker};
 mod verdict;
 use verdict::{compare_masked, go_outcome, rust_outcome, sent_exchanges};
-
-/// Owner ruling: Go's Chat and Gemini to Claude translators send a guessed `max_tokens`
-/// (32000, 64000 or the pinned model's) when the `client` body sets no limit; Rust sends the
-/// `model-catalog` default, the registered limit or a payload default rule's, else none.
-pub(crate) fn guesses_max_tokens(source: Format, client: &[u8]) -> bool {
-    let set = |path: &str| {
-        let value = crate::json::get(client, path);
-        value.exists() && value.kind != crate::json::Kind::Null
-    };
-    match source {
-        Format::OpenAI => !set("max_tokens") && !set("max_completion_tokens"),
-        Format::Gemini => !crate::json::get(client, "generationConfig.maxOutputTokens").exists(),
-        _ => false,
-    }
-}
-
-/// A recorded Go upstream body without Go's guessed `max_tokens` ([`guesses_max_tokens`]).
-pub(crate) fn without_guessed_max_tokens(source: Format, client: &[u8], go_body: &str) -> String {
-    let mut body = go_body.as_bytes().to_vec();
-    if guesses_max_tokens(source, client) {
-        crate::json::delete(&mut body, "max_tokens");
-    }
-    String::from_utf8(body).expect("a recorded body is UTF-8")
-}
-
-/// Go tests whose calls with a payload default rule set `max_tokens: 16384`. Go's guess left
-/// the rule nothing to fill; without the guess and with no configured or registered
-/// limit, the rule applies, so Rust must send its value.
-const PAYLOAD_DEFAULT_MAX_TOKENS: &[&str] =
-    &["TestClaudeExecutor_ChatCompletionsDefaultMaxTokensAndPayloadDefaultRule"];
 
 /// Go tests whose upstream body key order comes from Go's random map iteration (several
 /// payload-rule params in one Go map): their bodies compare as JSON values.
@@ -131,7 +100,6 @@ pub(super) async fn replay(test: &str, record: &Value) -> Result<Verdict, String
     }
     let req = recorded_request(record);
     let kind = record["kind"].as_str().unwrap();
-    let chat = req.response_format == Format::OpenAI && kind == "execute_stream";
     // Go's tests swap the executor's clock; the recorded date is what it read.
     let pins = super::tests::pin_today(record["date"].as_str());
     // A direct countTokensUpstream call counts upstream whatever the origin.
@@ -139,11 +107,11 @@ pub(super) async fn replay(test: &str, record: &Value) -> Result<Verdict, String
         count_upstream: kind == "count_tokens_upstream",
         ..Default::default()
     };
-    let api_key_identity = sends_as_cooker(&executor, &credential, &cfg, &req, delegation, kind);
-    let result = executor.execute_delegated(&credential, req, &cfg, delegation).await;
+    let api_key_identity = sends_as_cooker(&executor, &credential, &cfg, &req);
+    let result = answer(&executor, &credential, &cfg, &req, delegation).await;
     drop(pins);
     let go = go_outcome(record, kind, exchanges.is_empty(), &result);
-    let rust = rust_outcome(result, go.error.as_ref(), chat).await;
+    let rust = rust_outcome(result, go.error.as_ref());
     let mut diffs = Vec::new();
     let seen = upstream.script.lock().unwrap().seen.clone();
     if seen.len() != exchanges.len() {
@@ -158,7 +126,7 @@ pub(super) async fn replay(test: &str, record: &Value) -> Result<Verdict, String
                 .collect::<Vec<_>>()
         ));
     }
-    let sent = sent_exchanges(test, record, api_key_identity, &seen, &exchanges, &mut diffs);
+    let sent = sent_exchanges(test, api_key_identity, &seen, &exchanges, &mut diffs);
     compare_masked(test, record, &exchanges, &sent, (rust, go), &mut diffs);
     if diffs.is_empty() {
         Ok(Verdict::Matched)

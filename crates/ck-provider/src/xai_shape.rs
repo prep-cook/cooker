@@ -1,16 +1,14 @@
-//! The xAI request shaping of `prepareResponsesRequestTo` after translation, run on a
-//! Responses body: by the old path on its translation of the client body, and by the
-//! executor (`xai_exec`) on its own encoded upload. [`Inbound`] is what shaping reads besides
-//! that body.
+//! The xAI request shaping of `prepareResponsesRequestTo` after translation, run by the
+//! executor (`xai_exec`) on its own encoded upload, a Responses body. [`Inbound`] is what
+//! shaping reads besides that body.
 
-use crate::exec::{ExecError, ExecRequest, FailureScope, ResolvedModel};
+use crate::exec::{ExecError, FailureScope, ResolvedModel};
 use crate::format::Format;
 use crate::gostr::GoStr;
 use crate::json as gj;
 use crate::thinking::{self, ModelCaps, RequestThinking, parse_suffix};
 use ck_config::Config;
 use http::HeaderMap;
-use sha2::{Digest, Sha256};
 
 use crate::openai_compat_payload::{self as compat, set_bool_if_different, set_str_if_different};
 use crate::xai::PROVIDER;
@@ -25,49 +23,24 @@ const COMPOSER_PREFIX: &str = "grok-composer-";
 pub(crate) struct Inbound<'a> {
     /// The client's protocol.
     pub source: Format,
-    /// The protocol of `payload` and `original`: the client's on the old path, Responses for
-    /// the executor's upload.
-    pub payload_format: Format,
     /// The upstream model, thinking suffix included.
     pub model: &'a str,
-    /// The request body thinking and the session keys read.
+    /// The encoded upload before any change: a Responses body, which thinking, the session
+    /// keys and the apply_patch bridge read.
     pub payload: &'a [u8],
-    /// The body before any executor change (Go `opts.OriginalRequest`).
-    pub original: &'a [u8],
     pub headers: &'a HeaderMap,
     pub resolved: Option<&'a ResolvedModel>,
     pub execution_session: Option<&'a str>,
     pub derived_session: Option<&'a str>,
     /// The caller's client key; empty when client auth is off.
     pub principal: &'a str,
-    /// The attempt's credential on the executor path, where replay is namespaced by caller
-    /// and credential; `None` on the old path.
-    pub credential: Option<&'a str>,
-    /// A turn of a downstream Responses WebSocket (Go `DownstreamWebsocket(ctx)`).
-    pub downstream_websocket: bool,
+    /// The attempt's credential: replay is namespaced by caller and credential.
+    pub credential: &'a str,
 }
 
-impl<'a> Inbound<'a> {
-    /// The old path's facts.
-    pub(crate) fn of(req: &'a ExecRequest) -> Self {
-        Self {
-            source: req.source_format,
-            payload_format: req.source_format,
-            model: &req.model,
-            payload: &req.body,
-            original: request::original(req),
-            headers: &req.headers,
-            resolved: req.resolved_model.as_ref(),
-            execution_session: req.execution_session.as_deref(),
-            derived_session: req.derived_session.as_deref(),
-            principal: &req.caller.principal,
-            credential: None,
-            downstream_websocket: false,
-        }
-    }
-
+impl Inbound<'_> {
     /// `xaiExecutionSessionID`.
-    pub(crate) fn execution_session_id(&self) -> String {
+    fn execution_session_id(&self) -> String {
         if let Some(s) = nonempty(self.execution_session) {
             return s.to_owned();
         }
@@ -95,20 +68,6 @@ impl<'a> Inbound<'a> {
         }
         uuid::Uuid::new_v4().to_string()
     }
-
-    /// `xaiReasoningReplayIsolateSessionKey`: the old path's replay key of session `key`,
-    /// a client-controlled key namespaced by the caller's key; the execution contract's
-    /// route keys sessions with `xai_replay_key`.
-    pub(crate) fn isolate(&self, key: &str) -> String {
-        let (key, principal) = (key.trim(), self.principal.trim());
-        if key.is_empty() || key.starts_with("execution:") {
-            return key.to_owned();
-        }
-        if principal.is_empty() {
-            return String::new();
-        }
-        format!("caller:{}:{key}", digest(principal))
-    }
 }
 
 pub(crate) fn derived_session_id(derived: &str) -> String {
@@ -123,28 +82,15 @@ fn nonempty(s: Option<&str>) -> Option<&str> {
     s.map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// The first eight bytes of the SHA-256 of `value`, in hex.
-fn digest(value: &str) -> String {
-    Sha256::digest(value.as_bytes())[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 /// The shaping of `prepareResponsesRequestTo` after translation: thinking, the upstream
 /// model and stream flag, the tool and input rewrites, reasoning replay and the session id.
-/// `declarations` is the Responses body whose tools decide the apply_patch winners. The
-/// payload rules are not applied: they run last, on the caller's finished body. The result's
-/// `original_payload` and `rule_original` stay empty: the old path sets them, and the executor
-/// reads its upload instead.
+/// The payload rules are not applied: they run last, on the caller's finished body.
 pub(crate) fn shape(
     inbound: &Inbound<'_>,
     cfg: &Config,
     store: Option<&replay::Store>,
     stream: bool,
-    to: Format,
     body: Vec<u8>,
-    declarations: &[u8],
 ) -> Result<Prepared, ExecError> {
     let base_model = parse_suffix(inbound.model).model_name;
     // cliproxyauth.ResolvedModelInfo, bound by dispatch for configured xai-api-key models.
@@ -152,9 +98,9 @@ pub(crate) fn shape(
     let mut body = thinking::apply_request_thinking(
         &RequestThinking {
             payload: Some(inbound.payload),
-            original: Some(inbound.original),
+            original: Some(inbound.payload),
             model: inbound.model,
-            from: inbound.payload_format.as_str(),
+            from: Format::OpenAIResponse.as_str(),
             // Go passes the executor identifier as the target format.
             to: PROVIDER,
             provider: PROVIDER,
@@ -177,9 +123,9 @@ pub(crate) fn shape(
     }
     // Before the first rewrite that copies a namespace name onto each of its tools.
     request::check_namespace_bytes(&body)?;
-    let mut apply_patch = apply_patch::State::new(inbound.payload_format, inbound.original, declarations);
+    let mut apply_patch = apply_patch::State::new(Format::OpenAIResponse, inbound.payload, inbound.payload);
     // A plain Go error (translator/common NormalizeApplyPatchResponsesRequest).
-    body = apply_patch::normalize_executor_request(&body, Some(inbound.original))
+    body = apply_patch::normalize_executor_request(&body, Some(inbound.payload))
         .map_err(crate::openai_compat::plain_err)?;
     let (body, tools) = request::shape_tools(body, cfg, &mut apply_patch)?;
     let replay_scope = replay::scope(inbound, &body);
@@ -194,15 +140,12 @@ pub(crate) fn shape(
     }
     Ok(Prepared {
         base_model,
-        original_payload: Vec::new(),
         body,
         namespace_tools: tools.namespace_tools,
         session_id,
         replay_scope,
         web_search_alias: tools.web_search_alias,
         apply_patch,
-        rule_original: Vec::new(),
-        rule_protocol: to,
     })
 }
 

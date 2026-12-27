@@ -5,17 +5,15 @@
 //! turns without them. A provider caches the complete assistant content of a response
 //! (signed thinking plus a tool call) per (model family, session) and restores it into
 //! the matching assistant turn of the next request. This module has the provider-neutral
-//! parts: the session key, the replayable check, turn restoration, the SSE accumulator and
-//! the stream wrapper. Each provider owns its cache and family (kimi_replay for Kimi; Go's
-//! Claude cache keeps up to 64 turns per session and restores each in order).
+//! parts: the session key, the replayable check, turn restoration and the SSE accumulator.
+//! Each provider owns its cache and family (kimi_replay for Kimi; Go's Claude cache keeps up
+//! to 64 turns per session and restores each in order).
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use crate::exec::{ExecRequest, ExecStream};
 use crate::gostr::GoStr;
 use crate::json::{self as gj, Res, canonical};
-use futures_util::StreamExt;
 use http::HeaderMap;
 use sha2::{Digest, Sha256};
 
@@ -138,12 +136,6 @@ pub(crate) fn header_session(headers: &HeaderMap) -> Option<String> {
 
 /// `codexReasoningReplaySessionKey` for a Claude-format request, isolated per caller key
 /// (`xaiReasoningReplayIsolateSessionKey`). Empty when no session or no client key.
-pub(crate) fn session_key(req: &ExecRequest, payload: &[u8]) -> String {
-    let execution = req.execution_session.as_deref();
-    session_key_of(&req.headers, execution, &req.caller.principal, payload)
-}
-
-/// [`session_key`] from the request facts it reads.
 pub(crate) fn session_key_of(headers: &HeaderMap, execution: Option<&str>, caller: &str, payload: &[u8]) -> String {
     let key = claude_code_session(payload, headers)
         .or_else(|| {
@@ -501,67 +493,6 @@ impl Accumulator {
         }
         Some(content)
     }
-}
-
-/// Where a replay stream stores what it observed (Go's per-provider cache and clear
-/// functions passed to `wrapThinkingReplayStream`).
-pub(crate) trait ReplayTarget: Send + 'static {
-    /// Caches complete content (or clears the entry when it is not replayable).
-    fn store(&self, content: &[u8]);
-    /// Drops the cached entry this request read.
-    fn clear(&self);
-    /// Whether this request's body was rewritten from the cache.
-    fn applied(&self) -> bool;
-}
-
-/// `wrapThinkingReplayStream`: forwards every event unchanged; once the stream ends
-/// without an error item, caches the complete content, or clears applied replay after an
-/// upstream `error` event.
-pub(crate) fn wrap_stream<T: ReplayTarget>(stream: ExecStream, target: T) -> ExecStream {
-    struct State<T> {
-        stream: ExecStream,
-        target: T,
-        acc: Accumulator,
-        failed: bool,
-        done: bool,
-    }
-    futures_util::stream::unfold(
-        State {
-            stream,
-            target,
-            acc: Accumulator::default(),
-            failed: false,
-            done: false,
-        },
-        |mut st| async move {
-            if st.done {
-                return None;
-            }
-            match st.stream.next().await {
-                Some(Ok(event)) => {
-                    st.acc.observe(&event);
-                    Some((Ok(event), st))
-                }
-                Some(Err(error)) => {
-                    st.failed = true;
-                    st.done = true;
-                    Some((Err(error), st))
-                }
-                None => {
-                    st.done = true;
-                    if !st.failed {
-                        if let Some(content) = st.acc.content() {
-                            st.target.store(&content);
-                        } else if st.acc.upstream_error && st.target.applied() {
-                            st.target.clear();
-                        }
-                    }
-                    None
-                }
-            }
-        },
-    )
-    .boxed()
 }
 
 #[cfg(test)]

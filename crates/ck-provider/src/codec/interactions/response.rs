@@ -1,12 +1,7 @@
 //! Interactions responses (one JSON body, or SSE events) decoded to the canonical stream.
 //!
-//! The specification is the Interactions response pairs
-//! (`openai_interactions_response.rs` `interactions_to_openai_*`,
-//! `interactions_claude.rs` `non_stream`/`State`, `gemini_interactions_response.rs`
-//! `interactions_to_gemini_*`): the fields each of them read, published once as canonical
-//! records that every client egress renders. Events are told apart by their JSON
-//! `event_type`, as Go did (it ignored SSE event names); a payload that is not JSON, and
-//! `[DONE]`, carry nothing.
+//! Every client egress reads the same canonical records. The JSON `event_type`,
+//! not the SSE event name, identifies each event. Non-JSON data and `[DONE]` carry nothing.
 
 use super::{
     request::node_bytes,

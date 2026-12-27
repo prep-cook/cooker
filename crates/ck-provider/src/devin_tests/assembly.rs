@@ -1,5 +1,5 @@
 //! Assembling tool calls, thoughts and text from hand-built frames, for the buffered
-//! response and for the contract stream.
+//! response and for the stream.
 
 use super::*;
 use crate::devin_wire::wrap_envelope;
@@ -50,7 +50,7 @@ async fn buffered_frames_assemble_in_order() {
         tool("t2", "g", "", "raw"),
         [field(3, b"after"), field(7, &usage), stop].concat(),
     ];
-    let (result, log) = consume_frames(reader(&frames), "m", b"{}", true).await;
+    let (result, log) = consume_frames(reader(&frames), "m", b"{}").await;
     let (out, usage_model) = result.unwrap();
     assert_eq!(usage_model, b"");
     assert_eq!(
@@ -72,23 +72,8 @@ fn events(json: &[&str]) -> Vec<String> {
     json.iter().map(|e| format!("data: {e}\n\n")).collect()
 }
 
-async fn streamed(contract: bool, frames: &[Vec<u8>]) -> Vec<String> {
-    let claude = ClaudeInputTokens::new(
-        Format::Interactions,
-        Format::Interactions,
-        Format::Interactions,
-        Bytes::new(),
-    );
-    let mut stream = DevinStream::new(
-        "m".into(),
-        Format::Interactions,
-        None,
-        claude,
-        reader(frames),
-        Default::default(),
-        Default::default(),
-    );
-    stream.contract = contract;
+async fn streamed(frames: &[Vec<u8>]) -> Vec<String> {
+    let stream = DevinStream::new("m".into(), reader(frames), Default::default(), Default::default());
     let items: Vec<_> = stream.run().collect().await;
     items.into_iter().map(|item| masked(&item.unwrap())).collect()
 }
@@ -104,9 +89,9 @@ fn late_name_frames() -> [Vec<u8>; 4] {
 }
 
 #[tokio::test]
-async fn contract_stream_holds_a_call_until_it_is_named() {
+async fn a_stream_holds_a_call_until_it_is_named() {
     assert_eq!(
-        streamed(true, &late_name_frames()).await,
+        streamed(&late_name_frames()).await,
         events(&[
             r#"{"event_type":"interaction.created","interaction":{"id":"ID","model":"m"}}"#,
             r#"{"event_type":"step.start","index":0,"step":{"type":"model_output"}}"#,
@@ -122,32 +107,6 @@ async fn contract_stream_holds_a_call_until_it_is_named() {
             r#"{"event_type":"step.delta","index":3,"delta":{"type":"text","text":"tail"}}"#,
             r#"{"event_type":"step.stop","index":3}"#,
             r#"{"event_type":"interaction.completed","interaction":{"id":"ID","model":"m","status":"completed"}}"#,
-            r#"[DONE]"#,
-        ])
-    );
-}
-
-#[tokio::test]
-async fn legacy_stream_restarts_a_call_when_it_is_named() {
-    assert_eq!(
-        streamed(false, &late_name_frames()).await,
-        events(&[
-            r#"{"event_type":"interaction.created","interaction":{"id":"ID","model":"m"}}"#,
-            r#"{"event_type":"step.start","index":0,"step":{"type":"model_output"}}"#,
-            r#"{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"text"}}"#,
-            r#"{"event_type":"step.stop","index":0}"#,
-            r#"{"event_type":"step.start","index":1,"step":{"type":"function_call","name":"","id":"t1","call_id":"t1","arguments":{}}}"#,
-            r#"{"event_type":"step.delta","index":1,"delta":{"type":"arguments_delta","arguments":"{"}}"#,
-            r#"{"event_type":"step.start","index":1,"step":{"type":"function_call","name":"f","id":"t1","call_id":"t1","arguments":{}}}"#,
-            r#"{"event_type":"step.delta","index":1,"delta":{"type":"arguments_delta","arguments":"}"}}"#,
-            r#"{"event_type":"step.start","index":2,"step":{"type":"function_call","name":"g","id":"t2","call_id":"t2","arguments":{}}}"#,
-            r#"{"event_type":"step.delta","index":2,"delta":{"type":"arguments_delta","arguments":"raw","invalid_json_str":true}}"#,
-            r#"{"event_type":"step.stop","index":1}"#,
-            r#"{"event_type":"step.stop","index":2}"#,
-            r#"{"event_type":"step.start","index":3,"step":{"type":"model_output"}}"#,
-            r#"{"event_type":"step.delta","index":3,"delta":{"type":"text","text":"tail"}}"#,
-            r#"{"event_type":"step.stop","index":3}"#,
-            r#"{"event_type":"interaction.completed","interaction":{"id":"ID","model":"m","status":"completed","usage":{"total_input_tokens":0,"total_output_tokens":0,"total_cached_tokens":0}}}"#,
             r#"[DONE]"#,
         ])
     );

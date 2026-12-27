@@ -1,27 +1,24 @@
 //! Codex executor: OpenAI Responses on the ChatGPT Codex backend, with an OAuth token
 //! (bearer + `Chatgpt-Account-Id`) or a configured API key (`codex-api-key`).
 //!
-//! HTTP paths port codex_executor_execute.go and codex_executor_stream.go. The WebSocket
+//! The credential, transport and failure side, which `codex_exec` calls. The WebSocket
 //! upstream lives in `codex_ws`.
 
 use crate::rawjson;
 use std::sync::Arc;
-use std::time::Instant;
 
 use crate::credential::{AccountId, Credential, MetadataPatch};
-use crate::exec::{ExecError, ExecRequest, ExecResponse, ExecStream, FailureScope, Operation, ResponseBody};
-use crate::format::Format;
+use crate::exec::{ExecError, FailureScope};
 use bytes::Bytes;
 use chrono::Utc;
 use ck_config::Config;
-use futures_util::StreamExt;
 use http::HeaderMap;
 
 use crate::codex_capture::Wire;
 use crate::codex_oauth::CodexOAuth;
 use crate::codex_quota::QuotaSignals;
-use crate::codex_request::{self as request, Call, Settings, View};
-use crate::codex_response::{self as response, Bootstrap, Processor};
+use crate::codex_request::{self as request, Settings, View};
+use crate::codex_response as response;
 
 pub use crate::codex_request::DEFAULT_BASE_URL;
 pub use crate::codex_ws::{Next, Successor, TurnControl};
@@ -31,9 +28,6 @@ mod alpha;
 use alpha::rewrite_alpha_search_model;
 pub use alpha::sanitize_alpha_search;
 pub(crate) use alpha::{ALPHA_SEARCH_MAX_RESPONSE, AlphaCall};
-mod output;
-pub(crate) use output::events;
-use output::{client_stream, non_stream_output};
 
 pub struct CodexExecutor {
     /// Chrome profile for chatgpt.com, Go's standard transport elsewhere, per proxy.
@@ -147,31 +141,6 @@ impl CodexExecutor {
         self.refresher(credential, cfg).refresh_all(credential).await
     }
 
-    pub async fn execute(
-        &self,
-        credential: &Credential,
-        req: ExecRequest,
-        cfg: &Config,
-    ) -> Result<ExecResponse, ExecError> {
-        if req.operation == Operation::CountTokens {
-            return count_tokens(&req, cfg);
-        }
-        check_response_format(&req)?;
-        crate::codex_siwc::require_token(credential)?;
-        let view = View::for_request(credential, cfg).with_session(explicit_session(&req));
-        let settings = Settings::scoped(cfg, &view);
-        match (req.alt.as_deref(), req.stream) {
-            (Some("responses/compact"), true) => Err(ExecError::local(
-                400,
-                FailureScope::Request,
-                "streaming not supported for /responses/compact",
-            )),
-            (Some("responses/compact"), false) => self.compact(&view, &settings, req).await,
-            (_, true) => self.stream_with_session(&view, &settings, req, None).await,
-            (_, false) => self.buffered(&view, &settings, req).await,
-        }
-    }
-
     /// Go's `http.Client.Do` through the Codex transport: the client is picked per hop
     /// (Chrome for chatgpt.com, Go's standard transport elsewhere), redirects are
     /// followed like Go's, and gzip is undone only when the transport asked for it.
@@ -253,229 +222,6 @@ impl CodexExecutor {
         }
         Ok(upstream)
     }
-
-    /// [`Self::open`], then the body: SSE framed into events, anything else read whole.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn send(
-        &self,
-        view: &View<'_>,
-        settings: &Settings,
-        url: String,
-        headers: HeaderMap,
-        body: String,
-        replay: &crate::codex_replay::Scope,
-        wire: &Wire,
-        error_body: ErrorBody,
-    ) -> Result<ExecResponse, ExecError> {
-        let upstream = self
-            .open(view, settings, url, headers, body, replay, wire, error_body, None)
-            .await?;
-        let (status, headers) = (upstream.status, upstream.headers);
-        let sse = headers
-            .get(http::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.starts_with("text/event-stream"));
-        let body = if sse {
-            ResponseBody::Stream(crate::upstream::framed(upstream.body))
-        } else {
-            match crate::proxy::read_all(upstream.body, usize::MAX, false).await {
-                Ok(body) => ResponseBody::Buffered(body),
-                Err(error) => {
-                    wire.exec_error(&error);
-                    return Err(error);
-                }
-            }
-        };
-        Ok(ExecResponse { status, headers, body })
-    }
-
-    /// HTTP streaming. `ws_session` is the downstream WebSocket connection when an HTTP
-    /// credential serves a WebSocket client (Go's execution session id).
-    pub(crate) async fn stream_with_session(
-        &self,
-        view: &View<'_>,
-        settings: &Settings,
-        req: ExecRequest,
-        ws_session: Option<&str>,
-    ) -> Result<ExecResponse, ExecError> {
-        let model = request::base_model(&req.model).to_owned();
-        let request::Shaped {
-            body,
-            optimized: restore,
-            finalize,
-            ..
-        } = request::shape(&req, view, settings, Call::Stream)?;
-        let (body, scope) = crate::codex_replay::apply(&self.replay, &req, &view.credential.id, body);
-        let (body, cache) = request::prompt_cache(&req, body, ws_session, false);
-        let body = finalize.apply(&req, settings, request::sanitize_input_ids(body))?;
-        report_request(&req, Format::Codex, &body);
-        let headers = request::http_headers(view, settings, &req.headers, &body, &model, cache.as_deref(), true);
-        let url = format!("{}/responses", view.base_url);
-        let started = Instant::now();
-        let wire = Wire::new(req.capture(), view.credential);
-        let res = self
-            .send(
-                view,
-                settings,
-                url,
-                headers,
-                body.clone(),
-                &scope,
-                &wire,
-                ErrorBody::Strict,
-            )
-            .await?;
-        let upstream = events(res.body);
-        let processor = Processor::new(request::is_native(&req), settings.model_level_cooling)
-            .grok_keepalive(&req.headers)
-            .restoring(restore)
-            .replaying(self.replay.clone(), scope)
-            .reporting(req.usage.clone())
-            .capturing(wire);
-        let stream = if settings.bootstrap_buffering {
-            match response::bootstrap(upstream, processor, settings.bootstrap_timeout, started).await {
-                Bootstrap::Reject(error) => return Err(error),
-                Bootstrap::Stream(stream) => stream,
-            }
-        } else {
-            response::processed(upstream, processor, 0)
-        };
-        Ok(ExecResponse {
-            status: res.status,
-            headers: res.headers,
-            body: ResponseBody::Stream(client_stream(&req, &body, stream)),
-        })
-    }
-
-    async fn buffered(
-        &self,
-        view: &View<'_>,
-        settings: &Settings,
-        req: ExecRequest,
-    ) -> Result<ExecResponse, ExecError> {
-        let model = request::base_model(&req.model).to_owned();
-        let request::Shaped {
-            body,
-            optimized: restore,
-            finalize,
-            ..
-        } = request::shape(&req, view, settings, Call::NonStream)?;
-        let (body, scope) = crate::codex_replay::apply(&self.replay, &req, &view.credential.id, body);
-        let (body, cache) = request::prompt_cache(&req, body, None, false);
-        let body = finalize.apply(&req, settings, request::sanitize_input_ids(body))?;
-        report_request(&req, Format::Codex, &body);
-        let headers = request::http_headers(view, settings, &req.headers, &body, &model, cache.as_deref(), true);
-        let url = format!("{}/responses", view.base_url);
-        let wire = Wire::new(req.capture(), view.credential);
-        async {
-            let res = self
-                .open(
-                    view,
-                    settings,
-                    url,
-                    headers,
-                    body.clone(),
-                    &scope,
-                    &wire,
-                    ErrorBody::Lossy,
-                    None,
-                )
-                .await?;
-            // Go reads the whole body (`io.ReadAll`, whatever its type), records every
-            // byte that arrived, then parses it, a read error's partial tail included.
-            let mut upstream = res.body;
-            let (mut data, mut failed) = (Vec::new(), None);
-            while let Some(chunk) = upstream.next().await {
-                match chunk {
-                    Ok(chunk) => data.extend_from_slice(&chunk),
-                    Err(error) => {
-                        failed = Some(error);
-                        break;
-                    }
-                }
-            }
-            wire.chunk(&data);
-            let mut processor = Processor::new(false, settings.model_level_cooling)
-                .restoring(restore)
-                .replaying(self.replay.clone(), scope)
-                .reporting(req.usage.clone());
-            // `bytes.Split(data, "\n")`: every line in order, an unterminated tail included.
-            if let Some(completed) = processor.buffered(&data)? {
-                return Ok(ExecResponse {
-                    status: res.status,
-                    headers: res.headers,
-                    body: ResponseBody::Buffered(non_stream_output(&req, &body, &completed, Format::Codex)?),
-                });
-            }
-            if let Some(error) = failed {
-                wire.exec_error(&error);
-            }
-            Err(response::request_scoped(408, response::INCOMPLETE_MESSAGE))
-        }
-        .await
-    }
-
-    async fn compact(&self, view: &View<'_>, settings: &Settings, req: ExecRequest) -> Result<ExecResponse, ExecError> {
-        let model = request::base_model(&req.model).to_owned();
-        let request::Shaped {
-            body,
-            optimized: restore,
-            finalize,
-            ..
-        } = request::shape(&req, view, settings, Call::Compact)?;
-        let (body, cache) = request::prompt_cache(&req, body, None, false);
-        let body = finalize.apply(&req, settings, request::sanitize_input_ids(body))?;
-        report_request(&req, Format::OpenAIResponse, &body);
-        let headers = request::http_headers(view, settings, &req.headers, &body, &model, cache.as_deref(), false);
-        let url = format!("{}/responses/compact", view.base_url);
-        let wire = Wire::new(req.capture(), view.credential);
-        let res = self
-            .send(
-                view,
-                settings,
-                url,
-                headers,
-                body.clone(),
-                &Default::default(),
-                &wire,
-                ErrorBody::Lossy,
-            )
-            .await
-            .map_err(compact_error)?;
-        let data = match res.body {
-            ResponseBody::Buffered(bytes) => bytes,
-            ResponseBody::Stream(mut stream) => {
-                let mut out = Vec::new();
-                while let Some(event) = stream.next().await {
-                    match event {
-                        Ok(event) => out.extend_from_slice(&event),
-                        Err(error) => {
-                            wire.exec_error(&error);
-                            return Err(compact_error(error));
-                        }
-                    }
-                }
-                Bytes::from(out)
-            }
-        };
-        wire.chunk(&data);
-        let text = String::from_utf8_lossy(&data);
-        let text = response::restore(&text, restore);
-        if req.usage.enabled() {
-            // Go publishes `ParseOpenAIUsage` of the restored compaction body.
-            req.usage.response_body(Format::OpenAIResponse, text.as_bytes());
-        }
-        Ok(ExecResponse {
-            status: res.status,
-            headers: res.headers,
-            body: ResponseBody::Buffered(non_stream_output(&req, &body, &text, Format::OpenAIResponse)?),
-        })
-    }
-}
-
-/// `CountTokens` (codex_executor_tokens.go): no local tokenizer: refused like a destination without a token-counting endpoint.
-fn count_tokens(_req: &ExecRequest, _cfg: &Config) -> Result<ExecResponse, ExecError> {
-    Err(crate::pipeline::local_count_refused())
 }
 
 /// Go's compact policy (`isResponsesCompactRequestFaultError`,
@@ -520,34 +266,6 @@ fn go_headers(headers: &HeaderMap) -> crate::proxy::GoHeaders {
         );
     }
     out
-}
-
-/// Go `SetTranslatedReasoningEffort`: the finalized upstream payload (prompt-cache key
-/// set, input IDs sanitized), for the usage record's reasoning effort (c7b4d573).
-pub(crate) fn report_request(req: &ExecRequest, upstream: Format, body: &str) {
-    if req.usage.enabled() {
-        req.usage.request(upstream, body.as_bytes());
-    }
-}
-
-/// Go's request-context session for `$CPA-SESSION-ID` headers.
-pub(crate) fn explicit_session(req: &ExecRequest) -> Option<String> {
-    crate::session::cpa_session_id(req.session.as_deref())
-}
-
-fn check_response_format(req: &ExecRequest) -> Result<(), ExecError> {
-    let identity = matches!(req.response_format, Format::Codex | Format::OpenAIResponse);
-    if identity || crate::xlate::pair(req.response_format, Format::Codex).is_some() {
-        return Ok(());
-    }
-    Err(ExecError::local(
-        501,
-        FailureScope::Request,
-        format!(
-            "codex -> {} response translation is not registered",
-            req.response_format.as_str()
-        ),
-    ))
 }
 
 #[cfg(test)]

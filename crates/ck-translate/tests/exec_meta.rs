@@ -1,7 +1,6 @@
 //! The Meta executor under the execution contract, against a local upstream: the request
 //! every client protocol puts on the wire, the canonical response every client egress accepts,
-//! the local count, the requests that keep the old route, and failures before and after the
-//! upstream answered.
+//! the refused count, key minting, and failures before and after the upstream answered.
 
 mod support;
 
@@ -15,22 +14,18 @@ mod failures;
 #[path = "exec_meta/policy.rs"]
 mod policy;
 
-use bytes::Bytes;
 use ck_provider::codec::event::Direction;
 use ck_provider::codec::{BodyMode, Operation, RequestIngress};
-use ck_provider::exec::{ExecRequest, Operation as ExecOperation};
-use ck_provider::format::Format;
-use ck_provider::meta::MetaExecutor;
+use ck_provider::exec::FailureScope;
 use ck_provider::meta_exec::{DESTINATION, MetaCapability};
 use ck_stream::Terminal;
 use ck_translate::responses;
 use common::*;
-use futures_util::StreamExt;
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::upstream::{Captured, Reply, StreamUpstream};
-use support::{Exchange, Streams, fence, identity};
+use support::{Streams, fence, identity};
 
-/// Every client protocol goes upstream as the Responses request Meta takes, with the old path's
+/// Every client protocol goes upstream as the Responses request Meta takes, with Meta's
 /// headers; its egress accepts the canonical response, streamed and buffered.
 #[tokio::test]
 async fn every_client_protocol_goes_out_as_meta_and_comes_back() {
@@ -79,54 +74,12 @@ async fn every_client_protocol_goes_out_as_meta_and_comes_back() {
     }
 }
 
-/// The old path's upload for a Responses client: request, then read its response, returned.
-async fn old_path(exchange: &Exchange, body: &[u8], stream: bool) -> Vec<u8> {
-    old_path_from(exchange, body, stream, Format::OpenAIResponse).await
-}
-
-/// [`old_path`] for a client of `source`.
-async fn old_path_from(exchange: &Exchange, body: &[u8], stream: bool, source: Format) -> Vec<u8> {
-    let request = ExecRequest {
-        operation: ExecOperation::Generate,
-        source_format: source,
-        response_format: source,
-        requested_model: "client-model".into(),
-        model: exchange.model.clone(),
-        original_body: Bytes::copy_from_slice(body),
-        body: Bytes::copy_from_slice(body),
-        stream,
-        alt: None,
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        request_path: exchange.route.clone(),
-        headers: exchange.headers.clone(),
-        caller: exchange.caller.clone(),
-        resolved_model: None,
-        usage: Default::default(),
-    };
-    let executor = MetaExecutor::with_client(wreq::Client::new());
-    let response = executor
-        .execute(&exchange.credential, request, &exchange.cfg)
-        .await
-        .unwrap();
-    match response.body {
-        ck_provider::exec::ResponseBody::Stream(mut events) => {
-            let mut out = Vec::new();
-            while let Some(Ok(chunk)) = events.next().await {
-                out.extend_from_slice(&chunk);
-            }
-            out
-        }
-        ck_provider::exec::ResponseBody::Buffered(body) => body.to_vec(),
-    }
-}
-
-fn wire_headers(captured: &Captured) -> Vec<(String, String)> {
+/// The names and values of `captured`'s headers, those of the connection left out.
+fn wire_headers(captured: &Captured) -> Vec<(String, &str)> {
     let connection = |n: &str| n.eq_ignore_ascii_case("host") || n.eq_ignore_ascii_case("content-length");
     let mut headers: Vec<_> = (captured.headers.iter())
         .filter(|(n, _)| !connection(n))
-        .map(|(n, v)| (n.to_ascii_lowercase(), v.clone()))
+        .map(|(n, v)| (n.to_ascii_lowercase(), v.as_str()))
         .collect();
     headers.sort();
     headers
@@ -134,13 +87,13 @@ fn wire_headers(captured: &Captured) -> Vec<(String, String)> {
 
 const RICH: &str = r#"{"model":"client-model","stream":STREAM,"instructions":"be brief","input":[{"type":"message","role":"system","content":[{"type":"input_text","text":"rules"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"hi","prompt_cache_breakpoint":{"ttl":"5m"}}]},{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":"found"},{"type":"reasoning","id":"rs_1","summary":[],"content":[{"type":"reasoning_text","text":"thought"}]}],"tools":[{"type":"function","name":"lookup","description":"Look up","parameters":{"type":"object","properties":{"q":{"type":"string"},"n":{"type":"integer"}}}},{"type":"web_search","search_content_types":["text"]},{"type":"custom","name":"grep","description":"Search"},{"type":"function","name":"exec_command","description":"Run","parameters":{"type":"object","properties":{"timeout_ms":{"type":"number"}}}}],"tool_choice":"auto","max_output_tokens":100,"temperature":0.5,"reasoning":{"effort":"high","summary":"auto"},"store":true,"service_tier":"fast","prompt_cache_key":"pk-1","text":{"verbosity":"low"},"user":"u1","safety_identifier":"s1","client_metadata":{"x-codex-window-id":"w1"}}"#;
 
-/// A Responses client's request reaches Meta as the old path sent it: a JSON-equal body and the
-/// same headers, streamed and buffered, with Meta's own edits applied.
+/// A Responses client's request reaches Meta with Meta's own edits applied and every other
+/// member as the client sent it, streamed and buffered.
 #[tokio::test]
-async fn a_responses_client_matches_the_old_path() {
+async fn a_responses_client_reaches_meta_with_its_edits() {
     for stream in [true, false] {
         let body = RICH.replace("STREAM", if stream { "true" } else { "false" });
-        let upstream = StreamUpstream::start([Reply::sse(sse()), Reply::sse(sse())]).await;
+        let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
         let mut exchange = exchange(&upstream);
         exchange.cfg = ck_config::Config::parse(
             "requests:\n  payload:\n    override:\n      - models: [{name: \"muse-*\", protocol: meta}]\n        params: {text.verbosity: high}\n",
@@ -165,89 +118,120 @@ async fn a_responses_client_matches_the_old_path() {
         )
         .await;
         finish(&streams, started.unwrap(), id).await.0.unwrap();
-        old_path(&exchange, body.as_bytes(), stream).await;
-        let captured = upstream.captured();
-        let (new, old) = (&captured[0], &captured[1]);
-        let sent = json_body(new);
-        assert_eq!(sent, json_body(old), "stream {stream}");
-        assert!(sent["tools"][1].get("search_content_types").is_none(), "{sent}");
-        assert_eq!(sent["tools"][2]["type"], "custom", "{sent}");
-        assert_eq!(sent["text"]["verbosity"], "high", "payload rules apply: {sent}");
-        assert_eq!(sent["safety_identifier"], "s1", "{sent}");
-        let timeout = &sent["tools"][3]["parameters"]["properties"]["timeout_ms"]["type"];
-        assert_eq!(timeout, "integer", "Codex clients' integer parameters: {sent}");
-        let reasoning = &sent["input"][4];
-        assert_eq!(reasoning["content"], serde_json::json!([]), "{sent}");
-        assert_eq!(reasoning["summary"][0]["text"], "thought", "{sent}");
-        assert_eq!(wire_headers(new), wire_headers(old), "stream {stream}");
-        assert_eq!(new.header("x-extra"), Some("1"));
+        let captured = &upstream.captured()[0];
+        let mut want: Value = serde_json::from_str(&body).unwrap();
+        want["model"] = json!(MODEL);
+        want["stream"] = json!(true);
+        want["store"] = json!(false);
+        want["text"]["verbosity"] = json!("high");
+        want["input"][0]["role"] = json!("developer");
+        want["input"][1]["content"] = json!([{"type":"input_text","text":"hi"}]);
+        want["input"][4].as_object_mut().unwrap().remove("id");
+        want["tools"][1] = json!({"type":"web_search"});
+        want["tools"][3]["parameters"]["properties"]["timeout_ms"]["type"] = json!("integer");
+        want["input"][4]["content"] = json!([]);
+        want["input"][4]["summary"] = json!([{"type":"summary_text","text":"thought"}]);
+        want.as_object_mut().unwrap().remove("client_metadata");
+        assert_eq!(json_body(captured), want, "stream {stream}");
+        let want = [
+            ("accept", "text/event-stream"),
+            ("accept-encoding", "gzip"),
+            ("authorization", "Bearer sk-up"),
+            ("cache-control", "no-cache"),
+            ("content-type", "application/json"),
+            ("user-agent", "cooker"),
+            ("x-client-id", "tbh:tui"),
+            ("x-extra", "1"),
+        ];
+        assert_eq!(
+            wire_headers(captured),
+            want.map(|(name, value)| (name.to_owned(), value)),
+            "stream {stream}"
+        );
     }
 }
 
-/// String input and string message content reach Meta as the old path sent them: a Responses
-/// client's string `input`, however long, as one `input_text` part and its own messages as
-/// sent, a one-message untyped array included; every other client's string content as one
-/// text part (`output_text` for the assistant).
+/// A Responses client's string `input`, however long, goes out as one `input_text` part and its
+/// own messages as sent, a one-message untyped array included; every other client's string
+/// content goes out as one text part (`output_text` for the assistant).
 #[tokio::test]
-async fn string_input_and_content_match_the_old_path() {
-    let long = format!(r#"{{"model":"client-model","input":"{}"}}"#, "a".repeat(30_000));
-    let bodies = [
-        ("responses", Format::OpenAIResponse, long.as_str()),
-        (
-            "responses",
-            Format::OpenAIResponse,
-            r#"{"model":"client-model","input":[{"role":"user","content":"hi"}]}"#,
-        ),
-        (
-            "responses",
-            Format::OpenAIResponse,
-            r#"{"model":"client-model","input":[{"role":"user","content":"hi","input":"x"}]}"#,
-        ),
-        (
-            "responses",
-            Format::OpenAIResponse,
-            r#"{"model":"client-model","input":"hi"}"#,
-        ),
-        (
-            "responses",
-            Format::OpenAIResponse,
-            r#"{"model":"client-model","instructions":"be brief","input":"hi"}"#,
-        ),
-        (
-            "responses",
-            Format::OpenAIResponse,
-            r#"{"model":"client-model","input":[{"type":"message","role":"user","content":"hi"},{"type":"message","role":"assistant","content":"hello"},{"type":"message","role":"user","content":"more"}]}"#,
-        ),
-        (
-            "responses",
-            Format::OpenAIResponse,
-            r#"{"model":"client-model","input":[{"type":"message","role":"user","content":"hi"}]}"#,
-        ),
-        (
-            "chat",
-            Format::OpenAI,
-            r#"{"model":"client-model","messages":[{"role":"system","content":"be brief"},{"role":"user","content":"hi"},{"role":"assistant","content":"hello"},{"role":"user","content":"more"}]}"#,
-        ),
-        (
-            "anthropic",
-            Format::Claude,
-            r#"{"model":"client-model","max_tokens":64,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"},{"role":"user","content":"more"}]}"#,
-        ),
+async fn string_input_and_content_become_text_parts() {
+    let text = |role: &str, kind: &str, text: &str| json!({"type":"message","role":role,"content":[{"type":kind,"text":text}]});
+    let long = "a".repeat(30_000);
+    let own = [
+        json!([{"role":"user","content":"hi"}]),
+        json!([{"role":"user","content":"hi","input":"x"}]),
+        json!([{"type":"message","role":"user","content":"hi"},{"type":"message","role":"assistant","content":"hello"},
+            {"type":"message","role":"user","content":"more"}]),
+        json!([{"type":"message","role":"user","content":"hi"}]),
     ];
-    for (protocol, source, body) in bodies {
-        let upstream = StreamUpstream::start([Reply::sse(sse()), Reply::sse(sse())]).await;
+    let turns =
+        json!([{"role":"user","content":"hi"},{"role":"assistant","content":"hello"},{"role":"user","content":"more"}]);
+    let turns_sent = json!([
+        text("user", "input_text", "hi"),
+        text("assistant", "output_text", "hello"),
+        text("user", "input_text", "more")
+    ]);
+    let mut cases = vec![
+        (
+            "responses",
+            json!({"input":long}),
+            json!([text("user", "input_text", &long)]),
+        ),
+        (
+            "responses",
+            json!({"instructions":"be brief","input":"hi"}),
+            json!([text("user", "input_text", "hi")]),
+        ),
+        ("chat", json!({"messages":turns}), turns_sent.clone()),
+        ("anthropic", json!({"max_tokens":64,"messages":turns}), turns_sent),
+    ];
+    cases.extend(own.map(|input| ("responses", json!({"input":input}), input)));
+    for (protocol, mut body, want) in cases {
+        body["model"] = json!("client-model");
+        let body = serde_json::to_vec(&body).unwrap();
+        let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
         let exchange = exchange(&upstream);
         let streams = Streams::new();
-        let (started, id, _request) =
-            run(&streams, &exchange, protocol, Operation::Generate, body.as_bytes(), 64).await;
+        let (started, id, _request) = run(&streams, &exchange, protocol, Operation::Generate, &body, 64).await;
         finish(&streams, started.unwrap(), id).await.0.unwrap();
-        old_path_from(&exchange, body.as_bytes(), false, source).await;
-        let captured = upstream.captured();
-        let (new, old) = (json_body(&captured[0]), json_body(&captured[1]));
-        if source == Format::OpenAIResponse {
-            assert_eq!(new, old, "{body}");
+        assert_eq!(json_body(&upstream.captured()[0])["input"], want, "{protocol}");
+    }
+}
+
+/// A credential with only a DCA token mints its key before the request, which goes out with the
+/// minted key; a refused mint fails the attempt with nothing sent and the upstream body withheld.
+#[tokio::test]
+async fn a_credential_without_a_key_mints_one_first() {
+    let minted = Reply::json(r#"{"api_key":"minted-key","base_url":""}"#);
+    let refused = Reply::status(401, "application/json", r#"{"error":"invalid dca"}"#);
+    for (mint, sent) in [(minted, true), (refused, false)] {
+        let upstream = StreamUpstream::start([mint, Reply::sse(sse())]).await;
+        let (streams, mut exchange) = (Streams::new(), exchange(&upstream));
+        exchange.credential.attributes.remove("api_key");
+        exchange
+            .credential
+            .metadata
+            .insert("dca_token".into(), json!("dca:only"));
+        let (started, id, _request) = run(&streams, &exchange, "responses", Operation::Generate, RESPONSES, 64).await;
+        if sent {
+            finish(&streams, started.unwrap(), id).await.0.unwrap();
         } else {
-            assert_eq!(new["input"], old["input"], "{body}");
+            let error = started.err().expect("the attempt fails");
+            assert_eq!((error.status, error.scope), (500, FailureScope::Credential));
+            assert_eq!(
+                &error.body[..],
+                b"meta executor: mint API key failed: meta auth: mint key failed (HTTP 401)"
+            );
+        }
+        let captured = upstream.captured();
+        assert_eq!(captured.len(), 1 + usize::from(sent));
+        assert_eq!(captured[0].path, "/muse-code/key");
+        assert_eq!(captured[0].header("authorization"), Some("Bearer dca:only"));
+        assert_eq!(json_body(&captured[0]), json!({"dca_token":"dca:only"}));
+        if let Some(request) = captured.get(1) {
+            assert_eq!(request.header("authorization"), Some("Bearer minted-key"));
+            assert_eq!(request.header("user-agent"), Some(ck_provider::meta::USER_AGENT));
         }
     }
 }
@@ -267,41 +251,15 @@ async fn suffix_thinking_reaches_the_upload() {
     assert_eq!(sent["reasoning"]["effort"], "high", "{sent}");
 }
 
-/// A count is refused as a destination without a token-counting endpoint: nothing is sent,
-/// and the old path refuses the same Anthropic request the same way (owner tokenizer removal).
+/// A count is refused, as Meta has no token-counting endpoint, and nothing is sent.
 #[tokio::test]
-async fn a_count_is_refused_as_on_the_old_path() {
+async fn a_count_is_refused_before_sending() {
     let body = br#"{"model":"client-model","system":"be brief","messages":[{"role":"user","content":"hi"}]}"#;
     let upstream = StreamUpstream::start([]).await;
     let (streams, exchange) = (Streams::new(), exchange(&upstream));
     let (started, _id, _request) = run(&streams, &exchange, "anthropic", Operation::CountTokens, body, 5).await;
     let error = started.err().expect("the count is refused");
     assert!(ck_provider::pipeline::refused_local_count(&error), "{error:?}");
-    assert_eq!(upstream.requests(), 0);
-    let request = ExecRequest {
-        operation: ExecOperation::CountTokens,
-        source_format: Format::Claude,
-        response_format: Format::Claude,
-        requested_model: "client-model".into(),
-        model: MODEL.into(),
-        original_body: Bytes::from_static(body),
-        body: Bytes::from_static(body),
-        stream: false,
-        alt: None,
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        request_path: "/v1/messages/count_tokens".into(),
-        headers: http::HeaderMap::new(),
-        caller: exchange.caller.clone(),
-        resolved_model: None,
-        usage: Default::default(),
-    };
-    let executor = MetaExecutor::with_client(wreq::Client::new());
-    let Err(old) = executor.execute(&exchange.credential, request, &exchange.cfg).await else {
-        panic!("the old path refuses the count")
-    };
-    assert!(ck_provider::pipeline::refused_local_count(&old), "{old:?}");
     assert_eq!(upstream.requests(), 0);
 }
 

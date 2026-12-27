@@ -2,8 +2,7 @@
 
 use super::*;
 
-/// The request facts the pipeline reads: the contract's encoded Messages body
-/// (`execute.rs`), or the `ExecRequest` that Kimi delegates ([`Input::of`]).
+/// The request facts the pipeline reads (`execute.rs`).
 pub(super) struct Input<'a> {
     pub(super) headers: &'a http::HeaderMap,
     /// The client body, or the encoded Messages body; detection and session identity read it.
@@ -49,9 +48,8 @@ pub(super) struct Ctx<'a> {
     pub(super) kimi: bool,
     /// `upstreamRequestLogProvider`: the provider request logs name.
     pub(super) log_provider: &'static str,
-    /// An execution contract request the cloak and the Claude Code identity leave alone
-    /// (`execute.rs`): the fence refuses what the old path rewrote. A request they shape is
-    /// prepared as on the old path.
+    /// A request the cloak, the Claude Code identity and thinking replay leave alone
+    /// (`execute.rs`): it goes upstream as the fence accepted it.
     pub(super) contract: bool,
     /// The contract request's fence before a second send ([`crate::types::Request::with_resend_fence`]).
     pub(super) resend: Option<&'a (dyn Fn() -> bool + Sync)>,
@@ -61,8 +59,6 @@ pub(super) struct Ctx<'a> {
     pub(super) resolved: Option<crate::thinking::ModelCaps>,
     /// `helps.APIKeyModelIsCompat`.
     pub(super) is_compat: bool,
-    /// The Codex client rewrite settings of this config snapshot (Go `e.cfg`).
-    pub(super) codex: crate::wire_codex_client::Settings,
     /// `requests.payload` rules of this config snapshot (parsed once per snapshot).
     pub(super) payload_rules: std::sync::Arc<crate::payload::Rules>,
     /// Real Claude OAuth token (`sk-ant-oat`).
@@ -78,7 +74,7 @@ pub(super) struct Ctx<'a> {
     /// The thread continuation aliases of the executor serving the request.
     pub(super) thread_aliases: Arc<thread::Aliases>,
     /// The snapshot's `model-catalog`: a request without `max_tokens` gets its default, else
-    /// the registered completion limit, as on the contract path.
+    /// the registered completion limit.
     pub(super) catalog: Arc<ck_config::model_catalog::ModelCatalog>,
 }
 
@@ -185,7 +181,6 @@ impl<'a> Ctx<'a> {
             resend: None,
             execution: session::normalize(execution_session.unwrap_or_default()),
             is_compat: resolved_model.is_some_and(|r| r.is_compat()),
-            codex: crate::wire_codex_client::Settings::from_config(cfg),
             payload_rules: crate::payload::Rules::of(cfg),
             resolved,
             base_model: base,
@@ -274,18 +269,17 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    /// Whether the old content normalizers run: on the old path, and on the contract path for
-    /// a request the cloak or the Claude Code identity shapes, which is prepared
-    /// as the old path prepares it. Any other contract request goes upstream as the fence
-    /// accepted it, and the official API judges the rest: no forced-tool or sampling rewrite,
-    /// no signature sanitizing, no proxy-owned prefix recovery and no Kimi attribution
-    /// stripping. The cache rewrites, which change only the caller's cost, run on both.
+    /// Whether the content normalizers run: for a request the cloak, the Claude Code identity or
+    /// thinking replay shapes. Any other request goes upstream as the fence accepted it, and
+    /// the official API judges the rest: no forced-tool or sampling rewrite, no signature
+    /// sanitizing, no proxy-owned prefix recovery and no Kimi attribution stripping. The cache
+    /// rewrites, which change only the caller's cost, run on both.
     pub(crate) fn legacy_body(&self) -> bool {
         !self.contract
     }
 
-    /// Native GLM API-key Messages keeps its own effort precedence. Cloaked requests keep
-    /// the legacy normalizer; other contract requests run it only for a model suffix.
+    /// Native GLM API-key Messages keeps its own effort precedence. Shaped requests run the
+    /// thinking normalizer; other requests run it only for a model suffix.
     pub(crate) fn legacy_thinking(&self, req: &Input<'_>) -> bool {
         let (model, suffix) = crate::thinking::split_suffix(req.model);
         if suffix.is_none()
@@ -303,7 +297,7 @@ impl<'a> Ctx<'a> {
 
     /// Whether the cloak may shape this credential's requests (one the detection does not
     /// confirm as Claude Code), or the Claude Code identity applies. Such a request is
-    /// prepared from the client's own body on the execution contract too.
+    /// prepared from the client's own body.
     pub(crate) fn may_cloak(&self) -> bool {
         self.cli_profile || self.wire_policy(false).0
     }
@@ -387,39 +381,6 @@ impl<'a> Ctx<'a> {
                         .unwrap_or_default(),
                 )
                 .is_some_and(|k| k.rebuild_mid_system_message)
-    }
-
-    /// `upstream.claude.tool-search` of this run's config snapshot: Go pins it in the
-    /// request context, so the fallback and both translations agree across a reload.
-    pub(super) fn tool_search(&self) -> bool {
-        self.settings.tool_search
-    }
-
-    pub(super) fn supports_native_tool_search(&self) -> bool {
-        supports_native_tool_search(&self.settings, self.credential, &self.upstream_model)
-    }
-
-    /// `applyNativeToolSearchFallback`: a Responses request with tool_search whose
-    /// credential cannot use native tool search loses it before translation, so it
-    /// translates as it did before tool_search support.
-    pub(super) fn tool_search_fallback(&self, req: &mut ExecRequest) {
-        if req.source_format != Format::OpenAIResponse
-            || !self.tool_search()
-            || !(tool_search::has(&req.body) || tool_search::has(&req.original_body))
-            || self.supports_native_tool_search()
-        {
-            return;
-        }
-        if let Some(body) = tool_search::stripped(&req.body) {
-            req.body = body;
-        }
-        if let Some(body) = tool_search::stripped(&req.original_body) {
-            req.original_body = body;
-        }
-        tracing::debug!(
-            "claude executor: native tool search unavailable, removed tool_search from request (model={})",
-            self.upstream_model
-        );
     }
 
     /// `ensureModelMaxTokens` without its 1024 fallback (owner ruling).

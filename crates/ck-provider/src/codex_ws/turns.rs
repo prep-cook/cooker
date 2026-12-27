@@ -2,8 +2,8 @@
 //! connection on the connection's pooled upstream socket.
 //!
 //! - Request. The frame is the upload HTTP generation encodes, shaped with the WebSocket rules
-//!   (`codex_exec::Shape`, [`Call::Websocket`]) and sent as one `response.create` with the old
-//!   path's handshake headers. The request carries the expanded history, so the frame has no
+//!   (`codex_exec::Shape`, [`Call::Websocket`]) and sent as one `response.create` after the
+//!   `codex_request::ws_headers` handshake. The request carries the expanded history, so the frame has no
 //!   `previous_response_id` and nothing about earlier turns is kept.
 //! - Responses. Each upstream response is its own attempt stream and usage scope. The turn's
 //!   body carries its first response's frames, each as one SSE `data:` event through the Codex
@@ -159,8 +159,8 @@ fn connection<'a>(request: &Request<'a>) -> Result<&'a str, ExecError> {
         })
 }
 
-/// What the payload rules read for the turn's steering frames, as the old path's
-/// `steer_rules` reads it from the turn's request.
+/// What the payload rules read for the turn's steering frames, taken from the turn's
+/// request.
 struct SteerRules {
     model: String,
     requested: String,
@@ -203,7 +203,6 @@ impl SteerRules {
             model: &self.model,
             requested_model: &self.requested,
             source: self.source,
-            response: self.source,
             client_body: ClientBody::Whole(&[]),
             headers: &self.headers,
             request_path: &self.route,
@@ -352,7 +351,7 @@ impl Frames {
             }
             match rawjson::get(payload, "type").str() {
                 "response.completed" | "response.incomplete" => self.done = true,
-                // The event rules fail the attempt; the old path drops the socket with it.
+                // The event rules fail the attempt; the socket is dropped with it.
                 "response.failed" | "error" => {
                     self.done = true;
                     self.line.close();
@@ -412,7 +411,7 @@ impl Successor {
 }
 
 impl TurnControl {
-    /// Writes a client's `response.steer` to the turn's socket as the old path does: a Sign
+    /// Writes a client's `response.steer` to the turn's socket: a Sign
     /// in with ChatGPT credential drops its `configuration_update` items, then the payload
     /// rules apply. The server does not forward steering yet.
     pub async fn steer(&self, frame: &[u8]) -> Result<(), ExecError> {
@@ -423,7 +422,7 @@ impl TurnControl {
     }
 
     /// Writes a client's `response.interrupt` to the turn's socket unchanged. One for a
-    /// response this socket already finished is done without a write, as on the old path.
+    /// response this socket already finished is done without a write.
     pub async fn interrupt(&self, frame: &[u8]) -> Result<(), ExecError> {
         let id = crate::json::get(frame, "response_id").bytes();
         let finished =

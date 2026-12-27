@@ -337,7 +337,15 @@ impl CaptureLog {
 /// Checks the request capture against the request-log text Go built for the same
 /// fixture (`extra.capture`): the Go origin becomes `rust_origin`; values of `masked`
 /// header lines, random v4 UUIDs and interaction IDs are masked on both sides.
-pub(crate) fn assert_capture_like_go(name: &str, fx: &Value, log: &CaptureLog, rust_origin: &str, masked: &[&str]) {
+pub(crate) fn assert_capture_like_go(
+    name: &str,
+    fx: &Value,
+    log: &CaptureLog,
+    rust_origin: &str,
+    masked: &[&str],
+    go_only: Option<&regex::Regex>,
+    rust_only: Option<&regex::Regex>,
+) {
     let Some(capture) = fx["extra"]["capture"].as_object() else {
         return;
     };
@@ -370,33 +378,28 @@ pub(crate) fn assert_capture_like_go(name: &str, fx: &Value, log: &CaptureLog, r
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let normalize_response = |text: &str, extra_field: Option<&regex::Regex>| {
+        let text = normalize(text);
+        match extra_field {
+            Some(field) => field.replace_all(&text, "").into_owned(),
+            None => text,
+        }
+    };
     let go = |key: &str| {
         capture
             .get(key)
             .and_then(Value::as_str)
-            .map(|t| normalize(&current(&t.replace(origin, rust_origin))))
+            .map(|t| current(&t.replace(origin, rust_origin)))
     };
     let (request, response) = log.go_text();
     assert_eq!(
         request.map(|t| normalize(&t)),
-        go("request"),
+        go("request").map(|t| normalize(&t)),
         "{name}: captured API_REQUEST"
     );
     assert_eq!(
-        response.map(|t| normalize(&t)),
-        go("response"),
+        response.map(|t| normalize_response(&t, rust_only)),
+        go("response").map(|t| normalize_response(&t, go_only)),
         "{name}: captured API_RESPONSE"
     );
-}
-
-/// Every executor fixture of `provider` that recorded Go's request-log text, sorted.
-pub(crate) fn captured_fixtures(provider: &str) -> Vec<String> {
-    let dir = format!("{}/tests/device_fixtures/{provider}", env!("CARGO_MANIFEST_DIR"));
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .unwrap()
-        .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".json").map(String::from))
-        .filter(|name| fixture(provider, name)["extra"]["capture"].is_object())
-        .collect();
-    names.sort();
-    names
 }

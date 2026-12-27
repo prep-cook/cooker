@@ -1,8 +1,7 @@
-//! The reasoning replay key of the execution contract's xAI route (`xai_exec`).
+//! The reasoning replay key of the xAI executor (`xai_exec`).
 //!
-//! The old path joins a trimmed session id into a `kind:value` string under a 64-bit hash
-//! of the caller (`xaiReasoningReplayIsolateSessionKey`), so `" k1 "` reads `"k1"`'s turns
-//! and the Claude pair `("a:agent:b", "c")` reads `("a", "b:agent:c")`'s. Here every
+//! Joining trimmed ids into one string would let `" k1 "` read `"k1"`'s turns and the Claude
+//! pair `("a:agent:b", "c")` read `("a", "b:agent:c")`'s. Here every
 //! component is the exact value it was chosen from, behind its length, under the full
 //! SHA-256 of the caller and the credential, so two distinct sessions never share a key.
 //! A value whose trimmed form is empty still counts as absent, as in Go's selection order.
@@ -37,7 +36,7 @@ pub(crate) fn key(inbound: &Inbound<'_>, body: &[u8]) -> String {
         return String::new();
     }
     let mut owner = Vec::new();
-    for part in [inbound.principal, inbound.credential.unwrap_or_default()] {
+    for part in [inbound.principal, inbound.credential] {
         framed(&mut owner, part.as_bytes());
     }
     let mut encoded = Sha256::digest(&owner).to_vec();
@@ -179,17 +178,14 @@ mod tests {
         }
         let inbound = Inbound {
             source,
-            payload_format: Format::OpenAIResponse,
             model: "grok-4.3",
             payload: body.as_bytes(),
-            original: body.as_bytes(),
             headers: &map,
             resolved: None,
             execution_session: None,
             derived_session: None,
             principal,
-            credential: Some(credential),
-            downstream_websocket: false,
+            credential,
         };
         key(&inbound, body.as_bytes())
     }

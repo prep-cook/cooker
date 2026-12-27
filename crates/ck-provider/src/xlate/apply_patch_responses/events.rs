@@ -163,7 +163,7 @@ impl Bridge {
         Ok(out)
     }
 
-    fn envelope(&mut self, raw: &[u8], stream: bool) -> Result<(Vec<u8>, Vec<Vec<u8>>), String> {
+    fn envelope(&mut self, raw: &[u8]) -> Result<(Vec<u8>, Vec<Vec<u8>>), String> {
         let root = gj::parse(raw);
         let (path, response) = if root.get("response").exists() {
             ("response.output", root.get("response"))
@@ -255,15 +255,13 @@ impl Bridge {
         if items.len() != output.len() {
             gj::set_raw(&mut out, path, join_raw_array(&items));
         }
-        if stream {
-            self.finish()?;
-            for record in &mut self.records {
-                preceding.append(&mut record.pending);
-            }
-            if self.converted {
-                let sequence = self.next();
-                gj::set_int(&mut out, "sequence_number", sequence);
-            }
+        self.finish()?;
+        for record in &mut self.records {
+            preceding.append(&mut record.pending);
+        }
+        if self.converted {
+            let sequence = self.next();
+            gj::set_int(&mut out, "sequence_number", sequence);
         }
         Ok((out, preceding))
     }
@@ -294,7 +292,7 @@ impl Bridge {
             | b"response.function_call_arguments.delta"
             | b"response.function_call_arguments.done" => self.transform_item_event(event),
             b"response.completed" | b"response.incomplete" | b"response.done" => {
-                self.envelope(event, true).map(|(last, mut preceding)| {
+                self.envelope(event).map(|(last, mut preceding)| {
                     preceding.push(last);
                     self.terminal = true;
                     preceding
@@ -325,21 +323,6 @@ impl Bridge {
             }
         }
         (out, None)
-    }
-
-    /// TransformNonStream: a bare response or a terminal event envelope.
-    pub fn transform_non_stream(&mut self, response: &[u8]) -> Result<Vec<u8>, String> {
-        if !self.active {
-            return Ok(response.to_vec());
-        }
-        match self.envelope(response, false) {
-            Ok((out, _)) => Ok(out),
-            Err(err) => {
-                self.failed = true;
-                self.error = Some(err.clone());
-                Err(err)
-            }
-        }
     }
 
     /// Finish: rejects acquired calls whose final arguments were never validated.

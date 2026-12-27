@@ -485,22 +485,6 @@ async fn compact_is_refused_on_both_routes() {
     }
 }
 
-/// Grep gate: the converted file calls neither the old pair registry nor the usage sink.
-#[test]
-fn the_executor_uses_no_old_translation() {
-    let source = include_str!("../../ck-provider/src/vertex_exec.rs");
-    for old in [
-        "ck_translate::pair",
-        "translate_",
-        "StreamTranslator",
-        "ck_translate::stream::",
-        ".response_",
-        "chat_with",
-    ] {
-        assert!(!source.contains(old), "{old}");
-    }
-}
-
 /// Function call and response ids are not sent, whatever the client: Vertex refuses them, and
 /// pairs each response with its call by order and name.
 #[tokio::test]

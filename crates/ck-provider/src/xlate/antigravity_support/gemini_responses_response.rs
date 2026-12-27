@@ -1,5 +1,4 @@
-//! The items of `gemini_responses_response` the Antigravity pairs reach (owner ruling 68-70: Antigravity keeps
-//! its pair conversions as adapter internals).
+//! Steps of the Gemini to Responses response conversion the Antigravity translators use.
 
 use crate::gostr::GoStr;
 use crate::json::{self as gj, Res};
@@ -29,7 +28,6 @@ mod parts;
 use evidence::*;
 use items::*;
 pub use non_stream::non_stream;
-pub(crate) use non_stream::report_usage;
 
 static RESPONSE_IDS: AtomicU64 = AtomicU64::new(0);
 
@@ -558,10 +556,6 @@ impl GoStream for State {
             self.finish(done, has_usage, &mut out);
         }
         Ok(out)
-    }
-
-    fn report_usage_only(&mut self) {
-        self.usage.reported = true;
     }
 
     fn tool_input_failed(&self) -> bool {

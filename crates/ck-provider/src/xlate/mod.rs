@@ -1,24 +1,20 @@
-//! Translation between wire formats (internal/translator, sdk/translator).
+//! Translation between the clients' wire formats and Antigravity's (internal/translator,
+//! sdk/translator), and the helpers other codecs share with it.
 //!
-//! Executors call [`translate_request`] (sdk/translator's TranslateRequest: the registered
-//! pair wrapped in the summary pipeline, or the model-rewrite fallback) and [`pair`] for
-//! the response transforms of `(client format, upstream format)`. Same-format pairs may
-//! be registered for normalization (Go registers OpenAI -> OpenAI).
+//! The Antigravity executor calls [`translate_request`] (sdk/translator's TranslateRequest:
+//! the registered pair wrapped in the summary pipeline) and [`pair`] or
+//! [`stream_translator`] for the response transforms of `(client format, upstream format)`.
 //!
 //! Contract for every pair:
 //! - `request` turns a client body into an upstream body (the bare Go converter; use
 //!   [`translate_request`] for the registry wrapper).
 //! - `non_stream` turns one buffered upstream body into one client body. The input may
-//!   be buffered SSE when the executor streamed upstream for a non-streaming client
-//!   (claude_executor_execute.go asks Claude for SSE whenever formats differ).
-//! - `stream` builds request-local state that turns framed upstream events (see
-//!   [`sse::Framer`]) into zero or more client events, then flushes on `finish`. Output
-//!   bytes are framed the way the client's Go route handler writes them ([`stream::frame`]).
+//!   be buffered SSE when the executor streamed upstream for a non-streaming client.
+//! - [`stream_translator`] builds request-local state that turns upstream events into zero
+//!   or more client events, then flushes on `finish`. Output bytes are framed the way the
+//!   client's Go route handler writes them ([`stream::frame`]).
 //! - [`token_count`] renders an upstream token count in the client's shape (Go's
-//!   TokenCount); `count_tokens` is the older body-based form and stays unset.
-//! - Response transforms run after the executor has reversed provider rewrites (tool
-//!   aliases, cloak) and see the client's original request and the translated request
-//!   from before those rewrites.
+//!   TokenCount).
 //!
 //! JSON is read and edited with `crate::json`, a byte-exact port of the gjson/sjson
 //! behaviour Go's translators depend on, so malformed bytes, coercions and escaping
@@ -29,7 +25,7 @@
 /// on a stack sized for them ([`deep_stack`]); streams get the same protection in
 /// [`stream::framed`], over everything they have read.
 macro_rules! registered {
-    ($client:ident -> $upstream:ident, request: $request:expr, non_stream: $non_stream:expr, go_stream: $go_stream:expr, token_count: $token_count:expr $(,)?) => {
+    (request: $request:expr, non_stream: $non_stream:expr, go_stream: $go_stream:expr, token_count: $token_count:expr $(,)?) => {
         $crate::xlate::Registered {
             pair: $crate::xlate::Pair {
                 request: |ctx, body| {
@@ -41,15 +37,6 @@ macro_rules! registered {
                     let levels = $crate::xlate::levels(&[body, ctx.original_request, ctx.translated_request]);
                     $crate::xlate::deep_stack(levels, || non_stream(ctx, body))
                 },
-                stream: |ctx| {
-                    $crate::xlate::stream::framed(
-                        crate::format::Format::$client,
-                        crate::format::Format::$upstream,
-                        ($go_stream)(ctx),
-                        $crate::xlate::levels(&[ctx.original_request, ctx.translated_request]),
-                    )
-                },
-                count_tokens: None,
             },
             token_count: $token_count,
             go_stream: $go_stream,
@@ -65,64 +52,18 @@ mod antigravity_gemini;
 mod antigravity_gemini_contents;
 pub(crate) use antigravity_gemini::translate_count as translate_antigravity_count;
 mod antigravity_responses;
-mod antigravity_support;
+pub(crate) mod antigravity_support;
 pub(crate) mod apply_patch;
 pub mod apply_patch_responses;
-mod claude_chat_request;
-mod claude_chat_response;
-mod claude_gemini;
-pub(crate) mod claude_responses;
-mod claude_responses_response;
-mod claude_tool_args;
-
-mod codex_chat_request;
-mod codex_chat_response;
-mod codex_claude;
-mod codex_claude_response;
-mod codex_gemini;
-mod codex_responses;
 mod common;
-
-mod gemini_chat_request;
-mod gemini_chat_response;
-mod gemini_claude;
-mod gemini_claude_response;
-mod gemini_gemini;
-mod gemini_interactions;
-mod gemini_interactions_response;
-mod gemini_responses;
-mod gemini_responses_response;
 mod gemini_web_search;
-
-mod interactions_claude;
-pub mod meta;
 mod mime;
-mod openai;
-mod openai_claude;
-mod openai_claude_response;
-mod openai_gemini;
-mod openai_interactions;
-mod openai_interactions_response;
-mod openai_responses;
-mod openai_responses_response;
 mod replay_cache;
-
-mod responses_interactions;
-mod responses_interactions_response;
-mod responses_policy;
 pub(crate) mod responses_tools;
-
 pub mod sse;
 pub mod stream;
 mod thinking;
 
-pub(crate) use antigravity_support::report_buffered_usage;
-#[doc(hidden)]
-pub use codex_responses::go_stream_with_bridge as codex_responses_go_stream_with_bridge;
-pub use codex_responses::{
-    non_stream_with_bridge as codex_responses_non_stream_with_bridge,
-    stream_with_bridge as codex_responses_stream_with_bridge,
-};
 /// translatorcommon.UserRun, for executors that refuse an emptied user turn (Devin).
 pub use common::UserRun;
 pub(crate) use common::parse_rfc3339_strict;
@@ -150,53 +91,16 @@ pub fn strip_invalid_gemini_signature_thinking_blocks(payload: &[u8]) -> Vec<u8>
     antigravity_claude::strip_invalid_gemini_signature_thinking_blocks(payload)
 }
 
-// Go's `...WithCompat` request converters, exported beside the registered pairs for
-// compatibility endpoints; deeply nested bodies run on a sized stack as registered
-// requests do.
-
-/// ConvertOpenAIRequestToClaudeWithCompat.
-pub fn openai_to_claude_with_compat(ctx: &RequestCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> {
-    deep_stack(levels(&[body]), || claude_chat_request::request_with_compat(ctx, body))
-}
-
-/// ConvertClaudeRequestToCodexWithCompat.
-pub fn claude_to_codex_with_compat(ctx: &RequestCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> {
-    deep_stack(levels(&[body]), || codex_claude::request_with_compat(ctx, body))
-}
-
-/// ConvertClaudeRequestToGeminiWithCompat.
-pub fn claude_to_gemini_with_compat(ctx: &RequestCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> {
-    deep_stack(levels(&[body]), || gemini_claude::request_with_compat(ctx, body))
-}
-
-/// Normalize native Gemini contents for AI Studio without changing schema dialects
-/// or replacing the API's omitted safety settings with gateway defaults.
-pub fn gemini_to_aistudio(ctx: &RequestCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> {
-    translate_registered(Format::Gemini, Format::Gemini, ctx, body, |body| {
-        Ok(gemini_gemini::convert_aistudio(body))
-    })
-}
-
-/// ConvertClaudeRequestToInteractionsWithCompat.
-pub fn claude_to_interactions_with_compat(ctx: &RequestCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> {
-    deep_stack(levels(&[body]), || interactions_claude::request_with_compat(ctx, body))
-}
-
-/// ConvertClaudeRequestToOpenAIWithCompat.
-pub fn claude_to_openai_with_compat(ctx: &RequestCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> {
-    deep_stack(levels(&[body]), || openai_claude::request_with_compat(ctx, body))
-}
-
-/// ConvertOpenAIResponsesRequestToClaudeWithCompat: like the registered Responses ->
-/// Claude request, but unsigned reasoning history is kept for compatibility endpoints.
-pub fn responses_to_claude_with_compat(ctx: &RequestCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> {
-    deep_stack(levels(&[body]), || {
-        claude_responses::convert(ctx.model, body, ctx.stream, true, ctx.tool_search)
-    })
+/// A buffered answer reports the usage its stream reports: the usage in `answer`, which a
+/// pair made of `upstream` for `client`, becomes the counts the upstream sent. Only the
+/// Claude pair's buffered usage differs from its stream's.
+pub(crate) fn report_buffered_usage(client: Format, answer: &mut Vec<u8>, upstream: &[u8]) {
+    if client == Format::Claude {
+        antigravity_claude_response::report_usage(answer, upstream);
+    }
 }
 
 use crate::format::Format;
-use crate::json as gj;
 use bytes::Bytes;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,10 +117,6 @@ impl std::error::Error for Error {}
 /// Request-scoped inputs available to request transforms.
 pub struct RequestCtx<'a> {
     pub model: &'a str,
-    pub stream: bool,
-    /// `upstream.claude.tool-search` as pinned for this request (Go
-    /// `WithClientToolSearch`): Codex client tool_search on the Responses -> Claude pair.
-    pub tool_search: bool,
 }
 
 /// Request-scoped inputs available to response transforms.
@@ -226,8 +126,6 @@ pub struct ResponseCtx<'a> {
     /// Empty from the Antigravity executor for a pair that reads none of it: a translator
     /// that starts reading it is added to that executor's `reads_translated`.
     pub translated_request: &'a [u8],
-    /// The request's pinned `upstream.claude.tool-search` ([`RequestCtx::tool_search`]).
-    pub tool_search: bool,
 }
 
 pub trait StreamTranslator: Send {
@@ -255,12 +153,6 @@ pub trait StreamTranslator: Send {
     fn finalize_tool_input(&mut self) -> Vec<Bytes> {
         vec![]
     }
-    /// Go's `CanFinalizeResponseStream` (0ea4e1dc): the OpenAI Chat Completions to
-    /// Responses stream saw a finish reason that left every item done, so a clean EOF
-    /// without `[DONE]` may translate a synthetic `data: [DONE]` instead of failing.
-    fn can_finalize_response_stream(&self) -> bool {
-        false
-    }
 }
 
 /// helps.ApplyPatchUpstreamErrorMessage: the 502 message executors return when a
@@ -269,8 +161,6 @@ pub const APPLY_PATCH_UPSTREAM_ERROR: &str = apply_patch::UPSTREAM_ERROR_MESSAGE
 
 pub type RequestFn = fn(ctx: &RequestCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error>;
 pub type NonStreamFn = fn(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error>;
-pub type StreamFn = fn(ctx: &ResponseCtx<'_>) -> Box<dyn StreamTranslator>;
-pub type CountTokensFn = fn(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error>;
 /// Go's `TokenCount(ctx, count)`: an input-token count in the client's response shape.
 pub type TokenCountFn = fn(count: i64) -> Vec<u8>;
 #[doc(hidden)]
@@ -279,8 +169,6 @@ pub type GoStreamFn = fn(ctx: &ResponseCtx<'_>) -> Box<dyn stream::GoStream>;
 pub struct Pair {
     pub request: RequestFn,
     pub non_stream: NonStreamFn,
-    pub stream: StreamFn,
-    pub count_tokens: Option<CountTokensFn>,
 }
 
 /// One Go registration: the public transforms plus what [`token_count`] and
@@ -293,26 +181,6 @@ pub(crate) struct Registered {
 
 fn registered(client: Format, upstream: Format) -> Option<&'static Registered> {
     match (client, upstream) {
-        (Format::OpenAI, Format::OpenAI) => Some(&openai::PAIR),
-        (Format::OpenAI, Format::Claude) => Some(&claude_chat_request::PAIR),
-        (Format::OpenAIResponse, Format::Codex) => Some(&codex_responses::PAIR),
-        (Format::OpenAIResponse, Format::Claude) => Some(&claude_responses_response::PAIR),
-        (Format::Claude, Format::OpenAI) => Some(&openai_claude::PAIR),
-        (Format::Gemini, Format::Gemini) => Some(&gemini_gemini::PAIR),
-        (Format::OpenAI, Format::Gemini) => Some(&gemini_chat_request::PAIR),
-        (Format::Claude, Format::Gemini) => Some(&gemini_claude::PAIR),
-        (Format::OpenAI, Format::Codex) => Some(&codex_chat_request::PAIR),
-        (Format::OpenAIResponse, Format::Gemini) => Some(&gemini_responses_response::PAIR),
-        (Format::Claude, Format::Codex) => Some(&codex_claude::PAIR),
-        (Format::Gemini, Format::Codex) => Some(&codex_gemini::PAIR),
-        (Format::OpenAIResponse, Format::OpenAI) => Some(&openai_responses_response::PAIR),
-        (Format::Gemini, Format::OpenAI) => Some(&openai_gemini::PAIR),
-        (Format::Interactions, Format::Interactions) => Some(&gemini_interactions::PASSTHROUGH),
-        (Format::Gemini, Format::Interactions) => Some(&gemini_interactions::GEMINI_TO_INTERACTIONS),
-        (Format::OpenAI, Format::Interactions) => Some(&openai_interactions::OPENAI_TO_INTERACTIONS),
-        (Format::OpenAIResponse, Format::Interactions) => Some(&responses_interactions::RESPONSES_TO_INTERACTIONS),
-        (Format::Claude, Format::Interactions) => Some(&interactions_claude::PAIR),
-        (Format::Gemini, Format::Claude) => Some(&claude_gemini::PAIR),
         (Format::Gemini, Format::Antigravity) => Some(&antigravity_gemini::PAIR),
         (Format::OpenAI, Format::Antigravity) => Some(&antigravity_chat::PAIR),
         (Format::OpenAIResponse, Format::Antigravity) => Some(&antigravity_responses::PAIR),
@@ -333,48 +201,41 @@ pub fn token_count(client: Format, upstream: Format) -> Option<TokenCountFn> {
     registered(client, upstream).and_then(|r| r.token_count)
 }
 
-/// A pair's `stream` driven the way a Go executor with [`stream::StreamOptions`] drives
-/// it; `None` when Go registers no pair.
-pub fn stream_with(
-    client: Format,
-    upstream: Format,
-    ctx: &ResponseCtx<'_>,
-    options: stream::StreamOptions,
-) -> Option<Box<dyn StreamTranslator>> {
+/// The pair's stream translator; each event is one Go translator call, newlines included,
+/// as Go's Antigravity executor passes every payload. `None` when the pair is not
+/// registered.
+pub fn stream_translator(client: Format, upstream: Format, ctx: &ResponseCtx<'_>) -> Option<Box<dyn StreamTranslator>> {
     registered(client, upstream).map(|r| {
-        let mut inner = (r.go_stream)(ctx);
-        if options.reported_usage {
-            inner.report_usage_only();
-        }
-        stream::framed_with(
+        stream::framed(
             client,
-            upstream,
-            inner,
+            (r.go_stream)(ctx),
             levels(&[ctx.original_request, ctx.translated_request]),
-            options,
         )
     })
 }
 
-/// The Go-shaped line translator behind a pair's `stream`, for golden tests.
+/// The Go-shaped line translator behind [`stream_translator`], for golden tests.
 #[doc(hidden)]
 pub fn go_stream(client: Format, upstream: Format) -> Option<GoStreamFn> {
     registered(client, upstream).map(|r| r.go_stream)
 }
 
-/// sdk/translator TranslateRequest. A registered pair runs between summary extraction
-/// (from the client body) and summary application (to the upstream body). Without a
-/// pair, a differing top-level `model` is rewritten.
+/// sdk/translator TranslateRequest: the pair runs between summary extraction (from the
+/// client body) and summary application (to the upstream body).
 pub fn translate_request(
     client: Format,
     upstream: Format,
     ctx: &RequestCtx<'_>,
     body: &[u8],
 ) -> Result<Vec<u8>, Error> {
-    match pair(client, upstream) {
-        Some(pair) => translate_registered(client, upstream, ctx, body, |body| (pair.request)(ctx, body)),
-        None => Ok(translate_fallback(ctx, body)),
-    }
+    let Some(pair) = pair(client, upstream) else {
+        return Err(Error(format!(
+            "no translator from {} to {}",
+            client.as_str(),
+            upstream.as_str()
+        )));
+    };
+    translate_registered(client, upstream, ctx, body, |body| (pair.request)(ctx, body))
 }
 
 /// The registered branch of Go `TranslateRequestEnvelope`.
@@ -395,15 +256,6 @@ fn translate_registered(
             summary,
         ))
     })
-}
-
-/// The unregistered branch of Go `TranslateRequestEnvelope`.
-fn translate_fallback(ctx: &RequestCtx<'_>, body: &[u8]) -> Vec<u8> {
-    let mut out = body.to_vec();
-    if !ctx.model.is_empty() && *gj::get(body, "model").bytes() != *ctx.model.as_bytes() {
-        gj::set_str(&mut out, "model", ctx.model);
-    }
-    out
 }
 
 /// sdk/translator TranslateRequestEnvelope: [`translate_request`] with the request-scoped

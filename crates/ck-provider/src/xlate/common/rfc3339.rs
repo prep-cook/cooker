@@ -1,34 +1,5 @@
 //! RFC 3339 timestamps.
 
-/// `time.Unix(secs, 0).Format(time.RFC3339Nano)` in UTC: `YYYY-MM-DDThh:mm:ssZ`.
-// ponytail: Go formats in the process's local zone; this assumes UTC, as Go runs in its
-// container image. Years beyond four digits print in full, as Go does.
-pub fn format_rfc3339_utc(secs: i64) -> String {
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    // Howard Hinnant's civil_from_days (proleptic Gregorian, like Go).
-    let z = days as i128 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i128::from(month <= 2);
-    let year = if year < 0 {
-        format!("-{:04}", -year)
-    } else {
-        format!("{year:04}")
-    };
-    format!(
-        "{year}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
-}
-
 /// [`parse_rfc3339_unix`] for a protobuf JSON `Timestamp`, which is strict RFC 3339: a
 /// two-digit hour, no comma and an offset below 24 hours.
 pub fn parse_rfc3339_strict(s: &[u8]) -> Option<i64> {

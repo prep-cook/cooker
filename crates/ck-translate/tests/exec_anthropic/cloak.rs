@@ -1,8 +1,7 @@
 //! A request the OAuth cloak or the Claude Code identity shapes is prepared from
-//! the client's own bytes and reaches the upstream exactly as the old route sent it: URL,
-//! headers in wire order, and body, `cch` signature and cache markers included. Each route
-//! sends to Anthropic's origin through a proxy that refuses every connection, so the capture
-//! sink records the request and nothing leaves the host.
+//! the client's own bytes. The exact bytes are compared with Go's recordings in ck-provider
+//! (`claude::go_unit`, `claude::go_exec`). A request goes to Anthropic's origin through a proxy
+//! that refuses every connection, so the capture sink records it and nothing leaves the host.
 
 use std::path::Path;
 
@@ -105,14 +104,9 @@ struct Recorder(Mutex<Vec<Wire>>);
 impl CaptureObserver for Recorder {
     fn record(&self, event: CaptureEvent<'_>) {
         if let CaptureEvent::Request(request) = event {
-            // Both routes draw a fresh request id for every request.
-            let id = |(k, v): &(String, String)| {
-                let fresh = k == "x-client-request-id" && uuid::Uuid::parse_str(v).is_ok();
-                (k.clone(), if fresh { "<fresh uuid>".into() } else { v.clone() })
-            };
             self.0.lock().unwrap().push(Wire {
                 url: request.url.to_owned(),
-                headers: request.headers.iter().map(id).collect(),
+                headers: request.headers.to_vec(),
                 body: String::from_utf8_lossy(request.body).into_owned(),
             });
         }
@@ -135,24 +129,8 @@ fn at(origin: &str, credential: &Credential, model: &str, headers: &[(&str, &str
     (fixture, recorder)
 }
 
-/// The request `body` sends upstream on the old route; a count when `count`.
-async fn old_wire(credential: &Credential, model: &str, headers: &[(&str, &str)], body: &Value, count: bool) -> Wire {
-    let (fixture, recorder) = at(ORIGIN, credential, model, headers);
-    let operation = if count {
-        OldOperation::CountTokens
-    } else {
-        OldOperation::Generate
-    };
-    let usage = fixture.exchange.usage.clone();
-    let req = fixture.old_request(&serde_json::to_vec(body).unwrap(), operation, usage);
-    let (credential, cfg) = (&fixture.exchange.credential, &fixture.exchange.cfg);
-    let answer = fixture.executors.claude.execute(credential, req, cfg).await;
-    assert!(answer.is_err(), "the proxy refuses every connection");
-    recorder.0.lock().unwrap().pop().expect("the old route's request")
-}
-
-/// The request `body` sends upstream on the contract path; a count when `count`.
-async fn new_wire(credential: &Credential, model: &str, headers: &[(&str, &str)], body: &Value, count: bool) -> Wire {
+/// The request `body` sends upstream; a count when `count`.
+async fn wire(credential: &Credential, model: &str, headers: &[(&str, &str)], body: &Value, count: bool) -> Wire {
     let (fixture, recorder) = at(ORIGIN, credential, model, headers);
     let attempt = fixture.exchange.attempt();
     assert_eq!(fixture.executors.destination(&attempt), Some("anthropic"));
@@ -163,11 +141,13 @@ async fn new_wire(credential: &Credential, model: &str, headers: &[(&str, &str)]
     };
     let (started, _, _request) = fixture.anthropic(&serde_json::to_vec(body).unwrap(), operation).await;
     assert!(started.is_err(), "the proxy refuses every connection");
-    recorder.0.lock().unwrap().pop().expect("the contract path's request")
+    recorder.0.lock().unwrap().pop().expect("the upstream request")
 }
 
+/// The cloak's billing block opens the system prompt of every generation; a count goes to the
+/// counting endpoint.
 #[tokio::test]
-async fn shaped_requests_reach_the_upstream_byte_for_byte_as_on_the_old_route() {
+async fn every_shaped_request_is_cloaked() {
     let tools = json!([{"name": "read", "description": "Read a file", "input_schema": {"type": "object"}}]);
     let messages = json!([{"role": "user", "content": "Summarise the plan in one line"}]);
     let cases = [
@@ -203,28 +183,21 @@ async fn shaped_requests_reach_the_upstream_byte_for_byte_as_on_the_old_route() 
         let mut streamed = body.clone();
         streamed["stream"] = json!(true);
         for credential in [oauth(), always()] {
-            let new = new_wire(&credential, model, &[], &streamed, false).await;
-            assert_eq!(new, old_wire(&credential, model, &[], &streamed, false).await, "{name}");
-            if name == "plain" {
-                // The cloak ran: the old route's automatic cache marker (`cpa_owns_cache`).
-                assert!(new.body.contains("cache_control"), "{}", new.body);
+            for client in [&streamed, &body] {
+                let sent = wire(&credential, model, &[], client, false).await;
+                let sent: Value = serde_json::from_str(&sent.body).unwrap();
+                assert_eq!(sent["model"], model, "{name}");
+                assert_eq!(sent["stream"] == true, client["stream"] == true, "{name}: {sent}");
+                let billing = sent["system"][0]["text"].as_str().unwrap_or_default();
+                assert!(billing.starts_with("x-anthropic-billing-header: "), "{name}: {sent}");
+                assert!(sent.to_string().contains("cache_control"), "{name}: {sent}");
             }
-            let new = new_wire(&credential, model, &[], &body, false).await;
-            assert_eq!(
-                new,
-                old_wire(&credential, model, &[], &body, false).await,
-                "{name}: buffered"
-            );
-            let new = new_wire(&credential, model, &[], &body, true).await;
-            assert_eq!(
-                new,
-                old_wire(&credential, model, &[], &body, true).await,
-                "{name}: count"
-            );
+            let count = wire(&credential, model, &[], &body, true).await;
+            assert!(count.url.contains("/v1/messages/count_tokens"), "{name}: {}", count.url);
         }
     }
     // The OAuth token signs `cch` over the body the cloak built from the client's bytes.
-    let new = new_wire(
+    let new = wire(
         &oauth(),
         SONNET,
         &[],
@@ -238,30 +211,21 @@ async fn shaped_requests_reach_the_upstream_byte_for_byte_as_on_the_old_route() 
         "{}",
         new.body
     );
-    for credential in [oauth(), always()] {
-        let new = new_wire(&credential, HAIKU, &title_helper(), &title_body(), true).await;
-        assert_eq!(
-            new,
-            old_wire(&credential, HAIKU, &title_helper(), &title_body(), true).await
-        );
-    }
 }
 
 /// Claude Code on a plain key: detection reads the client's own member order, so the helper
 /// goes up without cache markers or `stream`, and both keep the client's session.
 #[tokio::test]
-async fn claude_code_requests_on_a_key_reach_the_upstream_as_on_the_old_route() {
+async fn claude_code_requests_on_a_key_keep_the_clients_shape() {
     let key = credential("claude", ORIGIN, "sk-ant-api03-test");
-    let new = new_wire(&key, HAIKU, &title_helper(), &title_body(), false).await;
-    assert_eq!(new, old_wire(&key, HAIKU, &title_helper(), &title_body(), false).await);
+    let new = wire(&key, HAIKU, &title_helper(), &title_body(), false).await;
     let sent: Value = serde_json::from_str(&new.body).unwrap();
     assert!(sent.get("stream").is_none(), "{sent}");
     assert!(!new.body.contains("cache_control"), "{sent}");
     let mut main = title_body();
     main["stream"] = json!(true);
     main["system"] = json!("You are Claude Code.");
-    let new = new_wire(&key, HAIKU, &main_turn(), &main, false).await;
-    assert_eq!(new, old_wire(&key, HAIKU, &main_turn(), &main, false).await);
+    let new = wire(&key, HAIKU, &main_turn(), &main, false).await;
     let session = new
         .headers
         .iter()
@@ -274,26 +238,16 @@ async fn claude_code_requests_on_a_key_reach_the_upstream_as_on_the_old_route() 
     assert_eq!(recorder.0.lock().unwrap()[0].body.as_bytes(), bytes);
 }
 
-/// A shaped count away from Anthropic has no token-counting endpoint: both routes refuse it
-/// (the local tokenizer is gone).
+/// A shaped count away from Anthropic has no token-counting endpoint, so it is refused.
 #[tokio::test]
-async fn a_shaped_count_away_from_anthropic_is_refused_as_on_the_old_route() {
+async fn a_shaped_count_away_from_anthropic_is_refused() {
     let thinking = "Weighing every option in turn before answering. ".repeat(40);
     let assistant = json!({"role": "assistant", "content": [
         {"type": "thinking", "thinking": thinking, "signature": "c2lnbmVk"}, {"type": "text", "text": "ok"}]});
     let body = json!({"model": OPUS_4_7, "max_tokens": 4096, "messages": [{"role": "user", "content": "hi"},
         assistant, {"role": "user", "content": "more"}]});
     let bytes = serde_json::to_vec(&body).unwrap();
-    let local = "http://127.0.0.1:1";
-    let (fixture, _) = at(local, &oauth(), OPUS_4_7, &[]);
-    let req = fixture.old_request(&bytes, OldOperation::CountTokens, UsageSink::default());
-    let (credential, cfg) = (&fixture.exchange.credential, &fixture.exchange.cfg);
-    let old = fixture.executors.claude.execute(credential, req, cfg).await.err();
-    assert!(
-        old.as_ref().is_some_and(ck_provider::pipeline::refused_local_count),
-        "{old:?}"
-    );
-    let (fixture, _) = at(local, &oauth(), OPUS_4_7, &[]);
+    let (fixture, _) = at("http://127.0.0.1:1", &oauth(), OPUS_4_7, &[]);
     let (started, _, _request) = fixture.anthropic(&bytes, Operation::CountTokens).await;
     let new = started.err();
     assert!(
@@ -302,10 +256,10 @@ async fn a_shaped_count_away_from_anthropic_is_refused_as_on_the_old_route() {
     );
 }
 
-/// A buffered generation the cloak may shape runs on the contract path (owner ruling):
-/// the fence, the re-fence and the start accept it, and start sends it upstream.
+/// The fence, the re-fence and the start accept a buffered generation the cloak may shape, and
+/// start sends it upstream.
 #[tokio::test]
-async fn a_buffered_generation_the_cloak_may_shape_takes_the_contract_path() {
+async fn a_buffered_generation_the_cloak_may_shape_is_sent() {
     let body = json!({"model": SONNET, "max_tokens": 1024, "messages": [{"role": "user", "content": "hi"}]});
     let bytes = serde_json::to_vec(&body).unwrap();
     let op = Operation::Generate;
@@ -337,10 +291,9 @@ async fn a_buffered_generation_the_cloak_may_shape_takes_the_contract_path() {
     }
 }
 
-/// Claude Code header signals no longer pick the old arm: the executor reads the
-/// client's own body instead.
+/// Claude Code header signals do not change the destination.
 #[tokio::test]
-async fn claude_code_header_signals_take_the_contract_path() {
+async fn claude_code_header_signals_keep_the_anthropic_destination() {
     let signals = [
         ("user-agent", "claude-cli/2.1.280 (external, cli)"),
         ("x-app", "cli"),
@@ -357,8 +310,8 @@ async fn claude_code_header_signals_take_the_contract_path() {
     }
 }
 
-/// A Codex client's integer tool parameters are rewritten before the cloak renames the tools,
-/// as on the old route (`normalize_codex_tool_integer_types`).
+/// A Codex client's integer tool parameters are rewritten before the cloak renames the tools
+/// (`normalize_codex_tool_integer_types`).
 #[tokio::test]
 async fn a_codex_clients_tool_integers_are_rewritten_before_the_cloak() {
     let tools = json!([{"name": "exec_command", "description": "Run a command", "input_schema":
@@ -366,11 +319,10 @@ async fn a_codex_clients_tool_integers_are_rewritten_before_the_cloak() {
     let mut body = json!({"model": SONNET, "max_tokens": 1024, "tools": tools,
         "messages": [{"role": "user", "content": "run ls"}]});
     let codex = [("user-agent", "codex_cli_rs/0.99")];
-    let new = new_wire(&oauth(), SONNET, &codex, &body, true).await;
-    assert_eq!(new, old_wire(&oauth(), SONNET, &codex, &body, true).await, "count");
+    let count = wire(&oauth(), SONNET, &codex, &body, true).await;
+    assert!(count.body.contains("\"integer\""), "{}", count.body);
     body["stream"] = json!(true);
-    let new = new_wire(&oauth(), SONNET, &codex, &body, false).await;
-    assert_eq!(new, old_wire(&oauth(), SONNET, &codex, &body, false).await);
+    let new = wire(&oauth(), SONNET, &codex, &body, false).await;
     assert!(new.body.contains("\"integer\""), "{}", new.body);
 }
 
@@ -439,7 +391,7 @@ async fn a_buffered_cloaked_turn_restores_tool_names_and_records_its_thread() {
     let alias = sent_tools[0]["name"].as_str().unwrap().to_owned();
     assert_ne!(alias, "lookup_file");
     // The server part of an alias the cloak minted: `mcp__<server>__query` matches both
-    // declared `query` tools, which the old route refuses to restore.
+    // declared `query` tools, so the restore refuses it.
     let server = sent_tools[1]["name"].as_str().unwrap()["mcp__".len()..]
         .split("__")
         .next()

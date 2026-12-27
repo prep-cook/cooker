@@ -78,11 +78,6 @@ impl UsageObserver for Telemetry {
         self.lock().claude_cache = Some(telemetry);
     }
 
-    // Usage and the charge come from the canonical stream alone.
-    fn response_body(&self, _: Format, _: &[u8]) {}
-
-    fn response_line(&self, _: Format, _: &[u8]) {}
-
     fn request(&self, format: Format, payload: &[u8]) {
         self.request_for(format.as_str(), payload);
     }

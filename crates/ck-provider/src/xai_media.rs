@@ -194,7 +194,7 @@ impl XaiExecutor {
         speech: bool,
     ) -> Result<wire::Upstream, ExecError> {
         let credential = call.attempt.credential;
-        let url = self.url(endpoint(&media_base_url(credential, speech), path));
+        let url = endpoint(&media_base_url(credential, speech), path);
         crate::xai_url::new_request(&url)?;
         if let Some(error) = crate::xai_url::transport_refusal(&url) {
             return Err(error);

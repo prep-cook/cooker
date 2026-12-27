@@ -9,15 +9,10 @@ fn normalize(text: &str) -> String {
     use std::sync::OnceLock;
     static RULES: OnceLock<Vec<(regex::Regex, &'static str)>> = OnceLock::new();
     let rules = RULES.get_or_init(|| {
-        [
-            (r"cch=[0-9a-f]{5};", "cch=<cch>;"),
-            // Translators stamp responses with the wall clock.
-            (r#""(created|created_at)":\d+"#, r#""$1":<unix>"#),
-            (r#""createTime":"[0-9T:.Z-]+""#, r#""createTime":"<time>""#),
-        ]
-        .into_iter()
-        .map(|(re, to)| (regex::Regex::new(re).unwrap(), to))
-        .collect()
+        [(r"cch=[0-9a-f]{5};", "cch=<cch>;")]
+            .into_iter()
+            .map(|(re, to)| (regex::Regex::new(re).unwrap(), to))
+            .collect()
     });
     let mut out = text.to_owned();
     for (re, to) in rules {
@@ -103,11 +98,6 @@ pub(super) fn relocate_json(value: &Value, go_origins: &regex::Regex, plain: Soc
     }
 }
 
-/// Go's format strings; an empty source is Go's zero `Format`, which no pair matches.
-pub(super) fn format(name: &str) -> Format {
-    Format::parse(name).unwrap_or(Format::Claude)
-}
-
 pub(super) fn resolved(metadata: &Value) -> Option<ResolvedModel> {
     let pick = |key: &str, source| {
         let info = metadata.get(key)?.as_object()?.clone();
@@ -188,14 +178,4 @@ pub(super) fn rust_error(error: &ExecError, go: Option<&Failure>) -> Failure {
         scope,
         message: text(&error.body),
     }
-}
-
-/// Go's OpenAI Chat stream chunks are bare JSON objects (the handler frames them); the
-/// Rust executor yields the framed events.
-pub(super) fn unframe_chat(stream: &str) -> String {
-    stream
-        .lines()
-        .filter_map(|l| l.strip_prefix("data: "))
-        .filter(|d| *d != "[DONE]")
-        .collect()
 }

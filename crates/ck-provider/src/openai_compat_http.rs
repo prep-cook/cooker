@@ -1,9 +1,8 @@
-//! The one place the OpenAI-compatible and xAI executors reach helpers other threads own.
-//! Each function is an adapter: integration swaps its body for the shared module and the
-//! Go-derived executor tests rerun unchanged.
+//! The HTTP side the OpenAI-compatible and xAI executors share: clients per effective proxy,
+//! the send, error bodies and the attempt's capture.
 
 use crate::credential::Credential;
-use crate::exec::{CaptureEvent, CaptureSink, ExecError, ExecRequest, FailureScope, UpstreamRequest, UsageSink};
+use crate::exec::{CaptureEvent, CaptureSink, ExecError, UpstreamRequest};
 use bytes::Bytes;
 use ck_config::Config;
 use futures_util::StreamExt;
@@ -61,11 +60,6 @@ pub(crate) async fn send(
     crate::proxy::send(client, url, headers, body, None).await
 }
 
-/// Go `io.ReadAll` of a response body; read errors fail the call.
-pub(crate) async fn read_all(upstream: Upstream) -> Result<Bytes, ExecError> {
-    crate::proxy::read_all(upstream.body, usize::MAX, false).await
-}
-
 /// Go `io.ReadAll` of an error body, bounded, read errors ignored.
 pub(crate) async fn read_error_body(upstream: Upstream) -> (u16, HeaderMap, Bytes) {
     let status = upstream.status;
@@ -74,31 +68,6 @@ pub(crate) async fn read_error_body(upstream: Upstream) -> (u16, HeaderMap, Byte
         .await
         .unwrap_or_default();
     (status, headers, body)
-}
-
-/// Go `bufio.Scanner` lines with the executor's token limit.
-pub(crate) fn lines(
-    upstream: Upstream,
-    max: usize,
-) -> futures_util::stream::BoxStream<'static, Result<Bytes, ExecError>> {
-    crate::proxy::lines(upstream.body, max)
-}
-
-/// `reporter.PublishFailure(err)`, called before any failure frame reaches the client (a
-/// client-facing writer may stop at that frame and never take the error): Go's status
-/// (none for a transport fault) and the error text, as the server records a failure.
-pub(crate) fn publish_failure(usage: &UsageSink, error: &ExecError) {
-    let status = if error.scope == FailureScope::Transport {
-        0
-    } else {
-        error.status
-    };
-    let body = if error.body.is_empty() {
-        format!("status {}", error.status)
-    } else {
-        String::from_utf8_lossy(&error.body).into_owned()
-    };
-    usage.publish_failure(status, &body);
 }
 
 // --- upstream request capture (helps/logging_helpers.go) --------------------------------
@@ -123,22 +92,8 @@ pub(crate) fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
 pub(crate) struct Capture(CaptureSink);
 
 impl Capture {
-    /// `RecordAPIRequest` with the selected account's identity, as Go's call sites fill it.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn request(
-        req: &ExecRequest,
-        credential: &Credential,
-        provider: &str,
-        url: &str,
-        method: &str,
-        headers: &[(String, String)],
-        body: &[u8],
-    ) -> Self {
-        Self::on(req.capture().clone(), credential, provider, url, method, headers, body)
-    }
-
-    /// [`Capture::request`] into `sink`, for an executor that holds the sink rather than an
-    /// `ExecRequest` (`Client::usage`).
+    /// `RecordAPIRequest` into `sink` with the selected account's identity, as Go's call
+    /// sites fill it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn on(
         sink: CaptureSink,
@@ -179,11 +134,6 @@ impl Capture {
         self.0.record(CaptureEvent::ResponseChunk(bytes));
     }
 
-    /// `AppendAPIResponseChunk` of a scanned line ([`crate::proxy::capture_line`]).
-    pub(crate) fn line(&self, line: &[u8]) {
-        crate::proxy::capture_line(&self.0, line);
-    }
-
     /// `RecordAPIResponseError`.
     pub(crate) fn error(&self, error: &ExecError) {
         if self.0.enabled() {
@@ -200,15 +150,7 @@ impl Capture {
         }
     }
 
-    /// A whole-body read: the body, or the read error.
-    pub(crate) fn read(&self, result: &Result<Bytes, ExecError>) {
-        match result {
-            Ok(body) => self.chunk(body),
-            Err(error) => self.error(error),
-        }
-    }
-
-    /// Scanner lines (or raw reads): each chunk, and a read error.
+    /// Raw reads: each chunk, and a read error.
     pub(crate) fn stream(
         &self,
         stream: futures_util::stream::BoxStream<'static, Result<Bytes, ExecError>>,

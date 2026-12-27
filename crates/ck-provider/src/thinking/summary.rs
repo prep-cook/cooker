@@ -163,15 +163,6 @@ pub fn extract_translated_summary_config(body: &[u8], source_format: &str, targe
     extract_summary_config(body, &source)
 }
 
-/// `ApplyTranslatedSummaryToClaude`.
-pub fn apply_translated_summary_to_claude(out: &[u8], source: &[u8], source_format: &str, model: &str) -> Vec<u8> {
-    let config = extract_translated_summary_config(source, source_format, "claude");
-    if config.mode == SummaryMode::Unspecified {
-        return out.to_vec();
-    }
-    apply_summary_config_for_model(out, "claude", model, config)
-}
-
 /// `ApplySummaryConfig`.
 pub fn apply_summary_config(body: &[u8], format: &str, config: SummaryConfig) -> Vec<u8> {
     apply_summary_config_for_model(body, format, "", config)

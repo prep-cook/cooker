@@ -18,7 +18,8 @@ use ck_provider::codec::{self, BodyMode, Operation};
 use ck_provider::exec::{CaptureEvent, CaptureObserver, CaptureSink, FailureScope, UsageSink};
 use ck_stream::Terminal;
 use common::{TOKEN, assert_same_request, egress, errors, exchange, finish, fixture, fixture_exchange, records};
-use common::{old_upload, old_upload_resolved, protocol, replies, run, try_run};
+use common::{protocol, replies, run, try_run};
+use serde_json::{Value, json};
 use support::Streams;
 use support::upstream::{Reply, StreamUpstream};
 
@@ -57,8 +58,8 @@ const RESPONSES_SSE: &str = concat!(
     "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"object\":\"response\",\"created_at\":1,\"status\":\"completed\",\"model\":\"k3\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":3,\"output_tokens\":1,\"total_tokens\":4}}}\n\n",
 );
 
-/// Runs a Go fixture's request through the contract path, `step` bytes at a time, and
-/// asserts the upload matches the old path's. The fixture's answer only completes the exchange.
+/// Runs a Go fixture's request, `step` bytes at a time, and
+/// asserts the upload matches Go's. The fixture's answer only completes the exchange.
 async fn parity(name: &str, step: usize) {
     let fx = fixture(name);
     let upstream = StreamUpstream::start(replies(&fx)).await;
@@ -92,82 +93,91 @@ async fn unchanged_uploads_match_fixtures() {
 
 const CHAT_JSON: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"k2.5","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}"#;
 
-/// Sends `body` from a `client` (old path `source`) through the old path and the contract
-/// path, and asserts both uploads are JSON-equal with the same headers.
-async fn old_and_new(client: &str, source: &str, model: &str, body: &str, reply: Reply) {
-    old_and_new_with(client, source, model, body, reply, "").await;
+const RESPONSES_JSON: &str = r#"{"id":"r1","object":"response","created_at":1,"status":"completed","model":"k3","output":[],"usage":{"input_tokens":1,"output_tokens":0,"total_tokens":1}}"#;
+
+/// The body `body` from a `client` reaches the upstream as.
+async fn upload(client: &str, model: &str, body: &str) -> Value {
+    upload_with(client, (model, ""), body, usize::MAX).await
 }
 
-/// [`old_and_new`] under config `yaml`.
-async fn old_and_new_with(client: &str, source: &str, model: &str, body: &str, reply: Reply, yaml: &str) {
-    old_and_new_at(client, source, (model, yaml), body, reply, usize::MAX).await;
-}
-
-/// [`old_and_new_with`] with the client body fed `step` bytes at a time.
-async fn old_and_new_at(
-    client: &str,
-    source: &str,
-    (model, yaml): (&str, &str),
-    body: &str,
-    reply: Reply,
-    step: usize,
-) {
-    let upstream = StreamUpstream::start([reply.clone(), reply]).await;
+/// [`upload`] under config `yaml`, the client body fed `step` bytes at a time.
+async fn upload_with(client: &str, (model, yaml): (&str, &str), body: &str, step: usize) -> Value {
+    let streaming = body.contains(r#""stream":true"#);
+    let (path, reply) = match (client, streaming) {
+        ("chat", false) => ("/coding/v1/chat/completions", Reply::json(CHAT_JSON)),
+        ("chat", true) => ("/coding/v1/chat/completions", Reply::sse(chat_sse(true))),
+        (_, false) => ("/coding/v1/responses", Reply::json(RESPONSES_JSON)),
+        (_, true) => ("/coding/v1/responses", Reply::sse(RESPONSES_SSE)),
+    };
+    let upstream = StreamUpstream::start([reply]).await;
     let mut exchange = exchange(&upstream, model);
     exchange.cfg = ck_config::Config::parse(yaml).unwrap();
-    let old = old_upload(&upstream, &exchange, source, body.as_bytes()).await;
     let streams = Streams::new();
     let (started, id, _request) = run(&streams, &exchange, client, body.as_bytes(), step).await;
     finish(&streams, started.unwrap(), id).await.0.unwrap();
-    let new = upstream.captured().pop().unwrap();
-    assert_eq!(new.path, old.path, "{body}");
-    let skip = |(n, _): &&(String, String)| !n.eq_ignore_ascii_case("content-length");
-    let headers = |c: &support::upstream::Captured| c.headers.iter().filter(skip).cloned().collect::<Vec<_>>();
-    assert_eq!(headers(&new), headers(&old), "{body}");
-    let json = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap();
-    assert_eq!(json(&new.body), json(&old.body), "{body}");
+    let sent = upstream.captured().pop().unwrap();
+    assert_eq!(sent.path, path, "{body}");
+    let accept = if streaming {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    assert_eq!(sent.header("accept"), Some(accept), "{body}");
+    serde_json::from_slice(&sent.body).unwrap()
 }
 
 #[tokio::test]
-async fn chat_normalizations_match_the_old_path() {
+async fn chat_requests_are_normalized_for_kimi() {
     let turns = r#"[{"role":"system","content":"sys"},{"role":"user","content":"hi"},{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"x\"}"}}]},{"role":"tool","tool_call_id":"call_1","content":"result"},{"role":"assistant","content":""},{"role":"user","content":"next"}]"#;
     let tools = r##"[{"type":"function","function":{"name":"lookup","parameters":{"properties":{"q":{"$ref":"#/$defs/Q"}},"$defs":{"Q":{"type":"string","description":"query"}}}}}]"##;
-    for (stream, reply) in [(false, Reply::json(CHAT_JSON)), (true, Reply::sse(chat_sse(true)))] {
+    for stream in [false, true] {
         let body = format!(
             r#"{{"model":"kimi-k2.5","stream":{stream},"temperature":0.7,"reasoning_effort":"high","messages":{turns},"tools":{tools}}}"#
         );
-        old_and_new("chat", "openai", "kimi-k2.5", &body, reply).await;
+        let mut expected: Value = serde_json::from_str(&body).unwrap();
+        let fields = expected.as_object_mut().unwrap();
+        fields.remove("reasoning_effort");
+        fields.insert("model".into(), json!("k2.5"));
+        fields.insert("thinking".into(), json!({"type": "enabled", "effort": "high"}));
+        if stream {
+            fields.insert("stream_options".into(), json!({"include_usage": true}));
+        }
+        // The empty assistant turn goes; the tool call says why it has no reasoning.
+        expected["messages"].as_array_mut().unwrap().remove(4);
+        expected["messages"][2]["reasoning_content"] = json!("[reasoning unavailable]");
+        expected["tools"][0]["function"]["parameters"] =
+            json!({"type": "object", "properties": {"q": {"type": "string", "description": "query"}}});
+        assert_eq!(upload("chat", "kimi-k2.5", &body).await, expected);
     }
     let body = r#"{"model":"kimi-k2.8(high)","messages":[{"role":"user","content":"hi"}],"temperature":1}"#;
-    old_and_new("chat", "openai", "kimi-k2.8(high)", body, Reply::json(CHAT_JSON)).await;
+    assert_eq!(
+        upload("chat", "kimi-k2.8(high)", body).await,
+        json!({"model": "kimi-for-coding", "messages": [{"role": "user", "content": "hi"}], "temperature": 1,
+            "reasoning_effort": "high"})
+    );
 }
 
 #[tokio::test]
-async fn responses_normalizations_match_the_old_path() {
-    let reply = Reply::json(
-        r#"{"id":"r1","object":"response","created_at":1,"status":"completed","model":"k3","output":[],"usage":{"input_tokens":1,"output_tokens":0,"total_tokens":1}}"#,
-    );
+async fn responses_requests_are_normalized_for_kimi() {
     let body = r##"{"model":"kimi-k3(high)","temperature":0.5,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},{"type":"function_call","call_id":"a","name":"f","arguments":"{}"},{"type":"function_call","call_id":"b","name":"f","arguments":"{}"},{"type":"message","role":"developer","content":[{"type":"input_text","text":"between"}]},{"type":"function_call_output","call_id":"a","output":"A"},{"type":"function_call_output","call_id":"b","output":"B"}],"tools":[{"type":"function","name":"f","parameters":{"properties":{"x":{"$ref":"#/definitions/X"}},"definitions":{"X":{"type":"integer"}}}}]}"##;
-    old_and_new("responses", "openai-response", "kimi-k3(high)", body, reply).await;
-    old_and_new(
-        "responses",
-        "openai-response",
-        "kimi-k3",
-        r#"{"model":"kimi-k3","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}"#,
-        Reply::sse(RESPONSES_SSE),
-    )
-    .await;
+    let mut expected: Value = serde_json::from_str(body).unwrap();
+    expected["model"] = json!("k3");
+    expected["stream"] = json!(false);
+    expected["reasoning"] = json!({"effort": "high"});
+    // Tool outputs directly follow their calls.
+    expected["input"].as_array_mut().unwrap()[3..].rotate_left(1);
+    expected["tools"][0]["parameters"] = json!({"type": "object", "properties": {"x": {"type": "integer"}}});
+    assert_eq!(upload("responses", "kimi-k3(high)", body).await, expected);
+    let body = r#"{"model":"kimi-k3","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}"#;
+    let mut expected: Value = serde_json::from_str(body).unwrap();
+    expected["model"] = json!("k3");
+    assert_eq!(upload("responses", "kimi-k3", body).await, expected);
 }
 
-/// The payload rules of the `chat-payload-rules` fixture, whose recorded request streamed by
-/// its route while its body had no `stream`.
 /// A Responses client's `input` goes as it sent it: a string stays a string, and message items
 /// without `type` stay without one, also around typed items and the `instructions`.
 #[tokio::test]
-async fn responses_input_forms_match_the_old_path() {
-    let reply = Reply::json(
-        r#"{"id":"r1","object":"response","created_at":1,"status":"completed","model":"k3","output":[],"usage":{"input_tokens":1,"output_tokens":0,"total_tokens":1}}"#,
-    );
+async fn responses_input_keeps_the_form_the_client_sent() {
     for body in [
         r#"{"model":"kimi-k3","input":"hi \"there\"\n"}"#,
         r#"{"model":"kimi-k3","instructions":"be brief","input":"hi"}"#,
@@ -178,15 +188,19 @@ async fn responses_input_forms_match_the_old_path() {
         r#"{"model":"kimi-k3","input":[{"role":"user","content":"hi"}]}"#,
         r#"{"model":"kimi-k3","instructions":"i","input":[{"role":"user","content":"hi","id":"msg_1","extra":"keep"}]}"#,
     ] {
-        old_and_new("responses", "openai-response", "kimi-k3", body, reply.clone()).await;
+        let mut expected: Value = serde_json::from_str(body).unwrap();
+        expected["model"] = json!("k3");
+        expected["stream"] = json!(false);
+        assert_eq!(upload("responses", "kimi-k3", body).await, expected);
     }
     // A long string the codec stores as streamed text, fed in pieces.
-    let long = format!(r#"{{"model":"kimi-k3","input":"{}"}}"#, "x".repeat(30_000));
-    old_and_new_at("responses", "openai-response", ("kimi-k3", ""), &long, reply, 64).await;
+    let long = json!({"model": "kimi-k3", "input": "x".repeat(30_000)});
+    let sent = upload_with("responses", ("kimi-k3", ""), &long.to_string(), 64).await;
+    assert_eq!(sent["input"], long["input"]);
 }
 
 #[tokio::test]
-async fn payload_rules_come_last_like_the_old_path() {
+async fn payload_rules_come_last() {
     let yaml = fixture("chat-payload-rules")["request"]["config"]
         .as_str()
         .unwrap()
@@ -195,18 +209,26 @@ async fn payload_rules_come_last_like_the_old_path() {
         let body = format!(
             r#"{{"model":"kimi-k3(high)","stream":{stream},"messages":[{{"role":"user","content":"hi"}}],"temperature":0.3,"max_tokens":50}}"#
         );
-        let reply = if stream {
-            Reply::sse(chat_sse(true))
-        } else {
-            Reply::json(CHAT_JSON)
-        };
-        old_and_new_with("chat", "openai", "kimi-k3(high)", &body, reply, &yaml).await;
+        let mut expected = json!({"model": "k3", "messages": [{"role": "user", "content": "hi"}], "temperature": 0.3,
+            "stream": stream, "reasoning_effort": "high", "n": 1, "user": "default-user", "requested_hit": true,
+            "from_openai": true});
+        if stream {
+            expected["stream_options"] = json!({"include_usage": true});
+        }
+        assert_eq!(
+            upload_with("chat", ("kimi-k3(high)", &yaml), &body, usize::MAX).await,
+            expected
+        );
     }
     let body = r#"{"model":"kimi-k3","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],"temperature":0.3}"#;
-    let reply = Reply::json(
-        r#"{"id":"r1","object":"response","created_at":1,"status":"completed","model":"k3","output":[],"usage":{"input_tokens":1,"output_tokens":0,"total_tokens":1}}"#,
+    let mut expected: Value = serde_json::from_str(body).unwrap();
+    let rules = json!({"model": "k3", "stream": false, "store": true, "parallel_tool_calls": false});
+    let fields = expected.as_object_mut().unwrap();
+    fields.extend(rules.as_object().unwrap().clone());
+    assert_eq!(
+        upload_with("responses", ("kimi-k3", &yaml), body, usize::MAX).await,
+        expected
     );
-    old_and_new_with("responses", "openai-response", "kimi-k3", body, reply, &yaml).await;
 }
 
 /// A `stream` default applies when the client sent none: the `stream` request egress writes is
@@ -216,15 +238,14 @@ async fn a_stream_default_sees_the_client_request() {
     let yaml =
         "requests:\n  payload:\n    default:\n      - models: [{name: \"kimi-*\"}]\n        params: {stream: true}\n";
     let chat = r#"{"model":"kimi-k3","messages":[{"role":"user","content":"hi"}]}"#;
-    old_and_new_with("chat", "openai", "kimi-k3", chat, Reply::json(CHAT_JSON), yaml).await;
     let responses = r#"{"model":"kimi-k3","input":"hi"}"#;
-    let reply = Reply::json(
-        r#"{"id":"r1","object":"response","created_at":1,"status":"completed","model":"k3","output":[],"usage":{"input_tokens":1,"output_tokens":0,"total_tokens":1}}"#,
-    );
-    old_and_new_with("responses", "openai-response", "kimi-k3", responses, reply, yaml).await;
+    for (client, body) in [("chat", chat), ("responses", responses)] {
+        let sent = upload_with(client, ("kimi-k3", yaml), body, usize::MAX).await;
+        assert_eq!(sent["stream"], true, "{client}");
+    }
 }
 
-/// A Gemini client's old baseline had `stream`, so a `stream` default does not apply to it.
+/// A Gemini client's route carries `stream`, so a `stream` default does not apply to it.
 #[tokio::test]
 async fn a_gemini_stream_default_keeps_the_stream() {
     let fx = fixture("chat-stream-gemini-client");
@@ -247,7 +268,8 @@ async fn a_gemini_stream_default_keeps_the_stream() {
 async fn payload_defaults_read_the_request_before_shaping() {
     let yaml = "requests:\n  payload:\n    default:\n      - models: [{name: \"kimi-*\", protocol: openai}]\n        params: {reasoning_effort: medium}\n";
     let body = r#"{"model":"kimi-k3(high)","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}"#;
-    old_and_new_with("chat", "openai", "kimi-k3(high)", body, Reply::json(CHAT_JSON), yaml).await;
+    let sent = upload_with("chat", ("kimi-k3(high)", yaml), body, usize::MAX).await;
+    assert_eq!(sent["reasoning_effort"], "high");
 }
 
 #[tokio::test]
@@ -257,7 +279,7 @@ async fn a_one_byte_fence_sends_the_same_upload() {
 }
 
 /// A Gemini client crosses protocols, so its upload is the shared Chat egress's: the same
-/// request as the old path's except the text arrives as a content part.
+/// request as Go's except the text arrives as a content part.
 #[tokio::test]
 async fn a_gemini_client_streams_through_chat_completions() {
     let fx = fixture("chat-stream-gemini-client");
@@ -333,7 +355,7 @@ async fn responses_stream_reaches_every_client_egress() {
 }
 
 #[tokio::test]
-async fn a_clean_chat_end_without_done_completes_like_the_old_path() {
+async fn a_clean_chat_end_without_done_completes() {
     for sse in [chat_sse(false), chat_sse(false).replace('\n', "\r\n")] {
         let upstream = StreamUpstream::start([Reply::sse(sse).byte_at_a_time()]).await;
         let exchange = exchange(&upstream, "kimi-k2");
@@ -419,7 +441,7 @@ async fn a_line_over_1_mib_passes_on_both_protocols() {
 }
 
 #[tokio::test]
-async fn upstream_refusals_keep_the_old_classification_and_body() {
+async fn upstream_refusals_keep_their_class_and_body() {
     let body = r#"{"error":{"message":"rate limited","type":"rate_limit_error"}}"#;
     for (status, scope) in [
         (429, FailureScope::Model),
@@ -467,7 +489,7 @@ async fn kimi_compact_remains_unsupported() {
 }
 
 #[tokio::test]
-async fn apply_patch_lookalikes_in_data_stay_on_the_contract() {
+async fn apply_patch_lookalikes_in_data_stay_data() {
     let lookalike = r#"{"type":"custom","name":"apply_patch"}"#;
     let arguments = serde_json::to_string(lookalike).unwrap();
     for body in [
@@ -514,12 +536,6 @@ impl CaptureObserver for Recorder {
 struct Facts(Mutex<Vec<String>>);
 
 impl ck_provider::exec::UsageObserver for Facts {
-    fn response_body(&self, _: ck_provider::format::Format, _: &[u8]) {
-        self.0.lock().unwrap().push("response_body".into());
-    }
-    fn response_line(&self, _: ck_provider::format::Format, _: &[u8]) {
-        self.0.lock().unwrap().push("response_line".into());
-    }
     fn request(&self, _: ck_provider::format::Format, _: &[u8]) {
         self.0.lock().unwrap().push("request".into());
     }

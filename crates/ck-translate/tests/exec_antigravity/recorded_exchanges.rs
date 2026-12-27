@@ -2,7 +2,7 @@ use super::*;
 
 /// Every recorded CLIProxyAPI exchange, in recording order: the base set, minus the
 /// scenarios v8.0.35 re-recorded under the same name, then the v8.0.27 and v8.0.35 sets
-/// (the composition `antigravity::tests` replays on the old path).
+/// (`antigravity::tests` replays the same composition).
 fn recorded() -> Vec<Value> {
     let set = |raw: &str| -> Vec<Value> {
         let fixture: Value = serde_json::from_str(raw).unwrap();
@@ -27,6 +27,33 @@ pub(super) fn scenario(name: &str) -> Value {
         .into_iter()
         .find(|s| s["name"] == name)
         .unwrap_or_else(|| panic!("no recorded scenario {name}"))
+}
+
+#[tokio::test]
+async fn a_split_antigravity_answer_publishes_its_served_model() {
+    let s = scenario("gemini_stream");
+    let served = "gemini-served";
+    assert_ne!(s["model"], served);
+    let body = concat!(
+        r#"data: {"response":{"modelVersion":"gemini-served","candidates":[{"content":{"role":"model","parts":[{"text":"hel"}]}}]}}"#,
+        "\n\n",
+        r#"data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"lo"}]},"finishReason":"STOP"}]}}"#,
+        "\n\n",
+    );
+    let upstream = StreamUpstream::start([Reply::sse(body).byte_at_a_time()]).await;
+    let streams = Streams::new();
+    let run = run_on(&streams, &s, &upstream, UsageSink::default()).await;
+    let (outcome, published, _) = produce(&streams, run.started.unwrap()).await;
+    outcome.unwrap();
+    let bytes = published.bytes();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    let start = text
+        .split("\n\n")
+        .find(|record| record.starts_with("event: x_ck.response.start\n"))
+        .unwrap();
+    let data = start.lines().find_map(|line| line.strip_prefix("data: ")).unwrap();
+    let data: Value = serde_json::from_str(data).unwrap();
+    assert_eq!(data["model"], served);
 }
 
 /// CLIProxyAPI's random and versioned values, as its own replay tests normalize them.
@@ -225,20 +252,20 @@ async fn replay(s: &Value) {
     assert_client_output(name, &delivered, s);
 }
 
-/// Recorded exchanges the contract path answers differently, with the reason. Each must
+/// Recorded exchanges answered differently here, with the reason. Each must
 /// still differ from its recording, so an entry cannot outlive its difference.
 const DEVIATIONS: &[(&str, &str)] = &[
     (
         "gemini_function_response_roles",
-        "the Gemini request codec refuses the request at the fence (Schema); D2 keeps it on the old arm",
+        "the Gemini request codec refuses the request at the fence (Schema)",
     ),
     (
         "gemini_function_response_name_match",
-        "the Gemini request codec refuses the request at the fence (Schema); D2 keeps it on the old arm",
+        "the Gemini request codec refuses the request at the fence (Schema)",
     ),
     (
         "trailing_thought_plain_summary",
-        "the Gemini request codec refuses the request at the fence (Schema); D2 keeps it on the old arm",
+        "the Gemini request codec refuses the request at the fence (Schema)",
     ),
     (
         "trailing_thought_with_call",
@@ -251,17 +278,15 @@ const DEVIATIONS: &[(&str, &str)] = &[
     (
         "gemini_stream_alt",
         "with `alt` on a stream the Antigravity steps answer in JSON framing, which the Gemini \
-         response ingress (SSE) does not read; D2 keeps such requests on the old arm",
+         response ingress (SSE) does not read",
     ),
     (
         "go_stream_empty_gemini",
-        "an empty answer ends the attempt at the response ingress; the old server called it \
-         `empty_stream`, and D2 maps it to an attempt failure",
+        "an empty answer ends the attempt at the response ingress",
     ),
     (
         "go_stream_empty_openai",
-        "an empty answer ends the attempt at the response ingress; the old server called it \
-         `empty_stream`, and D2 maps it to an attempt failure",
+        "an empty answer ends the attempt at the response ingress",
     ),
     (
         "stream_split_payload_gemini",
@@ -313,17 +338,17 @@ const DEVIATIONS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Recorded exchanges this harness cannot drive, with the old-path test that replays them.
+/// Recorded exchanges this harness cannot drive, with the provider test that replays them.
 const NOT_REPLAYED: &[(&str, &str)] = &[
     (
         "execute_in_short_cooldown",
         "needs the cooldown an earlier scenario opened on one executor under a pinned clock \
-         (test-only `cooldown_now`); antigravity::tests::go_reference_scenarios",
+         (test-only `cooldown_now`); antigravity::tests::replay::go_reference_scenarios",
     ),
     (
         "credits_flag_without_config",
         "needs the cooldown an earlier scenario opened on one executor under a pinned clock \
-         (test-only `cooldown_now`); antigravity::tests::go_reference_scenarios",
+         (test-only `cooldown_now`); antigravity::tests::replay::go_reference_scenarios",
     ),
     (
         "claude_web_search_grounding",
@@ -333,12 +358,12 @@ const NOT_REPLAYED: &[(&str, &str)] = &[
     (
         "compaction_alt_stream_rejected",
         "no contract request expresses a streamed compact: the Responses codec refuses `stream` \
-         on compact at the fence; antigravity::tests::go_reference_scenarios",
+         on compact at the fence; antigravity::tests::replay::go_reference_scenarios",
     ),
     (
         "count_429",
         "no contract request expresses a Chat token count: the Chat codec refuses it \
-         (Unsupported); antigravity::tests::go_reference_scenarios",
+         (Unsupported); antigravity::tests::replay::go_reference_scenarios",
     ),
 ];
 

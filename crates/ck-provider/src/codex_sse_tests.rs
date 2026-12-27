@@ -16,7 +16,7 @@ fn scan(stream: &str, max: usize) -> Vec<String> {
     }
     scanner.finish(&mut out);
     out.iter()
-        .map(|l| String::from_utf8(l.line.to_vec()).unwrap())
+        .map(|line| String::from_utf8(line.to_vec()).unwrap())
         .collect()
 }
 
@@ -186,17 +186,4 @@ fn matches_line_splitting_on_well_formed_streams() {
         let want: Vec<String> = input.lines().map(str::to_owned).collect();
         assert_eq!(scan(&input, 1 << 20), want, "{newline:?}");
     }
-}
-
-/// Go `TestCodexExecuteStreamKeepsAnInvalidSplitEventInvalid`, at the executor's chunk: an
-/// event split inside a string keeps its two data lines. (Go's Responses handler framer
-/// then drops the frame, as the client stream here does.)
-#[test]
-fn an_invalid_split_event_stays_invalid() {
-    let mut processor = crate::codex_response::Processor::new(false, false);
-    let event = b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_bad\",\"status\":\"comp\ndata: leted\",\"output\":[]}}\n\n";
-    let crate::codex_response::Step::Terminal(out) = processor.event(event) else {
-        panic!("a terminal event");
-    };
-    assert_eq!(&out[..], &event[..]);
 }

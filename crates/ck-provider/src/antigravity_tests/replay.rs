@@ -1,5 +1,39 @@
 use super::*;
 
+/// A client answer, its `usage` reduced to the counts that are not zero: Go writes 0 for a
+/// count the upstream left out, where the answer read here leaves it out and carries the
+/// upstream's own total under `x_ck`, which only the response ingress reads. A Claude
+/// `message_start` carries the counts reported so far, where Go always writes zeros.
+pub(super) fn answered(text: &str) -> String {
+    static USAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let usage = USAGE.get_or_init(|| {
+        let counts = r#""usage": ?(\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\})"#;
+        regex::Regex::new(&format!(
+            r#"("stop_reason": ?null, ?"stop_sequence": ?null, ?)?{counts}"#
+        ))
+        .unwrap()
+    });
+    fn counted(value: &mut Value) -> bool {
+        match value {
+            Value::Object(members) => {
+                members.retain(|name, value| name != "x_ck" && counted(value));
+                !members.is_empty()
+            }
+            Value::Number(count) => count.as_u64() != Some(0),
+            _ => true,
+        }
+    }
+    let text = usage.replace_all(text, |found: &regex::Captures<'_>| {
+        if let Some(start) = found.get(1) {
+            return format!(r#"{}"usage":<so far>"#, start.as_str());
+        }
+        let mut counts: Value = serde_json::from_str(&found[2]).unwrap();
+        counted(&mut counts);
+        format!(r#""usage":{counts}"#)
+    });
+    normalize(&text)
+}
+
 /// Every compaction capsule Go or Rust returned opens to the summary the scenario's
 /// upstream produced.
 fn check_capsules(name: &str, text: &str, summary: &str) {
@@ -62,66 +96,7 @@ async fn go_v8_0_35_scenarios() {
     assert_eq!(replay_go_scenarios(scenarios).await, scenarios.len());
 }
 
-/// Go v8.0.27 (4e4dede4): a payload split over stream lines is joined before its served
-/// model is observed, so the usage record names the model Go's record names; no part of
-/// it is read as a usage line.
-#[tokio::test]
-async fn a_split_payload_reports_its_served_model() {
-    #[derive(Default)]
-    struct Seen {
-        lines: std::sync::Mutex<Vec<Vec<u8>>>,
-        models: std::sync::Mutex<Vec<Vec<u8>>>,
-    }
-    impl crate::exec::UsageObserver for Seen {
-        fn response_body(&self, _: Format, _: &[u8]) {}
-        fn response_line(&self, _: Format, line: &[u8]) {
-            self.lines.lock().unwrap().push(line.to_vec());
-        }
-        fn request(&self, _: Format, _: &[u8]) {}
-        fn response_model_line(&self, line: &[u8]) {
-            self.models.lock().unwrap().push(line.to_vec());
-        }
-    }
-    let fixture: Value =
-        serde_json::from_str(include_str!("../../tests/fixtures/antigravity_v8_0_27_go.json")).unwrap();
-    let s = fixture["executor"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["name"] == "stream_split_payload_gemini")
-        .unwrap();
-    let mock = Mock::start(&s["upstream"]).await;
-    let mut req = request(s);
-    let seen = Arc::new(Seen::default());
-    req.usage = crate::exec::UsageSink::new(seen.clone());
-    let response = AntigravityExecutor::default()
-        .execute(&credential(s, mock.addr()), req, &Config::default())
-        .await
-        .unwrap();
-    let ResponseBody::Stream(mut stream) = response.body else {
-        panic!("a stream")
-    };
-    while let Some(item) = stream.next().await {
-        item.unwrap();
-    }
-    let models = seen.models.lock().unwrap().clone();
-    assert_eq!(models.len(), 1, "one joined payload");
-    assert_eq!(
-        gj::get(&models[0], "response.modelVersion").str(),
-        s["usage"]["response_model"].as_str().unwrap()
-    );
-    assert!(
-        seen.lines
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|l| !l.windows(7).any(|w| w == b"joined\"")),
-        "no part of the joined payload is a usage line"
-    );
-}
-
-/// Owner ruling: in these scenarios a Claude client receives the Claude
-/// model's signature as the upstream sent it (`RULED_SIGNATURE.1`), where Go hands it the
+/// In these scenarios a Claude client receives the Claude model's signature as the upstream sent it (`RULED_SIGNATURE.1`), where Go hands it the
 /// single-layer decoding (`.0`). They expect Go's client bytes with that value restored; every
 /// other byte still comes from Go.
 const RULED: &[&str] = &[
@@ -135,7 +110,7 @@ const RULED_SIGNATURE: (&str, &str) = (
     "RXFzQ2t3SUJHQUlpUUhmYWtlLWNsYXVkZS1zaWduYXR1cmUtZm9yLWFudGlncmF2aXR5LXRlc3Rz",
 );
 
-/// Go's client bytes for scenario `name`, with the signature ruling applied.
+/// Go's client bytes for scenario `name`, with the signature as the upstream sent it.
 fn ruled(name: &str, go: &str) -> String {
     if !RULED.contains(&name) || go == "<none>" || go.is_empty() {
         return go.to_owned();
@@ -159,7 +134,7 @@ async fn execute_and_collect(
     cancel_when_idle: bool,
 ) -> CollectedResponse {
     let (mut output, mut streamed, mut error) = (None, Vec::new(), None);
-    match executor.execute(cred, req, cfg).await {
+    match executor.execute_reported(cred, req, cfg).await {
         Err(e) => error = Some((e.status, String::from_utf8_lossy(&e.body).into_owned(), e.retry_after)),
         Ok(response) => match response.body {
             ResponseBody::Buffered(bytes) => output = Some(String::from_utf8(bytes.to_vec()).unwrap()),
@@ -221,15 +196,15 @@ fn check_response(
     assert_same(
         name,
         "output",
-        &normalize(output.unwrap_or("<none>")),
-        &normalize(&ruled(name, s["output"].as_str().unwrap_or("<none>"))),
+        &answered(output.unwrap_or("<none>")),
+        &answered(&ruled(name, s["output"].as_str().unwrap_or("<none>"))),
     );
     let want_stream = client_bytes(client, alt, s["chunks"].as_array().map_or(&[][..], Vec::as_slice));
     assert_same(
         name,
         "stream",
-        &normalize(&String::from_utf8_lossy(streamed)),
-        &normalize(&ruled(name, &String::from_utf8_lossy(&want_stream))),
+        &answered(&String::from_utf8_lossy(streamed)),
+        &answered(&ruled(name, &String::from_utf8_lossy(&want_stream))),
     );
     let summary =
         compaction::summary_text(s["upstream"]["body"].as_str().unwrap_or_default().as_bytes()).unwrap_or_default();
@@ -354,7 +329,8 @@ async fn replay_go_scenarios(scenarios: &[Value]) -> usize {
     let mut ran = 0;
     for s in scenarios {
         let name = s["name"].as_str().unwrap();
-        if s.get("scripted").is_some_and(|v| !v.is_null()) {
+        // No client speaks Interactions to Antigravity.
+        if s.get("scripted").is_some_and(|v| !v.is_null()) || s["source"] == "interactions" {
             continue;
         }
         let mock = Mock::start(&s["upstream"]).await;

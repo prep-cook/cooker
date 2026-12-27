@@ -1,11 +1,8 @@
-//! The execution envelope: what the runtime hands an executor and what comes back.
+//! What executors share around one attempt: its error, its usage and capture observers, and
+//! the request and answer the Antigravity and Devin executors pass inside themselves.
 //!
 //! Transport-neutral on purpose. Executors own their HTTP clients; nothing here knows
 //! about wreq or axum (sdk/cliproxy/executor/types.go).
-//!
-//! Ownership: the executor owns request translation, provider preparation (cloak,
-//! aliases) and response restoration, in that order. Nothing before the executor
-//! translates; nothing after it un-aliases.
 
 use std::fmt;
 use std::time::Duration;
@@ -48,8 +45,10 @@ impl fmt::Debug for Caller {
     }
 }
 
+/// One request as the Antigravity and Devin executors carry it: their contract entry points
+/// (`antigravity_exec.rs`, `devin_exec.rs`) build it from the accepted request.
 #[derive(Clone)]
-pub struct ExecRequest {
+pub(crate) struct ExecRequest {
     pub operation: Operation,
     /// Format of the inbound request.
     pub source_format: Format,
@@ -94,7 +93,6 @@ pub struct ExecRequest {
     /// Inbound headers. Executors forward only what their provider profile allows.
     /// Contains client credentials: never log or forward wholesale.
     pub headers: HeaderMap,
-    pub caller: Caller,
     /// Go `cliproxyauth.ResolvedModelInfo(req)`: the model capabilities the dispatch
     /// loop bound to this attempt for the selected credential and upstream model (Go
     /// `attachResolvedExecutionModelInfo`, sdk/cliproxy/auth/api_key_model_capabilities.go).
@@ -102,11 +100,8 @@ pub struct ExecRequest {
     /// (`crate::registry::lookup_model`), as Go's helpers do. Callers outside the
     /// dispatch loop set `None`.
     pub resolved_model: Option<ResolvedModel>,
-    /// Usage accounting for this attempt (Go's per-executor `UsageReporter`). Optional:
-    /// without reports the server parses the client-format response, which matches Go
-    /// whenever the upstream speaks the client's format. Executors that translate
-    /// should forward the upstream payloads Go parses; `UsageSink::default()` is a
-    /// no-op.
+    /// Usage accounting for this attempt (Go's per-executor `UsageReporter`), fed the
+    /// upstream payloads Go parses. `UsageSink::default()` is a no-op.
     pub usage: UsageSink,
 }
 
@@ -119,25 +114,9 @@ pub trait UsageObserver: Send + Sync {
     fn claude_cache(&self, telemetry: ClaudeCacheTelemetry) {
         let _ = telemetry;
     }
-    /// A whole upstream response body in `format` (Go `Parse*Usage` on the body).
-    fn response_body(&self, format: Format, body: &[u8]);
-    /// One upstream stream line in `format`, as received (Go feeds each scanner line to
-    /// its `StreamUsageBuffer` and `ObserveResponseModel`).
-    fn response_line(&self, format: Format, line: &[u8]);
-    /// [`UsageObserver::response_line`] for usage only (Go's `StreamUsageBuffer`): the
-    /// executor observes the served model on whole payloads instead.
-    fn response_usage_line(&self, format: Format, line: &[u8]) {
-        let _ = (format, line);
-    }
     /// The translated payload sent upstream in `format` (Go
     /// `SetTranslatedReasoningEffort`: the record's `reasoning_effort`).
     fn request(&self, format: Format, payload: &[u8]);
-    /// The attempt runs on another built-in executor's code (Go's Vertex openapi route
-    /// calls `OpenAICompatExecutor.executeWithCredentials`, whose reporter names its
-    /// own `executor_type`, picking the token rule, and `model`).
-    fn delegated_executor(&self, executor_type: &str, model: &str) {
-        let _ = (executor_type, model);
-    }
     /// [`UsageObserver::request`] where Go passes an executor identifier instead of a
     /// format (Kimi passes `kimi`).
     fn request_for(&self, identifier: &str, payload: &[u8]) {
@@ -152,11 +131,6 @@ pub trait UsageObserver: Send + Sync {
     fn response_model(&self, model: &str) {
         let _ = model;
     }
-    /// Go `ObserveResponseModel` on a payload whose usage is not observed (an
-    /// Antigravity payload joined from several stream lines).
-    fn response_model_line(&self, line: &[u8]) {
-        let _ = line;
-    }
     /// Go `StartResponseTTFT`: the upstream request is being sent.
     fn round_trip_started(&self) {}
     /// Go `MarkFirstResponseByte`: the first upstream body byte arrived.
@@ -166,26 +140,10 @@ pub trait UsageObserver: Send + Sync {
     fn token_event(&self, is_token: bool) {
         let _ = is_token;
     }
-    /// Go `Publish`/`EnsurePublished` now, with the usage reported so far. The first
-    /// publish of an attempt wins (Go `once.Do`); the server's later outcome is ignored.
-    fn publish(&self) {}
-    /// Go `PublishFailure` now with `status` (0 when the error carries none) and
-    /// `body`; no usage. The first publish of an attempt wins.
-    fn publish_failure(&self, status: u16, body: &str) {
-        let _ = (status, body);
-    }
-    /// Go `StreamUsageBuffer.PublishFailure`: [`UsageObserver::publish_failure`] with the
-    /// usage reported so far.
-    fn publish_failure_with_usage(&self, status: u16, body: &str) {
-        let _ = (status, body);
-    }
     /// The Go path has no `EnsurePublished`: an attempt that ends without reported
     /// usage (a reported body, or a stream line carrying usage) publishes nothing
     /// unless it fails.
     fn usage_required(&self) {}
-    /// Go returned before creating its usage reporter (Claude's `responses/compact`
-    /// 501): this attempt publishes no record at all, whatever its outcome.
-    fn discard(&self) {}
     /// The attempt's upstream exchange reached `stage` now. Not in Go: cooker adds
     /// these timings and sizes to the usage record.
     fn upstream_stage(&self, stage: UpstreamStage) {
@@ -343,27 +301,6 @@ pub enum ResolvedSource {
     Registered,
 }
 
-impl fmt::Debug for ExecRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ExecRequest")
-            .field("operation", &self.operation)
-            .field("source_format", &self.source_format)
-            .field("response_format", &self.response_format)
-            .field("model", &self.model)
-            .field("stream", &self.stream)
-            .field("alt", &self.alt)
-            .field("execution_session", &self.execution_session)
-            .field("derived_session", &self.derived_session)
-            .field("request_path", &self.request_path)
-            .field(
-                "resolved_model",
-                &self.resolved_model.as_ref().map(|r| (&r.info.id, r.source)),
-            )
-            .field("body_len", &self.body.len())
-            .finish_non_exhaustive()
-    }
-}
-
 /// One framed unit of a streaming response (for SSE: one complete event).
 /// An `Err` item is terminal: consumers stop polling after it.
 pub type ExecStream = BoxStream<'static, Result<Bytes, ExecError>>;
@@ -373,7 +310,8 @@ pub enum ResponseBody {
     Stream(ExecStream),
 }
 
-pub struct ExecResponse {
+/// The answer to an [`ExecRequest`], which the caller feeds a response ingress.
+pub(crate) struct ExecResponse {
     pub status: u16,
     /// Upstream headers. The server decides which, if any, reach the client.
     pub headers: HeaderMap,

@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::credential::Credential;
-use crate::exec::ExecStream;
 use crate::json as gj;
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
@@ -28,7 +27,7 @@ const MAX_TURNS_PER_SESSION: usize = 64;
 const MAX_TOTAL_BYTES: usize = 256 << 20;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(600);
 
-use crate::replay::{Accumulator, MAX_BLOCKS_PER_ENTRY, MAX_BYTES_PER_ENTRY, ReplayTarget};
+use crate::replay::{Accumulator, MAX_BLOCKS_PER_ENTRY, MAX_BYTES_PER_ENTRY};
 
 /// `claudeThinkingReplayJSONEqual`: both decode, and their Go encodings are equal.
 fn json_equal(left: &[u8], right: &[u8]) -> bool {
@@ -285,26 +284,8 @@ impl Scope {
         }
     }
 
-    /// `cacheClaudeThinkingReplayResponse`: the `content` array of a buffered message,
-    /// else the content a buffered SSE body completes.
-    pub(crate) fn store_response(&self, response: &[u8]) {
-        if self.recovered.load(Ordering::Relaxed) {
-            return;
-        }
-        let content = gj::get(response, "content");
-        if content.is_array() {
-            self.store(content.raw());
-            return;
-        }
-        let mut accumulator = Accumulator::default();
-        accumulator.observe(response);
-        if let Some(content) = accumulator.content() {
-            self.store(&content);
-        }
-    }
-
-    /// [`Self::store_response`] for a buffered message whose `content` array was read out of
-    /// the body as the relay passed it on.
+    /// `cacheClaudeThinkingReplayResponse` for a buffered message whose `content` array was
+    /// read out of the body as the relay passed it on.
     pub(crate) fn store_content(&self, content: &[u8]) {
         if !self.recovered.load(Ordering::Relaxed) {
             self.store(content);
@@ -328,28 +309,6 @@ impl Scope {
         if !self.recovered.load(Ordering::Relaxed) && self.applied {
             self.clear();
         }
-    }
-
-    /// `wrapClaudeThinkingReplayStream`.
-    pub(crate) fn wrap(self, stream: ExecStream) -> ExecStream {
-        if self.recovered.load(Ordering::Relaxed) {
-            return stream;
-        }
-        crate::replay::wrap_stream(stream, self)
-    }
-}
-
-impl ReplayTarget for Scope {
-    fn store(&self, content: &[u8]) {
-        Scope::store(self, content);
-    }
-
-    fn clear(&self) {
-        Scope::clear(self);
-    }
-
-    fn applied(&self) -> bool {
-        self.applied
     }
 }
 

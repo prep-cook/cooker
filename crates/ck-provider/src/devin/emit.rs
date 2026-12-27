@@ -5,7 +5,7 @@ use super::*;
 impl DevinStream {
     /// `emitInteractionsEvent`: false once the stream must stop.
     pub(super) fn emit(&mut self, raw: Vec<u8>) -> bool {
-        if self.translation_failed || self.ended {
+        if self.ended {
             return false;
         }
         if raw.is_empty() {
@@ -37,52 +37,16 @@ impl DevinStream {
             // Go logs `trimmed + "\n"`.
             capture_chunk(&self.capture, &[trimmed.as_slice(), b"\n"].concat());
         }
-        // The contract producer publishes the terminal from the typed body error below,
+        // The producer publishes the terminal from the typed body error that follows,
         // preserving its status, retry metadata and scope rather than reparsing the log event.
-        if self.contract && failed {
-            return true;
-        }
-        if self.response_format == Format::Interactions {
-            let mut frame = b"data: ".to_vec();
-            frame.extend_from_slice(&trimmed);
-            frame.extend_from_slice(b"\n\n");
-            self.out.push_back(Ok(Bytes::from(frame)));
-            return true;
-        }
-        let Some(t) = self.translator.as_mut() else {
-            return true;
-        };
-        // The shared Interactions-upstream adapter reads SSE: one event per blank line.
-        match t.event(&[trimmed.as_slice(), b"\n\n"].concat()) {
-            Ok(chunks) => self.deliver(chunks),
-            Err(e) => {
-                self.translation_failed = true;
-                self.fail(ExecError::local(502, FailureScope::Request, e.to_string()));
-                return false;
-            }
-        }
-        if self.translator.as_ref().is_some_and(|t| t.tool_input_failed()) {
-            self.translation_failed = true;
-            self.fail(apply_patch_error());
-            return false;
-        }
-        true
-    }
-
-    /// `EndApplyPatchStream`: finalize tool input at transport end; true when that
-    /// failed the stream.
-    pub(super) fn end_apply_patch(&mut self) -> bool {
-        let Some(t) = self.translator.as_mut() else {
-            return false;
-        };
-        let chunks = t.finalize_tool_input();
-        let failed = t.tool_input_failed();
-        self.out.extend(chunks.into_iter().map(Ok));
         if failed {
-            self.translation_failed = true;
-            self.fail(apply_patch_error());
+            return true;
         }
-        failed
+        let mut frame = b"data: ".to_vec();
+        frame.extend_from_slice(&trimmed);
+        frame.extend_from_slice(b"\n\n");
+        self.out.push_back(Ok(Bytes::from(frame)));
+        true
     }
 
     fn flush_pending(&mut self) -> bool {
@@ -157,9 +121,7 @@ impl DevinStream {
                 }
             }
             Some(step) => {
-                if !self.update_tool_slot(step, tc) {
-                    return false;
-                }
+                self.update_tool_slot(step, tc);
                 step
             }
         };
@@ -192,11 +154,10 @@ impl DevinStream {
         self.tool_calls += 1;
         let step = self.step_index;
         self.step_index += 1;
-        let deferred = self.contract && (tc.id.is_empty() || tc.name.is_empty());
+        let deferred = tc.id.is_empty() || tc.name.is_empty();
         self.slots.insert(
             step,
             Slot {
-                step,
                 id: tc.id.clone(),
                 name: tc.name.clone(),
                 deferred: deferred.then(|| (Vec::new(), false)),
@@ -212,33 +173,20 @@ impl DevinStream {
         Some(step)
     }
 
-    /// Fills in a late id or name; the legacy stream announces the call again.
-    fn update_tool_slot(&mut self, step: i64, tc: &ToolCallDelta) -> bool {
+    /// Fills in a late id or name.
+    fn update_tool_slot(&mut self, step: i64, tc: &ToolCallDelta) {
         self.active = Some(step);
-        let mut update = None;
         if let Some(slot) = self.slots.get_mut(&step) {
-            let mut updated = false;
-            if slot.id.is_empty() && !tc.id.is_empty() {
+            if slot.id.is_empty() {
                 slot.id.clone_from(&tc.id);
-                updated = true;
             }
-            if slot.name.is_empty() && !tc.name.is_empty() {
+            if slot.name.is_empty() {
                 slot.name.clone_from(&tc.name);
-                updated = true;
-            }
-            if updated && !self.contract {
-                update = Some(slot.clone());
             }
         }
         if !tc.id.is_empty() {
             self.by_id.insert(tc.id.clone(), step);
         }
-        if let Some(slot) = update
-            && !self.emit(tool_start_event(slot.step, &slot.name, &slot.id))
-        {
-            return false;
-        }
-        true
     }
 
     /// Queues the arguments of a call still lacking its identity, and announces it once

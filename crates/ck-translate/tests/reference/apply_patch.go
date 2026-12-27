@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,18 +10,15 @@ import (
 
 	applypatch "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/apply-patch"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
-	codexresponses "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/codex/openai/responses"
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
 	sdk "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
 
 // apply_patch Responses bridge vectors (tests/fixtures/apply_patch_responses.json, replayed
 // by tests/apply_patch_responses.rs): translator/common's NormalizeApplyPatchResponsesRequest
-// and ApplyPatchResponsesBridge, helps' NormalizeApplyPatchResponsesRequest and
-// ApplyPatchResponsesState, and the openai-response:codex pair with an executor-owned
-// bridge. Scenarios are Go's own test cases (apply_patch_responses_test.go,
-// apply_patch_identity_test.go, helps/apply_patch_responses_test.go,
-// codex_openai-responses_response_test.go) plus edge cases; every op's output and error
+// and ApplyPatchResponsesBridge, and helps' NormalizeApplyPatchResponsesRequest and
+// ApplyPatchResponsesState. Scenarios are Go's own test cases (apply_patch_responses_test.go,
+// apply_patch_identity_test.go, helps/apply_patch_responses_test.go) plus edge cases; every op's output and error
 // text is recorded. All strings are stored one byte per rune.
 
 type apOp struct {
@@ -44,11 +40,18 @@ type apScenario struct {
 	Source       string     `json:"source,omitempty"`
 	Original     string     `json:"original,omitempty"`
 	Declarations string     `json:"declarations,omitempty"`
-	Model        string     `json:"model,omitempty"`
-	Bridged      bool       `json:"bridged,omitempty"`
 	Ops          []apOp     `json:"ops"`
 	Results      []apResult `json:"results"`
 	ToolError    *string    `json:"tool_error"`
+}
+
+// latin1 writes each byte as one rune so arbitrary (malformed) bytes survive JSON.
+func latin1(s string) string {
+	r := make([]rune, len(s))
+	for i := 0; i < len(s); i++ {
+		r[i] = rune(s[i])
+	}
+	return string(r)
 }
 
 func apJSON(value any) string { raw, _ := json.Marshal(value); return string(raw) }
@@ -89,7 +92,6 @@ const apNSOnly = `{"tools":[{"type":"namespace","name":"n","tools":[{"type":"cus
 const apCompleted = `{"type":"response.completed","response":{"output":[]}}`
 
 func runAP(s *apScenario) {
-	ctx := context.Background()
 	record := func(out [][]byte, err error) {
 		s.Results = append(s.Results, apResult{Out: apOut(out), Err: apErr(err)})
 	}
@@ -100,13 +102,6 @@ func runAP(s *apScenario) {
 			switch op.Op {
 			case "transform":
 				record(b.Transform([]byte(op.In)))
-			case "non_stream":
-				out, err := b.TransformNonStream([]byte(op.In))
-				if out == nil {
-					record(nil, err)
-				} else {
-					record([][]byte{out}, err)
-				}
 			case "finish":
 				record(nil, b.Finish())
 			case "check_identity":
@@ -167,26 +162,6 @@ func runAP(s *apScenario) {
 			} else {
 				record([][]byte{out}, err)
 			}
-		}
-	case "codex_stream", "codex_non_stream":
-		var param any
-		if s.Bridged {
-			param = translatorcommon.NewApplyPatchResponsesBridge([]byte(s.Request))
-		}
-		for _, op := range s.Ops {
-			if s.Kind == "codex_stream" {
-				record(codexresponses.ConvertCodexResponseToOpenAIResponses(ctx, s.Model, []byte(s.Original), []byte(s.Declarations), []byte(op.In), &param), nil)
-			} else {
-				out := codexresponses.ConvertCodexResponseToOpenAIResponsesNonStream(ctx, s.Model, []byte(s.Original), []byte(s.Declarations), []byte(op.In), &param)
-				if out == nil {
-					record(nil, nil)
-				} else {
-					record([][]byte{out}, nil)
-				}
-			}
-		}
-		if state, ok := param.(interface{ ToolInputError() error }); ok {
-			s.ToolError = apErr(state.ToolInputError())
 		}
 	default:
 		panic(s.Kind)
@@ -267,8 +242,6 @@ func bridgeScenarios() []apScenario {
 		}
 		add(fmt.Sprint("HistoryAndWinners/", i), req, tx(apEvent("response.output_item.done", 0, item))...)
 	}
-	// TestApplyPatchResponsesNamespaceMixedNonStream.
-	add("NamespaceMixedNonStream", apNSReq, apOp{Op: "non_stream", In: `{"id":"r","output":[` + apItem("function_call", "a", "c", "n__apply_patch", applypatch.WrapInput("p")) + `,` + apItem("function_call", "b", "d", "n__lookup", `{"x":1}`) + `]}`})
 	// TestApplyPatchResponsesContinuationMissingSnapshots.
 	for _, source := range []string{"deltas", "arguments.done"} {
 		kind, field := "response.function_call_arguments.done", "arguments"
@@ -459,16 +432,6 @@ func bridgeScenarios() []apScenario {
 		apDelta(1, applypatch.WrapInput("*** Begin Patch\n*** End Patch")),
 		`{"type":"response.completed","response":{"id":"rr","output":[`+apItem("function_call", "a", "c", "n__lookup", `{"q":1}`)+`]}}`,
 	)...)
-	add("Edge/non-stream-envelope", apReq,
-		apOp{Op: "non_stream", In: `{"type":"response.completed","response":{"id":"r","output":[` + apItem("function_call", "a", "c", "apply_patch", applypatch.WrapInput("p")) + `,{"type":"message","id":"m"}]}}`},
-		apOp{Op: "finish"})
-	add("Edge/non-stream-invalid", apReq,
-		apOp{Op: "non_stream", In: `{"output":[` + apItem("function_call", "a", "c", "apply_patch", `{"input":1}`) + `]}`},
-		apOp{Op: "finish"}, apOp{Op: "transform", In: apCompleted})
-	add("Edge/non-stream-object-output", apReq,
-		apOp{Op: "non_stream", In: `{"output":` + apItem("function_call", "a", "c", "apply_patch", applypatch.WrapInput("p")) + `}`})
-	add("Edge/non-stream-inactive", `{}`,
-		apOp{Op: "non_stream", In: `{"output":[` + apItem("function_call", "a", "c", "apply_patch", `{"input":1}`) + `]}`})
 	add("Edge/check-identity", apReq,
 		apOp{Op: "check_identity", In: `{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"a","name":"n","namespace":"n"}}`},
 		apOp{Op: "check_identity", In: `{"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"a"}}`},
@@ -781,47 +744,12 @@ func normalizeScenarios() []apScenario {
 	return out
 }
 
-func codexScenarios() []apScenario {
-	var out []apScenario
-	original := apReq
-	bridged, _ := translatorcommon.NormalizeApplyPatchResponsesRequest([]byte(original))
-	raw := `data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"a","call_id":"c","name":"apply_patch","arguments":"{\"input\":\"p\"}"}}`
-	add := func(name, kind string, bridgedParam bool, declarations string, lines ...string) {
-		var ops []apOp
-		for _, l := range lines {
-			ops = append(ops, apOp{Op: "line", In: l})
-		}
-		out = append(out, apScenario{Name: name, Kind: kind, Request: original, Original: original, Declarations: declarations, Model: "m", Bridged: bridgedParam, Ops: ops})
-	}
-	// TestApplyPatchResponsesActualRequestGatesNativeCodex.
-	add("GatesNativeCodex/native", "codex_stream", false, original, raw)
-	add("GatesNativeCodex/configured", "codex_stream", false, string(bridged), raw)
-	add("GatesNativeCodex/bridged", "codex_stream", true, string(bridged), raw)
-	add("GatesNativeCodex/failure", "codex_stream", true, string(bridged), `data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","name":"apply_patch","arguments":"{}"}}`, raw)
-	add("Bridged/full-stream", "codex_stream", true, string(bridged),
-		`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_9"}}`,
-		`data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"function_call","id":"a","call_id":"c","name":"apply_patch","arguments":""}}`,
-		`data: {"type":"response.function_call_arguments.delta","sequence_number":2,"output_index":0,"item_id":"a","delta":"{\"input\":\"x"}`,
-		`data: {"type":"response.function_call_arguments.done","sequence_number":3,"output_index":0,"item_id":"a","arguments":"{\"input\":\"xy\"}"}`,
-		`{"type":"response.output_item.done","sequence_number":4,"output_index":0,"item":{"type":"function_call","id":"a","call_id":"c","name":"apply_patch","arguments":"{\"input\":\"xy\"}"}}`,
-		`data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_9","output":[]}}`)
-	// TestConvertCodexResponseToOpenAIResponsesNonStreamIncomplete and bridged bodies.
-	add("NonStream/incomplete", "codex_non_stream", false, original, `{"type":"response.incomplete","response":{"id":"resp_1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}`)
-	add("NonStream/bridged", "codex_non_stream", true, string(bridged), `{"type":"response.completed","response":{"id":"r","output":[`+apItem("function_call", "a", "c", "apply_patch", applypatch.WrapInput("p"))+`]}}`)
-	add("NonStream/bridged-bare", "codex_non_stream", true, string(bridged), `{"id":"r","output":[`+apItem("function_call", "a", "c", "apply_patch", applypatch.WrapInput("p"))+`]}`)
-	add("NonStream/bridged-invalid", "codex_non_stream", true, string(bridged), `{"type":"response.completed","response":{"output":[`+apItem("function_call", "a", "c", "apply_patch", `{"input":3}`)+`]}}`)
-	add("NonStream/bridged-other-type", "codex_non_stream", true, string(bridged), `{"type":"response.created","response":{"id":"r"}}`)
-	return out
-}
-
-// apGoTests names each ported scenario after the Go test it reproduces.
 var apGoTests = [][2]string{
 	{"DeltaAndFourCompletions/", "TestApplyPatchResponsesBridgeDeltaAndFourCompletions/"},
 	{"Passthrough/", "TestApplyPatchResponsesBridgePassthrough/"},
 	{"IdentityAndSnapshotEvidence/", "TestApplyPatchResponsesBridgeIdentityAndSnapshotEvidence/"},
 	{"StagesAndFinish/", "TestApplyPatchResponsesBridgeStagesAndFinish/"},
 	{"HistoryAndWinners/", "TestApplyPatchResponsesRequestHistoryAndWinners/"},
-	{"NamespaceMixedNonStream", "TestApplyPatchResponsesNamespaceMixedNonStream"},
 	{"MissingSnapshots/", "TestApplyPatchResponsesContinuationMissingSnapshots/"},
 	{"NativeTerminalBytes", "TestApplyPatchResponsesContinuationNativeTerminalBytes"},
 	{"RootLateName", "TestApplyPatchResponsesContinuationRootLateName"},
@@ -855,8 +783,6 @@ var apGoTests = [][2]string{
 	{"SourceTerminalRequired/", "TestApplyPatchResponsesHelperSourceTerminalRequired/"},
 	{"InactiveEOFAndDONE/", "TestApplyPatchResponsesHelperInactiveEOFAndDONE/"},
 	{"RequestChatPreference", "TestApplyPatchResponsesHelperRequestChatPreference"},
-	{"GatesNativeCodex/", "TestApplyPatchResponsesActualRequestGatesNativeCodex/"},
-	{"NonStream/incomplete", "TestConvertCodexResponseToOpenAIResponsesNonStreamIncomplete"},
 }
 
 func apGoTestName(name string) string {
@@ -872,7 +798,7 @@ func apGoTestName(name string) string {
 }
 
 func applyPatchResponses(outDir string) {
-	scenarios := append(append(append(bridgeScenarios(), stateScenarios()...), normalizeScenarios()...), codexScenarios()...)
+	scenarios := append(append(bridgeScenarios(), stateScenarios()...), normalizeScenarios()...)
 	for i := range scenarios {
 		runAP(&scenarios[i])
 		scenarios[i].Name = apGoTestName(scenarios[i].Name)

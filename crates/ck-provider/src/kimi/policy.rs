@@ -60,18 +60,3 @@ pub(crate) fn delegate_nonce(credential: &mut Credential, headers: &http::Header
             .insert("header:X-Msh-Request-Nonce".into(), "$X-Msh-Request-Nonce".into());
     }
 }
-
-pub(crate) fn validate_custom_tools(body: &[u8]) -> Result<(), ExecError> {
-    for tool in gj::get(body, "tools").array() {
-        if tool.get("type").str() == "custom"
-            && (tool.get("format.type").str() != "grammar"
-                || tool.get("format.syntax").str() != "lark"
-                || tool.get("format.definition").kind != Kind::String)
-        {
-            return Err(request_error(
-                "Kimi custom tools require a grammar format with lark syntax and definition",
-            ));
-        }
-    }
-    Ok(())
-}

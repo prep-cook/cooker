@@ -486,21 +486,3 @@ async fn the_selector_runs_relays_through_the_executor() {
         Some(ck_provider::codec::interactions::request::DESTINATION)
     );
 }
-
-/// Grep gate: the converted files call neither the old pair registry nor the usage sink.
-#[test]
-fn the_executor_uses_no_old_translation() {
-    let source = include_str!("../../ck-provider/src/openai_compat_exec.rs");
-    for old in [
-        "xlate::",
-        "translate_",
-        "StreamTranslator",
-        "ck_translate::stream::",
-        ".response_",
-    ] {
-        assert!(!source.contains(old), "{old}");
-    }
-    // The legacy module is over the size cap: it may shrink, never grow (size ratchet).
-    let legacy = include_str!("../../ck-provider/src/openai_compat.rs").lines().count();
-    assert!(legacy <= 1013, "openai_compat.rs has {legacy} lines");
-}

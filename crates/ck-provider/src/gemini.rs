@@ -1,46 +1,36 @@
-//! Gemini API keys and native Interactions keys (internal/runtime/executor/gemini_executor.go).
+//! Gemini API keys and native Interactions keys (internal/runtime/executor/gemini_executor.go),
+//! with the steps the Antigravity executor shares with them.
 //!
 //! `gemini` credentials call `generateContent`, `streamGenerateContent` and
-//! `countTokens` under `{base}/v1beta/models/{model}`. `gemini-interactions` credentials
-//! send Interactions, OpenAI, Responses, Claude and Gemini clients to
-//! `{base}/v1beta/interactions`; any other client format takes the generateContent path.
-//! Both authenticate with `x-goog-api-key` and add the credential's custom headers
-//! (`crate::headers`); config payload rules apply through `crate::payload`.
+//! `countTokens` under `{base}/v1beta/models/{model}`; `gemini-interactions` credentials
+//! call `{base}/v1beta/interactions`. Both authenticate with `x-goog-api-key` and add the
+//! credential's custom headers (`crate::headers`).
 //!
-//! Stream items are the bytes the client's Go route handler writes: Gemini clients get
-//! `data: <chunk>\n\n`, or the bare chunk when the request named an `alt`; Interactions
-//! clients of the native API get the upstream SSE frame itself.
+//! Antigravity's stream items are the bytes the client's Go route handler writes: Gemini
+//! clients get `data: <chunk>\n\n`, or the bare chunk when the request named an `alt`.
 
 use std::collections::VecDeque;
 
 use crate::credential::Credential;
-use crate::exec::{
-    CaptureEvent, CaptureSink, ExecError, ExecRequest, ExecResponse, ExecStream, FailureScope, Operation, ResponseBody,
-    UpstreamRequest, UsageSink,
-};
+use crate::exec::{CaptureEvent, CaptureSink, ExecError, ExecRequest, ExecStream, FailureScope, UpstreamRequest};
 use crate::format::Format;
 use crate::json as gj;
-use crate::thinking::{self, RequestThinking, parse_suffix};
-use crate::xlate::{RequestCtx, ResponseCtx, StreamTranslator};
+use crate::thinking::{self, RequestThinking};
+use crate::xlate::{ResponseCtx, StreamTranslator};
 use bytes::Bytes;
 use ck_config::Config;
 use futures_util::StreamExt;
 
-use crate::gemini_payload as payload;
-use crate::gemini_stream::{self as sse, ClaudeInputTokens};
-use crate::payload_barrier::Barrier;
+use crate::gemini_stream as sse;
 use crate::proxy::{self, GoClients, GoHeaders, Hooks, Proxy, Upstream};
 pub(crate) use crate::types::status_err;
 
 mod execute;
 mod output;
-pub(crate) use output::{DropRule, Emit, Output};
+pub(crate) use output::{Emit, Output};
 mod lines;
-use lines::*;
-pub(crate) use lines::{
-    LINE_END, LineState, antigravity_payloads, drive, gemini_lines, interactions_body, interactions_exchange,
-    interactions_revision, join_payload, line_event,
-};
+use lines::is_terminal_chunk;
+pub(crate) use lines::{antigravity_payloads, gemini_lines, join_payload};
 
 /// Providers this executor serves (`NewGeminiExecutor`, `NewGeminiInteractionsExecutor`).
 pub const PROVIDERS: [&str; 2] = ["gemini", "gemini-interactions"];
@@ -53,8 +43,6 @@ pub(crate) const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis
 pub(crate) const API_VERSION: &str = "v1beta";
 /// `streamScannerBuffer`.
 pub(crate) const MAX_LINE: usize = 52_428_800;
-/// `geminiInteractionsAPIRevision`.
-const INTERACTIONS_REVISION: &str = "2026-05-20";
 pub(crate) const COMPACT_ALT: &str = "responses/compact";
 /// helps.ApplyPatchUpstreamErrorMessage: Go's answer to an empty or failed translation.
 const EMPTY_TRANSLATION: &str = "Invalid apply_patch tool arguments received from upstream.";
@@ -99,15 +87,6 @@ pub(crate) fn base_url(credential: &Credential) -> String {
     }
 }
 
-/// `shouldExecuteNativeInteractions`.
-fn native_interactions(credential: &Credential, source: Format) -> bool {
-    credential.provider.trim().eq_ignore_ascii_case("gemini-interactions")
-        && matches!(
-            source,
-            Format::Interactions | Format::OpenAI | Format::OpenAIResponse | Format::Claude | Format::Gemini
-        )
-}
-
 /// Go `opts.Alt`: absent and empty are the same.
 pub(crate) fn alt(req: &ExecRequest) -> Option<&str> {
     req.alt.as_deref().filter(|a| !a.is_empty())
@@ -120,30 +99,6 @@ pub(crate) fn original_request(req: &ExecRequest) -> &Bytes {
     } else {
         &req.original_body
     }
-}
-
-/// `TranslateRequestWithAPIKeyModelCompatibility` (`TranslateRequestWithCodexMultiAgentV2`
-/// when `compat` is false) for one payload: the shared Codex-client rewrites, then the
-/// registered pair or, for an is-compat model, its `...WithCompat` translator.
-pub(crate) fn translate(
-    req: &ExecRequest,
-    cfg: &Config,
-    target: Format,
-    model: &str,
-    body: &[u8],
-    stream: bool,
-    compat: bool,
-) -> Result<Vec<u8>, ExecError> {
-    let ctx = RequestCtx {
-        model,
-        stream,
-        tool_search: false,
-    };
-    let client = crate::codex_client::Client::new(&req.headers, cfg, "", compat);
-    deep_stack(body, || {
-        crate::codex_client::translate_request(req.source_format, target, &ctx, body, &client)
-    })
-    .map_err(|e| ExecError::local(400, FailureScope::Request, e.to_string()))
 }
 
 /// Runs a translator on a thread with Go's maximum goroutine stack when the body nests
@@ -188,28 +143,6 @@ pub(crate) fn deep_stack<T: Send>(body: &[u8], f: impl FnOnce() -> T + Send) -> 
     .expect("deep JSON translation thread")
 }
 
-/// `TranslateRequestPairWithAPIKeyModelCompatibility`: the payload-config baseline from
-/// the original request, and the working body from the current one (translated once
-/// when both are the same bytes).
-fn translate_pair(
-    req: &ExecRequest,
-    cfg: &Config,
-    target: Format,
-    model: &str,
-    compat: bool,
-) -> Result<(Vec<u8>, Vec<u8>), ExecError> {
-    // Go translates the original first; equal payloads once.
-    let source = original_request(req);
-    let original = translate(req, cfg, target, model, source, req.stream, compat);
-    if *source == req.body {
-        let original = original?;
-        return Ok((original.clone(), original));
-    }
-    // Only the working payload is sent upstream, so only its refusal counts.
-    let working = translate(req, cfg, target, model, &req.body, req.stream, compat)?;
-    Ok((crate::translate::baseline_or_working(original, &working), working))
-}
-
 /// `helps.ApplyRequestThinking`.
 pub(crate) fn apply_thinking(
     req: &ExecRequest,
@@ -236,36 +169,6 @@ pub(crate) fn apply_thinking(
     .map_err(|e| ExecError::local(e.status(), FailureScope::Request, e.message))
 }
 
-/// The token-count baseline for `default` rules: the client's original request
-/// translated without stream, else the translated body before thinking. Go counts with
-/// a failed translation's partial body; this refuses with its error instead.
-pub(crate) fn count_original(
-    req: &ExecRequest,
-    cfg: &Config,
-    target: Format,
-    model: &str,
-    compat: bool,
-    translated: &[u8],
-) -> Result<Vec<u8>, ExecError> {
-    if req.original_body.is_empty() {
-        return Ok(translated.to_vec());
-    }
-    translate(req, cfg, target, model, &req.original_body, false, compat)
-}
-
-/// Content-Type, the API key and the credential's custom headers (`applyGeminiHeaders`).
-fn request_headers(credential: &Credential, req: &ExecRequest) -> GoHeaders {
-    let mut headers = GoHeaders::new();
-    headers.set("Content-Type", "application/json");
-    let key = api_key(credential);
-    if !key.is_empty() {
-        headers.set("x-goog-api-key", key);
-    }
-    set_custom_headers(&mut headers, credential, req);
-    headers.set("User-Agent", "cooker");
-    headers
-}
-
 /// `applyGeminiHeaders` (util.ApplyCustomHeadersFromAttrs). `$CPA-SESSION-ID` is the
 /// attempt's canonical session: Go's conductor binds it to the context
 /// (ensureCanonicalSessionMetadata + syncMetadataSessionToContext) before the executor
@@ -279,18 +182,16 @@ pub(crate) fn set_custom_headers(headers: &mut GoHeaders, credential: &Credentia
 }
 
 /// Go `cliproxyauth.ResolvedModelInfo(req)`: the capabilities dispatch bound to this
-/// attempt, and `helps.APIKeyModelIsCompat`.
+/// attempt.
 pub(crate) fn resolved(req: &ExecRequest) -> Option<Resolved> {
     req.resolved_model.as_ref().map(|r| Resolved {
         caps: crate::thinking::ModelCaps::from(&r.info),
-        is_compat: r.is_compat(),
     })
 }
 
-/// Capabilities bound to an attempt, as thinking and translation read them.
+/// Capabilities bound to an attempt, as thinking reads them.
 pub(crate) struct Resolved {
     pub caps: crate::thinking::ModelCaps,
-    pub is_compat: bool,
 }
 
 /// Go `helps.RecordAPIRequest` for one physical attempt: `headers` are the request's
@@ -395,42 +296,7 @@ pub(crate) fn captured_lines(lines: ExecStream, capture: CaptureSink) -> ExecStr
         .boxed()
 }
 
-/// A non-2xx answer: its body (`AppendAPIResponseChunk`, read errors ignored as Go's
-/// `b, _ := io.ReadAll` does) becomes the status error.
-pub(crate) async fn error_from(capture: &CaptureSink, upstream: Upstream) -> ExecError {
-    let status = upstream.status;
-    let body = proxy::read_all(upstream.body, proxy::MAX_ERROR_BODY, true)
-        .await
-        .unwrap_or_default();
-    capture.record(CaptureEvent::ResponseChunk(&body));
-    status_err(status, body).from_upstream()
-}
-
-/// `io.ReadAll` of the whole response, then Go's status check (countTokens and
-/// Interactions read before checking).
-async fn read_then_check(capture: &CaptureSink, upstream: Upstream) -> Result<(http::HeaderMap, Bytes), ExecError> {
-    let status = upstream.status;
-    let headers = upstream.headers.clone();
-    let ok = (200..300).contains(&status);
-    let limit = if ok { usize::MAX } else { proxy::MAX_ERROR_BODY };
-    let data = read_captured(capture, upstream, limit).await?;
-    if !ok {
-        return Err(status_err(status, data).from_upstream());
-    }
-    Ok((headers, data))
-}
-
-/// The executor identity Go logs for a Gemini-family key (`GeminiExecutor.Identifier`).
-fn identifier(credential: &Credential) -> &'static str {
-    if credential.provider == "gemini-interactions" {
-        "gemini-interactions"
-    } else {
-        "gemini"
-    }
-}
-
-/// `TranslateNonStream`: the registered transform, or the body itself when Go registers
-/// none (a Codex client of a Gemini upstream); then Go's empty-output check and Responses
+/// `TranslateNonStream`: the registered transform; then Go's empty-output check and Responses
 /// usage details.
 pub(crate) fn translate_non_stream(
     req: &ExecRequest,
@@ -443,12 +309,9 @@ pub(crate) fn translate_non_stream(
         model: &req.model,
         original_request: original_request(req),
         translated_request: translated,
-        tool_search: false,
     };
-    let mut out = match crate::xlate::pair(response, upstream) {
-        Some(pair) => (pair.non_stream)(&ctx, data).map_err(|_| bad_gateway())?,
-        None => data.to_vec(),
-    };
+    let pair = crate::xlate::pair(response, upstream).ok_or_else(bad_gateway)?;
+    let mut out = (pair.non_stream)(&ctx, data).map_err(|_| bad_gateway())?;
     if out.is_empty() {
         return Err(bad_gateway());
     }
@@ -456,16 +319,6 @@ pub(crate) fn translate_non_stream(
         out = crate::openai_compat_payload::ensure_responses_usage_details(&out);
     }
     Ok(Bytes::from(out))
-}
-
-/// helps.TranslatedClaudeErrorPayload (Go 7f2f17d7): a Claude answer translated into an
-/// `error` object fails the attempt with 502 and that object, keeping the body's usage.
-pub(crate) fn claude_error(req: &ExecRequest, out: &[u8]) -> Result<(), ExecError> {
-    if req.response_format != Format::Claude || *gj::get(out, "type").bytes() != *b"error" {
-        return Ok(());
-    }
-    req.usage.publish_failure_with_usage(502, &String::from_utf8_lossy(out));
-    Err(status_err(502, Bytes::copy_from_slice(out)).from_upstream())
 }
 
 #[cfg(test)]

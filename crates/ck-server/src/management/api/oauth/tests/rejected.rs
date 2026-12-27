@@ -310,32 +310,71 @@ async fn recording_upstream() -> (String, Arc<Mutex<Vec<String>>>, tokio::task::
     (base, sent, server)
 }
 
-/// A non-streaming `gpt-5` Responses request from no particular caller.
-fn codex_request() -> ck_provider::exec::ExecRequest {
-    let body = bytes::Bytes::from_static(br#"{"model":"gpt-5","input":"private local mock"}"#);
-    ck_provider::exec::ExecRequest {
-        operation: ck_provider::exec::Operation::Generate,
-        source_format: ck_provider::format::Format::OpenAIResponse,
-        response_format: ck_provider::format::Format::OpenAIResponse,
-        requested_model: "gpt-5".into(),
-        model: "gpt-5".into(),
-        original_body: body.clone(),
-        body,
-        stream: false,
-        alt: None,
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        headers: axum::http::HeaderMap::new(),
-        resolved_model: None,
-        usage: Default::default(),
-        request_path: String::new(),
-        caller: ck_provider::exec::Caller {
+/// Sends a non-streaming `gpt-5` Responses request from no particular caller on `credential` and
+/// returns the upstream's refusal.
+async fn refused_dispatch(
+    rt: &crate::runtime::state::Runtime,
+    credential: &ck_provider::credential::Credential,
+) -> ck_provider::exec::ExecError {
+    use ck_provider::codec::event::{Direction, Identity, LocalId};
+    use ck_provider::codec::{Operation, RequestIngress as _};
+    use ck_provider::types::{Attempt, Client, Execute as _, Request, ResponseReaders};
+    let body = br#"{"model":"gpt-5","input":"private local mock"}"#;
+    let identity = |direction| Identity {
+        request_id: LocalId::new("request").unwrap(),
+        stream_id: LocalId::new("stream").unwrap(),
+        attempt: 1,
+        direction,
+    };
+    let (cfg, headers) = (rt.config(), axum::http::HeaderMap::new());
+    let (attempt, caller) = (
+        Attempt {
+            credential,
+            cfg: &cfg,
+            model: "gpt-5",
+            headers: &headers,
+            resolved_model: None,
+            identity: identity(Direction::Response),
+        },
+        ck_provider::exec::Caller {
             principal: String::new(),
             source: "authorization",
             provider: String::new(),
         },
-    }
+    );
+    let store = &*rt.streams;
+    let mut upload = store.create().unwrap();
+    let from = identity(Direction::Request);
+    let mut ingress =
+        ck_translate::responses::request::Ingress::new(&mut upload, store, from, Operation::Generate, 1 << 16).unwrap();
+    ingress.advance(&mut upload, body).unwrap();
+    let capability = rt.executors.codex.capability(&attempt);
+    let usage = Default::default();
+    let mut request = Request::new(
+        ingress.finish(&mut upload, &capability).unwrap(),
+        Client {
+            caller: &caller,
+            headers: &headers,
+            route: "/v1/responses",
+            alt: None,
+            streaming: None,
+            session: None,
+            execution_session: None,
+            derived_session: None,
+            usage: &usage,
+            original: body,
+        },
+    );
+    let response = store.create_dependent(&upload).unwrap();
+    let reader = || store.reader(response.id(), 0).unwrap();
+    let readers = ResponseReaders {
+        producer: reader(),
+        ingress: reader(),
+    };
+    let started = rt
+        .executors
+        .start(&attempt, &mut request, &mut upload, response, readers);
+    started.await.err().expect("the local mock refuses every request")
 }
 
 #[tokio::test]
@@ -369,7 +408,6 @@ async fn terminal_builtin_login_captured_source_replaced_by_grant_does_not_block
         !state.rt.store().tokens_rejected(&adopted),
         "D1 dispatch admission is not withheld by disposed D0"
     );
-    let cfg = state.rt.config();
     let lease = crate::testing::select(&state.rt.control, state.rt.store(), "codex", "gpt-5", &[])
         .expect("D1 receives a real dispatch lease");
     assert_eq!(lease.credential().id, "codex.json");
@@ -379,16 +417,13 @@ async fn terminal_builtin_login_captured_source_replaced_by_grant_does_not_block
     local.attributes.insert("base_url".into(), base.clone());
     local.attributes.insert("proxy_url".into(), "direct".into());
     assert!(base.starts_with("http://127.0.0.1:"));
-    let dispatch = state.rt.executors.codex.execute(&local, codex_request(), &cfg).await;
-    match dispatch {
-        Err(error) => assert_eq!(
-            error.status,
-            418,
-            "local dispatch error: {}",
-            String::from_utf8_lossy(&error.body)
-        ),
-        Ok(_) => panic!("local mock must reject with 418"),
-    }
+    let error = refused_dispatch(&state.rt, &local).await;
+    assert_eq!(
+        error.status,
+        418,
+        "local dispatch error: {}",
+        String::from_utf8_lossy(&error.body)
+    );
     assert_eq!(
         *sent.lock().unwrap(),
         ["Bearer D1"],

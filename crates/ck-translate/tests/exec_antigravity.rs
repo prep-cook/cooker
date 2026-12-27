@@ -104,7 +104,7 @@ fn reply(s: &Value) -> Reply {
     }
 }
 
-/// What one recorded exchange produced on the contract path.
+/// What one recorded exchange produced.
 struct Run {
     started: Result<Started, ExecError>,
     client: Client,
@@ -332,12 +332,6 @@ fn delivered(streams: &Streams, owner: &mut Writer, client: Client, op: Operatio
 struct Facts(std::sync::Mutex<Vec<&'static str>>);
 
 impl UsageObserver for Facts {
-    fn response_body(&self, _: ck_provider::format::Format, _: &[u8]) {
-        self.0.lock().unwrap().push("response_body");
-    }
-    fn response_line(&self, _: ck_provider::format::Format, _: &[u8]) {
-        self.0.lock().unwrap().push("response_line");
-    }
     fn request(&self, _: ck_provider::format::Format, _: &[u8]) {
         self.0.lock().unwrap().push("request");
     }

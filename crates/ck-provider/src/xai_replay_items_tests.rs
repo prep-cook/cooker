@@ -1,5 +1,7 @@
 use std::sync::{Arc, Barrier};
 
+use serde_json::json;
+
 use crate::codec::source::Source;
 
 use super::*;
@@ -25,7 +27,7 @@ fn parse(owner: &mut ck_stream::Writer, json: &str) -> Document {
     Document::parse(owner, source, len).unwrap()
 }
 
-/// What this module makes of the single item .
+/// What this module makes of the single item `json`.
 fn normalized(owner: &mut ck_stream::Writer, json: &str) -> Option<serde_json::Value> {
     let doc = parse(owner, json);
     let (store, item) = (Store::default(), doc.root());
@@ -40,47 +42,61 @@ fn normalized(owner: &mut ck_stream::Writer, json: &str) -> Option<serde_json::V
     Some(serde_json::from_slice(&bytes).unwrap())
 }
 
-/// Items normalize as the old route normalizes their raw bytes, up to JSON equality.
+/// An item keeps the members the next request sends back, and one without them is dropped.
 #[test]
-fn items_normalize_as_raw_items_do() {
+fn items_keep_what_the_next_request_sends() {
     let (pool, directory) = pool();
     let mut owner = pool.create().unwrap();
-    let text = r#""a \"quote\" <\n é""#;
-    let items = [
-        format!(r#"{{"type":"reasoning","id":"rs","summary":[],"encrypted_content":"{ENC}","status":"completed"}}"#),
-        format!(r#"{{"type":"reasoning","encrypted_content":" {ENC}"}}"#),
-        r#"{"type":"reasoning","encrypted_content":"short"}"#.to_owned(),
-        format!(
-            r#"{{"type":"message","id":"m","role":" Assistant ","content":[{{"type":"output_text","text":{text},"annotations":[]}},{{"type":"image"}},{{"type":" refusal","refusal":"no"}},{{"type":"output_text","text":5}}]}}"#
+    let rows = [
+        (
+            format!(
+                r#"{{"type":"reasoning","id":"rs","summary":[],"encrypted_content":"{ENC}","status":"completed"}}"#
+            ),
+            Some(json!({"type":"reasoning","summary":[],"content":null,"encrypted_content":ENC})),
         ),
-        r#"{"type":"message","role":"user","content":[{"type":"output_text","text":"x"}]}"#.to_owned(),
-        r#"{"type":"message","role":"assistant","content":[{"type":"image"}]}"#.to_owned(),
-        r#"{"type":"message","role":"assistant","content":[]}"#.to_owned(),
-        r#"{"type":"function_call","call_id":" call_1 ","name":"tool","arguments":"{\"a\":1}","id":"fc"}"#.to_owned(),
-        r#"{"type":"function_call","call_id":"call_1","name":"  ","arguments":"{}"}"#.to_owned(),
-        r#"{"type":"function_call","call_id":"call_1","name":"tool"}"#.to_owned(),
-        r#"{"type":"custom_tool_call","call_id":"c","name":"patch","input":{"a":[1, 2]},"status":" in_progress "}"#
-            .to_owned(),
-        r#"{"type":"custom_tool_call","call_id":"c","name":"patch","input":"text","status":""}"#.to_owned(),
-        r#"{"type":"custom_tool_call","call_id":"c","name":"patch"}"#.to_owned(),
-        r#"{"type":5,"call_id":"c"}"#.to_owned(),
+        (
+            format!(r#"{{"type":"reasoning","encrypted_content":" {ENC}"}}"#),
+            None,
+        ),
+        (r#"{"type":"reasoning","encrypted_content":"short"}"#.into(), None),
+        (
+            r#"{"type":"message","id":"m","role":" Assistant ","content":[{"type":"output_text","text":"a \"quote\" <\n é","annotations":[]},{"type":"image"},{"type":" refusal","refusal":"no"},{"type":"output_text","text":5}]}"#.into(),
+            Some(json!({"type":"message","role":"assistant","content":[
+                {"type":"output_text","text":"a \"quote\" <\n é"},
+                {"type":"refusal","refusal":"no"},
+            ]})),
+        ),
+        (
+            r#"{"type":"message","role":"user","content":[{"type":"output_text","text":"x"}]}"#.into(),
+            None,
+        ),
+        (
+            r#"{"type":"message","role":"assistant","content":[{"type":"image"}]}"#.into(),
+            None,
+        ),
+        (r#"{"type":"message","role":"assistant","content":[]}"#.into(), None),
+        (
+            r#"{"type":"function_call","call_id":" call_1 ","name":"tool","arguments":"{\"a\":1}","id":"fc"}"#.into(),
+            Some(json!({"type":"function_call","call_id":"call_1","name":"tool","arguments":"{\"a\":1}"})),
+        ),
+        (
+            r#"{"type":"function_call","call_id":"call_1","name":"  ","arguments":"{}"}"#.into(),
+            None,
+        ),
+        (r#"{"type":"function_call","call_id":"call_1","name":"tool"}"#.into(), None),
+        (
+            r#"{"type":"custom_tool_call","call_id":"c","name":"patch","input":{"a":[1, 2]},"status":" in_progress "}"#
+                .into(),
+            Some(json!({"type":"custom_tool_call","status":"in_progress","call_id":"c","name":"patch","input":{"a":[1,2]}})),
+        ),
+        (
+            r#"{"type":"custom_tool_call","call_id":"c","name":"patch","input":"text","status":""}"#.into(),
+            Some(json!({"type":"custom_tool_call","status":"completed","call_id":"c","name":"patch","input":"text"})),
+        ),
+        (r#"{"type":"custom_tool_call","call_id":"c","name":"patch"}"#.into(), None),
+        (r#"{"type":5,"call_id":"c"}"#.into(), None),
     ];
-    let structured = [r#"[1, 2]"#, r#"{ "a": [1, { "b": "\u00e9\"]" }] }"#, "[ ]"];
-    let mut raw = Vec::new();
-    for value in structured {
-        raw.push(format!(
-            r#"{{"type":"function_call","call_id":{value},"name":"t","arguments":"{{}}"}}"#
-        ));
-        raw.push(format!(
-            r#"{{"type":"function_call","call_id":"c","name":{value},"arguments":"{{}}"}}"#
-        ));
-        raw.push(format!(
-            r#"{{"type":"custom_tool_call","call_id":"c","name":"t","input":"x","status":{value}}}"#
-        ));
-    }
-    for item in items.into_iter().chain(scalar_items()).chain(raw) {
-        let raw = crate::xai_replay::normalize_item(item.as_bytes());
-        let want = raw.map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).unwrap());
+    for (item, want) in rows {
         assert_eq!(normalized(&mut owner, &item), want, "{item}");
     }
     drop(owner);
@@ -88,38 +104,64 @@ fn items_normalize_as_raw_items_do() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
-/// Calls whose `call_id`, `name` and `status` are each, in turn, every kind of JSON value
-/// but a string: the old route reads them as Go's `Result.String()` does.
-fn scalar_items() -> Vec<String> {
+/// A `call_id`, `name` or `status` of any other kind than a string is kept as its text: a
+/// number without an exponent or trailing zeros, an object or array as sent, null as absent.
+#[test]
+fn identifiers_of_any_kind_read_as_text() {
+    let (pool, directory) = pool();
+    let mut owner = pool.create().unwrap();
     let values = [
-        "77",
-        "-3",
-        "0",
-        "1.5",
-        "1e3",
-        "1.0",
-        "-0.25",
-        "true",
-        "false",
-        "null",
-        r#"{"a":1}"#,
-        r#"[1,"x"]"#,
+        ("77", Some("77")),
+        ("-3", Some("-3")),
+        ("0", Some("0")),
+        ("1.5", Some("1.5")),
+        ("1e3", Some("1000")),
+        ("1.0", Some("1")),
+        ("-0.25", Some("-0.25")),
+        ("true", Some("true")),
+        ("false", Some("false")),
+        ("null", None),
+        (r#"{"a":1}"#, Some(r#"{"a":1}"#)),
+        (r#"[1, 2]"#, Some(r#"[1, 2]"#)),
+        (
+            r#"{ "a": [1, { "b": "\u00e9\"]" }] }"#,
+            Some(r#"{ "a": [1, { "b": "\u00e9\"]" }] }"#),
+        ),
+        ("[ ]", Some("[ ]")),
     ];
-    let mut items = Vec::new();
-    for value in values {
+    for (value, text) in values {
         for field in ["call_id", "name"] {
-            let mut call = serde_json::json!({"type":"function_call","call_id":"c","name":"t","arguments":"{}"});
-            call[field] = serde_json::from_str(value).unwrap();
-            items.push(call.to_string());
-            let mut custom = serde_json::json!({"type":"custom_tool_call","call_id":"c","name":"t","input":"x"});
-            custom[field] = serde_json::from_str(value).unwrap();
-            items.push(custom.to_string());
+            let (id, name) = if field == "call_id" {
+                (value, r#""t""#)
+            } else {
+                (r#""c""#, value)
+            };
+            let ids = format!(r#""call_id":{id},"name":{name}"#);
+            for (item, mut want) in [
+                (
+                    format!(r#"{{"type":"function_call",{ids},"arguments":"{{}}"}}"#),
+                    json!({"type":"function_call","call_id":"c","name":"t","arguments":"{}"}),
+                ),
+                (
+                    format!(r#"{{"type":"custom_tool_call",{ids},"input":"x"}}"#),
+                    json!({"type":"custom_tool_call","status":"completed","call_id":"c","name":"t","input":"x"}),
+                ),
+            ] {
+                let want = text.map(|text| {
+                    want[field] = text.into();
+                    want
+                });
+                assert_eq!(normalized(&mut owner, &item), want, "{item}");
+            }
         }
-        let mut custom = serde_json::json!({"type":"custom_tool_call","call_id":"c","name":"t","input":"x"});
-        custom["status"] = serde_json::from_str(value).unwrap();
-        items.push(custom.to_string());
+        let item = format!(r#"{{"type":"custom_tool_call","call_id":"c","name":"t","input":"x","status":{value}}}"#);
+        let status = text.unwrap_or("completed");
+        let want = json!({"type":"custom_tool_call","status":status,"call_id":"c","name":"t","input":"x"});
+        assert_eq!(normalized(&mut owner, &item), Some(want), "{item}");
     }
-    items
+    drop(owner);
+    drop(pool);
+    let _ = std::fs::remove_dir_all(directory);
 }
 
 /// The replay items of the completion `json` under a store of `limits`.

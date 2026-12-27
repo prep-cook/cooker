@@ -1,13 +1,12 @@
-//! Responses tool declarations shared by the non-Claude Responses translators
-//! (internal/util/responses_tools.go). The Claude Responses translator keeps its own
-//! variant in `claude_responses` because Go's Claude package collects built-in tools too.
+//! Responses tool declarations shared by the Responses converters
+//! (internal/util/responses_tools.go).
 
 use std::collections::{HashMap, HashSet};
 
 use crate::json::{self as gj, Kind, Res};
 use sha2::{Digest, Sha256};
 
-use crate::xlate::claude_responses::{qualify_namespace_name, tool_name};
+use crate::xlate::antigravity_support::claude_responses::qualify_namespace_name;
 use crate::xlate::common::{sanitize_function_name, trim_space};
 
 mod gemini;
@@ -58,6 +57,14 @@ pub(crate) struct Descriptor<'a> {
     pub order: usize,
     /// A client-executed tool_search declaration.
     client_search: bool,
+}
+
+fn tool_name(tool: &Res<'_>) -> Vec<u8> {
+    let name = trim_space(&tool.get("name").bytes()).to_vec();
+    if !name.is_empty() {
+        return name;
+    }
+    trim_space(&tool.get("function.name").bytes()).to_vec()
 }
 
 /// util.ResponsesToolDescription.

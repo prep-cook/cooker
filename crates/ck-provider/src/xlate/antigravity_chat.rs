@@ -20,7 +20,6 @@ use crate::xlate::responses_tools::{map_sanitized_function_name, sanitized_funct
 use crate::xlate::{Error, Registered, thinking};
 
 pub static PAIR: Registered = registered!(
-    OpenAI -> Antigravity,
     request: |ctx, body| convert(ctx.model, body),
     non_stream: non_stream,
     go_stream: go_stream,

@@ -11,13 +11,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::exec::{ExecError, ExecRequest};
+use crate::exec::ExecError;
 use crate::json as gj;
 use bytes::Bytes;
 
-use crate::replay::{
-    MAX_BLOCKS_PER_ENTRY, MAX_BYTES_PER_ENTRY, ReplayTarget, key_digest, replayable, restore_turn, session_key,
-};
+use crate::replay::{MAX_BLOCKS_PER_ENTRY, MAX_BYTES_PER_ENTRY, key_digest, replayable, restore_turn};
 
 const TTL: Duration = Duration::from_secs(3600);
 const MAX_ENTRIES: usize = 10240;
@@ -264,33 +262,10 @@ impl Scope {
             }
         }
     }
-
-    /// Caches the `content` array of a buffered Claude response.
-    pub(crate) fn store_response(&self, response: &[u8]) {
-        let content = gj::get(response, "content");
-        if content.is_array() {
-            self.store(content.raw());
-        }
-    }
 }
 
-/// `prepareKimiThinkingReplayRequest`: restores cached content into `req.body` when it
+/// `prepareKimiThinkingReplayRequest`: `body` with the cached content restored, when it
 /// matches the latest assistant turn.
-pub(crate) fn prepare(cache: &Arc<ReplayCache>, req: &mut ExecRequest) -> Scope {
-    let family = model_family(&req.model);
-    let session = session_key(req, &req.body);
-    let key = if family.trim().is_empty() || session.trim().is_empty() {
-        String::new()
-    } else {
-        key_digest(&format!("kimi-thinking-replay\0{}\0{}", family.trim(), session.trim()))
-    };
-    let (scope, restored) = restore(cache, key, &req.body);
-    if let Some(body) = restored {
-        req.body = body;
-    }
-    scope
-}
-
 pub(crate) fn prepare_contract(
     cache: &Arc<ReplayCache>,
     credential: &crate::credential::Credential,
@@ -338,20 +313,6 @@ pub(crate) fn clears_after(error: &ExecError) -> bool {
     matches!(error.status, 400 | 422)
 }
 
-impl ReplayTarget for Scope {
-    fn store(&self, content: &[u8]) {
-        Scope::store(self, content);
-    }
-
-    fn clear(&self) {
-        Scope::clear(self);
-    }
-
-    fn applied(&self) -> bool {
-        self.applied
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,11 +354,27 @@ mod tests {
     /// A multi-megabyte session id is kept as a digest, and the byte total counts the key.
     #[test]
     fn a_session_of_any_length_costs_a_fixed_key() {
-        let fx = serde_json::json!({"request": {"body": "{}", "source": "claude", "model": "kimi-k3"}});
-        let mut req = crate::kimi_fixture::request(&fx, "caller");
-        req.body = Bytes::from(format!(r#"{{"prompt_cache_key":"{}"}}"#, "s".repeat(8 << 20)));
+        let body = format!(r#"{{"prompt_cache_key":"{}"}}"#, "s".repeat(8 << 20));
+        let caller = crate::exec::Caller {
+            principal: "caller".into(),
+            source: "authorization",
+            provider: String::new(),
+        };
+        let client = crate::types::Client {
+            caller: &caller,
+            headers: &http::HeaderMap::new(),
+            route: "",
+            alt: None,
+            streaming: None,
+            session: None,
+            execution_session: None,
+            derived_session: None,
+            usage: &Default::default(),
+            original: b"",
+        };
         let cache = Arc::new(ReplayCache::default());
-        let scope = prepare(&cache, &mut req);
+        let credential = crate::credential::Credential::relay_session("kimi.json");
+        let (scope, _) = prepare_contract(&cache, &credential, "kimi-k3", &client, body.as_bytes());
         assert_eq!(scope.key.len(), 64);
         assert_eq!(cache.lock().total, 64);
         scope.store(CACHED.as_bytes());

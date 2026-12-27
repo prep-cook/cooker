@@ -126,58 +126,9 @@ pub(crate) fn headers(
     h
 }
 
-pub(crate) fn request_error(message: impl Into<String>) -> ExecError {
-    ExecError::local(400, FailureScope::Request, message)
-}
-
 /// A plain Go error from the executor: the handler answers 500 with its text.
 pub(crate) fn internal_error(message: impl Into<String>) -> ExecError {
     ExecError::local(500, FailureScope::Request, message)
-}
-
-pub(crate) fn not_registered(what: &str) -> ExecError {
-    ExecError::local(
-        501,
-        FailureScope::Request,
-        format!("{what} translation pair is not registered"),
-    )
-}
-
-/// `opts.OriginalRequest`, falling back to the request payload when empty.
-pub(crate) fn original(req: &ExecRequest) -> &Bytes {
-    if req.original_body.is_empty() {
-        &req.body
-    } else {
-        &req.original_body
-    }
-}
-
-/// `helps.ApplyRequestThinking` for Kimi. `to` is Go's target format name: `kimi` for
-/// Chat Completions (no translator targets it) and `codex` for native Responses.
-pub(crate) fn thinking(
-    body: &[u8],
-    req: &ExecRequest,
-    credential: &Credential,
-    to: &str,
-) -> Result<Vec<u8>, ExecError> {
-    let has_request_transformer = Format::parse(to).is_some_and(|t| crate::xlate::pair(req.source_format, t).is_some());
-    // Go `cliproxyauth.ResolvedModelInfo`: capabilities bound to this attempt.
-    let caps = req.resolved_model.as_ref().map(|r| ModelCaps::from(&r.info));
-    apply_kimi_thinking(
-        credential,
-        &RequestThinking {
-            payload: Some(&req.body[..]),
-            original: Some(&original(req)[..]),
-            model: &req.model,
-            from: req.source_format.as_str(),
-            to,
-            provider: "kimi",
-            resolved: caps.as_ref().map(Some),
-            has_request_transformer,
-            updates_changed: false,
-        },
-        body.to_vec(),
-    )
 }
 
 /// The bound on one upstream event (or a buffered Chat answer), the same for both protocols.
@@ -224,16 +175,4 @@ pub(crate) async fn post(
         return Err(error);
     }
     Ok(upstream)
-}
-
-/// Go's non-stream `io.ReadAll` with its capture: a read error, else the whole body.
-pub(crate) async fn read_body(
-    body: futures_util::stream::BoxStream<'static, Result<Bytes, ExecError>>,
-    capture: &crate::exec::CaptureSink,
-) -> Result<Bytes, ExecError> {
-    let data = read_all(body, usize::MAX, false)
-        .await
-        .inspect_err(|e| crate::kimi_http::capture_error(capture, e))?;
-    crate::kimi_http::capture_chunk(capture, &data);
-    Ok(data)
 }

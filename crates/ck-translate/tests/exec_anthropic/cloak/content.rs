@@ -7,7 +7,7 @@ async fn only_advisor_loses_nested_suffix() {
             {"type":"custom","name":"lookup","input_schema":{"type":"object"},"model":"other(high)"}],
         "messages": [{"role":"user","content":"x"}]});
     for count in [false, true] {
-        let sent = new_wire(&always(), SONNET, &[], &body, count).await;
+        let sent = wire(&always(), SONNET, &[], &body, count).await;
         let sent: Value = serde_json::from_str(&sent.body).unwrap();
         assert!(sent["tools"][0]["model"] == "nested");
         assert!(sent["tools"][1]["model"] == "other(high)");

@@ -1,15 +1,13 @@
-//! xAI namespace restoration, encrypted-content sanitizing, completed-output reconstruction
-//! and status errors. Native reasoning and server-tool traces retain their wire identities.
+//! xAI namespace restoration, encrypted-content sanitizing and status errors. Native
+//! reasoning and server-tool traces retain their wire identities.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::exec::ExecError;
 use crate::gostr::GoStr;
 use crate::json::{self as gj, Kind, Res};
 use crate::kimi_edit;
-
-use crate::openai_compat_payload::ensure_responses_usage_details;
 
 pub(crate) const FUNCTION: &str = "function";
 pub(crate) const CUSTOM: &str = "custom";
@@ -397,41 +395,6 @@ fn append_summary(item: &Res<'_>, added: &[Res<'_>]) -> Vec<u8> {
     updated
 }
 
-/// `xaiCollectOutputItemDone` and `xaiPatchCompletedOutput`: completed responses get
-/// the streamed output items when their own output is empty.
-#[derive(Default)]
-pub(crate) struct OutputItems {
-    by_index: BTreeMap<i64, Vec<u8>>,
-    fallback: Vec<Vec<u8>>,
-}
-
-impl OutputItems {
-    pub(crate) fn collect(&mut self, event: &[u8]) {
-        let item = gj::get(event, "item");
-        if !item.exists() || item.kind != Kind::Json {
-            return;
-        }
-        let index = gj::get(event, "output_index");
-        if index.exists() {
-            self.by_index.insert(index.int(), item.raw().to_vec());
-        } else {
-            self.fallback.push(item.raw().to_vec());
-        }
-    }
-
-    pub(crate) fn patch(&self, event: &[u8]) -> Vec<u8> {
-        let mut event = ensure_responses_usage_details(event);
-        let output = gj::get(&event, "response.output");
-        let empty = !output.is_array() || output.array().is_empty();
-        if !empty || (self.by_index.is_empty() && self.fallback.is_empty()) {
-            return event;
-        }
-        let items: Vec<&Vec<u8>> = self.by_index.values().chain(self.fallback.iter()).collect();
-        gj::set_raw(&mut event, "response.output", gj::join(&items));
-        event
-    }
-}
-
 /// `xaiFreeUsageExhaustedCooldown`.
 const FREE_USAGE_COOLDOWN: Duration = Duration::from_secs(24 * 3600);
 
@@ -484,61 +447,6 @@ pub(crate) fn is_bad_credentials(body: &[u8]) -> bool {
     }
     let raw = String::from_utf8_lossy(body).go_lower();
     raw.contains("bad-credentials") || raw.contains("access token could not be validated")
-}
-
-// --- usage observation (helps/usage_helpers.go) ------------------------------------------
-
-/// `ParseCodexUsage`'s `ok`: `response.usage` carries OpenAI-style token fields
-/// (`hasOpenAIStyleUsageTokenFields`), or the event names a service tier.
-pub(crate) fn codex_usage_ok(event: &[u8]) -> bool {
-    let node = gj::get(event, "response.usage");
-    let fields = [
-        "total_tokens",
-        "prompt_tokens",
-        "input_tokens",
-        "completion_tokens",
-        "output_tokens",
-        "prompt_tokens_details.cached_tokens",
-        "input_tokens_details.cached_tokens",
-        "prompt_tokens_details.cache_write_tokens",
-        "prompt_tokens_details.cache_creation_tokens",
-        "input_tokens_details.cache_write_tokens",
-        "input_tokens_details.cache_creation_tokens",
-        "completion_tokens_details.reasoning_tokens",
-        "output_tokens_details.reasoning_tokens",
-    ];
-    if node.is_object() && fields.iter().any(|f| node.get(f).exists()) {
-        return true;
-    }
-    // extractResponseServiceTier.
-    gj::std_valid(event)
-        && ["response.service_tier", "service_tier", "interaction.service_tier"]
-            .iter()
-            .any(|p| !gj::get(event, p).str().trim().is_empty())
-}
-
-/// The terminal Responses events whose usage the shared Codex line parser counts.
-const TERMINAL_EVENTS: [&str; 3] = ["response.completed", "response.incomplete", "response.done"];
-
-/// An event as one Go path's usage observation sees it. Each xAI path observes usage on
-/// its own terminal events (HTTP: completed and incomplete; WebSocket: completed and
-/// done) while observing the response model on every event, so a terminal event outside
-/// `observed` is reported without its usage and service tier.
-pub(crate) fn usage_line<'a>(event: &'a [u8], observed: &[&str]) -> std::borrow::Cow<'a, [u8]> {
-    let kind = gj::get(event, "type").str().into_owned();
-    if !TERMINAL_EVENTS.contains(&kind.as_str()) || observed.contains(&kind.as_str()) {
-        return std::borrow::Cow::Borrowed(event);
-    }
-    let mut out = event.to_vec();
-    for path in [
-        "response.usage",
-        "response.service_tier",
-        "service_tier",
-        "interaction.service_tier",
-    ] {
-        gj::delete(&mut out, path);
-    }
-    std::borrow::Cow::Owned(out)
 }
 
 #[cfg(test)]

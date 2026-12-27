@@ -61,19 +61,13 @@ async fn one_request(listener: tokio::net::TcpListener) -> String {
 async fn api_key_requests_keep_their_bytes() {
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
     let cfg = Config::parse("").unwrap();
-    let req = client_request(BODY.into(), Default::default());
+    let req = client_request(BODY.into());
 
     let credential = api_key_credential(&[]);
-    let mut ctx = Ctx::new(
-        &executor,
-        &credential,
-        (&req.model, None, None),
-        &cfg,
-        Default::default(),
-    );
+    let mut ctx = req.ctx(&executor, &credential, &cfg);
     ctx.today = "2026-10-02".into();
     let prepared = ctx
-        .prepare_messages(&Input::of(&req), &req.body, &req.original_body, false)
+        .prepare_messages(&req.input(), &req.body, &req.body, false)
         .await
         .unwrap();
     let shown = format!("{:?}\n{:?}\n{}", prepared.headers, prepared.order, prepared.body);
@@ -84,16 +78,10 @@ async fn api_key_requests_keep_their_bytes() {
     let base = format!("http://{address}");
     let upstream = tokio::spawn(one_request(listener));
     let credential = api_key_credential(&[("base_url", &base), ("cloak_mode", "always")]);
-    let mut ctx = Ctx::new(
-        &executor,
-        &credential,
-        (&req.model, None, None),
-        &cfg,
-        Default::default(),
-    );
+    let mut ctx = req.ctx(&executor, &credential, &cfg);
     ctx.today = "2026-10-02".into();
     let mut prepared = ctx
-        .prepare_messages(&Input::of(&req), &req.body, &req.original_body, false)
+        .prepare_messages(&req.input(), &req.body, &req.body, false)
         .await
         .unwrap();
     executor

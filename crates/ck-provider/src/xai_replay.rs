@@ -16,7 +16,6 @@ use crate::thinking::parse_suffix;
 use sha2::{Digest, Sha256};
 
 use crate::meta_codex::go_trim_space;
-use crate::replay::{claude_code_session, header_session, payload_session};
 use crate::xai_shape::Inbound;
 
 /// `xaiReasoningReplayScope`.
@@ -34,51 +33,20 @@ impl ReplayScope {
 
 pub(crate) use crate::xai_replay_store::{Reservation, Store};
 
-/// `StoreXAIReasoningReplayItems`: false when the items hold no replay anchor or exceed an
-/// entry.
-fn store(store: &Store, scope: &ReplayScope, items: &[Vec<u8>], held: Reservation<'_>) -> bool {
-    normalize_items(items).is_some_and(|normalized| store.put(scope, normalized, held))
-}
-
 /// `strings.TrimSpace(r.String())`.
 fn text(r: &Res<'_>) -> String {
     String::from_utf8_lossy(go_trim_space(&r.bytes())).into_owned()
 }
 
-/// `xaiReasoningReplayScopeFromRequest`: Claude and OpenAI Responses clients only, and
-/// not for a downstream WebSocket turn that continues upstream state.
+/// `xaiReasoningReplayScopeFromRequest`: Claude and OpenAI Responses clients only.
 pub(crate) fn scope(inbound: &Inbound<'_>, body: &[u8]) -> ReplayScope {
     if !matches!(inbound.source, Format::Claude | Format::OpenAIResponse) {
         return ReplayScope::default();
     }
-    if inbound.downstream_websocket && !text(&gj::get(inbound.payload, "previous_response_id")).is_empty() {
-        return ReplayScope::default();
-    }
-    // The execution contract's route names its credential and keys sessions exactly.
-    let session_key = match inbound.credential {
-        Some(_) => crate::xai_replay_key::key(inbound, body),
-        None => inbound.isolate(&session_key(inbound, body)),
-    };
     ReplayScope {
         model_name: parse_suffix(inbound.model).model_name,
-        session_key,
+        session_key: crate::xai_replay_key::key(inbound, body),
     }
-}
-
-/// `codexReasoningReplaySessionKey` for the sources replay serves.
-fn session_key(inbound: &Inbound<'_>, body: &[u8]) -> String {
-    if inbound.source == Format::Claude
-        && let Some(key) = claude_code_session(inbound.payload, inbound.headers)
-    {
-        return key;
-    }
-    if let Some(execution) = inbound.execution_session.map(str::trim).filter(|s| !s.is_empty()) {
-        return format!("execution:{execution}");
-    }
-    payload_session(body)
-        .or_else(|| payload_session(inbound.payload))
-        .or_else(|| header_session(inbound.headers))
-        .unwrap_or_default()
 }
 
 /// `applyXAIReasoningReplayCacheRequired` after the scope is known.
@@ -96,170 +64,11 @@ pub(crate) fn apply(store: &Store, scope: &ReplayScope, body: Vec<u8>) -> Vec<u8
     insert_items(&body, &items).unwrap_or(body)
 }
 
-/// `cacheXAIReasoningReplayFromCompleted`: a completed turn without replayable state
-/// clears the session so an older turn's reasoning is never injected later.
-pub(crate) fn cache_completed(store: &Store, scope: &ReplayScope, completed: &[u8]) {
-    if !scope.valid() {
-        return;
-    }
-    let output = gj::get(completed, "response.output");
-    if !output.is_array() {
-        return;
-    }
-    let items: Vec<Vec<u8>> = output
-        .array()
-        .iter()
-        .filter(|item| kept(item))
-        .map(|item| item.raw().to_vec())
-        .collect();
-    cache_items(store, scope, &items, store.reserve());
-}
-
-/// Whether replay keeps an output item: reasoning, assistant messages and tool calls.
-pub(crate) fn kept(item: &Res<'_>) -> bool {
-    matches!(
-        text(&item.get("type")).as_str(),
-        "reasoning" | "message" | "function_call" | "custom_tool_call"
-    )
-}
-
-/// Caches the kept output `items` of a completed turn, built under `held`; a turn without
-/// replayable state clears the session.
-pub(crate) fn cache_items(store: &Store, scope: &ReplayScope, items: &[Vec<u8>], held: Reservation<'_>) {
-    if scope.valid() && !self::store(store, scope, items, held) {
-        store.delete(scope);
-    }
-}
-
 /// `clearXAIReasoningReplayAfterCompaction`.
 pub(crate) fn clear(store: &Store, scope: &ReplayScope) {
     if scope.valid() {
         store.delete(scope);
     }
-}
-
-// --- cache normalization (normalizeXAIReasoningReplayItems) -----------------------------
-
-/// The normalized items, or `None` when none is a reasoning item or tool call.
-fn normalize_items(items: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
-    let mut normalized = Vec::with_capacity(items.len());
-    let mut anchor = false;
-    for item in items {
-        if let Some(n) = normalize_item(item) {
-            if matches!(
-                text(&gj::get(&n, "type")).as_str(),
-                "reasoning" | "function_call" | "custom_tool_call"
-            ) {
-                anchor = true;
-            }
-            normalized.push(n);
-        }
-    }
-    anchor.then_some(normalized)
-}
-
-pub(crate) fn normalize_item(item: &[u8]) -> Option<Vec<u8>> {
-    let r = gj::parse(item);
-    match text(&r.get("type")).as_str() {
-        "reasoning" => reasoning_item(&r),
-        "message" => message_item(&r),
-        "function_call" => function_call_item(&r),
-        "custom_tool_call" => custom_tool_call_item(&r),
-        _ => None,
-    }
-}
-
-fn reasoning_item(r: &Res<'_>) -> Option<Vec<u8>> {
-    let encrypted = r.get("encrypted_content");
-    if encrypted.kind != Kind::String {
-        return None;
-    }
-    let value = encrypted.bytes();
-    if go_trim_space(&value) != &*value || crate::signature::inspect_grok_encrypted_content(&*value).is_err() {
-        return None;
-    }
-    let mut out = br#"{"type":"reasoning","summary":[],"content":null}"#.to_vec();
-    gj::set_str(&mut out, "encrypted_content", &*value);
-    Some(out)
-}
-
-fn message_item(r: &Res<'_>) -> Option<Vec<u8>> {
-    if !text(&r.get("role")).go_eq_fold("assistant") {
-        return None;
-    }
-    let content = r.get("content");
-    if !content.is_array() || content.array().is_empty() {
-        return None;
-    }
-    let mut out = br#"{"type":"message","role":"assistant","content":[]}"#.to_vec();
-    let mut parts = 0;
-    for part in content.array() {
-        let Some(next) = message_part(&part) else {
-            continue;
-        };
-        if !gj::set_raw(&mut out, "content.-1", next) {
-            return None;
-        }
-        parts += 1;
-    }
-    (parts > 0).then_some(out)
-}
-
-/// One assistant content part, or `None` for a part the replay drops.
-fn message_part(part: &Res<'_>) -> Option<Vec<u8>> {
-    match text(&part.get("type")).as_str() {
-        "output_text" => {
-            let value = part.get("text");
-            if value.kind != Kind::String {
-                return None;
-            }
-            let mut p = br#"{"type":"output_text","text":""}"#.to_vec();
-            gj::set_str(&mut p, "text", &*value.bytes());
-            Some(p)
-        }
-        "refusal" => {
-            let value = part.get("refusal");
-            if value.kind != Kind::String {
-                return None;
-            }
-            let mut p = br#"{"type":"refusal","refusal":""}"#.to_vec();
-            gj::set_str(&mut p, "refusal", &*value.bytes());
-            Some(p)
-        }
-        _ => None,
-    }
-}
-
-fn function_call_item(r: &Res<'_>) -> Option<Vec<u8>> {
-    let (call_id, name, arguments) = (text(&r.get("call_id")), text(&r.get("name")), r.get("arguments"));
-    if call_id.is_empty() || name.is_empty() || arguments.kind != Kind::String {
-        return None;
-    }
-    let mut out = br#"{"type":"function_call"}"#.to_vec();
-    gj::set_str(&mut out, "call_id", call_id);
-    gj::set_str(&mut out, "name", name);
-    gj::set_str(&mut out, "arguments", &*arguments.bytes());
-    Some(out)
-}
-
-fn custom_tool_call_item(r: &Res<'_>) -> Option<Vec<u8>> {
-    let (call_id, name, input) = (text(&r.get("call_id")), text(&r.get("name")), r.get("input"));
-    if call_id.is_empty() || name.is_empty() || !input.exists() {
-        return None;
-    }
-    let mut out = br#"{"type":"custom_tool_call","status":"completed"}"#.to_vec();
-    let status = text(&r.get("status"));
-    if !status.is_empty() {
-        gj::set_str(&mut out, "status", status);
-    }
-    gj::set_str(&mut out, "call_id", call_id);
-    gj::set_str(&mut out, "name", name);
-    if input.kind == Kind::String {
-        gj::set_str(&mut out, "input", &*input.bytes());
-    } else {
-        gj::set_raw(&mut out, "input", input.raw());
-    }
-    Some(out)
 }
 
 // --- request side (filterXAIReasoningReplayItemsForInput, insertCodexReasoningReplayItems) -

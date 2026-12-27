@@ -2,14 +2,6 @@
 
 use super::*;
 
-/// The Interactions payload Go parses usage from, without the client-facing model (Go
-/// sets the response model only from upstream usage).
-pub(super) fn usage_payload(payload: &[u8], model_path: &str) -> Vec<u8> {
-    let mut out = payload.to_vec();
-    gj::delete(&mut out, model_path);
-    out
-}
-
 pub(super) fn interaction_id() -> String {
     let id = uuid::Uuid::new_v4().to_string();
     format!("interaction_{}", &id[..12])
@@ -75,7 +67,8 @@ pub(super) fn completion_status(stop_reason: u64) -> (&'static str, &'static str
     }
 }
 
-/// Writes the usage fields the completed interaction carries under `prefix`.
+/// Writes the usage fields the completed interaction carries under `prefix`. Connect reports
+/// input and output, not a total; the codec derives the total.
 pub(super) fn set_usage(out: &mut Vec<u8>, prefix: &str, usage: &Usage) {
     // Devin's prompt, cache write and cache read counts are disjoint; all three are input.
     let input = usage
@@ -88,9 +81,4 @@ pub(super) fn set_usage(out: &mut Vec<u8>, prefix: &str, usage: &Usage) {
     if usage.cache_write_tokens > 0 {
         gj::set_int(out, &format!("{prefix}.cache_write_tokens"), usage.cache_write_tokens);
     }
-    gj::set_int(
-        out,
-        &format!("{prefix}.total_tokens"),
-        input.wrapping_add(usage.completion_tokens),
-    );
 }

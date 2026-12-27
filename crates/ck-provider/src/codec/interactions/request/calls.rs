@@ -37,7 +37,7 @@ pub(super) fn qualified_name(
     if let Some(namespace) = namespace.filter(|_| ctx.responses) {
         let name = node_bytes(ctx.doc, name)?;
         let namespace = node_bytes(ctx.doc, namespace)?;
-        let qualified = crate::xlate::claude_responses::qualify_namespace_name(&namespace, &name);
+        let qualified = crate::xlate::antigravity_support::claude_responses::qualify_namespace_name(&namespace, &name);
         e.string(&declarations::wire_name(
             declarations::utf8(&qualified)?,
             ctx.antigravity,
