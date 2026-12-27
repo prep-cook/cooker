@@ -4480,7 +4480,7 @@
    "input": "{\"max_tokens\":-3,\"temperature\":0,\"top_p\":0.5,\"stop_sequences\":[],\"messages\":[]}",
    "outputs": [
     [
-     "{\"model\":\"gemini-3-flash\",\"request\":{\"contents\":[],\"generationConfig\":{\"temperature\":0,\"topP\":0.5,\"maxOutputTokens\":-3},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
+     "{\"model\":\"gemini-3-flash\",\"request\":{\"contents\":[],\"generationConfig\":{\"temperature\":0,\"topP\":0.5,\"maxOutputTokens\":-3,\"stopSequences\":[]},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
     ]
    ]
   },
@@ -4594,7 +4594,7 @@
    "input": "{\"messages\":[{\"role\":\"user\",\"content\":\"badÿþ\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Ã\"}]}],\"stop_sequences\":[\"ÿ\"],\"user\":\"uÿ\"}",
    "outputs": [
     [
-     "{\"model\":\"gemini-3-flash\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"bad\\ufffd\\ufffd\"},{\"text\":\"\\ufffd\"}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
+     "{\"model\":\"gemini-3-flash\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"bad\\ufffd\\ufffd\"},{\"text\":\"\\ufffd\"}]}],\"generationConfig\":{\"stopSequences\":[\"\\ufffd\"]},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}}"
     ]
    ]
   },

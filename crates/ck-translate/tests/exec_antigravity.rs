@@ -24,9 +24,10 @@ use support::{Exchange, Published, Streams, identity};
 
 #[path = "exec_antigravity/recorded_exchanges.rs"]
 mod recorded_exchanges;
-
 #[path = "exec_antigravity/signatures.rs"]
 mod signatures;
+#[path = "exec_antigravity/translation.rs"]
+mod translation;
 use recorded_exchanges::scenario;
 
 const LIMIT: u64 = 1 << 20;

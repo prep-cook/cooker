@@ -2,8 +2,6 @@
 
 use super::*;
 
-pub(crate) const BYPASS_SIGNATURE: &[u8] = b"skip_thought_signature_validator";
-
 const CARRIER_PREFIX: &[u8] = b"cpa-gemini-responses-carrier-v1:";
 
 pub(crate) const NEXT: &str = "next";

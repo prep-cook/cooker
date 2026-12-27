@@ -1,4 +1,4 @@
-//! The lookup in the generated MIME table.
+//! Lookup in the imported MIME table.
 
 use super::MIME_TYPES;
 

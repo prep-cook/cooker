@@ -418,7 +418,15 @@ impl State {
         for field in doc.children(choice)? {
             let name = doc.node(field)?.name.ok_or(Error::Schema)?;
             let mut known = false;
-            for key in ["index", "delta", "message", "finish_reason", "logprobs", "usage"] {
+            for key in [
+                "index",
+                "delta",
+                "message",
+                "finish_reason",
+                "native_finish_reason",
+                "logprobs",
+                "usage",
+            ] {
                 known |= doc.name_is(name, key)?;
             }
             if !known {
@@ -436,20 +444,7 @@ impl State {
                 )?;
             }
         }
-        if let Some(finish) = doc.member(choice, "finish_reason")? {
-            if !matches!(doc.node(finish)?.value, Value::Null) {
-                if !buffered && self.arguments_follow(doc, finish, position)? {
-                    self.choices[position].held_finish = Some(mapped_document(owner, |e| doc.write(finish, e))?);
-                } else {
-                    self.finish_choice(owner, doc, finish, position)?;
-                }
-            } else if buffered {
-                return Err(Error::Truncated);
-            }
-        } else if buffered {
-            return Err(Error::Truncated);
-        }
-        Ok(())
+        self.record_finish(owner, doc, choice, position, buffered)
     }
 
     fn choice(&mut self, owner: &mut Writer, index: u64) -> Result<usize> {

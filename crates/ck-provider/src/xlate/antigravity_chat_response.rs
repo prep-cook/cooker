@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::codec::gemini::response::FinishCause;
 use crate::json::{self as gj, Res};
 use crate::xlate::antigravity_gemini::{has_response_payload, restore_names};
-use crate::xlate::common::{go_lower, go_upper, now_nanos, parse_rfc3339_unix, restore_sanitized_tool_name};
+use crate::xlate::antigravity_support::gemini_chat_response;
+use crate::xlate::common::{now_nanos, parse_rfc3339_unix, restore_sanitized_tool_name};
 use crate::xlate::responses_tools::disambiguated_tool_name_map;
 use crate::xlate::stream::GoStream;
 use crate::xlate::{Error, ResponseCtx};
@@ -20,10 +22,10 @@ pub(super) fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, 
     }
     let restored = restore_names(
         response.raw.to_vec(),
-        ctx.original_request,
+        &disambiguated_tool_name_map(ctx.original_request),
         &["functionCall", "functionResponse"],
     );
-    crate::xlate::antigravity_support::gemini_chat_response::non_stream(ctx, &restored)
+    gemini_chat_response::non_stream(ctx, &restored)
 }
 
 /// The Antigravity package's own functionCallIDCounter.
@@ -78,25 +80,13 @@ fn set_usage(t: &mut Vec<u8>, usage: &Res<'_>) {
 }
 
 impl Stream {
-    /// resolveOpenAIFinishReason.
-    fn finish_reason(&self) -> (&'static str, Vec<u8>) {
-        let reason = if self.saw_tool_call {
-            "tool_calls"
-        } else if self.upstream_finish == b"MAX_TOKENS" {
-            "max_tokens"
-        } else {
-            "stop"
-        };
-        let native = if self.upstream_finish.is_empty() {
-            b"stop".to_vec()
-        } else {
-            go_lower(&self.upstream_finish)
-        };
-        (reason, native)
-    }
-
     fn set_finish(&self, t: &mut Vec<u8>) {
-        let (reason, native) = self.finish_reason();
+        let reason = FinishCause::from_wire(&self.upstream_finish).chat(self.saw_tool_call);
+        let native = if self.upstream_finish.is_empty() {
+            b"stop"
+        } else {
+            self.upstream_finish.as_slice()
+        };
         gj::set_str(t, "choices.0.finish_reason", reason);
         gj::set_str(t, "choices.0.native_finish_reason", native);
     }
@@ -142,12 +132,10 @@ impl Stream {
             gj::set_str(t, "choices.0.delta.role", "assistant");
         } else if call.exists() {
             self.saw_tool_call = true;
-            let mut index = self.function_index;
+            let index = self.function_index;
             self.function_index += 1;
             let calls = gj::get(t, "choices.0.delta.tool_calls");
-            if calls.is_array() {
-                index = calls.array().len() as i64;
-            } else {
+            if !calls.is_array() {
                 gj::set_raw(t, "choices.0.delta.tool_calls", b"[]");
             }
             let name = restore_sanitized_tool_name(Some(&self.names), &call.get("name").bytes());
@@ -225,7 +213,7 @@ impl GoStream for Stream {
         }
         let finish = gj::get(raw, "response.candidates.0.finishReason");
         if finish.exists() {
-            self.upstream_finish = go_upper(&finish.bytes());
+            self.upstream_finish = finish.bytes().into_owned();
         }
         let usage = gj::get(raw, "response.usageMetadata");
         if usage.exists() {

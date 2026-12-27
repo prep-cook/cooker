@@ -354,8 +354,7 @@ pub(crate) fn restore_usage(mut chunk: Vec<u8>) -> Vec<u8> {
 
 /// restoreGeminiFunctionNames: sanitized function names in `fields` of every candidate
 /// part back to the declared names.
-pub(crate) fn restore_names(mut chunk: Vec<u8>, original: &[u8], fields: &[&str]) -> Vec<u8> {
-    let map = disambiguated_tool_name_map(original);
+pub(crate) fn restore_names(mut chunk: Vec<u8>, map: &HashMap<Vec<u8>, Vec<u8>>, fields: &[&str]) -> Vec<u8> {
     if map.is_empty() {
         return chunk;
     }
@@ -368,7 +367,7 @@ pub(crate) fn restore_names(mut chunk: Vec<u8>, original: &[u8], fields: &[&str]
                 if current.is_empty() {
                     continue;
                 }
-                let restored = restore_sanitized_tool_name(Some(&map), &current);
+                let restored = restore_sanitized_tool_name(Some(map), &current);
                 if name.kind == Kind::String && restored == *current {
                     continue;
                 }
@@ -387,10 +386,11 @@ pub(crate) fn restore_names(mut chunk: Vec<u8>, original: &[u8], fields: &[&str]
 /// usage and names; every candidate without a finish reason gets `STOP`.
 fn non_stream(original: &[u8], body: &[u8]) -> Vec<u8> {
     let response = gj::get(body, "response");
+    let map = disambiguated_tool_name_map(original);
     let mut chunk = if response.exists() {
-        restore_names(restore_usage(response.raw.to_vec()), original, &NAME_FIELDS)
+        restore_names(restore_usage(response.raw.to_vec()), &map, &NAME_FIELDS)
     } else {
-        restore_names(body.to_vec(), original, &NAME_FIELDS)
+        restore_names(body.to_vec(), &map, &NAME_FIELDS)
     };
     let candidates = gj::get(&chunk, "candidates").into_owned();
     if candidates.is_array() {
@@ -405,7 +405,7 @@ fn non_stream(original: &[u8], body: &[u8]) -> Vec<u8> {
 
 pub fn go_stream(ctx: &ResponseCtx<'_>) -> Box<dyn GoStream> {
     Box::new(Stream {
-        original: ctx.original_request.to_vec(),
+        names: disambiguated_tool_name_map(ctx.original_request),
         ..Stream::default()
     })
 }
@@ -417,7 +417,7 @@ pub fn go_stream(ctx: &ResponseCtx<'_>) -> Box<dyn GoStream> {
 // Antigravity executor, which sets `alt` to "" for streams; it is not ported.
 #[derive(Default)]
 struct Stream {
-    original: Vec<u8>,
+    names: HashMap<Vec<u8>, Vec<u8>>,
     saw_response: bool,
     saw_finish_reason: bool,
     model_version: Vec<u8>,
@@ -510,7 +510,7 @@ impl GoStream for Stream {
         if !response.exists() {
             return Ok(vec![vec![]]);
         }
-        let chunk = restore_names(restore_usage(response.raw.to_vec()), &self.original, &NAME_FIELDS);
+        let chunk = restore_names(restore_usage(response.raw.to_vec()), &self.names, &NAME_FIELDS);
         Ok(vec![chunk])
     }
 }

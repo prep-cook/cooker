@@ -25,10 +25,6 @@ impl State {
         if self.created_at == 0 {
             self.created_at = now_unix();
         }
-        let mut request_model = request_model_name(&self.original, &self.translated);
-        if request_model.is_empty() {
-            request_model = self.model.as_bytes().to_vec();
-        }
         for (name, template) in [
             (
                 "response.created",
@@ -44,15 +40,13 @@ impl State {
             gj::set_int(&mut payload, "sequence_number", seq);
             gj::set_str(&mut payload, "response.id", &self.response_id);
             gj::set_int(&mut payload, "response.created_at", self.created_at);
-            if !request_model.is_empty() {
-                gj::set_str(&mut payload, "response.model", &request_model);
+            if !self.response_model.is_empty() {
+                gj::set_str(&mut payload, "response.model", &self.response_model);
             }
             out.push(event(name, &payload));
         }
         self.started = true;
         self.next_index = 0;
-        self.web_search_stream_mode =
-            web_search_stream_mode(&self.model, &request_model, &self.original, &self.translated);
     }
 
     pub(super) fn grounding_frame(&mut self, gm: &Res<'_>, out: &mut Vec<Vec<u8>>) {
@@ -174,7 +168,7 @@ impl State {
                 if !pending.is_empty() && pending != signature {
                     self.emit_trailing_detached_reasoning(&pending, out);
                 }
-                if self.msg_opened || !self.func_done.is_empty() || !self.ws_buffered_deltas.is_empty() {
+                if self.msg_opened || self.saw_function_call || !self.ws_buffered_deltas.is_empty() {
                     self.emit_trailing_detached_reasoning(&signature, out);
                 } else if !self.seen_reasoning_signatures.contains(&signature) {
                     self.pending_reasoning_signature = signature.clone();
@@ -192,7 +186,7 @@ impl State {
                 self.emit_trailing_detached_reasoning(&pending, out);
             }
             let mut incoming = vec![];
-            if !signature.is_empty() && signature != BYPASS_SIGNATURE {
+            if !signature.is_empty() && signature != GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.as_bytes() {
                 let pending = std::mem::take(&mut self.pending_reasoning_signature);
                 if !pending.is_empty() && pending != signature {
                     self.emit_detached_reasoning(&pending, STANDALONE, ANY, out);
@@ -316,7 +310,6 @@ impl State {
 
         let index = self.next_index;
         self.next_index += 1;
-        self.func_args.entry(index).or_default();
         if identity.apply_patch || identity.tool_search {
             self.func_call_ids.insert(index, upstream_id);
         }
@@ -341,10 +334,7 @@ impl State {
         } else {
             b"{}".to_vec()
         };
-        let buffer = self.func_args.get_mut(&index).unwrap();
-        if buffer.is_empty() && !args.is_empty() {
-            buffer.extend_from_slice(&args);
-        }
+        self.func_args.insert(index, args.clone());
 
         if identity.tool_search {
             let finish = if self.chunk_finish_reason.is_empty() {
@@ -355,17 +345,14 @@ impl State {
             let status = if finish.is_empty() {
                 "completed"
             } else {
-                terminal_state(finish).1
+                output_status(terminal_state(finish).1)
             };
             let item = tool_search_call_item(&call_id, "in_progress", &args);
             let seq = self.next_seq();
             out.push(tool_search_call_event("response.output_item.added", seq, index, &item));
-            if !self.func_done.contains(&index) {
-                let item = tool_search_call_item(&call_id, status, &args);
-                let seq = self.next_seq();
-                out.push(tool_search_call_event("response.output_item.done", seq, index, &item));
-                self.func_done.insert(index);
-            }
+            let item = tool_search_call_item(&call_id, status, &args);
+            let seq = self.next_seq();
+            out.push(tool_search_call_event("response.output_item.done", seq, index, &item));
         } else if identity.custom {
             let item_id = [&b"ctc_"[..], &call_id].concat();
             let mut input = unwrap_custom_tool_input(&args);
@@ -412,28 +399,25 @@ impl State {
                     &patch.input_delta(&input_text, seq),
                 ));
             }
-            if !self.func_done.contains(&index) {
-                let mut input_done = br#"{"type":"response.custom_tool_call_input.done","sequence_number":0,"item_id":"","output_index":0,"input":""}"#.to_vec();
-                let seq = self.next_seq();
-                gj::set_int(&mut input_done, "sequence_number", seq);
-                gj::set_str(&mut input_done, "item_id", &item_id);
-                gj::set_int(&mut input_done, "output_index", index);
-                gj::set_str(&mut input_done, "input", &input);
-                if let Some(patch) = &patch {
-                    input_done = patch.input_done(&input_text, self.seq);
-                }
-                out.push(event("response.custom_tool_call_input.done", &input_done));
-                let mut item_done = br#"{"type":"response.output_item.done","sequence_number":0,"output_index":0,"item":{"id":"","type":"custom_tool_call","status":"completed","input":"","call_id":"","name":""}}"#.to_vec();
-                let seq = self.next_seq();
-                gj::set_int(&mut item_done, "sequence_number", seq);
-                gj::set_int(&mut item_done, "output_index", index);
-                gj::set_str(&mut item_done, "item.id", &item_id);
-                gj::set_str(&mut item_done, "item.input", &input);
-                gj::set_str(&mut item_done, "item.call_id", &call_id);
-                set_identity(&mut item_done, &name, &namespace, "item");
-                out.push(event("response.output_item.done", &item_done));
-                self.func_done.insert(index);
+            let mut input_done = br#"{"type":"response.custom_tool_call_input.done","sequence_number":0,"item_id":"","output_index":0,"input":""}"#.to_vec();
+            let seq = self.next_seq();
+            gj::set_int(&mut input_done, "sequence_number", seq);
+            gj::set_str(&mut input_done, "item_id", &item_id);
+            gj::set_int(&mut input_done, "output_index", index);
+            gj::set_str(&mut input_done, "input", &input);
+            if let Some(patch) = &patch {
+                input_done = patch.input_done(&input_text, self.seq);
             }
+            out.push(event("response.custom_tool_call_input.done", &input_done));
+            let mut item_done = br#"{"type":"response.output_item.done","sequence_number":0,"output_index":0,"item":{"id":"","type":"custom_tool_call","status":"completed","input":"","call_id":"","name":""}}"#.to_vec();
+            let seq = self.next_seq();
+            gj::set_int(&mut item_done, "sequence_number", seq);
+            gj::set_int(&mut item_done, "output_index", index);
+            gj::set_str(&mut item_done, "item.id", &item_id);
+            gj::set_str(&mut item_done, "item.input", &input);
+            gj::set_str(&mut item_done, "item.call_id", &call_id);
+            set_identity(&mut item_done, &name, &namespace, "item");
+            out.push(event("response.output_item.done", &item_done));
             if patch.is_some() {
                 self.evidence.items[evidence_index].patch_call = patch;
             }
@@ -456,15 +440,13 @@ impl State {
                 gj::set_str_no_html(&mut delta, "delta", &args);
                 out.push(event("response.function_call_arguments.delta", &delta));
             }
-            if !self.func_done.contains(&index) {
-                self.function_call_done(index, &call_id, &args, &name, &namespace, out);
-                self.func_done.insert(index);
-            }
+            self.function_call_done(index, &call_id, &args, &name, &namespace, out);
         }
+        self.saw_function_call = true;
         true
     }
 
-    pub(super) fn function_call_done(
+    fn function_call_done(
         &mut self,
         index: i64,
         call_id: &[u8],
