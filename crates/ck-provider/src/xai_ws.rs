@@ -36,12 +36,13 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use tokio::sync::{OwnedMutexGuard, mpsc};
 
 use crate::codex_ws::{self, Pool, Read, Session, Target, Upstream};
+use crate::exec::encoding;
 use crate::exec_session::{CancelTurn, Turn, Turns};
 use crate::openai_compat_payload::ensure_responses_usage_details;
 use crate::types::{self, Attempt, Client, Request, Streams};
 use crate::xai::{MAX_LINE, XaiExecutor, compact_base_url, creds, endpoint};
 use crate::xai_events::{Events, XaiIngress};
-use crate::xai_exec::{Call, encode, encoding};
+use crate::xai_exec::{Call, encode};
 use crate::xai_response::{self as response, text};
 
 mod capture;

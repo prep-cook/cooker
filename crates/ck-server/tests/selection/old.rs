@@ -83,11 +83,12 @@ impl Outcome {
 fn cred(id: &str, extra: Value) -> Credential {
     let mut metadata = extra.as_object().unwrap().clone();
     metadata.insert("type".into(), "claude".into());
-    Credential::from_file(
+    ck_provider::credentials::from_document(
         std::path::Path::new("/mock"),
         &std::path::Path::new("/mock").join(id),
         metadata,
     )
+    .unwrap()
     .unwrap()
 }
 

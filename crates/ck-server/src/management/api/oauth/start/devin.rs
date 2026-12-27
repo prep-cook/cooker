@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ck_provider::credential::{AccountId, Credential};
+use ck_provider::credential::AccountId;
 use ck_provider::devin_auth::{AuthRecord, save_record};
 use ck_provider::login_store::{LoginSave, save_login};
 
@@ -86,7 +86,10 @@ async fn save_devin(state: &Arc<Management>, flow: &str, record: AuthRecord) {
     };
     // The sign-in has read the quota already; the file does not keep it.
     let signals = record.quota_signals.clone();
-    let signed_in = Credential::from_file(Path::new(""), Path::new(&record.file_name), record.metadata.clone());
+    let signed_in =
+        ck_provider::credentials::from_document(Path::new(""), Path::new(&record.file_name), record.metadata.clone())
+            .ok()
+            .flatten();
     let outcome = save_if_pending(
         state,
         flow,

@@ -38,7 +38,7 @@ pub fn parse_manual_paste(input: &str, expected_state: &str) -> Result<(String, 
     Err(UNRECOGNIZED_PASTE.into())
 }
 
-pub(super) const LOGIN_SUCCESS_HTML: &str = r#"<!DOCTYPE html>
+const LOGIN_SUCCESS_HTML: &str = r#"<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -53,7 +53,7 @@ pub(super) const LOGIN_SUCCESS_HTML: &str = r#"<!DOCTYPE html>
 <body>
     <div class="card">
         <h2>Authentication Complete</h2>
-        <p>You have successfully logged in to Devin via CLIProxyAPI.</p>
+        <p>You have successfully logged in to Devin via cooker.</p>
         <p>You may safely close this window and return to your terminal.</p>
     </div>
 </body>
@@ -214,18 +214,18 @@ pub(super) async fn prompt(message: &'static str) -> std::io::Result<String> {
 
 /// `DevinAuthenticator.Login`: the session token from a browser callback, a pasted
 /// callback URL or code, or a pasted token; then the auth record.
-pub(crate) async fn login_with(auth: &DevinAuth, no_browser: bool, callback_port: u16) -> Result<AuthRecord, String> {
-    let pkce = generate_pkce().map_err(|e| format!("devin pkce generation failed: {e}"))?;
-    let state = random_state().map_err(|e| format!("devin state generation failed: {e}"))?;
+async fn login_with(auth: &DevinAuth, no_browser: bool, callback_port: u16) -> Result<AuthRecord, &'static str> {
+    let pkce = generate_pkce().map_err(|_| "could not prepare Devin sign-in")?;
+    let state = random_state().map_err(|_| "could not prepare Devin sign-in")?;
     let (code, token) = if no_browser {
         let url = auth.build_authorization_url("", &pkce.challenge, &state);
         print!("Visit the following URL to continue Devin authentication:\n{url}\n\n");
         let input = prompt("Paste the Devin authorization code or session token directly: ")
             .await
-            .map_err(|e| format!("failed to read devin input: {e}"))?;
-        let (code, token) = parse_manual_paste(&input, &state)?;
+            .map_err(|_| "could not read Devin sign-in input")?;
+        let (code, token) = parse_manual_paste(&input, &state).map_err(|_| "Devin authorization input rejected")?;
         if code.is_empty() && token.is_empty() {
-            return Err("devin authentication canceled: empty input received".into());
+            return Err("Devin sign-in canceled: no input");
         }
         (code, token)
     } else {
@@ -237,22 +237,33 @@ pub(crate) async fn login_with(auth: &DevinAuth, no_browser: bool, callback_port
         let token = auth
             .exchange_code(&code, &pkce.verifier)
             .await
-            .map_err(|e| format!("failed to exchange devin authorization code: {e}"))?;
+            .map_err(|_| "Devin authorization code exchange failed")?;
         format_session_token(&token)
     } else {
-        return Err("no authorization code or token received".into());
+        return Err("Devin authorization callback rejected");
     };
-    auth.create_auth_record(&session_token).await
+    auth.create_auth_record(&session_token)
+        .await
+        .map_err(|_| "could not verify the Devin account")
 }
 
 /// The browser half of `Login`: a loopback callback, with a manual paste offered after
 /// five seconds and a five-minute limit.
-async fn browser_callback(auth: &DevinAuth, pkce: &Pkce, state: &str, port: u16) -> Result<(String, String), String> {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| {
-        format!(
-            "failed to start devin oauth callback server: failed to bind local OAuth server to 127.0.0.1:{port}: {e}"
-        )
-    })?;
+async fn browser_callback(
+    auth: &DevinAuth,
+    pkce: &Pkce,
+    state: &str,
+    port: u16,
+) -> Result<(String, String), &'static str> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AddrInUse {
+                "Devin callback port is in use; choose another with --oauth-callback-port"
+            } else {
+                "could not bind the Devin callback listener"
+            }
+        })?;
     let actual = listener.local_addr().map(|a| a.port()).unwrap_or(port);
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let server = tokio::spawn(serve_callbacks(listener, state.to_owned(), tx));
@@ -272,9 +283,9 @@ async fn browser_callback(auth: &DevinAuth, pkce: &Pkce, state: &str, port: u16)
     tokio::pin!(manual_delay);
     let mut delay_done = false;
     let mut manual: Option<std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<String>> + Send>>> = None;
-    let accept = |result: CallbackResult| -> Result<(String, String), String> {
+    let accept = |result: CallbackResult| {
         if !result.error.is_empty() {
-            return Err(format!("devin oauth error: {}", result.error));
+            return Err("Devin authorization callback rejected");
         }
         Ok((result.code, String::new()))
     };
@@ -282,7 +293,7 @@ async fn browser_callback(auth: &DevinAuth, pkce: &Pkce, state: &str, port: u16)
         tokio::select! {
             Some(result) = rx.recv() => return accept(result),
             () = &mut deadline => {
-                return Err("devin oauth callback failed: devin authentication timed out".into());
+                return Err("Devin authorization callback timed out");
             }
             () = &mut manual_delay, if !delay_done => {
                 delay_done = true;
@@ -300,7 +311,7 @@ async fn browser_callback(auth: &DevinAuth, pkce: &Pkce, state: &str, port: u16)
                 };
                 match parse_manual_paste(&input, state) {
                     Err(e) if e == UNRECOGNIZED_PASTE => continue,
-                    Err(e) => return Err(e),
+                    Err(_) => return Err("Devin authorization input rejected"),
                     Ok((code, token)) if !token.is_empty() || !code.is_empty() => return Ok((code, token)),
                     Ok(_) => {}
                 }
@@ -317,43 +328,37 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// `--devin-login` (`DoDevinLogin`): browser or headless login through
-/// `requests.proxy-url`, then the credential in `auth-dir`. Failures are logged and the
-/// command still exits normally, as in Go.
+/// Signs in with a browser or pasted credentials and saves the account under `auth-dir`.
+/// Errors describe the failed step without including callback or upstream text.
 pub async fn login(
     cfg: &ck_config::Config,
     no_browser: bool,
     callback_port: u16,
     save: Option<crate::login_store::LoginSave>,
-) -> Option<PathBuf> {
+) -> Result<PathBuf, &'static str> {
     let proxy = crate::proxy::Proxy::parse(cfg.proxy_url());
     let client = crate::proxy::GoClients::new(crate::proxy::Hooks::default()).get(&proxy);
     let auth = DevinAuth::new(client);
-    let record = match login_with(&auth, no_browser, callback_port).await {
-        Ok(record) => record,
-        Err(_) => {
-            // The callback and exchange can return untrusted text to this CLI entry point.
-            tracing::error!("Devin authentication failed before credential save");
-            return None;
-        }
-    };
+    let record = login_with(&auth, no_browser, callback_port).await?;
     let auth_dir = cfg.auth_dir.clone();
-    let saved = {
-        let record = record.clone();
-        tokio::task::spawn_blocking(move || {
-            let path = auth_dir.join(&record.file_name);
-            crate::login_store::save_login(save.as_ref(), &[path], || save_record(&auth_dir, &record))
-        })
-        .await
-        .map_err(|_| "credential publication failed".to_owned())
-        .and_then(|r| r)
-    };
-    let path = match saved {
-        Ok(path) => path,
-        Err(e) => {
-            tracing::error!("Devin authentication failed: {e}");
-            return None;
-        }
-    };
-    Some(path)
+    const SAVE_FAILED: &str = "could not save the Devin credential";
+    tokio::task::spawn_blocking(move || {
+        let path = auth_dir.join(&record.file_name);
+        crate::login_store::save_login(save.as_ref(), &[path], || save_record(&auth_dir, &record))
+    })
+    .await
+    .map_err(|_| SAVE_FAILED)?
+    .map_err(|_| SAVE_FAILED)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn devin_login_reports_an_occupied_callback_port() {
+    let occupied = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let cfg = ck_config::Config::parse("").unwrap();
+    let failure = login(&cfg, false, occupied.local_addr().unwrap().port(), None).await;
+    assert_eq!(
+        failure.unwrap_err(),
+        "Devin callback port is in use; choose another with --oauth-callback-port"
+    );
 }

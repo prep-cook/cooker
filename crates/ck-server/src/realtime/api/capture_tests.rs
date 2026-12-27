@@ -56,11 +56,12 @@ fn mock_document() -> serde_json::Value {
 async fn capture_runtime(upstream_url: &str) -> Arc<Runtime> {
     let executor = mock_executor(upstream_url);
     let meta = mock_document();
-    let credential = ck_provider::credential::Credential::from_file(
+    let credential = ck_provider::credentials::from_document(
         Path::new("/fake"),
         Path::new("/fake/codex-voice.json"),
         meta.as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap();
     crate::realtime::fixture::realtime_test_runtime(
         ck_config::Config::parse("observability: {logs: {request-log: true}}\n").unwrap(),

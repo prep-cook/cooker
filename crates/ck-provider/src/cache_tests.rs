@@ -200,19 +200,54 @@ fn expired_entries_purge_at_go_tick_times() {
 #[test]
 fn signature_groups_expire_and_reads_do_not_start_the_ticker() {
     let (mut c, t0) = (Caches::default(), Instant::now());
-    assert!(c.cached_signature("claude", "h", t0).is_none());
+    assert!(c.cached_signature("claude", "h".into(), t0).is_none());
     assert!(c.ticker.is_none());
     let sig = b"\xff raw bytes".to_vec();
     c.cache_signature("claude", "h".into(), &sig, t0 + min(5));
     c.cache_signature("gemini", "g".into(), &sig, t0 + min(5));
+    c.cache_signature("gemini", "keep".into(), &sig, t0 + min(5));
     assert_eq!(c.ticker, Some((t0 + min(5), 0)));
-    assert_eq!(c.cached_signature("claude", "h", t0 + min(100)), Some(sig.clone()));
-    // gemini/g is 180m old at tick 18 (t0+185m): kept; past the TTL at tick 19.
-    c.cached_signature("claude", "none", t0 + min(186));
-    assert!(c.signatures.contains_key("gemini"));
-    c.cached_signature("claude", "none", t0 + min(196));
-    assert!(!c.signatures.contains_key("gemini"), "empty group removed");
-    assert!(c.signatures.contains_key("claude"), "refreshed at t0+100m");
+    assert_eq!(
+        c.cached_signature("claude", "h".into(), t0 + min(100)),
+        Some(sig.clone())
+    );
+    // At the first tick the Gemini entry is still within its TTL; at the next tick it is not.
+    assert_eq!(
+        c.cached_signature("gemini", "keep".into(), t0 + min(185)),
+        Some(sig.clone())
+    );
+    assert_eq!(c.signatures.len(), 3);
+    c.sweep(t0 + min(195), false);
+    assert_eq!(c.signatures.len(), 2);
+    assert!(c.cached_signature("gemini", "g".into(), t0 + min(195)).is_none());
+    assert_eq!(c.cached_signature("claude", "h".into(), t0 + min(195)), Some(sig));
+}
+
+#[test]
+fn signature_entry_budget_evicts_least_recent_across_groups() {
+    let (mut c, now) = (Caches::default(), Instant::now());
+    for i in 0..signatures::MAX_ENTRIES {
+        c.cache_signature("claude", i.to_string(), b"signature", now);
+    }
+    assert!(c.cached_signature("claude", "0".into(), now + min(1)).is_some());
+    c.cache_signature("gemini", "g".into(), b"signature", now + min(2));
+    assert!(c.cached_signature("claude", "1".into(), now + min(3)).is_none());
+    assert!(c.cached_signature("claude", "0".into(), now + min(3)).is_some());
+    assert!(c.cached_signature("gemini", "g".into(), now + min(3)).is_some());
+}
+
+#[test]
+fn signature_byte_budget_accounts_for_replacement_and_evicts_oldest() {
+    let (mut c, now) = (Caches::default(), Instant::now());
+    let large = vec![0; signatures::MAX_BYTES / 2];
+    c.cache_signature("claude", "a".into(), &large, now);
+    c.cache_signature("claude", "a".into(), b"small", now + min(1));
+    c.cache_signature("gemini", "b".into(), &large, now + min(2));
+    assert!(c.cached_signature("claude", "a".into(), now + min(3)).is_some());
+    c.cache_signature("claude", "c".into(), &large, now + min(4));
+    assert!(c.cached_signature("gemini", "b".into(), now + min(4)).is_none());
+    assert!(c.cached_signature("claude", "a".into(), now + min(4)).is_some());
+    assert!(c.cached_signature("claude", "c".into(), now + min(4)).is_some());
 }
 
 /// A replay hit through [`replay_get`] (the Gemini Responses translator's text signature

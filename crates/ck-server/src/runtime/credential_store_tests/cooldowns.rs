@@ -19,8 +19,12 @@ fn claude_pair(dir: &Path) -> Vec<Credential> {
         m
     };
     vec![
-        Credential::from_file(dir, &dir.join("a.json"), metadata("claude")).unwrap(),
-        Credential::from_file(dir, &dir.join("b.json"), metadata("claude")).unwrap(),
+        ck_provider::credentials::from_document(dir, &dir.join("a.json"), metadata("claude"))
+            .unwrap()
+            .unwrap(),
+        ck_provider::credentials::from_document(dir, &dir.join("b.json"), metadata("claude"))
+            .unwrap()
+            .unwrap(),
     ]
 }
 

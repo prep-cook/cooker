@@ -11,7 +11,9 @@ fn credential(expires_in: TimeDelta) -> Credential {
         "refresh_token": "fake-github-token", "expired": (Utc::now() + expires_in).to_rfc3339()});
     let dir = Path::new("/nowhere");
     let metadata = metadata.as_object().unwrap().clone();
-    Credential::from_file(dir, &dir.join("copilot-7.json"), metadata).unwrap()
+    crate::credentials::from_document(dir, &dir.join("copilot-7.json"), metadata)
+        .unwrap()
+        .unwrap()
 }
 
 fn cfg() -> Config {

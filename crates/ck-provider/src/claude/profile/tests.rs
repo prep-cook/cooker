@@ -44,11 +44,12 @@ fn ua_headers(ua: &str, extra: &[(&str, &str)]) -> HeaderMap {
 }
 
 fn cred(id: &str) -> crate::credential::Credential {
-    crate::credential::Credential::from_file(
+    crate::credentials::from_document(
         std::path::Path::new("/fake"),
         &std::path::Path::new("/fake").join(id),
         serde_json::json!({"type": "claude"}).as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap()
 }
 

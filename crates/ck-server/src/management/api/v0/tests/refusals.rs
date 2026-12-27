@@ -389,3 +389,40 @@ async fn the_probe_does_not_bypass_a_proxy_that_cannot_be_built() {
     };
     assert_eq!(stored.0, 502, "{}", stored.1);
 }
+
+#[tokio::test]
+async fn a_probe_does_not_borrow_a_proxy_from_another_entry_with_the_same_key() {
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", upstream.local_addr().unwrap());
+    let config = format!(
+        "config-version: 8\nrequests: {{proxy-url: 'http://user:{}@127.0.0.1:9'}}\n\
+         api-keys:\n  claude:\n  - base-url: https://upstream.example.invalid\n    keys: [{{api-key: fake-duplicate, proxy-url: direct}}]\n  - base-url: https://upstream.example.invalid\n    keys: [{{api-key: fake-duplicate, prefix: second}}]\n",
+        "p".repeat(70000)
+    );
+    let mut auth_index = String::new();
+    let options = Options {
+        management_password: Some(KEY.into()),
+        update_check_disabled: Some(true),
+        ..Default::default()
+    };
+    let server = served_with(&config, options, |rt| {
+        let mut credentials: Vec<_> = rt.store().snapshot().iter().map(|c| (**c).clone()).collect();
+        assert_eq!(credentials.len(), 2);
+        let credential = credentials
+            .iter_mut()
+            .find(|c| c.attributes.get("prefix").is_some_and(|p| p == "second"))
+            .unwrap();
+        // Identical keys and base URLs share an index unless the credential names one.
+        credential.attributes.insert("auth_index_seed".into(), "second".into());
+        auth_index = ck_provider::credentials::auth_index(credential);
+        rt.store().reconcile(credentials);
+    });
+    let body =
+        json!({"method": "GET", "url": url, "auth_index": auth_index, "header": {"Authorization":"Bearer $TOKEN$"}})
+            .to_string();
+    let answer = tokio::select! {
+        answer = send(&server, Method::POST, "/admin/v0/probes", None, "application/json", body) => answer,
+        _ = upstream.accept() => panic!("the probe bypassed the global proxy"),
+    };
+    assert_eq!(answer.0, 502, "{}", answer.1);
+}

@@ -1,5 +1,4 @@
-//! Replays tests/fixtures/codex_client_go.json, written by Go's own functions at 6fecc6e
-//! (tests/reference/codex_client/README.md).
+//! Replays tests/fixtures/codex_client_go.json, written by Go's own functions at 6fecc6e.
 
 use super::*;
 use serde_json::Value;

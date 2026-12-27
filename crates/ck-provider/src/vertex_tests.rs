@@ -1,6 +1,6 @@
 //! Endpoint addresses, and the service-account steps against `tests/fixtures/vertex_go.json`,
-//! recorded from Go's token exchange, key normalization and `-vertex-import`
-//! (tests/reference/vertex). Google hosts are reached through a local CONNECT proxy that
+//! recorded from Go's token exchange, key normalization and `-vertex-import`.
+//! Google hosts are reached through a local CONNECT proxy that
 //! terminates TLS with the fixture's test CA, as in the Go generator.
 
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -109,11 +109,12 @@ fn credential(s: &Value, proxy: &str) -> Credential {
     if let (Some(Value::Object(sa)), Some(key)) = (metadata.get_mut("service_account"), s["key"].as_str()) {
         sa.insert("private_key".into(), fixture()["keys"][key].clone());
     }
-    Credential::from_file(
+    crate::credentials::from_document(
         std::path::Path::new("/fixture"),
         std::path::Path::new("/fixture/vertex-test.json"),
         metadata,
     )
+    .unwrap()
     .unwrap()
 }
 

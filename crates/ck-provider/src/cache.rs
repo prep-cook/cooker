@@ -24,6 +24,8 @@ use sha2::{Digest, Sha256};
 use crate::gostr::trim_space;
 use crate::json::{self as gj, Kind};
 
+mod signatures;
+
 const TTL: Duration = Duration::from_secs(3600);
 const MAX_ENTRIES: usize = 10240;
 const EVICT_BATCH: usize = 128;
@@ -68,8 +70,7 @@ struct Caches {
     next_revision: u64,
     eviction_epoch: u64,
     next_branch: u64,
-    /// model group -> text hash -> (signature, last use).
-    signatures: HashMap<String, HashMap<String, (Vec<u8>, Instant)>>,
+    signatures: signatures::Signatures,
     /// (ticker start, ticks already purged).
     ticker: Option<(Instant, u32)>,
 }
@@ -96,10 +97,7 @@ impl Caches {
         }
         *done = ticks;
         let tick_at = *begin + CLEANUP_INTERVAL * ticks;
-        self.signatures.retain(|_, entries| {
-            entries.retain(|_, (_, at)| tick_at.saturating_duration_since(*at) <= SIGNATURE_TTL);
-            !entries.is_empty()
-        });
+        self.signatures.sweep(tick_at);
         let before = self.replay.len();
         let bytes = &mut self.replay_bytes;
         self.replay.retain(|key, e| {
@@ -287,25 +285,14 @@ impl Caches {
         true
     }
 
-    fn cache_signature(&mut self, group: &str, hash: String, signature: &[u8], now: Instant) {
+    fn cache_signature(&mut self, group: &str, hash: String, signature: &[u8], now: Instant) -> bool {
         self.sweep(now, true);
-        self.signatures
-            .entry(group.to_owned())
-            .or_default()
-            .insert(hash, (signature.to_vec(), now));
+        self.signatures.put((group.to_owned(), hash), signature, now)
     }
 
-    /// A hit refreshes the entry; an expired entry is removed.
-    fn cached_signature(&mut self, group: &str, hash: &str, now: Instant) -> Option<Vec<u8>> {
+    fn cached_signature(&mut self, group: &str, hash: String, now: Instant) -> Option<Vec<u8>> {
         self.sweep(now, false);
-        let entries = self.signatures.get_mut(group)?;
-        let (signature, at) = entries.get_mut(hash)?;
-        if now.duration_since(*at) > SIGNATURE_TTL {
-            entries.remove(hash);
-            return None;
-        }
-        *at = now;
-        Some(signature.clone())
+        self.signatures.get(&(group.to_owned(), hash), now)
     }
 }
 
@@ -501,7 +488,6 @@ pub fn replay_delete_if_unchanged(model: &str, session: &str, snapshot: &ReplayS
 // ---------------------------------------------------------------------------------------
 // Thinking signature cache (signature_cache.go)
 
-const SIGNATURE_TTL: Duration = Duration::from_secs(3 * 3600);
 const MIN_VALID_SIGNATURE_LEN: usize = 50;
 const GEMINI_BYPASS: &str = "skip_thought_signature_validator";
 
@@ -549,8 +535,7 @@ pub fn cache_signature(model: &str, text: &[u8], signature: &[u8]) -> bool {
     if text.is_empty() || signature.is_empty() || signature.len() < MIN_VALID_SIGNATURE_LEN {
         return false;
     }
-    caches().cache_signature(model_group(model), text_hash(text), signature, Instant::now());
-    true
+    caches().cache_signature(model_group(model), text_hash(text), signature, Instant::now())
 }
 
 /// `GetCachedSignatureRequired`: a Gemini-group miss is the bypass sentinel.
@@ -559,7 +544,7 @@ pub fn cached_signature(model: &str, text: &[u8]) -> Vec<u8> {
     let hit = if text.is_empty() {
         None
     } else {
-        caches().cached_signature(group, &text_hash(text), Instant::now())
+        caches().cached_signature(group, text_hash(text), Instant::now())
     };
     match hit {
         Some(signature) => signature,

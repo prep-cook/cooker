@@ -19,7 +19,7 @@ use crate::json as gj;
 use crate::thinking::{ModelCaps, RequestThinking, parse_suffix};
 use futures_util::StreamExt;
 
-use crate::gemini_exec::{copy, encoding, streaming};
+use crate::exec::{copy, encoding, streaming};
 use crate::kimi::{self, KimiExecutor};
 use crate::kimi_http::{capture_chunk, capture_error};
 use crate::openai_compat_exec::RelayIngress;

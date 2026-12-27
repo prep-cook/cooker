@@ -103,7 +103,11 @@ fn first_use_persists_disabled_in_go_marshal_form() {
     let original = "{\"type\":\"claude\",\"email\":\"a<b>@x.invalid\",\"n\":1.50,\"big\":1e3,\"nested\":{\"z\":9007199254740993,\"a\":[true,null]}}\n";
     std::fs::write(&path, original).unwrap();
     let metadata: Map<String, Value> = serde_json::from_str(original).unwrap();
-    let store = test_store(vec![Credential::from_file(&dir, &path, metadata).unwrap()]);
+    let store = test_store(vec![
+        ck_provider::credentials::from_document(&dir, &path, metadata)
+            .unwrap()
+            .unwrap(),
+    ]);
     let revision = store.get("a.json").unwrap().revision;
     select_model(&store, "claude", "m", &[])
         .unwrap()
@@ -119,7 +123,11 @@ fn first_use_persists_disabled_in_go_marshal_form() {
     assert_eq!(current.metadata.get("big"), Some(&Value::from(1000)));
     // The watcher's reload of the written file changes nothing.
     let reloaded: Map<String, Value> = serde_json::from_str(&written).unwrap();
-    store.reconcile(vec![Credential::from_file(&dir, &path, reloaded).unwrap()]);
+    store.reconcile(vec![
+        ck_provider::credentials::from_document(&dir, &path, reloaded)
+            .unwrap()
+            .unwrap(),
+    ]);
     assert_eq!(store.get("a.json").unwrap().revision, revision);
     // Same JSON in another layout is left alone.
     store
@@ -129,7 +137,11 @@ fn first_use_persists_disabled_in_go_marshal_form() {
     let mut metadata = Map::new();
     metadata.insert("type".into(), "claude".into());
     metadata.insert("disabled".into(), false.into());
-    store.reconcile(vec![Credential::from_file(&dir, &path, metadata).unwrap()]);
+    store.reconcile(vec![
+        ck_provider::credentials::from_document(&dir, &path, metadata)
+            .unwrap()
+            .unwrap(),
+    ]);
     select_model(&store, "claude", "m", &[])
         .unwrap()
         .complete(Outcome::Success);
@@ -156,7 +168,11 @@ fn stale_result_does_not_overwrite_a_refreshed_credential() {
     let path = dir.join("a.json");
     std::fs::write(&path, r#"{"type":"claude","access_token":"old"}"#).unwrap();
     let metadata: Map<String, Value> = serde_json::from_str(r#"{"type":"claude","access_token":"old"}"#).unwrap();
-    let store = test_store(vec![Credential::from_file(&dir, &path, metadata).unwrap()]);
+    let store = test_store(vec![
+        ck_provider::credentials::from_document(&dir, &path, metadata)
+            .unwrap()
+            .unwrap(),
+    ]);
     let stale = store.get("a.json").unwrap();
     let mut patch = MetadataPatch::default();
     patch.set.insert("access_token".into(), "new".into());

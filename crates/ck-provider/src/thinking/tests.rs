@@ -1,6 +1,6 @@
 //! Replays every thinking call Go's own test suites made (internal/thinking/...,
 //! internal/translator/..., executor/helps and the test/ E2E matrix at 6fecc6e),
-//! recorded with Go's outputs by tests/reference/record. Each record carries the
+//! recorded with Go's outputs. Each record carries the
 //! registry lookups Go performed during that call, so the replay sees the same model
 //! capabilities (including the test-registered models) without a registry.
 
@@ -221,7 +221,7 @@ fn replays_every_go_thinking_call() {
 }
 
 /// Every applier over modes x capabilities x body shapes, and the resolved pipeline over
-/// source x target x capability x suffix (tests/reference/record/matrix_test.go.txt).
+/// source x target x capability x suffix.
 #[test]
 fn replays_go_thinking_matrix() {
     use std::io::BufRead;

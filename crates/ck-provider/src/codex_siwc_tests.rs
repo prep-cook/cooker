@@ -173,8 +173,7 @@ async fn exchange_sends_the_issued_client_and_validates_the_grant() {
 
 /// Go `CodexSIWCNeedsRefresh` at two fixed clocks for every expiry shape Go reads:
 /// `time.Parse`'s grammar, `normaliseUnix`, relative expiries with Go's wrapping
-/// `Duration` product, nested token maps, the JWT `exp` and Go's zero time; see
-/// tests/reference/codex_siwc_expiry.
+/// `Duration` product, nested token maps, the JWT `exp` and Go's zero time.
 #[test]
 fn refresh_due_matches_go_expiry_parsing() {
     let go: Value = serde_json::from_str(include_str!("../tests/fixtures/codex_siwc_expiry_go.json")).unwrap();
@@ -187,7 +186,7 @@ fn refresh_due_matches_go_expiry_parsing() {
     let mut wrong = vec![];
     for case in go["cases"].as_array().unwrap() {
         let siwc: Value = serde_json::from_str(case["siwc"].as_str().unwrap()).unwrap();
-        let credential = crate::credential::Credential::from_file(
+        let credential = crate::credentials::from_document(
             std::path::Path::new("/fake"),
             std::path::Path::new("/fake/c.json"),
             serde_json::json!({"type": "codex", "siwc": siwc})
@@ -195,6 +194,7 @@ fn refresh_due_matches_go_expiry_parsing() {
                 .unwrap()
                 .clone(),
         )
+        .unwrap()
         .unwrap();
         let ours: Vec<Value> = clocks
             .iter()

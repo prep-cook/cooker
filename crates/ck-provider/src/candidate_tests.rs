@@ -15,7 +15,6 @@ mod fingerprint;
 
 #[derive(Clone)]
 struct Policy {
-    request_retry: usize,
     disable_cooling: bool,
     compat_disable_cooling: Vec<(String, Option<bool>)>,
     oauth_request_scoped_errors: HashMap<String, Vec<ErrorRule>>,
@@ -26,7 +25,6 @@ struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
-            request_retry: 0,
             disable_cooling: false,
             compat_disable_cooling: Vec::new(),
             oauth_request_scoped_errors: HashMap::new(),
@@ -39,7 +37,6 @@ impl Default for Policy {
 impl Policy {
     fn rules(&self) -> Rules {
         Rules {
-            request_retry: self.request_retry,
             disable_cooling: self.disable_cooling,
             compat_disable_cooling: self.compat_disable_cooling.clone(),
             oauth_request_scoped_errors: self.oauth_request_scoped_errors.clone(),
@@ -52,16 +49,13 @@ impl Policy {
             max_trusted_cooldown: self.max_trusted_cooldown,
         }
     }
-    fn retry_limit(&self, c: &Credential) -> usize {
-        self.rules().retry_limit(c)
-    }
     fn cooling_disabled(&self, c: &Credential) -> bool {
         self.rules().cooling_disabled(c)
     }
     fn provider_cooling(&self, c: &Credential) -> Option<bool> {
         self.rules().provider_cooling(c)
     }
-    fn error_action(&self, c: &Credential, e: &ExecError) -> ErrorAction {
+    fn error_action(&self, c: &Credential, e: &ExecError) -> Action {
         self.rules().error_action(c, e)
     }
 }
@@ -104,12 +98,16 @@ fn config_policy() -> Policy {
 fn cred(id: &str, extra: Value) -> Credential {
     let mut metadata = extra.as_object().unwrap().clone();
     metadata.insert("type".into(), "claude".into());
-    Credential::from_file(
-        std::path::Path::new("/mock"),
-        &std::path::Path::new("/mock").join(id),
+    Credential {
+        id: id.to_owned(),
+        provider: "claude".into(),
+        source: crate::credential::Source::Runtime,
+        disabled: false,
+        label: "claude".into(),
+        attributes: Default::default(),
         metadata,
-    )
-    .unwrap()
+        revision: 0,
+    }
 }
 
 fn candidate(c: Credential) -> ProviderCandidate {
@@ -180,11 +178,12 @@ fn oauth_rule_channels_lowercase_like_go() {
         }],
     );
     let metadata = serde_json::json!({"type":"HİGH","access_token":"t"});
-    let c = Credential::from_file(
+    let c = crate::credentials::from_document(
         std::path::Path::new("/auth"),
         std::path::Path::new("/auth/a.json"),
         metadata.as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap();
     let action = policy.error_action(&c, &ExecError::local(503, FailureScope::Request, "boom"));
     assert!(action.matched && action.stop);
@@ -287,33 +286,41 @@ fn rules_are_ordered_status_and_body_matches_with_canonical_precedence() {
     }
 }
 
-/// `c` carries both spellings of each override; account files of other tools use either.
+/// The file loader canonicalizes import spellings before the candidate reads overrides.
 fn assert_underscore_keys_precede_hyphenated(p: &Policy, c: &Credential) {
-    assert_eq!(p.retry_limit(c), 0);
-    assert!(!p.cooling_disabled(c));
-    let hyphenated = cred(
-        "hyphenated",
-        serde_json::json!({"request_retry":null,"request-retry":2,
-            "disable_cooling":"TrUe","disable-cooling":1}),
-    );
-    assert_eq!(
-        p.retry_limit(&hyphenated),
-        2,
-        "an invalid underscore override permits the hyphenated one"
-    );
-    assert!(
-        p.cooling_disabled(&hyphenated),
-        "Go ParseBool rejects mixed case; a numeric hyphenated value is accepted"
-    );
-    assert!(!p.cooling_disabled(&cred("numeric", serde_json::json!({"disable_cooling":0}))));
-    assert_eq!(
-        Policy {
-            request_retry: 3,
-            ..Default::default()
-        }
-        .retry_limit(&cred("b", serde_json::json!({"request_retry":"-1"}))),
-        3
-    );
+    let load = |metadata| {
+        crate::credentials::from_document(
+            std::path::Path::new("/mock"),
+            std::path::Path::new("/mock/c.json"),
+            metadata,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let both = load(c.metadata.clone());
+    assert_eq!(candidate(both.clone()).retry_limit(), Some(0));
+    assert!(!p.cooling_disabled(&both));
+    for (extra, retry, cool) in [
+        (
+            serde_json::json!({"request-retry":2,"disable-cooling":1}),
+            Some(2),
+            true,
+        ),
+        (
+            serde_json::json!({"request_retry":null,"request-retry":2,"disable_cooling":"TrUe","disable-cooling":1}),
+            None,
+            false,
+        ),
+        (
+            serde_json::json!({"request_retry":"-1","disable_cooling":0}),
+            None,
+            false,
+        ),
+    ] {
+        let file = load(cred("unused", extra).metadata);
+        assert_eq!(candidate(file.clone()).retry_limit(), retry);
+        assert_eq!(p.cooling_disabled(&file), cool);
+    }
 }
 
 /// Checks how compat entries override cooling and returns the policy with global cooling on.
@@ -360,8 +367,7 @@ fn compat_entry_policy() -> Policy {
     p
 }
 
-/// Go `Manager.MarkResult` cooldowns: goldens from tests/reference/server/main.go,
-/// replayed with upstream-shaped errors (headers present, executor scopes).
+/// Go `Manager.MarkResult` cooldowns: replayed with upstream headers and executor scopes.
 #[test]
 fn cooldowns_match_go_mark_result() {
     let fixture: Value = serde_json::from_str(include_str!("../tests/fixtures/server_go_cooldown.json")).unwrap();

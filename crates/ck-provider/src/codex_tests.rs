@@ -33,7 +33,7 @@ async fn refresh_uses_the_credential_proxy_before_the_global_one() {
     // The global proxy is a closed port: using it would fail the refresh.
     let cfg = Config::parse("requests:\n  proxy-url: http://127.0.0.1:9\n").unwrap();
     let gone = (Utc::now() - chrono::TimeDelta::hours(2)).to_rfc3339();
-    let credential = Credential::from_file(
+    let credential = crate::credentials::from_document(
         Path::new("/fake"),
         Path::new("/fake/proxied.json"),
         serde_json::json!({
@@ -47,6 +47,7 @@ async fn refresh_uses_the_credential_proxy_before_the_global_one() {
         .unwrap()
         .clone(),
     )
+    .unwrap()
     .unwrap();
     let seen = tokio::spawn(proxy_once(own));
     let patch = executor.prepare(&credential, &cfg).await.unwrap();
@@ -64,7 +65,7 @@ async fn prepare_refreshes_when_due_and_keeps_a_valid_token_on_failure() {
     let soon = (Utc::now() + chrono::TimeDelta::hours(2)).to_rfc3339();
     let gone = (Utc::now() - chrono::TimeDelta::hours(2)).to_rfc3339();
     let cred = |refresh: &str, expired: &str| {
-        Credential::from_file(
+        crate::credentials::from_document(
             Path::new("/fake"),
             Path::new("/fake/c.json"),
             serde_json::json!({"type":"codex","refresh_token":refresh,"access_token":"opaque","expired":expired})
@@ -72,6 +73,7 @@ async fn prepare_refreshes_when_due_and_keeps_a_valid_token_on_failure() {
                 .unwrap()
                 .clone(),
         )
+        .unwrap()
         .unwrap()
     };
     let due = cred("rt-1", &soon);

@@ -13,7 +13,7 @@ fn crates/ck-provider/src/claude/headers.rs::build 291
 fn crates/ck-provider/src/claude/headers/tests.rs::fingerprinted_credentials_keep_their_wire_headers 108
 fn crates/ck-provider/src/claude/telemetry.rs::collect 259
 fn crates/ck-provider/src/claude/tests.rs::cloaked_conversation_prefix_holds_for_warm_changed_and_idle_turns 107
-fn crates/ck-provider/src/claude/tests.rs::messages_responses_record_the_quota_snapshot 85
+fn crates/ck-provider/src/claude/tests.rs::messages_responses_record_the_quota_snapshot 84
 fn crates/ck-provider/src/codec/images/request_multipart.rs::form_body 87
 fn crates/ck-provider/src/codec/images/response.rs::State::image 140
 fn crates/ck-provider/src/codex_live.rs::CodexExecutor::live_websocket 91
@@ -27,11 +27,9 @@ fn crates/ck-provider/src/codex_tests_siwc.rs::siwc_partition_refreshes_like_go 
 fn crates/ck-provider/src/codex_ws/turns.rs::<CodexExecutor as Turns>::turn 88
 fn crates/ck-provider/src/credentials/compat.rs::openai_compat 85
 fn crates/ck-provider/src/credentials/decode.rs::sanitized 87
-fn crates/ck-provider/src/credentials/file.rs::file_credential 129
 fn crates/ck-provider/src/devin/emit.rs::DevinStream::step 113
 fn crates/ck-provider/src/devin_auth.rs::DevinAuth::create_auth_record 102
 fn crates/ck-provider/src/devin_models.rs::resolve_in 124
-fn crates/ck-provider/src/devin_request.rs::parse_interactions 198
 fn crates/ck-provider/src/devin_wire/response.rs::parse_frame_into 91
 fn crates/ck-provider/src/gemini_schema/unions.rs::flatten_any_of_one_of 121
 fn crates/ck-provider/src/gemini_tests.rs::check_attempt 100

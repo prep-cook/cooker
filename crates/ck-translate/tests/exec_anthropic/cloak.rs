@@ -28,7 +28,9 @@ fn oauth() -> Credential {
         "expired": "2099-01-01T00:00:00Z", "last_refresh": "2026-10-01T00:00:00Z",
     });
     let metadata = metadata.as_object().unwrap().clone();
-    Credential::from_file(Path::new("/auth"), Path::new("/auth/fixture.json"), metadata).unwrap()
+    ck_provider::credentials::from_document(Path::new("/auth"), Path::new("/auth/fixture.json"), metadata)
+        .unwrap()
+        .unwrap()
 }
 
 /// The measured Claude Code headers of a Haiku Title280 session-title helper.

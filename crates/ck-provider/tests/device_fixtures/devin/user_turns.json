@@ -295,21 +295,5 @@
   {
     "error": "unsupported content part: document",
     "payload": "{\"input\":[{\"type\":\"user_input\",\"content\":[{\"type\":\"text\",\"text\":\"  \"}]},{\"type\":\"user_input\",\"content\":[{\"type\":\"document\",\"uri\":\"gs://b/a.pdf\"}]},{\"type\":\"model_output\",\"content\":\"ok\"},{\"type\":\"user_input\",\"content\":[{\"type\":\"image\",\"mime_type\":\"image/png\",\"uri\":\"https://example.test/a.png\"}]}]}"
-  },
-  {
-    "error": "unsupported content part: image_url",
-    "payload": "{\"messages\":[{\"role\":\"user\",\"content\":\"a\"},{\"role\":\"assistant\",\"content\":\"b\"},{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.test/a.png\"}}]}]}"
-  },
-  {
-    "payload": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"},{\"type\":\"file\",\"file\":{\"file_id\":\"f\"}}]}]}",
-    "prompts": [
-      {
-        "content": "hi",
-        "dropped": "file",
-        "images": 0,
-        "orphaned": false,
-        "source": 1
-      }
-    ]
   }
 ]

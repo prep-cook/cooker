@@ -83,7 +83,7 @@ fn header_errors_read_as_go_prints_them() {
 }
 
 /// `tests/fixtures/multipart_form_go.json`: Go 1.26.4 `ReadForm` on header, line and
-/// boundary edge cases (`tests/reference/multipart_form`).
+/// boundary edge cases.
 #[test]
 fn reads_forms_as_go_does() {
     use base64::Engine;

@@ -40,14 +40,14 @@ impl CredentialStore {
         {
             return Ok((current.clone(), registered));
         }
-        let parsed = ck_provider::credentials::from_file(cfg, &cfg.auth_dir, path, &bytes)
+        let parsed = ck_provider::credentials::from_file(&cfg.auth_dir, path, &bytes)
             .map_err(PatchError::Io)?
             .filter(|c| c.provider == current.provider)
             .ok_or(PatchError::NotFound)?;
         let mut next = Credential::clone(current);
         next.metadata = parsed.metadata;
         next.disabled = parsed.disabled;
-        next.refresh_derived();
+        next.label = parsed.label;
         publish_metadata_proxy(&mut next);
         #[cfg(test)]
         tests::before_restore(path);

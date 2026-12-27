@@ -18,7 +18,7 @@ use crate::exec::ExecError;
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
 
-use crate::types::{Attempt, Client, Execute, Request, Streams, Upstream};
+use crate::types::{Attempt, Execute, Request, Streams, Upstream};
 
 /// One WebSocket message as received. Text payloads are the UTF-8 the transport validated.
 /// Ping and pong stay inside each transport.
@@ -64,20 +64,6 @@ pub struct LiveUpstream<S> {
     pub frames: Frames,
 }
 
-/// A provider's live-session transport. Implementations hold no per-session state.
-pub trait Live: Send + Sync {
-    type Sink: FrameSink;
-
-    /// Dials the upstream session for `attempt`'s credential and model. Credentials are chosen
-    /// or rotated only before this returns; a later loss closes the session with an
-    /// error instead of reopening it on another credential.
-    fn open(
-        &self,
-        attempt: &Attempt<'_>,
-        client: &Client<'_>,
-    ) -> impl Future<Output = Result<LiveUpstream<Self::Sink>, ExecError>> + Send;
-}
-
 /// Responses WebSocket turns over an upstream socket (Codex, xAI). A provider without one
 /// runs each turn through [`Execute::execute`], and dropping the turn's body cancels it.
 pub trait Turns: Execute {
@@ -118,33 +104,7 @@ pub trait CancelTurn: Send + Sync + 'static {
 
 #[cfg(test)]
 mod tests {
-    use futures_util::StreamExt;
-
     use super::*;
-
-    struct Loopback;
-    impl FrameSink for Loopback {
-        async fn send(&mut self, _: Frame) -> Result<(), ExecError> {
-            Ok(())
-        }
-    }
-
-    struct Dialer;
-    impl Live for Dialer {
-        type Sink = Loopback;
-        async fn open(&self, _: &Attempt<'_>, _: &Client<'_>) -> Result<LiveUpstream<Loopback>, ExecError> {
-            Ok(LiveUpstream {
-                sink: Loopback,
-                frames: futures_util::stream::empty().boxed(),
-            })
-        }
-    }
-
-    // A transport whose futures are `Send` satisfies the contract with plain `async fn`.
-    const _: fn() = || {
-        fn live<L: Live>() {}
-        live::<Dialer>();
-    };
 
     #[test]
     fn frames_expose_opcode_and_payload_unchanged() {

@@ -61,14 +61,25 @@ pub(super) fn fixture(name: &str) -> Value {
 fn credential(fx: &Value, url: &str) -> Credential {
     let metadata = fx["credential"].as_object().cloned().unwrap_or_default();
     let root = std::path::Path::new("/fixture");
-    let mut c = Credential::from_file(root, &root.join("devin-fixture.json"), metadata).unwrap();
-    c.provider = "devin".into();
-    if let Some(attrs) = fx["attributes"].as_object() {
-        for (k, v) in attrs {
-            c.attributes
-                .insert(k.clone(), v.as_str().unwrap_or_default().to_owned());
+    let mut c = if let Some(attrs) = fx["attributes"].as_object() {
+        Credential {
+            id: "devin-fixture.json".into(),
+            provider: "devin".into(),
+            source: ck_provider::credential::Source::Runtime,
+            disabled: false,
+            label: String::new(),
+            attributes: attrs
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
+                .collect(),
+            metadata,
+            revision: 0,
         }
-    }
+    } else {
+        ck_provider::credentials::from_document(root, &root.join("devin-fixture.json"), metadata)
+            .unwrap()
+            .unwrap()
+    };
     if c.attributes.contains_key("base_url") {
         c.attributes.insert("base_url".into(), url.to_owned());
     } else if c.metadata.contains_key("base_url") {

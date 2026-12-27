@@ -60,7 +60,7 @@ fn scan_in_order(cfg: &Config, documents: impl IntoIterator<Item = (PathBuf, Vec
             scan.incomplete.insert(path);
             continue;
         }
-        match file_credential(&cfg.auth_dir, &path, &data) {
+        match from_file(&cfg.auth_dir, &path, &data) {
             Ok(Some(c)) => scan.credentials.push(c),
             Ok(None) => {}
             Err(e) => tracing::warn!(path = %path.display(), error = %e, "skipping auth file"),

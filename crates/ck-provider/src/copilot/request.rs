@@ -62,8 +62,7 @@ pub(super) fn body(
         }
         Endpoint::Responses => responses(&mut body),
         Endpoint::Messages => {
-            let mut text =
-                String::from_utf8(body).map_err(|_| crate::gemini_exec::encoding(crate::codec::Error::Schema))?;
+            let mut text = String::from_utf8(body).map_err(|_| crate::exec::encoding(crate::codec::Error::Schema))?;
             if crate::claude::count_cache_controls(&text) == 0 {
                 text = crate::claude::ensure_cache_control(text);
             }

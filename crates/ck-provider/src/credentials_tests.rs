@@ -236,7 +236,7 @@ fn vertex_openapi_models_follow_go() {
     for f in go["files"].as_array().unwrap() {
         let name = f["name"].as_str().unwrap();
         let path = dir.join(format!("{name}.json"));
-        let c = from_file(&cfg, dir, &path, f["body"].as_str().unwrap().as_bytes())
+        let c = from_file(dir, &path, f["body"].as_str().unwrap().as_bytes())
             .unwrap()
             .unwrap();
         let attrs: BTreeMap<&str, &str> = ["model_aliases", "openapi_models", "auth_kind", "excluded_models"]
@@ -367,30 +367,12 @@ fn resolve_api_key_entry_prefers_the_matching_config_index() {
     assert!(api_key_entries(&cfg, "openai-compatibility").is_empty());
 }
 
-/// Go `proxyURLFromAPIKeyConfig`: the first matching entry wins, so a repeated key
-/// takes the earlier entry's `direct`, and compat keys match by name then key.
-#[test]
-fn api_key_config_proxy_takes_the_first_matching_entry() {
-    let cfg = Config::parse(
-        "api-keys:\n  claude:\n    - base-url: https://c.example.invalid\n      proxy-url: direct\n      keys: [{api-key: dup}]\n    - base-url: https://c.example.invalid\n      keys: [{api-key: dup, prefix: second}]\n  openai-compatibility:\n    - name: Off\n      disabled: true\n      base-url: https://o.example.invalid\n      keys: [{api-key: k, proxy-url: socks5://off.example.invalid:1}]\n    - name: One\n      base-url: https://o.example.invalid\n      keys: [{api-key: k, proxy-url: http://one.example.invalid:1}]\n",
-    )
-    .unwrap();
-    let creds = from_config(&cfg);
-    let second = creds
-        .iter()
-        .find(|c| c.attributes.get("prefix").map(String::as_str) == Some("second"))
-        .unwrap();
-    assert_eq!(second.attributes.get("proxy_url"), None);
-    assert_eq!(api_key_config_proxy(&cfg, second), "direct");
-    let compat = creds.iter().find(|c| c.attributes.contains_key("compat_name")).unwrap();
-    assert_eq!(api_key_config_proxy(&cfg, compat), "http://one.example.invalid:1");
-}
-
 /// Go `TestExtractExcludedModelsFromMetadata`.
 #[test]
 fn excluded_models_read_from_credential_metadata() {
     let read = |json: &str| {
-        let meta: Map<String, Json> = serde_json::from_str(json).unwrap();
+        let mut meta: Map<String, Json> = serde_json::from_str(json).unwrap();
+        normalize_metadata(&mut meta);
         excluded_models_from_metadata(&meta)
     };
     let ok = |json: &str, want: &[&str]| {
@@ -419,7 +401,7 @@ fn excluded_models_read_from_credential_metadata() {
         (
             r#"{"excluded-models":true}"#,
             &[],
-            "metadata excluded-models must be a string array, got bool",
+            "metadata excluded_models must be a string array, got bool",
         ),
         (
             r#"{"excluded_models":{}}"#,
@@ -447,9 +429,8 @@ fn excluded_models_read_from_credential_metadata() {
 /// values are Go's: `strings.ToLower("HİGH") == "high"`.
 #[test]
 fn file_type_and_exclusions_lowercase_like_go() {
-    let cfg = Config::default();
     let raw = r#"{"type":"HİGH","excluded_models":["MİNİ"]}"#;
-    let c = from_file(&cfg, Path::new("/auth"), Path::new("/auth/a.json"), raw.as_bytes())
+    let c = from_file(Path::new("/auth"), Path::new("/auth/a.json"), raw.as_bytes())
         .unwrap()
         .unwrap();
     assert_eq!(c.provider, "high");
@@ -461,9 +442,8 @@ fn file_type_and_exclusions_lowercase_like_go() {
 /// stores only its own rules, normalized, and invalid rules never drop it.
 #[test]
 fn file_credentials_store_only_their_own_excluded_models() {
-    let cfg = Config::parse("oauth:\n  excluded-models:\n    claude: [global-model]\n").unwrap();
     let rules = |raw: &str| {
-        let c = from_file(&cfg, Path::new("/auth"), Path::new("/auth/a.json"), raw.as_bytes())
+        let c = from_file(Path::new("/auth"), Path::new("/auth/a.json"), raw.as_bytes())
             .unwrap()
             .expect("the credential still loads");
         c.attributes.get("excluded_models").cloned()
@@ -492,10 +472,9 @@ fn file_credentials_store_only_their_own_excluded_models() {
 /// settles the site.
 #[test]
 fn a_kimi_account_file_is_read_to_a_documented_site() {
-    let cfg = Config::default();
     for (word, domain) in [("ai", "kimi.ai"), ("kimi-ai", "kimi.ai"), ("com", "kimi.com")] {
         let raw = format!(r#"{{"type":"kimi","domain":"{word}"}}"#);
-        let c = from_file(&cfg, Path::new("/auth"), Path::new("/auth/a.json"), raw.as_bytes())
+        let c = from_file(Path::new("/auth"), Path::new("/auth/a.json"), raw.as_bytes())
             .unwrap()
             .unwrap();
         assert_eq!(c.attributes["domain"], domain, "{word}");

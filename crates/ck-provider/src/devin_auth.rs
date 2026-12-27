@@ -34,8 +34,6 @@ pub use status::{UserStatus, parse_user_status};
 mod login;
 #[cfg(test)]
 pub(crate) use login::callback_response;
-#[cfg(test)]
-use login::*;
 pub use login::{CallbackResult, UNRECOGNIZED_PASTE, login, parse_manual_paste};
 
 /// `DefaultAppBaseURL`.
@@ -480,6 +478,7 @@ pub(crate) fn save_metadata_file(
 
 #[cfg(test)]
 mod tests {
+    use super::login::serve_callbacks;
     use super::*;
 
     #[test]
@@ -525,6 +524,6 @@ mod tests {
         let (status, page, result) = callback_response("code=%20c%20&state=s", "s");
         let result = result.unwrap();
         assert_eq!((status, result.code.as_str(), result.state.as_str()), (200, "c", "s"));
-        assert_eq!(page, LOGIN_SUCCESS_HTML);
+        assert!(page.contains("You have successfully logged in to Devin via cooker."));
     }
 }

@@ -1,6 +1,5 @@
 //! The chatgpt.com ClientHello against Go's: `tests/fixtures/codex_chrome_hello.json`
-//! was captured from Go's own `newUtlsRoundTripper` (uTLS v1.8.2 `HelloChrome_Auto`) by
-//! `tests/reference/codex/zz_rsfix_chrome_hello_test.go`. Both sides randomize GREASE,
+//! was captured from Go's own `newUtlsRoundTripper` (uTLS v1.8.2 `HelloChrome_Auto`). Both sides randomize GREASE,
 //! extension order and the ECH GREASE payload, so the comparison uses the same
 //! normalization as the generator.
 

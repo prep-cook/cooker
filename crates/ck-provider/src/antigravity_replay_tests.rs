@@ -1,6 +1,6 @@
 //! Differential tests against `tests/fixtures/antigravity_replay_go.json`: every call
 //! Go's own reasoning replay tests (and their randomized differentials) make to the
-//! replay entry points, recorded with Go's results (tests/reference/antigravity_replay).
+//! replay entry points, recorded with Go's results.
 //! Expected values come only from Go.
 
 use crate::exec::Operation;

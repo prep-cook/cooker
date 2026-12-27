@@ -27,8 +27,7 @@ fn shared_window_429_follows_model_level_cooling() {
     }
 }
 
-/// `tests/fixtures/claude_ratelimit_go.json`, recorded from v8.0.35 by
-/// `tests/reference/claude_ratelimit`: the per-minute 429 cooldown (db1bab01), the
+/// `tests/fixtures/claude_ratelimit_go.json`, recorded from v8.0.35: the per-minute 429 cooldown, the
 /// header-only cooldown it replaces, and the scope and retry of a classified and a fast
 /// direct 429.
 #[test]

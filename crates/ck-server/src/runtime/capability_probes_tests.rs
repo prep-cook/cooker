@@ -20,7 +20,7 @@ fn login(rt: &Runtime, mock: &Mock) -> Credential {
     let document = json!({"type": "antigravity", "access_token": "fake-access", "project_id": "p",
         "expired": "2099-01-01T00:00:00Z", "base_url": mock.base_url()});
     let bytes = document.to_string();
-    let read = ck_provider::credentials::from_file(&config, &config.auth_dir, &path, bytes.as_bytes());
+    let read = ck_provider::credentials::from_file(&config.auth_dir, &path, bytes.as_bytes());
     read.unwrap().unwrap()
 }
 

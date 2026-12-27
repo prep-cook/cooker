@@ -1,5 +1,5 @@
 //! The Gemini payload and stream helpers against the vectors in
-//! `tests/fixtures/gemini_go.json`, recorded from Go (tests/reference/gemini), and the
+//! `tests/fixtures/gemini_go.json`, recorded from Go, and the
 //! upstream, capture and usage checks the Antigravity replay tests share.
 
 use std::sync::{Arc, Mutex};

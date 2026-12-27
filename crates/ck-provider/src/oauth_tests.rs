@@ -93,12 +93,12 @@ async fn service(mock: Arc<Mock>) -> OAuth {
 }
 
 fn credential() -> Credential {
-    Credential::from_file(Path::new("/fake"), Path::new("/fake/claude.json"), json!({
+    crate::credentials::from_document(Path::new("/fake"), Path::new("/fake/claude.json"), json!({
         "type":"claude", "access_token":"sk-ant-oat-old-fake", "refresh_token":"fake-refresh",
         "email":"old@example.test", "account_uuid":"old-account", "organization_uuid":"old-org",
         "expired":"2000-01-01T00:00:00Z", "claude_device_ids":["invalid", format!(" {} ", "A".repeat(64)), "b".repeat(64)],
         "unknown":{"preserve":true}, "id_token":"fake-id"
-    }).as_object().unwrap().clone()).unwrap()
+    }).as_object().unwrap().clone()).unwrap().unwrap()
 }
 
 #[test]

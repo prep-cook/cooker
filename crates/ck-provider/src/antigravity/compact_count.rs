@@ -145,7 +145,6 @@ impl AntigravityExecutor {
             return self.translate(req, cfg, model);
         }
         let ctx = crate::xlate::RequestCtx { model };
-        gemini::deep_stack(&req.body, || crate::xlate::translate_antigravity_count(&ctx, &req.body))
-            .map_err(|e| gemini::status_err(400, e.to_string()))
+        crate::xlate::translate_antigravity_count(&ctx, &req.body).map_err(|e| gemini::status_err(400, e.to_string()))
     }
 }

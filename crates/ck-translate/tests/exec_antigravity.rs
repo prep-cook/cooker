@@ -65,7 +65,9 @@ fn credential(s: &Value, addr: &str) -> Credential {
         .map(|(k, v)| (k.clone(), place(v)))
         .collect();
     let dir = std::path::Path::new("/fixture");
-    let mut credential = Credential::from_file(dir, &dir.join("antigravity.json"), metadata).unwrap();
+    let mut credential = ck_provider::credentials::from_document(dir, &dir.join("antigravity.json"), metadata)
+        .unwrap()
+        .unwrap();
     credential.id = s["auth_id"].as_str().unwrap().to_owned();
     for (k, v) in s["attributes"].as_object().into_iter().flatten() {
         credential

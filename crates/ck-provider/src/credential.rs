@@ -5,7 +5,7 @@
 //! carries only what routing and persistence need (sdk/cliproxy/auth/types.go).
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -93,36 +93,6 @@ impl Credential {
             metadata,
             revision: 0,
         }
-    }
-
-    /// Builds a credential from one auth file. Returns `None` for files CLIProxyAPI
-    /// ignores here: no `type`, or `gemini-cli` (internal/watcher/synthesizer/file.go).
-    pub fn from_file(auth_dir: &Path, path: &Path, metadata: Map<String, Value>) -> Option<Self> {
-        let provider = metadata
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        if provider.is_empty() || provider == "gemini-cli" {
-            return None;
-        }
-        let id = path
-            .strip_prefix(auth_dir)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .into_owned();
-        let mut cred = Self {
-            id,
-            disabled: false,
-            label: String::new(),
-            provider,
-            source: Source::File(path.to_owned()),
-            attributes: BTreeMap::new(),
-            metadata,
-            revision: 0,
-        };
-        cred.refresh_derived();
-        Some(cred)
     }
 
     /// Recomputes the fields derived from `metadata`. Call after every metadata change.
@@ -240,13 +210,18 @@ pub fn canonical_metadata_key(key: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use std::path::Path;
 
     use super::*;
 
     fn account(document: Value) -> AccountId {
         let mut document = document.as_object().unwrap().clone();
         document.insert("type".into(), "claude".into());
-        AccountId::of(&Credential::from_file(Path::new(""), Path::new("a.json"), document).unwrap())
+        AccountId::of(
+            &crate::credentials::from_document(Path::new(""), Path::new("a.json"), document)
+                .unwrap()
+                .unwrap(),
+        )
     }
 
     #[test]

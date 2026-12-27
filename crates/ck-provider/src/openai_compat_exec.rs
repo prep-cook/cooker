@@ -8,17 +8,17 @@
 
 use crate::codec::chat::request::{ChatCapability, Egress as ChatEgress};
 use crate::codec::chat::response::Ingress as ChatIngress;
-use crate::codec::document::{Document, Value};
+use crate::codec::document::Document;
 use crate::codec::responses::request::{Egress as ResponsesEgress, ResponsesCapability};
 use crate::codec::responses::response::Ingress as ResponsesIngress;
 use crate::codec::{self, BodyMode, Capability, Media, Operation, RequestEgress, RequestView};
-use crate::exec::{ExecError, FailureScope};
+use crate::exec::{ExecError, FailureScope, copy, encoding, source, streaming};
 use crate::format::Format;
 use crate::json as gj;
 use crate::thinking::{self, ModelCaps, RequestThinking, parse_suffix};
 use bytes::Bytes;
 use ck_config::gostr::GoStr;
-use ck_stream::{ScratchLease, Writer};
+use ck_stream::Writer;
 
 use crate::openai_compat::{self as compat, OpenAICompatExecutor};
 use crate::openai_compat_headers::request_headers;
@@ -35,8 +35,7 @@ use crate::native_responses::{self, Target, Wire};
 mod capability;
 pub use capability::{ModelCapability, RelayCapability, RelayIngress};
 mod relay;
-use relay::{Relay, copy, streaming};
-pub(crate) use relay::{encoding, source};
+use relay::Relay;
 
 /// The capability key of OpenAI-compatible relays.
 pub const DESTINATION: &str = "openai-compat";
@@ -67,7 +66,7 @@ impl Execute for OpenAICompatExecutor {
             return crate::openai_compat_media::images(attempt, request, streams, self.route(attempt)?, media).await;
         }
         let route = self.route(attempt)?;
-        if source(request.validated().view().document).map_err(encoding)? == Format::OpenAIResponse.as_str() {
+        if source(request.validated().view().document).map_err(encoding)? == Format::OpenAIResponse {
             return self.responses(attempt, request, streams, route).await;
         }
         relay_chat(attempt, request, streams, route).await

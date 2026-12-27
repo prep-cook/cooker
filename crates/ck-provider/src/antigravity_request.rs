@@ -326,7 +326,7 @@ mod tests {
     use super::*;
 
     /// Every call Go's request-helper tests make (and a sample of the executor tests'
-    /// calls), recorded with Go's results (tests/reference/antigravity_helpers).
+    /// calls), recorded with Go's results.
     #[test]
     fn helpers_match_go() {
         let records: Vec<serde_json::Value> =
@@ -364,7 +364,9 @@ mod tests {
                     let mut metadata = r["metadata"].as_object().cloned().unwrap_or_default();
                     metadata.entry("type").or_insert("antigravity".into());
                     let dir = std::path::Path::new("/fixture");
-                    let mut c = Credential::from_file(dir, &dir.join("ag.json"), metadata).unwrap();
+                    let mut c = crate::credentials::from_document(dir, &dir.join("ag.json"), metadata)
+                        .unwrap()
+                        .unwrap();
                     for (k, v) in r["attributes"].as_object().into_iter().flatten() {
                         c.attributes.insert(k.clone(), v.as_str().unwrap().to_owned());
                     }

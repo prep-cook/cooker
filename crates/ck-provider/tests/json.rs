@@ -1,5 +1,5 @@
 //! Differential check of the gjson/sjson port against fixtures produced by the pinned Go
-//! libraries (tests/reference/json). Byte fields map each byte to the rune of equal value.
+//! libraries. Byte fields map each byte to the rune of equal value.
 use ck_provider::json::{self as gj, Kind, Res};
 use serde_json::Value;
 

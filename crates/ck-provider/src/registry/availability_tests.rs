@@ -21,18 +21,21 @@ fn auth_kind_matches_go() {
     let cases = fixture["auth_kind"].as_array().unwrap();
     assert_eq!(cases.len(), 26);
     for case in cases {
-        let meta = serde_json::json!({"type": "x"}).as_object().unwrap().clone();
-        let mut c = Credential::from_file(Path::new("/a"), Path::new("/a/x.json"), meta).unwrap();
-        c.metadata.clear();
-        if let Some(attrs) = case["attributes"].as_object() {
-            c.attributes = attrs
-                .iter()
+        let c = Credential {
+            id: "x.json".into(),
+            provider: "x".into(),
+            source: crate::credential::Source::Runtime,
+            disabled: false,
+            label: String::new(),
+            attributes: case["attributes"]
+                .as_object()
+                .into_iter()
+                .flatten()
                 .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
-                .collect();
-        }
-        if let Some(meta) = case["metadata"].as_object() {
-            c.metadata = meta.clone();
-        }
+                .collect(),
+            metadata: case["metadata"].as_object().cloned().unwrap_or_default(),
+            revision: 0,
+        };
         let want = case["kind"].as_str().unwrap();
         assert_eq!(super::auth_kind(&c).unwrap_or(""), want, "case {case}");
         assert_eq!(super::is_api_key(&c), want == "apikey");
@@ -85,8 +88,8 @@ fn available_by_provider_matches_go() {
     }
 }
 
-/// Go `modelRegistrationAvailability` through the real registry: goldens from
-/// tests/reference/server/main.go (`ApplyClientModelProjections` + `GetAvailableModels`).
+/// Go `modelRegistrationAvailability` through the real registry: recorded from `ApplyClientModelProjections` and
+/// `GetAvailableModels`.
 #[test]
 fn availability_matches_go_projections() {
     let fixture: Value =
@@ -97,7 +100,11 @@ fn availability_matches_go_projections() {
         .map(|i| {
             let metadata = serde_json::json!({"type": "claude"}).as_object().unwrap().clone();
             let path = format!("/auth/{i}.json");
-            Arc::new(Credential::from_file(Path::new("/auth"), Path::new(&path), metadata).unwrap())
+            Arc::new(
+                crate::credentials::from_document(Path::new("/auth"), Path::new(&path), metadata)
+                    .unwrap()
+                    .unwrap(),
+            )
         })
         .collect();
     let model = "claude-sonnet-4-6";

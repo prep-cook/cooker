@@ -1,7 +1,6 @@
 //! One relayed request: preparation and session keys.
 
 use super::*;
-pub(crate) use crate::exec::encoding;
 
 /// What `prepare` returns: the body, the payload-rule baseline and the client's model.
 type Prepared = (Vec<u8>, Option<Vec<u8>>, String);
@@ -22,7 +21,7 @@ impl<'r> Relay<'r> {
             attempt,
             request,
             base_model: parse_suffix(attempt.model).model_name.trim().to_owned(),
-            source: source(request.validated().view().document).map_err(encoding)?,
+            source: source(request.validated().view().document).map_err(encoding)?.as_str(),
         })
     }
 
@@ -189,42 +188,4 @@ fn provider_session_uuid(provider: &str, (execution, derived): (Option<&str>, Op
     }
     let identity = format!("cli-proxy-api\0{provider}\0{kind}\0{value}");
     Some(uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, identity.as_bytes()).to_string())
-}
-
-/// The client's protocol, as `Format` names it.
-pub(crate) fn source(doc: &Document) -> codec::Result<&'static str> {
-    let x = doc.required(doc.root(), "x_ck")?;
-    let protocol = doc.required(x, "original_protocol")?;
-    for (name, format) in [
-        ("chat", Format::OpenAI),
-        ("responses", Format::OpenAIResponse),
-        ("anthropic", Format::Claude),
-        ("gemini", Format::Gemini),
-    ] {
-        if doc.string_is(protocol, name)? {
-            return Ok(format.as_str());
-        }
-    }
-    Err(codec::Error::Schema)
-}
-
-/// Whether the upstream streams: as the client's `stream` member says. A Gemini client
-/// states it only in its route, which the request handle does not carry, so it streams.
-pub(super) fn streaming(doc: &Document) -> codec::Result<bool> {
-    match doc.member(doc.root(), "stream")? {
-        Some(node) => Ok(matches!(doc.node(node)?.value, Value::Bool(true))),
-        None => Ok(source(doc)? == Format::Gemini.as_str()),
-    }
-}
-
-/// The encoded upload as one body; the HTTP client takes ownership of it.
-pub(super) fn copy(lease: &ScratchLease) -> Result<Vec<u8>, ExecError> {
-    let mut body = Vec::with_capacity(lease.len());
-    while body.len() < lease.len() {
-        let chunk = lease
-            .chunk(body.len())
-            .map_err(|e| encoding(codec::Error::Storage(e)))?;
-        body.extend_from_slice(chunk);
-    }
-    Ok(body)
 }

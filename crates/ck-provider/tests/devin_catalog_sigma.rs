@@ -7,7 +7,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ck_config::Config;
-use ck_provider::credential::Credential;
 use ck_provider::registry::dynamic::Registry;
 
 #[test]
@@ -17,7 +16,11 @@ fn devin_admission_folds_final_sigma_like_go() {
         Ok(true)
     );
     let metadata = serde_json::json!({"type": "devin"}).as_object().cloned().unwrap();
-    let c = Arc::new(Credential::from_file(Path::new("/a"), &Path::new("/a").join("d.json"), metadata).unwrap());
+    let c = Arc::new(
+        ck_provider::credentials::from_document(Path::new("/a"), &Path::new("/a").join("d.json"), metadata)
+            .unwrap()
+            .unwrap(),
+    );
     let r = Registry::build(&Config::default(), std::slice::from_ref(&c));
     assert!(r.ids().any(|id| id == "devin/οσ"), "{:?}", r.ids().collect::<Vec<_>>());
     assert!(r.client_supports("d.json", "devin/ος"));

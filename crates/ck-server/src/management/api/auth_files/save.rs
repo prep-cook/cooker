@@ -191,7 +191,7 @@ pub(super) fn synthesized(
     bytes: &[u8],
 ) -> Result<(Option<Credential>, bool), PatchError> {
     let cfg = state.rt.config();
-    match credentials::from_file(&cfg, &cfg.auth_dir, path, bytes) {
+    match credentials::from_file(&cfg.auth_dir, path, bytes) {
         Ok(Some(c)) => Ok((Some(c), false)),
         Ok(None) => Ok((credentials::upload_fallback(&cfg.auth_dir, path, bytes), true)),
         Err(e) => Err(PatchError::Io(e)),

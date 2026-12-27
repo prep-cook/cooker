@@ -1,6 +1,6 @@
 //! Upstream WebSocket error frames and URLs, against Go's answers
-//! (`tests/fixtures/codex_ws_errors.json`, `tests/reference/codex/zz_rsfix_ws_errors_test.go`).
-//! The transport's turns are covered by `tests/exec_codex/socket.rs`.
+//! (`tests/fixtures/codex_ws_errors.json`).
+//! The transport's turns are covered by `crates/ck-translate/tests/exec_codex/socket.rs`.
 
 use super::*;
 use serde_json::Value;
@@ -63,7 +63,7 @@ fn fixed_path_reads_classify_nested_errors_and_keep_header_bytes() {
 }
 
 /// `buildCodexResponsesWebsocketURL` answers, recorded from Go v8.0.35 with the inputs of `url.Parse` and
-/// `URL.String()` (tests/reference/go_url).
+/// `URL.String()`.
 #[test]
 fn ws_url_follows_go() {
     let cases: Value = serde_json::from_str(include_str!("../tests/fixtures/go_url_string.json")).unwrap();

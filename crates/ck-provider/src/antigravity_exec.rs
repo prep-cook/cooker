@@ -25,7 +25,7 @@ use ck_stream::Writer;
 use futures_util::StreamExt;
 
 use crate::antigravity::AntigravityExecutor;
-use crate::codex_exec::{copy, encoding, source, streaming};
+use crate::exec::{copy, encoding, source, streaming};
 use crate::gemini::{COMPACT_ALT, MAX_LINE};
 use crate::types::{Attempt, Body, Counted, Execute, Request, Streams, Upstream};
 
@@ -251,7 +251,7 @@ impl AntigravityExecutor {
             },
             source_format: protocol.format(),
             response_format: protocol.format(),
-            requested_model: crate::gemini_exec::requested_model(view.document).map_err(encoding)?,
+            requested_model: crate::exec::requested_model(view.document).map_err(encoding)?,
             model: attempt.model.to_owned(),
             original_body: body.clone(),
             body,

@@ -15,15 +15,14 @@
 use crate::rawjson;
 use std::sync::Arc;
 
-use crate::codec::document::{Document, Value};
 use crate::codec::images;
 use crate::codec::responses::request::{CodexCapability as CodexRequests, Egress};
 use crate::codec::responses::response::Ingress;
 use crate::codec::{self, BodyMode, Capability, Media, Operation, RequestEgress, RequestView, ResponseIngress};
-pub(crate) use crate::exec::encoding;
 use crate::exec::{ExecError, FailureScope, UsageSink};
+use crate::exec::{copy, encoding, source, streaming};
 use crate::format::Format;
-use ck_stream::{ScratchLease, Writer};
+use ck_stream::Writer;
 
 use crate::codex::{CodexExecutor, ErrorBody};
 use crate::codex_capture::Wire;
@@ -502,33 +501,6 @@ pub(crate) fn encode(
     copy(&egress.encode(request, stream).map_err(encoding)?)
 }
 
-/// The client's protocol, as `Format` names it.
-pub(crate) fn source(doc: &Document) -> codec::Result<Format> {
-    let x = doc.required(doc.root(), "x_ck")?;
-    let protocol = doc.required(x, "original_protocol")?;
-    for (name, format) in [
-        ("chat", Format::OpenAI),
-        ("responses", Format::OpenAIResponse),
-        ("anthropic", Format::Claude),
-        ("gemini", Format::Gemini),
-    ] {
-        if doc.string_is(protocol, name)? {
-            return Ok(format);
-        }
-    }
-    Err(codec::Error::Schema)
-}
-
-/// Whether the client streams, which picks Go's stream or non-stream body rules: as its
-/// `stream` member says. A Gemini client states it only in its route, which the request
-/// handle does not carry, so it counts as streaming.
-pub(crate) fn streaming(doc: &Document) -> codec::Result<bool> {
-    match doc.member(doc.root(), "stream")? {
-        Some(node) => Ok(matches!(doc.node(node)?.value, Value::Bool(true))),
-        None => Ok(source(doc)? == Format::Gemini),
-    }
-}
-
 /// The request-side usage facts of a body sent upstream: the body, for the reasoning
 /// effort (as Codex for generation, as Responses for compact), and
 /// the model the upstream is expected to serve.
@@ -561,16 +533,4 @@ pub(crate) fn observed(body: crate::types::Body, usage: UsageSink, wire: Wire) -
             }
         }
     }))
-}
-
-/// The encoded upload as one body; the HTTP client takes ownership of it.
-pub(crate) fn copy(lease: &ScratchLease) -> Result<Vec<u8>, ExecError> {
-    let mut body = Vec::with_capacity(lease.len());
-    while body.len() < lease.len() {
-        let chunk = lease
-            .chunk(body.len())
-            .map_err(|e| encoding(codec::Error::Storage(e)))?;
-        body.extend_from_slice(chunk);
-    }
-    Ok(body)
 }

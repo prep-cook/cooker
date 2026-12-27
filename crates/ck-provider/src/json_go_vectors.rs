@@ -1,6 +1,5 @@
 //! tidwall/sjson v1.2.5 edits and gjson v1.18.0 reads recorded from Go over a cross
-//! product of documents, paths and values (tests/reference/sjson/main.go), checked
-//! against [`crate::json`].
+//! product of documents, paths and values, checked against [`crate::json`].
 
 use serde_json::Value;
 

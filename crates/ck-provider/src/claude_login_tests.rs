@@ -1,4 +1,4 @@
-//! Expected values come from Go (tests/reference/claude/main.go `login` section).
+//! Expected login values were recorded from Go.
 
 use super::*;
 use axum::response::IntoResponse;

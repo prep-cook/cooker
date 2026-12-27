@@ -205,7 +205,7 @@ fn xai_login() {
 
 #[test]
 fn devin_login() {
-    fails(&["--devin-login", "--no-browser"], "Devin authentication failed");
+    fails(&["--devin-login", "--no-browser"], "Devin sign-in canceled: no input");
 }
 
 #[test]

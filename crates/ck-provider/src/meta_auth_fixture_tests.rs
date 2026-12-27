@@ -57,11 +57,12 @@ async fn prepare_remints_and_matches_go_refresh() {
 fn needs_prepare_matches_should_prepare_request_auth() {
     // Cases from meta_executor_test.go TestMetaExecutor_RequestAuthPreparer.
     let cred = |meta: Value, attrs: &[(&str, &str)]| {
-        let mut c = Credential::from_file(
+        let mut c = crate::credentials::from_document(
             std::path::Path::new("/a"),
             std::path::Path::new("/a/meta.json"),
             meta.as_object().unwrap().clone(),
         )
+        .unwrap()
         .unwrap();
         c.provider = PROVIDER.into();
         c.attributes = attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
@@ -122,11 +123,12 @@ fn needs_prepare_matches_should_prepare_request_auth() {
 #[test]
 fn creds_resolution_matches_go() {
     // Cases from meta_executor_test.go TestMetaExecutor_MetaCredsResolution.
-    let mut c = Credential::from_file(
+    let mut c = crate::credentials::from_document(
         std::path::Path::new("/a"),
         std::path::Path::new("/a/meta.json"),
         json!({"type":"meta"}).as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap();
     c.attributes.insert("api_key".into(), "attr-key".into());
     c.attributes

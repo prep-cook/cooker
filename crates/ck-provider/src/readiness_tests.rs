@@ -4,11 +4,12 @@ use ck_config::Config;
 use std::path::Path;
 
 fn credential(metadata: serde_json::Value) -> Credential {
-    Credential::from_file(
+    crate::credentials::from_document(
         Path::new("/auth"),
         Path::new("/auth/a.json"),
         metadata.as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap()
 }
 

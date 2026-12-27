@@ -1,5 +1,5 @@
 //! Expected values come from gorilla/websocket as CLIProxyAPI dials Codex
-//! (`tests/fixtures/codex_ws_deflate_go.json`, `tests/reference/codex_ws_deflate`): its
+//! (`tests/fixtures/codex_ws_deflate_go.json`): its
 //! offer, how it treats each `Sec-WebSocket-Extensions` answer, and what it reads from raw
 //! server frames, RFC 7692's examples included.
 

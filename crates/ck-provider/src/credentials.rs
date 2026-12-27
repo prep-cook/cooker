@@ -33,10 +33,9 @@ pub use synthesize::{
 };
 mod compat;
 use compat::*;
-pub use compat::{ApiKeyEntry, api_key_config_proxy, api_key_entries, openai_compat_names, resolve_api_key_entry};
+pub use compat::{ApiKeyEntry, api_key_entries, openai_compat_names, resolve_api_key_entry};
 mod file;
-use file::*;
-pub use file::{from_file, normalize_document, normalize_metadata, parse_weight, upload_fallback};
+pub use file::{from_document, from_file, normalize_document, normalize_metadata, parse_weight, upload_fallback};
 mod oauth_meta;
 pub use oauth_meta::oauth_excluded;
 use oauth_meta::*;

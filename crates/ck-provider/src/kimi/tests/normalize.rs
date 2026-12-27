@@ -28,40 +28,44 @@ fn upstream_model_normalization_matches_go_table() {
 #[test]
 fn urls_follow_go_resolution() {
     // TestResolveKimiResponsesURL / ChatURL / ClaudeBaseURL (kimi_responses_test.go).
-    let cred = |base: &str| {
-        let mut c = Credential::from_file(
+    let cred = |provider: &str, base: &str| {
+        let mut c = crate::credentials::from_document(
             std::path::Path::new("/a"),
             std::path::Path::new("/a/k.json"),
-            serde_json::json!({"type":"kimi"}).as_object().unwrap().clone(),
+            serde_json::json!({"type":provider}).as_object().unwrap().clone(),
         )
+        .unwrap()
         .unwrap();
         if !base.is_empty() {
             c.attributes.insert("base_url".into(), base.into());
         }
         c
     };
-    assert_eq!(responses_url(&cred("")), "https://api.kimi.com/coding/v1/responses");
     assert_eq!(
-        responses_url(&cred("https://api.kimi.com/coding/")),
+        responses_url(&cred("kimi", "")),
         "https://api.kimi.com/coding/v1/responses"
     );
     assert_eq!(
-        responses_url(&cred("https://api.kimi.com/coding/v1")),
+        responses_url(&cred("kimi", "https://api.kimi.com/coding/")),
         "https://api.kimi.com/coding/v1/responses"
     );
     assert_eq!(
-        chat_url(&cred("https://api.kimi.ai/coding/v1/")),
+        responses_url(&cred("kimi", "https://api.kimi.com/coding/v1")),
+        "https://api.kimi.com/coding/v1/responses"
+    );
+    assert_eq!(
+        chat_url(&cred("kimi", "https://api.kimi.ai/coding/v1/")),
         "https://api.kimi.ai/coding/v1/chat/completions"
     );
     assert_eq!(
-        claude_base_url(&cred("https://api.kimi.ai/coding/v1")),
+        claude_base_url(&cred("kimi", "https://api.kimi.ai/coding/v1")),
         "https://api.kimi.ai/coding"
     );
-    assert_eq!(claude_base_url(&cred("")), "https://api.kimi.com/coding");
-    let mut ai = cred("");
-    ai.provider = "kimi-ai".into();
-    ai.metadata.insert("type".into(), "kimi-ai".into());
-    assert_eq!(chat_url(&ai), "https://api.kimi.ai/coding/v1/chat/completions");
+    assert_eq!(claude_base_url(&cred("kimi", "")), "https://api.kimi.com/coding");
+    assert_eq!(
+        chat_url(&cred("kimi-ai", "")),
+        "https://api.kimi.ai/coding/v1/chat/completions"
+    );
 }
 
 #[test]

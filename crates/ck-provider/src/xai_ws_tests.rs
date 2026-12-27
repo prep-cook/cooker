@@ -9,11 +9,12 @@ use serde_json::Value;
 fn credential(attrs: Value) -> Credential {
     let mut metadata = serde_json::Map::new();
     metadata.insert("type".into(), "xai".into());
-    let mut c = Credential::from_file(
+    let mut c = crate::credentials::from_document(
         std::path::Path::new("/fixture"),
         std::path::Path::new("/fixture/xai.json"),
         metadata,
     )
+    .unwrap()
     .unwrap();
     for (k, v) in attrs.as_object().unwrap() {
         c.attributes.insert(k.clone(), v.as_str().unwrap().to_owned());
@@ -53,7 +54,7 @@ fn websockets_enabled_for_config_api_key() {
 }
 
 /// `buildXAIResponsesWebsocketURL` answers, recorded from Go v8.0.35 with the inputs of `url.Parse` and
-/// `URL.String()` (tests/reference/go_url).
+/// `URL.String()`.
 #[test]
 fn ws_url_follows_go() {
     let cases: Value = serde_json::from_str(include_str!("../tests/fixtures/go_url_string.json")).unwrap();

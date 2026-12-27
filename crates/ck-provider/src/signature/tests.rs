@@ -200,8 +200,7 @@ fn replays_live_signature_calls() {
     assert!(ran["sanitize_claude_messages"] >= 30, "{ran:?}");
 }
 
-/// Every corpus signature through every target, block kind and validator option
-/// (tests/reference/record/signature_matrix_test.go.txt).
+/// Every corpus signature through every target, block kind and validator option.
 #[test]
 fn replays_go_signature_matrix() {
     use std::io::BufRead;

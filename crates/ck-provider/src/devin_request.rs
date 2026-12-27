@@ -1,5 +1,5 @@
 //! Devin request parsing (devin_executor.go `parseInteractionsPayload` and helpers):
-//! the Interactions payload (or an untranslated OpenAI `messages` body) becomes the
+//! the Interactions payload becomes the
 //! system prompt, history prompts, tools and generation settings that
 //! [`crate::devin_wire::build_chat_request`] encodes.
 //!
@@ -69,13 +69,7 @@ pub(crate) fn parse_interactions(payload: &[u8], original: &[u8]) -> Result<Pars
         system: trim_space(&root.get("system_instruction").bytes()).to_vec(),
         ..Parsed::default()
     };
-    if p.system.is_empty() {
-        p.system = trim_space(&root.get("systemInstruction").bytes()).to_vec();
-    }
-    let mut gen_cfg = root.get("generation_config");
-    if !gen_cfg.exists() {
-        gen_cfg = root.get("generationConfig");
-    }
+    let gen_cfg = root.get("generation_config");
     if gen_cfg.exists() {
         let t = gen_cfg.get("temperature");
         if t.exists() {
@@ -95,28 +89,38 @@ pub(crate) fn parse_interactions(payload: &[u8], original: &[u8]) -> Result<Pars
     if p.max_tokens <= 0 {
         p.max_tokens = DEFAULT_MAX_TOKENS;
     }
-    let session = |r: &Res<'_>| {
+    let session = |r: &Res<'_>, original: bool| {
         first_non_empty(&[
             s(&r.get("session_id")),
-            s(&r.get("sessionId")),
+            if original { s(&r.get("sessionId")) } else { Vec::new() },
             s(&r.get("conversation_id")),
             s(&r.get("previous_interaction_id")),
         ])
     };
-    p.session_id = trim_space(&session(&root)).to_vec();
+    p.session_id = trim_space(&session(&root, false)).to_vec();
     if p.session_id.is_empty() && !original.is_empty() {
-        p.session_id = trim_space(&session(&orig)).to_vec();
+        p.session_id = trim_space(&session(&orig, true)).to_vec();
     }
     p.cascade_id.clone_from(&p.session_id);
 
+    p.prompts = prompts(&root.get("input"));
+    if !original.is_empty() {
+        supplement_signatures(original, &mut p.prompts);
+        supplement_images(original, &mut p.prompts)?;
+    }
+    p.tools = tools(&root.get("tools"));
+    Ok(p)
+}
+
+fn prompts(input: &Res<'_>) -> Vec<Prompt> {
     let mut pending: Vec<Vec<u8>> = Vec::new();
-    let input = root.get("input");
+    let mut prompts: Vec<Prompt> = Vec::new();
     if input.is_array() {
         for step in input.array() {
             match lower(&step.get("type").bytes()).as_str() {
                 "user_input" => {
                     let (content, images, dropped_part) = step_content(&step);
-                    p.prompts.push(Prompt {
+                    prompts.push(Prompt {
                         message_id: message_id(),
                         source: 1,
                         content,
@@ -125,46 +129,25 @@ pub(crate) fn parse_interactions(payload: &[u8], original: &[u8]) -> Result<Pars
                         ..Prompt::default()
                     });
                 }
-                "model_output" => {
+                kind @ ("model_output" | "thought") => {
                     let text = step_text(&step);
                     let (signature, signature_type) = step_signature(&step);
-                    match p.prompts.last_mut().filter(|last| last.source == 2) {
-                        Some(last) => {
-                            join_into(&mut last.content, b"\n", &text);
-                            if !signature.is_empty() && last.signature.is_empty() {
-                                last.signature = signature;
-                                last.signature_type = signature_type;
-                            }
-                        }
-                        None => p.prompts.push(Prompt {
+                    if prompts.last().is_none_or(|last| last.source != 2) {
+                        prompts.push(Prompt {
                             message_id: message_id(),
                             source: 2,
-                            content: text,
-                            signature,
-                            signature_type,
                             ..Prompt::default()
-                        }),
+                        });
                     }
-                }
-                "thought" => {
-                    let text = step_text(&step);
-                    let (signature, signature_type) = step_signature(&step);
-                    match p.prompts.last_mut().filter(|last| last.source == 2) {
-                        Some(last) => {
-                            join_into(&mut last.thinking, b"\n\n", &text);
-                            if !signature.is_empty() && last.signature.is_empty() {
-                                last.signature = signature;
-                                last.signature_type = signature_type;
-                            }
-                        }
-                        None => p.prompts.push(Prompt {
-                            message_id: message_id(),
-                            source: 2,
-                            thinking: text,
-                            signature,
-                            signature_type,
-                            ..Prompt::default()
-                        }),
+                    let last = prompts.last_mut().expect("model prompt");
+                    if kind == "thought" {
+                        join_into(&mut last.thinking, b"\n\n", &text);
+                    } else {
+                        join_into(&mut last.content, b"\n", &text);
+                    }
+                    if !signature.is_empty() && last.signature.is_empty() {
+                        last.signature = signature;
+                        last.signature_type = signature_type;
                     }
                 }
                 "function_call" => {
@@ -174,9 +157,9 @@ pub(crate) fn parse_interactions(payload: &[u8], original: &[u8]) -> Result<Pars
                         name: s(&step.get("name")),
                         arguments: arguments(&step.get("arguments")),
                     };
-                    match p.prompts.last_mut().filter(|last| last.source == 2) {
+                    match prompts.last_mut().filter(|last| last.source == 2) {
                         Some(last) => last.tool_calls.push(call),
-                        None => p.prompts.push(Prompt {
+                        None => prompts.push(Prompt {
                             message_id: message_id(),
                             source: 2,
                             tool_calls: vec![call],
@@ -188,77 +171,13 @@ pub(crate) fn parse_interactions(payload: &[u8], original: &[u8]) -> Result<Pars
                 "function_result" => {
                     let id = first_non_empty(&[s(&step.get("call_id")), s(&step.get("id"))]);
                     let (content, images) = function_result_content(&step);
-                    p.prompts.push(tool_result(&mut pending, id, content, images));
-                }
-                _ => {}
-            }
-        }
-    } else if root.get("messages").is_array() {
-        // An untranslated OpenAI body.
-        for m in root.get("messages").array() {
-            match lower(&m.get("role").bytes()).as_str() {
-                "system" | "developer" => {
-                    if p.system.is_empty() {
-                        p.system = s(&m.get("content"));
-                    }
-                }
-                "user" => {
-                    let (content, images, dropped_part) = step_content(&m);
-                    p.prompts.push(Prompt {
-                        message_id: message_id(),
-                        source: 1,
-                        content,
-                        images,
-                        dropped_part,
-                        ..Prompt::default()
-                    });
-                }
-                "assistant" => {
-                    let content = step_text(&m);
-                    let mut tool_calls = Vec::new();
-                    let calls = m.get("tool_calls");
-                    if calls.is_array() {
-                        for tc in calls.array() {
-                            let id = first_non_empty(&[s(&tc.get("id")), s(&tc.get("call_id"))]);
-                            let mut name = s(&tc.get("function.name"));
-                            if name.is_empty() {
-                                name = s(&tc.get("name"));
-                            }
-                            let mut args = tc.get("function.arguments");
-                            if !args.exists() {
-                                args = tc.get("arguments");
-                            }
-                            tool_calls.push(ToolCall {
-                                id: id.clone(),
-                                name,
-                                arguments: arguments(&args),
-                            });
-                            pending.push(id);
-                        }
-                    }
-                    p.prompts.push(Prompt {
-                        message_id: message_id(),
-                        source: 2,
-                        content,
-                        tool_calls,
-                        ..Prompt::default()
-                    });
-                }
-                "tool" => {
-                    let id = first_non_empty(&[s(&m.get("tool_call_id")), s(&m.get("id")), s(&m.get("call_id"))]);
-                    let (content, images) = function_result_content(&m);
-                    p.prompts.push(tool_result(&mut pending, id, content, images));
+                    prompts.push(tool_result(&mut pending, id, content, images));
                 }
                 _ => {}
             }
         }
     }
-    if !original.is_empty() {
-        supplement_signatures(original, &mut p.prompts);
-        supplement_images(original, &mut p.prompts)?;
-    }
-    p.tools = tools(&root.get("tools"));
-    Ok(p)
+    prompts
 }
 
 /// `content += sep + text` when content is non-empty, else `content = text`.

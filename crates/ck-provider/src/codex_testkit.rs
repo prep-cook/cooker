@@ -1,5 +1,5 @@
 //! Test-only scripted HTTP upstream and the Go-generated Codex fixtures
-//! (`tests/fixtures/codex_go.json`, produced by `tests/reference/codex/main.go`).
+//! (`tests/fixtures/codex_go.json`).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};

@@ -131,7 +131,9 @@ impl CodexSocket {
         let metadata = json!({"type": "codex", "access_token": "oauth-token", "account_id": "acct-1"});
         let path = Path::new("/fake/codex-oauth.json");
         let mut credential =
-            Credential::from_file(Path::new("/fake"), path, metadata.as_object().unwrap().clone()).unwrap();
+            ck_provider::credentials::from_document(Path::new("/fake"), path, metadata.as_object().unwrap().clone())
+                .unwrap()
+                .unwrap();
         for (name, value) in [("base_url", self.url.as_str()), ("websockets", "true")] {
             credential.attributes.insert(name.into(), value.into());
         }
