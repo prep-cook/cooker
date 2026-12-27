@@ -18,18 +18,22 @@
 //! using the current token, and an upstream 401 triggers one refresh-and-retry (Go
 //! `tryRefreshAfterUnauthorized`). An already expired token is still `RefreshSoon`:
 //! Go sends it and recovers on 401.
-#[allow(unused_imports)]
-use crate::*;
+use crate::{
+    aistudio, antigravity, claude, codex, codex_siwc, copilot, devin, exec_session, gemini, gemini_exec,
+    gemini_interactions_exec, kimi, meta, oauth, openai_compat, pipeline, quota_signals, types, vertex, xai, xai_media,
+    xai_ws,
+};
 
 use crate::credential::{AccountId, Credential, MetadataPatch};
 use crate::exec::{ExecError, FailureScope};
 use ck_config::Config;
 use ck_quota::upstream::Windows;
 
-pub use xai_media::{JobBinding, JobKind};
+pub use xai_media::JobBinding;
+use xai_media::JobKind;
 
 /// The `alt` marker the deferred Chat route puts on a poll (X11).
-pub const DEFERRED_CHAT_POLL: &str = "chat/deferred-completion";
+pub(crate) const DEFERRED_CHAT_POLL: &str = "chat/deferred-completion";
 
 /// The upstream-socket half of one Responses WebSocket turn ([`Executors::start_turn`]).
 pub enum TurnCancel {
@@ -494,7 +498,7 @@ impl Executors {
 }
 
 /// The failure of a call no executor of `provider` serves; it fails over to another credential.
-pub fn no_executor(provider: &str) -> ExecError {
+fn no_executor(provider: &str) -> ExecError {
     ExecError::local(
         500,
         FailureScope::Credential,

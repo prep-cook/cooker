@@ -66,7 +66,7 @@ pub enum Msg {
 enum Event {
     Term(TermEvent),
     Msg(Msg),
-    /// SIGTERM (Unix; Windows has only the console's Ctrl+C).
+    /// SIGTERM.
     Quit,
     /// SIGINT (Ctrl+C itself is a key while the terminal is raw).
     Interrupted,
@@ -183,7 +183,6 @@ pub fn run<W: Write + Send + 'static>(
 ) -> io::Result<()> {
     let runtime = tokio::runtime::Handle::current();
     let mut app = app::App::new(base_url, secret, hook);
-    // Unit outside Unix, where Ctrl+C needs no handler set up in advance.
     let handlers = {
         let _context = runtime.enter();
         signals()?

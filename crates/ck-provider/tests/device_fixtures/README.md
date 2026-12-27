@@ -5,11 +5,10 @@ CLIProxyAPI at `6fecc6e`, run against a local raw HTTP/1.1 capture server.
 The Rust tests (`src/devin_tests.rs`, `src/kimi/tests/auth.rs`, `src/meta_auth_*_tests.rs`;
 `exec_devin.rs` and `exec_kimi.rs` in ck-translate) replay the same scripted upstream responses and
 compare what the Rust code sends and returns. Expected values are never derived from
-the Rust code. The generators record more scenarios than are kept: copy only the files
-that exist here.
+the Rust code.
 
 The expected upstream and captured `User-Agent` in `devin/chat-custom-headers-attrs.json` is
-`cooker`, unlike Go's. Reapply this after regenerating; OAuth recordings stay unchanged.
+`cooker`, unlike Go's.
 
 Each executor fixture records:
 

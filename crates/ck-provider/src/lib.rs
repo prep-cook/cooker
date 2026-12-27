@@ -33,10 +33,10 @@ pub mod quota_signals;
 pub mod redact;
 mod refresh_flight;
 pub mod registry;
-pub mod schema;
+pub(crate) mod schema;
 pub mod session;
 mod sign_in;
-pub mod signature;
+pub(crate) mod signature;
 pub mod system_one;
 pub mod thinking;
 pub mod types;
@@ -182,7 +182,7 @@ pub(crate) mod xai_response;
 pub(crate) mod xai_shape;
 pub(crate) mod xai_ws;
 pub mod xlate;
-pub use executors::*;
+pub use executors::{DeviceExecutors, Executors, GoogleExecutors, OpenAIExecutors};
 pub use upstream::MAX_CONTENT_CODINGS;
 
 // Test-only crate-root modules.

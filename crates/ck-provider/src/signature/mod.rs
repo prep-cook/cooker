@@ -67,29 +67,12 @@ pub enum Provider {
     Swe,
 }
 
-impl Provider {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Empty => "",
-            Self::Unknown => "unknown",
-            Self::Claude => "claude",
-            Self::Gemini => "gemini",
-            Self::GeminiBypass => "gemini_bypass",
-            Self::Gpt => "gpt",
-            Self::Kimi => "kimi",
-            Self::Grok => "grok",
-            Self::Swe => "swe",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BlockKind {
     Unknown,
     ClaudeThinking,
     GeminiModelPart,
     GeminiFunctionCall,
-    GptReasoning,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -330,15 +313,6 @@ fn normalize_compatible_signature(target: Provider, raw: &[u8]) -> String {
 
 pub(crate) fn is_recognized_gemini_signature(raw: &[u8]) -> bool {
     validate_gemini_signature(raw).is_ok()
-}
-
-/// `IsRecognizedReasoningSignature`: structurally valid for any known provider.
-pub fn is_recognized_reasoning_signature(raw: impl AsRef<[u8]>) -> bool {
-    let sig = trim_space(raw.as_ref());
-    if sig.is_empty() {
-        return false;
-    }
-    detect_provider(sig) != Provider::Unknown || is_valid_grok_encrypted_content(sig)
 }
 
 #[cfg(test)]

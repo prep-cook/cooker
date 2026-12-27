@@ -1,6 +1,6 @@
 //! The execution contract over the internal stream.
 //!
-//! Every provider module implements [`Execute`] once; the selector in `lib.rs` dispatches to
+//! Every provider module implements [`Execute`] once; the selector in `executors.rs` dispatches to
 //! it statically by `Credential::provider`. An executor encodes only a [`ValidatedRequest`]
 //! fenced for its own destination, sends it, and hands back an [`Upstream`] whose body a
 //! runtime-owned producer decodes into the attempt's response stream (`pipeline`). Executors

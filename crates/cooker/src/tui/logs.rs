@@ -244,7 +244,7 @@ impl LogsTab {
         doc.text(t("logs_help"), s::help());
         doc.text("─".repeat(self.width), Style::new());
         if let Some(err) = &self.last_err {
-            doc.text(format!("⚠ Error: {err}"), s::error());
+            doc.text(format!("{}{err}", t("error_prefix")), s::error());
         }
         if self.lines.is_empty() {
             doc.text(t("logs_waiting"), s::subtitle());

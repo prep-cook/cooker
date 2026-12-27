@@ -2,7 +2,32 @@
 
 use serde_json::{Value, json};
 
-use super::*;
+use super::{claude::cais::inspect_claude_cais_signature, *};
+
+impl Provider {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Empty => "",
+            Self::Unknown => "unknown",
+            Self::Claude => "claude",
+            Self::Gemini => "gemini",
+            Self::GeminiBypass => "gemini_bypass",
+            Self::Gpt => "gpt",
+            Self::Kimi => "kimi",
+            Self::Grok => "grok",
+            Self::Swe => "swe",
+        }
+    }
+}
+
+impl KimiSignatureMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NonStreaming => "non_streaming",
+            Self::Streaming => "streaming",
+        }
+    }
+}
 
 fn s(v: &Value) -> &str {
     v.as_str().unwrap_or_else(|| panic!("expected string: {v}"))
@@ -37,7 +62,6 @@ fn block_kind(v: &str) -> BlockKind {
         "claude_thinking" => BlockKind::ClaudeThinking,
         "gemini_model_part" => BlockKind::GeminiModelPart,
         "gemini_function_call" => BlockKind::GeminiFunctionCall,
-        "gpt_reasoning" => BlockKind::GptReasoning,
         k => panic!("{k}"),
     }
 }
@@ -74,7 +98,7 @@ fn err<T>(r: &Result<T, Error>) -> Value {
 fn replay(fn_name: &str, input: &Value) -> Option<Value> {
     Some(match fn_name {
         "detect" => json!(detect_provider(b(&input["raw"])).as_str()),
-        "decide" => decision_json(decide_compatibility(
+        "decide" if input["block_kind"] != "gpt_reasoning" => decision_json(decide_compatibility(
             provider(s(&input["target"])),
             &b(&input["raw"]),
             block_kind(s(&input["block_kind"])),
@@ -83,7 +107,6 @@ fn replay(fn_name: &str, input: &Value) -> Option<Value> {
             let r = compatible_antigravity_claude_thinking_signature(b(input));
             json!({"sig": r.clone().unwrap_or_default(), "ok": r.is_some()})
         }
-        "recognized" => json!(is_recognized_reasoning_signature(b(input))),
         "split_prefix" => {
             let raw = b(input);
             match split_provider_prefix(&raw) {
@@ -159,7 +182,7 @@ fn replay(fn_name: &str, input: &Value) -> Option<Value> {
             &b(&input["body"]),
             s(&input["path"]),
         )),
-        "gemini_replay" => json!(gemini_replay_signature_or_bypass(
+        "gemini_replay" if input["block_kind"] != "gpt_reasoning" => json!(gemini_replay_signature_or_bypass(
             b(&input["raw"]),
             block_kind(s(&input["block_kind"]))
         )),
@@ -200,7 +223,7 @@ fn replays_live_signature_calls() {
     assert!(ran["sanitize_claude_messages"] >= 30, "{ran:?}");
 }
 
-/// Every corpus signature through every target, block kind and validator option.
+/// Every corpus signature through the targets, block kinds and validators in use.
 #[test]
 fn replays_go_signature_matrix() {
     use std::io::BufRead;

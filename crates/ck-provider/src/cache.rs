@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 
 use crate::gostr::trim_space;
 use crate::json::{self as gj, Kind};
+use crate::signature::GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR;
 
 mod signatures;
 
@@ -354,7 +355,10 @@ fn normalize_item(item: &[u8]) -> Option<Vec<u8>> {
             if sig.is_empty() {
                 sig = trimmed(&r.get("thought_signature"));
             }
-            if sig.is_empty() || sig == b"skip_thought_signature_validator" || sig.len() < MIN_SIGNATURE_LEN {
+            if sig.is_empty()
+                || sig == GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.as_bytes()
+                || sig.len() < MIN_SIGNATURE_LEN
+            {
                 return None;
             }
             let mut out = br#"{"type":"thought_signature"}"#.to_vec();
@@ -397,7 +401,7 @@ fn normalize_item(item: &[u8]) -> Option<Vec<u8>> {
                 gj::set_raw(&mut out, "args", args.raw());
             }
             let sig = trimmed(&r.get("thoughtSignature"));
-            if !sig.is_empty() && sig != b"skip_thought_signature_validator" {
+            if !sig.is_empty() && sig != GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.as_bytes() {
                 gj::set_str(&mut out, "thoughtSignature", &sig);
             }
             copy_positions(&r, &mut out, false);
@@ -489,7 +493,6 @@ pub fn replay_delete_if_unchanged(model: &str, session: &str, snapshot: &ReplayS
 // Thinking signature cache (signature_cache.go)
 
 const MIN_VALID_SIGNATURE_LEN: usize = 50;
-const GEMINI_BYPASS: &str = "skip_thought_signature_validator";
 
 static SIGNATURE_CACHE_ENABLED: AtomicBool = AtomicBool::new(true);
 static SIGNATURE_BYPASS_STRICT: AtomicBool = AtomicBool::new(false);
@@ -548,7 +551,7 @@ pub fn cached_signature(model: &str, text: &[u8]) -> Vec<u8> {
     };
     match hit {
         Some(signature) => signature,
-        None if group == "gemini" => GEMINI_BYPASS.as_bytes().to_vec(),
+        None if group == "gemini" => GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.as_bytes().to_vec(),
         None => vec![],
     }
 }
@@ -556,7 +559,7 @@ pub fn cached_signature(model: &str, text: &[u8]) -> Vec<u8> {
 /// `HasValidSignature`.
 pub fn has_valid_signature(model: &str, signature: &[u8]) -> bool {
     (!signature.is_empty() && signature.len() >= MIN_VALID_SIGNATURE_LEN)
-        || (signature == GEMINI_BYPASS.as_bytes() && model_group(model) == "gemini")
+        || (signature == GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.as_bytes() && model_group(model) == "gemini")
 }
 
 #[cfg(test)]
