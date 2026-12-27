@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::credential::{Credential, MetadataPatch};
+use crate::credential::{AccountId, Credential, MetadataPatch};
 use crate::exec::{ExecError, ExecRequest, ExecResponse, ExecStream, FailureScope, Operation, ResponseBody};
 use crate::format::Format;
 use crate::json::{self as gj};
@@ -67,10 +67,10 @@ pub struct DevinExecutor {
     runtime: Mutex<HashMap<String, Runtime>>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Default)]
 struct Runtime {
-    signals: BTreeMap<String, String>,
-    observed_at: Option<std::time::SystemTime>,
+    /// The last quota report, with the account that it is of.
+    report: Option<(AccountId, Snapshot)>,
     refreshed_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -378,37 +378,38 @@ impl DevinExecutor {
                 patch.set.insert(key.into(), Value::String(value.clone()));
             }
         }
+        let account = AccountId::of(credential);
+        // What this status leaves out stays as the account last stated it.
+        let mut signals = self.quota(&account).map(|report| report.signals).unwrap_or_default();
+        for (key, value) in status.quota_signals() {
+            signals.insert(key.into(), value);
+        }
+        let observed_at = std::time::SystemTime::now();
         let mut runtime = self.runtime.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = runtime.entry(credential.id.clone()).or_default();
-        for (key, value) in status.quota_signals() {
-            entry.signals.insert(key.into(), value);
-        }
-        entry.observed_at = Some(std::time::SystemTime::now());
+        entry.report = Some((account, Snapshot { observed_at, signals }));
         entry.refreshed_at = Some(chrono::Utc::now());
         Ok(patch)
     }
 
-    /// The credential's quota observation (plan, daily and weekly remaining, resets)
-    /// from its last refresh.
-    pub fn quota(&self, credential_id: &str) -> Option<Snapshot> {
+    /// The account's quota observation (plan, daily and weekly remaining, resets) from its
+    /// last refresh.
+    pub fn quota(&self, account: &AccountId) -> Option<Snapshot> {
         let runtime = self.runtime.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let r = runtime.get(credential_id)?;
-        Some(Snapshot {
-            observed_at: r.observed_at?,
-            signals: r.signals.clone(),
-        })
+        let (sender, report) = runtime.get(&account.id)?.report.as_ref()?;
+        sender.same(account).then(|| report.clone())
     }
 
-    /// Seeds a credential's quota observation with what its sign-in read; nothing read
-    /// is no observation.
-    pub fn observe_quota(&self, credential_id: &str, signals: BTreeMap<String, String>) {
+    /// Seeds an account's quota observation with what its sign-in read; nothing read is no
+    /// observation.
+    pub fn observe_quota(&self, account: &AccountId, signals: BTreeMap<String, String>) {
         if signals.is_empty() {
             return;
         }
         let mut runtime = self.runtime.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = runtime.entry(credential_id.to_owned()).or_default();
-        entry.signals = signals;
-        entry.observed_at = Some(std::time::SystemTime::now());
+        let observed_at = std::time::SystemTime::now();
+        let report = Some((account.clone(), Snapshot { observed_at, signals }));
+        runtime.entry(account.id.clone()).or_default().report = report;
     }
 }
 

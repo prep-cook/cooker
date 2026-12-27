@@ -108,6 +108,15 @@ fn keys(entries: &str) -> anyhow::Result<Vec<ClientKey>> {
 }
 
 #[test]
+fn whether_a_key_sees_the_account_quota_is_a_boolean_beside_the_keys() {
+    let read = |value: &str| with_upstream(&format!("access: {{api-keys: [k], show-account-quota: {value}}}\n"));
+    let shown = |value| read(value).unwrap().document["access"]["show-account-quota"].as_bool();
+    assert_eq!((shown("true"), shown("false")), (Some(true), Some(false)));
+    let refused = error(read("1"));
+    assert_eq!(refused, "config.access.show-account-quota has an invalid type");
+}
+
+#[test]
 fn a_key_is_plain_text_or_a_mapping_with_what_limits_it() {
     let read = keys(
         "[' plain ', {key: bare}, {key: off, disabled: yes}, \

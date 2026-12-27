@@ -65,6 +65,8 @@ Modules: `ck-quota/src/lib.rs`, `ck-server/src/store/config_store/key_usage.rs`.
 
 A crash loses what was counted since the last save. A normal stop saves it.
 
+`GET /v1/key/usage` reads the counts and changes none. Its refused lookups are counted by address in memory, behind a mutex of their own and for at most 4096 addresses (`ck-server/src/net/key_usage.rs`).
+
 ## Dashboard sessions and passkeys
 
 Modules: `ck-server/src/management/api/session.rs`, `passkeys.rs`, `passkeys/ceremonies.rs`, `v0/passkeys.rs`; storage in `config_store/passkeys.rs`.

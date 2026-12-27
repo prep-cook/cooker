@@ -135,6 +135,8 @@ schema["fields"]["access"]["fields"]["api-keys"] = {"list": {"or": "string", "fi
     "key": "string", "disabled": "bool", "expires-at": "string",
     "limit": {"fields": {"tokens": "int", "reset": "string"}},
     "models": {"list": "string"}, "max-concurrent-requests": "int", "requests-per-minute": "int"}}}
+# cooker addition: whether GET /v1/key/usage shows what the accounts have left.
+put("access.show-account-quota", "bool")
 schema["fields"]["load-balancers"] = {"list": {"fields": {"name": "string", "targets": {"list": "string"}}}}
 schema["fields"]["responses"] = {"fields": {"native-continuation-exclude": {"list": "opaque"}, "ignore-client-store-false": "opaque"}}
 # cooker addition: Go switches only OpenAI-compatible groups off; cooker every group.

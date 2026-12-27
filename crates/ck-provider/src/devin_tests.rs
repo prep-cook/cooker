@@ -322,7 +322,7 @@ async fn refresh_matches_go_fixtures() {
         let exec = DevinExecutor::with_client(default_client());
         if let Some(before) = fx["extra"]["quota_before"].as_object() {
             exec.observe_quota(
-                &cred.id,
+                &AccountId::of(&cred),
                 before
                     .iter()
                     .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
@@ -367,10 +367,28 @@ async fn refresh_matches_go_fixtures() {
                 assert_eq!(Value::Object(after), fx["extra"]["metadata_after"], "{name}: metadata");
             }
         }
-        let signals = exec.quota(&cred.id).map(|s| s.signals).unwrap_or_default();
+        let signals = exec.quota(&AccountId::of(&cred)).map(|s| s.signals).unwrap_or_default();
         let want = fx["extra"]["quota_signals"].as_object().cloned().unwrap_or_default();
         assert_eq!(json!(signals), Value::Object(want), "{name}: quota signals");
     }
+}
+
+#[test]
+fn a_quota_report_stays_with_its_account() {
+    let account = |user: &str, token: &str| {
+        let mut credential = Credential::relay_session("devin-a.json");
+        credential.metadata = serde_json::Map::from_iter([
+            ("user_id".to_owned(), json!(user)),
+            ("api_key".to_owned(), json!(token)),
+        ]);
+        AccountId::of(&credential)
+    };
+    let exec = DevinExecutor::with_client(default_client());
+    let signals = BTreeMap::from([("plan".to_owned(), "pro".to_owned())]);
+    exec.observe_quota(&account("user-1", "fake-1"), signals.clone());
+    let renewed = exec.quota(&account("user-1", "fake-2")).unwrap();
+    assert_eq!(renewed.signals, signals);
+    assert_eq!(exec.quota(&account("user-2", "fake-3")), None);
 }
 
 #[tokio::test]

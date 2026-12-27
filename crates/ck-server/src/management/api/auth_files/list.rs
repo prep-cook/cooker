@@ -6,7 +6,7 @@ use crate::management::api::Management;
 use crate::management::api::v0::credentials::types::{
     Cooldown, Credential as Shown, IdToken, QuotaObservation, RecentRequests,
 };
-use ck_provider::credential::{Credential, Source};
+use ck_provider::credential::{AccountId, Credential, Source};
 use ck_provider::credentials;
 use ck_provider::gostr::GoStr;
 use serde::{Deserialize, Serialize};
@@ -21,10 +21,10 @@ use utoipa::ToSchema;
 /// (`observed_at`, `signals`) for providers Go observes; empty signals otherwise.
 fn quota_observation(state: &Management, c: &Credential) -> QuotaObservation {
     let snapshot = match c.provider.trim().go_lower().as_str() {
-        "codex" => state.rt.executors.codex.quota().snapshot(&c.id),
-        "claude" => state.rt.executors.claude.quota().snapshot(&c.id),
+        "codex" => state.rt.executors.codex.quota().snapshot(&AccountId::of(c)),
+        "claude" => state.rt.executors.claude.quota().snapshot(&AccountId::of(c)),
         // Devin's credential snapshot comes from its status refresh.
-        ck_provider::devin::PROVIDER => state.rt.executors.devices.devin.quota(&c.id),
+        ck_provider::devin::PROVIDER => state.rt.executors.devices.devin.quota(&AccountId::of(c)),
         _ => None,
     };
     snapshot.as_ref().map(observation).unwrap_or_default()
@@ -34,8 +34,8 @@ fn quota_observation(state: &Management, c: &Credential) -> QuotaObservation {
 /// empty for providers without observations.
 fn model_quota_observations(state: &Management, c: &Credential) -> BTreeMap<String, QuotaObservation> {
     let snapshots = match c.provider.trim().go_lower().as_str() {
-        "codex" => state.rt.executors.codex.quota().model_snapshots(&c.id),
-        "claude" => state.rt.executors.claude.quota().model_snapshots(&c.id),
+        "codex" => state.rt.executors.codex.quota().model_snapshots(&AccountId::of(c)),
+        "claude" => state.rt.executors.claude.quota().model_snapshots(&AccountId::of(c)),
         _ => return BTreeMap::new(),
     };
     snapshots

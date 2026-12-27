@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::credential::{Credential, MetadataPatch};
+use crate::credential::{AccountId, Credential, MetadataPatch};
 use crate::exec::{ExecError, ExecRequest, ExecResponse, ExecStream, FailureScope, Operation, ResponseBody};
 use crate::format::Format;
 use bytes::Bytes;
@@ -226,7 +226,8 @@ impl CodexExecutor {
             }
         };
         wire.metadata(upstream.status, &upstream.headers);
-        self.quota.observe(&view.credential.id, &model, &upstream.headers);
+        self.quota
+            .observe(&AccountId::of(view.credential), &model, &upstream.headers);
         let status = upstream.status;
         upstream.headers.remove(http::header::CONTENT_ENCODING);
         upstream.headers.remove(http::header::CONTENT_LENGTH);

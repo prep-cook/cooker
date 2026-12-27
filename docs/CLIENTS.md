@@ -394,6 +394,36 @@ An AI Studio request that the browser has already received cannot be stopped the
 
 To resume, keep `X-Ck-Stream-Id` from the response head and the last event `id`, such as `v1.e.12`. Then send `GET /v1/streams?after=v1.e.12` with the same client key and the `X-Ck-Stream-Id` header. The answer stays available for a limited time after it ends; an expired one returns `410`.
 
+## See what a key has left
+
+`GET /v1/key/usage` tells the holder of a client key where the key stands. Send the key as for any other request:
+
+```bash
+curl -sS http://127.0.0.1:8317/v1/key/usage \
+  -H 'Authorization: Bearer your-client-key'
+```
+
+```json
+{
+  "state": "ready",
+  "limit": {"tokens": 5000000, "used": 1240000, "remaining": 3760000, "reset": "month", "resets_at": "2027-01-01T00:00:00Z"},
+  "expires_at": "2027-01-26T00:00:00Z",
+  "accounts": [
+    {
+      "provider": "claude",
+      "windows": [{"seconds": 18000, "remaining_percent": 62, "resets_at": "2026-12-27T05:00:00Z"}],
+      "observed_at": "2026-12-27T02:57:00Z"
+    }
+  ]
+}
+```
+
+- `state` is `ready`, `limit_reached`, `expired` or `disabled`. A key in any of these states gets this answer with status 200. A `limit_reached` key still gets the model lists, but a new request to a model gets 429. An `expired` or `disabled` key opens nothing else.
+- `limit` is `null` for a key without a limit. `resets_at` is `null` for a limit that never resets, and `expires_at` is `null` for a key that never expires.
+- `accounts` is there only while [`access.show-account-quota`](CONFIGURATION.md#access) is on. It has one entry for each provider whose signed-in accounts reported a quota: for each window, by its length in seconds, the mean of what the accounts that can serve a request now have left, and the earliest reset. `observed_at` is the time of the oldest report used. cooker asks no provider for it, so a provider appears after an account's answer has stated its quota. API keys have no quota and do not appear.
+
+The answer comes from memory. It sends nothing upstream, costs nothing and leaves no usage record. An unknown or missing key gets 401. After ten such refusals within a minute, an address gets 429 with `Retry-After` until that minute has passed, also with a right key; an IPv6 address counts with its whole /64 network. Behind a reverse proxy, set [`server.trusted-proxies`](CONFIGURATION.md#server), or all clients count as one address. A server without client keys answers 404.
+
 ## Check it works
 
 ```bash

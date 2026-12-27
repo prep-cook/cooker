@@ -130,6 +130,7 @@ fn a_frames_error_headers_stay_out_of_the_body() {
 fn target(url: String) -> Target {
     Target {
         credential: "fixture".into(),
+        account: AccountId::of(&Credential::relay_session("fixture")),
         url,
         proxy: Proxy::parse(""),
         setting: String::new(),

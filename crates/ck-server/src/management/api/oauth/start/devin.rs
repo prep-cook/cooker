@@ -1,6 +1,7 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ck_provider::credential::{AccountId, Credential};
 use ck_provider::devin_auth::{AuthRecord, save_record};
 use ck_provider::login_store::{LoginSave, save_login};
 
@@ -84,7 +85,8 @@ async fn save_devin(state: &Arc<Management>, flow: &str, record: AuthRecord) {
         save_login(Some(&save), &[path], || save_record(&dir, &record))
     };
     // The sign-in has read the quota already; the file does not keep it.
-    let (name, signals) = (record.file_name.clone(), record.quota_signals.clone());
+    let signals = record.quota_signals.clone();
+    let signed_in = Credential::from_file(Path::new(""), Path::new(&record.file_name), record.metadata.clone());
     let outcome = save_if_pending(
         state,
         flow,
@@ -95,8 +97,9 @@ async fn save_devin(state: &Arc<Management>, flow: &str, record: AuthRecord) {
     )
     .await;
     // Before the session reports success, so a list read then shows the quota.
-    if matches!(outcome, Outcome::Saved(_)) {
-        state.rt.executors.devices.devin.observe_quota(&name, signals);
+    if let (Outcome::Saved(_), Some(credential)) = (&outcome, signed_in) {
+        let account = AccountId::of(&credential);
+        state.rt.executors.devices.devin.observe_quota(&account, signals);
     }
     settle(state, flow, outcome).await;
 }

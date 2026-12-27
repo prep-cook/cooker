@@ -336,11 +336,11 @@ async fn executor_matches_go_on_every_fixture_case() {
             (Some(Err(error)), None) => panic!("{name}: unexpected stream error {error}"),
             _ => {}
         }
-        let snapshot = executor.quota().snapshot("codex-fixture.json").expect("quota observed");
+        let account = AccountId::of(&credential(case, &mock.url));
+        let snapshot = executor.quota().snapshot(&account).expect("quota observed");
         assert_eq!(snapshot.signals["X-Codex-Primary-Used-Percent"], "42");
-        // Go observes the same headers into the model's state (`model_quotas`).
         let model = crate::thinking::parse_suffix(case["model"].as_str().unwrap()).model_name;
-        let models = executor.quota().model_snapshots("codex-fixture.json");
+        let models = executor.quota().model_snapshots(&account);
         assert_eq!(models.get(&model), Some(&snapshot), "{name}: model quota");
     }
 }

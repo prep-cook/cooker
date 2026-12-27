@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use ck_provider::codex::{Next, Successor, TurnControl};
-use ck_provider::credential::Credential;
+use ck_provider::credential::{AccountId, Credential};
 use ck_provider::exec::{CaptureSink, FailureScope, UsageSink};
 use ck_provider::exec_session::CancelTurn;
 use ck_provider::types::Body;
@@ -297,7 +297,7 @@ async fn a_turn_reports_request_facts_quota_and_capture() {
         // The create, the handshake, each frame received, the steer and its answer.
         let captured = calls.iter().filter(|c| *c == "capture other").count();
         assert_eq!(captured, received + 4, "{calls:?}");
-        let quota = executor.quota().snapshot(&exchange.credential.id);
+        let quota = executor.quota().snapshot(&AccountId::of(&exchange.credential));
         assert!(quota.is_some(), "the quota reaches the snapshots");
     }
 }

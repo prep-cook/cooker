@@ -204,6 +204,7 @@ observability:
 | Setting | What it does |
 |---|---|
 | `api-keys` | The client keys that your tools send, as `Authorization: Bearer <key>`, `x-api-key`, `x-goog-api-key` or `?key=`. Keep at least one key here: when the list is empty, any program that can reach the server can use it. Web pages are kept out: while the list is empty, the client API answers 403 to a request that a browser sent for another web site, preflights and WebSocket upgrades included, and to a `Host` that is not an IP address, `localhost` or a name in `management.allowed-hosts`. So add a name there when programs or a reverse proxy reach the server by it, and add a client key for an app that runs in a browser. Health checks are not affected. Adding or removing keys applies to the next request. A list whose keys are all disabled or expired is not empty, and the server then refuses everyone. List each key once; a repeated one is refused. An entry is the key itself, or a mapping, as below. |
+| `show-account-quota` | `false` by default. `true` adds to the answer of [`GET /v1/key/usage`](CLIENTS.md#see-what-a-key-has-left) how much of their quota the signed-in accounts have left, for each provider as a whole. Every holder of a client key can then see it. A change applies to the next request. |
 
 ### Limits of a client key
 
@@ -238,7 +239,7 @@ The count is the usage that upstream reports, charged when the request ends, in 
 
 Counts are saved a few seconds after they change, and a normal stop saves them. A crash loses what was counted since the last save.
 
-The count belongs to the entry, not to the value of the key: a new `key` or another `limit.tokens` keeps it. Another `limit.reset` starts it anew, and removing the limit or the entry drops it. An imported file keeps the count of every key it still lists with the same `limit.reset`. `GET /admin/v0/usage/client-keys` shows what each key used.
+The count belongs to the entry, not to the value of the key: a new `key` or another `limit.tokens` keeps it. Another `limit.reset` starts it anew, and removing the limit or the entry drops it. An imported file keeps the count of every key it still lists with the same `limit.reset`. `GET /admin/v0/usage/client-keys` shows what each key used. The holder of a key sees the same for that key at [`GET /v1/key/usage`](CLIENTS.md#see-what-a-key-has-left).
 
 `models` is compared with the name the client asks for, without a thinking suffix such as `(high)`. For an alias or a model router that is its own name, not the names of the models behind it. An image, video or speech request that names no model asks for the default one of its route. The models named by a request's tools and by the `fallbacks` of a Messages request count as well. Any other model gets 403 `API key may not use model X` and nothing is sent upstream. Model lists leave such models out. A Realtime session is checked when it starts and when it changes its model; reading a job or a stored response is not checked again.
 

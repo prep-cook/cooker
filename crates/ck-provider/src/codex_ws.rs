@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use crate::credential::Credential;
+use crate::credential::{AccountId, Credential};
 use crate::exec::{ExecError, FailureScope};
 use bytes::Bytes;
 use ck_config::Config;
@@ -86,6 +86,8 @@ const MAX_UPSTREAM_MESSAGE: usize = 64 * 1024 * 1024;
 #[derive(Clone)]
 pub(crate) struct Target {
     pub(crate) credential: String,
+    /// The account whose token opens the socket: the quota its events state is that one's.
+    pub(crate) account: AccountId,
     pub(crate) url: String,
     /// The proxy to dial with, parsed from `setting`.
     pub(crate) proxy: Proxy,
@@ -122,6 +124,7 @@ impl Target {
         let setting = own.map_or_else(|| global.clone(), str::to_owned);
         Self {
             credential: credential.id.clone(),
+            account: AccountId::of(credential),
             url,
             proxy: Proxy::parse(&setting),
             setting,

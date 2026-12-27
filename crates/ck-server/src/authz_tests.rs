@@ -273,6 +273,7 @@ async fn every_route_checks_authorization_or_is_marked_public() {
         ("get", "/healthz"),
         ("post", "/v1/chat/completions"),
         ("post", "/v1/alpha/search"),
+        ("get", "/v1/key/usage"),
         ("get", "/v1/ws"),
         ("get", "/v1/realtime"),
         ("post", "/v1/realtime/client_secrets"),

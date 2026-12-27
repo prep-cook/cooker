@@ -43,7 +43,7 @@ mod tool_search;
 use ck_config::gostr::GoStr;
 use std::sync::Arc;
 
-use crate::credential::{Credential, MetadataPatch};
+use crate::credential::{AccountId, Credential, MetadataPatch};
 use crate::exec::{
     CaptureEvent, CaptureSink, ExecError, ExecRequest, ExecResponse, FailureScope, Operation, ResponseBody,
     UpstreamRequest,
