@@ -140,6 +140,12 @@ impl State {
         self.generation.wrapping_sub(1 << 30)
     }
 
+    /// Whether `picked` came from [`Self::outside_selection_generation`]: no selection pick
+    /// is half that many generations old.
+    fn outside_selection(&self, picked: u32) -> bool {
+        self.generation.wrapping_sub(picked) >= 1 << 29
+    }
+
     /// Reserves the probe of `c` for `model` when its pick ends a bounded window: until
     /// the probe's result is recorded (or [`PROBE_HOLD`] passes), the window's keys keep
     /// cooling, so concurrent requests do not each go upstream. Returns the generation

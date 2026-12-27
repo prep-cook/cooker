@@ -108,7 +108,13 @@ impl State {
                 }
             }
         }
-        if !self.cooldowns.get(&key).is_some_and(|s| s.newer_than(picked)) {
+        // A success paid with credits says nothing about the quota the model ran out of.
+        let paid = self.outside_selection(picked);
+        if !self
+            .cooldowns
+            .get(&key)
+            .is_some_and(|s| s.newer_than(picked) || paid && s.quota && s.deadline > now)
+        {
             self.cooldowns.remove(&key);
         }
     }
