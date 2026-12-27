@@ -181,3 +181,46 @@ fn lookups_skip_strings_with_backslash_runs() {
         }
     }
 }
+
+/// An index far past an array's end is refused and the document stays as it was; the padding
+/// sjson writes for a near one stays.
+#[test]
+fn an_edit_pads_an_array_by_a_few_elements_at_most() {
+    for (doc, path) in [
+        (r#"{"a":[1]}"#, "a.999999999"),
+        (r#"{"a":[]}"#, "a.999999999.b"),
+        ("{}", "properties.999999999"),
+        ("", "999999999"),
+        (r#"{"a":[1]}"#, "a.1.999999999"),
+        (r#"{"a":{}}"#, "a.b.17"),
+    ] {
+        let mut out = doc.as_bytes().to_vec();
+        assert!(!set_raw(&mut out, path, "1"), "{path}");
+        assert_eq!(s(out), doc, "{path}");
+        assert!(try_set_raw(doc.as_bytes(), path, "1").is_err(), "{path}");
+    }
+    for (doc, path, want) in [
+        (r#"{"a":[1]}"#, "a.3", r#"{"a":[1,null,null,7]}"#),
+        ("{}", "a.2", r#"{"a":[null,null,7]}"#),
+    ] {
+        let mut out = doc.as_bytes().to_vec();
+        assert!(set_raw(&mut out, path, "7"), "{path}");
+        assert_eq!(s(out), want, "{path}");
+    }
+}
+
+#[test]
+fn too_deep_counts_open_containers_outside_strings() {
+    let nested = |n: usize| "[".repeat(n) + &"]".repeat(n);
+    assert!(!too_deep(nested(MAX_NESTING).as_bytes()));
+    assert!(too_deep(nested(MAX_NESTING + 1).as_bytes()));
+    let brackets = "[".repeat(MAX_NESTING + 1);
+    // Siblings, strings, escaped quotes and text that is not JSON.
+    assert!(!too_deep(format!("[{}]", ["[{}]"; 1000].join(",")).as_bytes()));
+    assert!(!too_deep(format!(r#"{{"a":"{brackets}"}}"#).as_bytes()));
+    assert!(!too_deep(format!(r#"["\"{brackets}"]"#).as_bytes()));
+    assert!(too_deep(format!(r#"["\\",{brackets}"#).as_bytes()));
+    for text in ["", "]", "\"", "\"\\", "]]]["] {
+        assert!(!too_deep(text.as_bytes()), "{text}");
+    }
+}

@@ -176,3 +176,104 @@ fn normalizes_missing_or_null_instructions() {
         assert_eq!(String::from_utf8(body).unwrap(), want);
     }
 }
+
+fn collab_headers() -> HeaderMap {
+    let mut h = HeaderMap::new();
+    h.insert("user-agent", "codex_cli_rs/0.150.0".parse().unwrap());
+    h.insert("x-openai-subagent", "collab_spawn".parse().unwrap());
+    h
+}
+
+const BOTH: Settings = Settings {
+    optimize_multi_agent_v2: true,
+    orphan_delegation: true,
+};
+
+/// Every item is rewritten where it stands, in one pass: one edit of the whole body per item
+/// would copy hundreds of gigabytes here.
+#[test]
+fn many_items_are_rewritten_in_one_pass() {
+    const N: usize = 50_000;
+    let body = |item: &str| {
+        let items = [item, ", "].concat().repeat(N - 1) + item;
+        format!(r#"{{ "input": [{items}] , "z":1}}"#)
+    };
+    let h = collab_headers();
+
+    let output =
+        r#"{"type":"function_call_output","call_id":"x","name":"create_thread","namespace":"codex_app","output":"o"}"#;
+    let message = r#"{"type":"message","role":"user","content":[{"type":"input_text","text":"Tool output from codex_app__create_thread:\no"}]}"#;
+    let got = rewrite_orphan_delegation_input(&h, body(output).as_bytes(), true).unwrap();
+    assert!(got == body(message).as_bytes());
+
+    let agent = r#"{"type":"agent_message","author":"a","content":[{"type":"encrypted_content","encrypted_content":"e"},{"type":"encrypted_content","encrypted_content":"f"}],"recipient":"r"}"#;
+    let plain = r#"{"type":"message","content":[{"type":"input_text","text":"e"},{"type":"input_text","text":"f"}],"role":"user"}"#;
+    let got = rewrite_multi_agent_v2_input(&h, body(agent).as_bytes(), &BOTH, true).unwrap();
+    assert!(got == body(plain).as_bytes());
+
+    let tool = r#"{"type":"additional_tools","tools":[{"type":"function","name":"send_message","parameters":{"properties":{"message":{"type":"string","encrypted":true}}}}]}"#;
+    let stripped = tool.replace(r#","encrypted":true"#, "");
+    let (got, eligible) = prepare_tools(&h, body(tool).as_bytes(), true, String::new);
+    assert!(eligible && got.unwrap() == body(&stripped).as_bytes());
+}
+
+/// Tools are found in `tools` first; the edits still land by position, and a namespace with
+/// two `spawn_agent` tools is renamed once.
+#[test]
+fn edits_follow_the_document_order() {
+    let body = |namespace: &str, encrypted: &str, description: &str| {
+        let tool = format!(
+            r#"{{"type":"function","name":"spawn_agent","parameters":{{"properties":{{"message":{{"type":"string"{encrypted}}}}}}},"description":"{description}"}}"#
+        );
+        let namespace = format!(r#"{{"type":"namespace","tools":[{tool},{tool}],"name":"{namespace}"}}"#);
+        format!(
+            r#"{{"input":[{{"type":"additional_tools","tools":[{namespace}]}},{{"role":"user"}}],"tools":[{namespace}]}}"#
+        )
+    };
+    let input = body("collaboration", r#","encrypted":true"#, "Spawns an agent.");
+    let listed = replace_spawn_agent_models("Spawns an agent.", "- m");
+    assert_ne!(listed, "Spawns an agent.");
+    let quoted = String::from_utf8(gj::stringify(listed.as_bytes())).unwrap();
+    let (got, renamed) = optimize_request(&collab_headers(), input.as_bytes(), &BOTH, false, || "- m".into());
+    assert!(renamed);
+    assert_eq!(
+        String::from_utf8(got.unwrap()).unwrap(),
+        body("collaboration-optimize", "", quoted.trim_matches('"'))
+    );
+}
+
+/// Only the first `spawn_agent` descriptions get the model list. Their namespace's name is read
+/// once, however many tools it holds: reading its padding once per tool would take minutes.
+#[test]
+fn many_spawn_tools_get_a_few_lists_and_one_rename() {
+    const N: usize = 20_000;
+    let tool = |description: &str| format!(r#"{{"type":"function","name":"spawn_agent","description":{description}}}"#);
+    let body = |namespace: &str, tools: &[String]| {
+        let tools = tools.join(",");
+        format!(r#"{{"tools":[{{"type":"namespace","name":"{namespace}","tools":[{tools}]}}]}}"#)
+    };
+    let plain = tool(r#""Spawns an agent.""#);
+    let listed = replace_spawn_agent_models("Spawns an agent.", "- m");
+    let listed = tool(&String::from_utf8(gj::stringify(listed.as_bytes())).unwrap());
+    let mut tools = vec![plain.clone(); N];
+    let padded = format!("{}collaboration", " ".repeat(4 << 20));
+    let input = body(&padded, &tools);
+    tools[..MAX_LISTED_SPAWN_TOOLS].fill(listed);
+    assert_ne!(tools[0], plain);
+    let (got, renamed) = optimize_request(&collab_headers(), input.as_bytes(), &BOTH, false, || "- m".into());
+    assert!(renamed);
+    assert!(got.unwrap() == body("collaboration-optimize", &tools).as_bytes());
+}
+
+/// An upstream body nested past the limit is passed on as it came.
+#[test]
+fn a_deep_response_is_not_restored() {
+    let deep = |n: usize| {
+        let (open, close) = ("[".repeat(n), "]".repeat(n));
+        format!(r#"{{"name":"collaboration-optimize","type":"namespace","x":{open}{close}}}"#)
+    };
+    let shallow = deep(2);
+    assert_ne!(restore_response(shallow.as_bytes(), true), shallow.as_bytes());
+    let deep = deep(9_000);
+    assert!(restore_response(deep.as_bytes(), true) == deep.as_bytes());
+}

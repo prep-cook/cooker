@@ -200,3 +200,28 @@ fn a_complete_line_is_not_copied_on_the_way_in() {
     drop((events, writer, store));
     std::fs::remove_dir_all(&directory).ok();
 }
+
+/// A failure event nested past the limit ends the attempt with its classified error, and is
+/// not passed on, as one that is not JSON.
+#[test]
+fn a_deep_failure_event_is_an_invalid_one() {
+    for (levels, passed) in [(100, true), (100_000, false)] {
+        let (store, directory) = store(4);
+        let writer = store.create().unwrap();
+        let backend = Backend::Codex {
+            model_level_cooling: false,
+        };
+        let mut events = Events::new(writer.allocator(), false, backend, None);
+        let event = format!(
+            "data: {{\"type\":\"response.failed\",\"response\":{{\"error\":{{\"type\":\"invalid_request_error\",\"message\":\"m\"}},\"x\":{}{}}}}}\n\n",
+            "[".repeat(levels),
+            "]".repeat(levels)
+        );
+        let error = events.push(event.as_bytes()).unwrap_err();
+        assert_eq!(error.status, 400, "{levels}: {:?}", error.body);
+        let out = String::from_utf8(drain(&mut events)).unwrap();
+        assert_eq!(out.contains("response.failed"), passed, "{levels}");
+        drop((events, writer, store));
+        std::fs::remove_dir_all(&directory).ok();
+    }
+}

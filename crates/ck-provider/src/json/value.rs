@@ -19,6 +19,8 @@ pub enum AnyValue {
 }
 
 impl AnyValue {
+    /// Recurses once per level, as writing and dropping the value do: `r` comes from text within
+    /// [`MAX_NESTING`], or the caller runs on a stack sized for it (`xlate::deep_stack`).
     pub fn from_res(r: &Res<'_>) -> Self {
         match r.kind {
             Kind::Null => Self::Null,

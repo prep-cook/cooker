@@ -17,6 +17,7 @@
 
 use ck_config::gostr::GoStr;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use ck_config::Config;
 use http::HeaderMap;
@@ -36,6 +37,10 @@ const OPTIMIZED_NAMESPACE: &str = "collaboration-optimize";
 const OPTIMIZED_NAME_PREFIX: &str = "collaboration-optimize__";
 const OPTIMIZED_DOT_PREFIX: &str = "collaboration-optimize.";
 const MESSAGE_TOOLS: [&str; 3] = ["spawn_agent", "send_message", "followup_task"];
+/// The most `spawn_agent` descriptions of one request that get the model list. Each gets all of
+/// it, so without a limit a body of small tools grows by the list once per tool; a client
+/// declares one.
+const MAX_LISTED_SPAWN_TOOLS: usize = 16;
 
 /// The embedded Codex client model catalog (Go embeds `models/codex_client_models.json`);
 /// [`crate::registry::codex_client_models`] serves it until a remote refresh replaces it.
@@ -123,14 +128,37 @@ fn text(r: &Res<'_>) -> String {
     r.str().trim().to_owned()
 }
 
-/// `changes` applied in order to a copy of `payload`; `None`, without a copy, when there
-/// are none, and when one of them fails.
-fn edit<T>(payload: &[u8], changes: &[T], mut apply: impl FnMut(&mut Vec<u8>, &T) -> bool) -> Option<Vec<u8>> {
+/// The place of a value in the payload it was read from, and what to write there.
+type Change = (Range<usize>, Vec<u8>);
+
+fn place(value: &Res<'_>) -> Range<usize> {
+    value.index..value.index + value.raw().len()
+}
+
+fn change(value: &Res<'_>, new: Vec<u8>) -> Change {
+    (place(value), new)
+}
+
+/// `payload` with every change made in one pass; `None`, without a copy, when there are none.
+/// Of changes at one place, which are equal, one is made. Others overlap only in text that is
+/// not JSON, which the ingress refuses later; the first is made.
+fn rewrite(payload: &[u8], mut changes: Vec<Change>) -> Option<Vec<u8>> {
     if changes.is_empty() {
         return None;
     }
-    let mut out = payload.to_vec();
-    changes.iter().all(|change| apply(&mut out, change)).then_some(out)
+    changes.sort_by_key(|(place, _)| place.start);
+    let mut out = Vec::with_capacity(payload.len());
+    let mut copied = 0;
+    for (place, new) in &changes {
+        if place.start < copied {
+            continue;
+        }
+        out.extend_from_slice(&payload[copied..place.start]);
+        out.extend_from_slice(new);
+        copied = place.end;
+    }
+    out.extend_from_slice(&payload[copied..]);
+    Some(out)
 }
 
 // ---------------------------------------------------------------------- orphan delegation
@@ -155,7 +183,7 @@ pub fn rewrite_orphan_delegation_input(headers: &HeaderMap, payload: &[u8], enab
         }
     }
     let mut messages = Vec::new();
-    for (index, item) in items.iter().enumerate() {
+    for item in &items {
         if *item.get("type").bytes() != *b"function_call_output" {
             continue;
         }
@@ -186,9 +214,9 @@ pub fn rewrite_orphan_delegation_input(headers: &HeaderMap, payload: &[u8], enab
         }
         let mut user = br#"{"type":"message","role":"user","content":[{"type":"input_text","text":""}]}"#.to_vec();
         gj::set_str(&mut user, "content.0.text", &message);
-        messages.push((format!("input.{index}"), user));
+        messages.push(change(item, user));
     }
-    edit(payload, &messages, |out, (path, user)| gj::set_raw(out, path, user))
+    rewrite(payload, messages)
 }
 
 // ------------------------------------------------------------------ multi-agent v2 input
@@ -209,26 +237,29 @@ pub fn rewrite_multi_agent_v2_input(
     }
     let content = rewrite_agent_message_content(payload);
     let start = content.as_deref().unwrap_or(payload);
-    // Each path with the string to set there, or `None` to delete it.
-    let mut changes: Vec<(String, Option<&str>)> = Vec::new();
-    for (index, item) in gj::get(start, "input").array().iter().enumerate() {
-        if text(&item.get("type")) == "agent_message" {
-            changes.push((format!("input.{index}.role"), Some("user")));
-            changes.push((format!("input.{index}.type"), Some("message")));
+    let strip: &[&str] = if compat {
+        &["author", "recipient", "internal_chat_message_metadata_passthrough"]
+    } else {
+        &[]
+    };
+    let mut changes = Vec::new();
+    for item in &gj::get(start, "input").array() {
+        let agent = text(&item.get("type")) == "agent_message";
+        let extra: Vec<_> = strip.iter().filter(|field| item.get(*field).exists()).collect();
+        if !agent && extra.is_empty() {
+            continue;
         }
-        if compat {
-            for field in ["author", "recipient", "internal_chat_message_metadata_passthrough"] {
-                if item.get(field).exists() {
-                    changes.push((format!("input.{index}.{field}"), None));
-                }
-            }
+        let mut message = item.raw().to_vec();
+        if agent {
+            gj::set_str(&mut message, "role", "user");
+            gj::set_str(&mut message, "type", "message");
         }
+        for field in extra {
+            gj::delete(&mut message, field);
+        }
+        changes.push(change(item, message));
     }
-    let updated = edit(start, &changes, |out, (path, value)| match value {
-        Some(value) => gj::set_str(out, path, value),
-        None => gj::delete(out, path),
-    });
-    updated.or(content)
+    rewrite(start, changes).or(content)
 }
 
 /// `rewriteCodexAgentMessageContent`: `encrypted_content` parts of `agent_message` input
@@ -239,7 +270,7 @@ fn rewrite_agent_message_content(payload: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let mut parts = Vec::new();
-    for (index, item) in input.array().iter().enumerate() {
+    for item in &input.array() {
         if text(&item.get("type")) != "agent_message" {
             continue;
         }
@@ -247,49 +278,63 @@ fn rewrite_agent_message_content(payload: &[u8]) -> Option<Vec<u8>> {
         if !content.is_array() {
             continue;
         }
-        for (part_index, part) in content.array().iter().enumerate() {
+        for part in &content.array() {
             if text(&part.get("type")) != "encrypted_content" {
                 continue;
             }
             let encrypted = part.get("encrypted_content");
             if encrypted.kind == Kind::String {
-                let path = format!("input.{index}.content.{part_index}");
-                parts.push((path, encrypted.bytes().into_owned()));
+                let mut plain = part.raw().to_vec();
+                gj::set_str(&mut plain, "type", "input_text");
+                gj::set_str(&mut plain, "text", encrypted.bytes());
+                gj::delete(&mut plain, "encrypted_content");
+                parts.push(change(part, plain));
             }
         }
     }
-    edit(payload, &parts, |out, (path, encrypted)| {
-        gj::set_str(out, &format!("{path}.type"), "input_text")
-            && gj::set_str(out, &format!("{path}.text"), encrypted)
-            && gj::delete(out, &format!("{path}.encrypted_content"))
-    })
+    rewrite(payload, parts)
 }
 
 // ------------------------------------------------------------------- collaboration tools
 
+/// A function tool and, when the namespace that holds it is `collaboration`, the place of that
+/// namespace's `name`.
+struct Tool<'a> {
+    value: Res<'a>,
+    collaboration: Option<Range<usize>>,
+}
+
 /// `codexToolPathsByNames`: function tools with these names in `tools`, nested
-/// namespaces and `input[].additional_tools`.
-fn tool_paths(payload: &[u8], names: &[&str]) -> Vec<String> {
-    fn collect(tools: &Res<'_>, path: &str, names: &[&str], out: &mut Vec<String>) {
+/// namespaces and `input[].additional_tools`. Recurses once per namespace, which the limit
+/// on a client body's nesting ([`gj::MAX_NESTING`]) bounds.
+fn tools_named<'a>(payload: &'a [u8], names: &[&str]) -> Vec<Tool<'a>> {
+    fn collect<'a>(tools: &Res<'a>, collaboration: Option<&Range<usize>>, names: &[&str], out: &mut Vec<Tool<'a>>) {
         if !tools.is_array() {
             return;
         }
-        for (index, tool) in tools.array().iter().enumerate() {
-            let tool_path = format!("{path}.{index}");
+        for tool in tools.array() {
             match text(&tool.get("type")).as_str() {
-                "function" if names.contains(&text(&tool.get("name")).as_str()) => out.push(tool_path),
-                "namespace" => collect(&tool.get("tools"), &format!("{tool_path}.tools"), names, out),
+                "function" if names.contains(&text(&tool.get("name")).as_str()) => out.push(Tool {
+                    value: tool,
+                    collaboration: collaboration.cloned(),
+                }),
+                "namespace" => {
+                    // Read once here: the name can be long, and the namespace can hold any number of tools.
+                    let name = tool.get("name");
+                    let own = (text(&name) == NAMESPACE).then(|| place(&name));
+                    collect(&tool.get("tools"), own.as_ref(), names, out);
+                }
                 _ => {}
             }
         }
     }
     let mut out = Vec::new();
-    collect(&gj::get(payload, "tools"), "tools", names, &mut out);
+    collect(&gj::get(payload, "tools"), None, names, &mut out);
     let input = gj::get(payload, "input");
     if input.is_array() {
-        for (index, item) in input.array().iter().enumerate() {
+        for item in &input.array() {
             if text(&item.get("type")) == "additional_tools" {
-                collect(&item.get("tools"), &format!("input.{index}.tools"), names, &mut out);
+                collect(&item.get("tools"), None, names, &mut out);
             }
         }
     }
@@ -321,13 +366,17 @@ pub fn has_namespace_conflict(payload: &[u8]) -> bool {
 }
 
 /// `removeCodexCollaborationMessageEncryption`.
-fn remove_message_encryption(payload: &[u8], paths: &[String]) -> Option<Vec<u8>> {
-    let encrypted: Vec<String> = paths
+fn without_message_encryption(tools: &[Tool<'_>]) -> Vec<Change> {
+    tools
         .iter()
-        .map(|path| format!("{path}.parameters.properties.message.encrypted"))
-        .filter(|path| gj::get(payload, path.as_str()).exists())
-        .collect();
-    edit(payload, &encrypted, gj::delete)
+        .map(|tool| tool.value.get("parameters.properties.message"))
+        .filter(|message| message.get("encrypted").exists())
+        .map(|message| {
+            let mut plain = message.raw().to_vec();
+            gj::delete(&mut plain, "encrypted");
+            change(&message, plain)
+        })
+        .collect()
 }
 
 /// `PrepareCodexMultiAgentV2Tools`: strips `message.encrypted` from collaboration tools
@@ -343,30 +392,27 @@ pub fn prepare_tools(
     if !multi_agent_client(headers, enabled) {
         return (None, false);
     }
-    let spawn = tool_paths(payload, &["spawn_agent"]);
-    let messages = tool_paths(payload, &MESSAGE_TOOLS);
+    let spawn = tools_named(payload, &["spawn_agent"]);
+    let messages = tools_named(payload, &MESSAGE_TOOLS);
     if spawn.is_empty() && messages.is_empty() {
         return (None, true);
     }
+    let mut changes = without_message_encryption(&messages);
     if has_namespace_conflict(payload) {
-        return (remove_message_encryption(payload, &messages), true);
+        return (rewrite(payload, changes), true);
     }
     let list = if spawn.is_empty() { String::new() } else { models() };
-    let mut descriptions = Vec::new();
-    for path in &spawn {
-        let description_path = format!("{path}.description");
-        let description = gj::get(payload, description_path.as_str());
+    for tool in spawn.iter().take(MAX_LISTED_SPAWN_TOOLS) {
+        let description = tool.value.get("description");
         if description.kind == Kind::String && !list.is_empty() {
             let current = description.str().into_owned();
             let rewritten = replace_spawn_agent_models(&current, &list);
             if rewritten != current {
-                descriptions.push((description_path, rewritten));
+                changes.push(change(&description, gj::stringify(rewritten.as_bytes())));
             }
         }
     }
-    let described = edit(payload, &descriptions, |out, (path, new)| gj::set_str(out, path, new));
-    let current = described.as_deref().unwrap_or(payload);
-    (remove_message_encryption(current, &messages).or(described), true)
+    (rewrite(payload, changes), true)
 }
 
 /// `OptimizeCodexMultiAgentV2Request`: prepares the tools (unless the Responses boundary
@@ -386,30 +432,26 @@ pub fn optimize_request(
     let content = rewrite_agent_message_content(payload);
     let current = content.as_deref().unwrap_or(payload);
     let tools = if tools_prepared {
-        remove_message_encryption(current, &tool_paths(current, &MESSAGE_TOOLS))
+        rewrite(
+            current,
+            without_message_encryption(&tools_named(current, &MESSAGE_TOOLS)),
+        )
     } else {
         prepare_tools(headers, current, settings.optimize_multi_agent_v2, models).0
     };
     let updated = tools.or(content);
     let current = updated.as_deref().unwrap_or(payload);
-    let spawn = tool_paths(current, &["spawn_agent"]);
+    let spawn = tools_named(current, &["spawn_agent"]);
     if spawn.is_empty() || has_namespace_conflict(current) {
         return (updated, false);
     }
     // optimizeCodexCollaborationNamespace
-    let namespaces: Vec<String> = spawn
-        .iter()
-        .filter_map(|path| {
-            let namespace_path = &path[..path.rfind(".tools.")?];
-            let namespace = gj::get(current, namespace_path);
-            (text(&namespace.get("type")) == "namespace" && text(&namespace.get("name")) == NAMESPACE)
-                .then(|| format!("{namespace_path}.name"))
-        })
+    let renamed = spawn
+        .into_iter()
+        .filter_map(|tool| tool.collaboration)
+        .map(|name| (name, gj::stringify(OPTIMIZED_NAMESPACE.as_bytes())))
         .collect();
-    let renamed = edit(current, &namespaces, |out, path| {
-        gj::set_str(out, path, OPTIMIZED_NAMESPACE)
-    });
-    match renamed {
+    match rewrite(current, renamed) {
         Some(renamed) => (Some(renamed), true),
         None => (updated, false),
     }
@@ -419,7 +461,7 @@ pub fn optimize_request(
 /// upstream event or body (Go decodes with `UseNumber` and re-marshals).
 pub fn restore_response(payload: &[u8], optimized: bool) -> Vec<u8> {
     use crate::json::GoValue;
-    if !optimized || payload.is_empty() || !gj::valid(payload) {
+    if !optimized || payload.is_empty() || gj::too_deep(payload) || !gj::valid(payload) {
         return payload.to_vec();
     }
     let Some(mut value) = GoValue::parse(payload) else {

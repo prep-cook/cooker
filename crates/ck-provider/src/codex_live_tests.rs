@@ -406,3 +406,17 @@ fn a_live_call_of_too_many_parts_is_refused() {
     let error = call(crate::multipart::MAX_PARTS + 1).err();
     assert!(matches!(error, Some(ShapeError::Invalid(message)) if message == want));
 }
+
+/// A session nested past the limit is refused as an invalid one instead of overflowing the
+/// stack that copies it.
+#[test]
+fn a_deep_client_secret_session_is_refused() {
+    let session = |n: usize| format!(r#"{{"type":"realtime","x":{}{}}}"#, "[".repeat(n), "]".repeat(n));
+    assert!(normalize_client_secret_session(session(crate::json::MAX_NESTING - 1).as_bytes()).is_ok());
+    for n in [crate::json::MAX_NESTING, 9_000, 1_000_000] {
+        let Err(SessionError::Invalid(message)) = normalize_client_secret_session(session(n).as_bytes()) else {
+            panic!("{n} levels were accepted");
+        };
+        assert_eq!(message, "session must be a valid JSON object");
+    }
+}

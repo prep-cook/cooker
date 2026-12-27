@@ -29,8 +29,13 @@ pub fn normalize_client_secret_session(session: &[u8]) -> Result<(Vec<u8>, Vec<u
     } else {
         session
     };
+    let invalid = || SessionError::Invalid("session must be a valid JSON object".into());
+    // The clone below recurses once per level.
+    if gj::too_deep(session) {
+        return Err(invalid());
+    }
     let Some(Ok(mut map)) = GoValue::parse_f64(session).map(GoValue::into_object) else {
-        return Err(SessionError::Invalid("session must be a valid JSON object".into()));
+        return Err(invalid());
     };
     let string = |map: &BTreeMap<String, GoValue>, key: &str| match map.get(key) {
         Some(GoValue::String(s)) => s.clone(),

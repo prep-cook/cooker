@@ -57,7 +57,11 @@ fn isspace(c: u8) -> bool {
     TABLE[c as usize] & SPACE == SPACE
 }
 
-/// Returns true if the input is valid json.
+/// Arrays and objects open at once in the deepest text [`valid`] accepts. The validator
+/// recurses once per level, so deeper text would overflow the caller's stack.
+pub const MAX_NESTING: usize = 128;
+
+/// Returns true if the input is valid json, nested at most [`MAX_NESTING`] deep.
 ///
 /// ```
 /// if !gjson::valid(json) {
@@ -68,7 +72,7 @@ fn isspace(c: u8) -> bool {
 pub fn valid(json: &str) -> bool {
     let json = json.as_bytes();
     let mut i = 0;
-    let (valid, next_i) = valid_any(json, i);
+    let (valid, next_i) = valid_any(json, i, 0);
     if !valid {
         return false;
     }
@@ -82,15 +86,17 @@ pub fn valid(json: &str) -> bool {
     true
 }
 
-fn valid_any(json: &[u8], mut i: usize) -> (bool, usize) {
+/// `open` containers hold the value.
+fn valid_any(json: &[u8], mut i: usize, open: usize) -> (bool, usize) {
     while i < json.len() {
         if isspace(json[i]) {
             i += 1;
             continue;
         }
         return match json[i] {
-            b'{' => valid_object(json, i),
-            b'[' => valid_array(json, i),
+            b'{' | b'[' if open == MAX_NESTING => (false, i),
+            b'{' => valid_object(json, i, open + 1),
+            b'[' => valid_array(json, i, open + 1),
             b'"' => valid_string(json, i),
             b't' => valid_true(json, i),
             b'f' => valid_false(json, i),
@@ -127,7 +133,7 @@ fn strip_ws(json: &[u8], mut i: usize) -> usize {
     }
 }
 
-fn valid_object(json: &[u8], mut i: usize) -> (bool, usize) {
+fn valid_object(json: &[u8], mut i: usize, open: usize) -> (bool, usize) {
     i = strip_ws(json, i + 1);
     if i == json.len() {
         return (false, i);
@@ -151,7 +157,7 @@ fn valid_object(json: &[u8], mut i: usize) -> (bool, usize) {
         if json[i] != b':' {
             return (false, i);
         }
-        let (valid, next_i) = valid_any(json, i + 1);
+        let (valid, next_i) = valid_any(json, i + 1, open);
         if !valid {
             return (false, i);
         }
@@ -173,7 +179,7 @@ fn valid_object(json: &[u8], mut i: usize) -> (bool, usize) {
     }
 }
 
-fn valid_array(json: &[u8], mut i: usize) -> (bool, usize) {
+fn valid_array(json: &[u8], mut i: usize, open: usize) -> (bool, usize) {
     i = strip_ws(json, i + 1);
     if i == json.len() {
         return (false, i);
@@ -182,7 +188,7 @@ fn valid_array(json: &[u8], mut i: usize) -> (bool, usize) {
         return (true, i + 1);
     }
     loop {
-        let (valid, next_i) = valid_any(json, i);
+        let (valid, next_i) = valid_any(json, i, open);
         if !valid {
             return (false, i);
         }
@@ -370,7 +376,7 @@ fn valid_null(json: &[u8], i: usize) -> (bool, usize) {
 
 #[cfg(test)]
 mod test {
-    use super::valid;
+    use super::{valid, MAX_NESTING};
 
     #[test]
     fn basic() {
@@ -469,6 +475,17 @@ mod test {
         assert_eq!(valid(r#"[ 123.x ]"#), false);
         assert_eq!(valid(r#"[ 123.0e"#), false);
         assert_eq!(valid(r#"[ 123.0e1f"#), false);
+    }
+
+    #[test]
+    fn nesting_is_limited() {
+        let array: fn(usize) -> String = |n| "[".repeat(n) + &"]".repeat(n);
+        let object: fn(usize) -> String = |n| r#"{"a":"#.repeat(n) + "1" + &"}".repeat(n);
+        for nested in [array, object] {
+            assert_eq!(valid(&nested(MAX_NESTING)), true);
+            assert_eq!(valid(&nested(MAX_NESTING + 1)), false);
+            assert_eq!(valid(&nested(1_000_000)), false);
+        }
     }
 }
 

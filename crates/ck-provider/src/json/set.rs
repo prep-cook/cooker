@@ -126,14 +126,28 @@ pub(super) fn atoui(p: &PathPart) -> (isize, bool) {
     )
 }
 
-/// appendRepeat: a negative count repeats nothing.
-pub(super) fn repeat(buf: &mut Vec<u8>, s: &[u8], n: isize) {
-    for _ in 0..n.max(0) {
-        buf.extend_from_slice(s);
+/// The most `null`s one edit puts before a new array element. The recorded sjson edits pad at
+/// most 5; without a limit an object key such as `999999999`, read as an index, writes 5 GB.
+const MAX_PADDING: isize = 16;
+
+/// appendRepeat: `n` nulls, none for a negative count, and an error past [`MAX_PADDING`].
+fn pad(buf: &mut Vec<u8>, null: &[u8], n: isize) -> Result<(), SetError> {
+    if n > MAX_PADDING {
+        return Err(SetError::Invalid(format!("cannot pad an array with {n} nulls")));
     }
+    for _ in 0..n {
+        buf.extend_from_slice(null);
+    }
+    Ok(())
 }
 
-pub(super) fn append_build(buf: &mut Vec<u8>, array: bool, paths: &[PathPart], raw: &[u8], stringify: bool) {
+pub(super) fn append_build(
+    buf: &mut Vec<u8>,
+    array: bool,
+    paths: &[PathPart],
+    raw: &[u8],
+    stringify: bool,
+) -> Result<(), SetError> {
     if !array {
         append_stringify(buf, &paths[0].part);
         buf.push(b':');
@@ -142,12 +156,12 @@ pub(super) fn append_build(buf: &mut Vec<u8>, array: bool, paths: &[PathPart], r
         let (n, numeric) = atoui(&paths[1]);
         if numeric || (!paths[1].force && paths[1].part == b"-1") {
             buf.push(b'[');
-            repeat(buf, b"null,", n);
-            append_build(buf, true, &paths[1..], raw, stringify);
+            pad(buf, b"null,", n)?;
+            append_build(buf, true, &paths[1..], raw, stringify)?;
             buf.push(b']');
         } else {
             buf.push(b'{');
-            append_build(buf, false, &paths[1..], raw, stringify);
+            append_build(buf, false, &paths[1..], raw, stringify)?;
             buf.push(b'}');
         }
     } else if stringify {
@@ -155,6 +169,7 @@ pub(super) fn append_build(buf: &mut Vec<u8>, array: bool, paths: &[PathPart], r
     } else {
         buf.extend_from_slice(raw);
     }
+    Ok(())
 }
 
 /// sjson's deleteTailItem: the length the prefix keeps once its last item goes, and whether
@@ -281,7 +296,7 @@ fn append_raw_paths(
             if comma {
                 buf.push(b',');
             }
-            append_build(buf, false, paths, raw, stringify);
+            append_build(buf, false, paths, raw, stringify)?;
             buf.push(b'}');
             Ok(())
         }
@@ -294,7 +309,7 @@ fn append_raw_paths(
                     if comma {
                         buf.push(b',');
                     }
-                    append_build(buf, true, paths, raw, stringify);
+                    append_build(buf, true, paths, raw, stringify)?;
                     buf.push(b']');
                     return Ok(());
                 }
@@ -312,14 +327,14 @@ fn append_raw_paths(
                 buf.extend_from_slice(&item.raw);
             }
             if items.is_empty() {
-                repeat(buf, b"null,", n);
+                pad(buf, b"null,", n)?;
             } else {
-                repeat(buf, b",null", n.wrapping_sub(items.len() as isize));
+                pad(buf, b",null", n.wrapping_sub(items.len() as isize))?;
                 if comma {
                     buf.push(b',');
                 }
             }
-            append_build(buf, true, paths, raw, stringify);
+            append_build(buf, true, paths, raw, stringify)?;
             buf.push(b']');
             Ok(())
         }
@@ -393,8 +408,8 @@ fn set_complex(jstr: &[u8], path: &[u8], raw: &[u8], stringify: bool) -> Result<
 /// Applies an edit in place. False exactly when sjson returns an error; a no-op edit (a
 /// missing delete or complex-path target) is a success, as in Go.
 fn apply(out: &mut Vec<u8>, path: &[u8], raw: &[u8], stringify: bool, del: bool) -> bool {
-    if splice::edit(out, path, raw, stringify, del) {
-        return true;
+    if let Some(applied) = splice::edit(out, path, raw, stringify, del) {
+        return applied;
     }
     match set_impl(out, path, raw, stringify, del) {
         Ok(next) => {

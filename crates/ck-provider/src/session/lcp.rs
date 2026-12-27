@@ -31,9 +31,6 @@ const TURN_VERSION: &str = "cpa-session-turn-v1";
 const LARGE_PART: usize = 16 * 1024;
 const SPARSE_BYTES: usize = 12 * 1024;
 const MAX_PARTS: usize = 256;
-// ponytail: requests nested deeper than this skip the matcher (see `Request::new`); far
-// beyond any conversation. Iterative extraction would lift the ceiling.
-const MAX_NESTING: usize = 128;
 
 // Go RE2: `\d`, `\b` and `\s` are ASCII (`\s` is `[\t\n\f\r ]`, without `\v`); `(?i)`
 // folds Unicode (the `k` of `think` also matches U+212A); `.` with `s` matches any rune,
@@ -306,44 +303,14 @@ fn environment_digest(turns: &[Turn], digest_of: impl Fn(usize) -> Fingerprint) 
 /// What a request without an explicit session brings to selection (old `Request::new`).
 /// `None` when Go skips the matcher: an anonymous caller (no caller scope) or no
 /// usable turns (empty, or system turns only). Also `None` for a body nested deeper
-/// than [`MAX_NESTING`], which Go walks on its growable stack: extraction recurses
+/// than [`json::MAX_NESTING`], which Go walks on its growable stack: extraction recurses
 /// once per level, and a native stack would overflow and abort the server.
 pub fn lcp_request(format: &str, body: &[u8], caller: &str) -> Option<Request> {
     let caller_scope = crate::session::caller_scope(caller);
-    if caller_scope.is_empty() || nests_deeper(body, MAX_NESTING) {
+    if caller_scope.is_empty() || json::too_deep(body) {
         return None;
     }
     Request::from_parts(caller_scope, prepare(&extract(format, body)))
-}
-
-/// Whether `body` has more than `limit` arrays and objects open at once (brackets
-/// inside strings do not count).
-fn nests_deeper(body: &[u8], limit: usize) -> bool {
-    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
-    for &c in body {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if c == b'\\' {
-                escaped = true;
-            } else if c == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match c {
-            b'"' => in_string = true,
-            b'{' | b'[' => {
-                depth += 1;
-                if depth > limit {
-                    return true;
-                }
-            }
-            b'}' | b']' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    false
 }
 
 #[cfg(test)]

@@ -13,25 +13,28 @@ use super::{Kind, PathPart, append_build, append_stringify, atoui, delete_tail_i
 /// into the same document fit without another reallocation.
 const SLACK: usize = 256;
 
-/// Applies the edit as `set_impl` would, in place. False when it is not one of the edits
-/// above and the caller has to rebuild the document.
-pub(super) fn edit(out: &mut Vec<u8>, path: &[u8], raw: &[u8], stringify: bool, del: bool) -> bool {
+/// Applies the edit as `set_impl` would, in place. `None` when it is not one of the edits
+/// above and the caller has to rebuild the document; `Some(false)` when sjson refuses it,
+/// which leaves the document as it was.
+pub(super) fn edit(out: &mut Vec<u8>, path: &[u8], raw: &[u8], stringify: bool, del: bool) -> Option<bool> {
     if path.is_empty() {
-        return false;
+        return None;
     }
-    let Some(paths) = split_path(path) else {
-        return false;
-    };
+    let paths = split_path(path)?;
     // The container the current part is looked up in: the document, then each value found.
     let mut container = 0..out.len();
     for (i, part) in paths.iter().enumerate() {
         if del && part.part == b"-1" && !part.force {
-            return false;
+            return None;
         }
         let res = get(&out[container.clone()], &part.gpart);
         if res.index == 0 {
             // A missing delete target is sjson's no-op.
-            return del || insert(out, container, &paths[i..], raw, stringify);
+            return if del {
+                Some(true)
+            } else {
+                insert(out, container, &paths[i..], raw, stringify)
+            };
         }
         let value = container.start + res.index..container.start + res.index + res.raw.len();
         if i + 1 < paths.len() {
@@ -49,19 +52,19 @@ pub(super) fn edit(out: &mut Vec<u8>, path: &[u8], raw: &[u8], stringify: bool, 
             }
             replace(out, value, &bytes);
         }
-        return true;
+        return Some(true);
     }
-    false
+    None
 }
 
 /// sjson's new member at the end of `container`, which must be exactly one JSON object:
 /// `set_impl` drops whitespace around the document and rebuilds anything else.
-fn insert(out: &mut Vec<u8>, container: Range<usize>, paths: &[PathPart], raw: &[u8], stringify: bool) -> bool {
+fn insert(out: &mut Vec<u8>, container: Range<usize>, paths: &[PathPart], raw: &[u8], stringify: bool) -> Option<bool> {
     let json = &out[container.clone()];
     let parsed = parse(json);
     let exact = parsed.kind == Kind::Json && parsed.raw().as_ptr() == json.as_ptr() && parsed.raw().len() == json.len();
     if atoui(&paths[0]).1 || !exact || json.first() != Some(&b'{') || json.last() != Some(&b'}') {
-        return false;
+        return None;
     }
     let comma = json[1..]
         .iter()
@@ -71,10 +74,12 @@ fn insert(out: &mut Vec<u8>, container: Range<usize>, paths: &[PathPart], raw: &
     if comma {
         member.push(b',');
     }
-    append_build(&mut member, false, paths, raw, stringify);
+    if append_build(&mut member, false, paths, raw, stringify).is_err() {
+        return Some(false);
+    }
     let close = container.end - 1;
     replace(out, close..close, &member);
-    true
+    Some(true)
 }
 
 /// sjson's delete of the value at `value`, with its key and one comma.
@@ -134,7 +139,7 @@ mod tests {
                 ] {
                     let want = set_impl(doc, path.as_bytes(), raw, stringify, del).unwrap_or_else(|_| doc.to_vec());
                     let mut got = doc.to_vec();
-                    if edit(&mut got, path.as_bytes(), raw, stringify, del) {
+                    if edit(&mut got, path.as_bytes(), raw, stringify, del) == Some(true) {
                         assert_eq!(
                             String::from_utf8_lossy(&got),
                             String::from_utf8_lossy(&want),
@@ -155,13 +160,21 @@ mod tests {
     fn edits_stay_in_the_buffer() {
         let mut doc = br#"{"r":{"effort":"high"},"m":"x"}"#.to_vec();
         let ptr = doc.as_ptr();
-        assert!(edit(&mut doc, b"r.effort", b"high", true, false));
-        assert!(edit(&mut doc, b"r.missing", b"", false, true));
+        assert_eq!(edit(&mut doc, b"r.effort", b"high", true, false), Some(true));
+        assert_eq!(edit(&mut doc, b"r.missing", b"", false, true), Some(true));
         assert_eq!(doc.as_ptr(), ptr);
-        assert!(edit(&mut doc, b"r.summary", b"auto", true, false));
+        assert_eq!(edit(&mut doc, b"r.summary", b"auto", true, false), Some(true));
         let capacity = doc.capacity();
-        assert!(edit(&mut doc, b"r.extra", b"1", false, false));
+        assert_eq!(edit(&mut doc, b"r.extra", b"1", false, false), Some(true));
         assert_eq!(doc.capacity(), capacity);
         assert_eq!(doc, br#"{"r":{"effort":"high","summary":"auto","extra":1},"m":"x"}"#);
+    }
+
+    /// A refused padding is final: rebuilding the document would only refuse it again.
+    #[test]
+    fn a_refused_padding_needs_no_rebuild() {
+        let mut doc = br#"{"r":{}}"#.to_vec();
+        assert_eq!(edit(&mut doc, b"r.x.999999999", b"1", false, false), Some(false));
+        assert_eq!(doc, br#"{"r":{}}"#);
     }
 }

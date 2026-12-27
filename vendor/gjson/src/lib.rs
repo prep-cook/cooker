@@ -18,7 +18,7 @@ use path::*;
 use std::cmp::Ordering;
 use std::fmt;
 use util::{pmatch, tostr, unescape};
-pub use valid::valid;
+pub use valid::{valid, MAX_NESTING};
 
 type InfoBits = u32;
 
