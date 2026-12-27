@@ -115,7 +115,7 @@ impl Execute for XaiExecutor {
         let shaped = std::mem::take(&mut prepared.body);
         let input_hash = mark.map(|_| Sha256::digest(gj::get(&shaped, "input").raw()));
         let shaped_key = mark.map(|_| native_responses::native_key(Sha256::new(), &prepared.base_model, &shaped));
-        let mut body = call.rules(Format::Codex, &upload, shaped);
+        let mut body = call.rules(Format::Codex, &upload, shaped)?;
         let url = self.url(xai::endpoint(&xai::chat_base_url(attempt.credential), "/responses"));
         let model = gj::get(&body, "model").str().into_owned();
         let (alternate_headers, alternate_body) = mark
@@ -200,7 +200,7 @@ impl Execute for XaiExecutor {
         let mut prepared = call.shape(&upload, Some(&self.replay), false, Format::OpenAIResponse)?;
         let body = shape::compact_body(std::mem::take(&mut prepared.body), &previous);
         call.report(&body);
-        let body = call.rules(Format::OpenAIResponse, &upload, body);
+        let body = call.rules(Format::OpenAIResponse, &upload, body)?;
         let headers = call.headers(&prepared.session_id, false, false);
         let url = self.url(xai::endpoint(
             &xai::compact_base_url(attempt.credential),
@@ -375,7 +375,7 @@ impl<'r> Call<'r> {
     }
 
     /// The configured payload rules, the last change to the body (Go `finalizePayload`).
-    pub(crate) fn rules(&self, protocol: Format, original: &[u8], body: Vec<u8>) -> Vec<u8> {
+    pub(crate) fn rules(&self, protocol: Format, original: &[u8], body: Vec<u8>) -> Result<Vec<u8>, ExecError> {
         let rules = crate::payload::Rules::of(&self.cfg);
         crate::payload::apply(
             &rules,

@@ -1,5 +1,8 @@
 //! The request body, headers and Claude metadata identities.
 
+use std::borrow::Cow;
+use std::cell::OnceCell;
+
 use super::*;
 
 /// A request body viewed the way Go's session extractors read it: gjson paths on the
@@ -8,21 +11,28 @@ pub(super) struct Body<'a> {
     pub(super) json: &'a [u8],
     pub(super) nested: bool,
     pub(super) exists: bool,
-    /// The raw values of the [`INDEXED_ROOTS`] members of a valid JSON object, borrowed from
-    /// the body: `None` while a root is absent, `Some(None)` for a duplicate key (gjson tries
-    /// each in turn, so those lookups scan). Most lookups here ask for a root the body lacks
-    /// or one after `messages`, which gjson finds only by scanning the whole object (a
-    /// coding agent's prompt is hundreds of KB). Other members are skipped without being
-    /// decoded; a body with an escaped key gets no index.
-    pub(super) roots: Option<[Option<Option<&'a [u8]>>; INDEXED_ROOTS.len()]>,
+    /// The index of a body that is a valid JSON object. Extraction asks for hundreds of
+    /// paths, most of them absent, and gjson finds that only by scanning the whole body.
+    pub(super) index: Option<Index<'a>>,
+    claude: OnceCell<(String, String, String)>,
 }
 
-/// The top-level keys session extraction looks up through [`Body`]. A root missing here
-/// only means that lookup scans the body as gjson does.
-const INDEXED_ROOTS: [&str; 52] = [
+/// The values of one object's [`INDEXED_KEYS`] members, borrowed from the body: `None` while
+/// a key is absent, `Some(None)` for a duplicate key (gjson tries each in turn, so those
+/// lookups scan). Other members are skipped. The members that are themselves asked for many
+/// keys have their own index.
+pub(super) struct Index<'a> {
+    values: [Option<Option<&'a [u8]>>; INDEXED_KEYS.len()],
+    objects: Vec<(&'static str, Index<'a>)>,
+}
+
+/// The keys session extraction looks up, at the root and one level down. A key missing
+/// here only means that lookup scans as gjson does.
+pub(super) const INDEXED_KEYS: [&str; 59] = [
     "actionID",
     "actionId",
     "action_id",
+    "agent_id",
     "cachedContent",
     "cached_content",
     "chatId",
@@ -41,6 +51,7 @@ const INDEXED_ROOTS: [&str; 52] = [
     "metadata",
     "parentActionID",
     "parentActionId",
+    "parentAgentId",
     "parentConversationID",
     "parentConversationId",
     "parentID",
@@ -54,6 +65,7 @@ const INDEXED_ROOTS: [&str; 52] = [
     "parentThreadID",
     "parentThreadId",
     "parent_action_id",
+    "parent_agent_id",
     "parent_conversation_id",
     "parent_id",
     "parent_session",
@@ -69,59 +81,124 @@ const INDEXED_ROOTS: [&str; 52] = [
     "sessionID",
     "sessionId",
     "session_id",
+    "subagent_id",
     "taskID",
     "taskId",
     "task_id",
+    "threadId",
+    "thread_id",
+    "user_id",
 ];
+
+fn key_at(key: &[u8]) -> Option<usize> {
+    INDEXED_KEYS.iter().position(|k| k.as_bytes() == key)
+}
+
+/// A path of plain keys, which the index answers as gjson does.
+fn plain_path(path: &str) -> bool {
+    path.split('.').all(|segment| {
+        !segment.is_empty()
+            && segment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
+}
+
+impl<'a> Index<'a> {
+    /// Indexes a valid JSON object and its members named in `inner`.
+    fn new(object: &'a [u8], inner: &[&'static str]) -> Self {
+        let mut values = [None; INDEXED_KEYS.len()];
+        json::object_members(object, |key, escaped, value| {
+            // gjson compares decoded keys.
+            let key = if escaped {
+                Cow::Owned(json::unescape(key))
+            } else {
+                Cow::Borrowed(key)
+            };
+            if let Some(at) = key_at(&key) {
+                values[at] = Some(if values[at].is_some() { None } else { Some(value) });
+            }
+            true
+        });
+        let objects = inner
+            .iter()
+            .filter_map(|&name| {
+                let value = values[key_at(name.as_bytes())?].flatten()?;
+                let below: &[&str] = if name == "request" {
+                    &["metadata", "extra_body"]
+                } else {
+                    &[]
+                };
+                (value.first() == Some(&b'{')).then(|| (name, Index::new(value, below)))
+            })
+            .collect();
+        Self { values, objects }
+    }
+
+    fn object(&self, name: &str) -> Option<&Index<'a>> {
+        self.objects.iter().find(|(n, _)| *n == name).map(|(_, index)| index)
+    }
+
+    /// gjson's answer for a plain path below this object, or `None` when only a scan can
+    /// give it (a key outside the table, or a duplicate).
+    fn get(&self, path: &str) -> Option<Res<'a>> {
+        let (first, rest) = path.split_once('.').map_or((path, None), |(f, r)| (f, Some(r)));
+        let value = match self.values[key_at(first.as_bytes())?] {
+            None => return Some(Res::default()),
+            Some(value) => value?,
+        };
+        let Some(rest) = rest else {
+            return Some(json::parse(value));
+        };
+        if let Some(found) = self.object(first).and_then(|inner| inner.get(rest)) {
+            return Some(found);
+        }
+        // A path reads nothing inside a string, number or literal.
+        Some(match value.first() {
+            Some(b'{' | b'[') => json::get(value, rest),
+            _ => Res::default(),
+        })
+    }
+}
 
 impl<'a> Body<'a> {
     pub(super) fn new(payload: &'a [u8]) -> Self {
         let object = payload.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
-        let roots = (object && json::valid(payload)).then(|| {
-            let mut roots = [None; INDEXED_ROOTS.len()];
-            let mut escaped = false;
-            json::object_members(payload, |key, esc, value| {
-                escaped |= esc;
-                if let Some(at) = INDEXED_ROOTS.iter().position(|r| r.as_bytes() == key) {
-                    roots[at] = Some(if roots[at].is_some() { None } else { Some(value) });
-                }
-                !escaped
-            });
-            (!escaped).then_some(roots)
-        });
+        let index =
+            (object && json::valid(payload)).then(|| Index::new(payload, &["metadata", "extra_body", "request"]));
         let mut body = Self {
             json: payload,
             nested: false,
             exists: false,
-            roots: roots.flatten(),
+            index,
+            claude: OnceCell::new(),
         };
         if !payload.is_empty() {
-            body.nested = body.get("request").exists() && !body.get("contents").exists();
+            // Only an object is an envelope: gjson would look for members inside a string.
+            body.nested = body.get("request").is_object() && !body.get("contents").exists();
             body.exists = json::parse(payload).exists();
         }
         body
     }
 
     pub(super) fn get(&self, path: &str) -> Res<'a> {
-        let plain = |segment: &str| {
-            !segment.is_empty()
-                && segment
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        };
-        let (first, rest) = path.split_once('.').map_or((path, None), |(f, r)| (f, Some(r)));
-        if let Some(roots) = &self.roots
-            && path.split('.').all(plain)
-            && let Some(at) = INDEXED_ROOTS.iter().position(|r| *r == first)
+        if plain_path(path)
+            && let Some(found) = self.index.as_ref().and_then(|index| index.get(path))
         {
-            match (roots[at], rest) {
-                (None, _) => return Res::default(),
-                (Some(Some(value)), None) => return json::parse(value),
-                (Some(Some(value)), Some(rest)) if value.first() == Some(&b'{') => return json::get(value, rest),
-                _ => {}
-            }
+            return found;
         }
         json::get(self.json, path)
+    }
+
+    /// The value at `path` below `request`.
+    fn in_request(&self, path: &str) -> Res<'a> {
+        let request = self.index.as_ref().and_then(|index| index.object("request"));
+        if plain_path(path)
+            && let Some(found) = request.and_then(|index| index.get(path))
+        {
+            return found;
+        }
+        self.get("request").get(path)
     }
 
     /// The normalized root value at `path` (gjson `root.Get(path).String()`).
@@ -137,7 +214,7 @@ impl<'a> Body<'a> {
         if !self.nested {
             return String::new();
         }
-        normalize_explicit_id(&self.get("request").get(path).str())
+        normalize_explicit_id(&self.in_request(path).str())
     }
 
     /// The first path with a value, checking root then `request` for each path.
@@ -184,49 +261,55 @@ pub(super) fn first_header(headers: &HeaderMap, names: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-/// Go `ClaudeMetadataIdentities`: session, parent and agent from Claude `user_id`
-/// metadata (JSON or the legacy `..._session_<id>` suffix).
-pub fn claude_metadata_identities(payload: &[u8]) -> (String, String, String) {
-    if payload.is_empty() {
-        return Default::default();
+impl Body<'_> {
+    /// Go `ClaudeMetadataIdentities`: session, parent and agent from Claude `user_id`
+    /// metadata (JSON or the legacy `..._session_<id>` suffix).
+    pub(super) fn claude_identities(&self) -> &(String, String, String) {
+        self.claude.get_or_init(|| self.read_claude_identities())
     }
-    let mut user_id = json::get(payload, "metadata.user_id").str().trim().to_owned();
-    if user_id.is_empty() && json::get(payload, "request").exists() && !json::get(payload, "contents").exists() {
-        user_id = json::get(payload, "request.metadata.user_id").str().trim().to_owned();
-    }
-    if user_id.is_empty() {
-        return Default::default();
-    }
-    let first = |source: &[u8], paths: &[&str]| {
-        paths
-            .iter()
-            .map(|p| normalize_explicit_id(&json::get(source, p).str()))
-            .find(|v| !v.is_empty())
-            .unwrap_or_default()
-    };
-    if user_id.starts_with('{') {
-        let parsed = user_id.as_bytes();
-        return (
-            first(parsed, &["session_id"]),
-            first(parsed, &["parent_session_id", "parent_agent_id", "parent_id"]),
-            first(parsed, &["agent_id", "subagent_id"]),
-        );
-    }
-    if let Some(session) = legacy_claude_session(&user_id) {
-        return (
-            normalize_explicit_id(session),
-            first(
-                payload,
-                &[
+
+    fn read_claude_identities(&self) -> (String, String, String) {
+        let mut user_id = self.get("metadata.user_id").str().trim().to_owned();
+        if user_id.is_empty() && self.nested {
+            user_id = self.in_request("metadata.user_id").str().trim().to_owned();
+        }
+        if user_id.is_empty() {
+            return Default::default();
+        }
+        if user_id.starts_with('{') {
+            let first = |paths: &[&str]| {
+                paths
+                    .iter()
+                    .map(|p| normalize_explicit_id(&json::get(user_id.as_bytes(), p).str()))
+                    .find(|v| !v.is_empty())
+                    .unwrap_or_default()
+            };
+            return (
+                first(&["session_id"]),
+                first(&["parent_session_id", "parent_agent_id", "parent_id"]),
+                first(&["agent_id", "subagent_id"]),
+            );
+        }
+        if let Some(session) = legacy_claude_session(&user_id) {
+            let first = |paths: &[&str]| {
+                paths
+                    .iter()
+                    .map(|p| normalize_explicit_id(&self.get(p).str()))
+                    .find(|v| !v.is_empty())
+                    .unwrap_or_default()
+            };
+            return (
+                normalize_explicit_id(session),
+                first(&[
                     "metadata.parent_agent_id",
                     "metadata.parent_session_id",
                     "metadata.parent_id",
-                ],
-            ),
-            first(payload, &["metadata.agent_id", "metadata.subagent_id"]),
-        );
+                ]),
+                first(&["metadata.agent_id", "metadata.subagent_id"]),
+            );
+        }
+        Default::default()
     }
-    Default::default()
 }
 
 /// Go `_session_([a-f0-9-]+)$`: the leftmost marker whose remainder is all session

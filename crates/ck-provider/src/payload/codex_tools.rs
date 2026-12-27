@@ -71,6 +71,11 @@ fn codex_integer_fields(tool: &str) -> &'static [&'static str] {
     }
 }
 
+/// Far past any namespace in the table above. Every nested tool's name is built from its
+/// namespace's, so a longer one is left alone rather than copied once per tool. Leading space does not count:
+/// the lookup trims it.
+const MAX_NAMESPACE: usize = 256;
+
 /// Go `NormalizeCodexToolIntegerTypes`: for Codex clients, `number` (also inside a type
 /// list) becomes `integer` on known Codex tool parameters, in OpenAI, Claude
 /// `input_schema`, Gemini `function_declarations` and namespace tools, top-level and in
@@ -86,51 +91,33 @@ pub fn normalize_codex_tool_integer_types(body: &[u8], headers: &HeaderMap) -> V
     {
         body = next;
     }
-    let input = json::get(&body, "input").into_owned();
-    if input.is_array() {
-        for (index, item) in input.array().iter().enumerate() {
-            if *item.get("type").str() != *"additional_tools" {
-                continue;
-            }
-            if let Some(updated) = normalize_tool_array(&item.get("tools"), "")
-                && let Ok(next) = json::try_set_raw(&body, &format!("input.{index}.tools"), updated)
-            {
-                body = next;
-            }
+    let input = json::get(&body, "input");
+    let updated = rewrite_elements(&input, |item| {
+        if *item.get("type").str() != *"additional_tools" {
+            return None;
         }
+        let tools = normalize_tool_array(&item.get("tools"), "")?;
+        json::try_set_raw(item.raw(), "tools", tools).ok()
+    });
+    if let Some(updated) = updated
+        && let Ok(next) = json::try_set_raw(&body, "input", updated)
+    {
+        body = next;
     }
     body
 }
 
 /// Rewrites changed elements of a tool array, copying the bytes between them verbatim.
 fn normalize_tool_array(tools: &Res<'_>, namespace: &str) -> Option<Vec<u8>> {
-    if !tools.is_array() {
-        return None;
-    }
-    let raw = tools.raw();
-    let mut out: Option<Vec<u8>> = None;
-    let mut offset = 0;
-    for tool in tools.array() {
-        let Some(updated) = normalize_tool(&tool, namespace) else {
-            continue;
-        };
-        let start = tool.index.saturating_sub(tools.index);
-        let buf = out.get_or_insert_with(|| Vec::with_capacity(raw.len()));
-        buf.extend_from_slice(&raw[offset..start]);
-        buf.extend_from_slice(&updated);
-        offset = start + tool.raw().len();
-    }
-    let mut out = out?;
-    out.extend_from_slice(&raw[offset..]);
-    Some(out)
+    rewrite_elements(tools, |tool| normalize_tool(tool, namespace))
 }
 
 fn normalize_tool(tool: &Res<'_>, namespace: &str) -> Option<Vec<u8>> {
     let mut raw = tool.raw().to_vec();
     if *tool.get("type").str() == *"namespace" {
         // One namespace level; its name qualifies the nested tools.
-        let name = tool.get("name").str().into_owned();
-        if !namespace.is_empty() || name.is_empty() {
+        let name = tool.get("name").str().trim_start().to_owned();
+        if !namespace.is_empty() || name.is_empty() || name.len() > MAX_NAMESPACE {
             return None;
         }
         let updated = normalize_tool_array(&tool.get("tools"), &name)?;
@@ -185,7 +172,7 @@ fn normalize_tool(tool: &Res<'_>, namespace: &str) -> Option<Vec<u8>> {
         if kind.kind == Kind::String && *kind.str() == *"number" {
             changed |= json::set_str(&mut updated, &path, "integer");
         } else if kind.is_array() {
-            let mut types: Vec<String> = Vec::new();
+            let (mut types, mut seen) = (Vec::new(), HashSet::new());
             let mut has_number = false;
             for item in kind.array() {
                 let mut t = item.str().into_owned();
@@ -193,7 +180,7 @@ fn normalize_tool(tool: &Res<'_>, namespace: &str) -> Option<Vec<u8>> {
                     has_number = true;
                     t = "integer".into();
                 }
-                if !types.contains(&t) {
+                if seen.insert(t.clone()) {
                     types.push(t);
                 }
             }

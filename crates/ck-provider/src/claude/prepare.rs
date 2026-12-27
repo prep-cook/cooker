@@ -388,7 +388,7 @@ impl<'a> Ctx<'a> {
             },
             body.into_bytes(),
             &["diagnostics"],
-        );
+        )?;
         body = text(edited);
         if touched.contains("diagnostics") {
             *diagnostics = session::Continuity::default();

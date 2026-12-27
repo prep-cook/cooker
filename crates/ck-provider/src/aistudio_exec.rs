@@ -222,7 +222,7 @@ fn shape(
             body = payload::delete(body, path);
         }
     }
-    Ok(call.rules("", baseline.as_deref().unwrap_or_default(), body))
+    call.rules("", baseline.as_deref().unwrap_or_default(), body)
 }
 
 /// The client's protocol, as `Format` names it.

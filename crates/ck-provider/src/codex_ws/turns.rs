@@ -190,7 +190,7 @@ impl SteerRules {
         }
     }
 
-    fn apply(&self, frame: &[u8]) -> String {
+    fn apply(&self, frame: &[u8]) -> Result<String, ExecError> {
         let mut payload = String::from_utf8_lossy(frame).into_owned();
         if self.siwc {
             let stripped = crate::thinking::strip_configuration_update_items(payload.as_bytes());
@@ -415,7 +415,7 @@ impl TurnControl {
     /// in with ChatGPT credential drops its `configuration_update` items, then the payload
     /// rules apply. The server does not forward steering yet.
     pub async fn steer(&self, frame: &[u8]) -> Result<(), ExecError> {
-        let payload = self.line.steer.apply(frame);
+        let payload = self.line.steer.apply(frame)?;
         self.line.steered.store(true, Ordering::Release);
         self.line.wire.ws_frame(&self.line.conn.target.url, payload.as_bytes());
         self.written(self.line.conn.send(payload).await)

@@ -32,15 +32,16 @@ pub struct Session {
 /// `caller` is the matched client key; it scopes the derived identity.
 pub fn resolve(format: Format, headers: &HeaderMap, body: &[u8], execution: Option<&str>, caller: &str) -> Session {
     let scope = identity::caller_scope(caller);
-    let derived = identity::derived_id(format, headers, body, execution, &scope);
+    let request = identity::Body::new(body);
+    let derived = identity::derived_from(format, headers, &request, execution, &scope);
     let meta = Meta {
         execution_session: execution,
         derived: derived.as_deref(),
     };
-    let (mut primary, mut parent, fork, mut source) = identity::explicit_session(headers, body, &meta);
+    let (mut primary, mut parent, fork, mut source) = identity::explicit_session(headers, &request, &meta);
     let explicit = !primary.is_empty();
     if !explicit {
-        (primary, parent) = identity::session_ids(headers, body, &meta);
+        (primary, parent) = identity::fallback_session_ids(body, &meta);
         source = match primary.as_str() {
             "" => "",
             id if id.starts_with("derived:") => "derived",

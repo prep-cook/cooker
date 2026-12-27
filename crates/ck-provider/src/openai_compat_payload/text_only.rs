@@ -95,6 +95,20 @@ fn flatten_tool_content(content: &Res<'_>) -> Vec<u8> {
     content.raw().to_vec()
 }
 
+/// Appends the omission mark to a tool message that lacks it.
+fn mark_omitted(message: &mut Vec<u8>) {
+    let previous = gj::get(message, "content").bytes().into_owned();
+    if contains(&previous, IMAGE_OMITTED.as_bytes()) {
+        return;
+    }
+    let next = if previous.is_empty() {
+        IMAGE_OMITTED.as_bytes().to_vec()
+    } else {
+        [&previous[..], b"\n\n", IMAGE_OMITTED.as_bytes()].concat()
+    };
+    gj::set_str(message, "content", next);
+}
+
 /// `NormalizeOpenAIToolResultsTextOnly`.
 pub(crate) fn normalize_tool_results_text_only(mut payload: Vec<u8>) -> Vec<u8> {
     let messages = gj::get(&payload, "messages");
@@ -107,6 +121,9 @@ pub(crate) fn normalize_tool_results_text_only(mut payload: Vec<u8>) -> Vec<u8> 
     }
     let mut out: Vec<Vec<u8>> = Vec::with_capacity(list.len());
     let mut replaced = false;
+    // The last message of `out` is a tool message not yet checked for the mark. Once is
+    // enough: reading it again for every relay message costs its size each time.
+    let mut unchecked = false;
     for msg in &list {
         let mut raw = msg.raw().to_vec();
         match &*msg.get("role").bytes() {
@@ -121,6 +138,7 @@ pub(crate) fn normalize_tool_results_text_only(mut payload: Vec<u8>) -> Vec<u8> 
                     replaced = true;
                 }
                 out.push(raw);
+                unchecked = true;
             }
             b"user" => {
                 let content = msg.get("content");
@@ -145,18 +163,10 @@ pub(crate) fn normalize_tool_results_text_only(mut payload: Vec<u8>) -> Vec<u8> 
                     if notice && images {
                         // Go walks back from the last message but stops at the first one.
                         if !replaced
+                            && std::mem::take(&mut unchecked)
                             && let Some(last) = out.last_mut()
-                            && *gj::get(last, "role").bytes() == *b"tool"
                         {
-                            let previous = gj::get(last, "content").bytes().into_owned();
-                            if !contains(&previous, IMAGE_OMITTED.as_bytes()) {
-                                let next = if previous.is_empty() {
-                                    IMAGE_OMITTED.as_bytes().to_vec()
-                                } else {
-                                    [&previous[..], b"\n\n", IMAGE_OMITTED.as_bytes()].concat()
-                                };
-                                gj::set_str(last, "content", next);
-                            }
+                            mark_omitted(last);
                         }
                         replaced = false;
                         if remaining.is_empty() {
@@ -166,13 +176,35 @@ pub(crate) fn normalize_tool_results_text_only(mut payload: Vec<u8>) -> Vec<u8> 
                     }
                 }
                 out.push(raw);
+                unchecked = false;
             }
             _ => {
                 replaced = false;
+                unchecked = false;
                 out.push(raw);
             }
         }
     }
     gj::set_raw(&mut payload, "messages", gj::join(&out));
     payload
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_relay_messages_mark_a_large_tool_message_once() {
+        let text = "x".repeat(4 << 20);
+        let relay = format!(
+            r#"{{"role":"user","content":[{{"type":"text","text":"{RELAY_NOTICE}"}},{{"type":"image_url","image_url":{{"url":"u"}}}}]}}"#
+        );
+        let body = format!(
+            r#"{{"messages":[{{"role":"tool","content":"{text}"}},{}]}}"#,
+            vec![relay; 20_000].join(",")
+        );
+        let out = normalize_tool_results_text_only(body.into_bytes());
+        let want = format!(r#"{{"messages":[{{"role":"tool","content":"{text}\n\n{IMAGE_OMITTED}"}}]}}"#);
+        assert!(out == want.as_bytes(), "the mark once, the relay messages gone");
+    }
 }

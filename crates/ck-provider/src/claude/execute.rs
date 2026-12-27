@@ -142,7 +142,7 @@ pub(super) fn payload_max_tokens(rules: &crate::payload::Rules, model: &str, hea
         headers: Some(headers),
         ..Default::default()
     };
-    let body = crate::payload::apply(rules, &request, b"{}".to_vec());
+    let body = crate::payload::apply(rules, &request, b"{}".to_vec()).ok()?;
     serde_json::from_slice::<serde_json::Value>(&body).ok()?["max_tokens"]
         .as_u64()
         .filter(|n| *n > 0)

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use ck_config::Config;
+use ck_provider::exec::FailureScope;
 use ck_provider::{headers, payload};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
@@ -75,7 +76,7 @@ fn payload_rules_match_go() {
             request_path: s("request_path"),
             headers: Some(&headers),
         };
-        let (out, touched) = payload::apply_tracked(&rules, &req, s("payload").as_bytes().to_vec(), &tracked);
+        let (out, touched) = payload::apply_tracked(&rules, &req, s("payload").as_bytes().to_vec(), &tracked).unwrap();
         let touched: Vec<String> = touched.into_iter().collect();
         if REFUSED.contains(&name) {
             // The rule is ignored, whatever Go did.
@@ -141,7 +142,7 @@ fn model_candidates_dedup_on_go_lowercase() {
             request_path: "/v1/chat/completions",
             headers: None,
         };
-        String::from_utf8(payload::apply(&rules, &req, b"{}".to_vec())).unwrap()
+        String::from_utf8(payload::apply(&rules, &req, b"{}".to_vec()).unwrap()).unwrap()
     };
     assert_eq!(run("σ", "ς"), r#"{"hit":true}"#, "σ and ς are distinct candidates");
     assert_eq!(run("İ", "i"), "{}", "i collapses into İ");
@@ -207,7 +208,7 @@ fn wildcard_rules_scale_linearly() {
         (0..3)
             .map(|_| {
                 let start = std::time::Instant::now();
-                let out = payload::apply(&rules, &req, body.clone().into_bytes());
+                let out = payload::apply(&rules, &req, body.clone().into_bytes()).unwrap();
                 assert!(
                     out.starts_with(
                         br#"{"items":["replaced",{"k":2,"n":4},{"k":3,"n":3,"x":9,"y":{"a":1}},"replaced""#
@@ -228,4 +229,85 @@ fn wildcard_rules_scale_linearly() {
         ratio < 64.0,
         "16x the elements took {ratio:.0}x the time ({small:?} to {large:?})"
     );
+}
+
+/// A nested query default over a long history reads each shared array of the original once.
+#[test]
+fn nested_defaults_fill_every_match_of_a_long_history() {
+    let cfg = Config::parse(
+        r#"
+requests:
+  payload:
+    default:
+      - models: [{name: "m"}]
+        params: {'messages.#(role=="user")#.content.#(type=="text")#.seen': true}
+"#,
+    )
+    .unwrap();
+    let body = |text: &str, image: &str| {
+        let message = format!(r#"{{"role":"user","content":[{text},{image}]}}"#);
+        format!(r#"{{"messages":[{}]}}"#, vec![message; 20_000].join(","))
+    };
+    let image = r#"{"type":"image"}"#;
+    let sent = body(r#"{"type":"text"}"#, image);
+    let req = payload::Request {
+        model: "m",
+        original: sent.as_bytes(),
+        ..Default::default()
+    };
+    let out = payload::apply(&payload::Rules::of(&cfg), &req, sent.clone().into_bytes()).unwrap();
+    let want = body(r#"{"type":"text","seen":true}"#, image);
+    assert!(out == want.as_bytes(), "every text part gains the default");
+}
+
+/// A default is written once per element the client sends. Both sections count together:
+/// each rule alone stays under the limit, the two pass it.
+#[test]
+fn defaults_past_the_limit_refuse_the_request() {
+    let value = "v".repeat(1 << 20);
+    let rules = |sections: &[&str]| {
+        let sections: String = sections
+            .iter()
+            .map(|section| {
+                let params = format!(r#"{{'input.#(k==1)#.{section}': '"{value}"'}}"#);
+                format!("    {section}:\n      - models: [{{name: m}}]\n        params: {params}\n")
+            })
+            .collect();
+        payload::Rules::of(&Config::parse(&format!("requests:\n  payload:\n{sections}")).unwrap())
+    };
+    let run = |sections: &[&str], items: usize| {
+        let sent = format!(r#"{{"input":[{}]}}"#, vec![r#"{"k":1}"#; items].join(","));
+        let req = payload::Request {
+            model: "m",
+            original: sent.as_bytes(),
+            ..Default::default()
+        };
+        payload::apply(&rules(sections), &req, sent.clone().into_bytes())
+    };
+    assert!(run(&["default"], 40).unwrap().len() > 40 << 20);
+    assert!(run(&["default-raw"], 40).unwrap().len() > 40 << 20);
+    for refused in [run(&["default", "default-raw"], 40), run(&["default-raw"], 100_000)] {
+        let error = refused.unwrap_err();
+        assert_eq!((error.status, error.scope), (400, FailureScope::Request));
+    }
+}
+
+/// The tool is removed from the input's own tool lists too, however many there are.
+#[test]
+fn disabled_image_generation_leaves_every_additional_tools_item() {
+    let cfg = Config::parse("multimedia:\n  disable-image-generation: true\n").unwrap();
+    let body = |tools: &str| {
+        let item = format!(r#"{{"type":"additional_tools","tools":[{tools}]}}"#);
+        let other = r#"{"type":"message","tools":[{"type":"image_generation"}]}"#;
+        format!(r#"{{"input":[{}, {other}]}}"#, vec![item; 10_000].join(", "))
+    };
+    let sent = body(r#"{"type":"image_generation"},{"type":"function","name":"f"}"#);
+    let out = payload::apply(
+        &payload::Rules::of(&cfg),
+        &payload::Request::default(),
+        sent.into_bytes(),
+    )
+    .unwrap();
+    let want = body(r#"{"type":"function","name":"f"}"#);
+    assert!(out == want.as_bytes(), "only the additional_tools lists change");
 }

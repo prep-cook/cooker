@@ -232,7 +232,7 @@ impl<'a> Input<'a> {
 impl<'a> Ctx<'a> {
     /// The payload rules on a finished count_tokens body (868e137), against the client's
     /// original request translated as the working one ([`translate::count_original`]).
-    fn count_rules(&self, req: &Input<'_>, body: String, original: &[u8]) -> String {
+    fn count_rules(&self, req: &Input<'_>, body: String, original: &[u8]) -> Result<String, ExecError> {
         let edited = crate::payload::apply(
             &self.payload_rules,
             &crate::payload::Request {
@@ -247,8 +247,8 @@ impl<'a> Ctx<'a> {
                 headers: Some(req.headers),
             },
             body.into_bytes(),
-        );
-        text(edited)
+        )?;
+        Ok(text(edited))
     }
 
     fn count_fields(&self, mut body: String) -> String {
@@ -296,7 +296,7 @@ impl<'a> Ctx<'a> {
             body = alias::remap(&body, secret).0;
         }
         body = self.count_fields(body);
-        body = cloak::strip_prompt_cache_options(self.count_rules(req, body, baseline));
+        body = cloak::strip_prompt_cache_options(self.count_rules(req, body, baseline)?);
         Ok((body::prepare_content(body, self.first_party, translated, false), cloak))
     }
 

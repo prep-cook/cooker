@@ -53,7 +53,7 @@ impl MediaCall<'_> {
 
     /// The configured payload rules, the last change to the body (Go's media finalizer: protocol
     /// `openai`, the encoded upload as the baseline).
-    pub(super) fn rules(&self, from: &str, upload: Vec<u8>) -> Vec<u8> {
+    pub(super) fn rules(&self, from: &str, upload: Vec<u8>) -> Result<Vec<u8>, ExecError> {
         let model = parse_suffix(self.attempt.model).model_name;
         let original = upload.clone();
         let requested = media_exec::requested_model(self.request.validated().view().document).unwrap_or_default();

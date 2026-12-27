@@ -225,7 +225,7 @@ fn upload(
     let baseline = call.baseline("", &encoded);
     let mut body = call.thinking("gemini", encoded)?;
     body = crate::gemini_payload::sanitize_interactions_input_ids(body);
-    Ok((call.rules("", baseline.as_deref().unwrap_or_default(), body), tools))
+    Ok((call.rules("", baseline.as_deref().unwrap_or_default(), body)?, tools))
 }
 
 /// `applyGeminiInteractionsRevisionHeader`: the credential's `Api-Revision`, else the

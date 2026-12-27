@@ -119,7 +119,7 @@ impl XaiExecutor {
                 call,
                 wreq::Method::POST,
                 "/tts",
-                Some(call.rules(SPEECH_SOURCE, upload)),
+                Some(call.rules(SPEECH_SOURCE, upload)?),
                 true,
             )
             .await?;

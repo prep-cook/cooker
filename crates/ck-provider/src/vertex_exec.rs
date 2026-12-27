@@ -201,14 +201,14 @@ impl VertexExecutor {
         };
         let upload = copy(&egress.encode(&request.validated(), streams.request).map_err(encoding)?)?;
         let (body, method) = match (count, stream) {
-            (true, _) => (count_body(&call, upload), Method::CountTokens),
+            (true, _) => (count_body(&call, upload)?, Method::CountTokens),
             // Imagen's own body, read from the Gemini upload as the old route read its
             // translated body; the defaults check that body before the rules run.
             (false, false) if imagen_wire => {
                 let body = vertex::imagen_request(&upload)?;
                 let baseline = call.baseline("", &body);
                 (
-                    call.rules("", baseline.as_deref().unwrap_or_default(), body),
+                    call.rules("", baseline.as_deref().unwrap_or_default(), body)?,
                     Method::Predict,
                 )
             }
@@ -420,7 +420,7 @@ impl Target {
 /// `cachedContent`; the fence refuses any other), which Vertex refuses as unknown names, are
 /// not sent, nor are function call and response ids. Then, as for generation, the upstream
 /// model and the payload rules last.
-fn count_body(call: &Call<'_>, upload: Vec<u8>) -> Vec<u8> {
+fn count_body(call: &Call<'_>, upload: Vec<u8>) -> Result<Vec<u8>, ExecError> {
     let mut projected = Vec::with_capacity(upload.len());
     {
         let wrapped = gj::get(&upload, COUNT_WRAPPER);

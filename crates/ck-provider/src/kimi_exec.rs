@@ -214,7 +214,7 @@ impl<'r> Shape<'r> {
         }
         body = kimi::normalize_tool_message_links(body)?;
         body = kimi::normalize_tools(body);
-        Ok(self.rules(Format::OpenAI, body, baseline, &requested))
+        self.rules(Format::OpenAI, body, baseline, &requested)
     }
 
     /// The old path's native Responses body (`execute_responses`), which forwarded the
@@ -227,7 +227,7 @@ impl<'r> Shape<'r> {
         body = self.thinking(body, Format::OpenAIResponse.as_str(), Format::Codex.as_str())?;
         body = kimi::normalize_responses_input(body);
         body = kimi::normalize_tools(body);
-        Ok(self.rules(Format::OpenAIResponse, body, baseline, &requested))
+        self.rules(Format::OpenAIResponse, body, baseline, &requested)
     }
 
     /// The client's model, and the client's request as the old path's default rules read it
@@ -275,7 +275,13 @@ impl<'r> Shape<'r> {
     /// Reports the body sent upstream, then applies the configured payload rules, the last
     /// change to it (868e137). `requested` is the client's model, which every request fence
     /// requires.
-    fn rules(&self, protocol: Format, body: Vec<u8>, baseline: Option<Vec<u8>>, requested: &str) -> Vec<u8> {
+    fn rules(
+        &self,
+        protocol: Format,
+        body: Vec<u8>,
+        baseline: Option<Vec<u8>>,
+        requested: &str,
+    ) -> Result<Vec<u8>, ExecError> {
         let client = &self.request.client;
         client.usage.request_for("kimi", &body);
         crate::payload::apply(

@@ -8,6 +8,7 @@ use std::io::Read;
 use std::sync::OnceLock;
 
 use crate::json::{self as gj, Kind};
+use crate::payload::rewrite_elements;
 
 mod native_request;
 pub(crate) use native_request::{attach_default_safety_settings, has_function_response, normalize_contents};
@@ -236,32 +237,61 @@ fn white_pngs() -> &'static [(u16, u16, Vec<u8>)] {
 /// `sanitizeGeminiInteractionsUnsupportedInputIDs`: function calls carry `id` (copied
 /// from `call_id`) and never `call_id`; other steps and every content part lose `id`.
 pub(crate) fn sanitize_interactions_input_ids(mut body: Vec<u8>) -> Vec<u8> {
-    let input = gj::get(&body, "input");
-    if !input.is_array() {
-        return body;
-    }
-    let items: Vec<gj::Res<'static>> = input.array().into_iter().map(gj::Res::into_owned).collect();
-    for (i, item) in items.iter().enumerate() {
-        if *item.get("type").bytes() == *b"function_call" {
-            let call_id = item.get("call_id");
-            if !item.get("id").exists() && call_id.exists() {
-                gj::set_str(&mut body, &format!("input.{i}.id"), call_id.bytes());
-            }
-            if call_id.exists() {
-                gj::delete(&mut body, &format!("input.{i}.call_id"));
-            }
-        } else if item.get("id").exists() {
-            gj::delete(&mut body, &format!("input.{i}.id"));
-        }
-        let content = item.get("content");
-        if !content.is_array() {
-            continue;
-        }
-        for (j, part) in content.array().iter().enumerate() {
-            if part.get("id").exists() {
-                gj::delete(&mut body, &format!("input.{i}.content.{j}.id"));
-            }
-        }
+    let updated = rewrite_elements(&gj::get(&body, "input"), sanitize_step_ids);
+    if let Some(input) = updated {
+        gj::set_raw(&mut body, "input", input);
     }
     body
+}
+
+fn sanitize_step_ids(item: &gj::Res<'_>) -> Option<Vec<u8>> {
+    let mut step = item.raw().to_vec();
+    if *item.get("type").bytes() == *b"function_call" {
+        let call_id = item.get("call_id");
+        if !item.get("id").exists() && call_id.exists() {
+            gj::set_str(&mut step, "id", call_id.bytes());
+        }
+        if call_id.exists() {
+            gj::delete(&mut step, "call_id");
+        }
+    } else if item.get("id").exists() {
+        gj::delete(&mut step, "id");
+    }
+    let content = rewrite_elements(&gj::get(&step, "content"), |part| {
+        if !part.get("id").exists() {
+            return None;
+        }
+        let mut part = part.raw().to_vec();
+        gj::delete(&mut part, "id");
+        Some(part)
+    });
+    if let Some(content) = content {
+        gj::set_raw(&mut step, "content", content);
+    }
+    (step != item.raw()).then_some(step)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_interactions_input_ids;
+
+    /// A long history, one step of it with many parts: each is rewritten once.
+    #[test]
+    fn interactions_ids_are_rewritten_across_a_long_history() {
+        let call = |i: usize| format!(r#"{{"type":"function_call", "call_id":"c{i}","name":"f"}}"#);
+        let sent = |i: usize| format!(r#"{{"type":"function_call","name":"f","id":"c{i}"}}"#);
+        let parts = |part: &str| vec![part; 40_000].join(", ");
+        let history = |step: &dyn Fn(usize) -> String, part: &str| {
+            let calls: Vec<String> = (0..40_000).map(step).collect();
+            format!(
+                r#" {{"input": [{}, {{"type":"user_input","content":[{}]}}],"n":1}}"#,
+                calls.join(",\n"),
+                parts(part)
+            )
+        };
+        let body = history(&call, r#"{"type":"text","id":"p","text":"t"}"#);
+        let out = sanitize_interactions_input_ids(body.into_bytes());
+        let want = history(&sent, r#"{"type":"text","text":"t"}"#);
+        assert_eq!(String::from_utf8(out).unwrap(), want);
+    }
 }

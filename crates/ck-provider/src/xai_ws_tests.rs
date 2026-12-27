@@ -114,7 +114,7 @@ fn pool_failures_read_as_xai_failures() {
 #[test]
 fn request_frame_sets_its_fields_then_runs_the_rules() {
     let body = br#"{"model":"grok-4.3","stream":true,"stream_options":{"include_usage":true},"background":true,"prompt_cache_key":"cache-1","input":[{"content":"first"},{"content":"second"}]}"#;
-    let frame = request_frame(body.to_vec(), |b| b);
+    let frame = request_frame(body.to_vec(), Ok).unwrap();
     assert_eq!(gj::get(&frame, "type").str(), "response.create");
     for absent in ["stream", "stream_options", "background"] {
         assert!(!gj::get(&frame, absent).exists(), "{absent}");
@@ -130,8 +130,9 @@ fn request_frame_sets_its_fields_then_runs_the_rules() {
         gj::set_bool(&mut b, "store", true);
         gj::delete(&mut b, "type");
         gj::delete(&mut b, "input.0");
-        b
-    });
+        Ok(b)
+    })
+    .unwrap();
     assert!(gj::get(&ruled, "store").bool(), "a configured rule still wins");
     assert_eq!(gj::get(&ruled, "input.#").int(), 1);
     assert_eq!(gj::get(&ruled, "type").str(), "response.create");

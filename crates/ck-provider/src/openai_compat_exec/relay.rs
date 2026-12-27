@@ -42,7 +42,7 @@ impl<'r> Relay<'r> {
         if stream {
             payload::set_bool_if_different(&mut body, "stream_options.include_usage", true);
         }
-        Ok(self.rules(Format::OpenAI, original, &requested, body))
+        self.rules(Format::OpenAI, original, &requested, body)
     }
 
     pub(super) fn responses(
@@ -58,10 +58,10 @@ impl<'r> Relay<'r> {
         }
         if operation == Operation::Compact {
             body = payload::sanitize_reasoning_encrypted_content(body);
-            return Ok(self.rules(target, original, &requested, body));
+            return self.rules(target, original, &requested, body);
         }
         self.prompt_cache_key(compat, &mut body);
-        let mut body = self.rules(target, original, &requested, body);
+        let mut body = self.rules(target, original, &requested, body)?;
         // The gateway owns background execution and local turn IDs. Until native binding
         // is supported, the full-history route forwards only an explicit store veto.
         gj::delete(&mut body, "background");
@@ -130,7 +130,13 @@ impl<'r> Relay<'r> {
     }
 
     /// The configured payload rules, the last change to the body.
-    fn rules(&self, target: Format, original: Option<Vec<u8>>, requested: &str, body: Vec<u8>) -> Vec<u8> {
+    fn rules(
+        &self,
+        target: Format,
+        original: Option<Vec<u8>>,
+        requested: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, ExecError> {
         let rules = crate::payload::Rules::of(self.attempt.cfg);
         crate::payload::apply(
             &rules,

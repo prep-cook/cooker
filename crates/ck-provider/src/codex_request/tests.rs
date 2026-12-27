@@ -127,3 +127,113 @@ fn chatgpt_keep_alive_is_off_unless_configured() {
         assert_eq!(chatgpt_keep_alive(&cfg), want, "{yaml:?}");
     }
 }
+
+/// Other items hold the first 20,000 hashed forms of a long id, so it takes the next one:
+/// the SHA-256 of the id and the attempt number, as for any other id.
+#[test]
+fn a_long_id_takes_the_first_free_hash_behind_many_held_ones() {
+    let long = format!("msg_{}", "a".repeat(4 << 20));
+    let mut state = Sha256::new();
+    state.update(long.as_bytes());
+    let form = |digest: &[u8]| {
+        let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+        format!("{}_{hex}", &long[..47])
+    };
+    let hashed = |attempt: usize| {
+        let mut state = state.clone();
+        if attempt > 0 {
+            state.update(format!("\0{attempt}"));
+        }
+        form(&state.finalize())
+    };
+    assert_eq!(hashed(1), form(&Sha256::digest(format!("{long}\x001"))));
+    let item = |id: &str| format!(r#"{{"type":"message","id":"{id}"}}"#);
+    let held: Vec<String> = (0..20_000).map(|n| item(&hashed(n))).collect();
+    let body = |last: &str| format!(r#"{{"input":[{},{}]}}"#, held.join(","), item(last));
+    assert!(sanitize_input_ids(body(&long)) == body(&hashed(20_000)));
+}
+
+#[test]
+fn every_union_property_of_a_wide_schema_collapses() {
+    let consts: Vec<String> = (0..8).map(|n| format!(r#"{{"const":{n}}}"#)).collect();
+    let body = |property: &str| {
+        let properties: Vec<String> = (0..20_000).map(|i| format!(r#""p{i}":{property}"#)).collect();
+        format!(
+            r#"{{"tools":[{{"type":"function","parameters":{{"properties":{{{}}}}}}}]}}"#,
+            properties.join(",")
+        )
+    };
+    let out = normalize_tool_schemas(body(&format!(r#"{{"anyOf":[{}]}}"#, consts.join(","))));
+    assert!(out == body(r#"{"enum":[0,1,2,3,4,5,6,7]}"#));
+}
+
+/// A name with path syntax in it edits what its path finds: `x*` finds `x` before itself, and
+/// `x|y` looks for `y` inside `x`.
+#[test]
+fn a_property_named_like_a_path_edits_what_the_path_finds() {
+    let consts = |from: usize| -> Vec<String> { (from..from + 8).map(|n| format!(r#"{{"const":{n}}}"#)).collect() };
+    let union = |from: usize| format!(r#"{{"anyOf":[{}]}}"#, consts(from).join(","));
+    let body = |x: &str| {
+        format!(
+            r#"{{"tools":[{{"type":"function","parameters":{{"properties":{{"x":{x},"x*":{},"x|y":{}}}}}}}]}}"#,
+            union(10),
+            union(20)
+        )
+    };
+    assert_eq!(
+        normalize_tool_schemas(body(&union(0))),
+        body(r#"{"enum":[10,11,12,13,14,15,16,17]}"#)
+    );
+}
+
+#[test]
+fn a_union_of_very_many_constants_collapses() {
+    let values: Vec<String> = (0..200_000).map(|i| format!(r#""{}{i:06}""#, "v".repeat(32))).collect();
+    let consts: Vec<String> = values.iter().map(|v| format!(r#"{{"const":{v}}}"#)).collect();
+    let body = |property: String| {
+        format!(r#"{{"tools":[{{"type":"function","parameters":{{"properties":{{"p":{property}}}}}}}]}}"#)
+    };
+    let out = normalize_tool_schemas(body(format!(r#"{{"oneOf":[{}]}}"#, consts.join(","))));
+    assert!(out == body(format!(r#"{{"enum":[{}]}}"#, values.join(","))));
+}
+
+#[test]
+fn integer_types_are_rewritten_in_a_long_type_list_and_many_input_items() {
+    let mut headers = HeaderMap::new();
+    headers.insert(http::header::USER_AGENT, HeaderValue::from_static("codex"));
+    let rewrite = |body: &str| {
+        let out = crate::payload::normalize_codex_tool_integer_types(body.as_bytes(), &headers);
+        String::from_utf8(out).unwrap()
+    };
+    let tool = |kind: &str| {
+        format!(
+            r#"{{"type":"function","name":"sleep","parameters":{{"properties":{{"duration_ms":{{"type":{kind}}}}}}}}}"#
+        )
+    };
+
+    let names: Vec<String> = (0..200_000).map(|i| format!(r#""t{i}""#)).collect();
+    let list = |tail: &str| format!(r#"{{"tools":[{}]}}"#, tool(&format!("[{},{tail}]", names.join(","))));
+    assert!(rewrite(&list(r#""number","integer""#)) == list(r#""integer""#));
+
+    // Space around the qualified name is trimmed before the lookup, however much there is.
+    let spaced = |kind: &str| {
+        let wait =
+            r#"{"type":"function","name":"wait_agent","parameters":{"properties":{"timeout_ms":{"type":KIND}}}}"#;
+        let space = " ".repeat(300);
+        format!(
+            r#"{{"tools":[{{"type":"namespace","name":"{space}collaboration","tools":[{}]}}]}}"#,
+            wait.replace("KIND", kind)
+        )
+    };
+    assert_eq!(rewrite(&spaced(r#""number""#)), spaced(r#""integer""#));
+
+    let items = |kind: &str| {
+        let item = format!(r#"{{"type":"additional_tools","tools":[{}]}}"#, tool(kind));
+        format!(
+            r#"{{"input":[{{"type":"message","content":"{}"}}, {}]}}"#,
+            "x".repeat(4 << 20),
+            vec![item; 5_000].join(", ")
+        )
+    };
+    assert!(rewrite(&items(r#""number""#)) == items(r#""integer""#));
+}

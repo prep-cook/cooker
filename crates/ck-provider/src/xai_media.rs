@@ -146,7 +146,7 @@ impl XaiExecutor {
         };
         // A poll sends no body; a POST is the request with the payload rules.
         let body = match upload {
-            Some(upload) if method == wreq::Method::POST => Some(call.rules("openai", call.with_model(upload))),
+            Some(upload) if method == wreq::Method::POST => Some(call.rules("openai", call.with_model(upload))?),
             _ => None,
         };
         let upstream = self.media_send(call, method, &path, body, false).await?;

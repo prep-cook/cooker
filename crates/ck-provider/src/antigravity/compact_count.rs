@@ -99,7 +99,7 @@ impl AntigravityExecutor {
         ] {
             gj::delete(&mut body, path);
         }
-        let body = barrier(&model, &original).apply(cfg, &req, body);
+        let body = barrier(&model, &original).apply(cfg, &req, body)?;
         let mut url = format!("{}{}", ag::base_url(credential), ag::COUNT_TOKENS_PATH);
         if let Some(alt) = gemini::alt(&req) {
             url.push_str(&format!("?$alt={}", crate::gostr::query_escape(alt)));

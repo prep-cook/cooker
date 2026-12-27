@@ -67,66 +67,105 @@ fn any_target(payload: &[u8], path: &str, test: impl Fn(&Res<'_>) -> bool) -> bo
     }
 }
 
-/// `gjson.GetBytes(source, path).Exists()` for each target. Each source array a target
-/// reads is parsed once, so the check stays linear in the source.
+/// `gjson.GetBytes(source, path).Exists()` for each target. Every source value on the way to
+/// an array a target reads is parsed once, so the check stays linear in the source.
 pub(super) fn in_source(source: &[u8], targets: &[Target]) -> Vec<bool> {
     let Some(locals) = locals(targets, Mode::Any) else {
         return targets.iter().map(|t| json::get(source, &t.path).exists()).collect();
     };
-    // ponytail: a nested query's targets each name a different inner array, so each is
-    // located from the source's root (one get per outer element); caching the shared
-    // ancestors would make nested defaults linear too.
-    let mut bases: HashMap<&str, Base<'_>> = HashMap::new();
+    let mut nodes = HashMap::new();
     targets
         .iter()
         .zip(locals)
         .map(|(t, l)| {
-            let base = bases.entry(&l.base).or_insert_with(|| match route(source, &l.base) {
-                Route::Missing => Base::Missing,
-                Route::Ambiguous => Base::Ambiguous,
-                Route::Found(bytes) => {
-                    let value = json::parse(bytes);
-                    match value.raw().first() {
-                        Some(b'[') => Base::Array(value.array()),
-                        // A numeric part reads an object key in gjson, which tries each
-                        // member with that key in turn.
-                        Some(b'{') => {
-                            let mut keys: HashMap<Vec<u8>, Vec<Res<'_>>> = HashMap::new();
-                            value.each(|k, v| {
-                                keys.entry(k.bytes().into_owned()).or_default().push(v);
-                                true
-                            });
-                            Base::Object(keys)
-                        }
-                        _ => Base::Missing,
-                    }
-                }
-            });
+            read_node(&mut nodes, source, &l.base);
             // A path through a scalar is missing, as in a whole-source get.
             let holds = |item: &Res<'_>| {
                 l.rest.is_empty() || (matches!(item.raw().first(), Some(b'{' | b'[')) && item.get(&l.rest).exists())
             };
-            match base {
-                Base::Missing => false,
-                Base::Array(items) => items.get(l.index).is_some_and(holds),
-                Base::Object(keys) => keys
+            match &nodes[l.base.as_str()] {
+                Node::Missing => false,
+                Node::Array(items) => items.get(l.index).is_some_and(holds),
+                Node::Object(keys) => keys
                     .get(l.index.to_string().as_bytes())
                     .is_some_and(|items| items.iter().any(holds)),
                 // ponytail: O(N × source) when a key on the route is duplicated (Go has
                 // the same shape); indexing the ordered duplicate candidates once would make
                 // it linear.
-                Base::Ambiguous => json::get(source, &t.path).exists(),
+                Node::Ambiguous => json::get(source, &t.path).exists(),
             }
         })
         .collect()
 }
 
-/// What the source holds at a target array's path, read once for all its targets.
-enum Base<'s> {
+/// What the source holds at a plain path, read once for all the targets under it.
+enum Node<'s> {
     Missing,
     Array(Vec<Res<'s>>),
     Object(HashMap<Vec<u8>, Vec<Res<'s>>>),
     Ambiguous,
+}
+
+impl<'s> Node<'s> {
+    fn of(bytes: &'s [u8]) -> Self {
+        let value = json::parse(bytes);
+        match value.raw().first() {
+            Some(b'[') => Node::Array(value.array()),
+            // A numeric part reads an object key in gjson, which tries each member with
+            // that key in turn.
+            Some(b'{') => {
+                let mut keys: HashMap<Vec<u8>, Vec<Res<'s>>> = HashMap::new();
+                value.each(|k, v| {
+                    keys.entry(k.bytes().into_owned()).or_default().push(v);
+                    true
+                });
+                Node::Object(keys)
+            }
+            _ => Node::Missing,
+        }
+    }
+
+    /// The value one plain path part below, as [`route`] steps to it.
+    fn child(&self, part: &str) -> Node<'s> {
+        let found = match self {
+            Node::Missing => return Node::Missing,
+            Node::Ambiguous => return Node::Ambiguous,
+            Node::Object(keys) => match keys.get(part.as_bytes()).map(Vec::as_slice) {
+                Some([one]) => Some(one),
+                Some(_) => return Node::Ambiguous,
+                None => None,
+            },
+            Node::Array(items) => {
+                if !part.bytes().all(|c| c.is_ascii_digit()) || (part.len() > 1 && part.starts_with('0')) {
+                    return Node::Ambiguous;
+                }
+                let Ok(index) = part.parse::<usize>() else {
+                    return Node::Ambiguous;
+                };
+                items.get(index)
+            }
+        };
+        match found.map(|value| &value.raw) {
+            None => Node::Missing,
+            Some(&std::borrow::Cow::Borrowed(bytes)) => Node::of(bytes),
+            Some(_) => Node::Ambiguous,
+        }
+    }
+}
+
+/// Fills `nodes` with the source value at `path` and at every path above it.
+fn read_node<'p, 's>(nodes: &mut HashMap<&'p str, Node<'s>>, source: &'s [u8], path: &'p str) {
+    if nodes.contains_key(path) {
+        return;
+    }
+    let node = if path.is_empty() {
+        Node::of(source)
+    } else {
+        let (parent, part) = path.rsplit_once('.').unwrap_or(("", path));
+        read_node(nodes, source, parent);
+        nodes[parent].child(part)
+    };
+    nodes.insert(path, node);
 }
 
 fn normalize_from_protocol(p: &str) -> String {
