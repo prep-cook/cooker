@@ -42,7 +42,7 @@ fn failures_only_expire_through_the_hourly_purge() {
         Config::parse("management:\n  secret-key: '$2a$04$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n")
             .unwrap();
     let access = Access::new(&cfg, super::super::Options::default());
-    let fail = |ip: &str| assert!(access.place(ip).is_ok(), "{ip} is banned");
+    let fail = |ip: &str| assert!(access.place(counted(ip)).is_ok(), "{ip} is banned");
     for _ in 0..4 {
         fail("203.0.113.9");
     }
@@ -50,24 +50,151 @@ fn failures_only_expire_through_the_hourly_purge() {
     for _ in 0..5 {
         fail("198.51.100.1");
     }
-    let count = |ip: &str| access.attempts().by_ip.get(ip).map(|a| a.failed);
+    let count = |ip: &str| access.attempts().by_address.get(&counted(ip)).map(|a| a.failed);
     // A purge within two hours of the last failure keeps every record.
     access.purge_stale(Instant::now() + MAX_IDLE - Duration::from_secs(60));
     assert_eq!(count("203.0.113.9"), Some(4));
     // Past the idle limit, idle records go; a ban still running stays.
-    access.attempts().by_ip.get_mut("198.51.100.1").unwrap().blocked_until =
+    let banned = counted("198.51.100.1");
+    access.attempts().by_address.get_mut(&banned).unwrap().blocked_until =
         Some(Instant::now() + MAX_IDLE + Duration::from_secs(600));
     access.purge_stale(Instant::now() + MAX_IDLE + Duration::from_secs(1));
     assert_eq!(count("203.0.113.9"), None);
     assert_eq!(count("203.0.113.10"), None);
-    assert!(
-        access.attempts().by_ip.contains_key("198.51.100.1"),
-        "banned until +30m"
-    );
+    assert!(access.attempts().by_address.contains_key(&banned), "banned until +30m");
     // The forgiven client starts a fresh count: no ban on its next failure.
     fail("203.0.113.9");
     assert_eq!(count("203.0.113.9"), Some(1));
-    assert!(access.attempts().by_ip["203.0.113.9"].blocked_until.is_none());
+    let entry = counted("203.0.113.9");
+    assert!(access.attempts().by_address[&entry].blocked_until.is_none());
+}
+
+#[test]
+fn the_addresses_kept_are_bounded_and_a_banned_one_goes_last() {
+    let (access, _) = keyed("");
+    let fail = |ip: &str| assert!(access.place(counted(ip)).is_ok_and(|place| place.is_some()), "{ip}");
+    let kept = |ip: &str| access.attempts().by_address.contains_key(&counted(ip));
+    let long_ago = Instant::now();
+    std::thread::sleep(Duration::from_millis(2));
+    for host in 0..MAX_ADDRESSES {
+        fail(&format!("10.0.{}.{}", host / 256, host % 256));
+    }
+    for _ in 0..4 {
+        fail("10.0.0.0");
+    }
+    for (address, entry) in &mut access.attempts().by_address {
+        if [counted("10.0.0.0"), counted("10.0.0.1")].contains(address) {
+            entry.last_activity = long_ago;
+        }
+    }
+    fail("10.0.0.2");
+    assert!(kept("10.0.0.1"), "an address that is kept needs no room");
+
+    fail("192.0.2.1");
+    assert!(!kept("10.0.0.1"), "the oldest that is not banned");
+    assert!(kept("10.0.0.0") && kept("192.0.2.1"));
+    assert_eq!(access.attempts().by_address.len(), MAX_ADDRESSES);
+
+    for entry in access.attempts().by_address.values_mut() {
+        entry.blocked_until = Some(Instant::now() + BAN);
+    }
+    fail("192.0.2.2");
+    assert!(!kept("10.0.0.0"), "the oldest of all when all are banned");
+    assert_eq!(access.attempts().by_address.len(), MAX_ADDRESSES);
+
+    // An address whose key is being checked makes no room, or its next attempt would not count.
+    let state = |ip: &str| {
+        let attempts = access.attempts();
+        let entry = &attempts.by_address[&counted(ip)];
+        (entry.failed, entry.checking)
+    };
+    let first = access.place(counted("192.0.2.2"));
+    fail("192.0.2.3");
+    assert_eq!(state("192.0.2.2"), (1, 1));
+    let second = access.place(counted("192.0.2.2"));
+    drop(first);
+    assert_eq!(state("192.0.2.2"), (2, 1));
+    drop(second);
+    assert_eq!(state("192.0.2.2"), (3, 0));
+}
+
+#[test]
+fn an_ipv6_address_counts_with_its_64_and_an_ipv4_address_alone() {
+    for (ip, same) in [
+        ("2001:db8:1:2::1", "2001:db8:1:2:ffff:ffff:ffff:ffff"),
+        ("::ffff:203.0.113.9", "203.0.113.9"),
+        ("64:ff9b::203.0.113.9", "203.0.113.9"),
+    ] {
+        assert!(counted(ip).is_some());
+        assert_eq!(counted(ip), counted(same), "{ip}");
+    }
+    for (ip, other) in [
+        ("2001:db8:1:2::1", "2001:db8:1:3::1"),
+        ("203.0.113.9", "203.0.113.10"),
+        ("::ffff:203.0.113.9", "::ffff:203.0.113.10"),
+        ("127.0.0.1", "::1"),
+        ("", "::1"),
+    ] {
+        assert_ne!(counted(ip), counted(other), "{ip}");
+    }
+}
+
+/// An access whose stored key is `fake-secret` and whose `CK_MANAGEMENT_PASSWORD` is `password`.
+fn keyed(password: &str) -> (Access, Config) {
+    let hash = bcrypt::hash("fake-secret", 4).unwrap();
+    let cfg = Config::parse(&format!("management:\n  secret-key: '{hash}'\n")).unwrap();
+    let options = super::super::Options {
+        management_password: Some(password.into()),
+        ..Default::default()
+    };
+    (Access::new(&cfg, options), cfg)
+}
+
+#[tokio::test]
+async fn another_address_of_the_same_64_is_no_way_around_the_ban() {
+    let work = tokio_util::task::TaskTracker::new();
+    let (access, cfg) = keyed("fake-env");
+    for host in 1..=5 {
+        let ip = format!("2001:db8:1:2::{host}");
+        let wrong = access.authenticate(&cfg, &ip, false, b"wrong", &work).await;
+        assert_eq!(wrong.unwrap_err().0, StatusCode::UNAUTHORIZED, "{ip}");
+    }
+    let sixth = access.authenticate(&cfg, "2001:db8:1:2::6", false, b"fake-env", &work);
+    assert_eq!(sixth.await.unwrap_err().0, StatusCode::FORBIDDEN);
+    let neighbour = access.authenticate(&cfg, "2001:db8:1:3::1", false, b"fake-env", &work);
+    neighbour.await.unwrap();
+}
+
+/// The password is compared only for a guess that has its place: here five wrong ones, sent
+/// just before, hold them all.
+#[tokio::test]
+async fn a_guess_of_the_environment_password_waits_for_its_place() {
+    let work = tokio_util::task::TaskTracker::new();
+    let (access, cfg) = keyed("fake-env");
+    let guesses: [&[u8]; 6] = [b"wrong", b"wrong", b"wrong", b"wrong", b"wrong", b"fake-env"];
+    let sent = guesses.map(|key| access.authenticate(&cfg, "127.0.0.1", true, key, &work));
+    let answers = futures_util::future::join_all(sent).await;
+    let statuses: Vec<StatusCode> = answers.into_iter().map(|answer| answer.unwrap_err().0).collect();
+    assert_eq!(statuses[..5], [StatusCode::UNAUTHORIZED; 5]);
+    assert_eq!(statuses[5], StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_request_without_a_key_is_refused_and_not_counted() {
+    let work = tokio_util::task::TaskTracker::new();
+    let (access, cfg) = keyed("fake-env");
+    let attempt = |key: &'static [u8]| access.authenticate(&cfg, "127.0.0.1", true, key, &work);
+    for _ in 0..4 {
+        assert_eq!(attempt(b"wrong").await.unwrap_err().1, "invalid management key");
+    }
+    for _ in 0..6 {
+        let missing = attempt(b"").await.unwrap_err();
+        assert_eq!(missing, (StatusCode::UNAUTHORIZED, "missing management key".into()));
+    }
+    // The right password clears the failures, as the stored key does.
+    attempt(b"fake-env").await.unwrap();
+    assert_eq!(attempt(b"wrong").await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+    attempt(b"fake-secret").await.unwrap();
 }
 
 /// Wrong keys that arrive together get no more hashes than the ban allows, and a caller who
@@ -76,13 +203,7 @@ fn failures_only_expire_through_the_hourly_purge() {
 async fn attempts_in_flight_count_toward_the_ban() {
     use futures_util::FutureExt as _;
     let work = tokio_util::task::TaskTracker::new();
-    let hash = bcrypt::hash("fake-secret", 4).unwrap();
-    let cfg = Config::parse(&format!("management:\n  secret-key: '{hash}'\n")).unwrap();
-    let options = super::super::Options {
-        management_password: Some(String::new()),
-        ..Default::default()
-    };
-    let access = Access::new(&cfg, options);
+    let (access, cfg) = keyed("");
     let attempt = |ip, key: &'static [u8]| access.authenticate(&cfg, ip, true, key, &work);
 
     let together = futures_util::future::join_all((0..20).map(|_| attempt("127.0.0.1", b"wrong"))).await;
@@ -102,13 +223,7 @@ async fn attempts_in_flight_count_toward_the_ban() {
 #[tokio::test]
 async fn a_right_key_is_never_banned_for_its_own_attempts() {
     let work = tokio_util::task::TaskTracker::new();
-    let hash = bcrypt::hash("fake-secret", 4).unwrap();
-    let cfg = Config::parse(&format!("management:\n  secret-key: '{hash}'\n")).unwrap();
-    let options = super::super::Options {
-        management_password: Some(String::new()),
-        ..Default::default()
-    };
-    let access = Access::new(&cfg, options);
+    let (access, cfg) = keyed("");
     let attempt = |key: &'static [u8]| access.authenticate(&cfg, "127.0.0.1", true, key, &work);
     for _ in 0..2 {
         for _ in 0..4 {

@@ -4,22 +4,21 @@
 //! global CORS middleware (internal/api/server_middleware.go).
 //!
 //! Order matters and is Go's: availability (404, empty body) -> version headers ->
-//! active ban (403) -> remote policy (403) -> missing secret (403) -> missing key
-//! (401, counted) -> local password -> CK_MANAGEMENT_PASSWORD -> bcrypt (401, counted).
-//! The fifth counted failure bans the client IP for 30 minutes. No more than
-//! five keys, less the failures so far, are checked at once for an address; others wait. A
-//! right key clears the failures; a caller who leaves before the answer has failed. "Local" means the client IP text is exactly `127.0.0.1` or `::1`, after
-//! trusted-proxy resolution.
+//! active ban (403) -> remote policy (403) -> missing secret (403) -> missing key (401, not
+//! counted: a web page can have a browser send it) -> local password -> CK_MANAGEMENT_PASSWORD ->
+//! bcrypt (401, counted). The fifth counted failure bans the address, as [`counted`] groups it,
+//! for 30 minutes; keys being checked count toward the five. A right key clears the failures, and
+//! a caller who leaves early has failed. "Local" means the client IP text is exactly
+//! `127.0.0.1` or `::1`, after trusted-proxy resolution.
 //!
 //! Before any of these but availability, and never counted, come the request's host name and the
 //! web site that started it ([`super::origin`], 403).
-//!
 //! A request without a key may carry a dashboard session cookie instead ([`super::session`]):
 //! a same-origin check and the dashboard's own header (403 for any method), then the same
 //! checks up to the missing secret and the session record in place of the key, never counted
 //! as a failure. Every answer past either check is `Cache-Control: no-store`.
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -42,6 +41,8 @@ const BAN: Duration = Duration::from_secs(30 * 60);
 /// Go `attemptCleanupInterval`.
 pub(super) const PURGE_EVERY: Duration = Duration::from_secs(3600);
 const MAX_IDLE: Duration = Duration::from_secs(2 * 3600);
+/// How many addresses, as [`counted`] groups them, the attempts are kept of.
+const MAX_ADDRESSES: usize = 10_000;
 
 pub const VERSION: &str = concat!("cooker-", env!("CARGO_PKG_VERSION"));
 const COMMIT: &str = match option_env!("CK_COMMIT") {
@@ -59,6 +60,24 @@ X-Request-Id, OpenAI-Request-Id";
 #[derive(Clone, Copy)]
 pub(super) struct AdminResponse;
 
+/// What the attempts and requests of the client `ip` are counted under: an IPv4 address, also
+/// when it is written inside an IPv6 one, or the /64 of an IPv6 address, because one client has
+/// all of a /64. Clients without an address count together.
+pub(super) fn counted(ip: &str) -> Option<IpAddr> {
+    let v6 = match ip.parse::<IpAddr>().ok()?.to_canonical() {
+        IpAddr::V6(v6) => v6,
+        v4 => return Some(v4),
+    };
+    Some(match v6.segments() {
+        // The prefix under which a NAT64 translator shows every IPv4 client.
+        [0x64, 0xff9b, 0, 0, 0, 0, ..] => {
+            let [.., a, b, c, d] = v6.octets();
+            Ipv4Addr::new(a, b, c, d).into()
+        }
+        [a, b, c, d, ..] => Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0).into(),
+    })
+}
+
 struct Attempt {
     failed: u32,
     /// Attempts whose key is still being checked. They count toward the limit.
@@ -68,6 +87,10 @@ struct Attempt {
 }
 
 impl Attempt {
+    fn banned(&self, now: Instant) -> bool {
+        self.blocked_until.is_some_and(|until| now < until)
+    }
+
     /// A right key clears the failures, not the attempts still being checked.
     fn forgive(&mut self) {
         self.failed = 0;
@@ -79,13 +102,13 @@ impl Attempt {
 /// the caller leaves before the answer.
 struct Checking<'a> {
     access: &'a Access,
-    ip: &'a str,
+    address: Option<IpAddr>,
     right: bool,
 }
 
 impl Drop for Checking<'_> {
     fn drop(&mut self) {
-        if let Some(entry) = self.access.attempts().by_ip.get_mut(self.ip) {
+        if let Some(entry) = self.access.attempts().by_address.get_mut(&self.address) {
             entry.checking -= 1;
             if self.right {
                 entry.forgive();
@@ -101,13 +124,14 @@ impl Drop for Checking<'_> {
 }
 
 struct Attempts {
-    by_ip: HashMap<String, Attempt>,
+    /// By [`counted`] address, at most [`MAX_ADDRESSES`].
+    by_address: HashMap<Option<IpAddr>, Attempt>,
 }
 
 impl Attempts {
     /// The 403 of an active ban; one that is over is lifted.
-    fn check_ban(&mut self, ip: &str, now: Instant) -> Result<(), (StatusCode, String)> {
-        if let Some(entry) = self.by_ip.get_mut(ip)
+    fn check_ban(&mut self, address: Option<IpAddr>, now: Instant) -> Result<(), (StatusCode, String)> {
+        if let Some(entry) = self.by_address.get_mut(&address)
             && let Some(until) = entry.blocked_until
         {
             if now < until {
@@ -121,6 +145,22 @@ impl Attempts {
             entry.failed = 0;
         }
         Ok(())
+    }
+
+    /// Where `address` is new and the map is full, drops the address whose last attempt is
+    /// oldest, a banned one only when all are. One whose key is being checked stays.
+    fn make_room(&mut self, address: Option<IpAddr>, now: Instant) {
+        if self.by_address.len() < MAX_ADDRESSES || self.by_address.contains_key(&address) {
+            return;
+        }
+        let oldest = self
+            .by_address
+            .iter()
+            .filter(|(_, a)| a.checking == 0)
+            .min_by_key(|(_, a)| (a.banned(now), a.last_activity));
+        if let Some(oldest) = oldest.map(|(address, _)| *address) {
+            self.by_address.remove(&oldest);
+        }
     }
 }
 
@@ -195,7 +235,9 @@ impl Access {
             local_secret,
             trusted: TrustedProxies::new(&cfg.trusted_proxies),
             enabled: AtomicBool::new(enabled),
-            attempts: Mutex::new(Attempts { by_ip: HashMap::new() }),
+            attempts: Mutex::new(Attempts {
+                by_address: HashMap::new(),
+            }),
             checked: tokio::sync::Notify::new(),
             warned_untrusted_forwarding: AtomicBool::new(false),
             sessions: super::session::Sessions::new(cfg),
@@ -257,30 +299,32 @@ impl Access {
     /// Go `purgeStaleAttempts`: drops records idle longer than two hours unless still
     /// banned. Runs from the hourly timer [`start_purge`] installs.
     pub(super) fn purge_stale(&self, now: Instant) {
-        self.attempts().by_ip.retain(|_, a| {
-            a.blocked_until.is_some_and(|until| now < until) || now.duration_since(a.last_activity) <= MAX_IDLE
-        });
+        self.attempts()
+            .by_address
+            .retain(|_, a| a.banned(now) || now.duration_since(a.last_activity) <= MAX_IDLE);
     }
 
     /// Takes a place for one attempt, or refuses it under a ban. While the keys being checked
     /// could still use up the failures, the attempt waits for one of them to end, so those that
     /// arrive together cannot pass the ban, and a right key is only delayed.
-    async fn attempt<'a>(&'a self, ip: &'a str) -> Result<Checking<'a>, (StatusCode, String)> {
+    async fn attempt(&self, ip: &str) -> Result<Checking<'_>, (StatusCode, String)> {
+        let address = counted(ip);
         loop {
             let mut checked = std::pin::pin!(self.checked.notified());
             checked.as_mut().enable();
-            if let Some(place) = self.place(ip)? {
+            if let Some(place) = self.place(address)? {
                 return Ok(place);
             }
             checked.await;
         }
     }
 
-    fn place<'a>(&'a self, ip: &'a str) -> Result<Option<Checking<'a>>, (StatusCode, String)> {
+    fn place(&self, address: Option<IpAddr>) -> Result<Option<Checking<'_>>, (StatusCode, String)> {
         let now = Instant::now();
         let mut attempts = self.attempts();
-        attempts.check_ban(ip, now)?;
-        let entry = attempts.by_ip.entry(ip.to_owned()).or_insert(Attempt {
+        attempts.check_ban(address, now)?;
+        attempts.make_room(address, now);
+        let entry = attempts.by_address.entry(address).or_insert(Attempt {
             failed: 0,
             checking: 0,
             blocked_until: None,
@@ -293,21 +337,15 @@ impl Access {
         entry.checking += 1;
         Ok(Some(Checking {
             access: self,
-            ip,
+            address,
             right: false,
         }))
-    }
-
-    fn reset(&self, ip: &str) {
-        if let Some(entry) = self.attempts().by_ip.get_mut(ip) {
-            entry.forgive();
-        }
     }
 
     /// The checks before any credential: an active ban, the remote policy and a missing
     /// secret, each 403.
     pub(super) fn admit(&self, cfg: &Config, ip: &str, local: bool) -> Result<(), (StatusCode, String)> {
-        self.attempts().check_ban(ip, Instant::now())?;
+        self.attempts().check_ban(counted(ip), Instant::now())?;
         let allow_remote = cfg.management.allow_remote || !self.env_secret.is_empty();
         if !local && !allow_remote {
             return Err((StatusCode::FORBIDDEN, "remote management disabled".into()));
@@ -328,24 +366,21 @@ impl Access {
         work: &tokio_util::task::TaskTracker,
     ) -> Result<(), (StatusCode, String)> {
         self.admit(cfg, ip, local)?;
-        let secret = cfg.management.secret_key.clone();
         if provided.is_empty() {
-            drop(self.attempt(ip).await?);
             return Err((StatusCode::UNAUTHORIZED, "missing management key".into()));
         }
-        let matches = |want: &[u8]| !want.is_empty() && bool::from(want.ct_eq(provided));
-        if (local && matches(self.local_password.as_bytes())) || matches(&self.env_secret) {
-            self.reset(ip);
-            return Ok(());
-        }
-        // Counted before the slow hash runs.
+        // Counted before any secret is compared, so that guesses sent together cannot pass the ban.
         let mut attempt = self.attempt(ip).await?;
-        let candidate = provided.to_vec();
-        attempt.right = !secret.is_empty()
-            && work
+        let matches = |want: &[u8]| !want.is_empty() && bool::from(want.ct_eq(provided));
+        attempt.right = (local && matches(self.local_password.as_bytes())) || matches(&self.env_secret);
+        let secret = &cfg.management.secret_key;
+        if !attempt.right && !secret.is_empty() {
+            let (candidate, secret) = (provided.to_vec(), secret.clone());
+            attempt.right = work
                 .spawn_blocking(move || bcrypt::verify(candidate, &secret).unwrap_or(false))
                 .await
                 .unwrap_or(false);
+        }
         if !attempt.right {
             return Err((StatusCode::UNAUTHORIZED, "invalid management key".into()));
         }
