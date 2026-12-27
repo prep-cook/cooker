@@ -28,25 +28,25 @@ pub(crate) fn normalize_tool_choice_for_tools(mut body: Vec<u8>) -> Vec<u8> {
 
 /// `normalizeXAINamespaceToolChoiceWithFold`: namespaced function choices name the tool
 /// actually sent (the dispatcher or the qualified name).
-pub(super) fn normalize_namespace_tool_choice(body: Vec<u8>, fold: bool) -> Vec<u8> {
+pub(super) fn normalize_namespace_tool_choice(mut body: Vec<u8>, fold: bool) -> Vec<u8> {
     if !gj::valid(&body) {
         return body;
     }
     let original = body.clone();
-    let mut body = body;
-    let at = |body: &mut Vec<u8>, path: &str| -> bool {
-        let choice = gj::get(body, path).into_owned();
+    let declared = function_tool_names(&body);
+    let mut failed = false;
+    let mut at = |choice: &Res<'_>| -> Option<Vec<u8>> {
         if !choice.is_object() || &*choice.get("type").bytes() != FUNCTION.as_bytes() {
-            return true;
+            return None;
         }
         let namespace = text(&choice.get("namespace"));
         if namespace.is_empty() {
-            return true;
+            return None;
         }
         let qualified = response::qualify(&namespace, &text(&choice.get("name")));
-        let target = if has_function_tool_named(body, &namespace) {
+        let target = if declared.contains(namespace.as_bytes()) {
             namespace
-        } else if has_function_tool_named(body, &qualified) {
+        } else if declared.contains(qualified.as_bytes()) {
             qualified
         } else if fold {
             namespace
@@ -54,22 +54,19 @@ pub(super) fn normalize_namespace_tool_choice(body: Vec<u8>, fold: bool) -> Vec<
             qualified
         };
         if target.is_empty() {
-            return true;
+            return None;
         }
-        gj::set_str(body, &format!("{path}.name"), target) && gj::delete(body, &format!("{path}.namespace"))
+        let mut updated = choice.raw().to_vec();
+        let done = gj::set_str(&mut updated, "name", target) && gj::delete(&mut updated, "namespace");
+        failed |= !done;
+        Some(updated)
     };
-    if !at(&mut body, "tool_choice") {
-        return original;
-    }
-    let count = gj::get(&body, "tool_choice.tools").array().len();
-    if gj::get(&body, "tool_choice.tools").is_array() {
-        for i in 0..count {
-            if !at(&mut body, &format!("tool_choice.tools.{i}")) {
-                return original;
-            }
-        }
-    }
-    body
+    let choice = gj::get(&body, "tool_choice");
+    let renamed = at(&choice).map(|updated| (crate::kimi_edit::span(&choice), updated));
+    drop(choice);
+    crate::kimi_edit::splice(&mut body, renamed.into_iter().collect());
+    response::edit_elements(&mut body, "tool_choice.tools", at);
+    if failed { original } else { body }
 }
 
 /// `collectXAINamespaceToolRefsWithFold`.
@@ -214,29 +211,26 @@ pub(super) fn normalize_input_namespace_tool_calls(mut body: Vec<u8>, fold: bool
     if !gj::valid(&body) {
         return body;
     }
-    let input = gj::get(&body, "input").into_owned();
-    if !input.is_array() {
-        return body;
-    }
-    for (index, item) in input.array().iter().enumerate() {
+    let declared = function_tool_names(&body);
+    response::edit_elements(&mut body, "input", |item| {
         if &*item.get("type").bytes() != b"function_call" {
-            continue;
+            return None;
         }
         let namespace = text(&item.get("namespace"));
         let name = text(&item.get("name"));
         if namespace.is_empty() {
-            continue;
+            return None;
         }
         let qualified = response::qualify(&namespace, &name);
-        let folded = if has_function_tool_named(&body, &namespace) {
+        let folded = if declared.contains(namespace.as_bytes()) {
             true
-        } else if has_function_tool_named(&body, &qualified) {
+        } else if declared.contains(qualified.as_bytes()) {
             false
         } else {
             fold
         };
-        let (name_path, namespace_path) = (format!("input.{index}.name"), format!("input.{index}.namespace"));
-        if folded {
+        let mut updated = item.raw().to_vec();
+        let done = if folded {
             // json.Marshal(map{"name", "arguments"}): sorted keys; raw JSON arguments are
             // compacted, anything else is a string.
             let raw_args = item.get("arguments").bytes().into_owned();
@@ -253,23 +247,16 @@ pub(super) fn normalize_input_namespace_tool_calls(mut body: Vec<u8>, fold: bool
             encoded.extend_from_slice(b"\"name\":");
             gj::marshal_str(&mut encoded, name.as_bytes(), true);
             encoded.push(b'}');
-            let mut updated = body.clone();
-            if gj::set_str(&mut updated, &name_path, &namespace)
-                && gj::set_str(&mut updated, &format!("input.{index}.arguments"), &encoded)
-                && gj::delete(&mut updated, &namespace_path)
-            {
-                body = updated;
-            }
-            continue;
-        }
-        if qualified.is_empty() {
-            continue;
-        }
-        let mut updated = body.clone();
-        if gj::set_str(&mut updated, &name_path, &qualified) && gj::delete(&mut updated, &namespace_path) {
-            body = updated;
-        }
-    }
+            gj::set_str(&mut updated, "name", &namespace)
+                && gj::set_str(&mut updated, "arguments", &encoded)
+                && gj::delete(&mut updated, "namespace")
+        } else {
+            !qualified.is_empty()
+                && gj::set_str(&mut updated, "name", &qualified)
+                && gj::delete(&mut updated, "namespace")
+        };
+        done.then_some(updated)
+    });
     body
 }
 

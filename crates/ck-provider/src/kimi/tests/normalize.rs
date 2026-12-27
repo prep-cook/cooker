@@ -107,3 +107,92 @@ fn pure_functions_match_go_vectors() {
         }
     }
 }
+
+fn tool_turn(id: usize) -> String {
+    format!(r#"{{"role":"assistant","tool_calls":[{{"id":"c{id}"}}]}}"#)
+}
+
+fn links(messages: &[String]) -> Result<Value, ExecError> {
+    let body = format!(r#"{{"messages":[{}]}}"#, messages.join(","));
+    let out = normalize_tool_message_links(body.into_bytes())?;
+    let mut out: Value = serde_json::from_slice(&out).unwrap();
+    Ok(out["messages"].take())
+}
+
+#[test]
+fn reasoning_repeated_past_the_budget_is_refused() {
+    let thought = "r".repeat(1 << 20);
+    let mut messages = vec![format!(
+        r#"{{"role":"assistant","reasoning_content":"{thought}","tool_calls":[{{"id":"c"}}]}}"#
+    )];
+    // With its quotes each copy is just over 1 MiB, so 31 of them fit.
+    messages.extend((0..31).map(tool_turn));
+    let repaired = links(&messages).unwrap();
+    assert_eq!(repaired[31]["reasoning_content"], thought.as_str());
+    messages.extend((31..10_000).map(tool_turn));
+    let error = links(&messages).unwrap_err();
+    assert_eq!(error.status, 400);
+}
+
+#[test]
+fn escaped_reasoning_counts_by_the_bytes_sent() {
+    // Each of these control characters takes six bytes in the upload.
+    let thought = r"\u0001".repeat(1 << 20);
+    let mut messages = vec![format!(
+        r#"{{"role":"assistant","reasoning_content":"{thought}","tool_calls":[{{"id":"c"}}]}}"#
+    )];
+    messages.extend((0..5).map(tool_turn));
+    assert!(links(&messages).is_ok());
+    messages.push(tool_turn(5));
+    assert_eq!(links(&messages).unwrap_err().status, 400);
+}
+
+#[test]
+fn many_patched_turns_before_a_large_message_are_repaired() {
+    let large = "x".repeat(4 << 20);
+    let mut messages: Vec<String> = (0..20_000).map(tool_turn).collect();
+    messages.push(format!(r#"{{"role":"user","content":"{large}"}}"#));
+    let repaired = links(&messages).unwrap();
+    assert!((0..20_000).all(|i| repaired[i]["reasoning_content"] == "[reasoning unavailable]"));
+    assert_eq!(repaired[20_000]["content"], large.as_str());
+}
+
+#[test]
+fn the_one_call_left_after_many_results_is_inferred() {
+    let calls: Vec<String> = (0..100_000).map(|i| format!(r#"{{"id":"c{i}"}}"#)).collect();
+    let mut messages = vec![format!(
+        r#"{{"role":"assistant","reasoning_content":"r","tool_calls":[{}]}}"#,
+        calls.join(",")
+    )];
+    // Answered from the last call to the second: the first is the one left.
+    messages.extend(
+        (1..100_000)
+            .rev()
+            .map(|i| format!(r#"{{"role":"tool","tool_call_id":"c{i}"}}"#)),
+    );
+    messages.push(r#"{"role":"tool"}"#.to_owned());
+    let repaired = links(&messages).unwrap();
+    assert_eq!(repaired[100_000]["tool_call_id"], "c0");
+}
+
+#[test]
+fn many_outputs_move_ahead_of_a_large_message() {
+    let large = "x".repeat(4 << 20);
+    let item = |kind: &str, i: usize| format!(r#"{{"type":"{kind}","call_id":"c{i}"}}"#);
+    let mut input: Vec<String> = (0..20_000).map(|i| item("function_call", i)).collect();
+    input.push(format!(r#"{{"type":"message","content":"{large}"}}"#));
+    for i in 0..20_000 {
+        input.push(item("function_call_output", i));
+        input.push(format!(r#"{{"type":"message","content":"m{i}"}}"#));
+    }
+    let out = normalize_responses_input(format!(r#"{{"input":[{}]}}"#, input.join(",")).into_bytes());
+    let out: Value = serde_json::from_slice(&out).unwrap();
+    for i in 0..20_000 {
+        assert_eq!(out["input"][20_000 + i]["type"], "function_call_output");
+        assert_eq!(out["input"][20_000 + i]["call_id"], format!("c{i}"));
+    }
+    assert_eq!(out["input"][40_000]["content"], large.as_str());
+    // The last output was followed by one more message, which stays behind the others.
+    assert_eq!(out["input"][40_001]["content"], "m0");
+    assert_eq!(out["input"][60_000]["content"], "m19999");
+}

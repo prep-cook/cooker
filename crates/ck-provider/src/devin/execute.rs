@@ -20,7 +20,8 @@ impl DevinExecutor {
             return Err(ExecError::local(500, FailureScope::Credential, MISSING));
         }
         let payload = payload()?;
-        let mut parsed = parse_interactions(&payload, &req.original_body);
+        let mut parsed = parse_interactions(&payload, &req.original_body)
+            .map_err(|e| ExecError::local(400, FailureScope::Request, e.0))?;
         // Devin cannot fetch a remote uri or take audio, video or documents: a user turn
         // left with nothing else to send is refused before any upstream call.
         parsed.prompts = crate::devin_request::check_user_turns(std::mem::take(&mut parsed.prompts))

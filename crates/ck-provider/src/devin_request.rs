@@ -61,8 +61,8 @@ fn message_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// `parseInteractionsPayload`.
-pub(crate) fn parse_interactions(payload: &[u8], original: &[u8]) -> Parsed {
+/// `parseInteractionsPayload`. Refuses a request whose tool images would repeat past a limit.
+pub(crate) fn parse_interactions(payload: &[u8], original: &[u8]) -> Result<Parsed, crate::xlate::Error> {
     let root = gj::parse(payload);
     let orig = gj::parse(original);
     let mut p = Parsed {
@@ -255,10 +255,10 @@ pub(crate) fn parse_interactions(payload: &[u8], original: &[u8]) -> Parsed {
     }
     if !original.is_empty() {
         supplement_signatures(original, &mut p.prompts);
-        supplement_images(original, &mut p.prompts);
+        supplement_images(original, &mut p.prompts)?;
     }
     p.tools = tools(&root.get("tools"));
-    p
+    Ok(p)
 }
 
 /// `content += sep + text` when content is non-empty, else `content = text`.

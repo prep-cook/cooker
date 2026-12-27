@@ -175,6 +175,8 @@ pub(crate) fn shape(
     {
         body = next;
     }
+    // Before the first rewrite that copies a namespace name onto each of its tools.
+    request::check_namespace_bytes(&body)?;
     let mut apply_patch = apply_patch::State::new(inbound.payload_format, inbound.original, declarations);
     // A plain Go error (translator/common NormalizeApplyPatchResponsesRequest).
     body = apply_patch::normalize_executor_request(&body, Some(inbound.original))

@@ -1,7 +1,6 @@
 //! In-place edits of a Kimi upload. Kimi's shaping replaces or removes spans of the one body
 //! it sends, instead of rebuilding the body from collected copies of its parts.
 
-use std::cmp::Reverse;
 use std::ops::Range;
 
 use crate::json::Res;
@@ -14,13 +13,24 @@ pub(crate) fn span(value: &Res<'_>) -> Range<usize> {
     value.index..value.index + value.raw.len()
 }
 
-/// Replaces each span with its bytes. The spans are disjoint; the last is replaced first, so
-/// the offsets of the others stay valid.
+/// Replaces each span with its bytes. The spans are disjoint. The body is written once
+/// however many there are, not shifted once for each.
 pub(crate) fn splice(body: &mut Vec<u8>, mut edits: Vec<Edit>) {
-    edits.sort_unstable_by_key(|(range, _)| Reverse(range.start));
-    for (range, bytes) in edits {
-        body.splice(range, bytes);
+    if edits.is_empty() {
+        return;
     }
+    edits.sort_unstable_by_key(|(range, _)| range.start);
+    let removed: usize = edits.iter().map(|(range, _)| range.len()).sum();
+    let added: usize = edits.iter().map(|(_, bytes)| bytes.len()).sum();
+    let mut out = Vec::with_capacity(body.len() + added - removed);
+    let mut kept = 0;
+    for (range, bytes) in edits {
+        out.extend_from_slice(&body[kept..range.start]);
+        out.extend_from_slice(&bytes);
+        kept = range.end;
+    }
+    out.extend_from_slice(&body[kept..]);
+    *body = out;
 }
 
 /// The spans that remove the `dropped` elements of an array whose elements occupy `elements`,

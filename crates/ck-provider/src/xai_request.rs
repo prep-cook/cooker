@@ -18,6 +18,7 @@ use crate::xai_response::{
     self as response, CUSTOM, FUNCTION, NAMESPACE, NamespaceRef, NamespaceRefs, WEB_SEARCH, text,
 };
 use crate::xlate::apply_patch_responses as apply_patch;
+use crate::xlate::responses_tools::is_namespace;
 
 use crate::xai::PROVIDER;
 use crate::xai_shape::Inbound;
@@ -29,7 +30,7 @@ use web_search::{
     resolve_web_search_alias,
 };
 mod tools;
-use tools::{has_function_tool_named, normalize_tools, promote_additional_tools, should_fold_namespace_tools};
+use tools::{function_tool_names, normalize_tools, promote_additional_tools, should_fold_namespace_tools};
 mod input;
 pub(crate) use input::normalize_tool_choice_for_tools;
 use input::{
@@ -41,6 +42,10 @@ const TOOL_SEARCH: &str = "tool_search";
 const X_SEARCH: &str = "x_search";
 const CLIENT_WEB_SEARCH_ALIAS: &str = "clientfn_web_search";
 pub(crate) const MAX_TOOLS: usize = 1000;
+/// The most bytes of namespace names a request may repeat over its nested tools. Each nested
+/// tool is sent and remembered under `namespace__name`, so a long name times many tools takes
+/// gigabytes; a thousand tools under names of a kilobyte each is far past a real request.
+const MAX_REPEATED_NAMESPACE_BYTES: usize = 1 << 20;
 const CODEX_APP_NAMESPACE: &str = "codex_app";
 const AUTOMATION_UPDATE: &str = "automation_update";
 const SAFE_FUNCTION_PARAMETERS: &str = r#"{"type":"object","properties":{},"additionalProperties":true}"#;
@@ -237,6 +242,42 @@ pub(crate) fn prepare(
     Ok(prepared)
 }
 
+/// Refuses tools whose namespace names would be repeated past
+/// [`MAX_REPEATED_NAMESPACE_BYTES`]; to run before anything qualifies a nested tool's name.
+pub(crate) fn check_namespace_bytes(body: &[u8]) -> Result<(), ExecError> {
+    let repeated = |tools: Res<'_>| -> usize {
+        if !tools.is_array() {
+            return 0;
+        }
+        let bytes = |tool: &Res<'_>| {
+            if !is_namespace(tool) {
+                return 0;
+            }
+            let mut nested = tool.get("tools");
+            if !nested.is_array() {
+                nested = tool.get("children");
+            }
+            tool.get("name").bytes().len().saturating_mul(nested.array().len())
+        };
+        tools.array().iter().map(bytes).fold(0, usize::saturating_add)
+    };
+    let mut total = repeated(gj::get(body, "tools"));
+    let input = gj::get(body, "input");
+    if input.is_array() {
+        for item in input.array() {
+            if &*item.get("type").bytes() == b"additional_tools" {
+                total = total.saturating_add(repeated(item.get("tools")));
+            }
+        }
+    }
+    if total > MAX_REPEATED_NAMESPACE_BYTES {
+        return Err(bad_request(
+            "xAI supports at most 1 MiB of namespace names repeated over their tools",
+        ));
+    }
+    Ok(())
+}
+
 /// What the tool rewrites leave besides the body.
 pub(crate) struct Tools {
     pub fold: bool,
@@ -300,3 +341,6 @@ pub(crate) fn shape_input(mut body: Vec<u8>, tools: &Tools) -> Vec<u8> {
     gj::delete(&mut body, "stop");
     normalize_image_refs(body)
 }
+
+#[cfg(test)]
+mod tests;

@@ -45,7 +45,6 @@ fn crates/ck-provider/src/devin/emit.rs::DevinStream::step 113
 fn crates/ck-provider/src/devin_auth.rs::DevinAuth::create_auth_record 102
 fn crates/ck-provider/src/devin_models.rs::resolve_in 124
 fn crates/ck-provider/src/devin_request.rs::parse_interactions 198
-fn crates/ck-provider/src/devin_request/supplement.rs::supplement_images 90
 fn crates/ck-provider/src/devin_wire/response.rs::parse_frame_into 91
 fn crates/ck-provider/src/gemini_schema/repair.rs::repair_node 160
 fn crates/ck-provider/src/gemini_schema/unions.rs::flatten_any_of_one_of 136

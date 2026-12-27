@@ -1,4 +1,12 @@
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
+
 use super::*;
+
+/// The most bytes of earlier reasoning the link repair may add to the upload for the tool-call
+/// turns that lack their own, counted as the JSON strings sent, escapes included. They grow
+/// with turns times reasoning; this is several times the text the largest model context holds.
+const MAX_COPIED_REASONING: usize = 32 << 20;
 
 pub(crate) fn strip_kimi_prefix(model: &str) -> &str {
     let model = model.trim();
@@ -121,8 +129,9 @@ pub(crate) fn normalize_tool_message_links(body: Vec<u8>) -> Result<Vec<u8>, Exe
     let msgs = messages.array();
     let mut dropped = vec![false; msgs.len()];
     let mut patches: Vec<LinkPatch<'_>> = Vec::new();
-    let mut pending: Vec<Vec<u8>> = Vec::new();
+    let mut pending = Pending::default();
     let mut latest: Option<Vec<u8>> = None;
+    let mut copied = 0;
     for (index, msg) in msgs.iter().enumerate() {
         if should_drop_assistant(msg) {
             dropped[index] = true;
@@ -138,42 +147,34 @@ pub(crate) fn normalize_tool_message_links(body: Vec<u8>) -> Result<Vec<u8>, Exe
                 let calls = msg.get("tool_calls");
                 if calls.is_array() && !calls.array().is_empty() {
                     if !usable {
+                        let fallback = fallback_reasoning(msg, latest.as_deref());
+                        // It repeats the latest reasoning when there is one.
+                        if latest.is_some() {
+                            copied += gj::stringify(&fallback).len();
+                            if copied > MAX_COPIED_REASONING {
+                                return Err(ExecError::local(
+                                    400,
+                                    FailureScope::Request,
+                                    "turns without reasoning_content would repeat over 32 MiB of earlier reasoning",
+                                ));
+                            }
+                        }
                         patches.push((
                             index,
                             "reasoning_content",
-                            fallback_reasoning(msg, latest.as_deref()),
+                            fallback,
                             "failed to set assistant reasoning_content",
                         ));
                     }
                     for call in calls.array() {
                         let id = trimmed(&call.get("id"));
                         if !id.is_empty() {
-                            pending.push(id);
+                            pending.add(id);
                         }
                     }
                 }
             }
-            b"tool" => {
-                let mut id = trimmed(&msg.get("tool_call_id"));
-                if id.is_empty() {
-                    id = trimmed(&msg.get("call_id"));
-                    if !id.is_empty() {
-                        patches.push((
-                            index,
-                            "tool_call_id",
-                            id.clone(),
-                            "failed to set tool_call_id from call_id",
-                        ));
-                    }
-                }
-                if id.is_empty() && pending.len() == 1 {
-                    id = pending[0].clone();
-                    patches.push((index, "tool_call_id", id.clone(), "failed to infer tool_call_id"));
-                }
-                if let Some(pos) = pending.iter().position(|p| *p == id).filter(|_| !id.is_empty()) {
-                    pending.remove(pos);
-                }
-            }
+            b"tool" => link_tool_result(index, msg, &mut pending, &mut patches),
             _ => {}
         }
     }
@@ -189,6 +190,61 @@ pub(crate) fn normalize_tool_message_links(body: Vec<u8>) -> Result<Vec<u8>, Exe
 
 /// A link patch: message index, member path, value and the error context.
 type LinkPatch<'p> = (usize, &'p str, Vec<u8>, &'p str);
+
+/// The call ids awaiting a result, so that a result finds its call without a scan.
+#[derive(Default)]
+struct Pending {
+    /// Each id with how many of its calls await a result.
+    ids: BTreeMap<Vec<u8>, usize>,
+    /// The calls awaiting a result in all.
+    calls: usize,
+}
+
+impl Pending {
+    fn add(&mut self, id: Vec<u8>) {
+        *self.ids.entry(id).or_default() += 1;
+        self.calls += 1;
+    }
+
+    /// The id of the call awaiting a result, when only one does.
+    fn only(&self) -> Option<&Vec<u8>> {
+        self.ids.keys().next().filter(|_| self.calls == 1)
+    }
+
+    fn answer(&mut self, id: &[u8]) {
+        let Some(waiting) = self.ids.get_mut(id) else {
+            return;
+        };
+        self.calls -= 1;
+        *waiting -= 1;
+        if *waiting == 0 {
+            self.ids.remove(id);
+        }
+    }
+}
+
+/// Gives the tool result at `index` its `tool_call_id` and takes the call it answers.
+fn link_tool_result(index: usize, msg: &Res<'_>, pending: &mut Pending, patches: &mut Vec<LinkPatch<'_>>) {
+    let mut id = trimmed(&msg.get("tool_call_id"));
+    if id.is_empty() {
+        id = trimmed(&msg.get("call_id"));
+        if !id.is_empty() {
+            patches.push((
+                index,
+                "tool_call_id",
+                id.clone(),
+                "failed to set tool_call_id from call_id",
+            ));
+        }
+    }
+    if id.is_empty()
+        && let Some(only) = pending.only()
+    {
+        id = only.clone();
+        patches.push((index, "tool_call_id", id.clone(), "failed to infer tool_call_id"));
+    }
+    pending.answer(&id);
+}
 
 /// The in-place edits that patch messages and remove the `dropped` ones; only a patched
 /// message is copied, to set its members.
@@ -283,10 +339,30 @@ pub(crate) fn normalize_responses_input(mut body: Vec<u8>) -> Vec<u8> {
     }
     let moves = output_moves(&input.array());
     drop(input);
-    for (front, unit) in moves {
-        body[front..unit.end].rotate_left(unit.start - front);
+    for (front, units) in moves {
+        bring_forward(&mut body, front, &units);
     }
     body
+}
+
+/// Moves `units`, which are in order and behind `front`, to start there; they and the bytes
+/// between them keep their order. Each byte moves once and only the units are copied aside.
+fn bring_forward(body: &mut [u8], front: usize, units: &[Range<usize>]) {
+    let Some(last) = units.last() else {
+        return;
+    };
+    let mut moved = Vec::with_capacity(units.iter().map(ExactSizeIterator::len).sum());
+    for unit in units {
+        moved.extend_from_slice(&body[unit.clone()]);
+    }
+    // From the back, each run between two units goes up against what is already in place.
+    let mut end = last.end;
+    for (i, unit) in units.iter().enumerate().rev() {
+        let start = i.checked_sub(1).map_or(front, |before| units[before].end);
+        end -= unit.start - start;
+        body.copy_within(start..unit.start, end);
+    }
+    body[front..end].copy_from_slice(&moved);
 }
 
 fn responses_call_id(item: &Res<'_>) -> Vec<u8> {
@@ -314,11 +390,11 @@ fn is_tool_output(item: &Res<'_>) -> bool {
     )
 }
 
-/// Where [`normalize_responses_input`] moves each tool output, in the order to apply them: the
-/// output with the separator before it (`unit`), to `front`, the start of the items that came
-/// between it and its calls. A moved item always follows a call, so it has a separator, and a
-/// move leaves the offsets before `front` and after the output as they were.
-pub(crate) fn output_moves(items: &[Res<'_>]) -> Vec<(usize, std::ops::Range<usize>)> {
+/// Where [`normalize_responses_input`] moves tool outputs: for each group of calls, `front`,
+/// the start of the items that came between the calls and their outputs, and the outputs
+/// behind it, each with the separator before it. A moved item always follows a call, so it
+/// has a separator, and a group's moves leave the offsets outside it as they were.
+pub(crate) fn output_moves(items: &[Res<'_>]) -> Vec<(usize, Vec<Range<usize>>)> {
     let item_end = |k: usize| items[k].index + items[k].raw.len();
     let mut moves = Vec::new();
     let mut i = 0;
@@ -328,7 +404,7 @@ pub(crate) fn output_moves(items: &[Res<'_>]) -> Vec<(usize, std::ops::Range<usi
             continue;
         }
         let mut end = i;
-        let mut ids: std::collections::HashMap<Vec<u8>, usize> = std::collections::HashMap::new();
+        let mut ids: HashMap<Vec<u8>, usize> = HashMap::new();
         let mut count = 0;
         while end < items.len() && is_tool_call(&items[end]) {
             let id = responses_call_id(&items[end]);
@@ -345,6 +421,7 @@ pub(crate) fn output_moves(items: &[Res<'_>]) -> Vec<(usize, std::ops::Range<usi
         };
         let mut consumed = ids;
         let mut front: Option<usize> = None;
+        let mut units = Vec::new();
         for (k, item) in items.iter().enumerate().take(last + 1).skip(end) {
             let matched = is_tool_output(item)
                 && match consumed.get_mut(&responses_call_id(item)) {
@@ -357,12 +434,12 @@ pub(crate) fn output_moves(items: &[Res<'_>]) -> Vec<(usize, std::ops::Range<usi
             let unit = item_end(k - 1)..item_end(k);
             match (matched, front) {
                 (false, None) => front = Some(unit.start),
-                (true, Some(at)) => {
-                    front = Some(at + unit.len());
-                    moves.push((at, unit));
-                }
+                (true, Some(_)) => units.push(unit),
                 _ => {}
             }
+        }
+        if let Some(front) = front.filter(|_| !units.is_empty()) {
+            moves.push((front, units));
         }
         i = last + 1;
     }
@@ -374,7 +451,7 @@ pub(crate) fn output_moves(items: &[Res<'_>]) -> Vec<(usize, std::ops::Range<usi
 pub(crate) fn matched_outputs(
     items: &[Res<'_>],
     end: usize,
-    ids: &std::collections::HashMap<Vec<u8>, usize>,
+    ids: &HashMap<Vec<u8>, usize>,
     count: usize,
 ) -> Option<usize> {
     let mut needed = ids.clone();

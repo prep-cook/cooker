@@ -41,33 +41,44 @@ pub(super) fn has_client_web_search_function(body: &[u8], refs: &NamespaceRefs) 
     }) && gj::get(body, "tools").is_array()
 }
 
-/// `xaiBodyHasToolNamed`.
-fn body_has_tool_named(body: &[u8], name: &str) -> bool {
+/// The names a new tool name must avoid: every tool's, one level of nested ones, and every
+/// input item's (Go `xaiBodyHasToolNamed`), read once for all the candidates.
+fn used_tool_names(body: &[u8]) -> HashSet<String> {
+    let mut names = HashSet::new();
     let tools = gj::get(body, "tools");
     if tools.is_array() {
         for tool in tools.array() {
-            if text(&tool.get("name")) == name {
-                return true;
-            }
+            names.insert(text(&tool.get("name")));
             let nested = tool.get("tools");
-            if nested.is_array() && nested.array().iter().any(|c| text(&c.get("name")) == name) {
-                return true;
+            if nested.is_array() {
+                names.extend(nested.array().iter().map(|c| text(&c.get("name"))));
             }
         }
     }
     let input = gj::get(body, "input");
-    input.is_array() && input.array().iter().any(|i| text(&i.get("name")) == name)
+    if input.is_array() {
+        names.extend(input.array().iter().map(|i| text(&i.get("name"))));
+    }
+    names
 }
 
 /// `xaiResolveClientWebSearchAlias`.
 pub(super) fn resolve_web_search_alias(body: &[u8]) -> String {
-    if !body_has_tool_named(body, CLIENT_WEB_SEARCH_ALIAS) {
+    let used = used_tool_names(body);
+    if !used.contains(CLIENT_WEB_SEARCH_ALIAS) {
         return CLIENT_WEB_SEARCH_ALIAS.into();
     }
     (1..)
         .map(|i| format!("{CLIENT_WEB_SEARCH_ALIAS}_{i}"))
-        .find(|candidate| !body_has_tool_named(body, candidate))
+        .find(|candidate| !used.contains(candidate))
         .expect("an unused alias")
+}
+
+/// `item` with the string at `path` set to `alias`.
+fn renamed(item: &Res<'_>, path: &str, alias: &str) -> Vec<u8> {
+    let mut updated = item.raw().to_vec();
+    gj::set_str(&mut updated, path, alias);
+    updated
 }
 
 /// `aliasXAIClientWebSearchInput`.
@@ -75,26 +86,14 @@ pub(super) fn alias_web_search_input(mut body: Vec<u8>, alias: &str, refs: &Name
     if !gj::valid(&body) || alias.is_empty() || refs.contains_key(WEB_SEARCH) {
         return body;
     }
-    let input = gj::get(&body, "input");
-    if !input.is_array() {
-        return body;
-    }
-    let targets: Vec<usize> = input
-        .array()
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| {
-            matches!(
-                text(&item.get("type")).as_str(),
-                "function_call" | "custom_tool_call" | "function_call_output"
-            ) && text(&item.get("name")) == WEB_SEARCH
-                && text(&item.get("namespace")).is_empty()
-        })
-        .map(|(i, _)| i)
-        .collect();
-    for i in targets {
-        gj::set_str(&mut body, &format!("input.{i}.name"), alias);
-    }
+    response::edit_elements(&mut body, "input", |item| {
+        let call = matches!(
+            text(&item.get("type")).as_str(),
+            "function_call" | "custom_tool_call" | "function_call_output"
+        ) && text(&item.get("name")) == WEB_SEARCH
+            && text(&item.get("namespace")).is_empty();
+        call.then(|| renamed(item, "name", alias))
+    });
     body
 }
 
@@ -105,22 +104,11 @@ pub(super) fn alias_web_search_function(mut body: Vec<u8>, alias: &str, refs: &N
         return body;
     }
     let namespace_web_search = refs.contains_key(WEB_SEARCH);
-    let tools = gj::get(&body, "tools");
-    if tools.is_array() {
-        let targets: Vec<usize> = tools
-            .array()
-            .iter()
-            .enumerate()
-            .filter(|(_, tool)| {
-                let t = text(&tool.get("type"));
-                (t == FUNCTION || t == CUSTOM) && text(&tool.get("name")) == WEB_SEARCH && !namespace_web_search
-            })
-            .map(|(i, _)| i)
-            .collect();
-        for i in targets {
-            gj::set_str(&mut body, &format!("tools.{i}.name"), alias);
-        }
-    }
+    response::edit_elements(&mut body, "tools", |tool| {
+        let t = text(&tool.get("type"));
+        let client = (t == FUNCTION || t == CUSTOM) && text(&tool.get("name")) == WEB_SEARCH && !namespace_web_search;
+        client.then(|| renamed(tool, "name", alias))
+    });
     let choice = gj::get(&body, "tool_choice").into_owned();
     if choice.is_object() {
         let function_name = choice.get("function.name");
@@ -138,18 +126,14 @@ pub(super) fn alias_web_search_function(mut body: Vec<u8>, alias: &str, refs: &N
                 gj::set_str(&mut body, "tool_choice.name", alias);
             }
         }
-        let allowed = choice.get("tools");
-        if allowed.is_array() {
-            for (i, tool) in allowed.array().iter().enumerate() {
-                if !text(&tool.get("namespace")).is_empty() || namespace_web_search {
-                    continue;
-                }
-                let (t, n) = (text(&tool.get("type")), text(&tool.get("name")));
-                if n == WEB_SEARCH && ((t == FUNCTION || t == "tool") || t != WEB_SEARCH) {
-                    gj::set_str(&mut body, &format!("tool_choice.tools.{i}.name"), alias);
-                }
+        response::edit_elements(&mut body, "tool_choice.tools", |tool| {
+            if !text(&tool.get("namespace")).is_empty() || namespace_web_search {
+                return None;
             }
-        }
+            let (t, n) = (text(&tool.get("type")), text(&tool.get("name")));
+            let client = n == WEB_SEARCH && ((t == FUNCTION || t == "tool") || t != WEB_SEARCH);
+            client.then(|| renamed(tool, "name", alias))
+        });
     }
     alias_web_search_input(body, alias, refs)
 }
