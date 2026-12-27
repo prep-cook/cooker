@@ -1,5 +1,42 @@
 //! Validating a document as Go does.
 
+/// Arrays and objects open at once in the deepest JSON a client or an upstream may send. The
+/// ingress scanner and `gjson::valid` refuse deeper text themselves; code that recurses per
+/// level before either has read its input asks [`too_deep`] first.
+pub use gjson::MAX_NESTING;
+
+/// Whether `text` nests deeper than [`MAX_NESTING`]. Brackets in strings do not count, and
+/// text that is not JSON gets an answer too.
+pub fn too_deep(text: &[u8]) -> bool {
+    let (mut depth, mut i) = (0usize, 0);
+    while let Some(&c) = text.get(i) {
+        i += 1;
+        match c {
+            b'"' => loop {
+                let rest = text.get(i..).unwrap_or_default();
+                let Some(at) = memchr::memchr2(b'"', b'\\', rest) else {
+                    return false;
+                };
+                i += at + 1;
+                if rest[at] == b'"' {
+                    break;
+                }
+                // The escaped byte.
+                i += 1;
+            },
+            b'{' | b'[' => {
+                depth += 1;
+                if depth > MAX_NESTING {
+                    return true;
+                }
+            }
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}
+
 /// gjson.Valid.
 /// encoding/json `Valid`: gjson's grammar check plus encoding/json's nesting limit of
 /// 10000 arrays and objects.

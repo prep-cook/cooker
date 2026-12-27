@@ -82,6 +82,8 @@ pattern!(
 );
 pattern!(WINDOWS_PATH, r#"(?i)\b[A-Za-z]:\\[^\r\n:,;'"<>]+"#);
 pattern!(WINDOWS_UNC_PATH, r#"\\\\[^\r\n:,;'"<>]+\\[^\r\n:,;'"<>]+"#);
+// Where the path rules above can take a `/` as the start of a path.
+pattern!(PATH_START, r#"(^|[\s\(\[\{<"'`;,=])/"#);
 
 const KNOWN_ERRORS: [&str; 17] = [
     "permission denied",
@@ -103,22 +105,59 @@ const KNOWN_ERRORS: [&str; 17] = [
     "invalid argument",
 ];
 
+/// Runes of an error text that [`summary`] reads: an error body can be 16 MiB.
+const READ: usize = 8 << 10;
+/// Runes of a summary.
+const KEPT: usize = 256;
+
 /// Go `SanitizeUpstreamErrorSummary`.
 pub fn summary(s: &str) -> String {
-    let s = no_truncate(s);
+    let s = sanitized(readable(s.trim()));
     let runes = s.chars().count();
-    if runes > 256 {
-        return s.chars().take(253).collect::<String>() + "...";
+    if runes > KEPT {
+        return s.chars().take(KEPT - 3).collect::<String>() + "...";
     }
     s
 }
 
-/// Go `sanitizeUpstreamErrorSummaryNoTruncate`.
-fn no_truncate(s: &str) -> String {
-    let s = s.trim_matches(|c: char| c.is_whitespace());
-    if s.is_empty() {
-        return String::new();
+/// All of `s`, or of a text past [`READ`] runes what the cut cannot have split: not its last
+/// word, which can be half a credential or a URL, and nothing of a path still open there. A path
+/// can hold spaces and the rules need its end, so it goes from its first `/`, up to the cut.
+fn readable(s: &str) -> &str {
+    let Some((end, _)) = s.char_indices().nth(READ) else {
+        return s;
+    };
+    let head = s[..end].trim_end_matches(|c: char| !c.is_whitespace() && c != '"');
+    match PATH_START.find_iter(head).last() {
+        // A line break, a double quote or a colon ends a path.
+        Some(start) if !head[start.end()..].contains(['\r', '\n', '"', ':']) => &head[..start.end() - 1],
+        _ => head,
     }
+}
+
+/// Go `sanitizeUpstreamErrorSummaryNoTruncate`, up to the piece that passes [`KEPT`] runes.
+fn sanitized(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s.to_owned();
+    loop {
+        let s = without_marked_paths(&rest);
+        // Connector-separated paths such as "copy /tmp/a to /tmp/b: denied": the text before
+        // the first connector holds none, and the path after it starts the next piece.
+        let Some(m) = PATH_CONNECTOR.find(&s) else {
+            return out + &without_secrets(s);
+        };
+        out += &without_secrets(without_marked_paths(&s[..m.start()]));
+        out += &s[m.start()..m.end() - 1];
+        if out.chars().count() > KEPT {
+            return out;
+        }
+        rest = format!("/{}", &s[m.end()..]);
+    }
+}
+
+/// The URL, quoted path and Windows path rules.
+fn without_marked_paths(s: &str) -> String {
+    let s = s.trim();
     // Every URL drops its userinfo and query values first (owner ruling).
     let s = ck_provider::redact::urls_in(s);
     let mut s = SCHEME_AUTH.replace_all(&s, "${1}[REDACTED_AUTH]@").into_owned();
@@ -127,16 +166,11 @@ fn no_truncate(s: &str) -> String {
     s = SINGLE_QUOTED_PATH.replace_all(&s, "'[REDACTED_PATH]'").into_owned();
     s = BACKTICK_QUOTED_PATH.replace_all(&s, "`[REDACTED_PATH]`").into_owned();
     s = WINDOWS_PATH.replace_all(&s, "[REDACTED_PATH]").into_owned();
-    s = WINDOWS_UNC_PATH.replace_all(&s, "[REDACTED_PATH]").into_owned();
+    WINDOWS_UNC_PATH.replace_all(&s, "[REDACTED_PATH]").into_owned()
+}
 
-    // Connector-separated paths such as "copy /tmp/a to /tmp/b: denied".
-    if let Some(m) = PATH_CONNECTOR.find(&s) {
-        let first = &s[..m.start()];
-        let connector = &s[m.start()..m.end() - 1];
-        let second = format!("/{}", &s[m.end()..]);
-        return no_truncate(first) + connector + &no_truncate(&second);
-    }
-
+/// The path rules for text without a connector, then the secret rules.
+fn without_secrets(mut s: String) -> String {
     // A path before the error delimiter: the first known error, else the first ": ".
     // ponytail: ASCII lowercasing keeps byte offsets aligned; Go lowers Unicode too.
     let lower = s.to_ascii_lowercase();
@@ -253,6 +287,33 @@ mod tests {
         ] {
             assert_eq!(crate::inference::dispatch::upstream_summary(input), want);
         }
+    }
+
+    /// Each connector starts a new piece; a megabyte of them reads like a hundred.
+    #[test]
+    fn many_connected_paths_read_like_a_few() {
+        let few = super::summary(&" to /x".repeat(100));
+        assert_eq!(few.chars().count(), 256);
+        assert!(!few.contains("/x"), "{few}");
+        assert_eq!(super::summary(&" to /x".repeat(200_000)), few);
+        assert_eq!(
+            super::summary("copy /tmp/a to /tmp/b"),
+            "copy [REDACTED_PATH] to [REDACTED_PATH]"
+        );
+    }
+
+    /// The read limit falls inside a path with spaces, or inside a word: none of either shows.
+    #[test]
+    fn what_the_read_limit_cuts_does_not_show() {
+        let folders = "annual figures ".repeat(600);
+        for quote in ["", "\""] {
+            let text = format!("open {quote}/srv/My Files/{folders}/report.json{quote}: permission denied");
+            assert_eq!(super::summary(&text), format!("open {quote}").trim());
+        }
+        assert_eq!(super::summary(&format!("saw {}", "x".repeat(9_000))), "saw");
+        // A path that ended before the cut stays, redacted, with what followed it.
+        let ended = format!("open /a/b: denied {}", "x".repeat(9_000));
+        assert_eq!(super::summary(&ended), "open [REDACTED_PATH]: denied");
     }
 
     #[test]

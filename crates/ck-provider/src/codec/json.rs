@@ -13,6 +13,7 @@ use super::{
     document::{Digest, Name, NameHash, Text},
     source::{Source, Span},
 };
+use crate::json::MAX_NESTING;
 use decode::{number, string_eq};
 
 /// True when `error` says scanned text is not JSON, as opposed to a storage, position or
@@ -346,7 +347,7 @@ impl Scanner {
         }
         match byte {
             b'{' | b'[' => {
-                if self.frames.len() >= 128 {
+                if self.frames.len() >= MAX_NESTING {
                     return Err(Error::Limit);
                 }
                 let kind = if byte == b'{' { Kind::Object } else { Kind::Array };

@@ -6,9 +6,8 @@
 
 use super::{Document, Name, NameHash, Node, Text, Value};
 use crate::codec::{Result, source::Span, table::charge};
+use crate::json::MAX_NESTING;
 
-/// Containers open at once; the scanner refuses deeper input.
-const DEPTH: usize = 128;
 /// Members of one object checked for a duplicate by a linear scan. A larger object goes to the
 /// scanner's keyed index, so crafted names cannot make the check quadratic.
 const MEMBERS: usize = 64;
@@ -71,7 +70,7 @@ trait Sink {
 struct Count {
     values: usize,
     /// Per depth: whether the open container is an object, and its first name in `names`.
-    open: [(bool, u16); DEPTH],
+    open: [(bool, u16); MAX_NESTING],
     names: [(u32, u32); NAMES],
     named: usize,
 }
@@ -80,7 +79,7 @@ impl Count {
     fn new() -> Self {
         Self {
             values: 0,
-            open: [(false, 0); DEPTH],
+            open: [(false, 0); MAX_NESTING],
             names: [(0, 0); NAMES],
             named: 0,
         }
@@ -92,7 +91,7 @@ impl Sink for Count {
         self.values += 1;
         let depth = parent.map_or(0, |parent| parent + 1);
         if let Value::Object | Value::Array = value {
-            // No slot past `DEPTH` declines the input, as the scanner refuses it.
+            // No slot past `MAX_NESTING` declines the input, as the scanner refuses it.
             *self.open.get_mut(depth)? = (matches!(value, Value::Object), self.named as u16);
         }
         Some(depth)

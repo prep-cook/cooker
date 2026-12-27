@@ -165,8 +165,8 @@ fn deeply_nested_turns_skip_the_matcher_without_overflowing() {
             assert!(lcp_request("gemini", deep(200_000).as_bytes(), "client-key").is_none());
             assert!(lcp_request("gemini", object(3_000).as_bytes(), "client-key").is_none());
             // At the ceiling the request is still matched.
-            assert!(lcp_request("gemini", deep(MAX_NESTING - 4).as_bytes(), "client-key").is_some());
-            assert!(lcp_request("gemini", deep(MAX_NESTING - 3).as_bytes(), "client-key").is_none());
+            assert!(lcp_request("gemini", deep(json::MAX_NESTING - 4).as_bytes(), "client-key").is_some());
+            assert!(lcp_request("gemini", deep(json::MAX_NESTING - 3).as_bytes(), "client-key").is_none());
         })
         .unwrap()
         .join()

@@ -176,3 +176,18 @@ fn apply_patch_responses_match_go() {
         failures.join("\n")
     );
 }
+
+/// An event nested past the limit goes on as it came, as one that is not JSON does, instead of
+/// overflowing the stack that copies its late name.
+#[test]
+fn a_deep_event_passes_through() {
+    let request = br#"{"tools":[{"type":"custom","name":"apply_patch"}]}"#;
+    let mut bridge = Bridge::new(request);
+    let event = format!(
+        r#"{{"type":"response.function_call_arguments.done","item_id":"i","output_index":0,"arguments":"{{}}","name":{}{}}}"#,
+        "[".repeat(100_000),
+        "]".repeat(100_000)
+    );
+    let (out, error) = bridge.transform(event.as_bytes());
+    assert!(out == [event.into_bytes()] && error.is_none());
+}

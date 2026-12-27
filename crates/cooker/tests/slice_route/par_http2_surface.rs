@@ -360,6 +360,27 @@ async fn par_http2_orphan_delegation_is_rewritten_for_every_provider() {
     assert!(sent.contains(r#""message":{"type":"string"}"#), "{sent}");
 }
 
+/// The rewrites before dispatch recurse once per level: a body past the limit is refused first.
+#[tokio::test(flavor = "multi_thread")]
+async fn par_http2_deep_tools_are_refused_before_the_rewrites() {
+    let up = upstream(|sent, _| answer(&sent.body)).await;
+    let setting = "client:\n  codex:\n    optimize-multi-agent-v2: true\n";
+    let service = serve(&format!("{setting}{}", claude(&up.url, &["fake-ok"])), 1000);
+    let tools = format!(
+        "{}{}",
+        r#"{"type":"namespace","tools":["#.repeat(100_000),
+        "]}".repeat(100_000)
+    );
+    let request = wreq::Client::new()
+        .post(format!("http://127.0.0.1:{}/v1/responses", service.port))
+        .header("authorization", format!("Bearer {CLIENT_KEY}"))
+        .header("user-agent", "codex_cli_rs/0.1.0")
+        .body(format!(r#"{{"model":"{MODEL}","input":"x","tools":[{tools}]}}"#));
+    let got = read(request).await;
+    assert_eq!(got.status, 413, "{}", got.text);
+    assert!(up.sent().is_empty());
+}
+
 const PATCH: &str = "*** Begin Patch\n*** End Patch";
 
 /// A Meta stream calling the `apply_patch` function; the completion lists no output.

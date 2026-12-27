@@ -28,7 +28,7 @@ use object_path::*;
 mod array_path;
 use array_path::*;
 mod valid;
-pub use valid::{std_valid, valid};
+pub use valid::{MAX_NESTING, std_valid, too_deep, valid};
 mod matching;
 pub use matching::decode_rune;
 use matching::*;

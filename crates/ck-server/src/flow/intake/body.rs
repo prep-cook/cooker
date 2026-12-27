@@ -41,6 +41,11 @@ pub(super) async fn read_input(
             body
         }
     };
+    // The rewrites below read the body before the ingress scans it, and recurse once per level;
+    // the refusal is the one the ingress gives. An upload form is not JSON.
+    if form_type.is_none() && ck_provider::json::too_deep(&body) {
+        return Err(Box::new(call.protocol.failure(&refused(codec::Error::Limit))));
+    }
     // Whichever provider serves the turn (old `openai::responses`).
     let body = if matches!(call.protocol, Protocol::Responses { .. }) {
         use ck_provider::wire_codex_client::{Settings, prepare_responses_request};

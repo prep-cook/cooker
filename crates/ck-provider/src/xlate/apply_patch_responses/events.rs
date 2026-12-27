@@ -274,7 +274,8 @@ impl Bridge {
         if self.failed || self.terminal {
             return (vec![], None);
         }
-        if !self.active {
+        // A too deep event goes on as it came, as one that is not JSON does: the ingress refuses it.
+        if !self.active || gj::too_deep(event) {
             return (vec![event.to_vec()], None);
         }
         let root = gj::parse(event);
