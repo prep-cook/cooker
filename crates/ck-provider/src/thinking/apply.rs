@@ -159,18 +159,14 @@ pub(super) fn run(
     summary: SummaryConfig,
     updates_changed: bool,
 ) -> Result<Vec<u8>, Error> {
-    let mut target = to.trim().go_lower();
-    if target == "openai-response" {
-        target = "codex".into();
-    }
+    let target = to.trim().go_lower();
+    let target = if target == "openai-response" { "codex" } else { &target };
     let mut provider = provider.trim().go_lower();
     if provider.is_empty() {
-        provider.clone_from(&target);
+        provider = target.to_owned();
     }
-    let mut from = from.trim().go_lower();
-    if from.is_empty() {
-        from.clone_from(&target);
-    }
+    let from = from.trim().go_lower();
+    let from = if from.is_empty() { target } else { &from };
     let suffix = parse_suffix(model);
     let base = suffix.model_name.clone();
     let resolved_flag = resolved.is_some();
@@ -183,12 +179,12 @@ pub(super) fn run(
         }
     };
 
-    let apply_fn = applier(&target);
+    let apply_fn = applier(target);
     let reads = SourceReads {
         source: source.unwrap_or(&body),
         body: &body,
-        from: &from,
-        target: &target,
+        from,
+        target,
     }
     .read(&suffix, updates_changed, resolved_flag, info, apply_fn.is_some());
     let response_target = target == "codex" || target == "xai";
@@ -197,7 +193,7 @@ pub(super) fn run(
     if response_target && !supports_updates {
         body = strip_configuration_updates(body);
     }
-    let native_responses = response_target && is_responses_format(&from) && supports_updates;
+    let native_responses = response_target && is_responses_format(from) && supports_updates;
 
     let Some(apply_fn) = apply_fn else {
         return Ok(body);
@@ -212,8 +208,8 @@ pub(super) fn run(
         return apply_user_defined_model(
             body,
             info,
-            &from,
-            &target,
+            from,
+            target,
             &provider,
             &suffix,
             reads.config,
@@ -223,12 +219,12 @@ pub(super) fn run(
     }
     let info = info.expect("user-defined handles None");
     if info.thinking.is_none() {
-        let config = extract_thinking_config(&body, &target);
+        let config = extract_thinking_config(&body, target);
         if config.is_set() || summary.mode != SummaryMode::Unspecified {
             return Ok(if response_target {
                 strip_responses_effort(body)
             } else {
-                strip_thinking_config(body, &target)
+                strip_thinking_config(body, target)
             });
         }
         return Ok(body);
@@ -242,7 +238,7 @@ pub(super) fn run(
             config = reads.thinking;
         }
         if !config.is_set() {
-            config = extract_thinking_config(&body, &target);
+            config = extract_thinking_config(&body, target);
         }
         config
     };
@@ -256,7 +252,7 @@ pub(super) fn run(
         }
         return Ok(apply_summary_config_for_provider(
             body,
-            &target,
+            target,
             &base,
             &provider,
             Some(info),
@@ -264,7 +260,11 @@ pub(super) fn run(
         ));
     }
     let requested_off = config.mode == Mode::None || (config.mode == Mode::Budget && config.budget == 0);
-    let validated = validate_config(config, Some(info), &from, &target, suffix.has_suffix)?;
+    let validated = match validate_config(config, Some(info), from, target, suffix.has_suffix) {
+        // Copilot uses the model's default when the requested effort cannot be mapped.
+        Err(_) if provider == "copilot" => return Ok(strip_thinking_config(body, target)),
+        result => result?,
+    };
     let mut applied = apply_fn(body, &validated, Some(info))?;
     if fully_disabled(&validated) || native_responses {
         return Ok(applied);
@@ -283,7 +283,7 @@ pub(super) fn run(
     }
     Ok(apply_summary_config_for_provider(
         applied,
-        &target,
+        target,
         &base,
         &provider,
         Some(info),

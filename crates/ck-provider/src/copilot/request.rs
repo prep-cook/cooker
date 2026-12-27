@@ -9,7 +9,7 @@ use super::PROVIDER;
 use super::endpoint::Endpoint;
 use super::turns::{Ids, Turns};
 use crate::copilot_auth::USER_AGENT;
-use crate::exec::ExecError;
+use crate::exec::{ExecError, FailureScope};
 use crate::format::Format;
 use crate::json as gj;
 use crate::proxy::GoHeaders;
@@ -45,7 +45,7 @@ pub(super) fn body(
     let baseline = rules.baseline("", &body);
     let format = endpoint.format().as_str();
     let caps = attempt.resolved_model.map(|r| ModelCaps::from(&r.info));
-    body = reasoning(attempt.model, caps.as_ref(), body, format);
+    body = reasoning(attempt.model, caps.as_ref(), body, format)?;
     // The derived session stays the same as a conversation grows; a client that names its
     // session has none.
     let session = client.derived_session.or(client.session).unwrap_or_default();
@@ -90,7 +90,7 @@ pub(super) fn body(
 
 /// The reasoning effort the model takes: the nearest level to the one asked for, and no
 /// field for a model without reasoning.
-fn reasoning(model: &str, caps: Option<&ModelCaps>, body: Vec<u8>, format: &str) -> Vec<u8> {
+fn reasoning(model: &str, caps: Option<&ModelCaps>, body: Vec<u8>, format: &str) -> Result<Vec<u8>, ExecError> {
     let request = RequestThinking {
         payload: None,
         original: None,
@@ -103,15 +103,8 @@ fn reasoning(model: &str, caps: Option<&ModelCaps>, body: Vec<u8>, format: &str)
         has_request_transformer: false,
         updates_changed: false,
     };
-    thinking::apply_request_thinking(&request, body.clone()).unwrap_or_else(|_| {
-        // A level that is on no scale has no nearest one: the model's default serves it.
-        let target = if format == Format::OpenAIResponse.as_str() {
-            "codex"
-        } else {
-            format
-        };
-        thinking::strip_thinking_config(body, target)
-    })
+    thinking::apply_request_thinking(&request, body)
+        .map_err(|error| ExecError::local(500, FailureScope::Request, error.message))
 }
 
 /// The server replays stored turns locally. Request encrypted reasoning for that replay.

@@ -29,7 +29,7 @@ mod baseline;
 
 mod rules;
 use rules::*;
-pub use rules::{ImageGeneration, Request, Rules};
+pub use rules::{ImageGeneration, Request, RuleError, Rules};
 mod matching;
 use matching::*;
 mod targets;
@@ -86,8 +86,7 @@ fn pipe_parts(part: &str) -> Vec<&str> {
     out
 }
 
-/// A rule path outside what the port reads exactly like Go;
-/// such a rule is ignored. Allowed: dot-separated plain keys and indexes with `\\`
+/// Whether a path uses syntax the payload editor cannot read. Allowed: dot-separated plain keys and indexes with `\\`
 /// escapes and `*`/`?` wildcards, a bare `#` (count or `#.key`), `@this` without
 /// arguments, `|` pipes between such parts, and whole `#(query)` or `#(query)#` parts
 /// with a simple predicate (no `@`, `|` or nested query). Everything else (subselectors,
@@ -160,16 +159,11 @@ pub fn apply_tracked(
     if payload.is_empty() {
         return Ok((payload, touched));
     }
-    let mut out = payload;
-    if let Some(headers) = req.headers
-        && is_codex_user_agent(headers)
-        && !matches!(
-            req.target_executor.trim().go_lower().as_str(),
-            "codex" | "codex-websockets" | "codex_websockets"
-        )
-    {
-        out = normalize_codex_tool_integer_types(&out, headers);
-    }
+    let out = if normalize_codex_tools(req) {
+        codex_tools::normalize_owned(payload)
+    } else {
+        payload
+    };
     let mut mark = |resolved: &str| {
         for t in tracked.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
             if targets_path(resolved, t) {
@@ -179,6 +173,18 @@ pub fn apply_tracked(
     };
     let out = edit(rules, req, out, &mut mark)?;
     Ok((out, touched))
+}
+
+fn normalize_codex_tools(req: &Request<'_>) -> bool {
+    req.headers.is_some_and(is_codex_user_agent)
+        && !matches!(
+            req.target_executor.trim().go_lower().as_str(),
+            "codex" | "codex-websockets" | "codex_websockets"
+        )
+}
+
+pub(crate) fn may_edit(rules: &Rules, req: &Request<'_>) -> bool {
+    rules.has_rules() || normalize_codex_tools(req) || strip_image_generation(rules.image_generation, req.request_path)
 }
 
 /// The most the `default` and `default-raw` rules may add to one request: the size of a whole

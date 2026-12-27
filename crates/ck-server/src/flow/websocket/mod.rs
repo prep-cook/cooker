@@ -16,6 +16,7 @@ use axum::extract::{ConnectInfo, MatchedPath, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use ck_data_control::continuation::SocketKey;
+use ck_provider::codex_json::{delete, set_raw};
 use ck_provider::exec::Caller;
 use ck_provider::executors::TurnCancel;
 use futures_util::stream::{SplitSink, SplitStream};
@@ -27,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 use super::{Input, Protocol, SocketTurn, handle_input};
 use crate::runtime::state::Runtime;
 use interrupt::{Reply, Running};
-use requests::{delete, error_payload, sanitize_error_text, set_raw};
+use requests::{error_payload, sanitize_error_text};
 
 const TURN_STATE: &str = "x-codex-turn-state";
 const MAX_MESSAGE: usize = crate::MAX_REQUEST_BYTES;
@@ -258,7 +259,7 @@ impl Connection {
 
     async fn turn(&self, sink: &Sink, frame: Bytes, cancel: CancellationToken) -> Option<End> {
         let payload = String::from_utf8_lossy(&frame);
-        let body = Bytes::from(set_raw(&delete(&payload, "type"), "stream", "true"));
+        let body = Bytes::from(set_raw(delete(payload, "type"), "stream", "true"));
         let turn = SocketTurn {
             pin: self.pin.clone(),
             execution: self.execution.clone(),

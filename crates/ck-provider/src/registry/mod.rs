@@ -31,8 +31,7 @@ pub static MODELS_JSON: &str = include_str!("models.json");
 /// Channels searched by [`Catalog::lookup`], in Go's `LookupStaticModelInfo` order
 /// (internal/registry/model_definitions.go). `gemini-cli`, `codex-free`, `codex-team` and
 /// `codex-plus` are not searched; Go reaches them only through per-channel getters.
-/// After the `devin` section Go searches `staticDevinModels` ([`devin::static_models`]),
-/// not the `devin_models.json` catalog.
+/// The `devin` section is followed by the embedded Devin catalog.
 const LOOKUP_ORDER: [&str; 11] = [
     "claude",
     "gemini",
@@ -51,7 +50,7 @@ const LOOKUP_ORDER: [&str; 11] = [
 /// Thinking budget and level support (`ThinkingSupport` in model_registry.go), as the
 /// model catalogs spell it (`zero_allowed`). Config YAML spells its fields in kebab case
 /// and decodes through [`dynamic::ConfigModel`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct ThinkingSupport {
     pub min: i64,
@@ -451,11 +450,6 @@ mod tests {
         }
         let codex = codex_client_models::CLIENT_MODELS_JSON;
         codex_client_models::validate(codex.as_bytes()).unwrap();
-        assert_eq!(
-            codex,
-            crate::wire_codex_client::CLIENT_MODELS_JSON,
-            "the two copies differ"
-        );
         for slug in ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra"] {
             assert!(codex.contains(&format!(r#""slug": "{slug}""#)), "{slug}");
         }

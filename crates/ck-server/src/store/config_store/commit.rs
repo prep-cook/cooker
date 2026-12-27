@@ -218,7 +218,7 @@ fn validate(current: &[Resource], next: &[Resource]) -> Result<(ck_config::Confi
             ));
         }
     }
-    resources::config(next).map_err(|f| fault_422(culprit(current, next, f)))
+    validated_config(next).map_err(|f| fault_422(culprit(current, next, f)))
 }
 
 /// Marks what revision `rev` creates or changes and puts the resources in stored order.

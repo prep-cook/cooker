@@ -1,6 +1,7 @@
 //! Pure request and response rewrites of the OpenAI-compatible executor, each a port of
 //! the Go helper named in its doc comment.
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use crate::credential::{Credential, Source};
@@ -48,7 +49,7 @@ fn yaml_bool(v: Option<&serde_yaml_ng::Value>) -> bool {
 
 /// `cfg.OpenAICompatibility` after `SanitizeOpenAICompatibility`: entries without a
 /// base-url are dropped, so indexes match the synthesized `config_index` attribute.
-pub(crate) fn compat_entries(cfg: &Config) -> Vec<Compat> {
+fn compat_entries(cfg: &Config) -> Vec<Arc<Compat>> {
     let groups = cfg
         .document
         .get("api-keys")
@@ -75,13 +76,13 @@ pub(crate) fn compat_entries(cfg: &Config) -> Vec<Compat> {
                     .unwrap_or_default(),
             })
             .collect();
-        out.push(Compat {
+        out.push(Arc::new(Compat {
             name: yaml_str(group.get("name")).trim().to_owned(),
             disabled: yaml_bool(group.get("disabled")),
             native_continuation: group.as_mapping().is_none_or(ck_config::entry_native_continuation),
             support_prompt_cache_key: yaml_bool(group.get("support-prompt-cache-key")),
             models,
-        });
+        }));
     }
     out
 }
@@ -89,8 +90,8 @@ pub(crate) fn compat_entries(cfg: &Config) -> Vec<Compat> {
 /// `resolveCompatConfig`: the config entry by `config_index` for config-sourced
 /// credentials, else the first enabled entry whose name matches `compat_name`,
 /// `provider_key` or the provider.
-pub(crate) fn resolve_compat(credential: &Credential, cfg: &Config) -> Option<Compat> {
-    let entries = compat_entries(cfg);
+pub(crate) fn resolve_compat(credential: &Credential, cfg: &Config) -> Option<Arc<Compat>> {
+    let entries = cfg.derived(compat_entries);
     let attr = |k: &str| credential.attributes.get(k).map(|v| v.trim()).unwrap_or_default();
     if matches!(credential.source, Source::Config { .. })
         && let Ok(index) = attr("config_index").parse::<usize>()
@@ -101,8 +102,9 @@ pub(crate) fn resolve_compat(credential: &Credential, cfg: &Config) -> Option<Co
     }
     let candidates = [attr("compat_name"), attr("provider_key"), credential.provider.trim()];
     entries
-        .into_iter()
+        .iter()
         .find(|entry| !entry.disabled && candidates.iter().any(|c| !c.is_empty() && c.go_eq_fold(&entry.name)))
+        .cloned()
 }
 
 /// `normalizeOpenAICompatibilityModelName`.
@@ -428,6 +430,28 @@ pub(crate) fn retry_after(status: u16, headers: &HeaderMap, body: &[u8], now: Sy
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatibility_settings_are_shared_per_snapshot() {
+        let text = "api-keys:\n  openai-compatibility:\n    - {name: omitted, keys: []}\n    - name: first\n      base-url: https://first.invalid\n      keys: [{api-key: fake}]\n      models: [{name: upstream, alias: client}]\n    - {name: second, base-url: 'https://second.invalid', disabled: true, keys: []}\n";
+        let cfg = Config::parse(text).unwrap();
+        let mut credential = Credential::relay_session("test");
+        credential.source = Source::Config {
+            section: "openai-compatibility".into(),
+            index: 0,
+        };
+        credential.attributes.insert("config_index".into(), "0".into());
+        let indexed = resolve_compat(&credential, &cfg).unwrap();
+        assert_eq!(indexed.name, "first");
+        assert_eq!(find_model(&indexed, "client").unwrap().name, "upstream");
+        credential.attributes.insert("config_index".into(), "1".into());
+        credential.attributes.insert("compat_name".into(), "FIRST".into());
+        let by_name = resolve_compat(&credential, &cfg).unwrap();
+        assert!(Arc::ptr_eq(&indexed, &by_name));
+        let other = Config::parse(&text.replace("alias: client", "alias: updated")).unwrap();
+        assert_eq!(resolve_compat(&credential, &other).unwrap().models[0].alias, "updated");
+        assert_eq!(indexed.models[0].alias, "client");
+    }
 
     #[test]
     fn retry_after_rules_follow_go() {

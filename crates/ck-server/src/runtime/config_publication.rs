@@ -114,10 +114,12 @@ impl Runtime {
         self.control.config()
     }
 
-    /// Whether [`Runtime::publish_config`] would commit `config`: Go `commitConfigUpdate`
-    /// rejects the whole update over invalid catalog sources. Callers that apply other
-    /// state before publishing check this first.
+    /// Callers that apply other state before publishing check this first.
     pub(crate) fn accepts_config(config: &Config) -> bool {
+        if let Err(error) = ck_provider::payload::Rules::validate_config(config) {
+            tracing::warn!("rejected invalid payload rules: {error}");
+            return false;
+        }
         match ck_config::validate_catalog_sources(config.document.get("models")) {
             Ok(()) => true,
             Err(error) => {

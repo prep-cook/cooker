@@ -22,7 +22,7 @@
 //! deadline. An expired deadline is a transport failure: before commitment the server fails
 //! over; after it the ingress publishes the upstream failure, as for a body error.
 //!
-//! The functions here are generic over one executor; the selector in `lib.rs` calls them
+//! The functions here are generic over one executor; the selector in `executors.rs` calls them
 //! with the provider's implementation.
 
 use std::pin::pin;
@@ -143,11 +143,11 @@ pub async fn start<E: Execute>(
     let answered = tokio::time::timeout_at((began + timeouts.header).min(deadlines.total), async {
         match operation {
             Operation::Generate | Operation::Media(_) | Operation::AlphaSearch => {
-                executor.execute(attempt, request, streams).await.map(Answer::Upstream)
+                executor.execute(attempt, request, streams).await
             }
-            Operation::Compact => executor.compact(attempt, request, streams).await.map(Answer::Upstream),
+            Operation::Compact => executor.compact(attempt, request, streams).await,
             Operation::CountTokens => match executor.count_tokens(attempt, request, streams).await {
-                Ok(Counted::Upstream(upstream)) => Ok(Answer::Upstream(upstream)),
+                Ok(Counted::Upstream(upstream)) => Ok(upstream),
                 Err(error) => Err(error),
             },
         }
@@ -155,7 +155,7 @@ pub async fn start<E: Execute>(
     .await
     .unwrap_or_else(|_| Err(timed_out(Expired::Header, timeout_scope)));
     match answered {
-        Ok(Answer::Upstream(mut upstream)) => {
+        Ok(mut upstream) => {
             upstream.body = bounded_reply(upstream.body, request.reply_limit);
             Ok(spawn(upstream, response, published, Some(deadlines)))
         }
@@ -204,11 +204,6 @@ fn attach(readers: ResponseReaders) -> (Published, ck_stream::Reader) {
         },
         ingress,
     )
-}
-
-/// What an executor answered within the header deadline.
-enum Answer<I> {
-    Upstream(Upstream<I>),
 }
 
 /// The body deadlines of one attempt.

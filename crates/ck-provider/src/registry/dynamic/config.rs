@@ -65,23 +65,6 @@ pub fn config_models(c: &Credential) -> Vec<ConfigModel> {
     items
         .iter()
         .filter_map(|v| {
-            let mut v = v.clone();
-            // Accept snake_case spellings from JSON metadata too.
-            if let Value::Object(m) = &mut v {
-                for key in [
-                    "display_name",
-                    "max_context_length",
-                    "force_mapping",
-                    "is_compat",
-                    "support_configuration_update",
-                    "input_modalities",
-                    "output_modalities",
-                ] {
-                    if let Some(x) = m.remove(key) {
-                        m.entry(key.replace('_', "-")).or_insert(x);
-                    }
-                }
-            }
             let presence = listing_presence(
                 v.as_object()?,
                 &[
@@ -90,7 +73,7 @@ pub fn config_models(c: &Credential) -> Vec<ConfigModel> {
                     ("supportedOutputModalities", "output-modalities"),
                 ],
             );
-            let mut model: ConfigModel = serde_json::from_value(v).ok()?;
+            let mut model = ConfigModel::deserialize(v).ok()?;
             model.listing_presence = presence;
             Some(model)
         })

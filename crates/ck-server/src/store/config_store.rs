@@ -357,7 +357,7 @@ impl ConfigStore {
     /// The config the stored resources compile to.
     pub fn load(&self) -> Result<Loaded, Fault> {
         let (rev, resources) = self.snapshot();
-        let (config, text) = resources::config(&resources).map_err(|f| culprit(&resources, &resources, f))?;
+        let (config, text) = validated_config(&resources).map_err(|f| culprit(&resources, &resources, f))?;
         Ok(Loaded {
             rev,
             config,
@@ -366,6 +366,16 @@ impl ConfigStore {
             resources,
         })
     }
+}
+
+fn validated_config(resources: &[Resource]) -> Result<(Config, String), Fault> {
+    let (config, text) = resources::config(resources)?;
+    ck_provider::payload::Rules::validate_config(&config).map_err(|error| {
+        let mut fault = Fault::new(Some("setting/requests".into()), error.to_string());
+        fault.pointer = Some(error.pointer);
+        fault
+    })?;
+    Ok((config, text))
 }
 
 fn fault_422(f: Fault) -> CommitError {

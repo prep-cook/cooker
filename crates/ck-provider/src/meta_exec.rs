@@ -192,7 +192,7 @@ fn shape(
         opt_out_of_strict_schemas(&mut body);
     }
     let requested = gj::get(&body, "model").str().trim().to_owned();
-    let rules = crate::payload::Rules::from_config(attempt.cfg);
+    let rules = crate::payload::Rules::of(attempt.cfg);
     let base_model = parse_suffix(attempt.model).model_name;
     let caps = attempt.resolved_model.map(|r| ModelCaps::from(&r.info));
     let original = rules.baseline("", &body);

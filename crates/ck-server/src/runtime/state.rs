@@ -127,6 +127,8 @@ impl Runtime {
         credentials: Vec<Credential>,
         db: Arc<CredentialDb>,
     ) -> anyhow::Result<Arc<Self>> {
+        let config = control.config();
+        ck_provider::payload::Rules::validate_config(&config)?;
         // One shared executor set.
         let executors = Executors {
             claude: ClaudeExecutor::new(DEFAULT_BASE_URL)?,
@@ -135,7 +137,6 @@ impl Runtime {
             openai: Default::default(),
             google: Default::default(),
         };
-        let config = control.config();
         let rules = Rules::new(&config.routing, &config);
         let store = CredentialStore::new(credentials, db.clone(), control.clone(), rules);
         warn_problems(&config, None, &store.snapshot());

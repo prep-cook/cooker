@@ -72,17 +72,7 @@ pub(super) fn attribute_aliases(c: &Credential) -> Vec<OAuthAlias> {
             sanitize_aliases(
                 items
                     .into_iter()
-                    .filter_map(|v| {
-                        let mut v = v;
-                        if let Value::Object(m) = &mut v {
-                            for key in ["display_name", "force_mapping"] {
-                                if let Some(x) = m.remove(key) {
-                                    m.entry(key.replace('_', "-")).or_insert(x);
-                                }
-                            }
-                        }
-                        serde_json::from_value(v).ok()
-                    })
+                    .filter_map(|v| serde_json::from_value(v).ok())
                     .collect(),
             )
         })

@@ -15,7 +15,7 @@ pub(super) fn rules_match(models: &[ModelRule], req: &Request<'_>, payload: &[u8
                 return false;
             }
             let protocol = entry.protocol.trim();
-            if !protocol.is_empty() && !req.protocol.is_empty() && !protocol.go_eq_fold(req.protocol) {
+            if !protocol.is_empty() && !req.protocol.is_empty() && !protocols_equal(protocol, req.protocol) {
                 return false;
             }
             from_protocol_matches(&entry.from_protocol, req.from_protocol)
@@ -168,20 +168,18 @@ fn read_node<'p, 's>(nodes: &mut HashMap<&'p str, Node<'s>>, source: &'s [u8], p
     nodes.insert(path, node);
 }
 
-fn normalize_from_protocol(p: &str) -> String {
-    match p.trim().go_lower().as_str() {
-        "openai-response" | "openai-responses" | "response" => "responses".into(),
-        other => other.to_owned(),
+fn protocols_equal(left: &str, right: &str) -> bool {
+    fn is_responses(p: &str) -> bool {
+        ["responses", "response", "openai-response", "openai-responses"]
+            .iter()
+            .any(|name| p.eq_ignore_ascii_case(name))
     }
+    left.go_eq_fold(right) || (is_responses(left) && is_responses(right))
 }
 
 fn from_protocol_matches(pattern: &str, from: &str) -> bool {
-    let pattern = normalize_from_protocol(pattern);
-    if pattern.is_empty() {
-        return true;
-    }
-    let from = normalize_from_protocol(from);
-    !from.is_empty() && pattern.go_eq_fold(&from)
+    let (pattern, from) = (pattern.trim().go_lower(), from.trim().go_lower());
+    pattern.is_empty() || (!from.is_empty() && protocols_equal(&pattern, &from))
 }
 
 fn headers_match(headers: Option<&HeaderMap>, rules: &[(String, String)]) -> bool {
@@ -251,4 +249,45 @@ pub fn match_pattern(pattern: &str, model: &str) -> bool {
         pi += 1;
     }
     pi == p.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn responses_aliases_match_both_protocol_selectors() {
+        let mut req = Request {
+            target_executor: "openai",
+            model: "m",
+            requested_model: "m",
+            protocol: "openai-response",
+            from_protocol: "openai-response",
+            root: "",
+            original: b"",
+            request_path: "",
+            headers: None,
+        };
+        for alias in ["responses", "Response", "openai-response", "openai-responses"] {
+            let rule = ModelRule {
+                name: "*".into(),
+                protocol: alias.into(),
+                from_protocol: alias.into(),
+                ..ModelRule::default()
+            };
+            assert!(rules_match(&[rule], &req, b"{}", &["m".into()]));
+        }
+        let mut rule = ModelRule {
+            name: "*".into(),
+            protocol: "responses".into(),
+            from_protocol: "responses".into(),
+            ..ModelRule::default()
+        };
+        req.protocol = "";
+        assert!(rules_match(std::slice::from_ref(&rule), &req, b"{}", &["m".into()]));
+        req.from_protocol = "";
+        assert!(!rules_match(std::slice::from_ref(&rule), &req, b"{}", &["m".into()]));
+        rule.from_protocol.clear();
+        assert!(rules_match(&[rule], &req, b"{}", &["m".into()]));
+    }
 }

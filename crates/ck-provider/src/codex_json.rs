@@ -126,6 +126,15 @@ mod tests {
     }
 
     #[test]
+    fn rejected_edits_keep_the_body_bytes() {
+        let body = String::from(r#"{ "untouched": 1.00 }"#);
+        let ptr = body.as_ptr();
+        let body = set_raw(body, "", "null");
+        assert_eq!(body, r#"{ "untouched": 1.00 }"#);
+        assert_eq!(body.as_ptr(), ptr);
+    }
+
+    #[test]
     fn set_replaces_in_place_or_appends_like_sjson() {
         assert_eq!(set_raw(r#"{"a": 1 , "b":2}"#, "a", "true"), r#"{"a": true , "b":2}"#);
         assert_eq!(set_raw(r#"{"a":1}"#, "b", "2"), r#"{"a":1,"b":2}"#);

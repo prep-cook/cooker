@@ -81,10 +81,13 @@ const MAX_NAMESPACE: usize = 256;
 /// `input_schema`, Gemini `function_declarations` and namespace tools, top-level and in
 /// `input[].additional_tools`. Unchanged tools keep their bytes.
 pub fn normalize_codex_tool_integer_types(body: &[u8], headers: &HeaderMap) -> Vec<u8> {
-    let mut body = body.to_vec();
     if body.is_empty() || !is_codex_user_agent(headers) {
-        return body;
+        return body.to_vec();
     }
+    normalize_owned(body.to_vec())
+}
+
+pub(super) fn normalize_owned(mut body: Vec<u8>) -> Vec<u8> {
     let tools = json::get(&body, "tools");
     if let Some(updated) = normalize_tool_array(&tools, "")
         && let Ok(next) = json::try_set_raw(&body, "tools", updated)
@@ -113,7 +116,6 @@ fn normalize_tool_array(tools: &Res<'_>, namespace: &str) -> Option<Vec<u8>> {
 }
 
 fn normalize_tool(tool: &Res<'_>, namespace: &str) -> Option<Vec<u8>> {
-    let mut raw = tool.raw().to_vec();
     if *tool.get("type").str() == *"namespace" {
         // One namespace level; its name qualifies the nested tools.
         let name = tool.get("name").str().trim_start().to_owned();
@@ -121,13 +123,13 @@ fn normalize_tool(tool: &Res<'_>, namespace: &str) -> Option<Vec<u8>> {
             return None;
         }
         let updated = normalize_tool_array(&tool.get("tools"), &name)?;
-        return json::try_set_raw(&raw, "tools", updated).ok();
+        return json::try_set_raw(tool.raw(), "tools", updated).ok();
     }
     for key in ["function_declarations", "functionDeclarations"] {
         let decls = tool.get(key);
         if decls.is_array() {
             let updated = normalize_tool_array(&decls, namespace)?;
-            return json::try_set_raw(&raw, key, updated).ok();
+            return json::try_set_raw(tool.raw(), key, updated).ok();
         }
     }
     let mut name = tool.get("name").str().into_owned();
@@ -160,6 +162,11 @@ fn normalize_tool(tool: &Res<'_>, namespace: &str) -> Option<Vec<u8>> {
     if fields.is_empty() {
         return None;
     }
+    let updated = normalize_integer_params(&params, fields)?;
+    json::try_set_raw(tool.raw(), path, updated).ok()
+}
+
+fn normalize_integer_params(params: &Res<'_>, fields: &[&str]) -> Option<Vec<u8>> {
     let mut updated = params.raw().to_vec();
     let mut changed = false;
     let properties = json::get(&updated, "properties").into_owned();
@@ -189,9 +196,24 @@ fn normalize_tool(tool: &Res<'_>, namespace: &str) -> Option<Vec<u8>> {
             }
         }
     }
-    if !changed {
-        return None;
+    changed.then_some(updated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owned_tool_normalization_keeps_unedited_bytes_and_buffer() {
+        let original =
+            br#"{ "input": [ { "type": "additional_tools", "tools": [ { "name": "other" } ] }, {"value":1.00} ] }"#
+                .to_vec();
+        let ptr = original.as_ptr();
+        let unchanged = normalize_owned(original);
+        assert_eq!(ptr, unchanged.as_ptr());
+        let body = br#"{"input": [ {"type":"additional_tools","tools":[{"name":"sleep","parameters":{"properties":{"duration_ms":{"type":"number"}}}}]}, {"value":1.00} ]}"#;
+        let out = normalize_owned(body.to_vec());
+        let want = str::from_utf8(body).unwrap().replace("number", "integer");
+        assert_eq!(out, want.as_bytes());
     }
-    raw = json::try_set_raw(&raw, path, updated).ok()?;
-    Some(raw)
 }
