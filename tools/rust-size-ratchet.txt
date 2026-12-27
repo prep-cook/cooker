@@ -20,11 +20,9 @@ fn crates/ck-provider/src/codex_live.rs::CodexExecutor::live_websocket 91
 fn crates/ck-provider/src/codex_quota.rs::event_headers 81
 fn crates/ck-provider/src/codex_siwc.rs::CodexOAuth::siwc_token_request 82
 fn crates/ck-provider/src/codex_siwc_bind.rs::bind_with 103
-fn crates/ck-provider/src/codex_siwc_bind_tests.rs::siwc_bind_matches_go 103
 fn crates/ck-provider/src/codex_siwc_tests.rs::exchange_sends_the_issued_client_and_validates_the_grant 93
 fn crates/ck-provider/src/codex_sse_tests.rs::assembles_event_data 95
 fn crates/ck-provider/src/codex_tests_siwc.rs::siwc_partition_refreshes_like_go 137
-fn crates/ck-provider/src/codex_ws/turns.rs::<CodexExecutor as Turns>::turn 88
 fn crates/ck-provider/src/credentials/compat.rs::openai_compat 85
 fn crates/ck-provider/src/credentials/decode.rs::sanitized 87
 fn crates/ck-provider/src/devin/emit.rs::DevinStream::step 113

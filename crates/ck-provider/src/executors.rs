@@ -55,14 +55,6 @@ impl TurnCancel {
             Self::Xai(cancel) => cancel.close(),
         }
     }
-
-    /// The control a client's `response.interrupt` goes to; xAI's WebSocket mode has none.
-    pub fn control(&self) -> Option<codex::TurnControl> {
-        match self {
-            Self::Codex(control) => Some(control.clone()),
-            Self::Xai(_) => None,
-        }
-    }
 }
 
 /// What a credential needs before or around use. See the module docs.

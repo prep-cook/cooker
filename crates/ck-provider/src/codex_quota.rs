@@ -321,28 +321,19 @@ fn event_kind(payload: &[u8]) -> Option<EventKind> {
 pub fn collect_signals(headers: &HeaderMap) -> BTreeMap<String, String> {
     let mut values: Vec<(String, String)> = Vec::new();
     for name in headers.keys() {
-        let canonical = canonical(name.as_str());
-        let lower = canonical.to_ascii_lowercase();
-        let accepted = lower == "retry-after" || lower.starts_with("x-ratelimit-") || {
-            lower.starts_with("x-codex-")
-                && (lower == "x-codex-active-limit"
-                    || lower == "x-codex-plan-type"
-                    || lower.starts_with("x-codex-credits-")
-                    || QUOTA_MARKERS.iter().any(|m| lower.contains(m)))
-        };
         let Some(value) = headers.get_all(name).iter().next_back() else {
             continue;
         };
         let Ok(value) = value.to_str() else { continue };
         let value = value.trim();
-        if !accepted
+        if !is_quota_header(name.as_str())
             || value.is_empty()
             || value.len() > MAX_SIGNAL_VALUE
             || value.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}')
         {
             continue;
         }
-        values.push((canonical, value.to_owned()));
+        values.push((canonical(name.as_str()), value.to_owned()));
     }
     let rank = |name: &str| {
         let lower = name.to_ascii_lowercase();

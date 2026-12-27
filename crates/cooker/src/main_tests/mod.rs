@@ -97,6 +97,37 @@ async fn online_builtin_flows_wait_for_durable_save_and_preserve_source_fences()
     online_login::run().await;
 }
 
+#[tokio::test]
+async fn online_codex_and_claude_require_the_owner_proxy_settings() {
+    use axum::{
+        Json, Router,
+        http::StatusCode,
+        routing::{get, post},
+    };
+    let app = Router::new()
+        .route(
+            "/admin/v0/config/revisions",
+            get(|| async { Json(serde_json::json!({"revisions": []})) }),
+        )
+        .route(
+            "/admin/v0/config/apply",
+            post(|| async { Json(serde_json::json!({"dry_run": true, "written": false})) }),
+        )
+        .route(
+            "/admin/v0/config/resources/setting/requests",
+            get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let owner = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for flag in ["--codex-login", "--codex-device-login", "--claude-login"] {
+        let args = parse_args(["cooker", flag, "--management-base-url", &base, "--password", "fixture"]).unwrap();
+        let error = super::login::online_command(&args).await.unwrap_err();
+        assert_eq!(error.to_string(), "HTTP 503", "{flag}");
+    }
+    owner.abort();
+}
+
 #[test]
 fn mixed_command_flags_use_the_same_priority_for_online_admission_and_execution() {
     for (flags, selected) in [

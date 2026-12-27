@@ -120,9 +120,7 @@ pub fn device_id(path: &Path) -> Result<String, String> {
     Ok(uuid::Uuid::new_v4().to_string())
 }
 
-/// Go `saveSIWCToCodexCredentialFile` after its log line: under the credential lock, the
-/// current file with `use_siwc` set and `siwc` replaced, encoded as Go's `json.Marshal`
-/// of the decoded map with sorted keys, written atomically.
+/// Re-reads and binds the credential under its file lock.
 /// Blocking.
 pub fn save(path: &Path, tokens: &Tokens) -> Result<(), String> {
     with_file_lock(path, || save_unlocked(path, tokens))
@@ -132,16 +130,8 @@ fn save_unlocked(path: &Path, tokens: &Tokens) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("failed to read existing credential file: {e}"))?;
     let meta = decode(&data).map_err(|e| format!("failed to parse existing credential file: {e}"))?;
     validate(meta.as_ref())?;
-    let mut meta = meta.unwrap_or_default();
-    // Binding is an explicit SIWC replacement, not a stale snapshot merge.
-    meta.insert("use_siwc".into(), GoValue::Bool(true));
-    meta.insert(
-        "siwc".into(),
-        GoValue::from_json(&serde_json::Value::Object(tokens.to_map())),
-    );
-    let bytes = GoValue::Object(meta).marshal();
-    let dir = path.parent().unwrap_or(Path::new("."));
-    crate::codex_oauth::publish(dir, path, &bytes).map_err(|e| format!("failed to replace credential file: {e}"))
+    let bytes = crate::codex_siwc::bind_file(&data, tokens)?;
+    crate::login_store::write_private(path, &bytes).map_err(|e| format!("failed to replace credential file: {e}"))
 }
 
 /// Go `WithFileLock`'s inter-process half: an exclusive lock on `<path>.lock` for the

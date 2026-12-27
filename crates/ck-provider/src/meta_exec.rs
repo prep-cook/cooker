@@ -14,7 +14,7 @@ use crate::codec::document::Document;
 use crate::codec::responses::request::Egress;
 use crate::codec::responses::response::Ingress;
 use crate::codec::{self, BodyMode, Capability, Operation, RequestEgress, RequestView};
-use crate::exec::{ExecError, FailureScope, UsageSink};
+use crate::exec::{ExecError, FailureScope, UsageSink, copy, encoding, source, streaming};
 use crate::format::Format;
 use crate::json as gj;
 use crate::thinking::{ModelCaps, RequestThinking, apply_request_thinking, parse_suffix};
@@ -22,7 +22,6 @@ use crate::xlate::apply_patch_responses as apply_patch;
 use bytes::Bytes;
 
 use crate::codex_events::{self as events, Backend, Events};
-use crate::exec::{copy, encoding, source, streaming};
 use crate::kimi_http::{capture_chunk, capture_error, capture_metadata, capture_request, read_all_strict};
 use crate::meta::{self, LINE_LIMIT, MetaExecutor, PROVIDER};
 use crate::proxy::{MAX_ERROR_BODY, Proxy, send};

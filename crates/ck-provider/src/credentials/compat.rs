@@ -113,7 +113,7 @@ pub struct ApiKeyEntry {
     pub headers: BTreeMap<String, String>,
     pub excluded_models: Vec<String>,
     /// The entry's `models` as configured (config field names, every field).
-    pub models: Vec<Json>,
+    pub models: std::sync::Arc<[Json]>,
 }
 
 impl std::fmt::Debug for ApiKeyEntry {
@@ -151,7 +151,7 @@ pub fn api_key_entries(cfg: &Config, family: &str) -> Vec<ApiKeyEntry> {
             proxy_url: k.proxy_url,
             headers: k.headers,
             excluded_models: k.excluded,
-            models: k.raw_models,
+            models: k.raw_models.into(),
         })
         .collect()
 }
@@ -161,11 +161,7 @@ pub fn api_key_entries(cfg: &Config, family: &str) -> Vec<ApiKeyEntry> {
 /// `config_index` when that entry still matches its key and base URL; otherwise the
 /// first entry matching credentials, prefix and proxy, then credentials alone, then
 /// the key alone. Comparisons are trimmed and case-insensitive like Go's.
-pub fn resolve_api_key_entry(cfg: &Config, family: &str, c: &Credential) -> Option<ApiKeyEntry> {
-    let mut entries = api_key_entries(cfg, family);
-    if entries.is_empty() {
-        return None;
-    }
+pub fn resolve_api_key_entry<'a>(entries: &'a [ApiKeyEntry], c: &Credential) -> Option<&'a ApiKeyEntry> {
     let attr = |k: &str| c.attributes.get(k).map(|v| v.trim()).unwrap_or_default();
     let fold = |a: &str, b: &str| a.trim().go_eq_fold(b.trim());
     let (key, base) = (attr("api_key"), attr("base_url"));
@@ -179,29 +175,18 @@ pub fn resolve_api_key_entry(cfg: &Config, family: &str, c: &Credential) -> Opti
             !base.is_empty() && fold(b, base)
         }
     };
-    let take = |entries: &mut Vec<ApiKeyEntry>, i: usize| Some(entries.swap_remove(i));
     if matches!(c.source, Source::Config { .. })
         && let Ok(i) = attr("config_index").parse::<usize>()
-        && entries.get(i).is_some_and(matches)
+        && let Some(entry) = entries.get(i).filter(|e| matches(e))
     {
-        return take(&mut entries, i);
+        return Some(entry);
     }
     let (prefix, proxy) = (attr("prefix"), attr("proxy_url"));
-    if let Some(i) = entries
+    entries
         .iter()
-        .position(|e| matches(e) && fold(&e.prefix, prefix) && fold(&e.proxy_url, proxy))
-    {
-        return take(&mut entries, i);
-    }
-    if let Some(i) = entries.iter().position(matches) {
-        return take(&mut entries, i);
-    }
-    if !key.is_empty()
-        && let Some(i) = entries.iter().position(|e| fold(&e.api_key, key))
-    {
-        return take(&mut entries, i);
-    }
-    None
+        .find(|e| matches(e) && fold(&e.prefix, prefix) && fold(&e.proxy_url, proxy))
+        .or_else(|| entries.iter().find(|e| matches(e)))
+        .or_else(|| entries.iter().find(|e| !key.is_empty() && fold(&e.api_key, key)))
 }
 
 /// A `models` YAML sequence as JSON entries (mappings only).

@@ -21,7 +21,7 @@ use crate::codex_request::{self as request, Settings, View};
 use crate::codex_response as response;
 
 pub use crate::codex_request::DEFAULT_BASE_URL;
-pub use crate::codex_ws::{Next, Successor, TurnControl};
+pub use crate::codex_ws::TurnControl;
 
 mod alpha;
 #[cfg(test)]

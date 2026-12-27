@@ -513,4 +513,31 @@ mod tests {
         assert_eq!((gone.status, gone.stream_failure), (410, Some(StreamFailure::Gone)));
         assert_eq!(encoding(codec::Error::Schema).stream_failure, None);
     }
+
+    #[test]
+    fn execution_streaming_prefers_the_member_then_the_client_protocol() {
+        use crate::codec::source::Source;
+        let directory = std::env::temp_dir().join(format!("ck-exec-streaming-{}", uuid::Uuid::new_v4()));
+        let mut cfg = ck_stream::Config::new(directory.clone());
+        cfg.pool_bytes = Some(8 * ck_stream::FRAME_BYTES);
+        cfg.max_event_bytes = ck_stream::FRAME_BYTES;
+        cfg.header_slots = 4;
+        cfg.workers = 1;
+        let store = ck_stream::Store::with_clock(cfg, std::sync::Arc::new(ck_stream::ManualClock::default())).unwrap();
+        let mut writer = store.create().unwrap();
+        for (json, expected) in [
+            (r#"{"x_ck":{"original_protocol":"gemini"}}"#, true),
+            (r#"{"x_ck":{"original_protocol":"responses"}}"#, false),
+            (r#"{"stream":false,"x_ck":{"original_protocol":"gemini"}}"#, false),
+            (r#"{"stream":true}"#, true),
+        ] {
+            let mut raw = Source::new(&mut writer).unwrap();
+            raw.push_bytes(&mut writer, json.as_bytes()).unwrap();
+            let doc = Document::parse(&mut writer, raw, 4096).unwrap();
+            assert_eq!(streaming(&doc).unwrap(), expected, "{json}");
+        }
+        drop(writer);
+        drop(store);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }

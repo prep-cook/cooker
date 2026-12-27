@@ -9,7 +9,7 @@
 
 use ck_config::gostr::GoStr;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::gostr::trim_space;
@@ -23,6 +23,9 @@ use turns::insert_turns;
 /// `CodexReasoningReplayTurnType`: the internal turn-boundary marker.
 pub(crate) const TURN_TYPE: &str = "cpa_codex_replay_turn";
 const TTL: Duration = Duration::from_secs(3600);
+const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+const MAX_BYTES: usize = 64 << 20;
+const EVICT_TO_BYTES: usize = 56 << 20;
 const MAX_ENTRIES: usize = 10240;
 const MAX_TURNS_PER_ENTRY: usize = 256;
 const MAX_BYTES_PER_ENTRY: usize = 16 << 20;
@@ -43,17 +46,81 @@ fn item_type(item: &[u8]) -> String {
 
 // ------------------------------------------------------------------------------- cache
 
+type Item = Arc<[u8]>;
+
 struct Entry {
-    items: Vec<Vec<u8>>,
+    items: Arc<Vec<Item>>,
+    bytes: usize,
     touched: Instant,
 }
 
-/// The in-process replay store.
-// ponytail: expired entries are dropped when read and evicted at capacity; Go also purges
-// them on a timer.
+#[derive(Default)]
+struct State {
+    entries: HashMap<String, Entry>,
+    bytes: usize,
+    swept: Option<Instant>,
+}
+
+impl State {
+    fn remove(&mut self, key: &str) -> Option<Entry> {
+        let entry = self.entries.remove(key)?;
+        self.bytes -= entry.bytes;
+        Some(entry)
+    }
+
+    // Sweep on access so an idle cache does not need a timer.
+    fn sweep(&mut self, now: Instant) {
+        if self.swept.is_some_and(|last| now - last < SWEEP_INTERVAL) {
+            return;
+        }
+        self.swept = Some(now);
+        self.entries.retain(|_, entry| {
+            if now - entry.touched <= TTL {
+                return true;
+            }
+            self.bytes -= entry.bytes;
+            false
+        });
+    }
+
+    fn put(&mut self, key: String, items: Vec<Item>, touched: Instant) {
+        let bytes = items.iter().map(|item| item.len()).sum();
+        self.bytes += bytes;
+        self.entries.insert(
+            key,
+            Entry {
+                items: Arc::new(items),
+                bytes,
+                touched,
+            },
+        );
+        let batch = if self.entries.len() > MAX_ENTRIES {
+            EVICT_BATCH
+        } else {
+            0
+        };
+        // Leave room for more writes before sorting the entries again.
+        let byte_target = if self.bytes > MAX_BYTES {
+            EVICT_TO_BYTES
+        } else {
+            MAX_BYTES
+        };
+        if batch != 0 || self.bytes > byte_target {
+            let mut oldest: Vec<_> = self.entries.iter().map(|(k, e)| (e.touched, k.clone())).collect();
+            oldest.sort_unstable();
+            for (index, (_, key)) in oldest.into_iter().enumerate() {
+                if index >= batch && self.bytes <= byte_target {
+                    break;
+                }
+                self.remove(&key);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Cache {
-    entries: Mutex<HashMap<String, Entry>>,
+    state: Mutex<State>,
 }
 
 fn cache_key(model: &str, session: &str) -> Option<String> {
@@ -62,20 +129,24 @@ fn cache_key(model: &str, session: &str) -> Option<String> {
 }
 
 impl Cache {
-    /// `GetCodexReasoningReplayItemsRequired`: the entry, with its TTL refreshed.
-    pub(crate) fn get(&self, model: &str, session: &str) -> Option<Vec<Vec<u8>>> {
-        let key = cache_key(model, session)?;
-        let mut entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = entries.get_mut(&key)?;
-        if entry.touched.elapsed() > TTL {
-            entries.remove(&key);
-            return None;
-        }
-        entry.touched = Instant::now();
-        Some(entry.items.clone())
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// `AppendCodexReasoningReplayItemsBestEffort`: one normalized turn appended.
+    fn get(&self, model: &str, session: &str) -> Option<Arc<Vec<Item>>> {
+        let key = cache_key(model, session)?;
+        let mut state = self.lock();
+        let now = Instant::now();
+        state.sweep(now);
+        let entry = state.entries.get_mut(&key)?;
+        if now - entry.touched > TTL {
+            state.remove(&key);
+            return None;
+        }
+        entry.touched = now;
+        Some(Arc::clone(&entry.items))
+    }
+
     pub(crate) fn append(&self, model: &str, session: &str, items: &[Vec<u8>]) -> bool {
         let Some(key) = cache_key(model, session) else {
             return false;
@@ -83,46 +154,35 @@ impl Cache {
         let Some(normalized) = normalize_turn(items) else {
             return false;
         };
-        let mut entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.lock();
         let now = Instant::now();
-        let entry = entries.entry(key).or_insert_with(|| Entry {
-            items: Vec::new(),
-            touched: now,
-        });
-        if entry.touched.elapsed() > TTL {
-            entry.items.clear();
-        }
-        entry.items = append_turn(std::mem::take(&mut entry.items), normalized);
-        entry.touched = now;
-        if entries.len() > MAX_ENTRIES {
-            let mut oldest: Vec<(Instant, String)> = entries.iter().map(|(k, e)| (e.touched, k.clone())).collect();
-            oldest.sort();
-            for (_, key) in oldest.into_iter().take(EVICT_BATCH) {
-                entries.remove(&key);
-            }
-        }
+        state.sweep(now);
+        // A reader holding the old snapshot only forces a copy of the item references.
+        let existing = state
+            .remove(&key)
+            .filter(|entry| now - entry.touched <= TTL)
+            .map(|entry| Arc::unwrap_or_clone(entry.items))
+            .unwrap_or_default();
+        state.put(key, append_turn(existing, normalized), now);
         true
     }
 
     fn delete(&self, model: &str, session: &str) {
         if let Some(key) = cache_key(model, session) {
-            self.entries
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&key);
+            self.lock().remove(&key);
         }
     }
 }
 
 /// `normalizeCodexReasoningReplayItems`: `None` when nothing replayable remains.
-fn normalize_turn(items: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
-    let normalized = trim(items.iter().filter_map(|i| normalize(i)).collect());
+fn normalize_turn(items: &[Vec<u8>]) -> Option<Vec<Item>> {
+    let normalized = trim(items.iter().filter_map(|i| normalize(i).map(Item::from)).collect());
     (!normalized.is_empty()).then_some(normalized)
 }
 
 /// `appendCodexReasoningReplayTurn`: a turn whose marker id is already stored is not
 /// appended again.
-fn append_turn(mut existing: Vec<Vec<u8>>, turn: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+fn append_turn(mut existing: Vec<Item>, turn: Vec<Item>) -> Vec<Item> {
     if existing.first().is_some_and(|i| item_type(i) != TURN_TYPE) {
         existing.clear();
     }
@@ -142,7 +202,7 @@ fn append_turn(mut existing: Vec<Vec<u8>>, turn: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
 }
 
 /// `trimCodexReasoningReplayItems`: oldest turns go until the entry fits.
-fn trim(mut items: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+fn trim(mut items: Vec<Item>) -> Vec<Item> {
     loop {
         let mut starts = vec![0];
         let mut total = 0;

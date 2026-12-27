@@ -472,7 +472,7 @@ pub(crate) fn save_metadata_file(
     {
         return Ok(path);
     }
-    crate::kimi_auth::write_private(&path, &raw).map_err(|e| format!("auth filestore: write file failed: {e}"))?;
+    crate::login_store::write_private(&path, &raw).map_err(|e| format!("auth filestore: write file failed: {e}"))?;
     Ok(path)
 }
 

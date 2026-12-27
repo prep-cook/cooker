@@ -118,59 +118,6 @@ pub(crate) fn encode_credential(metadata: &Map<String, Value>) -> String {
     String::from_utf8_lossy(&GoValue::from_json(&Value::Object(metadata.clone())).encode_indented()).into_owned()
 }
 
-/// Writes a credential file atomically with mode 0600 in a 0700 directory.
-///
-/// Go uses `os.Create` (0666 before umask) and an in-place write; on Unix a private temp
-/// file and rename is the deliberate, safer choice here (contracts review). Windows has
-/// no mode bits, so it gets Go's behaviour: create the directory, then create or
-/// truncate the file in place.
-#[cfg(not(unix))]
-pub(crate) fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    std::fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))?;
-    std::fs::write(path, contents)
-}
-
-/// Writes a credential file atomically with mode 0600 in a 0700 directory.
-///
-/// Go uses `os.Create` (0666 before umask) and an in-place write; a private temp file and
-/// rename is the deliberate, safer choice here (contracts review).
-#[cfg(unix)]
-pub(crate) fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let directory = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(directory)?;
-    let mut suffix = [0u8; 8];
-    getrandom::fill(&mut suffix).map_err(std::io::Error::other)?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("credential");
-    let temporary = directory.join(format!(
-        ".{name}.{}.tmp",
-        suffix.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ));
-    let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary)?;
-        file.write_all(contents)?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, path)?;
-        std::fs::File::open(directory)?.sync_all()
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
-}
-
 /// Writes a finished login into `auth_dir` under its Go file name (management
 /// `kimi-auth-url`); returns the path.
 pub fn write_login(auth_dir: &Path, record: &LoginRecord) -> Result<PathBuf, ExecError> {

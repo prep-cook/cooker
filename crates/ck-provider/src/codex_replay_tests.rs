@@ -15,8 +15,67 @@ fn entries_keep_the_newest_turns() {
     cache.append("m", "s", &[again, call(299).into_bytes()]);
     let items = cache.get("m", "s").unwrap();
     assert_eq!(items.len(), 512);
-    assert_eq!(items[0], br#"{"type":"cpa_codex_replay_turn","id":"t44"}"#);
+    assert_eq!(items[0].as_ref(), br#"{"type":"cpa_codex_replay_turn","id":"t44"}"#);
     assert!(cache.get("m", "other").is_none());
+}
+
+#[test]
+fn replay_snapshots_share_kept_bytes_and_deletion_updates_accounting() {
+    use super::*;
+    let cache = Cache::default();
+    let first = br#"{"type":"cpa_codex_replay_turn","id":"first"}"#.to_vec();
+    let second = br#"{"type":"cpa_codex_replay_turn","id":"second"}"#.to_vec();
+    assert!(cache.append("m", "s", std::slice::from_ref(&first)));
+    let snapshot = cache.get("m", "s").unwrap();
+    assert!(Arc::ptr_eq(&snapshot, &cache.get("m", "s").unwrap()));
+    assert!(cache.append("m", "s", std::slice::from_ref(&second)));
+    let new = cache.get("m", "s").unwrap();
+    assert!(Arc::ptr_eq(&snapshot[0], &new[0]));
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(cache.lock().bytes, first.len() + second.len());
+    cache.delete("m", "s");
+    assert_eq!(cache.lock().bytes, 0);
+    assert_eq!(new.len(), 2);
+}
+
+#[test]
+fn replay_sweeps_unrelated_expired_entries_on_access() {
+    use super::*;
+    let cache = Cache::default();
+    let now = Instant::now();
+    let expired = now - TTL - Duration::from_secs(1);
+    let item = Item::from(&b"payload"[..]);
+    {
+        let mut state = cache.lock();
+        state.put(cache_key("m", "expired").unwrap(), vec![item.clone()], expired);
+        state.put(cache_key("m", "active").unwrap(), vec![item], now);
+        state.swept = Some(expired);
+    }
+    assert!(cache.get("m", "active").is_some());
+    let state = cache.lock();
+    assert_eq!(state.entries.len(), 1);
+    assert_eq!(state.bytes, 7);
+}
+
+#[test]
+fn replay_evicts_oldest_at_byte_cap_below_entry_cap() {
+    use super::*;
+    let now = Instant::now();
+    let item = Item::from(vec![b'x'; 1 << 20]);
+    let mut state = State::default();
+    let full = MAX_BYTES / item.len();
+    for i in 0..=full {
+        state.put(i.to_string(), vec![item.clone()], now + Duration::from_secs(i as u64));
+        if i + 1 == full {
+            assert_eq!(state.bytes, MAX_BYTES);
+        }
+    }
+    assert_eq!(state.bytes, EVICT_TO_BYTES);
+    let first_kept = full + 1 - EVICT_TO_BYTES / item.len();
+    assert!(!state.entries.contains_key(&(first_kept - 1).to_string()));
+    assert!(state.entries.contains_key(&first_kept.to_string()));
+    state.put("next".into(), vec![item], now + Duration::from_secs(full as u64 + 1));
+    assert!(state.entries.contains_key(&first_kept.to_string()));
 }
 
 /// Owners are the exact identities: credential ids that differ only by whitespace, or

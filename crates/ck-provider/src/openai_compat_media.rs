@@ -6,10 +6,9 @@
 
 use crate::codec::images;
 use crate::codec::{BodyMode, Media};
-use crate::exec::ExecError;
+use crate::exec::{ExecError, encoding};
 use crate::thinking::parse_suffix;
 
-use crate::exec::encoding;
 use crate::media_exec::{self, MediaIngress};
 use crate::openai_compat as compat;
 use crate::openai_compat_exec::{DESTINATION, RelayIngress, Route, send};

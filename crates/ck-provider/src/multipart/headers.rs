@@ -1,8 +1,8 @@
 //! textproto's `readMIMEHeader`, as a part's header block is read.
 
+use super::syntax::{HeaderFieldError, parse_header_field};
 use super::{Headers, MAX_PART_HEADER_BYTES, MAX_PART_HEADERS, Reader, TOO_LARGE, skip_lwsp};
 use crate::gostr::quote;
-use crate::mime::token_char;
 
 /// textproto's `trim`: SP and HTAB only.
 fn trim_sp_tab(b: &[u8]) -> &[u8] {
@@ -11,11 +11,6 @@ fn trim_sp_tab(b: &[u8]) -> &[u8] {
         b = rest;
     }
     b
-}
-
-/// textproto's `validHeaderValueByte`: HTAB, SP, VCHAR and obs-text.
-fn header_value_byte(c: u8) -> bool {
-    c == b'\t' || (0x20..0x7f).contains(&c) || c >= 0x80
 }
 
 impl<'a> Reader<'a> {
@@ -88,22 +83,20 @@ impl<'a> Reader<'a> {
 
 /// The canonical name and the value of one unfolded header line.
 fn header_field(kv: &[u8]) -> Result<(String, Vec<u8>), String> {
-    let malformed = || format!("malformed MIME header line: {}", quote(kv));
-    let colon = kv.iter().position(|b| *b == b':').unwrap_or_default();
-    let (key, value) = (&kv[..colon], &kv[colon + 1..]);
-    // canonicalMIMEHeaderKey: token bytes are canonicalized; keys with spaces are
-    // accepted as they are; anything else is malformed.
-    let key = if key.is_empty() || !key.iter().all(|c| token_char(*c) || *c == b' ') {
-        return Err(malformed());
-    } else if key.contains(&b' ') {
-        String::from_utf8_lossy(key).into_owned()
-    } else {
-        crate::proxy::canonical_header(&String::from_utf8_lossy(key))
+    let canonical = |name: &str| {
+        if name.contains(' ') {
+            name.to_owned()
+        } else {
+            crate::proxy::canonical_header(name)
+        }
     };
-    if !value.iter().all(|c| header_value_byte(*c)) {
-        // canonicalMIMEHeaderKey rewrote the key inside kv before this check.
-        let line = [key.as_bytes(), b":", value].concat();
-        return Err(format!("malformed MIME header line: {}", quote(line)));
+    // This reader has accepted MIME token characters, including braces, in part names.
+    match parse_header_field(kv, true) {
+        Ok((name, value)) if !name.is_empty() => Ok((canonical(name), value.to_vec())),
+        Err(HeaderFieldError::Value(name, value)) => {
+            let line = [canonical(name).as_bytes(), b":", value].concat();
+            Err(format!("malformed MIME header line: {}", quote(line)))
+        }
+        _ => Err(format!("malformed MIME header line: {}", quote(kv))),
     }
-    Ok((key, skip_lwsp(value).to_vec()))
 }

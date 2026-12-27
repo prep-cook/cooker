@@ -397,24 +397,29 @@ impl CodexOAuth {
     }
 }
 
-/// Go `BindCodexSIWC`'s file: every top-level member of `disk` kept as written (large
-/// numbers included), `siwc` replaced by `tokens`, `use_siwc` set and `account_id`
-/// replaced when one is given, encoded like Go's `json.Marshal` of the merged map (sorted
-/// keys, compact, HTML-escaped, no newline). `None` when `disk` is not a JSON object.
-pub fn bind_file(disk: &[u8], tokens: &Tokens, account_id: Option<&str>) -> Option<Vec<u8>> {
-    let mut members: std::collections::BTreeMap<String, Box<serde_json::value::RawValue>> =
-        serde_json::from_slice(disk).ok()?;
+/// Binds the tokens to the account named by the file, filling a missing account ID
+/// from the sign-in. Preserve unrelated JSON values without decoding their numbers.
+pub fn bind_file(disk: &[u8], tokens: &Tokens) -> Result<Vec<u8>, &'static str> {
+    use serde_json::value::{RawValue, to_raw_value};
+    const INVALID: &str = "invalid Codex OAuth file";
+    let mut members: std::collections::BTreeMap<String, Box<RawValue>> =
+        serde_json::from_slice(disk).map_err(|_| INVALID)?;
+    let own: Option<String> = members
+        .get("account_id")
+        .and_then(|raw| serde_json::from_str(raw.get()).ok());
+    let own = own.as_deref().filter(|id| !id.is_empty());
+    let signed_in = signed_in_account(tokens);
+    if own.zip(signed_in.as_deref()).is_some_and(|(own, theirs)| own != theirs) {
+        return Err("the signed-in account is not the credential's");
+    }
     let siwc = crate::codex_oauth::encode_go_json(&Value::Object(tokens.to_map()));
     members.insert(
         "siwc".into(),
-        serde_json::value::RawValue::from_string(siwc.trim_end().to_owned()).ok()?,
+        RawValue::from_string(siwc.trim_end().to_owned()).map_err(|_| INVALID)?,
     );
-    members.insert(
-        "use_siwc".into(),
-        serde_json::value::RawValue::from_string("true".into()).ok()?,
-    );
-    if let Some(account_id) = account_id {
-        members.insert("account_id".into(), serde_json::value::to_raw_value(&account_id).ok()?);
+    members.insert("use_siwc".into(), to_raw_value(&true).map_err(|_| INVALID)?);
+    if let Some(account_id) = signed_in.filter(|_| own.is_none()) {
+        members.insert("account_id".into(), to_raw_value(&account_id).map_err(|_| INVALID)?);
     }
     let mut out = String::with_capacity(disk.len() + 512);
     out.push('{');
@@ -427,7 +432,22 @@ pub fn bind_file(disk: &[u8], tokens: &Tokens, account_id: Option<&str>) -> Opti
         compact_html(value.get(), &mut out);
     }
     out.push('}');
-    Some(out.into_bytes())
+    Ok(out.into_bytes())
+}
+
+// These tokens came from the token endpoint, not the browser or the credential file.
+fn signed_in_account(tokens: &Tokens) -> Option<String> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    [&tokens.id_token, &tokens.access_token].into_iter().find_map(|token| {
+        let mut parts = token.trim().split('.');
+        let [Some(_), Some(payload), Some(_), None] = [parts.next(), parts.next(), parts.next(), parts.next()] else {
+            return None;
+        };
+        let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+        let claims: Value = serde_json::from_slice(&bytes).ok()?;
+        let id = claims.get("https://api.openai.com/auth")?.get("chatgpt_account_id")?;
+        id.as_str().filter(|id| !id.is_empty()).map(str::to_owned)
+    })
 }
 
 /// Go `compact(dst, src, escapeHTML=true)` over valid JSON: whitespace outside strings

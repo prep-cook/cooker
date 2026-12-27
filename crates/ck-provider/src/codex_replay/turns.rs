@@ -8,11 +8,11 @@ struct Turn {
     assistant_fingerprint: String,
     request_fingerprint: String,
     call_ids: Vec<String>,
-    items: Vec<Vec<u8>>,
+    items: Vec<Item>,
 }
 
 /// `splitCodexReasoningReplayTurns`.
-fn split_turns(items: &[Vec<u8>]) -> Vec<Turn> {
+fn split_turns(items: &[Item]) -> Vec<Turn> {
     let mut turns = Vec::new();
     let mut current = Turn::default();
     for item in items {
@@ -42,13 +42,13 @@ fn split_turns(items: &[Vec<u8>]) -> Vec<Turn> {
 }
 
 /// `insertCodexReasoningReplayTurns`.
-pub(super) fn insert_turns(body: &[u8], replay: &[Vec<u8>]) -> Option<Vec<u8>> {
+pub(super) fn insert_turns(body: &[u8], replay: &[Item]) -> Option<Vec<u8>> {
     let input = gj::get(body, "input");
     if !input.is_array() || replay.is_empty() {
         return None;
     }
     let inputs = input.array();
-    let mut insertions: HashMap<usize, Vec<Vec<u8>>> = HashMap::new();
+    let mut insertions: HashMap<usize, Vec<Item>> = HashMap::new();
     let mut used: HashSet<usize> = HashSet::new();
     let mut prefixes = Prefixes::new(&inputs);
     let mut fallback_end = inputs.len() as isize - 1;
@@ -87,10 +87,10 @@ pub(super) fn insert_turns(body: &[u8], replay: &[Vec<u8>]) -> Option<Vec<u8>> {
     }
     let mut out: Vec<&[u8]> = Vec::with_capacity(inputs.len() + replay.len());
     for (index, item) in inputs.iter().enumerate() {
-        out.extend(insertions.get(&index).into_iter().flatten().map(Vec::as_slice));
+        out.extend(insertions.get(&index).into_iter().flatten().map(AsRef::as_ref));
         out.push(item.raw());
     }
-    out.extend(insertions.get(&inputs.len()).into_iter().flatten().map(Vec::as_slice));
+    out.extend(insertions.get(&inputs.len()).into_iter().flatten().map(AsRef::as_ref));
     let mut array = b"[".to_vec();
     array.extend(out.join(&b","[..]));
     array.push(b']');
@@ -159,7 +159,7 @@ fn anchor_index(
 
 /// `filterCodexReasoningReplayTurnItems`: skips reasoning already in the input and
 /// tool calls the input already has or never answers.
-fn filter_turn_items(inputs: &[Res<'_>], items: &[Vec<u8>]) -> Vec<Vec<u8>> {
+fn filter_turn_items(inputs: &[Res<'_>], items: &[Item]) -> Vec<Item> {
     let mut reasoning = HashSet::new();
     let mut calls = HashSet::new();
     let mut outputs = HashSet::new();
@@ -210,7 +210,7 @@ fn keep_call(call: &Res<'_>, calls: &mut HashSet<String>, outputs: &HashSet<Stri
 }
 
 /// `filterCodexReasoningReplayItemsForInput` for unmarked (legacy) entries.
-fn filter_items_for_input(inputs: &[Res<'_>], items: &[Vec<u8>]) -> Vec<Vec<u8>> {
+fn filter_items_for_input(inputs: &[Res<'_>], items: &[Item]) -> Vec<Item> {
     let has_reasoning = inputs.iter().any(|item| {
         let encrypted = item.get("encrypted_content");
         field(item, "type") == "reasoning"
@@ -281,7 +281,7 @@ pub(crate) fn assistant_fingerprint(item: &Res<'_>) -> String {
 
 /// `codexReasoningReplayInsertIndex`: before the output answering a replayed call, else
 /// at the last assistant message, else before the first non-instruction item.
-fn insert_index(inputs: &[Res<'_>], replay: &[Vec<u8>]) -> usize {
+fn insert_index(inputs: &[Res<'_>], replay: &[Item]) -> usize {
     let mut ids = HashSet::new();
     for item in replay {
         let r = gj::parse(item);
@@ -314,7 +314,7 @@ fn insert_index(inputs: &[Res<'_>], replay: &[Vec<u8>]) -> usize {
 
 /// `codexAlignReasoningReplayToolCallIDs`: replayed calls take the call id the input's
 /// output uses.
-fn align_call_ids(inputs: &[Res<'_>], items: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+fn align_call_ids(inputs: &[Res<'_>], items: Vec<Item>) -> Vec<Item> {
     let mut output_ids: HashMap<String, String> = HashMap::new();
     for input in inputs {
         if !is_tool_output(&field(input, "type")) {
@@ -342,7 +342,7 @@ fn align_call_ids(inputs: &[Res<'_>], items: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
                 .into_iter()
                 .find_map(|c| output_ids.get(&c).filter(|v| !v.is_empty()).cloned());
             match output {
-                Some(output) if output != id => gj::try_set_str(&item, "call_id", &output).unwrap_or(item),
+                Some(output) if output != id => gj::try_set_str(&item, "call_id", &output).map_or(item, Item::from),
                 _ => item,
             }
         })

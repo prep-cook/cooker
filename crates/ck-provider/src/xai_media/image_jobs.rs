@@ -23,8 +23,8 @@ impl XaiExecutor {
         };
         // A deferred create reserves its place in the job table before anything is sent,
         // as a video create does, so a full table sends nothing.
-        let deferred = media_exec::images_flag(call.request.validated().view().document, "deferred")
-            .map_err(crate::exec::encoding)?;
+        let deferred =
+            media_exec::images_flag(call.request.validated().view().document, "deferred").map_err(encoding)?;
         let slot = if deferred {
             let slot = self
                 .jobs
@@ -62,7 +62,7 @@ impl XaiExecutor {
                 media_exec::IMAGES_LIMIT,
             ),
         }
-        .map_err(crate::exec::encoding)?;
+        .map_err(encoding)?;
         Ok((
             upstream.status,
             upstream.headers,
@@ -106,7 +106,7 @@ impl XaiExecutor {
                 admission: Some(admission),
             }),
         )
-        .map_err(crate::exec::encoding)?;
+        .map_err(encoding)?;
         Ok((
             upstream.status,
             upstream.headers,

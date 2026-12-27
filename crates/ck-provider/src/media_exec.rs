@@ -12,10 +12,9 @@ use crate::codec::document::{Document, Value};
 use crate::codec::images;
 use crate::codec::video;
 use crate::codec::{self, Media, Operation, RequestView, ResponseIngress};
-use crate::exec::ExecError;
+use crate::exec::{ExecError, copy, encoding};
 use ck_stream::Writer;
 
-use crate::exec::{copy, encoding};
 use crate::types::Request;
 
 /// The limit of one buffered Images body or one SSE event, which hold an image as base64 until

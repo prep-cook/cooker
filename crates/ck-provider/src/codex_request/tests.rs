@@ -61,7 +61,7 @@ fn config_models_compare_names_with_go_fold() {
     let headers = HeaderMap::new();
     let is_compat = |name: &str, model: &str| {
         let settings = Settings {
-            key_models: vec![serde_json::json!({"name": name, "is-compat": true})],
+            key_models: [serde_json::json!({"name": name, "is-compat": true})].into(),
             ..Settings::default()
         };
         settings.is_compat(&Inbound {
@@ -219,4 +219,62 @@ fn integer_types_are_rewritten_in_a_long_type_list_and_many_input_items() {
         )
     };
     assert!(rewrite(&items(r#""number""#)) == items(r#""integer""#));
+}
+
+#[test]
+fn codex_settings_share_snapshot_rules_and_resolve_oauth_by_base_url() {
+    let yaml = "oauth:
+  providers:
+    codex:
+      header-defaults: {user-agent: custom-agent, beta-features: custom-beta}
+upstream:
+  codex: {orphan-delegation-compatibility: true}
+client:
+  codex: {optimize-multi-agent-v2: true}
+requests:
+  payload:
+    default: [{models: [{name: first}], params: {temperature: 0.5}}]
+api-keys:
+  codex:
+    - base-url: https://codex.example.invalid
+      models: [{name: first}]
+      keys: [{api-key: fixture}]
+    - base-url: https://codex.example.invalid
+      models: [{name: second}]
+      keys: [{api-key: fixture}]
+";
+    let cfg = Config::parse(yaml).unwrap();
+    let mut keys = crate::credentials::from_config(&cfg);
+    let key = keys.pop().unwrap();
+    let scoped = Settings::scoped(&cfg, &View::new(&key));
+    assert_eq!(scoped.key_models[0]["name"], "second");
+    assert!(scoped.default_user_agent.is_empty());
+    assert!(scoped.default_beta_features.is_empty());
+    assert!(scoped.client.orphan_delegation && scoped.client.optimize_multi_agent_v2);
+    assert!(scoped.payload.has_defaults());
+    assert!(Arc::ptr_eq(&scoped.payload, &crate::payload::Rules::of(&cfg)));
+
+    let path = std::path::Path::new("codex.json");
+    let meta = serde_json::from_value(serde_json::json!({"type": "codex", "access_token": "fixture"})).unwrap();
+    let mut oauth = crate::credentials::from_document(std::path::Path::new(""), path, meta)
+        .unwrap()
+        .unwrap();
+    oauth
+        .attributes
+        .insert("base_url".into(), "https://codex.example.invalid".into());
+    assert!(!View::new(&oauth).api_key);
+    let oauth_settings = Settings::scoped(&cfg, &View::new(&oauth));
+    assert_eq!(oauth_settings.key_models[0]["name"], "first");
+    assert_eq!(oauth_settings.default_user_agent, "custom-agent");
+    assert_eq!(oauth_settings.default_beta_features, "custom-beta");
+    assert!(Arc::ptr_eq(&scoped.payload, &oauth_settings.payload));
+    assert!(Arc::ptr_eq(
+        &oauth_settings.key_models,
+        &Settings::scoped(&cfg, &View::new(&oauth)).key_models
+    ));
+
+    let next = Config::parse(&yaml.replace("name: second", "name: new")).unwrap();
+    let updated = Settings::scoped(&next, &View::new(&key));
+    assert_eq!(updated.key_models[0]["name"], "new");
+    assert!(!Arc::ptr_eq(&scoped.payload, &updated.payload));
 }

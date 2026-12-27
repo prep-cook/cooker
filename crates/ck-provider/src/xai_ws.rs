@@ -27,7 +27,7 @@ use std::time::Duration;
 use crate::codec::responses::response::Ingress;
 use crate::codec::{BodyMode, Operation};
 use crate::credential::Credential;
-use crate::exec::{CaptureEvent, CaptureSink, ExecError, FailureScope, UpstreamRequest, UsageSink};
+use crate::exec::{CaptureEvent, CaptureSink, ExecError, FailureScope, UpstreamRequest, UsageSink, encoding};
 use crate::format::Format;
 use crate::json as gj;
 use bytes::Bytes;
@@ -36,7 +36,6 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use tokio::sync::{OwnedMutexGuard, mpsc};
 
 use crate::codex_ws::{self, Pool, Read, Session, Target, Upstream};
-use crate::exec::encoding;
 use crate::exec_session::{CancelTurn, Turn, Turns};
 use crate::openai_compat_payload::ensure_responses_usage_details;
 use crate::types::{self, Attempt, Client, Request, Streams};

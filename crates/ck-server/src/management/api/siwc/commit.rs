@@ -6,7 +6,7 @@ use std::sync::{Arc, PoisonError};
 use ck_provider::codex_siwc::{self, Tokens};
 use serde_json::{Map, Value};
 
-use super::auth_files::{CodexLock, jwt_claims, path_of};
+use super::auth_files::{CodexLock, path_of};
 use super::{Flow, Management, eligible, has_outer};
 
 /// Go `siwcBindSession.fail`: the fixed message, never an upstream body.
@@ -127,14 +127,7 @@ fn write_binding(
         if changed(current.str("account_id").filter(|a| !a.is_empty())) || changed(flow.account.as_deref()) {
             return Err(invalid("backing account changed"));
         }
-        // Whoever answers the sign-in's address chooses the account that signs in.
-        let own = disk_account.filter(|a| !a.is_empty());
-        let signed_in = signed_in_account(tokens);
-        if own.zip(signed_in.as_deref()).is_some_and(|(own, theirs)| own != theirs) {
-            return Err(invalid("the signed-in account is not the credential's"));
-        }
-        let taken = signed_in.as_deref().filter(|_| own.is_none());
-        let bytes = codex_siwc::bind_file(&disk, tokens, taken).ok_or_else(|| invalid("invalid Codex OAuth file"))?;
+        let bytes = codex_siwc::bind_file(&disk, tokens).map_err(invalid)?;
         // The canonical source, not a hydrated cache, supplies binding identity.
         // Retain complete bytes before the first fallible cache/lock effect.
         command
@@ -155,16 +148,6 @@ fn write_binding(
         }
     }
     Err(invalid("the credential kept changing"))
-}
-
-/// The account the sign-in was to, as its ID token, else its access token, names it. Both
-/// came from the token endpoint over TLS, so no signature is checked.
-fn signed_in_account(tokens: &Tokens) -> Option<String> {
-    [&tokens.id_token, &tokens.access_token].into_iter().find_map(|token| {
-        let claims = jwt_claims(token)?;
-        let id = claims.get("https://api.openai.com/auth")?.get("chatgpt_account_id")?;
-        id.as_str().filter(|id| !id.is_empty()).map(str::to_owned)
-    })
 }
 
 #[cfg(test)]

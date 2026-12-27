@@ -18,8 +18,9 @@ use futures_util::future::{BoxFuture, Shared};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::kimi_auth::{form, open_browser, write_private};
+use crate::kimi_auth::{form, open_browser};
 use crate::kimi_http::rfc3339_utc;
+use crate::login_store::write_private;
 use crate::meta_wire::{Slot, check_valid, unmarshal};
 use crate::proxy::{GoHeaders, MAX_ERROR_BODY, read_all, send};
 

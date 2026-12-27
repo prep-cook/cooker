@@ -25,7 +25,7 @@ use crate::codec::anthropic::request::{AnthropicCapability, Budget, Egress};
 use crate::codec::anthropic::response::Ingress;
 use crate::codec::document::Document;
 use crate::codec::{self, BodyMode, Operation, RequestEgress, ResponseIngress, ValidatedRequest};
-use crate::exec::{CaptureEvent, ExecError, ResponseBody, UsageSink};
+use crate::exec::{CaptureEvent, ExecError, ResponseBody, UsageSink, encoding, streaming};
 use crate::format::Format;
 use ck_config::Config;
 use ck_stream::Writer;
@@ -41,7 +41,6 @@ mod ingress;
 pub use ingress::ClaudeIngress;
 use ingress::{Pending, ReplayScope, Replaying};
 mod facts;
-use crate::exec::{encoding, streaming};
 use facts::{Facts, encode};
 
 mod count;

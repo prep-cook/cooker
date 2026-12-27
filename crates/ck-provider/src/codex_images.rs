@@ -194,9 +194,9 @@ mod tests {
         ] {
             let settings = Settings {
                 key_models: if configured.is_empty() {
-                    Vec::new()
+                    Default::default()
                 } else {
-                    vec![serde_json::json!({"name": configured, "alias": "gpt-image-2"})]
+                    [serde_json::json!({"name": configured, "alias": "gpt-image-2"})].into()
                 },
                 ..Settings::default()
             };

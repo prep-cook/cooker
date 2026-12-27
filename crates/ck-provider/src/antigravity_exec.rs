@@ -18,14 +18,15 @@ use crate::codec::responses;
 use crate::codec::responses::request::AntigravityCapability as AntigravityResponses;
 use crate::codec::{self, BodyMode, Capability, Operation, RequestEgress, RequestFence, RequestView, ResponseIngress};
 use crate::codec::{chat, gemini as gemini_codec};
-use crate::exec::{ExecError, ExecRequest, Operation as ExecOperation, ResponseBody};
+use crate::exec::{
+    ExecError, ExecRequest, Operation as ExecOperation, ResponseBody, copy, encoding, source, streaming,
+};
 use crate::format::Format;
 use bytes::Bytes;
 use ck_stream::Writer;
 use futures_util::StreamExt;
 
 use crate::antigravity::AntigravityExecutor;
-use crate::exec::{copy, encoding, source, streaming};
 use crate::gemini::{COMPACT_ALT, MAX_LINE};
 use crate::types::{Attempt, Body, Counted, Execute, Request, Streams, Upstream};
 
