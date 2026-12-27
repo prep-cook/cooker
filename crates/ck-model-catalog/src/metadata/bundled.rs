@@ -29,5 +29,6 @@ pub(super) fn index() -> Index<'static> {
         canonical: &data::CANONICAL,
         modelparams: &data::MODELPARAMS,
         modelparams_providers: &data::MODELPARAMS_PROVIDERS,
+        prices: &data::PRICES,
     }
 }

@@ -3,7 +3,7 @@ use ck_provider::{credential::Credential, registry::dynamic};
 
 /// Go executor identity for a credential's provider: `Identifier()` and the
 /// executor's type name (both reach the record and pick the token semantics).
-pub(super) fn executor_identity(c: &Credential) -> (String, &'static str) {
+pub(in crate::observability) fn executor_identity(c: &Credential) -> (String, &'static str) {
     let provider = c.provider.trim().go_lower();
     let executor = match provider.as_str() {
         "claude" => "ClaudeExecutor",

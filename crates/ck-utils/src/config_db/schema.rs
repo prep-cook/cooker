@@ -46,6 +46,10 @@ CREATE TABLE client_key_usage (
   id     TEXT PRIMARY KEY,
   record TEXT NOT NULL CHECK (json_valid(record))
 ) STRICT;
+CREATE TABLE usage_day (
+  day    TEXT PRIMARY KEY,
+  record TEXT NOT NULL CHECK (json_valid(record))
+) STRICT;
 CREATE TABLE dashboard_passkey (
   id             TEXT    PRIMARY KEY,
   rp_id          TEXT    NOT NULL,
@@ -62,7 +66,7 @@ CREATE TABLE dashboard_passkey (
 
 /// The only schema this build reads, kept in `PRAGMA user_version`. There are no
 /// upgrade steps: a database with any other version is refused at open.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Checks the schema version; with `create`, an empty database first receives the
 /// whole schema. A database that holds anything else is never changed.

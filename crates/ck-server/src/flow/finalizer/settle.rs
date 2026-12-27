@@ -3,6 +3,7 @@
 use std::sync::PoisonError;
 
 use super::*;
+use crate::observability::usage_costs::Report;
 use crate::observability::usage_record::{AttemptReport, SessionFacts};
 
 /// The token counts of one report.
@@ -93,22 +94,41 @@ impl Finalizer {
         }
     }
 
-    /// The usage to debit, and the scope it was reported under when that is a job's. An attempt
-    /// is debited once, for its own report and those of the tools it ran.
-    pub(super) fn debit<'u>(&self, usage: &'u usage_snapshot::Usage) -> (Option<&'u str>, Option<Usage>) {
+    /// The reports that count, each once: the attempt's own and those of the tools it ran, or
+    /// that of a job.
+    fn reports<'u>(&self, usage: &'u usage_snapshot::Usage) -> Vec<Report<'u>> {
+        let scoped = |kind: &'static str| {
+            (usage.scoped())
+                .filter(move |(scope, _)| scope.starts_with(kind))
+                .map(|(scope, report)| (Some(scope), report))
+        };
         match self.call.protocol {
             // These codecs publish the one claimed job report under its own scope.
-            Protocol::Video(_) | Protocol::ImagePoll => usage
-                .scoped()
-                .find(|(scope, _)| scope.starts_with("job:"))
-                .map_or((None, None), |(scope, report)| (Some(scope), Some(counts(report)))),
-            protocol if protocol.operation() == Operation::CountTokens => (None, None),
+            Protocol::Video(_) | Protocol::ImagePoll => scoped("job:").take(1).collect(),
+            protocol if protocol.operation() == Operation::CountTokens => Vec::new(),
             _ => {
-                let tools = usage.scoped().filter(|(scope, _)| scope.starts_with("tool:"));
-                let reports = usage.attempt().into_iter().chain(tools.map(|(_, report)| report));
-                (None, reports.map(counts).reduce(add))
+                let own = usage.attempt().map(|report| (None, report));
+                own.into_iter().chain(scoped("tool:")).collect()
             }
         }
+    }
+
+    /// Counts what the attempt used and what that costs at the prices of the model it `sent`, or
+    /// of the target's without one. The usage to debit, once, and the scope it was reported under
+    /// when that is a job's.
+    pub(super) fn account<'u>(
+        &self,
+        target: &Target,
+        sent: Option<&str>,
+        usage: &'u usage_snapshot::Usage,
+    ) -> (Option<&'u str>, Option<Usage>) {
+        let reports = self.reports(usage);
+        let key = self.line.reference.as_deref();
+        let credential = &target.candidate.credential;
+        let model = sent.unwrap_or(&target.upstream_model);
+        (self.rt.costs).attempt(credential, model, key, &self.line.route, &reports);
+        let job = (reports.iter()).find_map(|(scope, _)| scope.filter(|scope| scope.starts_with("job:")));
+        (job, reports.iter().map(|(_, report)| counts(report)).reduce(add))
     }
 
     pub(super) fn usage_report<'r>(

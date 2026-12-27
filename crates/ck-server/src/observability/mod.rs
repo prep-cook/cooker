@@ -9,4 +9,5 @@ pub mod logging;
 #[cfg(feature = "pprof")]
 pub mod pprof;
 pub mod usage;
+pub(crate) mod usage_costs;
 pub(crate) mod usage_record;

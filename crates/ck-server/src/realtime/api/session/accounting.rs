@@ -67,6 +67,16 @@ fn publish(
     if !upstream_model.is_empty() {
         response.model = Some(upstream_model.to_owned());
     }
+    let own = usage.attempt().map(|report| (None, report));
+    let scoped = usage.scoped().map(|(scope, report)| (Some(scope), report));
+    let reports: Vec<_> = own.into_iter().chain(scoped).collect();
+    (rt.costs).attempt(
+        credential,
+        upstream_model,
+        facts.request.record(),
+        &facts.model,
+        &reports,
+    );
     drop(held);
     // The reader keeps the last report per scope; what was charged as it arrived is not again.
     let outcome = meter.settle(&facts.request, &usage);

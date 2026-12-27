@@ -168,6 +168,7 @@ impl Shape<'_> {
         let model = resolve_direct(route, self.attempt.model, self.settings);
         let mut body = set_str_if_different(upload.clone(), "model", &model);
         let usage = self.request.client.usage;
+        usage.note_model(&model);
         if usage.enabled() {
             usage.request(Format::OpenAI, body.as_bytes());
         }
@@ -216,6 +217,7 @@ impl Shape<'_> {
         }
         let body = self.rules(main, "codex", &upload, request::sanitize_input_ids(body))?;
         let usage = self.request.client.usage;
+        usage.note_model(main);
         if usage.enabled() {
             usage.request(Format::Codex, body.as_bytes());
         }

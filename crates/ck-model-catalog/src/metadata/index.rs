@@ -176,6 +176,8 @@ pub(crate) struct Index<'a> {
     pub modelparams: &'a [[u32; 3]],
     /// modelparams provider spans, sorted.
     pub modelparams_providers: &'a [u32],
+    /// List prices of models.dev records (`prices::Prices`), sorted by record, then `above`.
+    pub prices: &'a [[u32; 6]],
 }
 
 /// `skeleton`: the segment without separators, case-canonicalized. Every key the

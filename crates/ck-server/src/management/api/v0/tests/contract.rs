@@ -399,6 +399,8 @@ fn fix(value: &mut Value) {
                 *text = "01900000-0000-7000-8000-000000000000".to_owned();
             } else if chrono::DateTime::parse_from_rfc3339(text).is_ok() {
                 *text = "2026-01-01T00:00:00Z".to_owned();
+            } else if chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok() {
+                *text = "2026-01-01".to_owned();
             } else if is_span(text) {
                 *text = "00:00-00:10".to_owned();
             } else if numbered || text == management::access::VERSION {
