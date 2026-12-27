@@ -105,23 +105,27 @@ pub(super) fn sanitize_for_upstream(mut body: String, base_model: &str, preserve
     {
         body = text(sanitized);
     }
-    // sanitizeClaudeWebSearchDomains: one pass over the tools, then the deletes.
-    let mut empty = Vec::new();
-    for (t, tool) in rawjson::get(&body, "tools").items().iter().enumerate() {
-        if !tool.get("type").str().starts_with("web_search_") {
-            continue;
-        }
-        for field in ["allowed_domains", "blocked_domains"] {
-            let v = tool.get(field);
-            if v.kind() == gjson::Kind::Array && v.array().is_empty() {
-                empty.push(format!("tools.{t}.{field}"));
-            }
-        }
-    }
-    for path in empty {
-        body = rawjson::delete(&body, &path);
+    // sanitizeClaudeWebSearchDomains: one rewrite of `tools`, however many lists are empty.
+    let tools = rawjson::get(&body, "tools");
+    if let Some(edited) = edit_array(&tools, drop_empty_domains) {
+        body = rawjson::set_raw(&body, "tools", &edited);
     }
     body
+}
+
+/// A web_search tool without its empty domain lists, when it has any.
+fn drop_empty_domains(tool: &rawjson::Value) -> Option<String> {
+    if !tool.get("type").str().starts_with("web_search_") {
+        return None;
+    }
+    let mut edited = None;
+    for field in ["allowed_domains", "blocked_domains"] {
+        let list = tool.get(field);
+        if list.kind() == gjson::Kind::Array && list.array().is_empty() {
+            edited = Some(rawjson::delete(edited.as_deref().unwrap_or(tool.json()), field));
+        }
+    }
+    edited
 }
 
 /// Opts preserved-thinking Messages into upstream prefix recovery. The bool records

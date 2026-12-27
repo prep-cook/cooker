@@ -40,6 +40,57 @@ fn preserved_thinking_recovers_from_upstream_prefix_mismatches() {
     assert!(!rawjson::get(&out, "thinking.block_binding").exists());
 }
 
+#[test]
+fn every_empty_web_search_domain_list_is_removed() {
+    let body = |tool: &str| {
+        let kept = r#"{"type":"custom","name":"c","allowed_domains":[]}"#;
+        let searches = vec![tool; 50_000].join(", ");
+        format!(r#"{{"tools":[{kept}, {searches}],"messages":[]}}"#)
+    };
+    let sent = body(r#"{"type":"web_search_20250305","allowed_domains":[],"blocked_domains":[],"max_uses":1}"#);
+    assert_eq!(
+        sanitize_for_upstream(sent, "claude-opus-5-5", false),
+        body(r#"{"type":"web_search_20250305","max_uses":1}"#)
+    );
+}
+
+#[test]
+fn a_long_marked_tool_run_records_four_breakpoints() {
+    let part = r#"{"type":"tool_use","id":"t","name":"r","input":{},"cache_control":{"type":"ephemeral"}}"#;
+    let parts = vec![part; 20_000].join(",");
+    let body = format!(r#"{{"model":"claude-opus-5-5","messages":[{{"role":"assistant","content":[{parts}]}}]}}"#);
+    let req = client_request(body.clone(), Default::default());
+    let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
+    let credential = harness_credential();
+    let cfg = Config::parse("").unwrap();
+    let ctx = Ctx::new(
+        &executor,
+        &credential,
+        (&req.model, None, None),
+        &cfg,
+        Default::default(),
+    );
+    let prepared = Prepared {
+        body,
+        headers: Vec::new(),
+        order: Vec::new(),
+        thinking_recovery: false,
+        recovered: false,
+        cch: false,
+        reverse: Default::default(),
+        continuity: Default::default(),
+        thread: None,
+        fast: false,
+        stream: false,
+    };
+    let telemetry = telemetry::collect(&ctx, &Input::of(&req), &prepared).unwrap();
+    let lookbacks: Vec<usize> = telemetry.breakpoints.iter().map(|b| b.lookback.len()).collect();
+    assert_eq!(lookbacks, [0, 1, 2, 3]);
+    assert_eq!(telemetry.breakpoints[3].path, "messages.0.content.3");
+    // The history fingerprint still follows the last marker, not the last recorded one.
+    assert!(telemetry.history_prefix.bytes > telemetry.breakpoints[3].prefix.bytes * 1000);
+}
+
 #[tokio::test]
 async fn rejected_history_retries_once_without_completed_thinking() {
     let (base, seen) = history_retry_upstream().await;

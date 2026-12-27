@@ -10,6 +10,10 @@ use sha2::{Digest, Sha256};
 
 use super::{Ctx, Input, Prepared, alias, detect, identity, session, signals};
 
+/// Anthropic refuses a request with more explicit breakpoints, and each recorded one
+/// copies its lookback, which one long tool run makes as large as the request.
+const MAX_BREAKPOINTS: usize = 4;
+
 fn hash(secret: &str, domain: &str, value: &str) -> String {
     session::hex(&alias::digest(secret, &format!("cache-telemetry-{domain}"), value))
 }
@@ -219,8 +223,7 @@ pub(super) fn collect(ctx: &Ctx<'_>, req: &Input<'_>, prepared: &Prepared) -> Op
                 .filter(valid_control);
             telemetry.media_present |= contains_media(block);
             let bytes = serde_json::to_vec(&(&path, &role, &*block)).ok()?;
-            // Length framing prevents concatenation ambiguities. Only cache_control
-            // is excluded: every final text, tool name, signature and role participates.
+            // Length framing prevents concatenation ambiguities. Only cache_control is excluded.
             for hasher in [&mut prefix, &mut section_hash] {
                 hasher.update((bytes.len() as u64).to_le_bytes());
                 hasher.update(&bytes);
@@ -247,23 +250,24 @@ pub(super) fn collect(ctx: &Ctx<'_>, req: &Input<'_>, prepared: &Prepared) -> Op
             }
             previous_group = group;
             recent.back_mut()?.push(current.clone());
-            let lookback = if control.is_some() || automatic_index == Some(index) {
+            let spare = telemetry.breakpoints.len() < MAX_BREAKPOINTS;
+            let lookback = if spare && control.is_some() || automatic_index == Some(index) {
                 let mut positions: Vec<_> = recent.iter().flatten().cloned().collect();
                 positions.pop(); // The current boundary is already in `prefix`.
                 positions
             } else {
                 Vec::new()
             };
-            if let Some(control) = &control {
+            if spare && let Some(control) = &control {
                 telemetry.breakpoints.push(CacheBreakpoint {
                     path: path.clone(),
                     ttl: control["ttl"].as_str().unwrap_or("5m").into(),
                     prefix: current.clone(),
                     lookback: lookback.clone(),
                 });
-                if section == "messages" {
-                    telemetry.history_prefix = snapshot(secret, &section_hash, section_bytes);
-                }
+            }
+            if control.is_some() && section == "messages" {
+                telemetry.history_prefix = snapshot(secret, &section_hash, section_bytes);
             }
             if let Some(automatic) = &automatic
                 && automatic_index == Some(index)

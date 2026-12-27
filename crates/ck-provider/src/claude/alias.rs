@@ -119,20 +119,37 @@ fn semantic_suffix(original: &str, max: usize) -> String {
     }
 }
 
-fn alias_for(server: &str, tool_word: &str, original: &str) -> String {
-    let prefix = format!("mcp__{server}__{tool_word}_");
-    let max = 64usize.saturating_sub(prefix.len()).max(1);
-    format!("{prefix}{}", semantic_suffix(original, max))
+/// The name's part of its candidate aliases, one per word length from 3 to 8 letters: a
+/// longer word leaves it less of the 64 bytes.
+type Suffixes = [String; 6];
+
+fn suffixes(server: &str, original: &str) -> Suffixes {
+    let around_word = "mcp__".len() + server.len() + "__".len() + "_".len();
+    std::array::from_fn(|i| semantic_suffix(original, 64usize.saturating_sub(around_word + i + 3).max(1)))
 }
 
 /// `AllocateClaudeMCPToolAlias`: the first free word from the tool digest onward.
-fn allocate(secret: &str, original: &str, reserved: &HashSet<String>) -> Option<String> {
+///
+/// `full` holds the suffixes that found no free word. Names with equal suffixes have the
+/// same candidates and `reserved` only grows, so they are not probed again.
+fn allocate(secret: &str, original: &str, reserved: &HashSet<String>, full: &mut HashSet<Suffixes>) -> Option<String> {
     let server = server(secret);
+    let suffixes = suffixes(&server, original);
+    if full.contains(&suffixes) {
+        return None;
+    }
     let d = digest(secret, "tool", original);
     let base = usize::from(u16::from_be_bytes([d[0], d[1]])) % words().len();
-    (0..words().len())
-        .map(|attempt| alias_for(&server, words()[(base + attempt) % words().len()], original))
-        .find(|alias| !reserved.contains(alias))
+    let free = (0..words().len())
+        .map(|attempt| {
+            let word = words()[(base + attempt) % words().len()];
+            format!("mcp__{server}__{word}_{}", suffixes[word.len() - 3])
+        })
+        .find(|alias| !reserved.contains(alias));
+    if free.is_none() {
+        full.insert(suffixes);
+    }
+    free
 }
 
 /// Inverse map: alias → original (passthrough MCP names map to themselves).
@@ -214,6 +231,7 @@ fn plan(body: &[u8], secret: &str) -> (Vec<(Edit, Span)>, Reverse) {
     }
     let mut forward: HashMap<String, String> = HashMap::new();
     let mut passthrough = Vec::new();
+    let mut full = HashSet::new();
     for tool in &tool_list {
         let name = name_of(tool);
         if is_server_tool_type(&type_of(tool)) || name.is_empty() {
@@ -226,7 +244,7 @@ fn plan(body: &[u8], secret: &str) -> (Vec<(Edit, Span)>, Reverse) {
         if forward.contains_key(&name) {
             continue;
         }
-        if let Some(alias) = allocate(secret, &name, &reserved) {
+        if let Some(alias) = allocate(secret, &name, &reserved, &mut full) {
             reserved.insert(alias.clone());
             forward.insert(name, alias);
         }
@@ -291,8 +309,7 @@ fn plan(body: &[u8], secret: &str) -> (Vec<(Edit, Span)>, Reverse) {
                 continue;
             }
             for (i, part) in content.array().iter().enumerate() {
-                for path in reference_paths(part) {
-                    let value = part.get(path.as_str());
+                for (path, value) in references(part) {
                     let name = value.str().into_owned();
                     if let Some(alias) = rewrite(&name) {
                         record(&mut reverse, &name, &alias);
@@ -308,18 +325,20 @@ fn plan(body: &[u8], secret: &str) -> (Vec<(Edit, Span)>, Reverse) {
     (edits, reverse)
 }
 
-/// Paths, relative to one message content part, of the tool names it references.
-fn reference_paths(part: &gj::Res<'_>) -> Vec<String> {
-    let mut paths = Vec::new();
+/// The tool names one message content part references: each one's path relative to the
+/// part, and its value, read while the part is walked rather than looked up by index.
+fn references<'a>(part: &gj::Res<'a>) -> Vec<(String, gj::Res<'a>)> {
+    let mut found = Vec::new();
+    let named = |path: &str| (path.to_owned(), part.get(path));
     match &*part.get("type").str() {
-        "tool_use" => paths.push("name".into()),
-        "tool_reference" => paths.push("tool_name".into()),
+        "tool_use" => found.push(named("name")),
+        "tool_reference" => found.push(named("tool_name")),
         "tool_result" => {
             let nested = part.get("content");
             if nested.exists() && nested.is_array() {
                 for (n, np) in nested.array().iter().enumerate() {
                     if np.get("type").str() == "tool_reference" {
-                        paths.push(format!("content.{n}.tool_name"));
+                        found.push((format!("content.{n}.tool_name"), np.get("tool_name")));
                     }
                 }
             }
@@ -329,25 +348,25 @@ fn reference_paths(part: &gj::Res<'_>) -> Vec<String> {
             if refs.exists() && refs.is_array() {
                 for (n, rp) in refs.array().iter().enumerate() {
                     if rp.get("type").str() == "tool_reference" {
-                        paths.push(format!("content.tool_references.{n}.tool_name"));
+                        found.push((format!("content.tool_references.{n}.tool_name"), rp.get("tool_name")));
                     }
                 }
             }
         }
         // claudeToolChangeNamePath.
         "tool_addition" | "tool_removal" => match &*part.get("tool.type").str() {
-            "tool_reference" => paths.push("tool.name".into()),
+            "tool_reference" => found.push(named("tool.name")),
             "tool_definition"
                 if part.get("type").str() == "tool_addition"
                     && !is_server_tool_type(&part.get("tool.definition.type").str()) =>
             {
-                paths.push("tool.definition.name".into());
+                found.push(named("tool.definition.name"));
             }
             _ => {}
         },
         _ => {}
     }
-    paths
+    found
 }
 
 /// `applyClaudeRawJSONEdits` at the values' gjson offsets; `None` when an offset does
@@ -425,6 +444,39 @@ mod tests {
             Some("fixture_lookup")
         );
         assert_eq!(resolver.resolve("mcp__other__x_fixture_lookup").unwrap(), None);
+    }
+
+    /// Every name here shortens to the suffix `tool`, so the words run out after 2048.
+    #[test]
+    fn names_past_a_used_up_suffix_keep_their_own() {
+        let names: Vec<String> = (0x4E00..0x4E00 + 20_000)
+            .filter_map(char::from_u32)
+            .map(String::from)
+            .collect();
+        let tools: Vec<String> = names.iter().map(|n| format!(r#"{{"name":"{n}"}}"#)).collect();
+        let (out, reverse) = remap(&format!(r#"{{"tools":[{}]}}"#, tools.join(",")), "fixture-client-key");
+        assert_eq!(reverse.len(), words().len());
+        let sent = rawjson::get(&out, "tools").items();
+        assert!(sent[2047].get("name").str().ends_with("_tool"));
+        assert_eq!(sent[2048].get("name").str(), names[2048]);
+        assert_eq!(sent[19_999].get("name").str(), names[19_999]);
+    }
+
+    #[test]
+    fn many_references_in_one_part_are_all_renamed() {
+        let refs = vec![r#"{"type":"tool_reference","tool_name":"fixture_lookup"}"#; 100_000].join(",");
+        let body = format!(
+            r#"{{"tools":[{{"name":"fixture_lookup"}}],"messages":[{{"role":"user","content":[{{"type":"tool_result","content":[{refs}]}},{{"type":"tool_search_tool_result","content":{{"tool_references":[{refs}]}}}}]}}]}}"#
+        );
+        let (out, _) = remap(&body, "fixture-client-key");
+        let alias = "\"mcp__poem_real__leisure_fixture_lookup\"";
+        assert_eq!(out, body.replace("\"fixture_lookup\"", alias));
+    }
+
+    /// Every word must have a suffix of its length.
+    #[test]
+    fn alias_words_are_three_to_eight_letters() {
+        assert!(words().iter().all(|w| (3..=8).contains(&w.len())));
     }
 
     /// v8.0.35 claude_executor_request_remap_test.go (02fc76b1): a caller-owned MCP tool
