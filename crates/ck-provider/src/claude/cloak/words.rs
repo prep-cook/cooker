@@ -1,6 +1,7 @@
 //! Sensitive-word obfuscation.
 
 use super::*;
+use crate::json::stringify;
 
 /// Case-insensitive literal matcher, longest words first (`BuildSensitiveWordMatcher`).
 pub(crate) struct SensitiveWords(regex::Regex);
@@ -43,62 +44,57 @@ impl SensitiveWords {
 
     /// `ObfuscateSensitiveWords`: system (except billing) and message text.
     pub fn obfuscate(&self, body: &str) -> String {
-        let mut body = body.to_owned();
-        let system = rawjson::get(&body, "system");
+        // Each changed string: where its value lies in `body`, and the literal replacing it.
+        let mut edits = Vec::new();
+        let mut edit = |value: &rawjson::Value| {
+            let text = value.str();
+            let out = self.apply(text);
+            if out != text
+                && let Some(start) = rawjson::offset(body, value)
+            {
+                edits.push((start, start + value.json().len(), stringify(out.as_bytes())));
+            }
+        };
+        let system = rawjson::get(body, "system");
         match system.kind() {
             gjson::Kind::Array => {
-                let edits: Vec<(String, String)> = system
-                    .array()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, b)| b.get("type").str() == "text" && !b.get("text").str().starts_with(BILLING_PREFIX))
-                    .filter_map(|(i, b)| {
-                        let text = b.get("text").str().to_owned();
-                        let out = self.apply(&text);
-                        (out != text).then(|| (format!("system.{i}.text"), out))
-                    })
-                    .collect();
-                for (path, text) in edits {
-                    body = rawjson::set_str(&body, &path, &text);
-                }
-            }
-            gjson::Kind::String if !system.str().starts_with(BILLING_PREFIX) => {
-                let text = system.str().to_owned();
-                let out = self.apply(&text);
-                if out != text {
-                    body = rawjson::set_str(&body, "system", &out);
-                }
-            }
-            _ => {}
-        }
-        let count = rawjson::get(&body, "messages").items().len();
-        for m in 0..count {
-            let path = format!("messages.{m}.content");
-            let content = rawjson::get(&body, &path).json().to_owned();
-            let parsed = rawjson::parse(&content);
-            match parsed.kind() {
-                gjson::Kind::String => {
-                    let out = self.apply(parsed.str());
-                    if out != parsed.str() {
-                        body = rawjson::set_str(&body, &path, &out);
+                for block in system.array() {
+                    if block.get("type").str() == "text" && !block.get("text").str().starts_with(BILLING_PREFIX) {
+                        edit(&block.get("text"));
                     }
                 }
+            }
+            gjson::Kind::String if !system.str().starts_with(BILLING_PREFIX) => edit(&system),
+            _ => {}
+        }
+        for message in rawjson::get(body, "messages").items() {
+            let content = message.get("content");
+            match content.kind() {
+                gjson::Kind::String => edit(&content),
                 gjson::Kind::Array => {
-                    for (i, block) in parsed.array().iter().enumerate() {
-                        if block.get("type").str() != "text" {
-                            continue;
-                        }
-                        let text = block.get("text").str().to_owned();
-                        let out = self.apply(&text);
-                        if out != text {
-                            body = rawjson::set_str(&body, &format!("{path}.{i}.text"), &out);
+                    for block in content.array() {
+                        if block.get("type").str() == "text" {
+                            edit(&block.get("text"));
                         }
                     }
                 }
                 _ => {}
             }
         }
-        body
+        if edits.is_empty() {
+            return body.to_owned();
+        }
+        // `messages` may come before `system`.
+        edits.sort_unstable_by_key(|(start, ..)| *start);
+        let mut out = Vec::with_capacity(body.len());
+        let mut at = 0;
+        for (start, end, literal) in edits {
+            out.extend_from_slice(&body.as_bytes()[at..start]);
+            out.extend_from_slice(&literal);
+            at = end;
+        }
+        out.extend_from_slice(&body.as_bytes()[at..]);
+        String::from_utf8_lossy(&out).into_owned()
     }
 }
 
@@ -113,5 +109,17 @@ mod tests {
             m.apply("my PROXY API and proxy"),
             "my P\u{200B}ROXY API and p\u{200B}roxy"
         );
+    }
+
+    #[test]
+    fn every_message_and_system_block_is_obfuscated_in_place() {
+        let body = |word: &str| {
+            let text = format!(r#"{{"role":"user","content":"{word}"}}"#);
+            let blocks = format!(r#"{{"role":"user","content":[{{"type":"text","text":"a \"{word}\""}}]}}"#);
+            let messages = vec![format!("{text}, {blocks}"); 50_000].join(",");
+            format!(r#"{{"messages":[{messages}], "system":[{{"type":"text","text":"{word}"}}]}}"#)
+        };
+        let m = SensitiveWords::new(&["secret".into()]).unwrap();
+        assert_eq!(m.obfuscate(&body("secret")), body("s\u{200B}ecret"));
     }
 }
