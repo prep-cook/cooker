@@ -315,7 +315,7 @@ fn gemini_usage(total: bool) -> Value {
 
 #[test]
 fn claude_cache_reads_and_writes_are_counted_once() {
-    let tokens = json!({"input_tokens":80,"output_tokens":20,"reasoning_tokens":5,"cached_tokens":30,
+    let tokens = json!({"input_tokens":80,"output_tokens":20,"reasoning_tokens":5,
         "cache_read_tokens":30,"cache_read_tokens_present":true,"cache_creation_tokens":40,
         "cache_creation_5m_tokens":25,"cache_creation_1h_tokens":15,"total_tokens":100});
     let reply = |path: &str, stream: bool| claude_reply(path == MESSAGES && !stream);
@@ -327,7 +327,7 @@ fn openai_chat_and_responses_totals_match() {
     let full = json!({"prompt_tokens":100,"completion_tokens":50,"total_tokens":150,
         "prompt_tokens_details":{"cached_tokens":40,"cache_write_tokens":10},
         "completion_tokens_details":{"reasoning_tokens":20}});
-    let counted = json!({"input_tokens":100,"output_tokens":50,"reasoning_tokens":20,"cached_tokens":40,
+    let counted = json!({"input_tokens":100,"output_tokens":50,"reasoning_tokens":20,
         "cache_read_tokens":40,"cache_read_tokens_present":true,"cache_creation_tokens":10,"total_tokens":150});
     let mut cases = every_client(
         "chat full",
@@ -378,7 +378,7 @@ fn openai_chat_and_responses_totals_match() {
 
 #[test]
 fn gemini_family_thoughts_and_tool_use_are_counted() {
-    let tokens = json!({"input_tokens":107,"output_tokens":70,"reasoning_tokens":20,"cached_tokens":40,
+    let tokens = json!({"input_tokens":107,"output_tokens":70,"reasoning_tokens":20,
         "cache_read_tokens":40,"cache_read_tokens_present":true,"total_tokens":177});
     let mut cases = Vec::new();
     // The debit is the same sum with or without the upstream's `total_tokens`.

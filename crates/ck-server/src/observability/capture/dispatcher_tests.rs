@@ -2,6 +2,8 @@ use super::*;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::{Json, Router, routing::post};
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::DirBuilderExt;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
 
@@ -132,4 +134,166 @@ fn a_store_that_fails_to_open_is_not_a_missing_one() {
     let kept = |code: i32| Dispatcher::with_owner(Err(io::Error::from_raw_os_error(code)), &cfg).kept;
     assert!(!kept(libc::ENOENT));
     assert!(kept(libc::EIO));
+}
+
+/// What this thread logs from now on.
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<u8>>>);
+impl Logged {
+    fn start() -> (Self, tracing::subscriber::DefaultGuard) {
+        let log = Self::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        // Another test thread may have cached a callsite before this subscriber existed.
+        tracing::callsite::rebuild_interest_cache();
+        (log, guard)
+    }
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+    fn warnings(&self) -> usize {
+        self.text().matches("request records are unavailable").count()
+    }
+}
+impl io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn recording() -> ck_config::Config {
+    ck_config::Config::parse("observability: {logs: {request-log: true}}\n").unwrap()
+}
+
+/// A private directory with an empty `observations` directory in it.
+fn store() -> std::path::PathBuf {
+    let parent = std::env::temp_dir().join(format!("obs1-warn-{}", Uuid::new_v4()));
+    DirBuilder::new().mode(0o700).create(&parent).unwrap();
+    DirBuilder::new()
+        .mode(0o700)
+        .create(parent.join("observations"))
+        .unwrap();
+    parent
+}
+
+/// Nothing is logged while recording is off; asking for it says once why there is none.
+#[test]
+fn an_unavailable_store_is_reported_once_when_recording_is_wanted() {
+    let (log, _guard) = Logged::start();
+    let off = ck_config::Config::default();
+    let denied = || Err(io::Error::from_raw_os_error(libc::EACCES));
+    let owner = Dispatcher::with_owner(denied(), &off);
+    assert_eq!(log.text(), "");
+    owner.configure(&recording());
+    owner.configure(&off);
+    owner.configure(&recording());
+    let text = log.text();
+    assert_eq!(log.warnings(), 1, "{text}");
+    assert!(text.contains("open the observation store"), "{text}");
+    assert!(
+        text.contains("kind=PermissionDenied") && text.contains("os_error=13"),
+        "{text}"
+    );
+    // Wanted from the start: reported at startup.
+    let _second = Dispatcher::with_owner(denied(), &recording());
+    assert_eq!(log.warnings(), 2, "{}", log.text());
+}
+
+#[test]
+fn a_bad_stored_member_is_reported_without_its_text() {
+    let parent = store();
+    drop(Owner::fixture(&parent).unwrap());
+    fs::write(parent.join("observations/committed/private-member-text"), "").unwrap();
+    let (log, _guard) = Logged::start();
+    Dispatcher::with_owner(Owner::fixture(&parent), &recording()).join();
+    let text = log.text();
+    assert_eq!(log.warnings(), 1, "{text}");
+    assert!(
+        text.contains("recover the stored records") && text.contains("kind=InvalidData"),
+        "{text}"
+    );
+    assert!(!text.contains("private-member-text"), "{text}");
+    fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
+fn the_first_runtime_failure_is_reported_once() {
+    let parent = store();
+    let owner = Dispatcher::with_owner(Owner::fixture(&parent), &recording());
+    let (log, _guard) = Logged::start();
+    fs::remove_dir(parent.join("observations/committed")).unwrap();
+    assert!(owner.read("aabbccdd").is_err());
+    assert!(owner.read("aabbccdd").is_err());
+    owner.configure(&recording());
+    let text = log.text();
+    assert_eq!(log.warnings(), 1, "{text}");
+    assert!(
+        text.contains("verify the observation store") && text.contains("os_error=2"),
+        "{text}"
+    );
+    assert!(owner.snapshot().is_none());
+    owner.join();
+    fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
+fn a_publisher_start_failure_warns_only_when_recording_is_wanted() {
+    let parent = store();
+    let (log, _guard) = Logged::start();
+    let owner = Dispatcher::with_publisher(Owner::fixture(&parent), &ck_config::Config::default(), |_, _| {
+        Err(io::Error::from_raw_os_error(libc::EAGAIN))
+    });
+    assert_eq!(log.text(), "");
+    owner.configure(&recording());
+    assert_eq!(log.warnings(), 1, "{}", log.text());
+    assert!(log.text().contains("start the record publisher"), "{}", log.text());
+    assert!(owner.snapshot().is_none());
+    owner.join();
+    fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
+fn a_failed_publication_revokes_the_epoch_before_warning() {
+    let parent = store();
+    let log = Logged::default();
+    let owner = Dispatcher::with_publisher(Owner::fixture(&parent), &recording(), |shared, rx| {
+        let writer = log.clone();
+        let observed = shared.clone();
+        std::thread::Builder::new().spawn(move || {
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || {
+                    let revoked = observed.gate.lock().unwrap().epoch.is_none();
+                    assert!(revoked, "the log writer saw an open epoch");
+                    writer.clone()
+                })
+                .with_ansi(false)
+                .finish();
+            let _guard = tracing::subscriber::set_default(subscriber);
+            tracing::callsite::rebuild_interest_cache();
+            shared.run(rx);
+        })
+    });
+    fs::remove_dir(parent.join("observations/stage")).unwrap();
+    let epoch = owner.snapshot().unwrap();
+    owner.admit(Snapshot(epoch, Uuid::new_v4())).unwrap().finish();
+    // Let the publisher drain without stop() revoking the epoch first.
+    owner.tx.lock().unwrap().take();
+    let worker = owner.worker.lock().unwrap().take().unwrap();
+    worker.join().unwrap();
+    let text = log.text();
+    assert_eq!(log.warnings(), 1, "{text}");
+    assert!(
+        text.contains("publish a request record") && text.contains("kind=NotFound"),
+        "{text}"
+    );
+    owner.join();
+    fs::remove_dir_all(parent).unwrap();
 }

@@ -9,17 +9,11 @@ use axum::response::{Html, IntoResponse, Response};
 use super::native::Jobs;
 
 const MAX_QUERY_BYTES: usize = 2 * 1024;
-const PROFILES: &[&str] = &[
-    "allocs",
-    "block",
-    "goroutine",
-    "heap",
-    "mutex",
-    "profile",
-    "symbol",
-    "threadcreate",
-    "trace",
-];
+const INDEX: &str = concat!(
+    "<html><head><title>/debug/pprof/</title></head><body><h1>/debug/pprof/</h1><ul>",
+    "<li><a href=\"profile\">profile</a></li>\n<li><a href=\"symbol\">symbol</a></li>\n",
+    "</ul></body></html>",
+);
 
 /// Answers one request received from `peer` on the socket bound to `bound`.
 pub(super) async fn respond(request: Request, peer: SocketAddr, bound: SocketAddr, jobs: &Jobs) -> Response {
@@ -72,7 +66,6 @@ async fn route(request: Request, jobs: &Jobs) -> Response {
         "" | "/" => "GET, HEAD",
         "/symbol" => "GET, POST",
         "/profile" => "GET, POST, PUT, PATCH",
-        _ if path.strip_prefix('/').is_some_and(|name| PROFILES.contains(&name)) => "GET",
         _ => return text(StatusCode::NOT_FOUND, "Unknown profile\n"),
     };
     if !allow.split(", ").any(|method| request.method() == method) {
@@ -85,25 +78,12 @@ async fn route(request: Request, jobs: &Jobs) -> Response {
     match path {
         // Go 1.26 ServeMux (CLIProxyAPI v8.0.35's release toolchain) answers 307.
         "" => (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, "/debug/pprof/")]).into_response(),
-        "/" => index(),
+        "/" => Html(INDEX).into_response(),
         "/symbol" => jobs.symbol(request).await,
-        "/profile" => jobs.profile(request).await,
-        _ => text(
-            StatusCode::NOT_IMPLEMENTED,
-            "Go runtime profiles are unavailable in Rust\n",
-        ),
+        _ => jobs.profile(request).await,
     }
 }
 
 pub(super) fn text(status: StatusCode, message: impl Into<String>) -> Response {
     (status, [(header::X_CONTENT_TYPE_OPTIONS, "nosniff")], message.into()).into_response()
-}
-
-fn index() -> Response {
-    let mut html = String::from("<html><head><title>/debug/pprof/</title></head><body><h1>/debug/pprof/</h1><ul>");
-    for name in PROFILES {
-        html.push_str(&format!("<li><a href=\"{name}\">{name}</a></li>\n"));
-    }
-    html.push_str("</ul><p>Go runtime profiles are unavailable in Rust. CPU profiling requires the pprof build feature.</p></body></html>");
-    Html(html).into_response()
 }

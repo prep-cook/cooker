@@ -150,9 +150,9 @@ fn a_claude_stream_without_usage_is_not_a_measured_one() {
 
 /// The record's id is the request's, whose last 8 characters the access log shows.
 fn assert_logged_id(service: &Service, record: &Value, path: &str) {
+    assert!(record.get("trace_id").is_none(), "{record}");
     let id = record["request_id"].as_str().unwrap();
     assert_eq!(id.len(), 36, "{record}");
-    assert_eq!(record["trace_id"], id, "{record}");
     let needle = format!("\"{path}\"");
     let shown = format!("[{}]", &id[28..]);
     let deadline = Instant::now() + WAIT;

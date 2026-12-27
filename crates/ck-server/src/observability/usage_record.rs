@@ -151,7 +151,7 @@ impl AttemptReport<'_> {
             provider,
             executor_type: executor_type.to_owned(),
             model: thinking::parse_suffix(self.upstream_model).model_name,
-            alias: bounded(self.line.route.clone()),
+            public_route: bounded(self.line.route.clone()),
             source: source(self.credential, &client.api_key),
             auth_index: credentials::auth_index(self.credential),
             access_token_sha256: credentials::access_token_sha256(self.credential),

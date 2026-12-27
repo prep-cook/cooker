@@ -134,7 +134,7 @@ RUN --network=none \
 #!/bin/bash
 set -euo pipefail
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked --features ck-server/media-relay ${BUILD_JOBS:+--jobs "$BUILD_JOBS"} -- -D warnings
+cargo clippy --workspace --all-targets --locked --features ck-server/media-relay,cooker/pprof ${BUILD_JOBS:+--jobs "$BUILD_JOBS"} -- -D warnings
 touch /tmp/fmt-clippy-ok
 EOF
 
@@ -210,13 +210,17 @@ out=/home/builder/out && mkdir -p "$out"
 rm -rf /data/observations && mkdir -m 0700 /data/observations
 # The stream pool's default directory; every server a test starts opens it.
 mkdir -m 0700 /tmp/xdg && export XDG_RUNTIME_DIR=/tmp/xdg
-features="--features ck-server/media-relay"
+features="--features ck-server/media-relay,cooker/pprof"
 partition="--partition hash:$SHARD/$SHARDS"
 jobs=${BUILD_JOBS:+--build-jobs $BUILD_JOBS}
 threads=${TEST_THREADS:+--test-threads $TEST_THREADS}
 cargo nextest run --workspace --locked $features --profile ci $partition $jobs $threads 2>&1 | tee "$out/test.log"
 cargo nextest list --workspace --locked $features --profile ci $partition --message-format json > "$out/nextest-list.json"
 if [ "$SHARD" = "$SHARDS" ]; then
+  # The release build omits pprof. Check its closed debug port without rebuilding the workspace suite.
+  cargo test --locked -p cooker --lib --features ck-server/media-relay ${BUILD_JOBS:+--jobs "$BUILD_JOBS"} \
+    tests::debug_listener::serve_respects_the_pprof_feature -- --exact 2>&1 | tee "$out/no-pprof.log"
+  grep -q "^test result: ok\. 1 passed" "$out/no-pprof.log"
   cargo test --workspace --doc --locked $features 2>&1 | tee -a "$out/test.log"
   cargo test --locked --manifest-path vendor/gjson/Cargo.toml --target-dir target 2>&1 | tee -a "$out/test.log"
   python3 -I bench/stream/gate.py --self-test 2>&1 | tee -a "$out/test.log"

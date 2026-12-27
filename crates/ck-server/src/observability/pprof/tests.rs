@@ -6,7 +6,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
 
-#[cfg(feature = "pprof")]
 mod native;
 
 /// A loopback address no other test or ephemeral socket uses, so a closed port there stays
@@ -103,14 +102,21 @@ async fn pprof_routes_and_symbols() {
     assert_eq!(redirect.headers[header::LOCATION], "/debug/pprof/");
     let (index, html) = routed(Method::GET, "/debug/pprof/", "").await;
     assert_eq!(index.status, 200);
-    assert!(html.contains("goroutine") && !html.contains("cmdline"), "{html}");
+    assert!(html.contains("profile") && html.contains("symbol"), "{html}");
+    assert!(!html.contains("goroutine") && !html.contains("cmdline"), "{html}");
     for (method, path, expected) in [
         (Method::HEAD, "/debug/pprof", 307),
         (Method::HEAD, "/debug/pprof/", 200),
         (Method::POST, "/debug/pprof/", 405),
         (Method::PUT, "/debug/pprof/symbol", 405),
         (Method::DELETE, "/debug/pprof/profile", 405),
-        (Method::HEAD, "/debug/pprof/heap", 405),
+        (Method::GET, "/debug/pprof/allocs", 404),
+        (Method::GET, "/debug/pprof/block", 404),
+        (Method::GET, "/debug/pprof/goroutine", 404),
+        (Method::GET, "/debug/pprof/heap", 404),
+        (Method::GET, "/debug/pprof/mutex", 404),
+        (Method::GET, "/debug/pprof/threadcreate", 404),
+        (Method::GET, "/debug/pprof/trace", 404),
         (Method::GET, "/debug/pprof/cmdline", 404),
         (Method::POST, "/debug/pprof/cmdline", 404),
         (Method::GET, "/debug/pprof/unknown", 404),
@@ -124,31 +130,12 @@ async fn pprof_routes_and_symbols() {
     }
     let (long, _) = routed(Method::GET, &format!("/debug/pprof/symbol?{}", "0".repeat(2049)), "").await;
     assert_eq!(long.status, 414);
-    for name in ["allocs", "block", "goroutine", "heap", "mutex", "threadcreate", "trace"] {
-        let (parts, _) = routed(Method::GET, &format!("/debug/pprof/{name}"), "").await;
-        assert_eq!(parts.status, 501, "{name}");
-        assert!(
-            parts.headers[header::CONTENT_TYPE]
-                .to_str()
-                .unwrap()
-                .starts_with("text/plain")
-        );
-    }
     let raw = format!("{:#x}+0x0+garbage", pprof_routes_and_symbols as *const () as usize);
     for (method, query, body) in [(Method::GET, raw.as_str(), ""), (Method::POST, "", raw.as_str())] {
         let (parts, body) = routed(method, &format!("/debug/pprof/symbol?{query}"), body).await;
         assert_eq!(parts.status, 200);
         assert!(body.starts_with("num_symbols: 1\n"));
-        #[cfg(feature = "pprof")]
         assert!(body.contains("pprof_routes_and_symbols"), "{body}");
-        #[cfg(not(feature = "pprof"))]
-        assert_eq!(body, "num_symbols: 1\n");
-    }
-    #[cfg(not(feature = "pprof"))]
-    {
-        let (parts, body) = routed(Method::GET, "/debug/pprof/profile", "").await;
-        assert_eq!(parts.status, 501);
-        assert!(body.contains("ck-server/pprof"));
     }
 }
 

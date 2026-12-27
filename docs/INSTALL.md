@@ -92,7 +92,7 @@ To delete the data too, run `sudo rm -rf` on the folder that `docker inspect` sh
 
 ### Request observations
 
-`observability.logs.request-log` stores its records in `/data/observations`. `/data` must be its own mount and not a tmpfs, and `/data/observations` must start empty, owned by the service user, with mode `0700`. A bind mount hides the directory in the image, so create it on the host before the first start, as above. Give the directory to one cooker instance only: no other writer, copied-in files or concurrent owner. Without a usable directory, cooker serves requests but records none.
+`observability.logs.request-log` stores its records in `/data/observations`. `/data` must be its own mount and not a tmpfs, and `/data/observations` must start empty, owned by the service user, with mode `0700`. A bind mount hides the directory in the image, so create it on the host before the first start, as above. Give the directory to one cooker instance only: no other writer, copied-in files or concurrent owner. Without a usable directory, cooker serves requests but records none, and logs why once.
 
 ## From source
 

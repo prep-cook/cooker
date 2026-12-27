@@ -5,10 +5,10 @@ use tokio::net::TcpStream;
 
 use super::*;
 
-/// [`serve`] opens the configured debug listener beside the main one, and a stop signal
-/// closes it before the main listener's last exchange ends.
+/// Only builds with the profiler open the debug listener. It closes before the main
+/// listener finishes draining.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn serve_owns_the_pprof_listener() {
+async fn serve_respects_the_pprof_feature() {
     let root = scratch();
     // A loopback address no ephemeral socket uses.
     let id = std::process::id().to_be_bytes();
@@ -40,21 +40,8 @@ async fn serve_owns_the_pprof_listener() {
         served
     });
     let (main, _) = bound.await.unwrap();
-    let mut index = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let Ok(stream) = TcpStream::connect(debug).await {
-                return stream;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("serve did not open the debug listener");
-    let request = format!("GET /debug/pprof/ HTTP/1.1\r\nHost: {debug}\r\nConnection: close\r\n\r\n");
-    index.write_all(request.as_bytes()).await.unwrap();
-    let mut response = String::new();
-    index.read_to_string(&mut response).await.unwrap();
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    #[cfg(feature = "pprof")]
+    check_index(debug).await;
     // The main listener holds this request until its body arrives.
     let mut exchange = TcpStream::connect(main).await.unwrap();
     let head = "POST /v1/chat/completions HTTP/1.1\r\nHost: main\r\nAuthorization: Bearer test-key\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n";
@@ -62,7 +49,13 @@ async fn serve_owns_the_pprof_listener() {
     let mut interim = [0; 25];
     exchange.read_exact(&mut interim).await.unwrap();
     assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+    #[cfg(not(feature = "pprof"))]
+    assert_eq!(
+        TcpStream::connect(debug).await.unwrap_err().kind(),
+        std::io::ErrorKind::ConnectionRefused
+    );
     stop.send(()).unwrap();
+    #[cfg(feature = "pprof")]
     tokio::time::timeout(Duration::from_secs(5), async {
         while TcpStream::connect(debug).await.is_ok() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -80,4 +73,23 @@ async fn serve_owns_the_pprof_listener() {
         .unwrap()
         .unwrap()
         .unwrap();
+}
+
+#[cfg(feature = "pprof")]
+async fn check_index(debug: SocketAddr) {
+    let mut index = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(stream) = TcpStream::connect(debug).await {
+                return stream;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("serve did not open the debug listener");
+    let request = format!("GET /debug/pprof/ HTTP/1.1\r\nHost: {debug}\r\nConnection: close\r\n\r\n");
+    index.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    index.read_to_string(&mut response).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
 }

@@ -227,6 +227,7 @@ pub async fn serve(
     if let Some(listening) = listening {
         let _ = listening.send((address, tls.is_some()));
     }
+    #[cfg(feature = "pprof")]
     let debug = ck_server::observability::pprof::Server::start(&runtime, &management);
     let served = listener::serve(socket, app, tls, management.clone(), async move {
         shutdown.await;
@@ -237,6 +238,7 @@ pub async fn serve(
     })
     .await
     .context("serve");
+    #[cfg(feature = "pprof")]
     debug.shutdown().await;
     advertiser.shutdown().await;
     management.shutdown().await;

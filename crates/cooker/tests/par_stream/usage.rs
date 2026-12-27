@@ -441,7 +441,7 @@ fn record_keeps_request_and_response_facts() {
         ("executor_type", json!("OpenAICompatExecutor")),
         ("auth_type", json!("apikey")),
         ("source", json!(UPSTREAM_KEY)),
-        ("alias", json!("pub")),
+        ("public_route", json!("pub")),
         ("model", json!("up-model")),
         ("stream", json!(true)),
         ("generate", json!(true)),
@@ -453,6 +453,9 @@ fn record_keeps_request_and_response_facts() {
         if record[name] != want {
             failures.push(format!("{name} differs"));
         }
+    }
+    if record.get("alias").is_some() {
+        failures.push("alias is present".to_owned());
     }
     if record["ttft_ms"].as_i64().unwrap_or(0) < 1 {
         failures.push("ttft_ms differs".to_owned());

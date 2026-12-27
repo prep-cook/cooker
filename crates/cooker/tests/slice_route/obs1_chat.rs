@@ -124,8 +124,8 @@ fn enabled_chat_observation_is_readable_after_forwarding_and_settlement() {
     }
 }
 
-const ENABLED: &str =
-    "management: {secret-key: dummy-management-fixture}\nobservability: {logs: {request-log: true}}\n";
+// No error file, which would answer a download before the observation is published.
+const ENABLED: &str = "management: {secret-key: dummy-management-fixture}\nobservability: {logs: {request-log: true, error-logs-max-files: 0}}\n";
 fn parse_records(log: &Response) -> Vec<serde_json::Value> {
     assert_eq!(log.status, 200);
     log.body.lines().map(|l| serde_json::from_str(l).unwrap()).collect()

@@ -231,23 +231,9 @@ fn log_file_replaces_only_stdout() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Hooks see the written line itself, logrus level names, the local time and
-/// the raw request ID; removed hooks see nothing more.
+/// A written line shows the trailing 8 bytes of its request ID, or dashes without one.
 #[test]
-fn hooks_see_each_written_line() {
-    use std::sync::Arc;
-    type Seen = Vec<(String, &'static str, String)>;
-    let seen: Arc<Mutex<Seen>> = Arc::default();
-    let id = add_hook({
-        let seen = seen.clone();
-        Arc::new(move |e: &Entry<'_>| {
-            if e.line.contains("hook-marker") {
-                seen.lock()
-                    .unwrap()
-                    .push((e.line.to_owned(), e.level, e.request_id.to_owned()));
-            }
-        })
-    });
+fn a_written_line_carries_the_short_request_id() {
     let written = Arc::new(Mutex::new(Vec::<u8>::new()));
     let writer = {
         let written = written.clone();
@@ -259,22 +245,18 @@ fn hooks_see_each_written_line() {
             .with_writer(writer),
     );
     tracing::subscriber::with_default(subscriber, || {
-        tracing::warn!(request_id = " req-123456789 ", "hook-marker one");
-        tracing::error!("hook-marker two");
-        remove_hook(id);
-        tracing::info!("hook-marker three");
+        tracing::warn!(request_id = " req-123456789 ", "marker one");
+        tracing::error!("marker two");
     });
-    let seen = seen.lock().unwrap().clone();
     let written = String::from_utf8(written.lock().unwrap().clone()).unwrap();
-    let lines: Vec<String> = written.split_inclusive('\n').take(2).map(str::to_owned).collect();
-    assert_eq!(
-        seen,
-        [
-            (lines[0].clone(), "warning", " req-123456789 ".to_owned()),
-            (lines[1].clone(), "error", String::new()),
-        ]
-    );
-    assert!(lines[0].contains("] [23456789] [warn ] ["), "{written}");
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(lines.len(), 2, "{written}");
+    for (line, start, end) in [
+        (lines[0], "] [23456789] [warn ] [", "] marker one"),
+        (lines[1], "] [--------] [error] [", "] marker two"),
+    ] {
+        assert!(line.contains(start) && line.ends_with(end), "{written}");
+    }
 }
 
 /// The formatted access line of one GET.

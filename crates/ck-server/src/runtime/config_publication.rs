@@ -89,9 +89,17 @@ pub(crate) fn apply_signature_cache_config(config: &Config) {
     );
 }
 
-/// What is logged for a configuration on construction and on every publish: the `routing`
-/// values that could not be read and the `providers` blocks' selector problems.
-pub(crate) fn warn_problems(config: &Config, credentials: &[Arc<ck_provider::credential::Credential>]) {
+fn unsupported_profiler(config: &Config) -> bool {
+    !cfg!(feature = "pprof") && config.document["observability"]["pprof"]["enable"].as_bool() == Some(true)
+}
+
+/// Report problems with the startup configuration or a new configuration being installed.
+pub(crate) fn warn_problems(config: &Config, previous: Option<&Config>, credentials: &[Arc<Credential>]) {
+    if unsupported_profiler(config) && !previous.is_some_and(unsupported_profiler) {
+        tracing::warn!(
+            "observability.pprof.enable is on, but this build lacks the profiler (cargo feature `pprof`); no debug listener is opened"
+        );
+    }
     for warning in &config.routing().warnings {
         tracing::warn!("{warning}");
     }
@@ -216,9 +224,9 @@ impl Runtime {
         if !Self::accepts_config(&config) {
             return false;
         }
-        warn_problems(&config, &self.store.snapshot());
-        apply_signature_cache_config(&config);
         let previous = self.config();
+        warn_problems(&config, Some(&previous), &self.store.snapshot());
+        apply_signature_cache_config(&config);
         let relay_changed = crate::aistudio_relay::relay_keys(&previous) != crate::aistudio_relay::relay_keys(&config);
         let rules = Arc::new(Rules::new(config.routing(), &config));
         let config = Arc::new(config);

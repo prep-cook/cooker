@@ -39,7 +39,8 @@ pub(super) struct Record {
     pub provider: String,
     pub executor_type: String,
     pub model: String,
-    pub alias: String,
+    /// The model name the client asked for; empty when the attempt has none.
+    pub public_route: String,
     pub source: String,
     pub auth_index: String,
     pub access_token_sha256: String,
@@ -315,7 +316,6 @@ fn write_response_headers(w: &mut Writer, received: &[(String, Vec<String>)]) {
 /// The model, the caller, and the request and session the record belongs to.
 fn write_identity(w: &mut Writer, record: &Record, client: &Client) {
     let model = or_default(&record.model, "unknown");
-    let alias = or_default(&record.alias, &model);
     let provider = or_default(&record.provider, "unknown");
     let executor_type = or_default(&record.executor_type, "unknown");
     let auth_type = or_default(&record.auth_type, "unknown");
@@ -330,7 +330,6 @@ fn write_identity(w: &mut Writer, record: &Record, client: &Client) {
     w.str("provider", &provider);
     w.str("executor_type", &executor_type);
     w.str("model", &model);
-    w.str("alias", &alias);
     w.str("endpoint", client.endpoint.trim());
     w.str("auth_type", &auth_type);
     w.str("api_key", client.api_key.trim());
@@ -338,7 +337,6 @@ fn write_identity(w: &mut Writer, record: &Record, client: &Client) {
     w.opt_str("access_provider", client.access_provider.trim());
     w.str("request_id", request_id);
     w.opt_str("execution_id", &execution_id);
-    w.opt_str("trace_id", request_id);
     w.opt_str("session_id", &session);
     w.opt_str("parent_session_id", &parent);
     w.opt_str("node_kind", client.node_kind.trim());
@@ -362,7 +360,12 @@ fn write_routing(w: &mut Writer, record: &Record, client: &Client) {
     w.opt_str("prompt_prefix_hash", &record.prompt_prefix_hash);
     w.opt_str("usage_scope", &record.usage_scope);
     w.uint("attempt", u64::from(record.attempt));
-    w.str("public_route", &record.alias);
+    let route = match (record.public_route.as_str(), record.model.trim()) {
+        ("", "") => "unknown",
+        ("", model) => model,
+        (route, _) => route,
+    };
+    w.str("public_route", route);
     w.str("target", &record.target);
     w.str("selection", record.selection);
     if let Some(cache) = &record.claude_cache {
@@ -377,7 +380,6 @@ fn write_tokens(t: &mut Writer, detail: &Detail) {
         ("input_tokens", detail.input, unreported.input),
         ("output_tokens", detail.output, unreported.output),
         ("reasoning_tokens", detail.reasoning, unreported.reasoning),
-        ("cached_tokens", detail.cached, unreported.cache_read),
         ("cache_read_tokens", detail.cache_read, unreported.cache_read),
     ] {
         if !absent {

@@ -8,6 +8,10 @@ license.workspace = true
 rust-version.workspace = true
 categories = ["command-line-utilities", "network-programming", "web-programming::http-server"]
 
+[features]
+# The debug listener of `observability.pprof`.
+pprof = ["ck-server/pprof"]
+
 [dependencies]
 anyhow.workspace = true
 axum = "0.8.9"

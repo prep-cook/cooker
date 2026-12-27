@@ -1,5 +1,6 @@
-//! One structured `error-*.log` file per failed inference request while `request-log` is
-//! off. A file holds the request's own facts and the ones its attempts' log lines name
+//! One structured `error-*.log` file per failed inference request. `request-log` does not
+//! stop it: request observations cover only some routes. A file holds the request's own
+//! facts and the ones its attempts' log lines name
 //! (`crate::log`); nothing a client or an upstream sent is written.
 
 use std::io::{self, Write as _};
@@ -49,9 +50,6 @@ fn eligible(request: &Request) -> bool {
 }
 
 async fn record(State(management): State<Arc<Management>>, request: Request, next: Next) -> Response {
-    // Off both when the request arrives and when it completes.
-    let request_log = |logs: &serde_yaml_ng::Value| logs["request-log"].as_bool() == Some(true);
-    let logged = request_log(&management.rt.config().document["observability"]["logs"]);
     let eligible = eligible(&request);
     // A client can make a method up.
     let method = HttpMethod::from(request.method());
@@ -65,12 +63,11 @@ async fn record(State(management): State<Arc<Management>>, request: Request, nex
         return response;
     };
     let config = management.rt.config();
-    let logs = &config.document["observability"]["logs"];
-    let max = logs["error-logs-max-files"]
+    let max = config.document["observability"]["logs"]["error-logs-max-files"]
         .as_i64()
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(ck_config::DEFAULT_ERROR_LOG_FILES);
-    if max == 0 || logged || request_log(logs) {
+    if max == 0 {
         return response;
     }
     let route = response

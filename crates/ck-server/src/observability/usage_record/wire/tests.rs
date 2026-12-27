@@ -9,7 +9,7 @@ fn a_full_record_queues_these_bytes() {
     let want = [
         r#"{"timestamp":"T","latency_ms":1,"ttft_ms":2,"source":"src","auth_index":"3","access_token_sha256":"sha","#,
         r#""client_ip":"ip","resolved_client_ip":"rip","x_forwarded_for":"xff","user_agent":"ua","#,
-        r#""tokens":{"input_tokens":10,"output_tokens":11,"reasoning_tokens":12,"cached_tokens":13,"#,
+        r#""tokens":{"input_tokens":10,"output_tokens":11,"reasoning_tokens":12,"#,
         r#""cache_read_tokens":14,"cache_read_tokens_present":true,"cache_creation_tokens":15,"#,
         r#""cache_creation_5m_tokens":16,"cache_creation_1h_tokens":17,"cache_creation_30m_tokens":18,"#,
         r#""cache_creation_12h_tokens":19,"total_tokens":20},"dimensions":{"n":4,"d":1.50,"t":"x"},"#,
@@ -18,9 +18,9 @@ fn a_full_record_queues_these_bytes() {
         r#""accounting_version":2,"token_breakdown":{"schema_version":2,"quality":"inconsistent","total_tokens":21,"#,
         r#""input":{"total_tokens":22,"uncached_tokens":23,"cache_read_tokens":24,"cache_write_tokens":25},"#,
         r#""output":{"total_tokens":26,"non_reasoning_tokens":27,"reasoning_tokens":28},"unclassified_tokens":29},"#,
-        r#""provider":"p","executor_type":"e","model":"m","alias":"al","endpoint":"POST /v1","auth_type":"oauth","#,
+        r#""provider":"p","executor_type":"e","model":"m","endpoint":"POST /v1","auth_type":"oauth","#,
         r#""api_key":"key","is_native_key":true,"access_provider":"config-inline","request_id":"rq","#,
-        r#""execution_id":"ex","trace_id":"rq","session_id":"11111111-1111-1111-1111-111111111111","#,
+        r#""execution_id":"ex","session_id":"11111111-1111-1111-1111-111111111111","#,
         r#""parent_session_id":"22222222-2222-2222-2222-222222222222","node_kind":"fork","is_fork":true,"#,
         r#""is_compaction":true,"reasoning_effort":"high","service_tier":"flex","response_service_tier":"prio","#,
         r#""response_model":"rm","session_source":"lcp","prompt_prefix_hash":"ph","usage_scope":"job:1","#,
@@ -60,7 +60,7 @@ fn record(cache: ck_provider::exec::ClaudeCacheTelemetry) -> Record {
         provider: " p ".into(),
         executor_type: " e ".into(),
         model: " m ".into(),
-        alias: " al ".into(),
+        public_route: " al ".into(),
         source: "src".into(),
         auth_index: "3".into(),
         access_token_sha256: "sha".into(),
@@ -99,7 +99,6 @@ fn detail() -> Detail {
         input: 10,
         output: 11,
         reasoning: 12,
-        cached: 13,
         cache_read: 14,
         cache_creation: 15,
         cache_creation_5m: Some(16),
@@ -138,10 +137,21 @@ fn an_empty_record_queues_the_fallbacks() {
     );
     assert!(got.starts_with(head), "{got}");
     let tail = concat!(
-        r#""provider":"unknown","executor_type":"unknown","model":"unknown","alias":"unknown","endpoint":"","#,
+        r#""provider":"unknown","executor_type":"unknown","model":"unknown","endpoint":"","#,
         r#""auth_type":"unknown","api_key":"","is_native_key":false,"request_id":"","execution_id":"ex","#,
-        r#""reasoning_effort":"","service_tier":"default","attempt":0,"public_route":"","target":"","selection":""}"#,
+        r#""reasoning_effort":"","service_tier":"default","attempt":0,"public_route":"unknown","target":"","selection":""}"#,
     );
     assert!(got.ends_with(tail), "{got}");
     assert!(got.contains(r#""failed":false,"generate":false,"stream":false,"fail":{"status_code":200,"body":""},"accounting_version":2,"#), "{got}");
+}
+
+#[test]
+fn a_record_without_a_public_route_uses_its_model() {
+    let record = Record {
+        model: " own-model ".into(),
+        ..Record::default()
+    };
+    let got: serde_json::Value = serde_json::from_slice(&queued(&record, &Client::default())).unwrap();
+    assert_eq!(got["model"], "own-model");
+    assert_eq!(got["public_route"], got["model"]);
 }

@@ -1,7 +1,7 @@
 // Loopback addresses only, no `cmdline`, bounded requests, and a disable or address change
 // cancels the old listener's work.
-//! Optional, separate debug listener. One task owns the socket and follows config
-//! publications; no API or management middleware runs here.
+//! Optional, separate debug listener, built with the `pprof` feature. One task owns the
+//! socket and follows config publications; no API or management middleware runs here.
 
 use std::convert::Infallible;
 use std::io;
@@ -23,10 +23,6 @@ use crate::Runtime;
 use crate::management::api::Management;
 use crate::runtime::config_publication::ConfigChanges;
 
-#[cfg(feature = "pprof")]
-mod native;
-#[cfg(not(feature = "pprof"))]
-#[path = "pprof/native_off.rs"]
 mod native;
 mod routes;
 #[cfg(test)]
