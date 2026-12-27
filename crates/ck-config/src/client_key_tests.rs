@@ -112,7 +112,8 @@ fn a_key_is_plain_text_or_a_mapping_with_what_limits_it() {
     let read = keys(
         "[' plain ', {key: bare}, {key: off, disabled: yes}, \
          {key: until, expires-at: 2027-01-31T08:30:00+08:00}, \
-         {key: capped, limit: {tokens: 5, reset: week}}, {key: on, disabled: false, expires-at: null}]",
+         {key: capped, limit: {tokens: 5, reset: week}}, {key: on, disabled: false, expires-at: null}, \
+         {key: held, models: [' Claude-Sonnet-* ', gpt-6-luna], max-concurrent-requests: 2, requests-per-minute: 30}]",
     )
     .unwrap();
     let plain = |id: &str, key: &str| ClientKey {
@@ -121,6 +122,9 @@ fn a_key_is_plain_text_or_a_mapping_with_what_limits_it() {
         disabled: false,
         expires_at: None,
         limit: None,
+        models: None,
+        max_concurrent_requests: None,
+        requests_per_minute: None,
     };
     let expected = [
         plain("key-1", "plain"),
@@ -141,6 +145,12 @@ fn a_key_is_plain_text_or_a_mapping_with_what_limits_it() {
             ..plain("key-5", "capped")
         },
         plain("key-6", "on"),
+        ClientKey {
+            models: Some(vec!["claude-sonnet-*".into(), "gpt-6-luna".into()]),
+            max_concurrent_requests: Some(2),
+            requests_per_minute: Some(30),
+            ..plain("key-7", "held")
+        },
     ];
     assert_eq!(read, expected);
 }
@@ -202,11 +212,48 @@ fn a_setting_of_a_key_with_a_bad_value_is_refused_at_its_field() {
         ),
         ("[k]", "config.access.api-keys[1] has an invalid type", ""),
     ] {
-        let refused = keys(&format!("[first, {entry}]")).unwrap_err();
-        assert_eq!(refused.to_string(), message, "{entry}");
-        let at = refused.downcast_ref::<ValidationPath>().unwrap();
-        assert_eq!(at.pointer, format!("/access/api-keys/1{pointer}"), "{entry}");
+        assert_refused(entry, message, pointer);
     }
+}
+
+#[test]
+fn a_limit_of_requests_or_models_with_a_bad_value_is_refused_at_its_field() {
+    for (entry, message, pointer) in [
+        (
+            "{key: k, models: []}",
+            "access.api-keys[1].models must list at least one model",
+            "/models",
+        ),
+        (
+            "{key: k, models: fast}",
+            "config.access.api-keys[1].models must be a list",
+            "/models",
+        ),
+        (
+            "{key: k, models: [fast, ' ']}",
+            "access.api-keys[1].models.1 must be a model name or pattern",
+            "/models/1",
+        ),
+        (
+            "{key: k, max-concurrent-requests: 0}",
+            "access.api-keys[1].max-concurrent-requests must be a positive integer",
+            "/max-concurrent-requests",
+        ),
+        (
+            "{key: k, requests-per-minute: 0}",
+            "access.api-keys[1].requests-per-minute must be a positive integer",
+            "/requests-per-minute",
+        ),
+    ] {
+        assert_refused(entry, message, pointer);
+    }
+}
+
+fn assert_refused(entry: &str, message: &str, pointer: &str) {
+    let refused = keys(&format!("[first, {entry}]")).unwrap_err();
+    assert_eq!(refused.to_string(), message, "{entry}");
+    let at = refused.downcast_ref::<ValidationPath>().unwrap();
+    assert_eq!(at.pointer, format!("/access/api-keys/1{pointer}"), "{entry}");
 }
 
 #[test]

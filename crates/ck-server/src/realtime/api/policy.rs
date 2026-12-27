@@ -1,0 +1,93 @@
+//! What a client key is held to on these routes: its places, and the models its sessions run.
+
+use std::sync::Arc;
+
+use axum::extract::Request;
+use axum::http::{Method, header};
+use axum::response::Response;
+use ck_data_control::{Full, KeyRecord, Refused, RequestContext, allowed};
+use ck_provider::json;
+
+use super::{Principal, live_error, realtime_error};
+use crate::net::access;
+use crate::runtime::state::Runtime;
+
+/// Whether `req` opens a session, which holds a place of its key until it ends: a call's offer,
+/// or a socket that joins no call. Joining, ending and preparing one take no place.
+fn opens_session(req: &Request) -> bool {
+    let path = req.uri().path();
+    match *req.method() {
+        Method::POST => matches!(path, "/v1/live" | "/v1/realtime" | "/v1/realtime/calls"),
+        Method::GET => {
+            let call = access::query_get(req.uri().query().unwrap_or_default(), "call_id");
+            path == "/v1/realtime" && call.is_none_or(|id| String::from_utf8_lossy(&id).trim().is_empty())
+        }
+        _ => false,
+    }
+}
+
+/// Early admission of `req` for the client key `record`.
+pub(super) fn admit_record(
+    rt: &Runtime,
+    record: KeyRecord<'_>,
+    req: &Request,
+) -> Result<Arc<RequestContext>, Box<Response>> {
+    let admitted = if opens_session(req) {
+        rt.control.admit(record)
+    } else {
+        rt.control.admit_uncounted(record)
+    };
+    admitted.map(Arc::new).map_err(|refused| {
+        Box::new(match refused {
+            Refused::Busy(_) => crate::inference::errors::busy(),
+            Refused::Quota { reason, .. } => crate::inference::errors::quota(reason),
+            Refused::Full(full) => no_place(req.uri().path().starts_with("/v1/realtime"), full),
+        })
+    })
+}
+
+fn no_place(realtime: bool, full: Full) -> Response {
+    let (message, seconds) = access::full(full);
+    let mut response = if realtime {
+        realtime_error(429, message, "rate_limit_error", "rate_limit_exceeded")
+    } else {
+        live_error(false, 429, message)
+    };
+    if let Some(seconds) = seconds {
+        response.headers_mut().insert(header::RETRY_AFTER, seconds.into());
+    }
+    response
+}
+
+impl Principal {
+    /// The patterns of the models the client key may ask for; `None` when it may ask for any.
+    pub(super) fn models(&self) -> Option<&[String]> {
+        let mut keys = self.routing.view.config().client_keys.iter();
+        keys.find(|key| key.id == self.key)?.models.as_deref()
+    }
+
+    /// The refusal of a session with `model`, if the key may not use it.
+    pub(super) fn refuse_model(&self, realtime: bool, model: &str) -> Option<Response> {
+        if allowed(self.models(), model) {
+            return None;
+        }
+        self.request.withdraw();
+        let message = access::model_refusal(model);
+        Some(if realtime {
+            realtime_error(403, &message, "permission_error", "model_not_allowed")
+        } else {
+            live_error(false, 403, &message)
+        })
+    }
+}
+
+/// Why a client event may not be forwarded: it changes the session to a model that a key held to
+/// `models` may not use.
+pub(super) fn refused_update(models: Option<&[String]>, event: &[u8]) -> Option<String> {
+    models?;
+    let model = json::get(event, "session.model");
+    if model.kind != json::Kind::String || allowed(models, &model.str()) {
+        return None;
+    }
+    Some(access::model_refusal(&model.str()))
+}

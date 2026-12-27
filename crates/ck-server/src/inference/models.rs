@@ -19,6 +19,7 @@ use crate::{
 use ck_config::Config;
 use ck_model_catalog::listing::openai_list;
 use ck_provider::credential::Credential;
+use ck_provider::exec::Caller;
 use ck_provider::registry::dynamic::{self, Registry, Spec};
 
 /// A listing's config and credential membership come from one request view.
@@ -26,29 +27,38 @@ pub(super) struct Catalog {
     pub config: Arc<Config>,
     pub registry: Arc<Registry>,
     pub credentials: Arc<Vec<Arc<Credential>>>,
+    /// The patterns of the models the client's key may ask for.
+    allowed: Option<Vec<String>>,
 }
 
 impl Catalog {
-    fn from_snapshot(rt: &Runtime, snapshot: RoutingSnapshot) -> Self {
+    fn from_snapshot(rt: &Runtime, snapshot: RoutingSnapshot, caller: &Caller) -> Self {
         let config = snapshot.view.config().clone();
         let registry = rt.registry_for(&config, snapshot.epoch, &snapshot.credentials);
         Self {
             config,
             registry,
             credentials: snapshot.credentials,
+            allowed: (snapshot.view.models(caller.principal.as_bytes())).map(<[String]>::to_vec),
         }
+    }
+
+    /// Whether the client's key may ask for `model`.
+    fn lists(&self, model: &Spec) -> bool {
+        ck_data_control::allowed(self.allowed.as_deref(), &model.id)
     }
 
     pub fn available<'a>(&'a self, rt: &'a Runtime) -> impl Iterator<Item = &'a Spec> {
         let aliases = dynamic::global_aliases(&self.config);
         let credentials: std::collections::HashMap<_, _> =
             self.credentials.iter().map(|c| (c.id.as_str(), c)).collect();
-        self.registry.available_with(move |id, model| {
+        let available = self.registry.available_with(move |id, model| {
             let Some(credential) = credentials.get(id) else {
                 return dynamic::Suspension::None;
             };
             rt.model_suspension(id, &dynamic::selection_model(&aliases, credential, model))
-        })
+        });
+        available.filter(|model| self.lists(model))
     }
 }
 
@@ -62,15 +72,17 @@ const CLAUDE_MAX_OUTPUT: i64 = 64_000;
 pub(crate) async fn unified(
     State(rt): State<Arc<Runtime>>,
     Extension(snapshot): Extension<RoutingSnapshot>,
+    Extension(caller): Extension<Caller>,
     uri: OriginalUri,
     headers: HeaderMap,
 ) -> Response {
-    list(rt, snapshot, uri, headers, None).await
+    list(rt, snapshot, &caller, uri, headers, None).await
 }
 
 async fn list(
     rt: Arc<Runtime>,
     snapshot: RoutingSnapshot,
+    caller: &Caller,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     detail: Option<&str>,
@@ -82,7 +94,7 @@ async fn list(
     };
     let anthropic = header("anthropic-version").is_some_and(|v| !v.is_empty())
         || header("user-agent").is_some_and(|ua| ua.starts_with("claude-cli"));
-    let catalog = Catalog::from_snapshot(&rt, snapshot);
+    let catalog = Catalog::from_snapshot(&rt, snapshot, caller);
     let disable_cloaking = || {
         catalog
             .config
@@ -106,7 +118,8 @@ async fn list(
         .await;
     }
     let routers = super::model_router::settings(&catalog.config);
-    let models = catalog.available(&rt).chain(routers.listed.iter());
+    let listed = routers.listed.iter().filter(|model| catalog.lists(model));
+    let models = catalog.available(&rt).chain(listed);
     if anthropic {
         // Detail lookups see the full catalog; a cursor would hide the requested model.
         let page = match detail.is_none().then(|| ClaudePage::parse(&uri)).transpose() {
@@ -207,12 +220,13 @@ fn model_detail(body: bytes::Bytes, id: &str) -> (u16, bytes::Bytes) {
 pub(crate) async fn detail(
     State(rt): State<Arc<Runtime>>,
     Extension(snapshot): Extension<RoutingSnapshot>,
+    Extension(caller): Extension<Caller>,
     model: Option<Path<String>>,
     uri: OriginalUri,
     headers: HeaderMap,
 ) -> Response {
     let id = model.map(|Path(model)| model).unwrap_or_default();
-    list(rt, snapshot, uri, headers, Some(&id)).await
+    list(rt, snapshot, &caller, uri, headers, Some(&id)).await
 }
 
 /// Go `WriteModelListResponse` with a detail ID: the first entry of `data`, then
@@ -502,8 +516,9 @@ fn gemini_entry(m: &Spec) -> Map<String, Value> {
 pub(crate) async fn gemini_list(
     State(rt): State<Arc<Runtime>>,
     Extension(snapshot): Extension<RoutingSnapshot>,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    let catalog = Catalog::from_snapshot(&rt, snapshot);
+    let catalog = Catalog::from_snapshot(&rt, snapshot, &caller);
     let models: Vec<Value> = catalog
         .available(&rt)
         .map(|m| {
@@ -533,10 +548,11 @@ pub(crate) async fn gemini_list(
 pub(crate) async fn gemini_get(
     State(rt): State<Arc<Runtime>>,
     Extension(snapshot): Extension<RoutingSnapshot>,
+    Extension(caller): Extension<Caller>,
     Path(action): Path<String>,
 ) -> Response {
     let action = action.trim_start_matches('/');
-    let catalog = Catalog::from_snapshot(&rt, snapshot);
+    let catalog = Catalog::from_snapshot(&rt, snapshot, &caller);
     let found = catalog.available(&rt).map(gemini_entry).find(|entry| {
         let name = entry.get("name").and_then(Value::as_str).unwrap_or_default();
         name == action || name == format!("models/{action}")

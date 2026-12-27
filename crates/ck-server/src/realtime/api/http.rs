@@ -131,6 +131,10 @@ pub(super) async fn call(
         Err(ShapeError::Invalid(message)) => return fail(400, &message),
         Err(ShapeError::NilMap) => return panic_response(),
     };
+    let asked = principal.secret.as_ref().map_or(&requested, |grant| &grant.asked);
+    if let Some(refusal) = principal.refuse_model(realtime, asked) {
+        return refusal;
+    }
     let Some(relay) = relay else {
         return no_relay(realtime);
     };

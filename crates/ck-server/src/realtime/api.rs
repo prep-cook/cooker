@@ -30,6 +30,9 @@ mod http;
 mod lifecycle;
 #[cfg(feature = "media-relay")]
 mod media;
+mod policy;
+#[cfg(test)]
+mod policy_tests;
 #[cfg(test)]
 mod quota_tests;
 mod relay;
@@ -50,7 +53,7 @@ use axum::routing::{get, post};
 use ck_provider::credential::Credential;
 
 use ck_data_control::{
-    KeyRecord, Refused, RequestContext,
+    KeyRecord, RequestContext,
     select::{AcquireError, Candidate, RouteMatch, Routed, SessionKeys},
 };
 use ck_provider::candidate::ProviderCandidate;
@@ -248,6 +251,7 @@ impl Principal {
                 provider: self.provider.clone(),
                 source: "authorization",
             },
+            models: self.models().map(<[String]>::to_vec),
             method,
             endpoint: endpoint.to_owned(),
             model: model.to_owned(),
@@ -337,7 +341,7 @@ fn admit(rt: &Runtime, live: &Live, mode: Mode, req: &Request) -> Result<Princip
                 .filter(|key| ck_data_control::denied(key, chrono::Utc::now()).is_none())
                 .map(|key| KeyRecord::Key(&key.id))
         };
-        let request = admit_record(rt, record.ok_or_else(invalid_secret)?)?;
+        let request = policy::admit_record(rt, record.ok_or_else(invalid_secret)?, req)?;
         let key = record.and_then(KeyRecord::id).unwrap_or(&grant.principal).to_owned();
         let provider = if grant.issuer_provider.is_empty() {
             "realtime-client-secret".into()
@@ -364,18 +368,9 @@ fn admit(rt: &Runtime, live: &Live, mode: Mode, req: &Request) -> Result<Princip
         key,
         provider,
         secret: None,
-        request: admit_record(rt, record)?,
+        request: policy::admit_record(rt, record, req)?,
         routing,
         clock: crate::observability::api::current_clock(),
-    })
-}
-
-fn admit_record(rt: &Runtime, record: KeyRecord<'_>) -> Result<Arc<RequestContext>, Box<Response>> {
-    rt.control.admit(record).map(Arc::new).map_err(|error| {
-        Box::new(match error {
-            Refused::Busy(_) => crate::inference::errors::busy(),
-            Refused::Quota { reason, .. } => crate::inference::errors::quota(reason),
-        })
     })
 }
 

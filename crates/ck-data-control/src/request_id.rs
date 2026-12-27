@@ -7,6 +7,8 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::places::Place;
+
 /// A local request number. Not a stream, session, record or provider ID, not a credential,
 /// and not unique across restarts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -51,9 +53,13 @@ struct Ids {
 }
 
 /// One holder of a claimed request ID. Clones are further holders of the same ID; the ID
-/// is released when the last one drops.
+/// is released when the last one drops. The request's place among those of its key is free once
+/// every holder has left it or dropped.
 #[derive(Clone)]
-pub struct RequestHold(Arc<Claim>);
+pub struct RequestHold {
+    claim: Arc<Claim>,
+    place: Option<Arc<Place>>,
+}
 
 struct Claim {
     id: RequestId,
@@ -101,10 +107,13 @@ impl RequestIds {
         for _ in 0..=live.len() {
             let candidate = ids.take();
             if live.insert(candidate) {
-                return Ok(RequestHold(Arc::new(Claim {
-                    id: RequestId(candidate),
-                    ids: ids.clone(),
-                })));
+                return Ok(RequestHold {
+                    claim: Arc::new(Claim {
+                        id: RequestId(candidate),
+                        ids: ids.clone(),
+                    }),
+                    place: None,
+                });
             }
         }
         Err(IdsExhausted)
@@ -148,13 +157,31 @@ impl Ids {
 
 impl RequestHold {
     pub fn id(&self) -> RequestId {
-        self.0.id
+        self.claim.id
+    }
+
+    pub(crate) fn with_place(self, place: Option<Place>) -> Self {
+        Self {
+            place: place.map(Arc::new),
+            ..self
+        }
+    }
+
+    /// Gives up this holder's share of the request's place, and keeps its share of the ID.
+    pub fn leave(&mut self) {
+        self.place = None;
+    }
+
+    pub(crate) fn withdraw(&self) {
+        if let Some(place) = &self.place {
+            place.withdraw();
+        }
     }
 }
 
 impl std::fmt::Debug for RequestHold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("RequestHold").field(&self.0.id.0).finish()
+        f.debug_tuple("RequestHold").field(&self.claim.id.0).finish()
     }
 }
 

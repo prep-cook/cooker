@@ -157,7 +157,7 @@ impl Finalizer {
             publication,
             usage_reader,
             mut wire,
-            attempt,
+            mut attempt,
             started,
             outcome,
             settled: gate,
@@ -215,18 +215,18 @@ impl Finalizer {
         if let Some(publication) = publication {
             publication.ended(result.is_ok() && !seen.cut, binding);
         }
-        // The debit is in memory: the client may finish, and a failed attempt may answer.
+        // The debit is in memory: the client may finish, and a failed attempt may answer. A client
+        // may send its next request at once, so the place of this one is free by then.
+        attempt.request.leave();
         gate.send_replace(true);
         let _ = outcome.send(result.clone());
         let unfinished = this.unfinished(&streams, &result);
-        // Release after settlement: the request ID with the outcome and this attempt's
-        // hold, then this share of the streams (the client body may hold the other).
+        // The request ID, then this share of the streams (the client body may hold the other).
         drop(settled);
         drop(attempt.request);
         drop(streams);
-        // A committed attempt's selection result is the producer's outcome (old
-        // `Committed::spawn`). One cut off because its client left, or by a shutdown, has none:
-        // its lease is dropped.
+        // A committed attempt's selection result is the producer's outcome. One cut off because
+        // its client left, or by a shutdown, has none: its lease is dropped.
         if let Some(lease) = lease.await.ok().filter(|_| !unfinished) {
             lease.complete(this.lease_result(target, &result, &seen));
         }

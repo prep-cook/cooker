@@ -1,14 +1,14 @@
 //! Shared HTTP inference flow: admission, routing, attempts, settlement and delivery.
 //!
 //! The handler extracts the client key and runs early admission before it reads one body
-//! byte; a refusal answers at once. After admission it reads and decodes the body and closes
-//! the client fence. Then it resolves the request's session and
-//! conversation prefix, matches the route in the registry, builds the candidates and runs the
-//! attempts: each pick goes through data control's `Selector`, each attempt is re-fenced for
-//! its own target and handed to its own service-owned finalizer, spawned on the server's
-//! [`TaskTracker`]. The handler waits only for the attempt's start and its first deliverable
-//! byte. A failure before that byte moves to the next candidate, in retry rounds; none after it
-//! does.
+//! byte; a refusal answers at once. After admission it reads and decodes the body, checks that
+//! the key may use the models it names and closes the client fence. Then it resolves the
+//! request's session and conversation prefix, matches the route in the registry, builds the
+//! candidates and runs the attempts: each pick goes through data control's `Selector`, each
+//! attempt is re-fenced for its own target and handed to its own service-owned finalizer,
+//! spawned on the server's [`TaskTracker`]. The handler waits only for the attempt's start and
+//! its first deliverable byte. A failure before that byte moves to the next candidate, in retry
+//! rounds; none after it does.
 //!
 //! Each finalizer owns its attempt from the upstream request on: it runs `pipeline::start`,
 //! awaits the producer, reads the last canonical usage snapshot with its own reader, settles
@@ -91,6 +91,7 @@ mod intake;
 use crate::observability::capture::projection::{AttemptFailure, Rejection};
 use count_rejection::{CountRejection, Paired};
 mod lease;
+mod policy;
 mod prompt;
 mod refresh;
 pub(crate) mod resume;

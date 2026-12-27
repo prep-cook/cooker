@@ -2,8 +2,16 @@
 
 use super::*;
 
-/// Step 4: reads the body and completes `call` with what it says. Returns the fields a video
-/// response echoes, or the client's refusal.
+/// What reading the body tells besides the call.
+pub(super) struct ReadInput {
+    /// The model the client asked for, where its route reads the name as another one.
+    pub(super) asked: Option<String>,
+    /// The fields a video response echoes.
+    pub(super) echo: Option<Vec<u8>>,
+}
+
+/// Step 4: reads the body and completes `call` with what it says, or returns the client's
+/// refusal.
 pub(super) async fn read_input(
     rt: &Runtime,
     call: &mut Call,
@@ -11,7 +19,7 @@ pub(super) async fn read_input(
     job: Option<&str>,
     snapshot: &RoutingSnapshot,
     registry: &Registry,
-) -> Result<Option<Vec<u8>>, Box<Response>> {
+) -> Result<ReadInput, Box<Response>> {
     let config = snapshot.view.config();
     let form_type = if matches!(
         call.protocol,
@@ -49,6 +57,7 @@ pub(super) async fn read_input(
         protocol: call.protocol,
         body,
         model: std::mem::take(&mut call.model),
+        asked: None,
         echo: None,
     };
     let mut entity = entity.for_route(form_type.as_deref(), registry)?;
@@ -67,7 +76,10 @@ pub(super) async fn read_input(
     if call.stream && call.protocol == Protocol::Anthropic {
         call.alt = None;
     }
-    Ok(entity.echo)
+    Ok(ReadInput {
+        asked: entity.asked,
+        echo: entity.echo,
+    })
 }
 
 fn is_true(body: &[u8], field: &str) -> bool {
@@ -116,6 +128,8 @@ struct Entity {
     body: Bytes,
     /// The model the path, the job or the route's own body format names.
     model: String,
+    /// [`ReadInput::asked`].
+    asked: Option<String>,
     echo: Option<Vec<u8>>,
 }
 
@@ -125,6 +139,10 @@ impl Entity {
         use crate::inference::images;
         let invalid = |message: &str| Box::new(respond::error_detail(400, message, "invalid_request_error"));
         let body = &self.body;
+        let asked = |default: &str| {
+            let name = ck_provider::json::get(body, "model").str();
+            Some(asked_or(&name, default))
+        };
         Ok(match self.protocol {
             Protocol::Chat if is_true(body, "deferred") => Self {
                 protocol: Protocol::DeferredCreate,
@@ -135,6 +153,7 @@ impl Entity {
                 Self {
                     body: Bytes::from(upload.body),
                     model: upload.model.to_owned(),
+                    asked: asked(videos::XAI_MODEL),
                     echo: Some(upload.echo),
                     ..self
                 }
@@ -149,6 +168,7 @@ impl Entity {
                 Self {
                     body: Bytes::from(upload),
                     model: model.to_owned(),
+                    asked: asked(videos::XAI_MODEL),
                     ..self
                 }
             }
@@ -158,29 +178,40 @@ impl Entity {
                 Self {
                     body: Bytes::from(normalized),
                     model: model.to_owned(),
+                    asked: asked(crate::inference::speech::DEFAULT_MODEL),
                     ..self
                 }
             }
             Protocol::Image { mode, .. } => {
-                let (normalized, model, stream, delivery) = match form_type {
+                let (normalized, asked, (model, stream, delivery)) = match form_type {
                     Some(form_type) => {
-                        let (model, stream, delivery) = images::form_request(form_type, body, registry)?;
-                        (None, model, stream, delivery)
+                        let (name, request) = images::form_request(form_type, body, registry)?;
+                        (None, Some(asked_or(&name, images::DEFAULT_TOOL_MODEL)), request)
                     }
                     None => {
-                        let (normalized, model, stream, delivery) = images::json_request(mode, body, registry)?;
-                        (Some(Bytes::from(normalized)), model, stream, delivery)
+                        let (normalized, request) = images::json_request(mode, body, registry)?;
+                        let asked = asked(images::DEFAULT_TOOL_MODEL);
+                        (Some(Bytes::from(normalized)), asked, request)
                     }
                 };
                 Self {
                     protocol: Protocol::Image { mode, stream, delivery },
                     body: normalized.unwrap_or(self.body),
                     model,
+                    asked,
                     echo: None,
                 }
             }
             _ => self,
         })
+    }
+}
+
+/// The model a media request asks for by `name`: `default` when it names none.
+fn asked_or(name: &str, default: &str) -> String {
+    match name.trim() {
+        "" => default.to_owned(),
+        name => name.to_owned(),
     }
 }
 

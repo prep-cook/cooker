@@ -133,7 +133,8 @@ schema["fields"].pop("home", None)
 # counts and any other value reads as false.
 schema["fields"]["access"]["fields"]["api-keys"] = {"list": {"or": "string", "fields": {
     "key": "string", "disabled": "bool", "expires-at": "string",
-    "limit": {"fields": {"tokens": "int", "reset": "string"}}}}}
+    "limit": {"fields": {"tokens": "int", "reset": "string"}},
+    "models": {"list": "string"}, "max-concurrent-requests": "int", "requests-per-minute": "int"}}}
 schema["fields"]["load-balancers"] = {"list": {"fields": {"name": "string", "targets": {"list": "string"}}}}
 schema["fields"]["responses"] = {"fields": {"native-continuation-exclude": {"list": "opaque"}, "ignore-client-store-false": "opaque"}}
 # cooker addition: Go switches only OpenAI-compatible groups off; cooker every group.

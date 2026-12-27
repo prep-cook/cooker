@@ -1,0 +1,174 @@
+//! The models and places of a client key on the Realtime and Live routes.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use axum::extract::ws::{Message, WebSocketUpgrade};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use ck_config::Config;
+use tokio::sync::mpsc;
+use wreq::ws::message::Message as WireMessage;
+
+use super::policy::refused_update;
+use super::quota_tests::{next_data, serve, until, upstream_fixture};
+use crate::Runtime;
+use crate::realtime::fixture::realtime_test_runtime;
+
+const AT_ONCE: &str = "API key has too many requests at once";
+
+/// An upstream that accepts every offer as `call-123` and reports the text its sockets get.
+struct Upstream {
+    dials: Arc<AtomicUsize>,
+    texts: mpsc::UnboundedReceiver<String>,
+}
+
+async fn start(access: &str) -> (Arc<Runtime>, String, Upstream) {
+    let dials = Arc::new(AtomicUsize::new(0));
+    let (sender, texts) = mpsc::unbounded_channel();
+    let (calls, sockets) = (dials.clone(), dials.clone());
+    let app = axum::Router::new()
+        .route(
+            "/calls",
+            post(move || async move {
+                calls.fetch_add(1, Ordering::Relaxed);
+                let headers = [("content-type", "application/sdp"), ("location", "/v1/live/call-123")];
+                (StatusCode::CREATED, headers, "v=0\r\no=upstream-answer\r\n")
+            }),
+        )
+        .fallback(get(move |ws: WebSocketUpgrade| async move {
+            sockets.fetch_add(1, Ordering::Relaxed);
+            ws.on_upgrade(move |mut socket| async move {
+                while let Some(Ok(message)) = socket.recv().await {
+                    if let Message::Text(text) = message {
+                        let _ = sender.send(text.to_string());
+                    }
+                }
+            })
+        }));
+    let (executor, credential) = upstream_fixture(app).await;
+    let config = Config::parse(&format!("access: {{api-keys: [{access}]}}\n")).unwrap();
+    let rt = realtime_test_runtime(config, vec![credential], executor).await;
+    let proxy = serve(crate::router(rt.clone())).await;
+    (rt, proxy, Upstream { dials, texts })
+}
+
+/// The status and body of a request that opens no socket, or the open socket.
+async fn connect(proxy: &str, query: &str) -> Result<wreq::ws::WebSocket, (u16, String)> {
+    let url = format!("ws{}/v1/realtime?{query}", proxy.trim_start_matches("http"));
+    let request = wreq::Client::new().websocket(url).bearer_auth("held");
+    let mut response = request.send().await.unwrap();
+    let status = response.status().as_u16();
+    if status == 101 {
+        return Ok(response.into_websocket().await.unwrap());
+    }
+    let empty = wreq::Response::from(axum::http::Response::new(Vec::<u8>::new()));
+    let refusal = std::mem::replace(&mut *response, empty);
+    Err((status, refusal.text().await.unwrap()))
+}
+
+async fn posted(proxy: &str, path: &str, body: &str) -> (u16, String) {
+    let request = wreq::Client::new().post(format!("{proxy}{path}")).bearer_auth("held");
+    let request = request.header("content-type", "application/json").body(body.to_owned());
+    let response = request.send().await.unwrap();
+    (response.status().as_u16(), response.text().await.unwrap())
+}
+
+fn offer(model: &str) -> String {
+    format!(r#"{{"sdp":"v=0","session":{{"type":"realtime","model":"{model}"}}}}"#)
+}
+
+#[tokio::test]
+async fn a_session_starts_only_with_a_model_of_its_key() {
+    let (_rt, proxy, upstream) = start("{key: held, models: [gpt-realtime]}").await;
+    let message = "API key may not use model gpt-realtime-mini";
+    let (status, body) = connect(&proxy, "model=gpt-realtime-mini").await.err().unwrap();
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains(message), "{body}");
+    for path in ["/v1/live", "/v1/realtime", "/v1/realtime/calls"] {
+        let (status, body) = posted(&proxy, path, &offer("gpt-realtime-mini")).await;
+        assert_eq!(status, 403, "{path}: {body}");
+        assert!(body.contains(message), "{path}: {body}");
+    }
+    let secrets = "/v1/realtime/client_secrets";
+    let session = |model: &str| format!(r#"{{"session":{{"type":"realtime","model":"{model}"}}}}"#);
+    let (status, body) = posted(&proxy, secrets, &session("gpt-realtime-mini")).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        upstream.dials.load(Ordering::Relaxed),
+        0,
+        "a refused session went upstream"
+    );
+
+    assert_eq!(posted(&proxy, secrets, &session("gpt-realtime")).await.0, 200);
+    assert_eq!(
+        posted(&proxy, "/v1/realtime/calls", &offer("gpt-realtime")).await.0,
+        201
+    );
+    assert!(connect(&proxy, "model=gpt-realtime").await.is_ok());
+    assert_eq!(upstream.dials.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn an_open_session_takes_one_place_until_it_ends() {
+    let (rt, proxy, _upstream) = start("{key: held, max-concurrent-requests: 1}").await;
+    let mut open = connect(&proxy, "model=gpt-realtime").await.unwrap();
+    let (status, body) = connect(&proxy, "model=gpt-realtime").await.err().unwrap();
+    assert_eq!(status, 429, "{body}");
+    assert!(body.contains(AT_ONCE), "{body}");
+    let (status, body) = posted(&proxy, "/v1/live", &offer("gpt-realtime")).await;
+    assert_eq!((status, body), (429, format!(r#"{{"error":"{AT_ONCE}"}}"#)));
+    // Preparing a session is no session.
+    assert_eq!(posted(&proxy, "/v1/realtime/client_secrets", "{}").await.0, 200);
+
+    open.send(WireMessage::Close(None)).await.unwrap();
+    until(|| rt.control.request_ids().live() == 0).await;
+    assert!(connect(&proxy, "model=gpt-realtime").await.is_ok());
+}
+
+/// The socket beside a call is where a client may change the model of the session.
+#[tokio::test]
+async fn a_session_keeps_to_the_models_of_its_key() {
+    const VOICE: &str = r#"{"type":"session.update","session":{"type":"realtime","instructions":"slowly"}}"#;
+    let update =
+        |model: &str| format!(r#"{{"type":"session.update","session":{{"type":"realtime","model":"{model}"}}}}"#);
+    let (_rt, proxy, mut upstream) = start("{key: held, models: ['gpt-realtime*']}").await;
+    assert_eq!(
+        posted(&proxy, "/v1/realtime/calls", &offer("gpt-realtime")).await.0,
+        201
+    );
+    let mut beside = connect(&proxy, "call_id=call-123").await.unwrap();
+    beside.send(WireMessage::text(update("gpt-other"))).await.unwrap();
+    let WireMessage::Text(refusal) = next_data(&mut beside).await else {
+        panic!("no error event");
+    };
+    let refusal: serde_json::Value = serde_json::from_str(refusal.as_str()).unwrap();
+    assert_eq!(refusal["type"], "error", "{refusal}");
+    assert_eq!(refusal["error"]["message"], "API key may not use model gpt-other");
+    assert_eq!(refusal["error"]["param"], "session.model");
+    // The session goes on, and upstream never saw the refused change.
+    let allowed = update("gpt-realtime-mini");
+    for event in [VOICE, allowed.as_str()] {
+        beside.send(WireMessage::text(event)).await.unwrap();
+        let seen = tokio::time::timeout(Duration::from_secs(5), upstream.texts.recv()).await;
+        assert_eq!(seen.unwrap().unwrap(), event);
+    }
+}
+
+#[test]
+fn only_a_model_the_key_may_not_use_is_refused_in_an_update() {
+    let models = ["gpt-realtime".to_owned()];
+    let refused = |event: &str| refused_update(Some(&models), event.as_bytes());
+    let other = r#"{"type":"session.update","session":{"model":"other"}}"#;
+    assert_eq!(refused(other).as_deref(), Some("API key may not use model other"));
+    assert_eq!(refused_update(None, other.as_bytes()), None);
+    for event in [
+        r#"{"type":"session.update","session":{"model":"GPT-Realtime"}}"#,
+        r#"{"type":"session.update","session":{"voice":"other"}}"#,
+        r#"{"type":"response.create"}"#,
+        "{",
+    ] {
+        assert_eq!(refused(event), None, "{event}");
+    }
+}

@@ -341,13 +341,8 @@ async fn direct(inbound: Inbound, model: String) -> Response {
     let requested = requested_model(model);
     let selection_model = live::codex_model(&requested);
     let secret_session = principal.secret.as_ref().map(|g| g.session.clone()).unwrap_or_default();
-    if !secret_session.is_empty() && live::codex_model(&live::model_from_json(&secret_session)) != selection_model {
-        return realtime_error(
-            403,
-            "Realtime client secret is not valid for the requested model",
-            "invalid_request_error",
-            "realtime_client_secret_scope_mismatch",
-        );
+    if let Some(refusal) = refused_model(&principal, &requested, &secret_session) {
+        return refusal;
     }
     let Some(slot) = live.sockets.take(&principal.key) else {
         return socket_limit(&live, None);
@@ -399,6 +394,20 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         drop(slot);
         drop(lease);
     })
+}
+
+/// The refusal of a direct session with the model `requested`, by its client secret or its key.
+fn refused_model(principal: &Principal, requested: &str, secret_session: &[u8]) -> Option<Response> {
+    let secret_model = || live::codex_model(&live::model_from_json(secret_session));
+    if !secret_session.is_empty() && secret_model() != live::codex_model(requested) {
+        return Some(realtime_error(
+            403,
+            "Realtime client secret is not valid for the requested model",
+            "invalid_request_error",
+            "realtime_client_secret_scope_mismatch",
+        ));
+    }
+    principal.refuse_model(true, requested)
 }
 
 fn requested_model(model: String) -> String {

@@ -17,7 +17,7 @@ use axum::http::{Extensions, HeaderMap};
 use axum::middleware::Next;
 use axum::response::Response;
 use ck_config::Config;
-use ck_data_control::{Denied, KeyRecord, View};
+use ck_data_control::{Denied, Full, KeyRecord, View};
 use ck_provider::exec::Caller;
 
 use super::listener;
@@ -90,6 +90,23 @@ pub(crate) fn refusal(denied: Denied) -> &'static str {
         Denied::Unknown => "Invalid API key",
         Denied::Disabled => "API key is disabled",
         Denied::Expired => "API key has expired",
+    }
+}
+
+/// The 403 message of a model the client key may not use.
+pub(crate) fn model_refusal(model: &str) -> String {
+    format!("API key may not use model {model}")
+}
+
+/// The 429 message of a client key without a free place, and after how many seconds one is free
+/// where that is known.
+pub(crate) fn full(full: Full) -> (&'static str, Option<u64>) {
+    match full {
+        Full::AtOnce => ("API key has too many requests at once", None),
+        Full::Minute { wait } => (
+            "API key has too many requests per minute",
+            Some((wait.as_secs() + u64::from(wait.subsec_nanos() > 0)).max(1)),
+        ),
     }
 }
 

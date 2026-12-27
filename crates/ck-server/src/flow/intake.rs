@@ -75,9 +75,9 @@ pub(super) async fn handle_input(
         Err(response) => return *response,
     };
     // Steps 2-3: the request ID and early admission, before any body byte is read.
-    let request = match rt.control.admit(record) {
+    let request = match admit(&rt, record, protocol, job.is_some()) {
         Ok(request) => request,
-        Err(refused) => return refused_admission(refused, record),
+        Err(refused) => return refused_admission(refused, record, protocol),
     };
     let mut call = admitted_call(protocol, &input, record, caller, headers, began);
     let local = |call: &Call, status: u16, response: Response| {
@@ -96,7 +96,7 @@ pub(super) async fn handle_input(
         (None, None) => call.model = path_value.clone().unwrap_or_default(),
     }
     let native_route = native_post(protocol, &input, call.reference.as_deref()).is_some();
-    let video_echo = match read_input(&rt, &mut call, input, job, &snapshot, &registry).await {
+    let video_echo = match read_allowed(&rt, &request, &mut call, input, job, &snapshot, &registry).await {
         Ok(echo) => echo,
         Err(response) => return local(&call, response.status().as_u16(), *response),
     };
@@ -112,6 +112,38 @@ pub(super) async fn handle_input(
         (media_job, video_echo.as_deref()),
     )
     .await
+}
+
+/// Early admission. A poll and a token count take no place of the key.
+fn admit(rt: &Runtime, record: KeyRecord<'_>, protocol: Protocol, poll: bool) -> Result<RequestContext, Refused> {
+    if poll || protocol.operation() == Operation::CountTokens {
+        rt.control.admit_uncounted(record)
+    } else {
+        rt.control.admit(record)
+    }
+}
+
+/// Reads the body into `call` and refuses a model the key may not use. Returns the fields a
+/// video response echoes.
+async fn read_allowed(
+    rt: &Runtime,
+    request: &RequestContext,
+    call: &mut Call,
+    input: Input,
+    job: Option<&str>,
+    snapshot: &RoutingSnapshot,
+    registry: &Registry,
+) -> Result<Option<Vec<u8>>, Box<Response>> {
+    let read = read_input(rt, call, input, job, snapshot, registry).await?;
+    let models = snapshot.view.models(call.access.principal.as_bytes());
+    // A poll follows a job whose model was checked when it began.
+    if job.is_none()
+        && let Some(refusal) = policy::refused_model(call, read.asked.as_deref(), models)
+    {
+        request.withdraw();
+        return Err(Box::new(refusal));
+    }
+    Ok(read.echo)
 }
 
 /// The job a poll names, and the credential and model it is bound to for this client.
@@ -145,7 +177,7 @@ fn requested_job<'p>(
     }
 }
 
-fn refused_admission(refused: Refused, record: KeyRecord<'_>) -> Response {
+fn refused_admission(refused: Refused, record: KeyRecord<'_>, protocol: Protocol) -> Response {
     let reference = record.id();
     let clock = crate::observability::api::current_clock();
     let id = clock.request_id();
@@ -158,6 +190,10 @@ fn refused_admission(refused: Refused, record: KeyRecord<'_>) -> Response {
             let response = errors::quota(reason);
             log::refused(id, reference, response.status().as_u16(), refusal_name(reason));
             response
+        }
+        Refused::Full(full) => {
+            log::refused(id, reference, 429, "too_many_requests");
+            policy::full(protocol, full)
         }
     }
 }

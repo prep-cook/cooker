@@ -42,6 +42,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::lifecycle::{self as sessions, ClientRead, ClientWrite, End, Ended};
+use super::policy;
 use super::relay::{Events as CallEvents, MediaSession, Rtp};
 use crate::runtime::state::Runtime;
 
@@ -65,6 +66,8 @@ pub(super) struct Opened {
 pub(super) struct Facts {
     pub request: Arc<RequestContext>,
     pub caller: Caller,
+    /// The patterns of the models the key may change a session to; `None` for any.
+    pub models: Option<Vec<String>>,
     pub method: Method,
     pub endpoint: String,
     pub model: String,
@@ -129,6 +132,8 @@ struct ClientRx {
     deadline: tokio::time::Instant,
     started: Instant,
     hangup: CancellationToken,
+    /// [`Facts::models`].
+    models: Option<Vec<String>>,
 }
 
 impl ClientRx {
@@ -157,7 +162,14 @@ impl ClientRead for ClientRx {
                     live.last_ping = Some(sent);
                 }
                 message = self.stream.next() => match message? {
-                    Ok(ws::Message::Text(text)) => return Some(Frame::Text(Bytes::from(text))),
+                    Ok(ws::Message::Text(text)) => {
+                        let Some(refusal) = policy::refused_update(self.models.as_deref(), text.as_bytes()) else {
+                            return Some(Frame::Text(Bytes::from(text)));
+                        };
+                        let event = error_event("model_not_allowed", &refusal, Some("session.model"));
+                        let message = ws::Message::Text(event.into());
+                        write(&self.sink, &self.live, self.settings.write_timeout, message).await.ok()?;
+                    }
                     Ok(ws::Message::Binary(data)) => return Some(Frame::Binary(data)),
                     Ok(ws::Message::Close(close)) => {
                         return Some(Frame::Close(close.map(|close| Close {
@@ -198,7 +210,8 @@ impl ClientWrite for ClientTx {
     }
 
     async fn refuse(&mut self, refusal: Refusal) -> Result<(), ()> {
-        let message = ws::Message::Text(error_event(&refusal).into());
+        let event = error_event(refusal.code, refusal.message, refusal.param);
+        let message = ws::Message::Text(event.into());
         write(&self.sink, &self.live, self.limit, message).await
     }
 }
@@ -219,12 +232,12 @@ fn client_message(frame: Frame) -> ws::Message {
 }
 
 /// The Realtime `error` server event for a refused client message.
-fn error_event(refusal: &Refusal) -> String {
+fn error_event(code: &str, message: &str, param: Option<&str>) -> String {
     let detail = crate::http::gojson::Obj::new()
         .str("type", "invalid_request_error")
-        .str("code", refusal.code)
-        .str("message", refusal.message);
-    let detail = match refusal.param {
+        .str("code", code)
+        .str("message", message);
+    let detail = match param {
         Some(param) => detail.str("param", param),
         None => detail.raw("param", "null"),
     }
@@ -253,6 +266,7 @@ pub(super) async fn run(opened: Opened, downstream: WebSocket, upstream: LiveSoc
         deadline: now + settings.read_timeout,
         started,
         hangup: opened.hangup.clone(),
+        models: opened.facts.models.clone(),
     };
     let write = ClientTx {
         sink: sink.clone(),
@@ -330,7 +344,8 @@ impl ClientWrite for Channel {
     }
 
     async fn refuse(&mut self, refusal: Refusal) -> Result<(), ()> {
-        self.put(Frame::Text(error_event(&refusal).into())).await
+        let event = error_event(refusal.code, refusal.message, refusal.param);
+        self.put(Frame::Text(event.into())).await
     }
 }
 

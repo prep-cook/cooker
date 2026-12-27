@@ -216,6 +216,9 @@ access:
     - key: key-of-a-friend
       expires-at: "2027-01-01T00:00:00Z"
       limit: {tokens: 1000000, reset: month}
+      models: ["claude-sonnet-*", "gpt-6-luna"]
+      max-concurrent-requests: 2
+      requests-per-minute: 30
 ```
 
 | Field | What it does |
@@ -225,6 +228,9 @@ access:
 | `expires-at` | From this instant on the key is refused, 401 `API key has expired`. An RFC 3339 time with its offset. |
 | `limit.tokens` | How many input and output tokens the key may use in a period. |
 | `limit.reset` | When the count starts anew: `never`, `day`, `week` (on Monday) or `month` (on the first), at midnight in the server's local time. |
+| `models` | The models the key may ask for, at least one. `*` stands for any text, and case does not matter. In YAML, quote a name that begins with `*`. Without the field the key may ask for every model. |
+| `max-concurrent-requests` | How many requests the key may have under way at once, from 1. |
+| `requests-per-minute` | How many requests the key may begin in any 60 seconds, from 1. |
 
 A changed entry applies to the next request, and to the next turn of an open WebSocket. A key that is enabled again, or gets a later expiry or a higher limit, works at once.
 
@@ -233,6 +239,12 @@ The count is the usage that upstream reports, charged when the request ends, in 
 Counts are saved a few seconds after they change, and a normal stop saves them. A crash loses what was counted since the last save.
 
 The count belongs to the entry, not to the value of the key: a new `key` or another `limit.tokens` keeps it. Another `limit.reset` starts it anew, and removing the limit or the entry drops it. An imported file keeps the count of every key it still lists with the same `limit.reset`. `GET /admin/v0/usage/client-keys` shows what each key used.
+
+`models` is compared with the name the client asks for, without a thinking suffix such as `(high)`. For an alias or a model router that is its own name, not the names of the models behind it. An image, video or speech request that names no model asks for the default one of its route. The models named by a request's tools and by the `fallbacks` of a Messages request count as well. Any other model gets 403 `API key may not use model X` and nothing is sent upstream. Model lists leave such models out. A Realtime session is checked when it starts and when it changes its model; reading a job or a stored response is not checked again.
+
+A request takes a place of `max-concurrent-requests` until it is over, however it ends. An open Realtime session is one request; a Responses WebSocket is none, but each of its turns is one. After a client disconnects, a request that is still read for its usage keeps its place until then. One request more gets 429 `API key has too many requests at once`. Past `requests-per-minute` a request gets 429 `API key has too many requests per minute`, with the seconds to wait in `Retry-After`. Refused requests do not count, nor do token counts, model lists, and reads of a job or a stored response.
+
+These places are held in memory: a restart forgets them. A lower number ends nothing under way. Requests that began before the key had either number are not counted.
 
 ## management
 
