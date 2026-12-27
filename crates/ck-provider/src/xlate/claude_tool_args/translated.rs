@@ -160,7 +160,7 @@ fn placeholder_injected(placeholder: &[u8], translated: &[Res<'_>], top_level: b
             if !gj::set_raw(&mut wrapped, "schema", &schema.raw) {
                 continue;
             }
-            let recleaned_doc = crate::gemini_schema::for_antigravity(&wrapped);
+            let recleaned_doc = crate::gemini_schema::for_antigravity(&wrapped, &mut Default::default());
             let recleaned = gj::get(&recleaned_doc, "schema");
             if !recleaned.exists() {
                 continue;

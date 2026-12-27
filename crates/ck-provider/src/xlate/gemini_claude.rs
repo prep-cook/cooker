@@ -1,6 +1,7 @@
 //! Claude Messages request -> Gemini generateContent request
 //! (internal/translator/gemini/claude/gemini_claude_request.go).
 
+use crate::gemini_schema::{SchemaWork, for_gemini_json_schema};
 use crate::json::{self as gj, Kind, Res};
 use crate::xlate::{
     Error, Registered, RequestCtx,
@@ -137,13 +138,14 @@ fn set_contents(out: &mut Vec<u8>, raw: &[u8], preserve_thinking: bool, drops: &
 fn set_tools(out: &mut Vec<u8>, raw: &[u8]) -> (bool, bool) {
     let mut declarations = vec![];
     let mut has_strict = false;
+    let mut work = SchemaWork::default();
     let tools = gj::get(raw, "tools");
     if tools.is_array() {
         tools.each(|_, tool| {
             if tool.get("strict").kind == Kind::True {
                 has_strict = true;
             }
-            declarations.extend(declaration(&tool));
+            declarations.extend(declaration(&tool, &mut work));
             true
         });
         if !declarations.is_empty() {
@@ -233,12 +235,12 @@ fn set_thinking_config(out: &mut Vec<u8>, model: &str, raw: &[u8]) {
 
 /// A Claude tool as a Gemini function declaration (only tools with an object
 /// `input_schema`).
-fn declaration(tool: &Res<'_>) -> Option<Vec<u8>> {
+fn declaration(tool: &Res<'_>, work: &mut SchemaWork) -> Option<Vec<u8>> {
     let schema = tool.get("input_schema");
     if !schema.is_object() {
         return None;
     }
-    let cleaned = crate::gemini_schema::for_gemini_json_schema(&schema.raw);
+    let cleaned = for_gemini_json_schema(&schema.raw, work);
     let decl = gj::try_delete(&tool.raw, "input_schema").ok()?;
     let mut decl = gj::try_set_raw(&decl, "parametersJsonSchema", cleaned).ok()?;
     for path in [

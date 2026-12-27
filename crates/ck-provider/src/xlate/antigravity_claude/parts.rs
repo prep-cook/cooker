@@ -314,6 +314,7 @@ pub(super) fn function_tools(raw: &[u8], names: &HashMap<Vec<u8>, Vec<u8>>) -> O
         return None;
     }
     let mut declarations = vec![];
+    let mut work = crate::gemini_schema::SchemaWork::default();
     for tool in tools.array() {
         if is_typed_web_search(&tool.get("type").bytes()) {
             continue;
@@ -322,7 +323,7 @@ pub(super) fn function_tools(raw: &[u8], names: &HashMap<Vec<u8>, Vec<u8>>) -> O
         if !schema.is_object() {
             continue;
         }
-        let cleaned = crate::gemini_schema::for_antigravity(&schema.raw);
+        let cleaned = crate::gemini_schema::for_antigravity(&schema.raw, &mut work);
         let mut decl = tool.raw.to_vec();
         gj::delete(&mut decl, "input_schema");
         gj::set_raw(&mut decl, "parametersJsonSchema", cleaned);

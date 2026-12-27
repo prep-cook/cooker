@@ -531,6 +531,21 @@ mod tests {
         assert_eq!(String::from_utf8(many).unwrap(), body(&cleaned));
     }
 
+    /// Each of the two costly schemas takes over half of the work one request may cost.
+    #[test]
+    fn the_schemas_of_one_request_share_the_work() {
+        let props: Vec<String> = (0..11_000).map(|i| format!(r#""p{i}":{{}}"#)).collect();
+        let costly = format!(r#"{{"type":"object","properties":{{{}}}}}"#, props.join(","));
+        let body = format!(
+            r#"{{"request":{{"tools":[{{"functionDeclarations":[{{"name":"a","parameters":{costly}}}]}}],"generationConfig":{{"responseSchema":{costly}}}}}}}"#
+        );
+        let out = sanitize_request_schemas(body.into_bytes(), false, false);
+        let tool = gj::get(&out, "request.tools.0.functionDeclarations.0.parameters");
+        assert!(tool.raw() == costly.as_bytes());
+        let response = gj::get(&out, "request.generationConfig.responseSchema");
+        assert_eq!(response.raw(), br#"{"type":"object"}"#);
+    }
+
     /// Go b8d4e14a's TestSanitizeAntigravityRequestSchemasScalesLinearlyWithDeclarations:
     /// 256 declarations, each renamed and cleaned on its own bytes, with Go's expected
     /// bytes. (The fixture skips this call: Go's recorder drops records over 32 KiB.)

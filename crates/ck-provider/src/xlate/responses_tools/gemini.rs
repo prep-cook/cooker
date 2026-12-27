@@ -1,6 +1,7 @@
 //! Responses tools as Gemini function declarations.
 
 use super::*;
+use crate::gemini_schema::{SchemaWork, for_gemini_json_schema};
 
 /// util.BuildGeminiFunctionDeclarations: Gemini `functionDeclarations`, the forward map
 /// (Responses name to Gemini name) and the reverse identity map.
@@ -39,6 +40,7 @@ pub(crate) fn gemini_function_declarations(root: &Res<'_>) -> Declarations {
         }
         reverse.insert(search_name.clone(), search_shim(TOOL_SEARCH_NAME));
     }
+    let mut work = SchemaWork::default();
     for d in &winning {
         let gemini_name = if d.client_search {
             search_name.clone()
@@ -65,7 +67,7 @@ pub(crate) fn gemini_function_declarations(root: &Res<'_>) -> Declarations {
         }
         reverse.insert(gemini_name.clone(), identity);
 
-        declarations.push(function_declaration(d, &gemini_name, apply_patch));
+        declarations.push(function_declaration(d, &gemini_name, apply_patch, &mut work));
     }
     add_local_aliases(&mut forward, &winning);
     (declarations, forward, reverse)
@@ -141,7 +143,7 @@ fn reserve_search_name(sanitized: &mut HashMap<Vec<u8>, Vec<u8>>, user_owns_tool
     }
 }
 
-fn function_declaration(d: &Descriptor<'_>, gemini_name: &[u8], apply_patch: bool) -> Vec<u8> {
+fn function_declaration(d: &Descriptor<'_>, gemini_name: &[u8], apply_patch: bool, work: &mut SchemaWork) -> Vec<u8> {
     let mut decl = br#"{"name":"","description":"","parametersJsonSchema":{}}"#.to_vec();
     gj::set_str(&mut decl, "name", gemini_name);
     let description = tool_description(&d.tool);
@@ -162,12 +164,12 @@ fn function_declaration(d: &Descriptor<'_>, gemini_name: &[u8], apply_patch: boo
             br#"{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}"#,
         );
     } else if d.client_search {
-        gj::set_raw(&mut decl, "parametersJsonSchema", tool_search_parameters(&d.tool));
+        gj::set_raw(&mut decl, "parametersJsonSchema", tool_search_parameters(&d.tool, work));
     } else if let Some(params) = tool_parameters(&d.tool) {
         gj::set_raw(
             &mut decl,
             "parametersJsonSchema",
-            crate::gemini_schema::for_gemini_json_schema(&params.raw),
+            for_gemini_json_schema(&params.raw, work),
         );
     }
     decl
@@ -189,9 +191,9 @@ fn add_local_aliases(forward: &mut HashMap<Vec<u8>, Vec<u8>>, winning: &[&Descri
 }
 
 /// buildGeminiToolSearchParametersSchema: the declared schema when it cleans to an object.
-fn tool_search_parameters(tool: &Res<'_>) -> Vec<u8> {
+fn tool_search_parameters(tool: &Res<'_>, work: &mut SchemaWork) -> Vec<u8> {
     if let Some(params) = tool_parameters(tool).filter(Res::is_object) {
-        let cleaned = crate::gemini_schema::for_gemini_json_schema(&params.raw);
+        let cleaned = for_gemini_json_schema(&params.raw, work);
         if gj::valid(&cleaned) && gj::parse(&cleaned).is_object() {
             return cleaned;
         }

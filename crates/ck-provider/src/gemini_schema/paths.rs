@@ -133,19 +133,17 @@ pub(super) fn is_property_definition(path: &[u8]) -> bool {
     let trailing = split_path(path)
         .iter()
         .rev()
-        .take_while(|seg| {
-            matches!(
-                unescape_key(seg).as_slice(),
-                b"properties"
-                    | b"patternProperties"
-                    | b"dependentSchemas"
-                    | b"dependencies"
-                    | b"$defs"
-                    | b"definitions"
-            )
-        })
+        .take_while(|seg| is_name_map(&unescape_key(seg)))
         .count();
     trailing % 2 == 1
+}
+
+/// Keywords whose value maps author-chosen names to subschemas.
+pub(super) fn is_name_map(key: &[u8]) -> bool {
+    matches!(
+        key,
+        b"properties" | b"patternProperties" | b"dependentSchemas" | b"dependencies" | b"$defs" | b"definitions"
+    )
 }
 
 pub(super) fn description_path(parent: &[u8]) -> Vec<u8> {
@@ -156,7 +154,7 @@ pub(super) fn description_path(parent: &[u8]) -> Vec<u8> {
 }
 
 pub(super) fn contains_seq(haystack: &[u8], needle: &[u8]) -> bool {
-    needle.is_empty() || haystack.windows(needle.len()).any(|w| w == needle)
+    memchr::memmem::find(haystack, needle).is_some()
 }
 
 /// mergeHint: an existing copy of the hint is kept as is.

@@ -19,7 +19,7 @@ pub(super) fn convert_const_to_enum(mut json: Vec<u8>) -> Vec<u8> {
         }
         let enum_path = [trim_suffix(&p, b".const"), b".enum"].concat();
         if !gj::get(&json, &enum_path).exists() {
-            AnyValue::Array(vec![AnyValue::from_res(&value)]).set(&mut json, &enum_path);
+            AnyValue::Array(vec![AnyValue::from_res(&value)]).set(&mut json, &*gj::member_path(&enum_path));
         }
     }
     json
@@ -119,7 +119,11 @@ pub(super) fn constraint_keywords(options: Options) -> Vec<&'static [u8]> {
     keywords
 }
 
-pub(super) fn move_constraints_to_description(mut json: Vec<u8>, options: Options) -> Vec<u8> {
+pub(super) fn move_constraints_to_description(
+    mut json: Vec<u8>,
+    options: Options,
+    allowance: &mut Allowance<'_>,
+) -> Vec<u8> {
     let constraints = constraint_keywords(options);
     if constraints.is_empty() {
         return json;
@@ -136,6 +140,10 @@ pub(super) fn move_constraints_to_description(mut json: Vec<u8>, options: Option
                 continue;
             }
             let shown = if value.is_object() || value.is_array() {
+                // A container quotes everything below it, so nested ones add up.
+                if !allowance.quote(value.raw.len()) {
+                    continue;
+                }
                 value.raw.to_vec()
             } else {
                 value.bytes().into_owned()
@@ -146,11 +154,11 @@ pub(super) fn move_constraints_to_description(mut json: Vec<u8>, options: Option
     json
 }
 
-pub(super) fn move_not_to_description(mut json: Vec<u8>) -> Vec<u8> {
+pub(super) fn move_not_to_description(mut json: Vec<u8>, allowance: &mut Allowance<'_>) -> Vec<u8> {
     for p in find_paths(&json, b"not") {
         let value = gj::get(&json, &p).into_owned();
         let parent = trim_suffix(&p, b".not").to_vec();
-        if !value.exists() || is_property_definition(&parent) {
+        if !value.exists() || is_property_definition(&parent) || !allowance.quote(value.raw.len()) {
             continue;
         }
         json = append_hint(json, &parent, &[&b"not: "[..], &value.raw].concat());

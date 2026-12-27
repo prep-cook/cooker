@@ -5,9 +5,13 @@
 //! re-marshals through Go's `any` model only where Go does (malformed-object repair and
 //! local `$ref` inlining). Pass a single schema, never a whole request document.
 
-use crate::json::{self as gj, AnyValue, GoValue, Kind, Res};
+use crate::json::{AnyValue, GoValue, Kind, Res};
 use std::collections::{BTreeMap, HashMap};
 
+mod gj;
+mod limits;
+pub use limits::SchemaWork;
+use limits::*;
 mod paths;
 pub use paths::walk;
 use paths::*;
@@ -43,22 +47,27 @@ struct Options {
 }
 
 /// CleanJSONSchemaForAntigravity.
-pub fn for_antigravity(schema: &[u8]) -> Vec<u8> {
-    for_antigravity_tool(schema, true)
+pub fn for_antigravity(schema: &[u8], work: &mut SchemaWork) -> Vec<u8> {
+    for_antigravity_tool(schema, true, work)
 }
 
 /// CleanJSONSchemaForAntigravityTool.
-pub fn for_antigravity_tool(schema: &[u8], require_placeholder: bool) -> Vec<u8> {
-    antigravity_tool(schema, require_placeholder, false)
+pub fn for_antigravity_tool(schema: &[u8], require_placeholder: bool, work: &mut SchemaWork) -> Vec<u8> {
+    antigravity_tool(schema, require_placeholder, false, work)
 }
 
 /// CleanJSONSchemaForAntigravityClaudeTool: the Antigravity tool cleaner for Claude models,
 /// which flattens multi-branch unions because that backend rejects them.
-pub fn for_antigravity_claude_tool(schema: &[u8], require_placeholder: bool) -> Vec<u8> {
-    antigravity_tool(schema, require_placeholder, true)
+pub fn for_antigravity_claude_tool(schema: &[u8], require_placeholder: bool, work: &mut SchemaWork) -> Vec<u8> {
+    antigravity_tool(schema, require_placeholder, true, work)
 }
 
-fn antigravity_tool(schema: &[u8], require_placeholder: bool, flatten_multi_branch_unions: bool) -> Vec<u8> {
+fn antigravity_tool(
+    schema: &[u8],
+    require_placeholder: bool,
+    flatten_multi_branch_unions: bool,
+    work: &mut SchemaWork,
+) -> Vec<u8> {
     clean(
         schema,
         Options {
@@ -71,11 +80,12 @@ fn antigravity_tool(schema: &[u8], require_placeholder: bool, flatten_multi_bran
             drop_all_enums: true,
             ..Options::default()
         },
+        work,
     )
 }
 
 /// CleanJSONSchemaForAntigravityResponse.
-pub fn for_antigravity_response(schema: &[u8]) -> Vec<u8> {
+pub fn for_antigravity_response(schema: &[u8], work: &mut SchemaWork) -> Vec<u8> {
     clean(
         schema,
         Options {
@@ -85,11 +95,12 @@ pub fn for_antigravity_response(schema: &[u8]) -> Vec<u8> {
             preserve_additional_properties_false: true,
             ..Options::default()
         },
+        work,
     )
 }
 
 /// CleanJSONSchemaForGemini.
-pub fn for_gemini(schema: &[u8]) -> Vec<u8> {
+pub fn for_gemini(schema: &[u8], work: &mut SchemaWork) -> Vec<u8> {
     clean(
         schema,
         Options {
@@ -99,12 +110,13 @@ pub fn for_gemini(schema: &[u8]) -> Vec<u8> {
             force_enum_string_type: true,
             ..Options::default()
         },
+        work,
     )
 }
 
 /// CleanJSONSchemaForGeminiJSONSchema: for the `parametersJsonSchema` carrier, keeping
 /// standard constraints and every `additionalProperties`.
-pub fn for_gemini_json_schema(schema: &[u8]) -> Vec<u8> {
+pub fn for_gemini_json_schema(schema: &[u8], work: &mut SchemaWork) -> Vec<u8> {
     clean(
         schema,
         Options {
@@ -116,53 +128,48 @@ pub fn for_gemini_json_schema(schema: &[u8]) -> Vec<u8> {
             preserve_standard_constraints: true,
             ..Options::default()
         },
+        work,
     )
 }
 
 /// InlineLocalRefs.
 pub fn inline_local_refs(schema: &[u8]) -> Vec<u8> {
-    on_ref_stack(schema, || inline_refs(schema.to_vec()))
-}
-
-/// Runs `f` on a scoped thread with Go's maximum goroutine stack (1 GiB, reserved, not
-/// committed) when `schema` holds a `"$ref"`. Inlining nests each expansion inside its
-/// reference, so a chain of definitions in a small input expands to thousands of levels
-/// (about 6,000 within the budget), and the passes recurse per level like Go's, whose
-/// stacks grow. Input-depth guards cannot see that. Cost: one thread spawn per schema with
-/// a reference, on the request path of every Gemini, Vertex, AI Studio, Antigravity, xAI
-/// and Kimi request whose tool schemas carry one.
-fn on_ref_stack<T: Send>(schema: &[u8], f: impl FnOnce() -> T + Send) -> T {
-    if !contains_seq(schema, br#""$ref""#) {
-        return f();
+    let depth = nesting_depth(schema);
+    if depth > MAX_SCHEMA_DEPTH {
+        return degraded(schema);
     }
-    std::thread::scope(|scope| {
-        let handle = std::thread::Builder::new()
-            .name("schema-refs".into())
-            .stack_size(1 << 30)
-            .spawn_scoped(scope, f)
-            .expect("spawn the schema inlining thread");
-        handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
+    on_deep_stack(schema, depth, || inline_refs(schema.to_vec()))
 }
 
 /// cleanJSONSchema.
 ///
-/// ponytail: the passes keep Go's algorithmic shape, which is superlinear: each pass walks
-/// the schema and re-reads it by path, and a budget-filling schema takes about 10 s per
-/// tool schema in Go (the uncharged type and nullable fallback copies grow roughly
-/// cubically). The ceiling is Go's own; the upgrade path is a linear rewrite of the
-/// cleaner, with the work moved off the tokio workers.
-fn clean(schema: &[u8], options: Options) -> Vec<u8> {
-    on_ref_stack(schema, || clean_inner(schema, options))
+/// ponytail: the passes keep Go's algorithmic shape, which re-reads the document by path
+/// for each match. `SchemaWork` caps that for one request, and the caller's thread does the
+/// work. The upgrade path is a linear rewrite of the cleaner, or moving it off the tokio
+/// workers.
+fn clean(schema: &[u8], options: Options, work: &mut SchemaWork) -> Vec<u8> {
+    let depth = nesting_depth(schema);
+    if depth > MAX_SCHEMA_DEPTH {
+        return clean_inner(&degraded(schema), options, work);
+    }
+    on_deep_stack(schema, depth, || clean_inner(schema, options, work))
 }
 
-fn clean_inner(schema: &[u8], options: Options) -> Vec<u8> {
+fn clean_inner(schema: &[u8], options: Options, work: &mut SchemaWork) -> Vec<u8> {
     let mut s = normalize_malformed_schema_objects(schema.to_vec(), options.add_missing_array_items);
     // Every cleaner removes $defs/definitions later, so local references expand on every
     // route. Per request this costs one decode and re-encode of each schema with a
     // `"$ref"` (none without one), and up to the 256 KiB budget of copies.
     s = inline_refs_for_clean(s);
-    s = convert_refs_to_hints(s, options.antigravity_semantics);
+    run_passes(&s, options, work).unwrap_or_else(|OverLimit| {
+        // A bare type costs next to nothing, also when the request has nothing left.
+        run_passes(&degraded(&s), options, &mut SchemaWork::default()).expect("a bare type is within the limits")
+    })
+}
+
+fn run_passes(schema: &[u8], options: Options, work: &mut SchemaWork) -> Result<Vec<u8>, OverLimit> {
+    let mut allowance = Allowance::new(schema, work)?;
+    let mut s = convert_refs_to_hints(schema.to_vec(), options.antigravity_semantics);
     s = convert_const_to_enum(s);
     s = convert_enum_values_to_strings(s, options.force_enum_string_type);
     s = add_enum_hints(s);
@@ -170,20 +177,16 @@ fn clean_inner(schema: &[u8], options: Options) -> Vec<u8> {
     if !options.preserve_additional_properties_false && !options.preserve_all_additional_properties {
         s = add_additional_properties_hints(s);
     }
-    s = move_constraints_to_description(s, options);
+    s = move_constraints_to_description(s, options, &mut allowance);
     if options.antigravity_semantics {
-        s = move_not_to_description(s);
+        s = move_not_to_description(s, &mut allowance);
     }
-    s = merge_conditionals(s);
+    s = merge_conditionals(s, &mut allowance)?;
     s = merge_all_of(s);
     if options.flatten_unions {
-        s = flatten_any_of_one_of(
-            s,
-            options.preserve_standard_constraints,
-            options.flatten_multi_branch_unions,
-        );
+        s = flatten_any_of_one_of(s, options, &mut allowance)?;
     }
-    s = flatten_type_arrays(s, options.antigravity_semantics);
+    s = flatten_type_arrays(s, options.antigravity_semantics, &mut allowance);
     s = remove_unsupported_keywords(s, options);
     if options.remove_gemini_metadata {
         s = remove_keywords(s, &[b"nullable", b"title"]);
@@ -197,7 +200,7 @@ fn clean_inner(schema: &[u8], options: Options) -> Vec<u8> {
     if options.add_placeholder {
         s = add_empty_schema_placeholder(s);
     }
-    s
+    Ok(s)
 }
 
 #[cfg(test)]
@@ -224,5 +227,23 @@ mod tests {
             gj::get(&got, "properties.p1.properties.name.type").bytes().as_ref(),
             b"string"
         );
+    }
+
+    /// Definitions that fit the inlining budget stop expanding at the depth limit, so the
+    /// passes that follow never recurse without bound.
+    #[test]
+    fn a_definition_chain_past_the_depth_limit_ends_as_a_hint() {
+        let defs: String = (0..3000)
+            .map(|i| {
+                format!(
+                    r##""D{i}":{{"type":"object","properties":{{"a":{{"$ref":"#/$defs/D{}"}}}}}},"##,
+                    i + 1
+                )
+            })
+            .collect();
+        let schema = format!(r##"{{"$ref":"#/$defs/D0","$defs":{{{defs}"D3000":{{"type":"string"}}}}}}"##).into_bytes();
+        let got = on_deep_stack(&schema, 0, || inline_refs_for_clean(schema.clone()));
+        assert!(nesting_depth(&got) <= MAX_SCHEMA_DEPTH + 4, "{}", nesting_depth(&got));
+        assert!(contains_seq(&got, b"See: D2048"));
     }
 }

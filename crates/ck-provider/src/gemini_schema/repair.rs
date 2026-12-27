@@ -93,30 +93,26 @@ pub(super) fn normalize_malformed_schema_objects(json: Vec<u8>, add_missing_arra
     if root == GoValue::Bool(true) {
         return b"{}".to_vec();
     }
-    let root = match root.into_object().ok() {
+    let mut root = match root.into_object().ok() {
         Some(map) if !is_api_request_document(&map) => map,
         _ => return json,
     };
     if root.len() == 1 {
-        match root.get("schema") {
+        match root.get_mut("schema") {
             Some(GoValue::Object(inner)) => {
-                let (repaired, modified) = repair_node(inner, add_missing_array_items);
-                if !modified {
+                if !repair_node(inner, add_missing_array_items) {
                     return json;
                 }
-                let mut wrapped = Map::new();
-                wrapped.insert("schema".into(), GoValue::Object(repaired));
-                return GoValue::Object(wrapped).marshal_no_html();
+                return GoValue::Object(root).marshal_no_html();
             }
             Some(GoValue::Bool(true)) => return br#"{"schema":{}}"#.to_vec(),
             _ => {}
         }
     }
-    let (repaired, modified) = repair_node(&root, add_missing_array_items);
-    if !modified {
+    if !repair_node(&mut root, add_missing_array_items) {
         return json;
     }
-    GoValue::Object(repaired).marshal_no_html()
+    GoValue::Object(root).marshal_no_html()
 }
 
 fn string_array(value: Option<&GoValue>) -> Vec<String> {
@@ -156,103 +152,98 @@ fn empty_object() -> GoValue {
     GoValue::Object(Map::new())
 }
 
-fn repair_node(node: &Map, add_items: bool) -> (Map, bool) {
+/// Repairs `node` and everything below it in place, so that a deep schema is never copied
+/// per level; true when anything changed.
+fn repair_node(node: &mut Map, add_items: bool) -> bool {
+    let mut modified = lift_bare_properties(node, add_items);
+    modified |= repair_declared_properties(node, add_items);
+    modified |= add_items && complete_array(node);
+    modified |= repair_subschemas(node, add_items);
+    modified
+}
+
+/// Unknown members holding objects are properties written one level too high.
+fn lift_bare_properties(node: &mut Map, add_items: bool) -> bool {
+    if is_non_object_type(node.get("type")) {
+        return false;
+    }
+    let names: Vec<String> = node
+        .iter()
+        .filter(|(k, v)| matches!(v, GoValue::Object(_)) && !is_known_keyword_or_extension(k))
+        .map(|(k, _)| k.clone())
+        .collect();
+    if names.is_empty() {
+        return false;
+    }
+    let mut bare: Map = names.iter().filter_map(|name| node.remove_entry(name)).collect();
+    let (promoted, _) = repair_property_map(&mut bare, add_items);
+    match node.get_mut("properties") {
+        Some(GoValue::Object(existing)) => existing.append(&mut bare),
+        _ => {
+            node.insert("properties".into(), GoValue::Object(bare));
+            node.entry("type".into())
+                .or_insert_with(|| GoValue::String("object".into()));
+        }
+    }
+    if !promoted.is_empty() {
+        promote_required(node, &promoted);
+    }
+    true
+}
+
+fn repair_declared_properties(node: &mut Map, add_items: bool) -> bool {
+    if !matches!(node.get("properties"), Some(GoValue::Object(_))) {
+        return false;
+    }
     let mut modified = false;
-    let mut clone = node.clone();
-
-    if !is_non_object_type(clone.get("type")) {
-        let bare: Map = clone
-            .iter()
-            .filter(|(k, v)| matches!(v, GoValue::Object(_)) && !is_known_keyword_or_extension(k))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        if !bare.is_empty() {
-            let (repaired, promoted, _) = repair_property_map(&bare, add_items);
-            for k in bare.keys() {
-                clone.remove(k);
-            }
-            match clone.get_mut("properties") {
-                Some(GoValue::Object(existing)) => existing.extend(repaired),
-                _ => {
-                    clone.insert("properties".into(), GoValue::Object(repaired));
-                    clone
-                        .entry("type".into())
-                        .or_insert_with(|| GoValue::String("object".into()));
-                }
-            }
-            if !promoted.is_empty() {
-                promote_required(&mut clone, &promoted);
-            }
-            modified = true;
-        }
+    if !node.contains_key("type") {
+        node.insert("type".into(), GoValue::String("object".into()));
+        modified = true;
     }
-
-    if let Some(GoValue::Object(props)) = clone.get("properties") {
-        let props = props.clone();
-        if !clone.contains_key("type") {
-            clone.insert("type".into(), GoValue::String("object".into()));
-            modified = true;
-        }
-        let (repaired, promoted, props_modified) = repair_property_map(&props, add_items);
-        if props_modified {
-            clone.insert("properties".into(), GoValue::Object(repaired));
-            modified = true;
-        }
-        if !promoted.is_empty() {
-            promote_required(&mut clone, &promoted);
-            modified = true;
-        }
+    let Some(GoValue::Object(props)) = node.get_mut("properties") else {
+        return modified;
+    };
+    let (promoted, props_modified) = repair_property_map(props, add_items);
+    modified |= props_modified;
+    if !promoted.is_empty() {
+        promote_required(node, &promoted);
+        modified = true;
     }
+    modified
+}
 
-    // A node still holding a $ref gets neither: both would clobber the target during inlining.
-    if add_items && matches!(clone.get("$ref"), None | Some(GoValue::Null)) {
-        if is_array_type(clone.get("type")) {
-            if !clone.contains_key("items") {
-                let mut items = Map::new();
-                items.insert("type".into(), GoValue::String("string".into()));
-                clone.insert("items".into(), GoValue::Object(items));
-                modified = true;
-            }
-        } else if clone.contains_key("items") && type_unset(clone.get("type")) {
-            clone.insert("type".into(), GoValue::String("array".into()));
-            modified = true;
-        }
+/// Gives an array its items, and items their array type. A node still holding a $ref gets
+/// neither: both would clobber the target during inlining.
+fn complete_array(node: &mut Map) -> bool {
+    if !matches!(node.get("$ref"), None | Some(GoValue::Null)) {
+        return false;
     }
+    if is_array_type(node.get("type")) {
+        if node.contains_key("items") {
+            return false;
+        }
+        let mut items = Map::new();
+        items.insert("type".into(), GoValue::String("string".into()));
+        node.insert("items".into(), GoValue::Object(items));
+    } else if node.contains_key("items") && type_unset(node.get("type")) {
+        node.insert("type".into(), GoValue::String("array".into()));
+    } else {
+        return false;
+    }
+    true
+}
 
-    match clone.get("items") {
-        Some(GoValue::Object(items)) => {
-            let (repaired, m) = repair_node(items, add_items);
-            if m {
-                clone.insert("items".into(), GoValue::Object(repaired));
-                modified = true;
-            }
-        }
-        Some(GoValue::Array(list)) => {
-            if let Some(repaired) = repair_list(list, add_items) {
-                clone.insert("items".into(), GoValue::Array(repaired));
-                modified = true;
-            }
-        }
-        Some(GoValue::Bool(true)) => {
-            clone.insert("items".into(), empty_object());
-            modified = true;
-        }
-        _ => {}
+fn repair_subschemas(node: &mut Map, add_items: bool) -> bool {
+    let mut modified = match node.get_mut("items") {
+        Some(GoValue::Array(list)) => repair_list(list, add_items),
+        Some(items) => repair_schema(items, add_items),
+        None => false,
+    };
+    if let Some(GoValue::Object(add)) = node.get_mut("additionalProperties") {
+        modified |= repair_node(add, add_items);
     }
-
-    if let Some(GoValue::Object(add)) = clone.get("additionalProperties") {
-        let (repaired, m) = repair_node(add, add_items);
-        if m {
-            clone.insert("additionalProperties".into(), GoValue::Object(repaired));
-            modified = true;
-        }
-    }
-    if let Some(GoValue::Object(pattern)) = clone.get("patternProperties") {
-        let (repaired, _, m) = repair_property_map(pattern, add_items);
-        if m {
-            clone.insert("patternProperties".into(), GoValue::Object(repaired));
-            modified = true;
-        }
+    if let Some(GoValue::Object(pattern)) = node.get_mut("patternProperties") {
+        modified |= repair_property_map(pattern, add_items).1;
     }
     for key in [
         "if",
@@ -266,106 +257,58 @@ fn repair_node(node: &Map, add_items: bool) -> (Map, bool) {
         "contentSchema",
         "additionalItems",
     ] {
-        match clone.get(key) {
-            Some(GoValue::Object(sub)) => {
-                let (repaired, m) = repair_node(sub, add_items);
-                if m {
-                    clone.insert(key.into(), GoValue::Object(repaired));
-                    modified = true;
-                }
-            }
-            Some(GoValue::Bool(true)) => {
-                clone.insert(key.into(), empty_object());
-                modified = true;
-            }
-            _ => {}
+        if let Some(sub) = node.get_mut(key) {
+            modified |= repair_schema(sub, add_items);
         }
     }
     for key in ["anyOf", "oneOf", "allOf", "prefixItems"] {
-        if let Some(GoValue::Array(list)) = clone.get(key)
-            && let Some(repaired) = repair_list(list, add_items)
-        {
-            clone.insert(key.into(), GoValue::Array(repaired));
-            modified = true;
+        if let Some(GoValue::Array(list)) = node.get_mut(key) {
+            modified |= repair_list(list, add_items);
         }
     }
     for key in ["$defs", "definitions", "dependentSchemas", "dependencies"] {
-        if let Some(GoValue::Object(defs)) = clone.get(key) {
-            let mut repaired = Map::new();
-            let mut defs_modified = false;
-            for (k, v) in defs {
-                let value = match v {
-                    GoValue::Object(def) => {
-                        let (r, m) = repair_node(def, add_items);
-                        defs_modified |= m;
-                        GoValue::Object(r)
-                    }
-                    GoValue::Bool(true) => {
-                        defs_modified = true;
-                        empty_object()
-                    }
-                    other => other.clone(),
-                };
-                repaired.insert(k.clone(), value);
-            }
-            if defs_modified {
-                clone.insert(key.into(), GoValue::Object(repaired));
-                modified = true;
+        if let Some(GoValue::Object(defs)) = node.get_mut(key) {
+            for def in defs.values_mut() {
+                modified |= repair_schema(def, add_items);
             }
         }
     }
-    (clone, modified)
+    modified
 }
 
-/// repairSchemaList: `Some` only when an entry changed.
-fn repair_list(list: &[GoValue], add_items: bool) -> Option<Vec<GoValue>> {
-    let mut modified = false;
-    let repaired = list
-        .iter()
-        .map(|item| match item {
-            GoValue::Object(m) => {
-                let (r, changed) = repair_node(m, add_items);
-                modified |= changed;
-                GoValue::Object(r)
-            }
-            GoValue::Bool(true) => {
-                modified = true;
-                empty_object()
-            }
-            other => other.clone(),
-        })
-        .collect();
-    modified.then_some(repaired)
+/// One subschema; `true` becomes `{}`.
+fn repair_schema(value: &mut GoValue, add_items: bool) -> bool {
+    match value {
+        GoValue::Object(node) => repair_node(node, add_items),
+        GoValue::Bool(true) => {
+            *value = empty_object();
+            true
+        }
+        _ => false,
+    }
 }
 
-fn repair_property_map(props: &Map, add_items: bool) -> (Map, Vec<String>, bool) {
-    let mut out = Map::new();
+fn repair_list(list: &mut [GoValue], add_items: bool) -> bool {
+    list.iter_mut()
+        .fold(false, |modified, item| repair_schema(item, add_items) | modified)
+}
+
+/// Repairs each property and takes its boolean `required` off it: the names that were
+/// true, in order, and whether anything changed.
+fn repair_property_map(props: &mut Map, add_items: bool) -> (Vec<String>, bool) {
     let mut promoted = vec![];
     let mut modified = false;
-    for (k, v) in props {
-        match v {
-            GoValue::Bool(true) => {
-                out.insert(k.clone(), empty_object());
-                modified = true;
+    for (name, value) in props.iter_mut() {
+        if let GoValue::Object(child) = value
+            && let Some(GoValue::Bool(required)) = child.get("required")
+        {
+            if *required {
+                promoted.push(name.clone());
             }
-            GoValue::Object(child) => {
-                let mut child = child.clone();
-                if let Some(GoValue::Bool(required)) = child.get("required").cloned() {
-                    child.remove("required");
-                    modified = true;
-                    if required {
-                        promoted.push(k.clone());
-                    }
-                }
-                let (repaired, m) = repair_node(&child, add_items);
-                modified |= m;
-                out.insert(k.clone(), GoValue::Object(repaired));
-            }
-            other => {
-                out.insert(k.clone(), other.clone());
-            }
+            child.remove("required");
+            modified = true;
         }
+        modified |= repair_schema(value, add_items);
     }
-    promoted.sort();
-    (out, promoted, modified)
+    (promoted, modified)
 }

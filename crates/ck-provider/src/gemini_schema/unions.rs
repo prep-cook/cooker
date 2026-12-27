@@ -5,7 +5,10 @@ use super::*;
 // ---------------------------------------------------------------------------------------
 // Phase 2: flattening
 
-pub(super) fn merge_conditionals(mut json: Vec<u8>) -> Vec<u8> {
+/// The schema after a pass that copies subschemas, unless a copy did not fit.
+type Flattened = Result<Vec<u8>, OverLimit>;
+
+pub(super) fn merge_conditionals(mut json: Vec<u8>, allowance: &mut Allowance<'_>) -> Flattened {
     let by_field = find_paths_by_fields(&json, &[b"then", b"else"]);
     let mut paths = vec![];
     for key in [&b"then"[..], b"else"] {
@@ -27,15 +30,20 @@ pub(super) fn merge_conditionals(mut json: Vec<u8>) -> Vec<u8> {
         } else {
             continue;
         };
+        let mut copied = Ok(());
         props.each(|key, value| {
             let dest = join_path(&parent, &[&b"properties."[..], &escape_key(&key.bytes())].concat());
             if !gj::get(&json, &dest).exists() {
-                gj::set_raw(&mut json, &dest, &value.raw);
+                copied = allowance.copy(&parent, &key.raw, &value.raw);
+                if copied.is_ok() {
+                    gj::set_raw(&mut json, &dest, &value.raw);
+                }
             }
-            true
+            copied.is_ok()
         });
+        copied?;
     }
-    json
+    Ok(json)
 }
 
 pub(super) fn merge_all_of(mut json: Vec<u8>) -> Vec<u8> {
@@ -153,26 +161,32 @@ fn is_required_only_union_branch(item: &Res<'_>) -> bool {
 }
 
 /// materializeRequiredOnlyBranch: a `{"required": [...]}` branch becomes an object branch
-/// with the parent's definitions of those properties.
-fn materialize_required_only_branch(item: &Res<'_>, parent_props: &Res<'_>) -> Option<Vec<u8>> {
+/// with the parent's definitions of those properties; `None` when the parent lacks one.
+fn materialize_required_only_branch(
+    item: &Res<'_>,
+    parent_props: &Res<'_>,
+    path: &[u8],
+    allowance: &mut Allowance<'_>,
+) -> Result<Option<Vec<u8>>, OverLimit> {
     if !parent_props.is_object() {
-        return None;
+        return Ok(None);
     }
     let required = get_strings(&item.raw, b"required");
     if required.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut raw = item.raw.to_vec();
     for name in &required {
         let escaped = escape_key(name);
         let prop = parent_props.get(&escaped);
         if !prop.exists() {
-            return None;
+            return Ok(None);
         }
+        allowance.copy(path, &escaped, &prop.raw)?;
         gj::set_raw(&mut raw, &[&b"properties."[..], &escaped].concat(), &prop.raw);
     }
     gj::set_str(&mut raw, "type", "object");
-    Some(gj::parse(&raw).raw.to_vec())
+    Ok(Some(gj::parse(&raw).raw.to_vec()))
 }
 
 fn is_null_only_branch(item: &Res<'_>) -> bool {
@@ -186,9 +200,14 @@ fn is_null_only_branch(item: &Res<'_>) -> bool {
     t.is_array() && !t.array().is_empty() && t.array().iter().all(|e| e.bytes().as_ref() == b"null")
 }
 
-/// partitionUnionBranches: the non-null branches (raw), whether a null branch was seen,
-/// and whether any branch was dropped or rewritten.
-fn partition_union_branches(items: &[Res<'_>], parent_props: &Res<'_>) -> (Vec<Vec<u8>>, bool, bool) {
+/// partitionUnionBranches of the union at `path`: the non-null branches (raw), whether a
+/// null branch was seen, and whether any branch was dropped or rewritten.
+fn partition_union_branches(
+    items: &[Res<'_>],
+    parent_props: &Res<'_>,
+    path: &[u8],
+    allowance: &mut Allowance<'_>,
+) -> Result<(Vec<Vec<u8>>, bool, bool), OverLimit> {
     let (mut non_null, mut has_null, mut filtered) = (vec![], false, false);
     for item in items {
         if item.kind == Kind::True {
@@ -199,7 +218,7 @@ fn partition_union_branches(items: &[Res<'_>], parent_props: &Res<'_>) -> (Vec<V
         } else if is_null_only_branch(item) {
             has_null = true;
         } else if is_required_only_union_branch(item) {
-            if let Some(materialized) = materialize_required_only_branch(item, parent_props) {
+            if let Some(materialized) = materialize_required_only_branch(item, parent_props, path, allowance)? {
                 non_null.push(materialized);
             }
             filtered = true;
@@ -207,12 +226,45 @@ fn partition_union_branches(items: &[Res<'_>], parent_props: &Res<'_>) -> (Vec<V
             non_null.push(item.raw.to_vec());
         }
     }
-    (non_null, has_null, filtered)
+    Ok((non_null, has_null, filtered))
+}
+
+/// Projects the branches' properties onto the parent that declares properties itself.
+fn merge_branch_properties(
+    mut json: Vec<u8>,
+    parent_path: &[u8],
+    branches: &[Vec<u8>],
+    nullable: bool,
+    untyped: bool,
+) -> Vec<u8> {
+    for raw in branches {
+        let branch = gj::parse(raw);
+        let branch_props = branch.get("properties");
+        if branch_props.is_object() {
+            branch_props.each(|prop_key, prop_value| {
+                let dest = join_path(
+                    parent_path,
+                    &[&b"properties."[..], &escape_key(&prop_key.bytes())].concat(),
+                );
+                json = merge_missing_schema(std::mem::take(&mut json), &dest, &prop_value);
+                true
+            });
+        }
+    }
+    if nullable {
+        gj::set_bool(&mut json, &join_path(parent_path, b"nullable"), true);
+    }
+    if untyped {
+        gj::set_str(&mut json, &join_path(parent_path, b"type"), "object");
+    }
+    json
 }
 
 /// flattenAnyOfOneOf: multi-branch unions are kept (oneOf becomes anyOf on native Schema
-/// carriers) unless `flatten_multi_branch`; other unions project onto the strongest branch.
-pub(super) fn flatten_any_of_one_of(mut json: Vec<u8>, preserve_one_of: bool, flatten_multi_branch: bool) -> Vec<u8> {
+/// carriers) unless `flatten_multi_branch_unions`; other unions project onto the strongest branch.
+pub(super) fn flatten_any_of_one_of(mut json: Vec<u8>, options: Options, allowance: &mut Allowance<'_>) -> Flattened {
+    let preserve_one_of = options.preserve_standard_constraints;
+    let flatten_multi_branch = options.flatten_multi_branch_unions;
     let mut by_field = find_paths_by_fields(&json, &[b"oneOf", b"anyOf"]);
     let mut paths = by_field.remove(&b"oneOf"[..]).unwrap_or_default();
     paths.extend(by_field.remove(&b"anyOf"[..]).unwrap_or_default());
@@ -237,13 +289,15 @@ pub(super) fn flatten_any_of_one_of(mut json: Vec<u8>, preserve_one_of: bool, fl
         };
         // A native Schema has a single anyOf: a sibling oneOf moves to a hint.
         if key == b"oneOf" && !flatten_multi_branch && !preserve_one_of && parent.get("anyOf").is_array() {
-            json = append_hint(json, &parent_path, &[&b"oneOf: "[..], &arr.raw].concat());
+            if allowance.quote(arr.raw.len()) {
+                json = append_hint(json, &parent_path, &[&b"oneOf: "[..], &arr.raw].concat());
+            }
             json = delete(json, &p);
             continue;
         }
         let items = arr.array();
         let parent_props = parent.get("properties");
-        let (non_null, has_null, filtered) = partition_union_branches(&items, &parent_props);
+        let (non_null, has_null, filtered) = partition_union_branches(&items, &parent_props, &p, allowance)?;
         // An earlier pass may already have recorded the null branch as nullable:true.
         let nullable = has_null || parent.get("nullable").bool();
 
@@ -276,26 +330,8 @@ pub(super) fn flatten_any_of_one_of(mut json: Vec<u8>, preserve_one_of: bool, fl
         }
 
         if parent_props.is_object() {
-            for raw in &non_null {
-                let branch = gj::parse(raw);
-                let branch_props = branch.get("properties");
-                if branch_props.is_object() {
-                    branch_props.each(|prop_key, prop_value| {
-                        let dest = join_path(
-                            &parent_path,
-                            &[&b"properties."[..], &escape_key(&prop_key.bytes())].concat(),
-                        );
-                        json = merge_missing_schema(std::mem::take(&mut json), &dest, &prop_value);
-                        true
-                    });
-                }
-            }
-            if nullable {
-                gj::set_bool(&mut json, &join_path(&parent_path, b"nullable"), true);
-            }
-            if parent.get("type").bytes().is_empty() {
-                gj::set_str(&mut json, &join_path(&parent_path, b"type"), "object");
-            }
+            let untyped = parent.get("type").bytes().is_empty();
+            json = merge_branch_properties(json, &parent_path, &non_null, nullable, untyped);
             json = delete(json, &p);
             continue;
         }
@@ -315,11 +351,10 @@ pub(super) fn flatten_any_of_one_of(mut json: Vec<u8>, preserve_one_of: bool, fl
         }
 
         let parsed: Vec<Res<'_>> = non_null.iter().map(|raw| gj::parse(raw)).collect();
-        let null_branch = gj::parse(br#"{"type":"null"}"#);
         let all_types = if filtered || non_null.len() >= 2 {
             let mut candidates = parsed.clone();
             if has_null {
-                candidates.push(null_branch);
+                candidates.push(gj::parse(br#"{"type":"null"}"#));
             }
             select_best(&candidates).1
         } else {
@@ -340,16 +375,20 @@ pub(super) fn flatten_any_of_one_of(mut json: Vec<u8>, preserve_one_of: bool, fl
         } else {
             None
         };
-        if let Some(hint) = hint {
+        if let Some(hint) = hint.filter(|hint| allowance.quote(hint.len())) {
             let merged = merge_hint(&gj::get(&selected, "description").bytes(), &hint);
             gj::set_str(&mut selected, "description", merged);
         }
         json = set_raw_at(json, &parent_path, &selected);
     }
-    json
+    Ok(json)
 }
 
-pub(super) fn flatten_type_arrays(mut json: Vec<u8>, preserve_native_nullable: bool) -> Vec<u8> {
+pub(super) fn flatten_type_arrays(
+    mut json: Vec<u8>,
+    preserve_native_nullable: bool,
+    allowance: &mut Allowance<'_>,
+) -> Vec<u8> {
     let mut nullable_fields: Vec<(Vec<u8>, Vec<Vec<u8>>)> = vec![];
     for p in depth_sorted(find_paths(&json, b"type")) {
         let res = gj::get(&json, &p);
@@ -386,7 +425,7 @@ pub(super) fn flatten_type_arrays(mut json: Vec<u8>, preserve_native_nullable: b
         if first != b"array" && gj::get(&json, &items_path).exists() {
             gj::delete(&mut json, &items_path);
         }
-        if non_null.len() > 1 {
+        if non_null.len() > 1 && allowance.quote(non_null.iter().map(Vec::len).sum()) {
             json = append_hint(
                 json,
                 &parent,
@@ -413,6 +452,11 @@ pub(super) fn flatten_type_arrays(mut json: Vec<u8>, preserve_native_nullable: b
             }
         }
     }
+    drop_from_required(json, nullable_fields)
+}
+
+/// Takes the nullable properties of each object out of its `required`.
+fn drop_from_required(mut json: Vec<u8>, nullable_fields: Vec<(Vec<u8>, Vec<Vec<u8>>)>) -> Vec<u8> {
     for (object_path, fields) in nullable_fields {
         let path = join_path(&object_path, b"required");
         let required = gj::get(&json, &path);
