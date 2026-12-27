@@ -25,19 +25,17 @@ impl registry::Overlay for Overlay {
         let Some(rt) = self.0.upgrade() else {
             return Vec::new();
         };
-        rt.registry()
-            .available_by_provider(provider, |client, model| rt.suspension(client, model))
-            .iter()
-            .map(|s| s.to_info())
-            .collect()
+        rt.available_by_provider(provider).iter().map(|s| s.to_info()).collect()
     }
 
     fn available(&self) -> Vec<ModelInfo> {
         let Some(rt) = self.0.upgrade() else {
             return Vec::new();
         };
-        rt.registry()
-            .available_with(|client, model| rt.suspension(client, model))
+        let snapshot = rt.routing_snapshot();
+        let config = snapshot.view.config();
+        rt.registry_for(config, snapshot.epoch, &snapshot.credentials)
+            .available_with(rt.suspensions(config, &snapshot.credentials))
             .map(|s| s.to_info())
             .collect()
     }

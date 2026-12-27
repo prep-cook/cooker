@@ -152,7 +152,7 @@ impl Fixture {
     }
 
     fn head(&self) -> u64 {
-        self.state.config_store().snapshot().unwrap().0
+        self.state.config_store().snapshot().0
     }
 }
 

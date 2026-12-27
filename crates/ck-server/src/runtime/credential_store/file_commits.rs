@@ -51,12 +51,8 @@ impl CredentialStore {
         Ok(committed)
     }
 
-    /// Go `Manager.Modify` for an auth file: while `id` is still at `expected_revision`,
-    /// writes `bytes` to its file and puts `next` (the credential re-synthesized from
-    /// those bytes, possibly under a new provider or ID; `None` drops it) in its place.
-    /// One write lock covers the check, the file and the swap, so a concurrent token
-    /// refresh ([`Self::apply_patch`]) lands either before (`Stale`) or after, never
-    /// under it, and nothing else in the set is re-read or replaced.
+    /// [`Self::commit_file_backed`] of `bytes` without a condition on the stored ones.
+    #[cfg(test)]
     pub fn replace_file_backed(
         &self,
         id: &str,
@@ -73,10 +69,14 @@ impl CredentialStore {
         self.commit_file_backed(id, expected_revision, commit, next).map(drop)
     }
 
-    /// [`Self::replace_file_backed`] for a management save ([`Commit`]): the file check
-    /// and the optional write run under the same lock and revision check, and the new
-    /// revision records the save's [`Provenance`]. `None` when the document holds no
-    /// credential any more.
+    /// Go `Manager.Modify` for an auth file, as a management save ([`Commit`]): while `id` is
+    /// still at `expected_revision`, writes the commit's bytes to its file and puts `next`
+    /// (the credential re-synthesized from those bytes, possibly under a new provider or ID;
+    /// `None` drops it) in its place. One write lock covers the checks, the file and the
+    /// swap, so a concurrent token refresh ([`Self::apply_patch`]) lands either before
+    /// (`Stale`) or after, never under it, and nothing else in the set is re-read or
+    /// replaced. The new revision records the save's [`Provenance`]. `None` when the document
+    /// holds no credential any more.
     pub fn commit_file_backed(
         &self,
         id: &str,

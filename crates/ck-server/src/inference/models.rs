@@ -20,7 +20,7 @@ use ck_config::Config;
 use ck_model_catalog::listing::openai_list;
 use ck_provider::credential::Credential;
 use ck_provider::exec::Caller;
-use ck_provider::registry::dynamic::{self, Registry, Spec};
+use ck_provider::registry::dynamic::{Registry, Spec};
 
 /// A listing's config and credential membership come from one request view.
 pub(super) struct Catalog {
@@ -49,16 +49,9 @@ impl Catalog {
     }
 
     pub fn available<'a>(&'a self, rt: &'a Runtime) -> impl Iterator<Item = &'a Spec> {
-        let aliases = dynamic::global_aliases(&self.config);
-        let credentials: std::collections::HashMap<_, _> =
-            self.credentials.iter().map(|c| (c.id.as_str(), c)).collect();
-        let available = self.registry.available_with(move |id, model| {
-            let Some(credential) = credentials.get(id) else {
-                return dynamic::Suspension::None;
-            };
-            rt.model_suspension(id, &dynamic::selection_model(&aliases, credential, model))
-        });
-        available.filter(|model| self.lists(model))
+        self.registry
+            .available_with(rt.suspensions(&self.config, &self.credentials))
+            .filter(|model| self.lists(model))
     }
 }
 

@@ -83,7 +83,7 @@ pub(super) async fn list_config_resources(
     AdminQuery(query): AdminQuery<ListQuery>,
 ) -> Result<Response, AdminError> {
     blocking(state, move |state| {
-        let (rev, all) = state.config.snapshot().map_err(|_| AdminError::store(state))?;
+        let (rev, all) = state.config.snapshot();
         let of_kind: Vec<&Resource> = all.iter().filter(|r| r.kind == kind).collect();
         let (items, next) = config_page::page(of_kind, query.limit, query.marker.as_deref(), |r| &r.id)
             .ok_or_else(|| AdminError::new(state, 400, "invalid_query", "no resource has the marker's id"))?;
@@ -129,7 +129,7 @@ pub(super) async fn get_config_resource(
     AdminQuery(query): AdminQuery<SecretQuery>,
 ) -> Result<Response, AdminError> {
     blocking(state, move |state| {
-        let (rev, all) = state.config.snapshot().map_err(|_| AdminError::store(state))?;
+        let (rev, all) = state.config.snapshot();
         let r = all.iter().find(|r| r.kind == kind && r.id == id).ok_or_else(|| {
             AdminError(Box::new(error_at(
                 state,

@@ -223,12 +223,12 @@ fn shutdown_signal() -> impl std::future::Future<Output = ()> {
 }
 
 fn cloud_config_present(store: &ConfigStore, config: &Config) -> bool {
-    let (present, message) = if store.is_empty().unwrap_or(true) {
+    let (present, message) = if store.is_empty() {
         (
             false,
             "Cloud deploy mode: No configuration detected; standing by for configuration",
         )
-    } else if config.port == 0 || store.snapshot().is_ok_and(|(_, resources)| resources.is_empty()) {
+    } else if config.port == 0 || store.snapshot().1.is_empty() {
         // A blank or absent file imports no resource, and its omitted port reads as the default.
         (
             false,

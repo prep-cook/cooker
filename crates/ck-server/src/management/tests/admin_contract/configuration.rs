@@ -455,7 +455,7 @@ async fn query_dry_runs_do_not_write_publish_or_contact_an_upstream() {
             .request_retry,
         3
     );
-    let (_, stored) = f.state.config_store().snapshot().unwrap();
+    let (_, stored) = f.state.config_store().snapshot();
     assert!(!stored.iter().any(|r| r.kind == Kind::Provider && r.id == "dry-only"));
     assert!(!stored.iter().any(|r| r.kind == Kind::ClientKey && r.id == "dry-only"));
     assert!(

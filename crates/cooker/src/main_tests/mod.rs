@@ -416,7 +416,7 @@ fn optional_first_import_only_tolerates_a_missing_file() {
     let missing = dir.join("missing.yaml");
     let (store, cfg) = load_config(&db, &missing, FirstImport::Cloud).unwrap();
     assert_eq!(cfg.port, ck_config::DEFAULT_PORT);
-    assert!(!store.is_empty().unwrap(), "even an empty initial import is durable");
+    assert!(!store.is_empty(), "even an empty initial import is durable");
     assert!(!cloud_config_present(&store, &cfg));
     std::fs::write(&missing, "server:\n  port: 9000\n").unwrap();
     drop(store);
@@ -459,7 +459,7 @@ fn a_fresh_volume_starts_with_defaults_on_the_default_port() {
     let db = dir.join("cooker.db");
     let (store, cfg) = load_config(&db, &missing, FirstImport::Defaults).unwrap();
     assert_eq!(cfg.port, ck_config::DEFAULT_PORT);
-    assert!(!store.is_empty().unwrap(), "the defaults are the first revision");
+    assert!(!store.is_empty(), "the defaults are the first revision");
     drop(store);
     std::fs::write(&missing, "server:\n  port: 9\n").unwrap();
     assert_eq!(
@@ -482,7 +482,7 @@ fn a_blank_default_config_starts_with_defaults_on_the_default_port() {
         let db = dir.join(format!("blank-{i}.db"));
         let (store, cfg) = load_config(&db, &file, FirstImport::Defaults).unwrap();
         assert_eq!(cfg.port, ck_config::DEFAULT_PORT, "blank file {i}");
-        assert!(!store.is_empty().unwrap(), "the defaults are the first revision");
+        assert!(!store.is_empty(), "the defaults are the first revision");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

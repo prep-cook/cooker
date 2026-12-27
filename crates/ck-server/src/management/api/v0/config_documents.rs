@@ -134,7 +134,7 @@ pub(super) async fn apply_config(
 )]
 pub(super) async fn get_effective_config(State(state): State<Arc<Management>>) -> Result<Response, AdminError> {
     blocking(state, |state| {
-        let (rev, all) = state.config.snapshot().map_err(|_| AdminError::store(state))?;
+        let (rev, all) = state.config.snapshot();
         let mut doc = resources::document(&all, true);
         if let Ok((cfg, _)) = resources::config(&all) {
             auth_index::inject(&mut doc, &cfg, &live_auth_indexes(state));
@@ -173,7 +173,7 @@ pub(super) async fn export_config(
     AdminQuery(query): AdminQuery<ExportQuery>,
 ) -> Result<Response, AdminError> {
     blocking(state, move |state| {
-        let (rev, all) = state.config.snapshot().map_err(|_| AdminError::store(state))?;
+        let (rev, all) = state.config.snapshot();
         if query.include_secrets {
             tracing::warn!("admin api: config exported with secrets");
         }
@@ -231,7 +231,7 @@ pub(super) async fn import_config(
     } else {
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| AdminError::new(&state, 400, "invalid_body", "a config file must be UTF-8"))?;
-        let (_, current) = state.config.snapshot().map_err(|_| AdminError::store(&state))?;
+        let (_, current) = state.config.snapshot();
         resources::import_yaml(text, &current).map_err(|e| match e.downcast::<Fault>() {
             Ok(fault) => fail(&state, &CommitError::refused(fault)),
             Err(_) => AdminError::new(&state, 422, "invalid_config", "invalid YAML configuration"),

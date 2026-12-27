@@ -44,7 +44,7 @@ async fn resource_and_history_queries_keep_committed_identity_without_storage() 
     }
     let revision = f.head();
     let original = f.state.config_store().state_at(revision).unwrap();
-    let committed = f.state.config_store().snapshot().unwrap().1;
+    let committed = f.state.config_store().snapshot().1;
     let paths = [
         "/admin/v0/config/resources/provider".to_owned(),
         "/admin/v0/config/resources/provider/b-first".to_owned(),

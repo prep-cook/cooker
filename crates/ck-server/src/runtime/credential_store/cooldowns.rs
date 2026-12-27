@@ -1,13 +1,14 @@
 //! Cooldown persistence, restore and reset.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
-use ck_provider::candidate::Rules;
+use ck_provider::candidate::{Rules, credentials_changed};
 use ck_provider::credential::Credential;
 use ck_utils::cooldown;
 
-use super::{CredentialStore, registration::credentials_changed};
+use super::CredentialStore;
 
 /// A ck-quota upstream record as the ck-utils cooldown store saves it (both are the
 /// baseline `cooldown_store::Record`, field for field).
@@ -76,32 +77,56 @@ fn restored(record: &cooldown::Record) -> ck_quota::upstream::Record {
     }
 }
 
+pub(super) struct CooldownSaving {
+    save: bool,
+    records: Option<Vec<cooldown::Record>>,
+}
+
 impl CredentialStore {
-    /// Go `ApplyConfigWithCooldownStateStore` plus the restore that follows a config
-    /// update: the current state goes to the old store before the swap, and a newly
-    /// enabled store is restored from. `None` disables persistence.
-    pub fn configure_cooldown_store(&self, dir: Option<std::path::PathBuf>) {
-        if dir.as_ref()
-            == self
-                .cooldown_dir
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref()
-        {
+    /// Turns the saving of cooldowns on or off: the saved ones are restored when it goes on,
+    /// and the live ones saved a last time when it goes off.
+    pub fn set_save_cooldowns(&self, save: bool) {
+        let rules = self.rules();
+        let Some(change) = self.prepare_cooldown_saving(save, &rules) else {
             return;
-        }
-        if self
-            .cooldown_dir
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
-        {
+        };
+        let rewrite = self.apply_cooldown_saving(change, &self.read().creds, &rules);
+        if rewrite {
             self.persist_cooldowns();
         }
-        *self.cooldown_dir.write().unwrap_or_else(PoisonError::into_inner) = dir.clone();
-        if let Some(dir) = dir {
-            self.restore_cooldowns(&dir);
+    }
+
+    /// Read or queue the saved state before taking the credential set's write lock.
+    pub(super) fn prepare_cooldown_saving(&self, save: bool, rules: &Rules) -> Option<CooldownSaving> {
+        if save == self.saves_cooldowns() {
+            return None;
         }
+        let records = if save {
+            self.load_cooldowns()
+        } else {
+            self.persist_cooldowns_using(rules);
+            None
+        };
+        Some(CooldownSaving { save, records })
+    }
+
+    /// Apply the change to the fenced credential set. A loaded snapshot needs a rewrite.
+    pub(super) fn apply_cooldown_saving(
+        &self,
+        change: CooldownSaving,
+        creds: &[Arc<Credential>],
+        rules: &Rules,
+    ) -> bool {
+        self.save_cooldowns.store(change.save, Ordering::Relaxed);
+        if let Some(records) = change.records {
+            self.restore_cooldown_records(&records, creds, rules);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn saves_cooldowns(&self) -> bool {
+        self.save_cooldowns.load(Ordering::Relaxed)
     }
 
     /// Restores cooldowns from the backend when persistence is enabled.
@@ -109,10 +134,7 @@ impl CredentialStore {
         *self.cooldown_write.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(cooldown::Writer::new(backend.clone()));
         *self.cooldown_backend.write().unwrap_or_else(PoisonError::into_inner) = Some(backend);
-        let dir = self.cooldown_dir.read().unwrap_or_else(PoisonError::into_inner).clone();
-        if let Some(dir) = dir {
-            self.restore_cooldowns(&dir);
-        }
+        self.restore_cooldowns();
     }
 
     fn cooldown_backend(&self) -> Option<Arc<dyn cooldown::Backend>> {
@@ -122,16 +144,19 @@ impl CredentialStore {
             .clone()
     }
 
-    /// Go `RestoreCooldownStates`: live records of live credentials whose cooling is
-    /// enabled, then a rewrite that drops everything else.
-    fn restore_cooldowns(&self, _dir: &std::path::Path) {
+    /// Go `RestoreCooldownStates`, while saving is on: live records of live credentials whose
+    /// cooling is enabled, then a rewrite that drops everything else.
+    fn restore_cooldowns(&self) {
+        if !self.saves_cooldowns() {
+            return;
+        }
         let Some(records) = self.load_cooldowns() else { return };
         let rules = self.rules();
         self.restore_cooldown_records(&records, &self.read().creds, &rules);
         self.persist_cooldowns();
     }
 
-    pub(super) fn load_cooldowns(&self) -> Option<Vec<cooldown::Record>> {
+    fn load_cooldowns(&self) -> Option<Vec<cooldown::Record>> {
         let backend = self.cooldown_backend()?;
         match backend.load() {
             Ok(records) => Some(records),
@@ -142,12 +167,7 @@ impl CredentialStore {
         }
     }
 
-    pub(super) fn restore_cooldown_records(
-        &self,
-        records: &[cooldown::Record],
-        creds: &[Arc<Credential>],
-        rules: &Rules,
-    ) {
+    fn restore_cooldown_records(&self, records: &[cooldown::Record], creds: &[Arc<Credential>], rules: &Rules) {
         if records.is_empty() {
             return;
         }
@@ -172,13 +192,8 @@ impl CredentialStore {
         self.persist_cooldowns_using(&self.rules());
     }
 
-    pub(super) fn persist_cooldowns_using(&self, rules: &Rules) {
-        if self
-            .cooldown_dir
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_none()
-        {
+    fn persist_cooldowns_using(&self, rules: &Rules) {
+        if !self.saves_cooldowns() {
             return;
         }
         let writer = self.cooldown_write.lock().unwrap_or_else(PoisonError::into_inner);
@@ -258,16 +273,6 @@ impl CredentialStore {
         if cleared {
             self.persist_cooldowns();
         }
-    }
-
-    /// Clears every cooldown and affinity binding of one credential (Go `ResetQuota`).
-    /// Returns the model keys that were cooling.
-    pub fn reset_cooldown(&self, id: &str) -> Vec<String> {
-        let models = self.control.selector().reset(id);
-        if !models.is_empty() {
-            self.persist_cooldowns();
-        }
-        models
     }
 
     /// Clears the cooldowns of one credential (Go `Manager.ResetQuota`); returns the

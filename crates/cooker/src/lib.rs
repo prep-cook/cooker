@@ -78,7 +78,7 @@ pub fn load_config(db: &Path, config_file: &Path, first: FirstImport) -> anyhow:
     };
     let mut text = if db.exists() { None } else { Some(read_import()?) };
     let store = Arc::new(ConfigStore::open(db)?);
-    if store.is_empty()? {
+    if store.is_empty() {
         let text = match text.take() {
             Some(text) => text,
             None => read_import()?,

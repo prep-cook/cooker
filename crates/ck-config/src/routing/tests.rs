@@ -203,6 +203,9 @@ fn same_provider_in_two_targets_refuses_to_start() {
         e.contains("load-balancers[0].targets[1]") && e.contains("one tier only"),
         "{e}"
     );
+    let e = lbs("load-balancers: [{name: fast, targets: [up-a/fast, up-b/nope]}]\n").unwrap_err();
+    let path = e.downcast_ref::<ValidationPath>().map(|path| path.pointer.as_str());
+    assert_eq!(path, Some("/load-balancers/0/targets/1"), "{e}");
     let e = lb_error("load-balancers:\n  - name: fast\n    targets: [up-a/fast, up-a/fast]\n");
     assert!(e.contains("one tier only"), "{e}");
 }

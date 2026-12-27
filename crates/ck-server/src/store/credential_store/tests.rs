@@ -318,14 +318,14 @@ fn raw_documents_and_deletions_survive_a_discarded_cache() {
     store
         .import_yaml("server: {port: 8317}\n", "test", "preinitialized config")
         .unwrap();
-    let config_head = store.snapshot().unwrap().0;
+    let config_head = store.snapshot().0;
     let db = CredentialDb::initialize(store.clone()).unwrap();
     let auth = db.auth_dir().join("auth.json");
     db.save(&auth, original).unwrap();
     assert_eq!(db.read(&auth).unwrap().unwrap(), original);
     let updated = b"{\"type\":\"opaque-type\",\"opaque\":[1,2],\"access_token\":\"second\"}\n";
     db.save(&auth, updated).unwrap();
-    assert_eq!(store.snapshot().unwrap().0, config_head);
+    assert_eq!(store.snapshot().0, config_head);
     assert!(!store.load().unwrap().text.contains("second"));
     let dir = db.auth_dir();
     drop(db);

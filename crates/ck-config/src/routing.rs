@@ -348,6 +348,47 @@ fn reject_router_name(root: &Mapping, name: &str, at: &str) -> anyhow::Result<()
     Ok(())
 }
 
+fn thinking(model: &str) -> bool {
+    model.ends_with(')') && model.contains('(')
+}
+
+/// Target `j` of the load balancer `name` at `at`, whose targets so far are `before`.
+fn read_target(
+    item: &Value,
+    at: &str,
+    j: usize,
+    name: &str,
+    entries: &[(String, Vec<String>)],
+    before: &[Target],
+) -> anyhow::Result<Target> {
+    let tat = format!("{at}.targets[{j}]");
+    let Value::String(text) = item else {
+        bail!("{tat} must be <provider>/<model>");
+    };
+    let text = text.trim();
+    let Some((provider, model)) = text.split_once('/').map(|(p, m)| (p.trim(), m.trim())) else {
+        bail!("{tat} {text:?} must be <provider>/<model>");
+    };
+    if provider.is_empty() || model.is_empty() || provider == "*" || thinking(model) {
+        bail!("{tat} {text:?} must be <provider>/<model> with a named provider and no thinking suffix");
+    }
+    let model = if model == "*" { name } else { model };
+    let named: Vec<&(String, Vec<String>)> = entries.iter().filter(|(n, _)| eq_fold(n, provider)).collect();
+    if named.is_empty() {
+        bail!("{tat}: no openai-compatibility entry is named {provider:?}");
+    }
+    if !named.iter().any(|(_, models)| models.iter().any(|m| m == model)) {
+        bail!("{tat}: {provider:?} has no model {model:?}");
+    }
+    if before.iter().any(|x| eq_fold(&x.provider, provider)) {
+        bail!("{tat}: provider {provider:?} is already a target of {at}; a provider may be one tier only");
+    }
+    Ok(Target {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+    })
+}
+
 /// Reads and validates `load-balancers` against the
 /// `openai-compatibility` entries of the decoded document.
 pub(crate) fn load_balancers(document: &Value) -> anyhow::Result<Vec<LoadBalancer>> {
@@ -358,7 +399,6 @@ pub(crate) fn load_balancers(document: &Value) -> anyhow::Result<Vec<LoadBalance
         Some(_) => bail!("load-balancers must be a list"),
     };
     let entries = compat_entries(root);
-    let thinking = |s: &str| s.ends_with(')') && s.contains('(');
     let mut out: Vec<LoadBalancer> = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let at = format!("load-balancers[{i}]");
@@ -376,7 +416,10 @@ pub(crate) fn load_balancers(document: &Value) -> anyhow::Result<Vec<LoadBalance
             bail!("{at}.name must be a model name without '/' or a thinking suffix");
         }
         if out.iter().any(|lb| eq_fold(&lb.name, &name)) {
-            bail!("{at}.name {name:?} is used by another load-balancer");
+            return Err(ValidationPath::at(
+                anyhow::anyhow!("{at}.name {name:?} is used by another load-balancer"),
+                format!("/load-balancers/{i}/name"),
+            ));
         }
         reject_router_name(root, &name, &at)?;
         let raw = match map.get("targets") {
@@ -385,32 +428,11 @@ pub(crate) fn load_balancers(document: &Value) -> anyhow::Result<Vec<LoadBalance
         };
         let mut targets: Vec<Target> = Vec::new();
         for (j, t) in raw.iter().enumerate() {
-            let tat = format!("{at}.targets[{j}]");
-            let text = match t {
-                Value::String(s) => s.trim(),
-                _ => bail!("{tat} must be <provider>/<model>"),
-            };
-            let Some((provider, model)) = text.split_once('/').map(|(p, m)| (p.trim(), m.trim())) else {
-                bail!("{tat} {text:?} must be <provider>/<model>");
-            };
-            if provider.is_empty() || model.is_empty() || provider == "*" || thinking(model) {
-                bail!("{tat} {text:?} must be <provider>/<model> with a named provider and no thinking suffix");
-            }
-            let model = if model == "*" { name.as_str() } else { model };
-            let named: Vec<&(String, Vec<String>)> = entries.iter().filter(|(n, _)| eq_fold(n, provider)).collect();
-            if named.is_empty() {
-                bail!("{tat}: no openai-compatibility entry is named {provider:?}");
-            }
-            if !named.iter().any(|(_, models)| models.iter().any(|m| m == model)) {
-                bail!("{tat}: {provider:?} has no model {model:?}");
-            }
-            if targets.iter().any(|x| eq_fold(&x.provider, provider)) {
-                bail!("{tat}: provider {provider:?} is already a target of {at}; a provider may be one tier only");
-            }
-            targets.push(Target {
-                provider: provider.to_owned(),
-                model: model.to_owned(),
-            });
+            // The path keeps the fault on this setting: alone, without the providers, the
+            // setting fails for another reason.
+            let target = read_target(t, &at, j, &name, &entries, &targets)
+                .map_err(|error| ValidationPath::at(error, format!("/load-balancers/{i}/targets/{j}")))?;
+            targets.push(target);
         }
         out.push(LoadBalancer { name, targets });
     }

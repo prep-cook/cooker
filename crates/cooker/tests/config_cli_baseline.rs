@@ -146,7 +146,7 @@ async fn concurrent_cli_writers_publish_one_complete_latest_snapshot() {
         }
     }
     assert!(accepted > 0);
-    assert_eq!(owner.store.snapshot().unwrap().0, 1 + accepted);
+    assert_eq!(owner.store.snapshot().0, 1 + accepted);
     assert!((8501..=8504).contains(&owner.runtime.config().port));
     owner.stop().await;
     let exported = success(cli(&dir, &["--db", "shared.db", "config", "export"]));

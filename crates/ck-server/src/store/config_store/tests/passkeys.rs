@@ -201,7 +201,7 @@ fn configuration_revisions_exports_and_imports_leave_passkeys_out() {
     store.import_yaml("server: {port: 8350}\n", "test", "").unwrap();
     let before = store.load().unwrap();
     let export = |store: &ConfigStore| {
-        let (rev, resources) = store.snapshot().unwrap();
+        let (rev, resources) = store.snapshot();
         resources::export_json(rev, &resources, true).to_string()
     };
     let exported = export(&store);

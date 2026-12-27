@@ -273,7 +273,7 @@ fn storage_faults_do_not_publish_and_retained_configuration_retries_once() {
 fn readers_keep_complete_old_views_while_storage_is_blocked() {
     let f = Fixture::new();
     let held = f.rt.config();
-    let before = f.store.snapshot().unwrap();
+    let before = f.store.snapshot();
     let (entered, wait) = mpsc::channel();
     let (release, resume) = mpsc::channel();
     let barrier = installation::once(&f.checkpoint(), installation::Stage::BeforeReplace, move || {
@@ -288,7 +288,7 @@ fn readers_keep_complete_old_views_while_storage_is_blocked() {
     let rt = f.rt.clone();
     let (read, completed) = mpsc::channel();
     let reader = std::thread::spawn(move || {
-        read.send((store.snapshot().unwrap(), rt.config().routing.strategy.clone()))
+        read.send((store.snapshot(), rt.config().routing.strategy.clone()))
             .unwrap()
     });
     let observed = completed.recv_timeout(Duration::from_secs(2));

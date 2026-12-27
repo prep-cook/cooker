@@ -1,5 +1,6 @@
 use super::sqlite_state;
 use super::*;
+use crate::store::held_login::{LoginRejected, login_render_error};
 
 #[tokio::test]
 async fn pending_provider_writer_restores_bytes_on_error_and_respects_cancellation() {

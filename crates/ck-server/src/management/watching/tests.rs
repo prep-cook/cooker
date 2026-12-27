@@ -133,7 +133,7 @@ async fn database_watcher_keeps_owner_state_after_external_snapshot_replacement(
     .await
     .expect("nested database document was not loaded");
     let mut config_changes = state.rt.subscribe_config();
-    let head = state.config_store().snapshot().unwrap().0;
+    let head = state.config_store().snapshot().0;
 
     // Construct an independent artifact; replacing the published file is not
     // an online command and cannot import either changed or additional rows.
@@ -192,7 +192,7 @@ async fn database_watcher_keeps_owner_state_after_external_snapshot_replacement(
     );
     assert!(state.rt.store().get("unadmitted.json").is_none());
     assert_eq!(
-        state.config_store().snapshot().unwrap().0,
+        state.config_store().snapshot().0,
         head,
         "credentials do not create config revisions"
     );
@@ -315,7 +315,7 @@ async fn a_replaced_snapshot_does_not_publish_on_reload() {
         .await
         .unwrap();
     });
-    let (_, stored) = state.config_store().snapshot().unwrap();
+    let (_, stored) = state.config_store().snapshot();
     let (condition, revision) = (stored.iter().find(|r| r.id == "server"))
         .map_or(("if-none-match", "*".to_owned()), |r| {
             ("if-match", format!("\"{}\"", r.rev))

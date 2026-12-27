@@ -4,15 +4,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ck_config::Config;
+use ck_provider::candidate::credentials_changed;
 use ck_provider::credential::{Credential, MetadataPatch, Source};
 use ck_provider::exec::{ExecError, FailureScope};
 use ck_provider::executors::Readiness;
 use serde_json::{Map, Value};
 
-use super::{
-    CredentialStore, PatchError, QueuedRefresh, RefreshAdmission, RefreshFence, RefreshTrigger, Registered,
-    credentials_changed,
-};
+use super::{CredentialStore, PatchError, QueuedRefresh, RefreshAdmission, RefreshFence, RefreshTrigger, Registered};
 use crate::Runtime;
 
 mod codex_file;
@@ -346,22 +344,18 @@ impl Runtime {
     }
 }
 
+const STALE_RESERVATION: &str = "credential refresh reservation is stale or no longer eligible";
+
 /// The local refusal of a background job whose reservation no longer names the current
 /// enabled credential or the work it was queued for. Status 409 is internal only: no
 /// route serves preparation errors directly.
 fn stale_refresh_reservation() -> ExecError {
-    ExecError::local(
-        409,
-        FailureScope::Credential,
-        "credential refresh reservation is stale or no longer eligible",
-    )
+    ExecError::local(409, FailureScope::Credential, STALE_RESERVATION)
 }
 
 /// Whether `error` is the internal stale-reservation refusal, not an upstream 409.
 pub(crate) fn is_stale_refresh_reservation(error: &ExecError) -> bool {
-    !error.upstream
-        && error.status == 409
-        && error.body.as_ref() == b"credential refresh reservation is stale or no longer eligible"
+    !error.upstream && error.status == 409 && error.body.as_ref() == STALE_RESERVATION.as_bytes()
 }
 
 /// Whether `current` is still the exact registered identity `queued` reserved.
@@ -437,16 +431,16 @@ pub(crate) fn commit_refresh(
                 attempt = rebased;
                 revision = latest.revision;
                 if attempt.set.is_empty() && attempt.remove.is_empty() {
-                    // Nothing left to write, but the refresh happened (Go records
-                    // `LastRefreshedAt` whatever the merge changes), recorded while the
-                    // credential is still `latest` under the refresh's registration. An
-                    // edit since goes round again: its newer revision fails the writer's
-                    // check, as revisions are never reused, so the empty patch is never
-                    // written.
+                    // The edits since replaced all this refresh would write, so it is
+                    // discarded while the credential is still `latest`. No rotation is
+                    // recorded: none of its tokens were stored, and a mark would delay the
+                    // refresh after the next 401. An edit since goes round again: its newer
+                    // revision fails the writer's check, as revisions are never reused, so
+                    // the empty patch is never written.
                     let at = (revision, fence.registered.credential_version);
-                    match store.record_refresh(id, fence.registered.registration, Some(at)) {
+                    match store.check_refresh_fence(id, fence.registered.registration, at) {
                         Err(PatchError::Stale { .. }) => continue,
-                        recorded => return recorded.map(RefreshAdmission::Discarded),
+                        checked => return checked.map(RefreshAdmission::Discarded),
                     }
                 }
             }

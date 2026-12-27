@@ -92,8 +92,8 @@ fn complete_state_exports_without_any_previous_database_or_credential_cache() {
             "first revision",
         )
         .unwrap();
-    let first_rev = store.snapshot().unwrap().0;
-    let mut resources = store.snapshot().unwrap().1;
+    let first_rev = store.snapshot().0;
+    let mut resources = store.snapshot().1;
     for (index, resource) in resources.iter_mut().filter(|r| r.kind == Kind::Setting).enumerate() {
         resource.ord = index as i64 * 19 - 7;
         resource.description = format!("ordered setting {index}");
@@ -221,8 +221,8 @@ fn empty_and_initialized_memory_states_encode_without_a_disk_source() {
         store.backup(&output).unwrap();
         assert_standalone_private(&output);
         let recovered = crate::testing::existing_config_store(&output).unwrap();
-        assert_eq!(recovered.is_empty().unwrap(), !initialized);
-        assert_eq!(recovered.snapshot().unwrap(), store.snapshot().unwrap());
+        assert_eq!(recovered.is_empty(), !initialized);
+        assert_eq!(recovered.snapshot(), store.snapshot());
         assert_eq!(
             serde_json::to_value(recovered.revisions(500, None).unwrap()).unwrap(),
             serde_json::to_value(store.revisions(500, None).unwrap()).unwrap()
@@ -275,8 +275,8 @@ fn ordinary_publication_encodes_only_the_admitted_candidate() {
     std::fs::copy(&path, &copy).unwrap();
     let recovered = crate::testing::existing_config_store(&copy).unwrap();
     assert_eq!(recovered.load().unwrap().config.port, 8914);
-    assert!(recovered.snapshot().unwrap().1.iter().all(|r| r.id != "unadmitted"));
-    assert_eq!(recovered.snapshot().unwrap(), store.snapshot().unwrap());
+    assert!(recovered.snapshot().1.iter().all(|r| r.id != "unadmitted"));
+    assert_eq!(recovered.snapshot(), store.snapshot());
     drop((recovered, store));
     std::fs::remove_dir_all(root).unwrap();
 }

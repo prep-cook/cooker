@@ -1,6 +1,7 @@
 // The accepted `State` and its decoder are ck-utils' `config_db::state`.
 use super::*;
-use std::collections::BTreeMap;
+use crate::store::held_login::{HeldLogin, LoginRejected, oauth_provider_key};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, MutexGuard};
 
 /// A durable candidate retains its original configuration event even after the
@@ -32,6 +33,24 @@ impl Drop for Writer<'_> {
         let pins = std::mem::take(&mut *self.store.admission_pins.lock().unwrap_or_else(PoisonError::into_inner));
         drop(self.pending.take());
         drop(pins);
+    }
+}
+
+/// Adds to `blocked` the documents in `current` of `providers`, which [`oauth_provider_key`]
+/// named.
+fn fence_documents(blocked: &mut BTreeSet<String>, current: &State, providers: &[Option<String>]) {
+    for (name, document) in &current.documents {
+        if serde_json::from_slice::<serde_json::Value>(&document.bytes)
+            .ok()
+            .and_then(|raw| {
+                raw.get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .map(oauth_provider_key)
+            })
+            .is_some_and(|provider| providers.contains(&provider))
+        {
+            blocked.insert(name.clone());
+        }
     }
 }
 
@@ -83,25 +102,14 @@ impl ConfigStore {
             .insert(name, None);
     }
 
-    pub(crate) fn hold_login(&self, grant: crate::management::api::HeldLogin) {
+    pub(crate) fn hold_login(&self, grant: HeldLogin) {
         // Before the legacy renderer identifies its exact filename, withhold the
         // provider's existing sources. Failure to create a render workspace must
         // not permit dispatch of a token this returned login may have invalidated.
         let pending = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let current = pending.as_ref().map_or_else(|| self.current(), |p| p.state.clone());
         let mut blocked = self.held_login_sources.write().unwrap_or_else(PoisonError::into_inner);
-        for (name, document) in &current.documents {
-            if serde_json::from_slice::<serde_json::Value>(&document.bytes)
-                .ok()
-                .and_then(|raw| raw.get("type").and_then(serde_json::Value::as_str).map(str::to_owned))
-                .is_some_and(|provider| {
-                    crate::management::api::oauth_provider_key(&provider)
-                        == crate::management::api::oauth_provider_key(&grant.provider)
-                })
-            {
-                blocked.insert(name.clone());
-            }
-        }
+        fence_documents(&mut blocked, &current, &[oauth_provider_key(&grant.provider)]);
         drop(blocked);
         self.held_logins
             .lock()
@@ -129,25 +137,13 @@ impl ConfigStore {
         }
     }
 
-    fn withhold_logins<'a>(
-        &self,
-        current: &State,
-        grants: impl Iterator<Item = &'a crate::management::api::HeldLogin>,
-    ) {
+    fn withhold_logins<'a>(&self, current: &State, grants: impl Iterator<Item = &'a HeldLogin>) {
         let providers = grants
-            .map(|grant| crate::management::api::oauth_provider_key(&grant.provider))
+            .map(|grant| oauth_provider_key(&grant.provider))
             .collect::<Vec<_>>();
         let mut blocked = self.held_login_sources.write().unwrap_or_else(PoisonError::into_inner);
         blocked.clear();
-        for (name, document) in &current.documents {
-            if serde_json::from_slice::<serde_json::Value>(&document.bytes)
-                .ok()
-                .and_then(|raw| raw.get("type").and_then(serde_json::Value::as_str).map(str::to_owned))
-                .is_some_and(|provider| providers.contains(&crate::management::api::oauth_provider_key(&provider)))
-            {
-                blocked.insert(name.clone());
-            }
-        }
+        fence_documents(&mut blocked, current, &providers);
     }
 
     fn finish_logins(&self, pending: &mut Option<Pending>) -> anyhow::Result<()> {
@@ -160,7 +156,7 @@ impl ConfigStore {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| grant.finish(&current, pending)));
             match result {
                 Ok(Ok(())) => {}
-                Ok(Err(error)) if error.is::<crate::management::api::LoginRejected>() => {
+                Ok(Err(error)) if error.is::<LoginRejected>() => {
                     grant.reject(&current, self);
                 }
                 error => {

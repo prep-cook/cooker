@@ -51,11 +51,11 @@ fn a_removed_resource_kind_refuses_the_database_and_a_clean_one_reopens() {
     store
         .commit(&[put("provider", "main", provider("sk-kept"))], "t", "", false)
         .unwrap();
-    let (rev, rows) = store.snapshot().unwrap();
+    let (rev, rows) = store.snapshot();
     let before = resources::export_json(rev, &rows, false);
     drop(store);
     let reopened = crate::testing::config_store(&clean).unwrap();
-    let (reopened_rev, reopened_rows) = reopened.snapshot().unwrap();
+    let (reopened_rev, reopened_rows) = reopened.snapshot();
     assert_eq!(reopened_rev, rev);
     assert_eq!(resources::export_json(reopened_rev, &reopened_rows, false), before);
     assert!(reopened.revision(rev).unwrap().is_some());

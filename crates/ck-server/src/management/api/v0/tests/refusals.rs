@@ -43,13 +43,13 @@ fn server() -> Served {
 }
 
 fn global(server: &Served) -> Option<(header::HeaderName, String)> {
-    let (rev, _) = server.state.config.snapshot().unwrap();
+    let (rev, _) = server.state.config.snapshot();
     Some((header::IF_MATCH, format!("\"{rev}\"")))
 }
 
 /// Writes one resource whatever it holds now.
 async fn put(server: &Served, kind: &str, id: &str, spec: Value) -> (u16, Value) {
-    let (_, resources) = server.state.config.snapshot().unwrap();
+    let (_, resources) = server.state.config.snapshot();
     let rev = resources
         .iter()
         .find(|r| r.kind.name() == kind && r.id == id)
@@ -215,7 +215,7 @@ async fn a_client_key_is_refused_when_taken_or_unreadable() {
 #[tokio::test]
 async fn apply_commits_nothing_when_one_operation_adds_a_bad_value() {
     let server = server();
-    let before = server.state.config.snapshot().unwrap().0;
+    let before = server.state.config.snapshot().0;
     let apply = |second: Value| {
         let first = json!({"op": "put", "kind": "client-key", "id": "one", "spec": {"key": LONG}});
         json!({"ops": [first, second]}).to_string()
@@ -242,7 +242,7 @@ async fn apply_commits_nothing_when_one_operation_adds_a_bad_value() {
     )
     .await;
     assert_refused(answer, 409, "duplicate_key", "/key", LONG);
-    assert_eq!(server.state.config.snapshot().unwrap().0, before);
+    assert_eq!(server.state.config.snapshot().0, before);
 }
 
 #[tokio::test]

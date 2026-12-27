@@ -89,11 +89,6 @@ pub(crate) fn apply_signature_cache_config(config: &Config) {
     );
 }
 
-/// The cooldown persistence setting; all state goes through the configured backend.
-pub(crate) fn cooldown_dir(cfg: &Config) -> Option<std::path::PathBuf> {
-    cfg.routing().save_cooldown_status.then(|| cfg.auth_dir.clone())
-}
-
 /// What is logged for a configuration on construction and on every publish: the `routing`
 /// values that could not be read and the `providers` blocks' selector problems.
 pub(crate) fn warn_problems(config: &Config, credentials: &[Arc<ck_provider::credential::Credential>]) {
@@ -223,7 +218,6 @@ impl Runtime {
         }
         warn_problems(&config, &self.store.snapshot());
         apply_signature_cache_config(&config);
-        let dir = cooldown_dir(&config);
         let previous = self.config();
         let relay_changed = crate::aistudio_relay::relay_keys(&previous) != crate::aistudio_relay::relay_keys(&config);
         let rules = Arc::new(Rules::new(config.routing(), &config));
@@ -251,7 +245,7 @@ impl Runtime {
             crate::testing::installation_effects::Stage::RuntimeDerivedTail,
         )
         .expect("private derived-install fault");
-        self.store.configure_cooldown_store(dir);
+        self.store.set_save_cooldowns(config.routing().save_cooldown_status);
         if service {
             // Announced only by the owner's ordinary notification, after every
             // required adapter installed this commit.

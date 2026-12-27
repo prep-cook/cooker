@@ -53,7 +53,7 @@ pub struct ConfigStore {
     writer: Mutex<Option<state::Pending>>,
     // Owner-derived dispatch fence: a consumed grant requires these source bytes.
     grant_sources: RwLock<BTreeMap<String, Option<[u8; 32]>>>,
-    held_logins: Mutex<Vec<crate::management::api::HeldLogin>>,
+    held_logins: Mutex<Vec<crate::store::held_login::HeldLogin>>,
     held_login_sources: RwLock<std::collections::BTreeSet<String>>,
     rejected_login_sources: RwLock<BTreeMap<String, [u8; 32]>>,
     // Transient dispatch upgrades are released by Writer, after admission unlocks.
@@ -362,19 +362,19 @@ impl ConfigStore {
     }
 
     /// Whether nothing was ever stored: a first start imports `config.yaml` then.
-    pub fn is_empty(&self) -> anyhow::Result<bool> {
-        Ok(self.current().revisions.is_empty())
+    pub fn is_empty(&self) -> bool {
+        self.current().revisions.is_empty()
     }
 
     /// A coherent immutable accepted version, independent of storage availability.
-    pub fn snapshot(&self) -> anyhow::Result<(u64, Vec<Resource>)> {
+    pub fn snapshot(&self) -> (u64, Vec<Resource>) {
         let state = self.current();
-        Ok((state.rev(), state.resources.as_ref().clone()))
+        (state.rev(), state.resources.as_ref().clone())
     }
 
     /// The config the stored resources compile to.
     pub fn load(&self) -> Result<Loaded, Fault> {
-        let (rev, resources) = self.snapshot().map_err(|e| Fault::new(None, e.to_string()))?;
+        let (rev, resources) = self.snapshot();
         let (config, text) = resources::config(&resources).map_err(|f| culprit(&resources, &resources, f))?;
         Ok(Loaded {
             rev,
@@ -394,8 +394,8 @@ fn fault_422(f: Fault) -> CommitError {
     }
 }
 
-/// A document-wide fault, tied to the first changed resource that fails on its own.
-fn culprit(current: &[Resource], next: &[Resource], fault: Fault) -> Fault {
+/// Attribute a document-wide fault only if a changed resource fails for the same reason.
+fn culprit(current: &[Resource], next: &[Resource], mut fault: Fault) -> Fault {
     if fault.resource.is_some() {
         return fault;
     }
@@ -403,9 +403,11 @@ fn culprit(current: &[Resource], next: &[Resource], fault: Fault) -> Fault {
         .iter()
         .filter(|r| !current.iter().any(|c| c == *r) || current.len() == next.len() && current == next);
     for r in changed {
-        if let Err(mut alone) = resources::config(std::slice::from_ref(r)) {
-            alone.resource = Some(r.key());
-            return alone;
+        if resources::config(std::slice::from_ref(r))
+            .is_err_and(|alone| alone.message == fault.message && alone.code == fault.code)
+        {
+            fault.resource = Some(r.key());
+            break;
         }
     }
     fault
