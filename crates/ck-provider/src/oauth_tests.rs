@@ -435,6 +435,20 @@ async fn code_exchange_login_layout_and_atomic_permissions() {
     assert!(canonical_pool(patch.set.get("claude_device_ids")));
 }
 
+#[tokio::test]
+async fn an_oversized_token_answer_is_cut() {
+    let padding = "a".repeat(16 << 20);
+    let answer = format!(r#"{{"access_token":"a","expires_in":1,"padding":"{padding}"}}"#);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = axum::Router::new().fallback(move || std::future::ready(answer.clone()));
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = wreq::Client::builder().no_proxy().build().unwrap();
+    let oauth = OAuth::with_endpoints(client, &base, &base, &base);
+    let error = oauth.exchange("code", "state", "verifier").await.unwrap_err();
+    assert_eq!(error.body, "invalid Claude OAuth response");
+}
+
 #[test]
 fn pkce_and_authorize_url() {
     let (verifier, challenge) = pkce().unwrap();

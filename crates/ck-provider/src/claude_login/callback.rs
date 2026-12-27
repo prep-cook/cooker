@@ -2,32 +2,16 @@
 
 use super::*;
 
-/// Go's `OAuthServer` mux. One request per connection (`Connection: close`).
-pub(super) async fn serve(listener: tokio::net::TcpListener, results: mpsc::Sender<Callback>) {
-    loop {
-        let Ok((socket, _)) = listener.accept().await else {
-            continue;
-        };
-        let results = results.clone();
-        tokio::spawn(async move {
-            let _ = tokio::time::timeout(Duration::from_secs(10), respond(socket, results)).await;
-        });
-    }
+/// Go's `OAuthServer` mux. One request per connection (`Connection: close`). Only a
+/// callback that carries this login's `state` reaches `results`.
+pub(super) async fn serve(listener: tokio::net::TcpListener, state: String, results: mpsc::Sender<Callback>) {
+    crate::sign_in::serve(listener, move |head| respond(head, &state, &results)).await;
 }
 
-async fn respond(mut socket: tokio::net::TcpStream, results: mpsc::Sender<Callback>) -> std::io::Result<()> {
-    let mut head = Vec::new();
-    let mut byte = [0];
-    while head.len() < 8192 && !head.ends_with(b"\r\n\r\n") {
-        if socket.read(&mut byte).await? == 0 {
-            return Ok(());
-        }
-        head.push(byte[0]);
-    }
-    let line = String::from_utf8_lossy(&head);
-    let mut parts = line.lines().next().unwrap_or_default().split_whitespace();
-    let (method, target) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
-    let (status, content_type, extra, body) = route(method, target, &results);
+fn respond(head: &[u8], state: &str, results: &mpsc::Sender<Callback>) -> String {
+    let line = String::from_utf8_lossy(head);
+    let (method, target) = crate::sign_in::request_line(&line);
+    let (status, content_type, extra, body) = route(method, target, state, results);
     let reason = match status {
         200 => "OK",
         302 => "Found",
@@ -40,12 +24,16 @@ async fn respond(mut socket: tokio::net::TcpStream, results: mpsc::Sender<Callba
         body.len()
     );
     response.push_str(&body);
-    socket.write_all(response.as_bytes()).await?;
-    socket.shutdown().await
+    response
 }
 
 /// Status, Content-Type, extra header lines and body, as Go's handlers write them.
-fn route(method: &str, target: &str, results: &mpsc::Sender<Callback>) -> (u16, &'static str, String, String) {
+fn route(
+    method: &str,
+    target: &str,
+    expected: &str,
+    results: &mpsc::Sender<Callback>,
+) -> (u16, &'static str, String, String) {
     const TEXT: &str = "text/plain; charset=utf-8";
     const HTML: &str = "text/html; charset=utf-8";
     let nosniff = || "X-Content-Type-Options: nosniff\r\n".to_owned();
@@ -56,14 +44,18 @@ fn route(method: &str, target: &str, results: &mpsc::Sender<Callback>) -> (u16, 
             .and_then(|u| u.query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.into_owned()))
             .unwrap_or_default()
     };
-    // sendResult: the first result wins; later ones are dropped.
-    let send = |callback: Callback| {
-        let _ = results.try_send(callback);
-    };
     match path {
         "/callback" if method != "GET" => (405, TEXT, nosniff(), "Method not allowed\n".into()),
         "/callback" => {
             let (code, state, error) = (get("code"), get("state"), get("error"));
+            // A request without this login's state gets its page and changes nothing.
+            let ours = state == expected;
+            // sendResult: the first result wins; later ones are dropped.
+            let send = |callback: Callback| {
+                if ours {
+                    let _ = results.try_send(callback);
+                }
+            };
             if !error.is_empty() {
                 let body = format!("OAuth error: {error}\n");
                 send(Callback {
@@ -78,11 +70,9 @@ fn route(method: &str, target: &str, results: &mpsc::Sender<Callback>) -> (u16, 
                 });
                 (400, TEXT, nosniff(), "No authorization code received\n".into())
             } else if state.is_empty() {
-                send(Callback {
-                    error: "no_state".into(),
-                    ..Default::default()
-                });
                 (400, TEXT, nosniff(), "No state parameter received\n".into())
+            } else if !ours {
+                (400, TEXT, nosniff(), "State mismatch\n".into())
             } else {
                 send(Callback {
                     code,
@@ -97,34 +87,8 @@ fn route(method: &str, target: &str, results: &mpsc::Sender<Callback>) -> (u16, 
                 (302, HTML, "Location: /success\r\n".into(), body)
             }
         }
-        "/success" => {
-            let setup = get("setup_required") == "true";
-            let mut platform = get("platform_url");
-            if platform.is_empty() {
-                platform = "https://console.anthropic.com/".into();
-            }
-            (200, HTML, String::new(), success_html(setup, &platform))
-        }
+        // The page is fixed: any page can send a browser here, so no query value reaches it.
+        "/success" => (200, HTML, String::new(), SUCCESS_HTML.into()),
         _ => (404, TEXT, nosniff(), "404 page not found\n".into()),
     }
-}
-
-/// `generateSuccessHTML`. The platform URL is HTML-escaped: Go inserts the query value
-/// verbatim, which lets any local page inject markup into this origin. Ordinary URLs
-/// render identically.
-pub(super) fn success_html(setup_required: bool, platform_url: &str) -> String {
-    let escaped = platform_url
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&#34;")
-        .replace('\'', "&#39;");
-    let notice = if setup_required {
-        SETUP_NOTICE_HTML.replace("{{PLATFORM_URL}}", &escaped)
-    } else {
-        String::new()
-    };
-    SUCCESS_HTML
-        .replace("{{PLATFORM_URL}}", &escaped)
-        .replacen("{{SETUP_NOTICE}}", &notice, 1)
 }

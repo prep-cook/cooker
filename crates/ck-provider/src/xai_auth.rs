@@ -434,6 +434,12 @@ impl XaiAuth {
         if code.verification_uri.trim().is_empty() && code.verification_uri_complete.trim().is_empty() {
             return Err(fail("xai device code: response missing verification URI".into()));
         }
+        if !crate::sign_in::safe_to_show(
+            [&code.verification_uri, &code.verification_uri_complete],
+            &code.user_code,
+        ) {
+            return Err(fail(format!("xai device code: {}", crate::sign_in::UNSAFE_ANSWER)));
+        }
         Ok(code)
     }
 

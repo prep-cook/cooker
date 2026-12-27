@@ -31,7 +31,6 @@ fn crates/ck-provider/src/codex_live_tests.rs::shaping_matches_go 181
 fn crates/ck-provider/src/codex_quota.rs::event_headers 81
 fn crates/ck-provider/src/codex_siwc.rs::CodexOAuth::siwc_token_request 82
 fn crates/ck-provider/src/codex_siwc_bind.rs::bind_with 103
-fn crates/ck-provider/src/codex_siwc_bind_tests.rs::bind_saves_the_issued_client_tokens 83
 fn crates/ck-provider/src/codex_siwc_bind_tests.rs::siwc_bind_matches_go 103
 fn crates/ck-provider/src/codex_siwc_tests.rs::exchange_sends_the_issued_client_and_validates_the_grant 93
 fn crates/ck-provider/src/codex_sse_tests.rs::assembles_event_data 95

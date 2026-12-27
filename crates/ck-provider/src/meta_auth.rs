@@ -349,6 +349,12 @@ impl MetaAuth {
         if code.device_code.trim().is_empty() || code.user_code.trim().is_empty() {
             return Err("meta device flow: response missing required device_code or user_code".into());
         }
+        if !crate::sign_in::safe_to_show(
+            [&code.verification_uri, &code.verification_uri_complete],
+            &code.user_code,
+        ) {
+            return Err(format!("meta device flow: {}", crate::sign_in::UNSAFE_ANSWER));
+        }
         Ok(code)
     }
 

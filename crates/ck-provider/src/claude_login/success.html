@@ -64,30 +64,6 @@
             font-size: 1rem;
             line-height: 1.5;
         }
-        .setup-notice {
-            background: #fef3c7;
-            border: 1px solid #f59e0b;
-            border-radius: 6px;
-            padding: 1rem;
-            margin: 1rem 0;
-        }
-        .setup-notice h3 {
-            color: #92400e;
-            margin: 0 0 0.5rem 0;
-            font-size: 1rem;
-        }
-        .setup-notice p {
-            color: #92400e;
-            margin: 0;
-            font-size: 0.875rem;
-        }
-        .setup-notice a {
-            color: #1d4ed8;
-            text-decoration: none;
-        }
-        .setup-notice a:hover {
-            text-decoration: underline;
-        }
         .actions {
             display: flex;
             gap: 1rem;
@@ -151,13 +127,11 @@
         <h1>Authentication Successful!</h1>
         <p class="subtitle">You have successfully authenticated with Claude. You can now close this window and return to your terminal to continue.</p>
         
-        {{SETUP_NOTICE}}
-        
         <div class="actions">
             <button class="button button-primary" onclick="window.close()">
                 <span>Close Window</span>
             </button>
-            <a href="{{PLATFORM_URL}}" target="_blank" class="button button-secondary">
+            <a href="https://console.anthropic.com/" target="_blank" class="button button-secondary">
                 <span>Open Platform</span>
                 <span>↗</span>
             </a>

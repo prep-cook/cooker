@@ -334,14 +334,21 @@ impl DeviceFlow {
         }
         let wire: DeviceCodeWire =
             serde_json::from_slice(&body).map_err(|_| auth_error(502, "kimi: failed to parse device code response"))?;
-        Ok(DeviceCode {
+        let code = DeviceCode {
             device_code: wire.device_code.unwrap_or_default(),
             user_code: wire.user_code.unwrap_or_default(),
             verification_uri: wire.verification_uri.unwrap_or_default(),
             verification_uri_complete: wire.verification_uri_complete.unwrap_or_default(),
             expires_in: wire.expires_in.unwrap_or_default(),
             interval: wire.interval.unwrap_or_default(),
-        })
+        };
+        if !crate::sign_in::safe_to_show(
+            [&code.verification_uri, &code.verification_uri_complete],
+            &code.user_code,
+        ) {
+            return Err(auth_error(502, format!("kimi: {}", crate::sign_in::UNSAFE_ANSWER)));
+        }
+        Ok(code)
     }
 
     /// One poll. `Ok(None)` means keep polling (authorization_pending / slow_down).

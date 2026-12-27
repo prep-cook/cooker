@@ -355,6 +355,46 @@ fn auth_url_matches_go() {
     }
     assert_eq!(credential_file_name(" a@b.c "), "antigravity-a@b.c.json");
     assert_eq!(credential_file_name(""), "antigravity.json");
+    assert_eq!(credential_file_name("x/..\\../n@h"), "antigravity-x_.._.._n@h.json");
+}
+
+/// Only a callback with the login's state reaches it; the others get the error page.
+#[tokio::test]
+async fn callback_listener_waits_for_the_logins_state() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/oauth-callback", listener.local_addr().unwrap());
+    let (tx, mut callbacks) = tokio::sync::mpsc::channel(1);
+    let server = tokio::spawn(login::serve_callbacks(listener, "right".into(), tx));
+    let client = wreq::Client::builder().no_proxy().build().unwrap();
+    for query in ["error=x", "error=x&state=wrong", "code=c&state=wrong", "code=c"] {
+        let answer = client.get(format!("{base}?{query}")).send().await.unwrap();
+        assert!(answer.text().await.unwrap().contains("Login failed"), "{query}");
+    }
+    assert!(callbacks.try_recv().is_err());
+    let request = client.get(format!("{base}?error=denied&state=right"));
+    request.send().await.unwrap();
+    assert_eq!(callbacks.recv().await.unwrap().error, "denied");
+    server.abort();
+}
+
+/// A sign-in answer is read up to the error-body limit, so no answer fills the memory.
+#[tokio::test]
+async fn an_oversized_token_answer_is_cut() {
+    let padding = "x".repeat(proxy::MAX_ERROR_BODY);
+    let reply = format!(r#"{{"access_token":"a","padding":"{padding}"}}"#);
+    let mock = Mock::start(vec![(200, reply)]).await;
+    let oauth = OAuth::new(mock.clients().get(&Proxy::Direct));
+    let error = oauth
+        .exchange_code("4/fake-code", "http://localhost:51121/oauth-callback")
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .starts_with("antigravity token exchange: decode response:"),
+        "{}",
+        error.message
+    );
 }
 
 #[test]

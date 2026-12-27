@@ -34,6 +34,7 @@ pub mod redact;
 pub mod registry;
 pub mod schema;
 pub mod session;
+mod sign_in;
 pub mod signature;
 pub mod system_one;
 pub mod thinking;

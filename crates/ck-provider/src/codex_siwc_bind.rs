@@ -445,11 +445,11 @@ pub async fn bind_with(
                 String::from_utf8_lossy(&e.body)
             ))
         })?;
-    // Go's callback server runs until the command returns, so the browser's redirect
-    // to /success is answered; the first callback wins.
+    // Runs until the command returns, so the browser's redirect to /success is answered.
     let (results, mut callbacks) = tokio::sync::mpsc::channel(1);
+    let expected = state.clone();
     let server = tokio::spawn(async move {
-        while let Ok(callback) = crate::codex_oauth::callback(&listener).await {
+        while let Ok(callback) = crate::codex_oauth::callback(&listener, &expected).await {
             let _ = results.try_send(callback);
         }
     });

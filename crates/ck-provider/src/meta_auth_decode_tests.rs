@@ -153,7 +153,9 @@ fn syntax_errors_quote_every_byte_like_go() {
 async fn poll_errors_use_go_partial_decoding_and_key_folding() {
     // `{"error":5,"ERROR":"access_denied"}`: Go records the type error, keeps decoding,
     // and the folded key still denies access.
-    let device = json!({"status":200,"body":r#"{"DEVICE_CODE":"d","User_Code":"u","interval":1}"#});
+    let answer = r#"{"DEVICE_CODE":"d","User_Code":"u","interval":1,
+        "verification_uri":"https://a.example.invalid"}"#;
+    let device = json!({"status":200,"body":answer});
     let mock = Mock::start(&json!([device, {"status":400,"body":r#"{"error":5,"ERROR":"access_denied"}"#}])).await;
     let auth = login_auth(&mock.url);
     let code = auth.start_device_flow().await.unwrap();

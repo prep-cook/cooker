@@ -5,6 +5,10 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "support/sign_in_state.rs"]
+mod sign_in_state;
+use sign_in_state::sign_in_state;
+
 const LIMIT: Duration = Duration::from_secs(60);
 
 /// What the command prints until the callback refuses the sign-in.
@@ -29,6 +33,7 @@ fn output(browser_flags: &[&str]) -> (u16, String) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let (state, printed) = sign_in_state(&mut child);
     let deadline = Instant::now() + LIMIT;
     let mut callback = loop {
         match TcpStream::connect(("127.0.0.1", port)) {
@@ -42,9 +47,8 @@ fn output(browser_flags: &[&str]) -> (u16, String) {
             }
         }
     };
-    callback
-        .write_all(b"GET /auth/callback?error=access_denied&state=x HTTP/1.1\r\nHost: localhost\r\n\r\n")
-        .unwrap();
+    let request = format!("GET /auth/callback?error=access_denied&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    callback.write_all(request.as_bytes()).unwrap();
     callback.set_read_timeout(Some(LIMIT)).unwrap();
     let _ = callback.read_to_end(&mut Vec::new());
     while child.try_wait().unwrap().is_none() {
@@ -55,7 +59,7 @@ fn output(browser_flags: &[&str]) -> (u16, String) {
         std::thread::sleep(Duration::from_millis(20));
     }
     let output = child.wait_with_output().unwrap();
-    (port, String::from_utf8_lossy(&output.stdout).into_owned())
+    (port, printed + &String::from_utf8_lossy(&output.stdout))
 }
 
 #[test]

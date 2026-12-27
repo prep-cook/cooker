@@ -89,7 +89,7 @@ pub async fn login(
         }
     };
     let callback = tokio::select! {
-        result = tokio::time::timeout(Duration::from_secs(300), callback(&listener)) => {
+        result = tokio::time::timeout(Duration::from_secs(300), callback(&listener, &state)) => {
             result.map_err(|_| oauth_error(408, "timeout waiting for OAuth callback"))?
         }
         result = manual => result,
@@ -243,25 +243,20 @@ pub(super) fn parse_manual_callback(input: &str) -> Result<Callback, ExecError> 
 const SUCCESS_HTML: &str = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><title>Authentication Successful - Codex</title></head><body><h1>Authentication successful</h1><p>You can close this window and return to the terminal.</p></body></html>";
 
 /// The local callback listener (`/auth/callback`, `/success`). One request per
-/// connection; anything else gets 404.
+/// connection; anything else gets 404. Only a callback that carries `state` returns.
 // ponytail: bounded HTTP/1 parser, not a general server; Go's styled success page with the
 // platform setup notice is reduced to a short page.
-pub(crate) async fn callback(listener: &tokio::net::TcpListener) -> Result<Callback, ExecError> {
+pub(crate) async fn callback(listener: &tokio::net::TcpListener, state: &str) -> Result<Callback, ExecError> {
     loop {
         let (mut socket, _) = listener
             .accept()
             .await
             .map_err(|_| oauth_error(500, "callback listener failed"))?;
         let handled = tokio::time::timeout(Duration::from_secs(10), async {
-            let mut head = Vec::new();
-            let mut byte = [0u8];
-            while head.len() < 8192 && !head.ends_with(b"\r\n\r\n") {
-                if socket.read(&mut byte).await? == 0 {
-                    break;
-                }
-                head.push(byte[0]);
-            }
-            let (response, result) = route_callback(&head);
+            let Some(head) = crate::sign_in::read_head(&mut socket).await? else {
+                return Ok(None);
+            };
+            let (response, result) = route_callback(&head, state);
             socket.write_all(response.as_bytes()).await?;
             Ok::<_, std::io::Error>(result)
         })
@@ -279,10 +274,9 @@ fn http_response(status: &str, content_type: &str, extra: &str, body: &str) -> S
     )
 }
 
-pub(super) fn route_callback(head: &[u8]) -> (String, Option<Callback>) {
+pub(super) fn route_callback(head: &[u8], state: &str) -> (String, Option<Callback>) {
     let text = String::from_utf8_lossy(head);
-    let mut line = text.lines().next().unwrap_or_default().split_whitespace();
-    let (method, target) = (line.next().unwrap_or_default(), line.next().unwrap_or_default());
+    let (method, target) = crate::sign_in::request_line(&text);
     let Ok(url) = Url::parse(&format!("http://localhost{target}")) else {
         return (http_response("400 Bad Request", "text/plain", "", "bad request"), None);
     };
@@ -307,21 +301,20 @@ pub(super) fn route_callback(head: &[u8]) -> (String, Option<Callback>) {
                     .map(|(_, v)| v.into_owned())
                     .unwrap_or_default()
             };
+            // A request without this login's state gets its page and returns nothing.
+            let ours = get("state") == state;
+            let page = |message: &str| {
+                let body = format!("{message}\n");
+                http_response("400 Bad Request", "text/plain; charset=utf-8", "", &body)
+            };
             let bad = |message: &str, error: &str| {
-                (
-                    http_response(
-                        "400 Bad Request",
-                        "text/plain; charset=utf-8",
-                        "",
-                        &format!("{message}\n"),
-                    ),
-                    Some(Callback {
-                        code: String::new(),
-                        state: String::new(),
-                        error: Some(error.to_owned()),
-                        client_id: String::new(),
-                    }),
-                )
+                let result = ours.then(|| Callback {
+                    code: String::new(),
+                    state: String::new(),
+                    error: Some(error.to_owned()),
+                    client_id: String::new(),
+                });
+                (page(message), result)
             };
             let error = get("error");
             if !error.is_empty() {
@@ -331,7 +324,10 @@ pub(super) fn route_callback(head: &[u8]) -> (String, Option<Callback>) {
                 return bad("No authorization code received", "no_code");
             }
             if get("state").is_empty() {
-                return bad("No state parameter received", "no_state");
+                return (page("No state parameter received"), None);
+            }
+            if !ours {
+                return (page("State mismatch"), None);
             }
             (
                 http_response("302 Found", "text/html; charset=utf-8", "Location: /success\r\n", ""),
