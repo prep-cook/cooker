@@ -3,9 +3,11 @@
 use super::{is, request_schema::system, string};
 use crate::codec::{
     Error, Result,
+    chat::request::strings::{Entry, Strings},
     client_tools::{ClientTools, from_responses, kind_is, opaque_item, text},
     document::{Document, Value},
     encode::{self, Encoder},
+    table::Table,
 };
 use crate::signature::{BlockKind, MAX_GEMINI_THOUGHT_SIGNATURE_LEN, is_recognized_gemini_signature};
 
@@ -402,16 +404,32 @@ fn choice(doc: &Document, foreign: bool, client: &ClientTools) -> Result<()> {
     if !foreign {
         return Ok(());
     }
-    for tool in forced {
-        if !declared(doc, tool, client)? {
-            return Err(Error::Unsupported);
+    doc.with_table(|table| {
+        let functions = function_names(doc, table)?;
+        for tool in forced {
+            if !declared(doc, tool, client, &functions)? {
+                return Err(Error::Unsupported);
+            }
+        }
+        Ok(())
+    })
+}
+/// The names of the declared functions.
+fn function_names<'t>(doc: &Document, table: &'t mut Table<Entry>) -> Result<Strings<'t>> {
+    let mut names = Strings::new(table);
+    if let Some(tools) = doc.member(doc.root(), "tools")? {
+        for tool in doc.children(tools)? {
+            if let Some(function) = doc.member(tool, "function")? {
+                names.push(doc, doc.required(function, "name")?, 0, tool)?;
+            }
         }
     }
-    Ok(())
+    names.sort();
+    Ok(names)
 }
 /// Whether the tool that `choice` names is sent. A hosted or MCP tool may carry the name of a
 /// function that is declared beside it.
-fn declared(doc: &Document, choice: usize, client: &ClientTools) -> Result<bool> {
+fn declared(doc: &Document, choice: usize, client: &ClientTools, functions: &Strings<'_>) -> Result<bool> {
     let custom = is(doc, choice, "type", "custom")?;
     if !custom && !is(doc, choice, "type", "function")? {
         return Ok(false);
@@ -426,15 +444,7 @@ fn declared(doc: &Document, choice: usize, client: &ClientTools) -> Result<bool>
             .declared(&namespace, &text(doc, name)?)
             .is_some_and(|tool| tool.custom == custom));
     }
-    let mut declared = false;
-    if !custom && let Some(tools) = doc.member(doc.root(), "tools")? {
-        for tool in doc.children(tools)? {
-            if let Some(function) = doc.member(tool, "function")? {
-                declared |= doc.equal_strings(doc.required(function, "name")?, name)?;
-            }
-        }
-    }
-    Ok(declared)
+    Ok(!custom && functions.find(doc, name, 0, usize::MAX)?.next().transpose()?.is_some())
 }
 fn declares_functions(doc: &Document, client: &ClientTools) -> Result<bool> {
     if !client.is_empty() {

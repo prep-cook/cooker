@@ -1,11 +1,12 @@
 //! Responses tools that do not have a native Messages declaration.
 use super::is;
-use crate::codec::client_tools::{ClientTools, from_responses, kind_is, opaque_item, text};
+use crate::codec::client_tools::{ClientTool, ClientTools, from_responses, kind_is, opaque_item, text};
 use crate::codec::{
     Error, Result,
     document::{Document, Value},
     encode::Encoder,
 };
+use std::collections::{HashMap, HashSet};
 
 /// Leave ordinary declarations on the original encoder, including their field order.
 pub(crate) fn client_tools(doc: &Document) -> Result<ClientTools> {
@@ -30,7 +31,10 @@ pub(crate) fn client_tools(doc: &Document) -> Result<ClientTools> {
     Ok(ClientTools::default())
 }
 
-fn chosen<'a>(doc: &Document, choice: usize, tools: &'a ClientTools) -> Result<Option<&'a str>> {
+/// The declared tools by namespace and name.
+type Declared<'a> = HashMap<(&'a str, &'a str), &'a ClientTool>;
+
+fn chosen<'a>(doc: &Document, choice: usize, tools: &Declared<'a>) -> Result<Option<&'a str>> {
     let custom = kind_is(doc, choice, "custom")?;
     if !custom && !kind_is(doc, choice, "function")? {
         return Ok(None);
@@ -43,7 +47,8 @@ fn chosen<'a>(doc: &Document, choice: usize, tools: &'a ClientTools) -> Result<O
         .transpose()?
         .unwrap_or_default();
     let tool = tools
-        .declared(&namespace, &name)
+        .get(&(namespace.as_str(), name.as_str()))
+        .copied()
         .filter(|t| t.custom == custom)
         .ok_or(Error::Schema)?;
     Ok(Some(&tool.wire))
@@ -52,8 +57,12 @@ fn chosen<'a>(doc: &Document, choice: usize, tools: &'a ClientTools) -> Result<O
 /// Messages has no allow-list. Offer just those declarations, with `any` for a required
 /// choice among several. A direct choice, unlike a list, keeps all declarations visible.
 pub(super) fn choice<'a>(doc: &Document, node: usize, tools: &'a ClientTools) -> Result<(&'static str, Vec<&'a str>)> {
+    let declared: Declared<'a> = tools
+        .iter()
+        .map(|tool| ((&*tool.namespace, &*tool.name), tool))
+        .collect();
     if !kind_is(doc, node, "allowed_tools")? {
-        return Ok(("tool", vec![chosen(doc, node, tools)?.ok_or(Error::Unsupported)?]));
+        return Ok(("tool", vec![chosen(doc, node, &declared)?.ok_or(Error::Unsupported)?]));
     }
     let list = doc.required(node, "tools")?;
     if !matches!(doc.node(list)?.value, Value::Array) {
@@ -61,7 +70,7 @@ pub(super) fn choice<'a>(doc: &Document, node: usize, tools: &'a ClientTools) ->
     }
     let mut names = Vec::new();
     for tool in doc.children(list)? {
-        names.extend(chosen(doc, tool, tools)?);
+        names.extend(chosen(doc, tool, &declared)?);
     }
     if is(doc, node, "mode", "auto")? {
         return Ok(("auto", names));
@@ -73,15 +82,16 @@ pub(super) fn choice<'a>(doc: &Document, node: usize, tools: &'a ClientTools) ->
 }
 
 pub(super) fn write(doc: &Document, tools: &ClientTools, e: &mut Encoder<'_, '_>) -> Result<bool> {
-    let allowed = match doc.member(doc.root(), "tool_choice")? {
-        Some(node) if kind_is(doc, node, "allowed_tools")? => Some(choice(doc, node, tools)?.1),
+    // A set: the list and the declarations are both as long as the client likes.
+    let allowed: Option<HashSet<&str>> = match doc.member(doc.root(), "tool_choice")? {
+        Some(node) if kind_is(doc, node, "allowed_tools")? => Some(choice(doc, node, tools)?.1.into_iter().collect()),
         _ => None,
     };
     let mut first = true;
     for tool in tools.iter() {
         if allowed
             .as_ref()
-            .is_some_and(|names| !names.contains(&tool.wire.as_str()))
+            .is_some_and(|names| !names.contains(tool.wire.as_str()))
         {
             continue;
         }

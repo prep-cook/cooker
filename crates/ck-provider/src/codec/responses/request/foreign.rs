@@ -3,8 +3,10 @@
 use super::super::is;
 use crate::codec::{
     Error, Result,
+    chat::request::strings::{Entry, Strings},
     document::{Document, Value},
     encode::Encoder,
+    table::Table,
 };
 
 /// Whether another protocol's ingress read the request.
@@ -179,69 +181,99 @@ fn tools(doc: &Document) -> Result<Option<usize>> {
     Ok(tools.filter(|&tools| matches!(doc.node(tools).map(|n| n.value), Ok(Value::Array))))
 }
 
+/// The tool types a choice names. A declared name is indexed under its type's place here, and
+/// web search, which a function choice may force by its declared name, under [`WEB_SEARCH`].
+const CARRIERS: [&str; 2] = ["function", "custom"];
+const WEB_SEARCH: usize = CARRIERS.len();
+
 /// Refuses a tool choice that forces a hosted tool that is left out, or an undeclared one.
 pub(super) fn check_choice(doc: &Document) -> Result<()> {
-    if let Some((mode, names)) = calling_mode(doc)? {
-        if mode == "required" && !callable(doc)? {
+    let calling = calling_mode(doc)?;
+    if matches!(calling, Some(("required", _))) && !callable(doc)? {
+        return Err(Error::Unsupported);
+    }
+    let allowed = calling.and_then(|(_, allowed)| allowed);
+    let mut choice = doc.member(doc.root(), "tool_choice")?;
+    if let Some(node) = choice
+        && !matches!(doc.node(node)?.value, Value::Object)
+    {
+        if !matches!(doc.node(node)?.value, Value::Null) && doc.string_is(node, "required")? && !callable(doc)? {
             return Err(Error::Unsupported);
         }
-        for name in names
-            .map(|names| doc.children(names))
-            .transpose()?
-            .into_iter()
-            .flatten()
-        {
-            if !declares(doc, "function", name)? {
-                return Err(Error::Unsupported);
+        choice = None;
+    }
+    // Most requests name no tool, and the index reads every declaration.
+    if allowed.is_none() && choice.is_none() {
+        return Ok(());
+    }
+    doc.with_table(|table| check_names(doc, &declarations(doc, table)?, allowed, choice))
+}
+
+/// The names a choice may give.
+fn declarations<'t>(doc: &Document, table: &'t mut Table<Entry>) -> Result<Strings<'t>> {
+    let mut names = Strings::new(table);
+    for tool in tools(doc)?.map(|t| doc.children(t)).transpose()?.into_iter().flatten() {
+        for (group, carrier) in CARRIERS.into_iter().enumerate() {
+            if is(doc, tool, "type", carrier)?
+                && let Some(holder) = doc.member(tool, carrier)?
+                && let Some(name) = doc.member(holder, "name")?
+            {
+                names.push(doc, name, group, tool)?;
             }
         }
+        if let Some(declaration) = web_search(doc, tool)?
+            && let Some(name) = doc.member(declaration, "name")?
+        {
+            names.push(doc, name, WEB_SEARCH, tool)?;
+        }
     }
-    let Some(choice) = doc.member(doc.root(), "tool_choice")? else {
+    names.sort();
+    Ok(names)
+}
+
+/// Checks the names a calling mode allows and those of an object `choice`.
+fn check_names(doc: &Document, names: &Strings<'_>, allowed: Option<usize>, choice: Option<usize>) -> Result<()> {
+    for name in allowed.map(|n| doc.children(n)).transpose()?.into_iter().flatten() {
+        // Calling mode names are functions.
+        if !declares(doc, names, 0, name)? {
+            return Err(Error::Unsupported);
+        }
+    }
+    let Some(choice) = choice else {
         return Ok(());
     };
-    if !matches!(doc.node(choice)?.value, Value::Object) {
-        let forced = !matches!(doc.node(choice)?.value, Value::Null) && doc.string_is(choice, "required")?;
-        return if forced && !callable(doc)? {
-            Err(Error::Unsupported)
-        } else {
-            Ok(())
-        };
-    }
     if let Some(allowed) = doc.member(choice, "allowed_tools")? {
         for tool in doc.children(doc.required(allowed, "tools")?)? {
-            declared(doc, tool)?;
+            declared(doc, names, tool)?;
         }
         return Ok(());
     }
-    declared(doc, choice)
+    declared(doc, names, choice)
 }
 
 /// Checks that `choice` names a declared function or custom tool.
-fn declared(doc: &Document, choice: usize) -> Result<()> {
-    for carrier in ["function", "custom"] {
+fn declared(doc: &Document, names: &Strings<'_>, choice: usize) -> Result<()> {
+    for (group, carrier) in CARRIERS.into_iter().enumerate() {
         let (true, Some(chosen)) = (is(doc, choice, "type", carrier)?, doc.member(choice, carrier)?) else {
             continue;
         };
-        if declares(doc, carrier, doc.required(chosen, "name")?)? {
+        if declares(doc, names, group, doc.required(chosen, "name")?)? {
             return Ok(());
         }
     }
-    if forces_web_search(doc, choice)? {
+    // [`forces_web_search`], against the index.
+    if is(doc, choice, "type", "function")?
+        && let Some(chosen) = doc.member(choice, "function")?
+        && declares(doc, names, WEB_SEARCH, doc.required(chosen, "name")?)?
+    {
         return Ok(());
     }
     Err(Error::Unsupported)
 }
 
-/// Whether a declared `carrier` tool has the name `name`.
-fn declares(doc: &Document, carrier: &str, name: usize) -> Result<bool> {
-    for tool in tools(doc)?.map(|t| doc.children(t)).transpose()?.into_iter().flatten() {
-        if is(doc, tool, "type", carrier)?
-            && doc.equal_strings(doc.required(doc.required(tool, carrier)?, "name")?, name)?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+/// Whether `group` of the declared names holds `name`.
+fn declares(doc: &Document, names: &Strings<'_>, group: usize, name: usize) -> Result<bool> {
+    Ok(names.find(doc, name, group, usize::MAX)?.next().transpose()?.is_some())
 }
 
 /// Whether member `field` of a function declaration has a Responses form: Anthropic's own tool

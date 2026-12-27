@@ -373,3 +373,46 @@ impl Utf8 {
         if self.remaining == 0 { Ok(()) } else { Err(Error::Utf8) }
     }
 }
+
+/// Checks that `span` spells one JSON number.
+pub(super) fn number(source: &Source, span: Span) -> Result<()> {
+    let mut cursor = source.cursor(span)?;
+    let mut byte = cursor.next_byte()?;
+    if byte == Some(b'-') {
+        byte = cursor.next_byte()?;
+    }
+    match byte {
+        Some(b'0') => byte = cursor.next_byte()?,
+        Some(b'1'..=b'9') => {
+            while matches!(byte, Some(b'0'..=b'9')) {
+                byte = cursor.next_byte()?;
+            }
+        }
+        _ => return Err(Error::Json),
+    }
+    if byte == Some(b'.') {
+        byte = cursor.next_byte()?;
+        if !matches!(byte, Some(b'0'..=b'9')) {
+            return Err(Error::Json);
+        }
+        while matches!(byte, Some(b'0'..=b'9')) {
+            byte = cursor.next_byte()?;
+        }
+    }
+    if matches!(byte, Some(b'e' | b'E')) {
+        byte = cursor.next_byte()?;
+        if matches!(byte, Some(b'+' | b'-')) {
+            byte = cursor.next_byte()?;
+        }
+        if !matches!(byte, Some(b'0'..=b'9')) {
+            return Err(Error::Json);
+        }
+        while matches!(byte, Some(b'0'..=b'9')) {
+            byte = cursor.next_byte()?;
+        }
+    }
+    if byte.is_some() {
+        return Err(Error::Json);
+    }
+    Ok(())
+}

@@ -69,21 +69,42 @@ fn antigravity_reasoning(doc: &Document, value: usize) -> Result<bool> {
     ];
     let mut chars = doc.chars(value)?;
     let mut text = String::new();
-    while text.trim_start().len() < PREFIXES[0].len() {
-        match chars.next_scalar()? {
-            Some(c) => text.push(c),
-            None => break,
+    while text.len() < PREFIXES[0].len() {
+        let Some(c) = chars.next_scalar()? else { break };
+        // Leading whitespace is passed over: a value may be megabytes of it.
+        if !text.is_empty() || !c.is_whitespace() {
+            text.push(c);
         }
     }
-    let head = text.trim_start();
-    if PREFIXES.iter().any(|p| head.starts_with(p)) {
+    if PREFIXES.iter().any(|p| text.starts_with(p)) {
         return Ok(true);
     }
-    if !head.starts_with("claude#") && !head.starts_with(['C', 'E', 'Q', 'R']) {
+    if !text.starts_with("claude#") && !text.starts_with(['C', 'E', 'Q', 'R']) {
         return Ok(false);
     }
     while let Some(c) = chars.next_scalar()? {
         text.push(c);
     }
     Ok(signature::detect_provider(&text) == signature::Provider::Claude)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::chat::request::scale_tests::with_document;
+
+    /// Trimming the whitespace again after every character would take hours.
+    #[test]
+    fn leading_whitespace_is_skipped_once() {
+        let blank = " ".repeat(4 * 1024 * 1024);
+        for (tail, carrier) in [("", false), ("cpa-gemini-carrier-v1:x", true)] {
+            let input = serde_json::json!({"value": format!("{blank}{tail}")});
+            with_document(&input, |doc, _| {
+                let value = doc.required(doc.root(), "value")?;
+                assert_eq!(antigravity_reasoning(&doc, value)?, carrier);
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
 }

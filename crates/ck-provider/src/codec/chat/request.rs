@@ -31,6 +31,11 @@ use write::write_request;
 
 #[path = "request_messages.rs"]
 pub mod messages;
+#[cfg(test)]
+#[path = "request_scale_tests.rs"]
+pub(crate) mod scale_tests;
+#[path = "request_strings.rs"]
+pub(crate) mod strings;
 
 pub struct Egress {
     pub destination: &'static str,

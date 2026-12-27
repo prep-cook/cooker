@@ -3,11 +3,18 @@
 use super::State;
 use crate::codec::{
     Error, Result,
+    chat::request::strings::name_text,
     document::{Document, Value},
     encode::Encoder,
     event::{Emitter, Kind, Scope},
 };
 use ck_stream::Writer;
+use std::collections::HashSet;
+
+/// The most a merged usage snapshot may hold, in bytes. Every later usage event publishes it
+/// again, so a large one would multiply a stream many times over. The counts and per-modality
+/// details Gemini reports take a small fraction of this.
+const MAX_USAGE_BYTES: u64 = 16 * 1024;
 
 impl State {
     /// Merges a partial `usageMetadata` into the retained snapshot: supplied members replace
@@ -17,23 +24,27 @@ impl State {
         let mut next = super::super::mapped(owner, |e| doc.write(usage, e))?;
         if let Some(previous) = self.usage.take() {
             let old = next.absorb(previous)?;
+            let mut supplied = HashSet::new();
+            for current in next.children(next.root())? {
+                supplied.insert(name_text(&next, next.node(current)?.name.ok_or(Error::Schema)?)?);
+            }
             let mut field = next.node(old)?.first;
             while let Some(n) = field {
                 field = next.node(n)?.next;
                 let name = next.node(n)?.name.ok_or(Error::Schema)?;
-                let mut present = false;
-                for current in next.children(next.root())? {
-                    present |= next.names_equal(name, next.node(current)?.name.ok_or(Error::Schema)?)?;
-                }
-                if !present {
+                if !supplied.contains(&name_text(&next, name)?) {
                     next.detach(old, n)?;
                     next.append(next.root(), n)?;
                 }
             }
         }
-        emit(&mut self.emitter, owner, &next, false)?;
         // A fresh copy drops the absorbed snapshot's detached nodes and backing.
-        self.usage = Some(super::super::mapped(owner, |e| next.write(next.root(), e))?);
+        let merged = super::super::mapped(owner, |e| next.write(next.root(), e))?;
+        if merged.input().len() > MAX_USAGE_BYTES {
+            return Err(Error::Limit);
+        }
+        emit(&mut self.emitter, owner, &merged, false)?;
+        self.usage = Some(merged);
         Ok(())
     }
 }

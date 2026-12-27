@@ -131,3 +131,27 @@ fn broken_native_events_and_dropped_items_fail_a_completed_stream() {
         json!({"type":"response.completed","response":{"id":"r","status":"completed","output":[]}})
     ])));
 }
+
+#[test]
+fn a_closing_part_publishes_only_the_members_that_are_new_or_changed() {
+    let mut added = json!({"type":"output_text","text":"","changed":1,"nested":{"a":1,"b":2}});
+    for i in 0..300 {
+        added[format!("vendor{i}")] = i.into();
+    }
+    let mut done = added.clone();
+    done["text"] = "hi".into();
+    done["changed"] = 2.into();
+    done["extra"] = 3.into();
+    let records = [
+        json!({"type":"response.output_item.added","output_index":0,"item":message("in_progress", json!([]))}),
+        json!({"type":"response.content_part.added","output_index":0,"item_id":"i","content_index":0,"part":added}),
+        json!({"type":"response.output_text.delta","output_index":0,"item_id":"i","content_index":0,"delta":"hi"}),
+        json!({"type":"response.content_part.done","output_index":0,"item_id":"i","content_index":0,"part":done}),
+        json!({"type":"response.completed","response":{"id":"r","status":"completed","output":[message("completed", json!([done]))]}}),
+    ];
+    let (out, _) = streamed(&records);
+    let part = &out["output"][0]["content"][0];
+    for name in ["changed", "extra", "nested", "vendor0", "vendor299", "text"] {
+        assert_eq!(part[name], done[name], "{name}: {part}");
+    }
+}

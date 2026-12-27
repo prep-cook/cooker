@@ -1,9 +1,11 @@
 use crate::codec::{
     Error, Result,
-    document::{Document, Name, Value},
+    chat::request::strings::name_text,
+    document::{Document, Value},
     encode::Encoder,
 };
 use ck_stream::Writer;
+use std::collections::HashMap;
 
 pub(super) fn array_tail(
     owner: &mut Writer,
@@ -44,23 +46,16 @@ pub fn equal(a: &Document, an: usize, b: &Document, bn: usize) -> Result<bool> {
             if a.children(an)?.count() != b.children(bn)?.count() {
                 return Ok(false);
             }
+            let mut fields = HashMap::new();
+            for bf in b.children(bn)? {
+                let name = name_text(b, b.node(bf)?.name.ok_or(Error::Schema)?)?;
+                fields.entry(name).or_insert(bf);
+            }
             for af in a.children(an)? {
-                let mut found = false;
-                for bf in b.children(bn)? {
-                    if equal_name(
-                        a,
-                        a.node(af)?.name.ok_or(Error::Schema)?,
-                        b,
-                        b.node(bf)?.name.ok_or(Error::Schema)?,
-                    )? {
-                        if !equal(a, af, b, bf)? {
-                            return Ok(false);
-                        }
-                        found = true;
-                        break;
-                    }
-                }
-                if !found {
+                let Some(&bf) = fields.get(&name_text(a, a.node(af)?.name.ok_or(Error::Schema)?)?) else {
+                    return Ok(false);
+                };
+                if !equal(a, af, b, bf)? {
                     return Ok(false);
                 }
             }
@@ -108,19 +103,6 @@ pub fn equal(a: &Document, an: usize, b: &Document, bn: usize) -> Result<bool> {
         _ => Ok(false),
     }
 }
-fn equal_name(a: &Document, an: Name, b: &Document, bn: Name) -> Result<bool> {
-    let mut a = a.name_chars(an)?;
-    let mut b = b.name_chars(bn)?;
-    loop {
-        let c = a.next_scalar()?;
-        if c != b.next_scalar()? {
-            return Ok(false);
-        }
-        if c.is_none() {
-            return Ok(true);
-        }
-    }
-}
 pub(super) fn append_array(doc: &mut Document, parent: usize, name: &'static str, incoming: Document) -> Result<()> {
     let array = doc.absorb(incoming)?;
     let target = match doc.member(parent, name)? {
@@ -137,4 +119,29 @@ pub(super) fn write_logprobs(doc: &Document, e: &mut Encoder<'_, '_>) -> Result<
     e.bytes(b",\"logprobs\":{\"content\":")?;
     doc.write(doc.root(), e)?;
     e.bytes(b"}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::chat::request::scale_tests::with_document;
+
+    /// Scanning one object for every member of the other would take minutes.
+    #[test]
+    fn large_objects_compare_member_by_member() {
+        let mut same = serde_json::Map::new();
+        for i in 0..2000 {
+            same.insert(format!("{}{i}", "n".repeat(1000)), i.into());
+        }
+        let mut changed = same.clone();
+        changed.insert(format!("{}0", "n".repeat(1000)), 1.into());
+        let input = serde_json::json!({"a": same, "b": same, "c": changed});
+        with_document(&input, |doc, _| {
+            let a = doc.required(doc.root(), "a")?;
+            assert!(equal(&doc, a, &doc, doc.required(doc.root(), "b")?)?);
+            assert!(!equal(&doc, a, &doc, doc.required(doc.root(), "c")?)?);
+            Ok(())
+        })
+        .unwrap();
+    }
 }

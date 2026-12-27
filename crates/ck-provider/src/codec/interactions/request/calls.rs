@@ -6,9 +6,12 @@ use super::{
 use crate::boundary::is;
 use crate::codec::{
     Result,
+    chat::request::strings::{Entry, RepeatedNames, Strings},
     document::{Document, Value},
     encode::Encoder,
+    table::Table,
 };
+use std::collections::{HashMap, HashSet};
 
 /// Writes a tool name, with the Antigravity sandbox rename when it applies.
 pub(super) fn tool_name(ctx: &Ctx<'_>, name: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
@@ -52,27 +55,97 @@ fn antigravity_collides(doc: &Document, name: usize) -> Result<bool> {
     Ok(matches!(base, "read_file" | "write_file" | "execute_code"))
 }
 
-/// Whether the call or result `node` of `message` carries an id the Gemini ingress made up.
-fn synthetic(doc: &Document, message: usize, node: usize) -> Result<bool> {
-    let Some(order) = crate::codec::gemini::origin(doc, message, "parts")? else {
-        return Ok(false);
-    };
-    for entry in doc.children(doc.required(order, "parts")?)? {
-        if doc.origin(entry)?.is_some_and(|(n, _)| n == node) {
-            return Ok(doc.member(entry, "synthetic_id")?.is_some());
+/// What a message is written against, read once: searching the history or a turn for each call
+/// and result grows with the square of the request.
+pub(super) struct History<'t> {
+    /// The function of every named call, by the call's id.
+    calls: Strings<'t>,
+    messages: HashMap<usize, Before>,
+    /// The calls and parts whose recorded Gemini part has a made-up id.
+    synthetic: HashSet<usize>,
+}
+
+/// What stands before one message: how many of `calls`, and the last message that is no system
+/// one.
+#[derive(Clone, Copy, Default)]
+struct Before {
+    calls: usize,
+    previous: Option<usize>,
+}
+
+impl<'t> History<'t> {
+    pub(super) fn read(doc: &Document, table: &'t mut Table<Entry>) -> Result<Self> {
+        let mut history = Self {
+            calls: Strings::new(table),
+            messages: HashMap::new(),
+            synthetic: HashSet::new(),
+        };
+        let mut previous = None;
+        for message in doc.children(doc.required(doc.root(), "messages")?)? {
+            let calls = history.calls.len();
+            history.messages.insert(message, Before { calls, previous });
+            history.read_synthetic(doc, message)?;
+            history.read_calls(doc, message)?;
+            if !is(doc, message, "role", "system")? {
+                previous = Some(message);
+            }
         }
+        history.calls.sort();
+        Ok(history)
     }
-    Ok(false)
+
+    fn read_synthetic(&mut self, doc: &Document, message: usize) -> Result<()> {
+        let Some(order) = crate::codec::gemini::origin(doc, message, "parts")? else {
+            return Ok(());
+        };
+        // A node's first recorded entry decides.
+        let mut seen = HashSet::new();
+        for entry in doc.children(doc.required(order, "parts")?)? {
+            if let Some((node, _)) = doc.origin(entry)?
+                && seen.insert(node)
+                && doc.member(entry, "synthetic_id")?.is_some()
+            {
+                self.synthetic.insert(node);
+            }
+        }
+        Ok(())
+    }
+
+    fn read_calls(&mut self, doc: &Document, message: usize) -> Result<()> {
+        let Some(calls) = doc.member(message, "tool_calls")? else {
+            return Ok(());
+        };
+        if !matches!(doc.node(calls)?.value, Value::Array) {
+            return Ok(());
+        }
+        for call in doc.children(calls)? {
+            if let (Some(id), Some(function)) = (doc.member(call, "id")?, doc.member(call, "function")?)
+                && string_like(doc, id)?
+                && let Some(name) = doc.member(function, "name")?
+                && string_like(doc, name)?
+                && !empty(doc, name)?
+            {
+                self.calls.push(doc, id, 0, function)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The function of the last history call before `message` that `id` answers.
+    fn called(&self, doc: &Document, message: usize, id: usize) -> Result<Option<usize>> {
+        let before = self.messages.get(&message).map_or(0, |before| before.calls);
+        let found = self.calls.find(doc, id, 0, before)?.next_back().transpose()?;
+        Ok(found.map(|(_, function)| function))
+    }
+
+    /// The last message before `message` that is no system one.
+    pub(super) fn previous(&self, message: usize) -> Option<usize> {
+        self.messages.get(&message).and_then(|before| before.previous)
+    }
 }
 
 /// `{"type":"function_call","name":...,"arguments":...,"id":...}`.
-pub(super) fn function_call(
-    ctx: &Ctx<'_>,
-    message: usize,
-    call: usize,
-    function: usize,
-    e: &mut Encoder<'_, '_>,
-) -> Result<()> {
+pub(super) fn function_call(ctx: &Ctx<'_>, call: usize, function: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
     let doc = ctx.doc;
     e.bytes(b"{\"type\":\"function_call\",\"name\":")?;
     match doc.member(function, "name")? {
@@ -90,7 +163,7 @@ pub(super) fn function_call(
         None => e.bytes(b"{}")?,
     }
     let id = match doc.member(call, "id")? {
-        Some(id) if string_like(doc, id)? && !empty(doc, id)? && !synthetic(doc, message, call)? => Some(id),
+        Some(id) if string_like(doc, id)? && !empty(doc, id)? && !ctx.history.synthetic.contains(&call) => Some(id),
         // A Gemini call's `call_id` (the pair's fallback for `id`) stays in the function.
         _ if ctx.src == Source::Gemini => doc.member(function, "call_id")?,
         _ => None,
@@ -106,33 +179,66 @@ pub(super) fn function_call(
     e.bytes(b"}")
 }
 
-/// The function of the history call that `id` answers, searched before `message`.
-fn called_name(doc: &Document, message: usize, id: usize) -> Result<Option<usize>> {
-    let messages = doc.required(doc.root(), "messages")?;
-    let mut found = None;
-    for m in doc.children(messages)? {
-        if m == message {
-            break;
-        }
-        let Some(calls) = doc.member(m, "tool_calls")? else {
-            continue;
-        };
-        if !matches!(doc.node(calls)?.value, Value::Array) {
-            continue;
-        }
-        for call in doc.children(calls)? {
-            if let (Some(call_id), Some(function)) = (doc.member(call, "id")?, doc.member(call, "function")?)
-                && string_like(doc, call_id)?
-                && doc.equal_strings(call_id, id)?
-                && let Some(name) = doc.member(function, "name")?
-                && string_like(doc, name)?
-                && !empty(doc, name)?
+/// Refuses a request whose results would repeat too many bytes of the names that only their
+/// calls give.
+pub(super) fn check_names(doc: &Document) -> Result<()> {
+    let responses = declarations::from_responses(doc)?;
+    doc.with_table(|table| {
+        let history = History::read(doc, table)?;
+        let mut names = RepeatedNames::default();
+        let mut count = |message, result| -> Result<()> {
+            if let Some(id) = result_id(doc, result)?
+                && let Some(function) = history.called(doc, message, id)?
             {
-                found = Some(function);
+                names.add(doc, function)?;
+            }
+            Ok(())
+        };
+        for message in doc.children(doc.required(doc.root(), "messages")?)? {
+            if is(doc, message, "role", "tool")? || is(doc, message, "role", "function")? {
+                if message_name(doc, message, responses)?.is_none() {
+                    count(message, message)?;
+                }
+            } else if let Some(content) = doc.member(message, "content")?
+                && matches!(doc.node(content)?.value, Value::Array)
+            {
+                for part in doc.children(content)? {
+                    let kind = doc.member(part, "type")?;
+                    if kind.map_or(Ok(false), |kind| str_is(doc, kind, "tool_result"))?
+                        && part_name(doc, part)?.is_none()
+                    {
+                        count(message, part)?;
+                    }
+                }
             }
         }
+        Ok(())
+    })
+}
+
+/// The call that a `tool` message or a `tool_result` part answers.
+fn result_id(doc: &Document, result: usize) -> Result<Option<usize>> {
+    Ok(doc
+        .member(result, "tool_call_id")?
+        .filter(|&n| string_like(doc, n).unwrap_or(false) && !empty(doc, n).unwrap_or(true)))
+}
+
+/// The function name a `tool` message states itself.
+fn message_name(doc: &Document, message: usize, responses: bool) -> Result<Option<usize>> {
+    match doc.member(message, "name")? {
+        Some(name) if string_like(doc, name)? && !empty(doc, name)? && !(responses && str_is(doc, name, "custom")?) => {
+            Ok(Some(name))
+        }
+        _ => Ok(None),
     }
-    Ok(found)
+}
+
+/// The function name a Gemini client's `functionResponse` states.
+fn part_name(doc: &Document, part: usize) -> Result<Option<usize>> {
+    match doc.member(part, "result")? {
+        Some(result) => doc.member(result, "name"),
+        None => Ok(None),
+    }
 }
 
 /// A Chat `tool` message: `{"type":"function_result","result":...,"call_id":...,"name":...}`.
@@ -143,23 +249,16 @@ pub(super) fn tool_message(ctx: &Ctx<'_>, message: usize, e: &mut Encoder<'_, '_
         Some(content) => doc.write(content, e)?,
         None => e.bytes(b"\"\"")?,
     }
-    let id = doc
-        .member(message, "tool_call_id")?
-        .filter(|&n| string_like(doc, n).unwrap_or(false) && !empty(doc, n).unwrap_or(true));
+    let id = result_id(doc, message)?;
     if let Some(id) = id {
         e.bytes(b",\"call_id\":")?;
         doc.write(id, e)?;
     }
-    let explicit = doc.member(message, "name")?;
-    if let Some(name) = explicit
-        && string_like(doc, name)?
-        && !empty(doc, name)?
-        && !(ctx.responses && str_is(doc, name, "custom")?)
-    {
+    if let Some(name) = message_name(doc, message, ctx.responses)? {
         e.bytes(b",\"name\":")?;
         qualified_name(ctx, name, doc.member(message, "namespace")?, e)?;
     } else if let Some(id) = id
-        && let Some(function) = called_name(doc, message, id)?
+        && let Some(function) = ctx.history.called(doc, message, id)?
     {
         e.bytes(b",\"name\":")?;
         qualified_name(
@@ -178,22 +277,22 @@ pub(super) fn tool_message(ctx: &Ctx<'_>, message: usize, e: &mut Encoder<'_, '_
 pub(super) fn result_part(ctx: &Ctx<'_>, message: usize, part: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
     let doc = ctx.doc;
     e.bytes(b"{\"type\":\"function_result\"")?;
-    let id = doc
-        .member(part, "tool_call_id")?
-        .filter(|&n| string_like(doc, n).unwrap_or(false) && !empty(doc, n).unwrap_or(true));
+    let id = result_id(doc, part)?;
     let gemini = doc.member(part, "result")?;
     let call_id = match id {
-        Some(id) if !synthetic(doc, message, part)? => Some(id),
+        Some(id) if !ctx.history.synthetic.contains(&part) => Some(id),
         _ => gemini.map(|r| doc.member(r, "call_id")).transpose()?.flatten(),
     };
     if let Some(id) = call_id {
         e.bytes(b",\"call_id\":")?;
         quoted(doc, id, e)?;
     }
-    let name = match gemini.map(|r| doc.member(r, "name")).transpose()?.flatten() {
+    let name = match part_name(doc, part)? {
         Some(n) => Some(n),
         None => match id {
-            Some(id) => called_name(doc, message, id)?
+            Some(id) => ctx
+                .history
+                .called(doc, message, id)?
                 .map(|f| doc.required(f, "name"))
                 .transpose()?,
             None => None,
