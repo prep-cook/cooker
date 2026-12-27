@@ -31,9 +31,19 @@ pub(crate) fn plain_error(message: impl Into<String>) -> ExecError {
 
 /// Go's `statusErr{code: status}`; a status outside HTTP's range is answered as 500. The body
 /// is cut at the limit of the other upstreams' error bodies.
-pub(crate) fn status_error(status: i64, mut body: Vec<u8>) -> ExecError {
+pub(crate) fn status_error(
+    status: i64,
+    headers: &std::collections::BTreeMap<String, Vec<String>>,
+    mut body: Vec<u8>,
+) -> ExecError {
     body.truncate(crate::proxy::MAX_ERROR_BODY);
-    g::status_err(u16::try_from(status).ok().filter(|s| *s >= 100).unwrap_or(500), body).from_upstream()
+    let status = u16::try_from(status).ok().filter(|s| *s >= 100).unwrap_or(500);
+    let mut error = g::status_err(status, body).from_upstream();
+    if status == 429 {
+        error.retry_after =
+            crate::antigravity_auth::parse_retry_delay(&header_map(headers), &error.body, std::time::Duration::MAX);
+    }
+    error
 }
 
 pub(crate) fn header_map(headers: &std::collections::BTreeMap<String, Vec<String>>) -> http::HeaderMap {

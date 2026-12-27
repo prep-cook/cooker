@@ -180,15 +180,40 @@ async fn a_second_401_fails_over_without_another_refresh() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_refresh_token_stops_use_of_the_credential() {
-    let f = CLAUDE.disk(true, 1000).await;
-    f.mock.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
-    for _ in 0..2 {
-        let (status, body) = joined(CLAUDE.send(&f.rt).await).await;
-        assert_eq!(status, 200, "{body}");
+    for provider in [CLAUDE, KIMI] {
+        let f = provider.disk(true, 1000).await;
+        f.mock.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..2 {
+            let (status, body) = joined(provider.send(&f.rt).await).await;
+            assert_eq!(status, 200, "{body}");
+        }
+        assert!(f.rt.store.tokens_rejected(&f.current(provider.id)));
+        assert_eq!(
+            seen(&f),
+            provider.bearers(&[provider.old, provider.spare, provider.spare])
+        );
+        assert_eq!(f.grants().len(), 1);
     }
-    assert!(f.rt.store.tokens_rejected(&f.current(CLAUDE.id)));
-    assert_eq!(seen(&f), CLAUDE.bearers(&[CLAUDE.old, CLAUDE.spare, CLAUDE.spare]));
-    assert_eq!(f.grants().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_due_kimi_refresh_needs_a_terminal_reason_to_block_the_account() {
+    for (answer, rejected) in [
+        (INVALID_GRANT, false),
+        (
+            r#"{"error":"invalid_grant","error_description":"Refresh token revoked"}"#,
+            true,
+        ),
+    ] {
+        let mut document = (KIMI.file)(KIMI.old);
+        document["expired"] = (chrono::Utc::now() - TimeDelta::minutes(1)).to_rfc3339().into();
+        let f = KIMI.disk_of(document, false, 10).await;
+        f.mock.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+        *f.mock.refusal.lock().unwrap() = answer;
+        assert!(prepare(&f.rt, KIMI.id).await.is_err());
+        assert_eq!(f.grants().len(), 1);
+        assert_eq!(f.rt.store.tokens_rejected(&f.current(KIMI.id)), rejected);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

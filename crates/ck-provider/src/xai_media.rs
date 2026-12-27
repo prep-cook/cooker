@@ -12,11 +12,8 @@ use bytes::Bytes;
 use ck_config::Config;
 use http::HeaderMap;
 
-use crate::codec::audio;
 use crate::codec::document::Document;
-use crate::codec::images;
-use crate::codec::video;
-use crate::codec::{self, BodyMode, Media, RequestView};
+use crate::codec::{self, BodyMode, Media, RequestView, audio, images, video};
 use crate::thinking::parse_suffix;
 
 use crate::media_exec::{self, MediaIngress};
@@ -237,7 +234,7 @@ impl XaiExecutor {
             // (classify::explicit_request_scoped); Go's xAI status errors carry none.
             error.scope = FailureScope::Request;
         } else {
-            error.headers = Box::new(headers);
+            crate::upstream::attach_headers(&mut error, headers);
         }
         Err(error)
     }

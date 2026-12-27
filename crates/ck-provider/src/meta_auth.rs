@@ -5,24 +5,23 @@
 //! is exchanged for an LLM API key at the mint endpoint; refresh re-mints from the saved
 //! DCA token. The SDK refresh lead is nil: refresh happens on demand only.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use crate::exec::{ExecError, FailureScope};
+use crate::gostr::values_encode;
 use crate::json::{self as gj, GoValue};
+use crate::refresh_flight::Flights;
 use chrono::{DateTime, Utc};
-use futures_util::FutureExt;
-use futures_util::future::{BoxFuture, Shared};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::kimi_auth::{form, open_browser};
 use crate::kimi_http::rfc3339_utc;
 use crate::login_store::write_private;
 use crate::meta_wire::{Slot, check_valid, unmarshal};
 use crate::proxy::{GoHeaders, MAX_ERROR_BODY, read_all, send};
+use crate::sign_in::open_browser;
 
 mod token_file;
 #[cfg(test)]
@@ -338,7 +337,7 @@ impl MetaAuth {
             .post(
                 &self.device_url,
                 Self::form_headers(),
-                form(&[("client_id", CLIENT_ID)]),
+                values_encode(&[("client_id", CLIENT_ID)]),
             )
             .await
             .map_err(|e| format!("meta device flow: request failed: {e}"))?;
@@ -390,7 +389,7 @@ impl MetaAuth {
                 _ = tokio::time::sleep_until(deadline) => return Err(timed_out()),
                 _ = tick.tick() => {}
             }
-            let body = form(&[
+            let body = values_encode(&[
                 ("grant_type", DEVICE_GRANT),
                 ("device_code", &code.device_code),
                 ("client_id", CLIENT_ID),
@@ -469,35 +468,15 @@ impl MetaAuth {
         if dca_token.is_empty() {
             return Err(MintError::Other("meta auth: missing dca token".into()));
         }
-        type Flight = Shared<BoxFuture<'static, Result<MintedKey, MintError>>>;
-        static FLIGHTS: LazyLock<Mutex<HashMap<String, Flight>>> = LazyLock::new(Mutex::default);
-        let key = format!("{}\n{dca_token}", self.mint_url);
-        let flight = {
-            let mut flights = FLIGHTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(flight) = flights.get(&key) {
-                flight.clone()
-            } else {
-                let auth = self.clone();
-                let task_key = key.clone();
-                let task = tokio::spawn(async move {
-                    let result = auth.mint_once(&dca_token).await;
-                    FLIGHTS
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(&task_key);
-                    result
-                });
-                let flight = async move {
-                    task.await
-                        .map_err(|_| MintError::Other("meta auth: mint request failed".into()))?
-                }
-                .boxed()
-                .shared();
-                flights.insert(key, flight.clone());
-                flight
-            }
-        };
-        flight.await
+        static FLIGHTS: Flights<MintedKey, MintError> = Flights::new();
+        let auth = self.clone();
+        FLIGHTS
+            .run(
+                format!("{}\n{dca_token}", self.mint_url),
+                async move { auth.mint_once(&dca_token).await },
+                || MintError::Other("meta auth: mint request failed".into()),
+            )
+            .await
     }
 
     async fn mint_once(&self, dca_token: &str) -> Result<MintedKey, MintError> {

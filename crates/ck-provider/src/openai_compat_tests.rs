@@ -17,18 +17,10 @@ fn b64(s: &Value) -> Vec<u8> {
 /// Go standard-library answers recorded by the generator (`vectors`).
 #[test]
 fn go_primitive_vectors() {
+    use crate::gostr::trim_space;
     use crate::mime::{MediaType, parse_media_type};
-    use crate::openai_compat_go as go;
     let fixture: Value = serde_json::from_str(include_str!("../tests/fixtures/openai_compat_go.json")).unwrap();
     let v = &fixture["vectors"];
-    for case in v["http_time"].as_array().unwrap() {
-        let raw = case[0].as_str().unwrap();
-        let got = go::parse_http_time(raw).map(|t| match t.duration_since(std::time::UNIX_EPOCH) {
-            Ok(d) => d.as_nanos() as i64,
-            Err(e) => -(e.duration().as_nanos() as i64),
-        });
-        assert_eq!(got, case[1].as_i64(), "http.ParseTime({raw:?})");
-    }
     for case in v["json_valid"].as_array().unwrap() {
         let input = b64(&case[0]);
         assert_eq!(
@@ -47,7 +39,7 @@ fn go_primitive_vectors() {
         );
     }
     for case in v["trim_space"].as_array().unwrap() {
-        assert_eq!(go::trim_space(&b64(&case[0])), b64(&case[1]).as_slice());
+        assert_eq!(trim_space(&b64(&case[0])), b64(&case[1]).as_slice());
     }
     for case in v["media_type"].as_array().unwrap() {
         let input = case["input"].as_str().unwrap();

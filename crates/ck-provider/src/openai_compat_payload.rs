@@ -5,13 +5,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use crate::credential::{Credential, Source};
-use crate::gostr::GoStr;
+use crate::gostr::{GoStr, trim_space};
 use crate::json::{self as gj, Kind, Res};
 use crate::thinking::parse_suffix;
 use ck_config::Config;
 use http::HeaderMap;
-
-use crate::openai_compat_go as go;
 
 mod text_only;
 pub(crate) use text_only::{excludes_images, normalize_tool_results_text_only};
@@ -227,7 +225,7 @@ pub(crate) fn claude_code_prompt_cache(model: &str, payload: &[u8], headers: &He
 
 /// `EnsureResponsesUsageDetails`.
 pub fn ensure_responses_usage_details(payload: &[u8]) -> Vec<u8> {
-    let trimmed = go::trim_space(payload);
+    let trimmed = trim_space(payload);
     if trimmed.is_empty() {
         return payload.to_vec();
     }
@@ -248,13 +246,13 @@ pub fn ensure_responses_usage_details(payload: &[u8]) -> Vec<u8> {
     let lines: Vec<Vec<u8>> = payload
         .split(|&b| b == b'\n')
         .map(|line| {
-            if !go::trim_space(line).starts_with(b"data:") {
+            if !trim_space(line).starts_with(b"data:") {
                 return line.to_vec();
             }
             // Go keeps the 5-byte prefix for an indented `data:` line, which then never
             // yields a `{` payload.
             let prefix = if line.starts_with(b"data: ") { 6 } else { 5 };
-            let data = go::trim_space(&line[prefix..]);
+            let data = trim_space(&line[prefix..]);
             if data.first() != Some(&b'{') {
                 return line.to_vec();
             }
@@ -399,32 +397,18 @@ fn promote_reasoning_content(item: &Res<'_>, next: &mut Vec<u8>) -> bool {
     gj::set_raw(next, "content", "[]")
 }
 
-/// `openAICompatRetryAfter`: only 429s carry a hint; integer or HTTP-date `Retry-After`,
-/// else one minute for explicit tokens-per-minute limits.
+/// Only 429s carry a hint. Explicit tokens-per-minute limits need at least a minute.
 pub(crate) fn retry_after(status: u16, headers: &HeaderMap, body: &[u8], now: SystemTime) -> Option<Duration> {
     if status != 429 {
         return None;
     }
-    let raw = headers
-        .get(http::header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default()
-        .trim();
-    if !raw.is_empty() {
-        if let Ok(seconds) = raw.parse::<i64>()
-            && seconds >= 0
-        {
-            return Some(Duration::from_secs(seconds as u64));
-        }
-        if let Some(deadline) = crate::openai_compat_go::parse_http_time(raw) {
-            return Some(deadline.duration_since(now).unwrap_or_default());
-        }
-    }
+    let header = crate::upstream::http_retry_after(headers, now).map(|at| at.duration_since(now).unwrap_or_default());
     let code = gj::get(body, "error.code").str().trim().go_lower();
     let message = gj::get(body, "error.message").str().trim().go_lower();
-    (code.contains("tpmratelimitexceeded")
+    let tpm = (code.contains("tpmratelimitexceeded")
         || (message.contains("tokens per minute") && message.contains("limit") && message.contains("exceeded")))
-    .then_some(Duration::from_secs(60))
+    .then_some(Duration::from_secs(60));
+    header.max(tpm)
 }
 
 #[cfg(test)]
@@ -454,12 +438,16 @@ mod tests {
     }
 
     #[test]
-    fn retry_after_rules_follow_go() {
+    fn retry_after_keeps_the_longer_delay() {
         let now = httpdate::parse_http_date("Fri, 02 Oct 2026 12:00:00 GMT").unwrap();
         let mut h = HeaderMap::new();
         assert_eq!(retry_after(503, &h, b"", now), None);
         h.insert("retry-after", "Fri, 02 Oct 2026 12:00:30 GMT".parse().unwrap());
         assert_eq!(retry_after(429, &h, b"", now), Some(Duration::from_secs(30)));
+        let tpm = br#"{"error":{"code":"TPMRateLimitExceeded"}}"#;
+        assert_eq!(retry_after(429, &h, tpm, now), Some(Duration::from_secs(60)));
+        h.insert("retry-after", "90".parse().unwrap());
+        assert_eq!(retry_after(429, &h, tpm, now), Some(Duration::from_secs(90)));
         h.insert("retry-after", "-1".parse().unwrap());
         assert_eq!(retry_after(429, &h, br#"{"error":{"code":"x"}}"#, now), None);
         assert_eq!(

@@ -14,10 +14,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::exec::{ExecError, FailureScope};
-use crate::kimi_auth::{form, open_browser};
+use crate::gostr::values_encode;
 use crate::kimi_http::rfc3339_utc;
 use crate::login_store::LoginSave;
 use crate::proxy::{GoHeaders, MAX_ERROR_BODY, Upstream, read_all, request_once};
+use crate::sign_in::open_browser;
 
 const GITHUB_HOST: &str = "https://github.com";
 const GITHUB_API: &str = "https://api.github.com";
@@ -212,7 +213,7 @@ impl CopilotAuth {
 
     pub async fn start_device_flow(&self) -> Result<DeviceCode, ExecError> {
         let url = format!("{}/login/device/code", self.github);
-        let body = form(&[("client_id", CLIENT_ID), ("scope", "read:user")]);
+        let body = values_encode(&[("client_id", CLIENT_ID), ("scope", "read:user")]);
         let mut code: DeviceCode = self
             .json(wreq::Method::POST, &url, None, Some(body), "device authorization")
             .await?;
@@ -254,7 +255,7 @@ impl CopilotAuth {
             seconds => seconds.min(MAX_POLL_SECONDS),
         };
         let url = format!("{}/login/oauth/access_token", self.github);
-        let body = form(&[
+        let body = values_encode(&[
             ("client_id", CLIENT_ID),
             ("device_code", &code.device_code),
             ("grant_type", DEVICE_GRANT),

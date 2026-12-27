@@ -78,7 +78,7 @@ async fn dial_once(
             // Go marks the upstream attempt on a dial error; here the upstream headers do
             // (the server's `upstream_attempted`).
             let mut error = response::status_error(status, &body);
-            error.headers = Box::new(handshake.clone());
+            crate::upstream::attach_headers(&mut error, handshake.clone());
             return Err(Dial::Rejected(Box::new(Rejection {
                 error,
                 status,

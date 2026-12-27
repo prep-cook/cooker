@@ -2,80 +2,11 @@
 
 use super::*;
 
-/// Go's `base64.StdEncoding.DecodeString`: padded, line breaks ignored, non-zero
-/// trailing bits accepted. The error is the `CorruptInputError` offset Go reports
-/// ("illegal base64 data at input byte N"), from the same quantum-by-quantum scan
-/// (encoding/base64 decodeQuantum).
-fn std_decode(src: &[u8]) -> Result<Vec<u8>, usize> {
-    let value = |c: u8| match c {
-        b'A'..=b'Z' => Some(c - b'A'),
-        b'a'..=b'z' => Some(c - b'a' + 26),
-        b'0'..=b'9' => Some(c - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    };
-    let newline = |c: u8| c == b'\n' || c == b'\r';
-    let mut out = Vec::with_capacity(src.len() / 4 * 3);
-    let mut si = 0;
-    while si < src.len() {
-        let mut quantum = [0u8; 4];
-        let mut len = 4;
-        let mut trailing = None;
-        let mut j = 0;
-        while j < 4 {
-            if si == src.len() {
-                if j == 0 {
-                    return Ok(out);
-                }
-                return Err(si - j);
-            }
-            let c = src[si];
-            si += 1;
-            if let Some(v) = value(c) {
-                quantum[j] = v;
-                j += 1;
-                continue;
-            }
-            if newline(c) {
-                continue;
-            }
-            if c != b'=' || j < 2 {
-                return Err(si - 1);
-            }
-            if j == 2 {
-                // "==" is expected; the first "=" is consumed.
-                while si < src.len() && newline(src[si]) {
-                    si += 1;
-                }
-                if si == src.len() {
-                    return Err(src.len());
-                }
-                if src[si] != b'=' {
-                    return Err(si - 1);
-                }
-                si += 1;
-            }
-            while si < src.len() && newline(src[si]) {
-                si += 1;
-            }
-            if si < src.len() {
-                trailing = Some(si);
-            }
-            len = j;
-            break;
-        }
-        let v = u32::from(quantum[0]) << 18
-            | u32::from(quantum[1]) << 12
-            | u32::from(quantum[2]) << 6
-            | u32::from(quantum[3]);
-        out.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8][..len - 1]);
-        if let Some(at) = trailing {
-            return Err(at);
-        }
-    }
-    Ok(out)
-}
+// Pasted keys can have nonzero unused bits in the final quantum.
+const PEM_BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+    &base64::alphabet::STANDARD,
+    base64::engine::GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
+);
 
 /// One PEM block (`encoding/pem.Block`).
 #[derive(Clone, PartialEq, Eq)]
@@ -191,9 +122,9 @@ pub fn pem_decode(data: &[u8]) -> Option<PemBlock> {
             let body: Vec<u8> = rest[..end_index as usize]
                 .iter()
                 .copied()
-                .filter(|b| *b != b' ' && *b != b'\t')
+                .filter(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
                 .collect();
-            match std_decode(&body) {
+            match PEM_BASE64.decode(&body) {
                 Ok(decoded) => bytes = decoded,
                 Err(_) => continue,
             }
@@ -300,8 +231,9 @@ fn rebuild_pem(raw: &str) -> Result<String, String> {
     if payload.is_empty() {
         return Err("private_key base64 payload empty".into());
     }
-    let der = std_decode(payload.as_bytes())
-        .map_err(|at| format!("private_key base64 decode failed: illegal base64 data at input byte {at}"))?;
+    let der = PEM_BASE64
+        .decode(payload)
+        .map_err(|_| "private_key base64 decode failed")?;
     Ok(pem_encode(&PemBlock {
         kind: kind.into(),
         headers: BTreeMap::new(),

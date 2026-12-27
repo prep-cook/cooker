@@ -30,6 +30,7 @@ mod patch;
 use patch::{copy_nonempty, copy_profile};
 
 mod refusal;
+pub(crate) use refusal::grant_failure;
 pub use refusal::{ACCOUNT_ON_HOLD, GITHUB_REFUSED, SIGN_IN_AGAIN, known_error_code, needs_person};
 use refusal::{HTTP_FAILURE, failure_text};
 

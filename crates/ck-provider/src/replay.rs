@@ -9,15 +9,15 @@
 //! Each provider owns its cache and family (kimi_replay for Kimi; Go's Claude cache keeps up
 //! to 64 turns per session and restores each in order).
 
+pub(crate) mod store;
+
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use crate::gostr::GoStr;
+use crate::gostr::{GoStr, trim_space};
 use crate::json::{self as gj, Res, canonical};
 use http::HeaderMap;
 use sha2::{Digest, Sha256};
-
-use crate::meta_codex::go_trim_space;
 
 /// Largest content one turn may cache, and the accumulator's budget.
 pub(crate) const MAX_BYTES_PER_ENTRY: usize = 8 << 20;
@@ -45,7 +45,7 @@ pub(crate) fn splice<R: AsRef<[u8]>>(document: &[u8], edits: &[(Range<usize>, R)
 
 /// `strings.TrimSpace(r.String())`, decoded for use in a session key.
 fn text(r: &Res<'_>) -> String {
-    String::from_utf8_lossy(go_trim_space(&r.bytes())).into_owned()
+    String::from_utf8_lossy(trim_space(&r.bytes())).into_owned()
 }
 
 fn header(headers: &HeaderMap, name: &str) -> String {
@@ -163,7 +163,7 @@ pub(crate) fn session_key_of(headers: &HeaderMap, execution: Option<&str>, calle
 
 /// `strings.TrimSpace(part.Get(path).String())`.
 fn field(part: &Res<'_>, path: &str) -> Vec<u8> {
-    go_trim_space(&part.get(path).bytes()).to_vec()
+    trim_space(&part.get(path).bytes()).to_vec()
 }
 
 /// `kimiThinkingReplayContentIsReplayable`: signed thinking and a tool call.

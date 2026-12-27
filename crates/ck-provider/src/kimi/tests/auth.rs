@@ -30,13 +30,13 @@ async fn refresh_requests_and_patches_match_go() {
         match fx["extra"]["metadata"].as_object() {
             None => {
                 let error = result.expect_err(name);
-                let go_message = fx["downstream"]["err_body"].as_str().unwrap();
-                // Go appends the response body after "status N: "; it is withheld here.
-                let message = String::from_utf8_lossy(&error.body).into_owned();
-                assert!(
-                    go_message.starts_with(&message),
-                    "{name}: {message:?} vs {go_message:?}"
-                );
+                let message = String::from_utf8_lossy(&error.body);
+                let expected = if name == "refresh-rejected" {
+                    "token refresh failed with status 401: invalid_grant"
+                } else {
+                    "kimi: refresh failed with status 500"
+                };
+                assert_eq!(message, expected, "{name}");
                 assert_eq!(error.status, fx["responses"][0]["status"].as_u64().unwrap() as u16);
             }
             Some(go_meta) => {
@@ -145,4 +145,63 @@ async fn login_writes_go_identical_credential_file() {
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+#[tokio::test]
+async fn refresh_keeps_only_known_grant_failures() {
+    for (error, description, refused, terminal) in [
+        ("invalid_grant", "private", true, None),
+        (
+            "invalid_grant",
+            "Refresh token expired",
+            true,
+            Some(crate::oauth::SIGN_IN_AGAIN),
+        ),
+        ("private_invalid_grant", "private", false, None),
+    ] {
+        let body = serde_json::json!({"error":error,"error_description":description});
+        let mock = Mock::start(&serde_json::json!([{"status":400,"headers":[],"body":body.to_string()}])).await;
+        let flow = DeviceFlow::new(wreq::Client::new(), "kimi.com", "d").with_oauth_host(&mock.url);
+        let err = flow.refresh("sample").await.unwrap_err();
+        let text = String::from_utf8_lossy(&err.body);
+        assert!(!text.contains("private"));
+        assert_eq!(crate::classify::is_refused_grant(err.status, &text), refused);
+        assert_eq!(crate::oauth::needs_person(&err), terminal);
+    }
+}
+
+#[tokio::test]
+async fn slow_down_does_not_extend_device_code_lifetime() {
+    let mock = Mock::start(&serde_json::json!([
+        {"status":400,"headers":[],"body":"{\"error\":\"slow_down\"}"},
+        {"status":200,"headers":[],"body":"{\"access_token\":\"late\"}"}
+    ]))
+    .await;
+    let flow = DeviceFlow::new(wreq::Client::new(), "kimi.com", "d")
+        .with_oauth_host(&mock.url)
+        .with_min_interval(std::time::Duration::from_millis(2));
+    let code = kimi_auth::DeviceCode {
+        expires_in: 1,
+        ..Default::default()
+    };
+    assert_eq!(flow.poll(&code).await.unwrap_err().status, 400);
+    assert_eq!(mock.captured().len(), 1);
+}
+
+#[tokio::test]
+async fn device_poll_recovers_from_read_failure_but_stops_on_denial() {
+    let mock = Mock::start(&serde_json::json!([
+        {"status":200,"missing":1},
+        {"status":400,"body":"{\"error\":\"access_denied\"}"}
+    ]))
+    .await;
+    let flow = DeviceFlow::new(wreq::Client::new(), "kimi.com", "d")
+        .with_oauth_host(&mock.url)
+        .with_min_interval(std::time::Duration::from_millis(2));
+    let code = kimi_auth::DeviceCode {
+        expires_in: 2,
+        ..Default::default()
+    };
+    assert_eq!(flow.poll(&code).await.unwrap_err().status, 403);
+    assert_eq!(mock.captured().len(), 2);
 }

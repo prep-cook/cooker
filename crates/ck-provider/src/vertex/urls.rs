@@ -2,10 +2,16 @@
 
 use super::*;
 
-/// `vertexBaseURL`.
-fn regional_base(location: &str) -> String {
+pub(crate) fn normalized_location(location: &str) -> &str {
     match location.trim() {
-        "" => format!("https://{DEFAULT_LOCATION}-aiplatform.googleapis.com"),
+        "" => DEFAULT_LOCATION,
+        loc if loc.eq_ignore_ascii_case("global") => "global",
+        loc => loc,
+    }
+}
+
+pub(crate) fn regional_base(location: &str) -> String {
+    match location {
         "global" => DEFAULT_API_KEY_BASE.into(),
         loc @ ("us" | "eu") => format!("https://aiplatform.{loc}.rep.googleapis.com"),
         loc => format!("https://{loc}-aiplatform.googleapis.com"),
@@ -31,16 +37,19 @@ pub(crate) fn models_url(auth: &Auth) -> String {
             };
             format!("{base}{version}/publishers/google/models")
         }
-        Auth::ServiceAccount { project, location, .. } => format!(
-            "{}/{API_VERSION}/projects/{project}/locations/{location}/publishers/google/models",
-            regional_base(location)
-        ),
+        Auth::ServiceAccount { project, location, .. } => {
+            let location = normalized_location(location);
+            format!(
+                "{}/{API_VERSION}/projects/{project}/locations/{location}/publishers/google/models",
+                regional_base(location)
+            )
+        }
     }
 }
 
 /// `vertexAPIVersionSuffix`: the last path segment is `v`, then lower-case letters,
 /// digits, `_` or `-`, with at least one digit.
-fn ends_in_version(base: &str) -> bool {
+pub(crate) fn ends_in_version(base: &str) -> bool {
     let seg = &base[base.rfind('/').map_or(0, |i| i + 1)..];
     let Some(rest) = seg.strip_prefix('v') else {
         return false;

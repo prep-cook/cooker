@@ -24,15 +24,15 @@ impl std::fmt::Debug for Message {
 impl Message {
     /// `conn.WriteJSON(msg)`: `id`, `type`, then a non-empty `payload` (keys sorted,
     /// HTML escaped), and the encoder's newline.
-    pub fn encode(&self) -> String {
+    pub fn encode(self) -> String {
         let mut out = Vec::new();
         out.extend_from_slice(b"{\"id\":");
         gj::marshal_str(&mut out, self.id.as_bytes(), true);
         out.extend_from_slice(b",\"type\":");
         gj::marshal_str(&mut out, self.kind.as_bytes(), true);
-        if let Some(payload) = self.payload.as_ref().filter(|p| !p.is_empty()) {
+        if let Some(payload) = self.payload.filter(|p| !p.is_empty()) {
             out.extend_from_slice(b",\"payload\":");
-            out.extend_from_slice(&GoValue::Object(payload.clone()).marshal());
+            out.extend_from_slice(&GoValue::Object(payload).marshal());
         }
         out.extend_from_slice(b"}\n");
         String::from_utf8(out).unwrap_or_default()

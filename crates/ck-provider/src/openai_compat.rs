@@ -13,6 +13,7 @@ use crate::json as gj;
 use crate::multipart;
 use crate::openai_compat_http::Clients;
 use crate::openai_compat_payload as payload;
+use crate::upstream::scope_for;
 
 pub const USER_AGENT: &str = "cooker";
 /// `scanner.Buffer(nil, 52_428_800)`.
@@ -29,16 +30,6 @@ pub struct OpenAICompatExecutor {
     clients: Clients,
     // Only proved Chat routes. Fixed entry size, no retained header values or API keys.
     pub(crate) chat_routes: std::sync::Mutex<std::collections::HashSet<[u8; 32]>>,
-}
-
-/// Go's plain `statusErr`: never credential-scoped, so a 429 cools only the model
-/// (`IsCredentialScoped` is false); other failures by status.
-pub(crate) fn scope_for(status: u16) -> FailureScope {
-    match status {
-        429 => FailureScope::Model,
-        401 | 402 | 403 | 408 | 500.. => FailureScope::Credential,
-        _ => FailureScope::Request,
-    }
 }
 
 /// A plain Go error (no status code): no status, scope or retry semantics, which the

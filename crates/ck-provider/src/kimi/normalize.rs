@@ -47,11 +47,11 @@ pub(crate) fn usable_reasoning(reasoning: &str) -> bool {
 
 /// `strings.TrimSpace(r.String())`, as bytes.
 pub(crate) fn trimmed(r: &Res<'_>) -> Vec<u8> {
-    go_trim_space(&r.bytes()).to_vec()
+    trim_space(&r.bytes()).to_vec()
 }
 
 pub(crate) fn is_empty_object(r: &Res<'_>) -> bool {
-    go_trim_space(r.raw()) == b"{}"
+    trim_space(r.raw()) == b"{}"
 }
 
 pub(crate) fn content_part_empty(part: &Res<'_>) -> bool {
@@ -313,7 +313,7 @@ pub(crate) fn normalize_tool_list(mut body: Vec<u8>, key: &str, is_tools: bool) 
 }
 
 pub(crate) fn normalize_parameters_schema(raw: &[u8]) -> Vec<u8> {
-    if go_trim_space(raw).is_empty() {
+    if trim_space(raw).is_empty() {
         return raw.to_vec();
     }
     let mut params = crate::gemini_schema::inline_local_refs(raw);

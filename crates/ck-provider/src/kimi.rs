@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::credential::{Credential, MetadataPatch};
 use crate::exec::{ExecError, FailureScope, UsageSink};
-use crate::gostr::GoStr;
+use crate::gostr::{GoStr, trim_space};
 use crate::json::{self as gj, Kind, Res};
 use crate::thinking::{RequestThinking, apply_request_thinking, parse_suffix};
 use bytes::Bytes;
@@ -23,7 +23,6 @@ use crate::kimi_http::{
     BUILD_VERSION, client_headers, go_arch, go_os, hostname, refresh_due, rfc3339_local_now, status_error,
 };
 use crate::kimi_replay::ReplayCache;
-use crate::meta_codex::go_trim_space;
 use crate::proxy::{GoClients, GoHeaders, Proxy, Upstream, default_client, send_scanned};
 
 mod transport;

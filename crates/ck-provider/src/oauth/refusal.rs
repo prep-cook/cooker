@@ -40,13 +40,40 @@ pub(super) fn failure_text(status: u16, body: &[u8]) -> String {
     text
 }
 
+const GRANT_FAILURE: &str = "token refresh failed";
+
+/// Only a known grant code can leave the token endpoint. An ambiguous invalid grant
+/// affects backoff, but does not by itself stop scheduled refreshes.
+pub(crate) fn grant_failure(status: u16, body: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let error = value.get("error")?;
+    let code = error
+        .as_str()
+        .or_else(|| error.get("code")?.as_str())
+        .or_else(|| error.get("type")?.as_str())?;
+    if !matches!(
+        code,
+        "invalid_grant" | "refresh_token_reused" | "refresh_token_expired" | "refresh_token_invalidated"
+    ) {
+        return None;
+    }
+    let mut text = format!("{GRANT_FAILURE} with status {status}: {code}");
+    if let Some(why) = cause(status, &value) {
+        text = format!("{text} ({why})");
+    }
+    Some(text)
+}
+
 /// Why the exchange that failed with `error` cannot succeed until a person acts:
-/// [`SIGN_IN_AGAIN`] or [`ACCOUNT_ON_HOLD`], as [`failure_text`] or [`GITHUB_REFUSED`] says.
+/// [`SIGN_IN_AGAIN`] or [`ACCOUNT_ON_HOLD`], as [`failure_text`], [`grant_failure`] or [`GITHUB_REFUSED`] says.
 pub fn needs_person(error: &ExecError) -> Option<&'static str> {
     if error.body.as_ref() == GITHUB_REFUSED.as_bytes() {
         return Some(SIGN_IN_AGAIN);
     }
-    let rest = error.body.strip_prefix(HTTP_FAILURE.as_bytes())?;
+    let rest = error
+        .body
+        .strip_prefix(HTTP_FAILURE.as_bytes())
+        .or_else(|| error.body.strip_prefix(GRANT_FAILURE.as_bytes()))?;
     [SIGN_IN_AGAIN, ACCOUNT_ON_HOLD]
         .into_iter()
         .find(|why| rest.ends_with(format!(" ({why})").as_bytes()))

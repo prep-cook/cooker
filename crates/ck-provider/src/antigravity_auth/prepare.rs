@@ -82,13 +82,8 @@ pub(crate) fn parse_retry_delay(headers: &http::HeaderMap, body: &[u8], limit: D
             c[1].trim_end_matches(|c: char| !c.is_ascii_alphanumeric()).to_owned()
         }));
     }
-    let header = headers
-        .get(http::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|raw| {
-            let now = std::time::SystemTime::now();
-            crate::quota::retry_after(raw, now)?.duration_since(now).ok()
-        });
+    let now = std::time::SystemTime::now();
+    let header = crate::upstream::http_retry_after(headers, now).and_then(|at| at.duration_since(now).ok());
     delays
         .iter()
         .filter_map(|delay| u64::try_from(ck_config::parse_duration(delay)?).ok())

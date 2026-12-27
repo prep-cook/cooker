@@ -10,12 +10,11 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::format::Format;
-use crate::gostr::GoStr;
+use crate::gostr::{GoStr, trim_space};
 use crate::json::{self as gj, Kind, Res};
 use crate::thinking::parse_suffix;
 use sha2::{Digest, Sha256};
 
-use crate::meta_codex::go_trim_space;
 use crate::xai_shape::Inbound;
 
 /// `xaiReasoningReplayScope`.
@@ -35,7 +34,7 @@ pub(crate) use crate::xai_replay_store::{Reservation, Store};
 
 /// `strings.TrimSpace(r.String())`.
 fn text(r: &Res<'_>) -> String {
-    String::from_utf8_lossy(go_trim_space(&r.bytes())).into_owned()
+    String::from_utf8_lossy(trim_space(&r.bytes())).into_owned()
 }
 
 /// `xaiReasoningReplayScopeFromRequest`: Claude and OpenAI Responses clients only.

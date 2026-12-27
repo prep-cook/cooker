@@ -7,7 +7,7 @@ use crate::thinking::parse_suffix;
 use ck_config::gostr::GoStr;
 use serde_json::Value;
 
-const DEFAULT_LOCATION: &str = "us-central1";
+use crate::vertex::{ends_in_version, normalized_location, regional_base};
 
 /// `strings.HasPrefix(strings.ToLower(s), prefix)` then `s[len(prefix):]`, matching
 /// ASCII case variants only. Go also lowercases `İ` (U+0130, two bytes) to `i`, so it
@@ -156,21 +156,14 @@ pub(crate) fn location(credential: &Credential, default: &str) -> String {
             .filter(|v| !v.is_empty())
             && (key != "location" || no_default)
         {
-            return v.to_owned();
+            return normalized_location(v).to_owned();
         }
     }
     let from_metadata = ["openapi_location", "openapi-location"]
         .into_iter()
         .find_map(|key| metadata_str(credential, key))
         .or_else(|| no_default.then(|| metadata_str(credential, "location")).flatten());
-    if let Some(v) = from_metadata {
-        return v.to_owned();
-    }
-    if no_default {
-        DEFAULT_LOCATION.into()
-    } else {
-        default.trim().to_owned()
-    }
+    normalized_location(from_metadata.unwrap_or(default)).to_owned()
 }
 
 /// `VertexAuthBaseURL`: the `base_url` attribute, else the file's `base_url` /
@@ -200,16 +193,6 @@ pub(crate) fn auth_project_id(credential: &Credential) -> String {
         .to_owned()
 }
 
-/// `VertexOpenAPIHostBaseURL`.
-fn host_base_url(location: &str) -> String {
-    match location.trim() {
-        "" => format!("https://{DEFAULT_LOCATION}-aiplatform.googleapis.com"),
-        loc if loc.go_eq_fold("global") => "https://aiplatform.googleapis.com".into(),
-        loc @ ("us" | "eu") => format!("https://aiplatform.{loc}.rep.googleapis.com"),
-        loc => format!("https://{loc}-aiplatform.googleapis.com"),
-    }
-}
-
 /// The steps both builders share: a base that already names the route, a publishers
 /// prefix, or a project and location.
 fn existing_route(base: &str) -> Option<String> {
@@ -232,13 +215,10 @@ fn or_v1(version: &str) -> &str {
 /// `VertexServiceAccountOpenAPIBaseURL`:
 /// `<base>/<version>/projects/<project>/locations/<location>/endpoints/openapi`.
 pub(crate) fn service_account_base_url(base: &str, version: &str, project: &str, location: &str) -> String {
-    let location = match location.trim() {
-        "" => DEFAULT_LOCATION,
-        loc => loc,
-    };
+    let location = normalized_location(location);
     let mut base = base.trim().trim_end_matches('/').to_owned();
     if base.is_empty() {
-        base = host_base_url(location);
+        base = regional_base(location);
     }
     if let Some(route) = existing_route(&base) {
         return route;
@@ -275,16 +255,7 @@ pub(crate) fn api_key_base_url(base: &str, version: &str, project: &str, locatio
 /// `vertexOpenAPIHasVersionSegment`: `/v1/` or `/v1beta1/` anywhere, or a last segment
 /// of `v`, then lower-case letters, digits, `_` or `-`, with at least one digit.
 fn has_version_segment(base: &str) -> bool {
-    if base.contains("/v1/") || base.contains("/v1beta1/") {
-        return true;
-    }
-    let seg = &base[base.rfind('/').map_or(0, |i| i + 1)..];
-    let Some(rest) = seg.strip_prefix('v').filter(|r| !r.is_empty()) else {
-        return false;
-    };
-    rest.bytes()
-        .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase() || c == b'_' || c == b'-')
-        && rest.bytes().any(|c| c.is_ascii_digit())
+    base.contains("/v1/") || base.contains("/v1beta1/") || ends_in_version(base)
 }
 
 #[cfg(test)]
@@ -377,6 +348,10 @@ mod tests {
     fn base_urls_match_go() {
         assert_eq!(
             service_account_base_url("", "v1", "my-proj", "global"),
+            service_account_base_url("", "v1", "my-proj", " Global ")
+        );
+        assert_eq!(
+            service_account_base_url("", "v1", "my-proj", " Global "),
             "https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global/endpoints/openapi"
         );
         assert_eq!(

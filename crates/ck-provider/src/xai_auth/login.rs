@@ -34,7 +34,7 @@ pub async fn login_with(
     if !code.user_code.is_empty() {
         print!("Then enter this code: {}\n\n", code.user_code);
     }
-    if !no_browser && crate::kimi_auth::open_browser(url) {
+    if !no_browser && crate::sign_in::open_browser(url) {
         println!("Browser opened automatically.");
     }
     println!("Waiting for authorization...");
