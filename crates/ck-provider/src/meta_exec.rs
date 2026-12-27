@@ -22,7 +22,7 @@ use crate::xlate::apply_patch_responses as apply_patch;
 use bytes::Bytes;
 
 use crate::codex_events::{self as events, Backend, Events};
-use crate::codex_exec::{copy, encoding, source, streaming};
+use crate::exec::{copy, encoding, source, streaming};
 use crate::kimi_http::{capture_chunk, capture_error, capture_metadata, capture_request, read_all_strict};
 use crate::meta::{self, LINE_LIMIT, MetaExecutor, PROVIDER};
 use crate::proxy::{MAX_ERROR_BODY, Proxy, send};

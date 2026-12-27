@@ -317,11 +317,12 @@ async fn refresh_patch_matches_go_executor_refresh() {
 }
 
 fn credential(meta: Value) -> Credential {
-    Credential::from_file(
+    crate::credentials::from_document(
         Path::new("/fake"),
         Path::new("/fake/codex.json"),
         meta.as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap()
 }
 

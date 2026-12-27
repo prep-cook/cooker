@@ -29,7 +29,7 @@ async fn go_clients_reuse_connections() {
 /// Go's cloned default transport (proxyutil, ForceAttemptHTTP2) offers h2 and
 /// http/1.1 to every TLS upstream and speaks HTTP/2 wherever the upstream picks it,
 /// directly or through a CONNECT proxy; plain HTTP stays HTTP/1.1. Go's default
-/// User-Agent names the protocol (tests/reference/proxy/main.go `protocols`).
+/// User-Agent names the protocol.
 #[tokio::test]
 async fn go_clients_negotiate_http2_like_go() {
     let fixture = go_fixture();
@@ -90,7 +90,6 @@ async fn go_clients_negotiate_http2_like_go() {
     }
 }
 
-/// Every case runs the real `bufio.Scanner` in tests/reference/proxy/main.go.
 #[tokio::test]
 async fn lines_follow_go_bufio_scanner() {
     const CUT_LINE_DROPPED: [&str; 2] = ["partial-then-io-error", "exact-max-then-io-error"];

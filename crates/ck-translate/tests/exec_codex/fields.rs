@@ -42,7 +42,9 @@ fn oauth(url: &str) -> Credential {
     let metadata = json!({"type": "codex", "access_token": "oauth-token", "account_id": "acct-1"});
     let path = Path::new("/fake/codex-oauth.json");
     let mut credential =
-        Credential::from_file(Path::new("/fake"), path, metadata.as_object().unwrap().clone()).unwrap();
+        ck_provider::credentials::from_document(Path::new("/fake"), path, metadata.as_object().unwrap().clone())
+            .unwrap()
+            .unwrap();
     credential.attributes.insert("base_url".into(), url.into());
     credential
 }

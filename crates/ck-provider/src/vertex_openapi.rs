@@ -343,11 +343,12 @@ mod tests {
         for (k, v) in metadata.as_object().into_iter().flatten() {
             file[k] = v.clone();
         }
-        let mut c = Credential::from_file(
+        let mut c = crate::credentials::from_document(
             std::path::Path::new("/fixture"),
             std::path::Path::new("/fixture/vertex.json"),
             file.as_object().unwrap().clone(),
         )
+        .unwrap()
         .unwrap();
         for (k, v) in attributes {
             c.attributes.insert((*k).to_owned(), (*v).to_owned());

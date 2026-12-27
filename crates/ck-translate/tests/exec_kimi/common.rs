@@ -43,7 +43,9 @@ pub fn credential(base: &str, metadata: &Value) -> Credential {
     };
     fields.insert("base_url".into(), Value::from(base));
     let dir = std::path::Path::new("/fixture");
-    let mut credential = Credential::from_file(dir, &dir.join("kimi-fixture.json"), fields).unwrap();
+    let mut credential = ck_provider::credentials::from_document(dir, &dir.join("kimi-fixture.json"), fields)
+        .unwrap()
+        .unwrap();
     credential.provider = "kimi".into();
     credential
 }

@@ -153,11 +153,12 @@ async fn start_runtime(
         // upstream call still reaches the loopback mock.
         "proxy_url": "direct",
     });
-    let credential = ck_provider::credential::Credential::from_file(
+    let credential = ck_provider::credentials::from_document(
         std::path::Path::new("/fake"),
         std::path::Path::new("/fake/codex-user.json"),
         meta.as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap();
     let rt = crate::realtime::fixture::realtime_test_runtime(
         ck_config::Config::parse(yaml).unwrap(),

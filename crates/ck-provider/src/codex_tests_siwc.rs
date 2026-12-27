@@ -5,7 +5,7 @@ use super::*;
 /// Without a `base_url`, Sign in with ChatGPT goes to the OpenAI API with its own token.
 #[test]
 fn siwc_goes_to_the_openai_api() {
-    let production = Credential::from_file(
+    let production = crate::credentials::from_document(
         Path::new("/fake"),
         Path::new("/fake/c.json"),
         serde_json::json!({"type": "codex", "use_siwc": true, "access_token": "outer-at",
@@ -14,6 +14,7 @@ fn siwc_goes_to_the_openai_api() {
         .unwrap()
         .clone(),
     )
+    .unwrap()
     .unwrap();
     let view = View::new(&production);
     assert_eq!((view.base_url, view.token), ("https://api.openai.com/v1", "siwc-at"));
@@ -33,9 +34,8 @@ async fn siwc_partition_refreshes_like_go() {
     let executor = CodexExecutor::with_client(wreq::Client::new(), oauth);
     let cfg = Config::default();
     let at = |minutes: i64| (Utc::now() + chrono::TimeDelta::minutes(minutes)).to_rfc3339();
-    // Unique refresh tokens per case: results are single-flighted and retained.
     let cred = |id: &str, use_siwc: bool, siwc_expires: &str| {
-        Credential::from_file(
+        crate::credentials::from_document(
             Path::new("/fake"),
             Path::new("/fake/c.json"),
             serde_json::json!({
@@ -48,6 +48,7 @@ async fn siwc_partition_refreshes_like_go() {
             .unwrap()
             .clone(),
         )
+        .unwrap()
         .unwrap()
     };
     let outer_ok = || {

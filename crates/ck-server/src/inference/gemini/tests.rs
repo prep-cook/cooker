@@ -4,7 +4,6 @@
 mod google_fixture;
 
 use super::*;
-use ck_provider::credential::Credential;
 use serde_json::Value;
 use std::{os::unix::fs::DirBuilderExt, path::PathBuf};
 
@@ -30,7 +29,11 @@ async fn imagen_http_service_account_buffers_the_recorded_request_and_response()
     let mut config = ck_config::Config::parse("access:\n  api-keys: [test-key]\n").unwrap();
     config.auth_dir = db.auth_dir();
     let auth_file = config.auth_dir.join("test-vertex.json");
-    let credentials = vec![Credential::from_file(&config.auth_dir, &auth_file, google.metadata()).unwrap()];
+    let credentials = vec![
+        ck_provider::credentials::from_document(&config.auth_dir, &auth_file, google.metadata())
+            .unwrap()
+            .unwrap(),
+    ];
     let streams = ck_stream::Store::open(ck_stream::Config::from_environment().unwrap()).unwrap();
     let control = crate::testing::control(Arc::new(config)).await;
     let mut rt = Runtime::new(control, streams, credentials, db).unwrap();

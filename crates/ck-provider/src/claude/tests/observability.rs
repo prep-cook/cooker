@@ -57,11 +57,12 @@ async fn an_unrestorable_tool_alias_fails_the_body() {
 async fn usage_reports_bracket_the_round_trip() {
     let base = usage_upstream().await;
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
-    let mut credential = Credential::from_file(
+    let mut credential = crate::credentials::from_document(
         Path::new("/fake"),
         Path::new("/fake/claude.json"),
         serde_json::json!({"type":"claude"}).as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap();
     credential
         .attributes
@@ -232,16 +233,20 @@ async fn capture_upstream() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
 }
 
 fn capture_credential(base_url: &str) -> Credential {
-    let mut c = Credential::from_file(
-        Path::new("/fake"),
-        Path::new("/fake/claude.json"),
-        serde_json::json!({"type":"claude"}).as_object().unwrap().clone(),
-    )
-    .unwrap();
-    c.label = "fixture-label".into();
-    c.attributes.insert("api_key".into(), " fake-gateway-key ".into());
-    c.attributes.insert("base_url".into(), base_url.to_owned());
-    c
+    Credential {
+        id: "claude.json".into(),
+        provider: "claude".into(),
+        source: crate::credential::Source::Runtime,
+        disabled: false,
+        label: "fixture-label".into(),
+        attributes: [
+            ("api_key".into(), " fake-gateway-key ".into()),
+            ("base_url".into(), base_url.to_owned()),
+        ]
+        .into(),
+        metadata: Default::default(),
+        revision: 0,
+    }
 }
 
 async fn run_capture_case(
@@ -307,11 +312,12 @@ async fn refused_versions_log_only_when_the_identity_is_replaced() {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
     let credential = |file: &str, meta: Value, key: Option<&str>| {
-        let mut c = Credential::from_file(
+        let mut c = crate::credentials::from_document(
             Path::new("/fake"),
             &Path::new("/fake").join(file),
             meta.as_object().unwrap().clone(),
         )
+        .unwrap()
         .unwrap();
         if let Some(key) = key {
             c.attributes.insert("api_key".into(), key.into());

@@ -144,7 +144,7 @@ async fn an_uppercase_socks_scheme_still_goes_through_the_proxy() {
 #[test]
 fn effective_proxy_precedence() {
     let cfg = Config::parse("requests:\n  proxy-url: http://global:1\n").unwrap();
-    let mut c = Credential::from_file(
+    let mut c = crate::credentials::from_document(
         std::path::Path::new("/a"),
         std::path::Path::new("/a/c.json"),
         serde_json::json!({"type":"claude","proxy_url":"socks5://meta:2"})
@@ -152,6 +152,7 @@ fn effective_proxy_precedence() {
             .unwrap()
             .clone(),
     )
+    .unwrap()
     .unwrap();
     assert_eq!(Proxy::effective(&c, &cfg), Proxy::Url("socks5://meta:2".into()));
     c.attributes.insert("proxy_url".into(), "direct".into());

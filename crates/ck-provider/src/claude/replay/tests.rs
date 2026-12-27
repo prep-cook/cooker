@@ -55,11 +55,12 @@ fn expired_entries_are_swept_and_their_generations_stop_accepting_writes() {
 #[test]
 fn the_gate_classifies_credentials_like_go_auth_kind() {
     let credential = |attrs: &[(&str, &str)], meta: serde_json::Value| {
-        let mut c = Credential::from_file(
+        let mut c = crate::credentials::from_document(
             std::path::Path::new("/a"),
             std::path::Path::new("/a/c.json"),
             meta.as_object().unwrap().clone(),
         )
+        .unwrap()
         .unwrap();
         c.attributes = attrs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect();
         c
@@ -117,11 +118,12 @@ fn a_session_keeps_at_most_64_turns() {
 
 #[test]
 fn model_family_hashes_the_credential_identity() {
-    let credential = Credential::from_file(
+    let credential = crate::credentials::from_document(
         std::path::Path::new("/a"),
         std::path::Path::new("/a/c.json"),
         serde_json::json!({"type":"claude"}).as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap();
     let digest = Sha256::digest(credential.id.as_bytes());
     let prefix: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
@@ -135,11 +137,12 @@ fn model_family_hashes_the_credential_identity() {
 /// A multi-megabyte session id is kept as a digest, and the byte total counts the key.
 #[test]
 fn a_session_of_any_length_costs_a_fixed_key() {
-    let mut credential = Credential::from_file(
+    let mut credential = crate::credentials::from_document(
         std::path::Path::new("/a"),
         std::path::Path::new("/a/c.json"),
         serde_json::json!({"type":"claude"}).as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap();
     credential.attributes = [("api_key".into(), "k".into())].into_iter().collect();
     let gate = Gate {

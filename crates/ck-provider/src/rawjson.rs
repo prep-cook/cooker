@@ -256,8 +256,7 @@ mod tests {
 
     #[test]
     fn set_and_delete_match_sjson_byte_layout() {
-        // Expected bytes from sjson v1.2.5 (see tests/reference fixtures for the
-        // generated cross-check; these are the hand-traced core cases).
+        // Expected byte layout from sjson v1.2.5.
         assert_eq!(set_raw(r#"{"a":1 }"#, "b", "2"), r#"{"a":1 ,"b":2}"#);
         assert_eq!(set_raw("{}", "b", "2"), r#"{"b":2}"#);
         assert_eq!(set_raw(r#"{"a":{"x":1}}"#, "a.x", "true"), r#"{"a":{"x":true}}"#);

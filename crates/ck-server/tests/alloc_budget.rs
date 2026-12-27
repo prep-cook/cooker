@@ -323,7 +323,6 @@ fn start_upstream() -> String {
 /// not Claude Code), signed and remapped, as for a coding agent on a subscription. Only the
 /// steps for api.anthropic.com itself are skipped.
 fn logins(dir: &std::path::Path, upstream_url: &str) -> Vec<ck_provider::credential::Credential> {
-    let config = ck_config::Config::parse("{}").unwrap();
     [
         ("claude.json", r#"{"type":"claude","access_token":"tok-A","email":"a@example.com"}"#),
         (
@@ -334,7 +333,7 @@ fn logins(dir: &std::path::Path, upstream_url: &str) -> Vec<ck_provider::credent
     .into_iter()
     .map(|(name, data)| {
         let path = dir.join(name);
-        let mut login = ck_provider::credentials::from_file(&config, dir, &path, data.as_bytes())
+        let mut login = ck_provider::credentials::from_file(dir, &path, data.as_bytes())
             .unwrap()
             .unwrap();
         login.attributes.insert("base_url".into(), upstream_url.into());

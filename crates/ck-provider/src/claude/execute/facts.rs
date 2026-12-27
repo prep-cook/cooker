@@ -1,7 +1,7 @@
 //! What is read from, and encoded from, the request document.
 
 use super::*;
-pub(super) use crate::exec::encoding;
+use crate::exec::{copy, source};
 
 /// What the pipeline reads from the fenced document besides the encoded body.
 pub(super) struct Facts {
@@ -17,21 +17,9 @@ impl Facts {
         while let Some(c) = chars.next_scalar()? {
             requested_model.push(c);
         }
-        let protocol = doc.required(doc.required(root, "x_ck")?, "original_protocol")?;
-        let mut client_format = None;
-        for (name, format) in [
-            ("chat", Format::OpenAI),
-            ("responses", Format::OpenAIResponse),
-            ("anthropic", Format::Claude),
-            ("gemini", Format::Gemini),
-        ] {
-            if doc.string_is(protocol, name)? {
-                client_format = Some(format);
-            }
-        }
         Ok(Self {
             requested_model,
-            client_format: client_format.ok_or(codec::Error::Schema)?,
+            client_format: source(doc)?,
         })
     }
 
@@ -65,15 +53,6 @@ impl Facts {
     }
 }
 
-/// Whether the upstream streams: as the client's `stream` member says. A Gemini client
-/// states it only in its route, which the request handle does not carry, so it streams.
-pub(super) fn streaming(doc: &Document, client: Format) -> codec::Result<bool> {
-    match doc.member(doc.root(), "stream")? {
-        Some(node) => Ok(matches!(doc.node(node)?.value, Value::Bool(true))),
-        None => Ok(client == Format::Gemini),
-    }
-}
-
 /// Encodes `request` into the request stream's scratch and copies it out as the upload with
 /// its effort snapped; the pipeline edits the Messages body as text.
 pub(super) fn encode(
@@ -91,15 +70,4 @@ pub(super) fn encode(
         &request.anthropic_budget,
         copy(&egress.encode(request, owner).map_err(encoding)?)?,
     ))
-}
-
-fn copy(lease: &ScratchLease) -> Result<Vec<u8>, ExecError> {
-    let mut body = Vec::with_capacity(lease.len());
-    while body.len() < lease.len() {
-        let chunk = lease
-            .chunk(body.len())
-            .map_err(|e| encoding(codec::Error::Storage(e)))?;
-        body.extend_from_slice(chunk);
-    }
-    Ok(body)
 }

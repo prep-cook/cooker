@@ -349,11 +349,12 @@ async fn a_failed_dial_never_names_the_query_key() {
     let mut metadata = serde_json::Map::new();
     metadata.insert("type".into(), "codex".into());
     metadata.insert("access_token".into(), "codex-token".into());
-    let credential = Credential::from_file(
+    let credential = crate::credentials::from_document(
         std::path::Path::new("/fixture"),
         std::path::Path::new("/fixture/codex.json"),
         metadata,
     )
+    .unwrap()
     .unwrap();
     let (cfg, client) = (Config::default(), HeaderMap::new());
     let target = LiveTarget {

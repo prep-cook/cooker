@@ -23,12 +23,12 @@ use std::sync::{Arc, Mutex};
 
 use crate::codec::anthropic::request::{AnthropicCapability, Budget, Egress};
 use crate::codec::anthropic::response::Ingress;
-use crate::codec::document::{Document, Value};
+use crate::codec::document::Document;
 use crate::codec::{self, BodyMode, Operation, RequestEgress, ResponseIngress, ValidatedRequest};
 use crate::exec::{CaptureEvent, ExecError, ResponseBody, UsageSink};
 use crate::format::Format;
 use ck_config::Config;
-use ck_stream::{ScratchLease, Writer};
+use ck_stream::Writer;
 use futures_util::StreamExt;
 
 use super::{
@@ -41,7 +41,8 @@ mod ingress;
 pub use ingress::ClaudeIngress;
 use ingress::{Pending, ReplayScope, Replaying};
 mod facts;
-use facts::{Facts, encode, encoding, streaming};
+use crate::exec::{encoding, streaming};
+use facts::{Facts, encode};
 
 mod count;
 mod generate;
@@ -200,7 +201,7 @@ impl ClaudeExecutor {
         let facts = Facts::of(doc).map_err(encoding)?;
         let tools = codec::anthropic::request_tools::client_tools(doc).map_err(encoding)?;
         // The fence refuses a streamed compaction.
-        let stream = streaming(doc, facts.client_format).map_err(encoding)?;
+        let stream = streaming(doc).map_err(encoding)?;
         let cfg = scoped(attempt);
         let mut ctx = context(
             self,

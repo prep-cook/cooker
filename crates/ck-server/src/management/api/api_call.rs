@@ -4,12 +4,10 @@
 
 use ck_config::gostr::GoStr;
 use ck_provider::credential::Credential;
-use ck_provider::credentials;
 use ck_provider::proxy::Proxy;
 use serde_json::Value;
 
 use super::Management;
-use super::auth_files::auth_kind;
 
 /// The members of the JSON object `body` that `select` names, in order with duplicates kept;
 /// empty for null; `None` when `body` is anything else. Other members are skipped unconverted (`IgnoredAny`), as
@@ -103,38 +101,22 @@ pub(super) fn token_for(c: &Credential) -> String {
         .unwrap_or_default()
 }
 
-/// Go `apiCallTransport`: the request's proxy, else the first set of the credential's own
-/// proxy, its API-key config entry's proxy and the global proxy, else a direct connection.
-/// Environment proxies are never used; `None` only if not even a direct client can be
-/// built.
+/// Probes use the explicit override or the inference proxy, but never environment proxies.
 pub(super) fn client_for(
     state: &Management,
     credential: Option<&Credential>,
     request_proxy: &str,
 ) -> Option<wreq::Client> {
-    // Never called with a blank value. A proxy that is unusable or cannot be built gets the
-    // client that refuses, so nothing leaves by another way.
-    let build = |raw: &str| state.clients.get(&Proxy::parse(raw));
-    if !request_proxy.is_empty() {
-        return Some(build(request_proxy));
-    }
     let cfg = state.rt.config();
-    let mut candidates: Vec<String> = Vec::new();
-    if let Some(c) = credential {
-        let own = c
-            .attributes
-            .get("proxy_url")
-            .map(String::as_str)
-            .or_else(|| c.str("proxy_url"))
-            .unwrap_or_default();
-        candidates.push(own.trim().to_owned());
-        if auth_kind(c) == Some("apikey") {
-            candidates.push(credentials::api_key_config_proxy(&cfg, c));
-        }
-    }
-    candidates.push(cfg.proxy_url().to_owned());
-    match candidates.iter().find(|p| !p.is_empty()) {
-        Some(proxy) => Some(build(proxy)),
-        None => state.clients.try_get(&Proxy::Direct),
+    let proxy = if !request_proxy.is_empty() {
+        Proxy::parse(request_proxy)
+    } else if let Some(credential) = credential {
+        Proxy::effective(credential, &cfg)
+    } else {
+        Proxy::parse(cfg.proxy_url())
+    };
+    match proxy {
+        Proxy::Inherit => state.clients.try_get(&Proxy::Direct),
+        proxy => Some(state.clients.get(&proxy)),
     }
 }

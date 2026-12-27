@@ -29,8 +29,9 @@ use crate::thinking::parse_suffix;
 use bytes::Bytes;
 use ck_stream::Writer;
 
+use crate::exec::{copy, encoding, streaming};
 use crate::gemini::MAX_LINE;
-use crate::gemini_exec::{COUNT_WRAPPER, Call, copy, encoding, refused, streaming};
+use crate::gemini_exec::{COUNT_WRAPPER, Call, refused};
 use crate::google_wire::{self as wire, Method};
 use crate::openai_compat_exec::{self as relay, CHAT_PATH, RelayCapability, Route};
 use crate::proxy::{self, GoHeaders};

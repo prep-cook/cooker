@@ -190,7 +190,7 @@ pub(in crate::management::api) fn prepare_upload(
     if let (_, Some(e)) = credentials::excluded_models_from_metadata(&canonical) {
         return Err((true, format!("invalid auth file: {e}")));
     }
-    let synthesized = credentials::from_file(&cfg, &cfg.auth_dir, &dst, data)
+    let synthesized = credentials::from_document(&cfg.auth_dir, &dst, canonical.clone())
         .map_err(|e| (true, format!("invalid auth file: invalid weight in {base}: {e}")))?;
     // Preserve uploaded bytes when their metadata is already canonical; otherwise
     // persist canonical keys and the synthesized disabled flag.
@@ -242,6 +242,32 @@ mod tests {
             Ok(_) => 200,
             Err(refused) => refused.into_response().status().as_u16(),
         }
+    }
+
+    #[test]
+    fn upload_validation_does_not_repeat_the_credential_load_warning() {
+        let (state, db, root) = sqlite_management();
+        let cfg = state.rt.config();
+        let name = "bad-rule.json";
+        let data = br#"{"type":"claude","request-scoped-errors":[{"match":["quota"],"action":"stpo","status":429}]}"#;
+        let log = tempfile::NamedTempFile::new_in(&root).unwrap();
+        let writer = log.reopen().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.try_clone().unwrap())
+            .finish();
+        let _interest = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        tracing::subscriber::with_default(subscriber, || {
+            let bytes = stored_bytes(&state, name, data).unwrap();
+            let scan = credentials::scan_documents(&cfg, [(cfg.auth_dir.join(name), bytes)]);
+            assert_eq!(scan.credentials.len(), 1);
+        });
+        let logged = std::fs::read_to_string(log.path()).unwrap();
+        assert_eq!(logged.matches("ignoring invalid request-scoped error rule").count(), 1);
+        assert!(logged.contains("credential=bad-rule.json") && logged.contains("index=0"));
+        drop((log, state, db));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

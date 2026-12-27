@@ -27,7 +27,7 @@ async fn messages_effort_precedence_respects_credential_and_identity() {
         } else {
             "local-test"
         };
-        let mut credential = Credential::from_file(
+        let mut credential = crate::credentials::from_document(
             Path::new("/auth"),
             Path::new("/auth/fixture.json"),
             serde_json::json!({
@@ -39,6 +39,7 @@ async fn messages_effort_precedence_respects_credential_and_identity() {
             .unwrap()
             .clone(),
         )
+        .unwrap()
         .unwrap();
         if !matches!(mode, "oauth" | "bearer") {
             credential.attributes.insert("api_key".into(), token.into());
@@ -129,7 +130,7 @@ async fn custom_origin_count_is_refused_without_sending_credentials() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     // A first-party default must not override the credential's custom origin.
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
-    let mut credential = Credential::from_file(
+    let mut credential = crate::credentials::from_document(
         Path::new("/fake"),
         Path::new("/fake/claude.json"),
         serde_json::json!({"type":"claude","access_token":"sk-ant-oat-fake"})
@@ -137,6 +138,7 @@ async fn custom_origin_count_is_refused_without_sending_credentials() {
             .unwrap()
             .clone(),
     )
+    .unwrap()
     .unwrap();
     credential.attributes.insert("base_url".into(), base);
     let req = ClientRequest {
@@ -170,11 +172,12 @@ async fn custom_origin_count_is_refused_without_sending_credentials() {
 async fn api_key_cloak_keeps_the_caller_prompt_in_place_across_turns() {
     let (base, sent) = recording_upstream().await;
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
-    let mut credential = Credential::from_file(
+    let mut credential = crate::credentials::from_document(
         Path::new("/fake"),
         Path::new("/fake/claude-api-key.json"),
         serde_json::json!({"type": "claude"}).as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap();
     for (key, value) in [
         ("api_key", "fake-gateway-key"),

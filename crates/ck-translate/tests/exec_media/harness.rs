@@ -78,11 +78,12 @@ pub(super) fn exchange(provider: Provider, upstream: &StreamUpstream, model: &st
     if provider == Provider::CodexLogin {
         let metadata = json!({"type": "codex", "access_token": "oauth-token", "account_id": "acct-1"});
         let path = std::path::Path::new("/fake/codex-oauth.json");
-        let mut login = ck_provider::credential::Credential::from_file(
+        let mut login = ck_provider::credentials::from_document(
             std::path::Path::new("/fake"),
             path,
             metadata.as_object().unwrap().clone(),
         )
+        .unwrap()
         .unwrap();
         for (name, value) in [("base_url", upstream.url()), ("codex_disable_cloaking", "true".into())] {
             login.attributes.insert(name.into(), value);

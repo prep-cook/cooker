@@ -41,7 +41,7 @@ impl XaiExecutor {
             .request
             .validated()
             .for_destination(xai_exec::DESTINATION)
-            .map_err(xai_exec::encoding)?
+            .map_err(crate::exec::encoding)?
             .document;
         let client = &call.request.client;
         let (method, path, body, slot, poll) = if media == Media::ChatDeferredRetrieve {
@@ -79,7 +79,7 @@ impl XaiExecutor {
         let id = doc
             .required(doc.root(), "request_id")
             .and_then(|node| media_exec::text(doc, node))
-            .map_err(xai_exec::encoding)?;
+            .map_err(crate::exec::encoding)?;
         let id = id.trim().to_owned();
         let admission = self
             .jobs
@@ -97,7 +97,7 @@ impl XaiExecutor {
         let client = &call.request.client;
         let model = call.attempt.model;
         let upstream_model = parse_suffix(model).model_name;
-        let requested = media_exec::requested_model(doc).map_err(xai_exec::encoding)?;
+        let requested = media_exec::requested_model(doc).map_err(crate::exec::encoding)?;
         let mut body = client.original.to_vec();
         gj::set_str(&mut body, "model", &upstream_model);
         let body = crate::payload::apply(
@@ -156,7 +156,7 @@ fn deferred_answer(
         Box::new(JobLedger { slot, admission }),
         crate::xai::MAX_LINE as u64,
     )
-    .map_err(xai_exec::encoding)?;
+    .map_err(crate::exec::encoding)?;
     let body = upstream
         .body
         .map(|chunk| {

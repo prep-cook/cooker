@@ -1,7 +1,7 @@
 //! Goldens recorded from Go's own LCP tests (sdk/cliproxy/session/lcp_test.go,
 //! lcp_lookup_test.go and the sdk/cliproxy/auth selector tests): every outermost call
 //! of the public surface with its inputs, the matcher clock and its result, replayed
-//! here call by call. The recorder is tests/reference/lcp/zz_trace.go.
+//! here call by call.
 
 use base64::Engine;
 use serde_json::Value;

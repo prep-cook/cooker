@@ -1,5 +1,5 @@
 //! Differential tests against `tests/fixtures/xai_auth_go.json`, produced by the real Go
-//! login manager, FileTokenStore and XAIExecutor.Refresh (tests/reference/xai_auth).
+//! login manager, FileTokenStore and XAIExecutor.Refresh.
 //! The same scripted answers are replayed to the Rust port; requests, saved files,
 //! refreshed metadata and error messages are compared.
 
@@ -264,11 +264,12 @@ async fn refresh_matches_go_executor() {
                 *s = s.replace("UPSTREAM", &mock.addr);
             }
         }
-        let credential = Credential::from_file(
+        let credential = crate::credentials::from_document(
             Path::new("/fixture"),
             Path::new("/fixture/xai-test.json"),
             metadata.clone(),
         )
+        .unwrap()
         .unwrap();
         let result = refresh(&mock.auth(), &credential).await;
         let want_requests: Vec<String> = case["requests"]
@@ -393,7 +394,9 @@ fn metadata_strings_follow_go_fmt_sprint() {
         let mut metadata = Map::new();
         metadata.insert("type".into(), Value::from("xai"));
         metadata.insert("k".into(), serde_json::from_str(raw).unwrap());
-        let credential = Credential::from_file(Path::new("/f"), Path::new("/f/x.json"), metadata).unwrap();
+        let credential = crate::credentials::from_document(Path::new("/f"), Path::new("/f/x.json"), metadata)
+            .unwrap()
+            .unwrap();
         assert_eq!(metadata_string(&credential, "k"), want, "fmt.Sprint({raw})");
     }
 }

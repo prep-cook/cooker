@@ -62,11 +62,12 @@ async fn serve(app: axum::Router) -> String {
 }
 
 fn credential(id: &str, meta: Value, attrs: &[(&str, &str)]) -> Credential {
-    let mut c = Credential::from_file(
+    let mut c = ck_provider::credentials::from_document(
         Path::new("/fake"),
         &Path::new("/fake").join(id),
         meta.as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap();
     c.attributes = attrs
         .iter()

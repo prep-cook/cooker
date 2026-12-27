@@ -39,8 +39,7 @@ fn fallback_meets_backend_floor() {
     assert!(parts[0] > 2 || (parts[0] == 2 && parts[1] >= 23), "{FALLBACK_VERSION}");
 }
 
-/// Values Go computed with its never-refreshed cache (tests/reference/antigravity), at
-/// 6fecc6e, whose fallback 8fb633c9 raised from 2.9.1.
+/// Values Go computed with its never-refreshed cache.
 #[test]
 fn user_agents_match_go() {
     let raw = include_str!("../tests/fixtures/antigravity_go.json");

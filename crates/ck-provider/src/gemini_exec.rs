@@ -11,17 +11,15 @@ use std::time::Duration;
 
 use crate::antigravity_auth::parse_retry_delay;
 use crate::codec::client_tools::ClientTools;
-use crate::codec::document::{Document, Value};
 use crate::codec::gemini::request::{Egress, GeminiCapability};
 use crate::codec::gemini::response::Ingress;
 use crate::codec::{self, BodyMode, Operation, RequestEgress};
-pub(crate) use crate::exec::encoding;
 use crate::exec::{ExecError, FailureScope};
+use crate::exec::{copy, encoding, requested_model, source, streaming};
 use crate::format::Format;
 use crate::json as gj;
 use crate::thinking::{self, ModelCaps, RequestThinking, parse_suffix};
 use bytes::Bytes;
-use ck_stream::ScratchLease;
 
 use crate::gemini::{self, API_VERSION, GeminiExecutor, MAX_LINE};
 use crate::google_wire::{self as wire, Method};
@@ -154,28 +152,23 @@ impl GeminiExecutor {
         let credential = call.attempt.credential;
         let models = format!("{}/{API_VERSION}/models", gemini::base_url(credential));
         let url = wire::model_url(&models, &call.base_model, method);
-        let mut headers = GoHeaders::new();
-        headers.set("Content-Type", "application/json");
-        wire::api_key(&mut headers, gemini::api_key(credential));
-        let client = &call.request.client;
-        let session = crate::session::cpa_session_id(client.session);
-        for (name, value) in crate::headers::custom_headers(&credential.attributes, client.headers, session.as_deref())
-        {
-            headers.set(&name, value);
-        }
-        headers.set("User-Agent", "cooker");
-        // Refused before anything is sent, so the key never reaches a host the url crate
-        // reads differently from Go.
-        crate::endpoint_url::new_request(&url)?;
-        if let Some(error) = crate::endpoint_url::transport_refusal(&url) {
-            return Err(error);
-        }
+        let headers = call.google_key_headers();
+        check_url(&url)?;
         let http = self.client(credential, call.attempt.cfg);
         let upstream = proxy::send(&http, &url, headers, Bytes::from(body), None).await?;
         if (200..300).contains(&upstream.status) {
             return Ok(upstream);
         }
         Err(refused(upstream).await)
+    }
+}
+
+/// Refuses URLs whose host the HTTP client would read differently from the credential check.
+pub(crate) fn check_url(url: &str) -> Result<(), ExecError> {
+    crate::endpoint_url::new_request(url)?;
+    match crate::endpoint_url::transport_refusal(url) {
+        Some(error) => Err(error),
+        None => Ok(()),
     }
 }
 
@@ -239,7 +232,7 @@ impl<'r> Call<'r> {
             resource: resource(&base_model),
             base_model,
             requested: requested_model(document).map_err(encoding)?,
-            source: source(document).map_err(encoding)?,
+            source: source(document).map_err(encoding)?.as_str(),
             protocol: Format::Gemini.as_str(),
         })
     }
@@ -250,6 +243,21 @@ impl<'r> Call<'r> {
 
     pub(crate) fn request(&self) -> &'r Request<'r> {
         self.request
+    }
+
+    pub(crate) fn google_key_headers(&self) -> GoHeaders {
+        let credential = self.attempt.credential;
+        let client = &self.request.client;
+        let mut headers = GoHeaders::new();
+        headers.set("Content-Type", "application/json");
+        wire::api_key(&mut headers, gemini::api_key(credential));
+        let session = crate::session::cpa_session_id(client.session);
+        for (name, value) in crate::headers::custom_headers(&credential.attributes, client.headers, session.as_deref())
+        {
+            headers.set(&name, value);
+        }
+        headers.set("User-Agent", "cooker");
+        headers
     }
 
     /// The same call to an upstream speaking `protocol` (`interactions` for the Interactions
@@ -379,52 +387,4 @@ fn ask_server_tool_invocations(body: &mut Vec<u8>) {
     {
         gj::set_bool(body, FLAG, true);
     }
-}
-
-/// The client's protocol, as `Format` names it.
-fn source(doc: &Document) -> codec::Result<&'static str> {
-    let x = doc.required(doc.root(), "x_ck")?;
-    let protocol = doc.required(x, "original_protocol")?;
-    for (name, format) in [
-        ("chat", Format::OpenAI),
-        ("responses", Format::OpenAIResponse),
-        ("anthropic", Format::Claude),
-        ("gemini", Format::Gemini),
-    ] {
-        if doc.string_is(protocol, name)? {
-            return Ok(format.as_str());
-        }
-    }
-    Err(codec::Error::Schema)
-}
-
-/// The request's `model`: the client's model, or a Gemini client's URL model.
-pub(crate) fn requested_model(doc: &Document) -> codec::Result<String> {
-    let mut chars = doc.chars(doc.required(doc.root(), "model")?)?;
-    let mut model = String::new();
-    while let Some(c) = chars.next_scalar()? {
-        model.push(c);
-    }
-    Ok(model.trim().to_owned())
-}
-
-/// Whether the upstream streams: as the client's `stream` member says. A Gemini client
-/// states it only in its route, which the request handle does not carry, so it streams.
-pub(crate) fn streaming(doc: &Document) -> codec::Result<bool> {
-    match doc.member(doc.root(), "stream")? {
-        Some(node) => Ok(matches!(doc.node(node)?.value, Value::Bool(true))),
-        None => Ok(source(doc)? == Format::Gemini.as_str()),
-    }
-}
-
-/// The encoded upload as one body; the HTTP client takes ownership of it.
-pub(crate) fn copy(lease: &ScratchLease) -> Result<Vec<u8>, ExecError> {
-    let mut body = Vec::with_capacity(lease.len());
-    while body.len() < lease.len() {
-        let chunk = lease
-            .chunk(body.len())
-            .map_err(|e| encoding(codec::Error::Storage(e)))?;
-        body.extend_from_slice(chunk);
-    }
-    Ok(body)
 }

@@ -32,7 +32,9 @@ fn scenario_credential(s: &Value, cfg: &Config, base: &str) -> Credential {
             let mut metadata = s["metadata"].as_object().cloned().unwrap_or_default();
             metadata.insert("type".into(), "xai".into());
             let dir = std::path::Path::new("/fixture");
-            Credential::from_file(dir, &dir.join("xai.json"), metadata).unwrap()
+            ck_provider::credentials::from_document(dir, &dir.join("xai.json"), metadata)
+                .unwrap()
+                .unwrap()
         }
     };
     for (k, v) in s["attributes"].as_object().into_iter().flatten() {

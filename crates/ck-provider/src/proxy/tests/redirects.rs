@@ -13,7 +13,7 @@ const REFUSED: &[(&str, usize, &str)] = &[
     ("get-user-info-cross-host-location-exact", 1, "another origin"),
 ];
 
-/// Go's `http.Client` redirect hops for GET and POST (tests/reference/proxy/main.go),
+/// Go's `http.Client` redirect hops for GET and POST,
 /// replayed through [`request`] against the same scripted servers.
 #[tokio::test]
 async fn redirects_follow_go_http_client() {

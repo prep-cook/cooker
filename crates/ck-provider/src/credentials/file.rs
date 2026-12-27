@@ -68,21 +68,21 @@ pub fn parse_weight(value: &Json) -> Result<i64, String> {
     }
 }
 
-/// Builds one auth-file credential as Go's `FileSynthesizer` does. `Ok(None)` is a
-/// silently ignored file; `Err` is a skipped file worth a warning. The config (Go's
-/// synthesis context) no longer shapes a file credential: global excluded models apply
-/// at registration (Go b015f208).
-pub fn from_file(_cfg: &Config, auth_dir: &Path, path: &Path, data: &[u8]) -> Result<Option<Credential>, String> {
-    file_credential(auth_dir, path, data)
-}
-
-pub(super) fn file_credential(auth_dir: &Path, path: &Path, data: &[u8]) -> Result<Option<Credential>, String> {
-    if data.is_empty() {
-        return Ok(None);
-    }
-    let Ok(mut meta) = serde_json::from_slice::<Map<String, Json>>(data) else {
+/// Loads a credential from file bytes and warns about rejected error rules.
+/// Invalid JSON and unclaimed providers return `Ok(None)`.
+pub fn from_file(auth_dir: &Path, path: &Path, data: &[u8]) -> Result<Option<Credential>, String> {
+    let Ok(meta) = serde_json::from_slice::<Map<String, Json>>(data) else {
         return Ok(None);
     };
+    let credential = from_document(auth_dir, path, meta)?;
+    if let Some(credential) = &credential {
+        crate::candidate::warn_on_invalid_rules(credential);
+    }
+    Ok(credential)
+}
+
+/// Synthesizes a credential from a decoded document without emitting load warnings.
+pub fn from_document(auth_dir: &Path, path: &Path, mut meta: Map<String, Json>) -> Result<Option<Credential>, String> {
     normalize_metadata(&mut meta);
     let weight = match meta.get("weight") {
         Some(w) => Some(parse_weight(w).map_err(|e| format!("invalid metadata weight: {e}"))?),
@@ -97,69 +97,7 @@ pub(super) fn file_credential(auth_dir: &Path, path: &Path, data: &[u8]) -> Resu
     if provider.is_empty() || provider == "gemini" || provider == "gemini-cli" {
         return Ok(None);
     }
-    let full = path.display().to_string();
-    let mut attrs = BTreeMap::new();
-    for key in ["source", "path"] {
-        attrs.insert(key.into(), full.clone());
-    }
-    attrs.insert("source_backend".into(), "file".into());
-    match meta.get("priority") {
-        Some(Json::Number(n)) => {
-            let p = n.as_f64().map(|f| f.trunc() as i64).unwrap_or(0);
-            attrs.insert("priority".into(), p.to_string());
-            attrs.insert("file_priority".into(), "true".into());
-        }
-        Some(Json::String(s)) if s.trim().parse::<i64>().is_ok() => {
-            attrs.insert("priority".into(), s.trim().into());
-            attrs.insert("file_priority".into(), "true".into());
-        }
-        _ => {}
-    }
-    if let Some(w) = weight {
-        attrs.insert("weight".into(), w.to_string());
-    }
-    if let Some(note) = meta.get("note").and_then(Json::as_str).map(str::trim)
-        && !note.is_empty()
-    {
-        attrs.insert("note".into(), note.into());
-    }
-    if let Some(Json::Object(h)) = meta.get("headers") {
-        for (k, v) in h {
-            if let (k, Some(v)) = (k.trim(), v.as_str().map(str::trim))
-                && !k.is_empty()
-                && !v.is_empty()
-            {
-                attrs.insert(format!("header:{k}"), v.into());
-            }
-        }
-    }
-    if let Some(aliases) = oauth_aliases(&meta) {
-        attrs.insert("model_aliases".into(), aliases);
-    }
-    if let Some(names) = openapi_models(&meta) {
-        attrs.insert("openapi_models".into(), names);
-    }
-    // Invalid rules must not drop the credential: keep the valid entries and warn (Go
-    // 1a28c61e). Only the credential's own rules are stored; the global
-    // `oauth-excluded-models` apply at registration when there are none (Go b015f208).
-    let (per_account, invalid) = excluded_models_from_metadata(&meta);
-    if let Some(error) = invalid {
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
-        tracing::warn!(%error, "ignoring invalid excluded models in auth file {file}");
-    }
-    let combined = excluded_union(&[&per_account]);
-    if !combined.is_empty() {
-        attrs.insert("excluded_models".into(), combined.join(","));
-    }
-    attrs.insert("auth_kind".into(), "oauth".into());
-    if let Some(p) = meta
-        .get("fingerprint_profile")
-        .and_then(Json::as_str)
-        .map(|s| s.trim().go_lower())
-        && !p.is_empty()
-    {
-        attrs.insert("fingerprint_profile".into(), p);
-    }
+    let mut attrs = file_attributes(path, &meta, weight);
     if matches!(provider.as_str(), "kimi" | "kimi-ai" | "kimi.ai" | "kimi.com") {
         kimi_attributes(&provider, &meta, &mut attrs);
     }
@@ -206,6 +144,73 @@ pub(super) fn file_credential(auth_dir: &Path, path: &Path, data: &[u8]) -> Resu
     Ok(Some(cred))
 }
 
+fn file_attributes(path: &Path, meta: &Map<String, Json>, weight: Option<i64>) -> BTreeMap<String, String> {
+    let full = path.display().to_string();
+    let mut attrs = BTreeMap::new();
+    for key in ["source", "path"] {
+        attrs.insert(key.into(), full.clone());
+    }
+    attrs.insert("source_backend".into(), "file".into());
+    match meta.get("priority") {
+        Some(Json::Number(n)) => {
+            let p = n.as_f64().map(|f| f.trunc() as i64).unwrap_or(0);
+            attrs.insert("priority".into(), p.to_string());
+            attrs.insert("file_priority".into(), "true".into());
+        }
+        Some(Json::String(s)) if s.trim().parse::<i64>().is_ok() => {
+            attrs.insert("priority".into(), s.trim().into());
+            attrs.insert("file_priority".into(), "true".into());
+        }
+        _ => {}
+    }
+    if let Some(w) = weight {
+        attrs.insert("weight".into(), w.to_string());
+    }
+    if let Some(note) = meta.get("note").and_then(Json::as_str).map(str::trim)
+        && !note.is_empty()
+    {
+        attrs.insert("note".into(), note.into());
+    }
+    if let Some(Json::Object(h)) = meta.get("headers") {
+        for (k, v) in h {
+            if let (k, Some(v)) = (k.trim(), v.as_str().map(str::trim))
+                && !k.is_empty()
+                && !v.is_empty()
+            {
+                attrs.insert(format!("header:{k}"), v.into());
+            }
+        }
+    }
+    if let Some(aliases) = oauth_aliases(meta) {
+        attrs.insert("model_aliases".into(), aliases);
+    }
+    if let Some(names) = openapi_models(meta) {
+        attrs.insert("openapi_models".into(), names);
+    }
+    // Invalid rules must not drop the credential: keep the valid entries and warn (Go
+    // 1a28c61e). Only the credential's own rules are stored; the global
+    // `oauth-excluded-models` apply at registration when there are none (Go b015f208).
+    let (per_account, invalid) = excluded_models_from_metadata(meta);
+    if let Some(error) = invalid {
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        tracing::warn!(%error, "ignoring invalid excluded models in auth file {file}");
+    }
+    let combined = excluded_union(&[&per_account]);
+    if !combined.is_empty() {
+        attrs.insert("excluded_models".into(), combined.join(","));
+    }
+    attrs.insert("auth_kind".into(), "oauth".into());
+    if let Some(p) = meta
+        .get("fingerprint_profile")
+        .and_then(Json::as_str)
+        .map(|s| s.trim().go_lower())
+        && !p.is_empty()
+    {
+        attrs.insert("fingerprint_profile".into(), p);
+    }
+    attrs
+}
+
 /// Go `buildAuthFromFileData`'s fallback for an uploaded file no synthesizer claims:
 /// provider is the raw `type` (or `unknown`), label the email or provider, and only
 /// `path`, `source` and custom headers as attributes. Go keeps it registered until
@@ -236,7 +241,7 @@ pub fn upload_fallback(auth_dir: &Path, path: &Path, data: &[u8]) -> Option<Cred
     // Go `authIDForPath`: relative to the absolute auth dir (lexical, no symlinks).
     let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_owned());
     let (dir, file) = (absolute(auth_dir), absolute(path));
-    Some(Credential {
+    let credential = Credential {
         id: file.strip_prefix(&dir).unwrap_or(&file).to_string_lossy().into_owned(),
         provider,
         source: Source::File(path.to_owned()),
@@ -245,5 +250,7 @@ pub fn upload_fallback(auth_dir: &Path, path: &Path, data: &[u8]) -> Option<Cred
         attributes,
         metadata: meta,
         revision: 0,
-    })
+    };
+    crate::candidate::warn_on_invalid_rules(&credential);
+    Some(credential)
 }

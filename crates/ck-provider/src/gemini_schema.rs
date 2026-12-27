@@ -207,6 +207,30 @@ fn run_passes(schema: &[u8], options: Options, work: &mut SchemaWork) -> Result<
 mod tests {
     use super::*;
 
+    #[test]
+    fn cleaner_edits_literal_property_paths_and_keeps_required_names() {
+        let keys = ["@id", "@odata.type", "a#b", "a|b", r"a\b"];
+        let props: serde_json::Map<_, _> = keys
+            .iter()
+            .map(|key| {
+                (
+                    (*key).into(),
+                    serde_json::json!({"items":{"type":"string"},"$comment":"drop"}),
+                )
+            })
+            .collect();
+        let schema =
+            serde_json::json!({"properties":props, "required":[keys[0],keys[1],keys[2],keys[3],keys[4],"missing"]});
+        let got = for_gemini(schema.to_string().as_bytes(), &mut SchemaWork::default());
+        let got: serde_json::Value = serde_json::from_slice(&got).unwrap();
+        assert_eq!(got["required"], serde_json::json!(keys));
+        for key in keys {
+            let prop = &got["properties"][key];
+            assert_eq!(prop["type"], "array", "{key}");
+            assert!(prop.get("$comment").is_none(), "{key}");
+        }
+    }
+
     /// Go's TestIssue6732_CleanInliningStripsDefinitionsFromIntermediate: the cleaning
     /// inliner drops definition containers, so a large unused definition is never copied
     /// into the intermediate document, and both references still expand.

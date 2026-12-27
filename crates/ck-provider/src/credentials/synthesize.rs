@@ -2,17 +2,12 @@
 
 use super::*;
 
-/// Go `ExtractExcludedModelsFromMetadata`: a credential file's own excluded models from
-/// `excluded_models`, else the `excluded-models` alias. A string is split on commas; an
-/// array keeps its string entries. Any other type, or a non-string entry, also returns
-/// the error a write entry point rejects (the valid entries are still returned).
+/// Reads the exclusions from normalized metadata. If any entry is invalid, callers can
+/// reject the write without discarding the other entries when loading a file.
 pub fn excluded_models_from_metadata(meta: &Map<String, Json>) -> (Vec<String>, Option<String>) {
-    let (key, raw) = match meta.get("excluded_models") {
-        Some(raw) => ("excluded_models", raw),
-        None => match meta.get("excluded-models") {
-            Some(raw) => ("excluded-models", raw),
-            None => return (Vec::new(), None),
-        },
+    let key = "excluded_models";
+    let Some(raw) = meta.get(key) else {
+        return (Vec::new(), None);
     };
     let mut invalid = None;
     let entries: Vec<&str> = match raw {
@@ -68,32 +63,6 @@ pub(super) fn excluded_union(lists: &[&[String]]) -> Vec<String> {
         .collect();
     set.sort();
     set
-}
-
-fn rules_json(rules: &[Value]) -> Json {
-    // Field order and omitempty follow Go's RequestScopedErrorRule JSON tags.
-    Json::Array(
-        rules
-            .iter()
-            .map(|r| {
-                let mut out = Map::new();
-                if let Some(status) = int(r.get("status")).filter(|s| *s != 0) {
-                    out.insert("status".into(), status.into());
-                }
-                for key in ["match", "match-regex"] {
-                    let list = strings(r.get(key));
-                    if !list.is_empty() {
-                        out.insert(key.into(), list.into());
-                    }
-                }
-                let action = text(r.get("action"));
-                if !action.is_empty() {
-                    out.insert("action".into(), action.into());
-                }
-                Json::Object(out)
-            })
-            .collect(),
-    )
 }
 
 pub(super) struct Draft {
@@ -172,7 +141,13 @@ pub(super) fn base_draft(ids: &mut Ids, kind: &str, source: &str, k: &Key, parts
         meta.insert("request_retry".into(), v.into());
     }
     if !k.rules.is_empty() {
-        meta.insert("request_scoped_errors".into(), rules_json(&k.rules));
+        // Keep malformed fields and their positions for the load-time decoder.
+        let rules = k
+            .rules
+            .iter()
+            .map(|rule| serde_json::to_value(rule).unwrap_or(Json::Null))
+            .collect();
+        meta.insert("request_scoped_errors".into(), Json::Array(rules));
     }
     if k.priority != 0 {
         attrs.insert("priority".into(), k.priority.to_string());
@@ -212,7 +187,13 @@ pub fn openai_compat_provider(name: &str) -> String {
 /// Config-backed API-key credentials in Go's synthesis order. Weight bounds are
 /// already enforced by config validation.
 pub fn from_config(cfg: &Config) -> Vec<Credential> {
-    synthesize(cfg).into_iter().map(|(c, _)| c).collect()
+    synthesize(cfg)
+        .into_iter()
+        .map(|(credential, _)| {
+            crate::candidate::warn_on_invalid_rules(&credential);
+            credential
+        })
+        .collect()
 }
 
 /// Where a config-backed credential's key lives in the v8 document:

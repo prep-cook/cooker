@@ -536,11 +536,12 @@ mod tests {
     use super::*;
 
     fn credential(id: &str, provider: &str, meta: Value) -> Credential {
-        let mut c = Credential::from_file(
+        let mut c = crate::credentials::from_document(
             Path::new("/a"),
             &Path::new("/a").join(id),
             meta.as_object().unwrap().clone(),
         )
+        .unwrap()
         .unwrap();
         c.provider = provider.into();
         c

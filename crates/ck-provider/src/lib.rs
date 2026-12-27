@@ -44,8 +44,7 @@ mod upstream;
 pub mod usage_snapshot;
 
 /// Calls recorded from Go's own test suites at v8.0.27, where the recorded thinking
-/// functions are unchanged since 6fecc6e, one JSON object per line
-/// (tests/reference/record/README.md).
+/// functions are unchanged since 6fecc6e, one JSON object per line.
 #[cfg(test)]
 pub(crate) fn go_calls() -> impl Iterator<Item = &'static str> {
     use std::io::Read;

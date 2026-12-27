@@ -1,8 +1,4 @@
-//! Differential tests against `tests/fixtures/antigravity_go.json` `executor`, produced by
-//! the real Go `AntigravityExecutor` (tests/reference/antigravity/executor.go), and
-//! `antigravity_v8_0_27_go.json`, the behaviour ported from Go v8.0.27 recorded the same
-//! way from that tree (tests/reference/antigravity/v8_0_27.go), and
-//! `antigravity_v8_0_35_go.json`, likewise from v8.0.35 (v8_0_35.go). Each
+//! Executor fixtures record `AntigravityExecutor` from Go, including v8.0.27 and v8.0.35. Each
 //! scenario replays the scripted upstream answer to the Rust executor and compares the
 //! raw upstream request, the output, the client stream bytes, errors and the capture
 //! of the attempt. Expected values come only from Go. Scenarios run in fixture order on
@@ -49,11 +45,12 @@ fn credential(s: &Value, addr: &str) -> Credential {
         .iter()
         .map(|(k, v)| (k.clone(), replace(v)))
         .collect();
-    let mut c = Credential::from_file(
+    let mut c = crate::credentials::from_document(
         std::path::Path::new("/fixture"),
         std::path::Path::new("/fixture/antigravity.json"),
         metadata,
     )
+    .unwrap()
     .unwrap();
     c.id = s["auth_id"].as_str().unwrap().to_owned();
     for (k, v) in s["attributes"].as_object().into_iter().flatten() {

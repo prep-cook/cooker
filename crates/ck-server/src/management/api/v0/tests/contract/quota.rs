@@ -60,7 +60,9 @@ fn credential(name: &str, probe_url: Option<&str>) -> Credential {
     }
     let dir = Path::new("/auths");
     let metadata = metadata.as_object().unwrap().clone();
-    Credential::from_file(dir, &dir.join(name), metadata).unwrap()
+    ck_provider::credentials::from_document(dir, &dir.join(name), metadata)
+        .unwrap()
+        .unwrap()
 }
 
 /// The served router with a credential for each outcome of a quota fetch, and the local

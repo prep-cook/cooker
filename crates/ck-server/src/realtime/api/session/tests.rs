@@ -52,7 +52,7 @@ async fn fixture() -> (Arc<Runtime>, Credential) {
     let config =
         ck_config::Config::parse("access: {api-keys: [{key: fixture-key, limit: {tokens: 100, reset: never}}]}\n")
             .unwrap();
-    let credential = Credential::from_file(
+    let credential = ck_provider::credentials::from_document(
         std::path::Path::new("/fake"),
         std::path::Path::new("/fake/codex.json"),
         serde_json::json!({"type":"codex","access_token":"mock"})
@@ -60,6 +60,7 @@ async fn fixture() -> (Arc<Runtime>, Credential) {
             .unwrap()
             .clone(),
     )
+    .unwrap()
     .unwrap();
     let executor = CodexExecutor::new()
         .unwrap()

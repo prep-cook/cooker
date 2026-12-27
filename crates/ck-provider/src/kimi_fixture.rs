@@ -36,11 +36,12 @@ pub(crate) fn credential(provider: &str, fixture: &Value, base_key: Option<(&str
     if let Some((key, url)) = base_key {
         metadata.insert(key.into(), url.into());
     }
-    let mut c = Credential::from_file(
+    let mut c = crate::credentials::from_document(
         std::path::Path::new("/fixture"),
         &std::path::Path::new("/fixture").join(format!("{provider}-fixture.json")),
         metadata,
     )
+    .unwrap()
     .unwrap();
     c.provider = provider.into();
     if let Some(attrs) = fixture["attributes"].as_object() {

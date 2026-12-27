@@ -478,7 +478,7 @@ async fn command_inner(args: &Args, config: &Config, save: ck_provider::login_st
     if command == Some(BuiltinCommand::Devin) {
         let path = ck_provider::devin_auth::login(config, args.no_browser, args.oauth_callback_port, Some(save))
             .await
-            .context("Devin authentication failed")?;
+            .map_err(anyhow::Error::msg)?;
         return Ok(Ran::Login(path, "Devin"));
     }
     if command == Some(BuiltinCommand::Meta) {

@@ -9,11 +9,12 @@ const BODY: &str = r#"{"model":"claude-opus-5-5","system":"You are a coding agen
 
 /// Its id and key are this test's own: a session keeps the date of its first request.
 fn api_key_credential(extra: &[(&str, &str)]) -> Credential {
-    let mut credential = Credential::from_file(
+    let mut credential = crate::credentials::from_document(
         Path::new("/fake"),
         Path::new("/fake/claude-wire.json"),
         serde_json::json!({"type": "claude"}).as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap();
     for (key, value) in [("api_key", "fake-wire-key")].iter().chain(extra) {
         credential.attributes.insert((*key).into(), (*value).into());

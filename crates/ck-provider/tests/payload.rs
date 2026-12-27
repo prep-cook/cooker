@@ -1,5 +1,5 @@
 //! Replays Go `ApplyPayloadConfigWithTrackedPathsForExecutor` and
-//! `ApplyCustomHeadersFromAttrs` goldens (tests/reference/payload/main.go).
+//! `ApplyCustomHeadersFromAttrs` goldens.
 
 use std::collections::BTreeMap;
 

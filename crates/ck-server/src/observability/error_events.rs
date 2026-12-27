@@ -155,7 +155,9 @@ mod tests {
     fn credential(dir: &Path, name: &str) -> Credential {
         let mut metadata = serde_json::Map::new();
         metadata.insert("type".into(), "claude".into());
-        Credential::from_file(dir, &dir.join(name), metadata).unwrap()
+        ck_provider::credentials::from_document(dir, &dir.join(name), metadata)
+            .unwrap()
+            .unwrap()
     }
 
     fn apply(up: &Upstream, c: &Credential, model: &str, outcome: &Outcome, now: Instant) {

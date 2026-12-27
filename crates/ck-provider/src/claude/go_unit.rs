@@ -1,6 +1,4 @@
-//! Go's own Claude unit tests, replayed. tests/reference/claude/unit/record.py runs the
-//! Go test files of CLIProxyAPI 6fecc6e with recording wrappers around the functions
-//! they test; every recorded call (inputs and Go's outputs) is replayed here through
+//! These fixtures record inputs and outputs of Go's own Claude unit tests. The calls run through
 //! the Rust port, except the executor calls of another protocol's client and the thinking
 //! replay sequences, which ck-translate runs (exec_anthropic/replay/go_recordings.rs). One
 //! test per Go file; a failure lists every diverging call with the Go test that made it. The
@@ -21,7 +19,7 @@ fn fixture() -> &'static Value {
 }
 
 /// Go's tests at v8.0.27 for the Claude prompt-cache and prompt-shaping fixes this
-/// executor follows from there (README.md in tests/reference/claude).
+/// executor follows from there.
 fn fixture_v8_0_27() -> &'static Value {
     static FIXTURE: OnceLock<Value> = OnceLock::new();
     FIXTURE.get_or_init(|| serde_json::from_str(include_str!("testdata/go_unit_v8.0.27.json")).unwrap())

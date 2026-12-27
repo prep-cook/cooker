@@ -41,7 +41,9 @@ fn sum(rows: &BTreeMap<String, Counts>) -> Counts {
 fn account() -> Credential {
     let metadata = json!({"type": "devin"}).as_object().unwrap().clone();
     let dir = Path::new("/auths");
-    Credential::from_file(dir, &dir.join("a.json"), metadata).unwrap()
+    ck_provider::credentials::from_document(dir, &dir.join("a.json"), metadata)
+        .unwrap()
+        .unwrap()
 }
 
 #[tokio::test]

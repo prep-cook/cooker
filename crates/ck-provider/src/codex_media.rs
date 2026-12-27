@@ -15,11 +15,12 @@ use crate::format::Format;
 
 use crate::codex::{CodexExecutor, ErrorBody};
 use crate::codex_capture::Wire;
-use crate::codex_exec::{CodexIngress, DESTINATION, encoding, observed};
+use crate::codex_exec::{CodexIngress, DESTINATION, observed};
 use crate::codex_images::{SOURCE, direct_route, main_model, resolve_direct, tool_body, tool_model};
 use crate::codex_json::set_str_if_different;
 use crate::codex_replay::Scope;
 use crate::codex_request::{self as request, Settings, View};
+use crate::exec::encoding;
 use crate::media_exec;
 use crate::types::{Attempt, Request, Streams, Upstream};
 

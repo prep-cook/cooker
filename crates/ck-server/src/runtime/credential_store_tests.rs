@@ -72,7 +72,9 @@ fn cred(id: &str, provider: &str, disabled: bool) -> Credential {
     }
     DIR.with(|dir| {
         std::fs::create_dir_all(dir).unwrap();
-        Credential::from_file(dir, &dir.join(id), metadata).unwrap()
+        ck_provider::credentials::from_document(dir, &dir.join(id), metadata)
+            .unwrap()
+            .unwrap()
     })
 }
 

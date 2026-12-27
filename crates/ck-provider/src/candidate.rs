@@ -21,12 +21,10 @@ use crate::registry::dynamic::{OAuthAlias, Registry, credential_prefix, provider
 
 mod oauth_rules;
 use oauth_rules::oauth_error_rules;
+pub(crate) use oauth_rules::warn_on_invalid_rules;
 
 mod rules;
 pub use rules::{Rules, compat_cooling};
-
-/// Old `ErrorAction` is ck-quota's `Action` (the same four fields).
-pub type ErrorAction = Action;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ErrorRule {
@@ -99,8 +97,7 @@ pub fn weight(c: &Credential) -> i64 {
     value.filter(|n| *n <= 1_000_000).unwrap_or(0).max(0)
 }
 
-/// Classifies an attempt's error for selection (old `apply`'s reads of `classify` plus
-/// `error_action`), as ck-data-control's `Failure`.
+/// Classifies an attempt failure for retry and cooldown decisions.
 pub fn classify(error: &ExecError, credential: &Credential, rules: &Rules) -> Failure {
     let go_status = crate::classify::go_status(error);
     let text = crate::classify::error_text(error);
@@ -164,13 +161,13 @@ fn token_values(c: &Credential) -> [&str; 10] {
     ]
 }
 
-/// Whether `a` and `b` hold other tokens or another API key (Go `CredentialsChanged`).
+/// Whether the token state that selects an upstream account has changed.
 pub fn credentials_changed(a: &Credential, b: &Credential) -> bool {
     token_values(a) != token_values(b)
 }
 
-/// The token fingerprint: what [`credentials_changed`] compares, each value length-prefixed
-/// with ck-data-control's `field` into one SHA-256. No secret appears in the result.
+/// A digest of the active and inactive token sets, the API key and the token selection flag.
+/// Length prefixes distinguish different combinations of adjacent values.
 pub fn token_fingerprint(c: &Credential) -> String {
     let mut hash = Sha256::new();
     for value in token_values(c) {
@@ -190,7 +187,7 @@ pub struct ProviderCandidate {
     pub cooling_disabled: bool,
     pub selector_names: Vec<String>,
     pub prefix: String,
-    /// The cooldown-key model (old `admission`'s return value).
+    /// The model used for cooldown accounting.
     pub model: String,
     /// The model this candidate is asked for in its own namespace: the route model, or a
     /// `load-balancers` target's model.
@@ -233,9 +230,7 @@ impl ProviderCandidate {
     }
 }
 
-/// Old `Providers::problems`: what is wrong with the config's `providers` blocks (`routing` and
-/// every `model-routers` entry) given `creds`: selectors that match no credential, and
-/// selectors an `order` lists twice. The runtime logs them at construction and on every publication.
+/// Reports provider selectors that match no credential or appear twice in an order.
 pub fn problems<C: std::borrow::Borrow<Credential>>(cfg: &ck_config::Config, creds: &[C]) -> Vec<String> {
     use crate::gostr::GoStr;
     let login = |c: &Credential| !matches!(c.source, crate::credential::Source::Config { .. });
@@ -273,13 +268,12 @@ pub fn problems<C: std::borrow::Borrow<Credential>>(cfg: &ck_config::Config, cre
     out
 }
 
-/// The `routing.providers` selectors that name `c` (old `Providers::matches`): a config
+/// The `routing.providers` selectors that name `c`: a config
 /// credential's `api-keys` entry name; a login file's type, and `type/<file>`,
 /// `type/<file>.json` and `type/<account>`.
 fn selector_names(c: &Credential, rules: &Rules) -> Vec<String> {
     match &c.source {
         crate::credential::Source::Config { .. } => {
-            // The baseline Providers::name uses the config entry name across all families.
             let name = rules.entry_names.get(&c.id).map(String::as_str).or_else(|| {
                 c.attributes
                     .get("compat_name")
@@ -348,9 +342,7 @@ impl Candidate for ProviderCandidate {
     }
 }
 
-/// Old `admission` for one credential and route model: the
-/// provider serves the route and the registry supports the model; returns the cooldown-key
-/// model. Every configured credential has an executor.
+/// Returns the cooldown-key model if the credential serves the route and the registry supports it.
 pub fn admission(
     registry: &Registry,
     aliases: &HashMap<String, Vec<OAuthAlias>>,
@@ -432,9 +424,8 @@ pub fn candidates(
     out
 }
 
-/// The route of `model` (old `Selection` construction): the providers the registry lists
-/// for it (exact name, then lowercased), or, for a `load-balancers` name, the provider keys
-/// of its targets' entries in target order.
+/// Resolves a model by exact name, then by lowercase name. A load balancer supplies
+/// the provider keys of its entries in target order.
 pub fn route_match(
     registry: &Registry,
     credentials: &[Arc<Credential>],

@@ -1,6 +1,6 @@
 //! Antigravity auth against `tests/fixtures/antigravity_go.json`: Go's
 //! `CompleteAntigravityOAuth`, `PrepareRequestAuth` and `Refresh` answered by scripted
-//! replies (tests/reference/antigravity). The Rust calls go to one local TLS server that
+//! replies. The Rust calls go to one local TLS server that
 //! every Google host resolves to. The fixture checks the recorded wire requests and
 //! outcomes, except preparation no longer retries a permanent project lookup failure.
 //!
@@ -220,7 +220,10 @@ fn credential(case: &Value) -> Credential {
         Some("PAST") => metadata.insert("expired".into(), json!(at(-chrono::TimeDelta::hours(1)))),
         _ => None,
     };
-    let mut c = Credential::from_file(Path::new("/fixture"), Path::new("/fixture/antigravity.json"), metadata).unwrap();
+    let mut c =
+        crate::credentials::from_document(Path::new("/fixture"), Path::new("/fixture/antigravity.json"), metadata)
+            .unwrap()
+            .unwrap();
     // Never an environment proxy: the Google hosts resolve to the local mock.
     c.attributes.insert("proxy_url".into(), "direct".into());
     c

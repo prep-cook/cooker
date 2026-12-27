@@ -137,7 +137,7 @@ A rule in `request-scoped-errors` decides what an upstream error does. It needs 
 | `continue` | yes | no |
 | `continue-and-cooldown` | yes | yes |
 
-A credential's own `request_scoped_errors` rules, or those of its `api-keys` entry, take precedence over `oauth.request-scoped-errors`.
+A credential's own `request_scoped_errors` rules, or those of its `api-keys` entry, take precedence over `oauth.request-scoped-errors`. When a credential file contains a malformed rule, cooker logs its index and keeps the valid rules in order.
 
 ### Optional preset: fail over only on 429
 

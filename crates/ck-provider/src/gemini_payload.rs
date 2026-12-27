@@ -157,9 +157,7 @@ pub(crate) fn fix_image_aspect_ratio(model: &str, mut body: Vec<u8>) -> Vec<u8> 
 /// `util.CreateWhiteImageBase64`: a white PNG of the ratio's size (1024x1024 for
 /// unknown ratios), base64 encoded.
 ///
-/// ponytail: the PNGs are Go's own `png.Encode` output, embedded (1.3 KB gzipped) rather
-/// than re-encoded, because Rust's deflate would not reproduce Go's bytes. Regenerate
-/// with tests/reference/gemini/white_png.go.txt.
+/// The embedded PNGs preserve the recorded bytes without re-encoding them.
 fn white_image_base64(ratio: &str) -> String {
     let (width, height) = match ratio {
         "2:3" => (832, 1248),

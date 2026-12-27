@@ -3,7 +3,7 @@ use super::schema::rational;
 use super::*;
 /// Go v8.0.35's `NormalizeCodexToolSchemas` (57d005fe bounds, patterns, re-encoding)
 /// and `NormalizeCodexToolIntegerTypes` (d7914afd paths and namespaces), byte for
-/// byte; see tests/reference/codex_tool_schema.
+/// byte.
 #[test]
 fn tool_schema_passes_match_go() {
     let go: serde_json::Value =
@@ -32,8 +32,7 @@ fn tool_schema_passes_match_go() {
     }
 }
 
-/// Go v8.0.35's `ensureWebSearchToolForHistory` (e7d4c731), byte for byte; see
-/// tests/reference/codex_web_search_history.
+/// Go v8.0.35's `ensureWebSearchToolForHistory` (e7d4c731), byte for byte.
 #[test]
 fn web_search_history_matches_go() {
     let go: serde_json::Value =

@@ -88,11 +88,12 @@ mod tests {
     use std::path::Path;
 
     fn file(id: &str, meta: Value, attrs: &[(&str, &str)]) -> Arc<Credential> {
-        let mut c = Credential::from_file(
+        let mut c = crate::credentials::from_document(
             Path::new("/a"),
             &Path::new("/a").join(id),
             meta.as_object().unwrap().clone(),
         )
+        .unwrap()
         .unwrap();
         for (k, v) in attrs {
             c.attributes.insert((*k).into(), (*v).into());
@@ -200,31 +201,31 @@ mod tests {
     /// trimmed email or API key; a non-string email or an unclassified auth is empty.
     #[test]
     fn account_info_matches_go() {
-        let oauth = file(
-            "o.json",
+        let account = |meta: Value, attrs: &[(&str, &str)]| Credential {
+            id: "account".into(),
+            provider: "claude".into(),
+            source: Source::Runtime,
+            disabled: false,
+            label: String::new(),
+            attributes: attrs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
+            metadata: meta.as_object().unwrap().clone(),
+            revision: 0,
+        };
+        let oauth = account(
             serde_json::json!({"type":"claude","email":" a@b.test ","access_token":"t"}),
             &[],
         );
         assert_eq!(account_info(&oauth), ("oauth", "a@b.test".into()));
-        let odd = file(
-            "x.json",
-            serde_json::json!({"type":"claude","email":7,"access_token":"t"}),
-            &[],
-        );
+        let odd = account(serde_json::json!({"type":"claude","email":7,"access_token":"t"}), &[]);
         assert_eq!(account_info(&odd), ("oauth", String::new()));
-        let key = file(
-            "k.json",
+        let key = account(
             serde_json::json!({"type":"claude","email":"ignored@b.test"}),
             &[("api_key", " sk-1 ")],
         );
         assert_eq!(account_info(&key), ("api_key", "sk-1".into()));
-        let declared = file(
-            "d.json",
-            serde_json::json!({"type":"claude"}),
-            &[("auth_kind", "API-KEY")],
-        );
+        let declared = account(serde_json::json!({"type":"claude"}), &[("auth_kind", "API-KEY")]);
         assert_eq!(account_info(&declared), ("api_key", String::new()));
-        let bare = file("b.json", serde_json::json!({"type":"claude"}), &[]);
+        let bare = account(serde_json::json!({"type":"claude"}), &[]);
         assert_eq!(account_info(&bare), ("", String::new()));
     }
 
@@ -332,7 +333,7 @@ mod tests {
         }
     }
 
-    /// Go `registerModelsForAuth` (tests/reference/provider_key): the key an
+    /// Go `registerModelsForAuth`: the key an
     /// OpenAI-compatible credential that config synthesis did not build (a Home-dispatched
     /// auth) registers under. Without a `provider_key`, the compat name or else
     /// the label gets Go's `openai-compatible-` prefix.

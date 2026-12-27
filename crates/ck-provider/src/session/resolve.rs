@@ -119,7 +119,7 @@ mod tests {
     }
 
     /// Goldens from Go `session.ExtractSessionInfo`, `session.Enrich` and
-    /// `auth.ExtractSessionID` (tests/reference/server/main.go).
+    /// `auth.ExtractSessionID`.
     #[test]
     fn identity_matches_go() {
         let fixture: Value = serde_json::from_str(include_str!("../../tests/fixtures/session_go.json")).unwrap();

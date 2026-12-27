@@ -159,5 +159,5 @@ fn devin_login_does_not_log_untrusted_callback_errors() {
         );
     }
     assert_eq!(output.status.code(), Some(1));
-    assert!(log.contains("Devin authentication failed"));
+    assert!(log.contains("Devin authorization input rejected"));
 }

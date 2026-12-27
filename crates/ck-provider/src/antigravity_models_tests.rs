@@ -104,7 +104,7 @@ async fn routed(reply: impl Fn(&str, &str) -> Reply + Send + Sync + 'static) -> 
 }
 
 fn credential(id: &str, token: &str, attributes: &[(&str, &str)]) -> Credential {
-    let mut c = Credential::from_file(
+    let mut c = crate::credentials::from_document(
         std::path::Path::new("/fixture"),
         std::path::Path::new("/fixture/antigravity.json"),
         serde_json::json!({"type": "antigravity", "access_token": token})
@@ -112,6 +112,7 @@ fn credential(id: &str, token: &str, attributes: &[(&str, &str)]) -> Credential 
             .unwrap()
             .clone(),
     )
+    .unwrap()
     .unwrap();
     c.id = id.to_owned();
     for (k, v) in attributes {

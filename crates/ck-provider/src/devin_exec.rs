@@ -13,9 +13,9 @@
 use crate::codec::interactions::request::{Egress, InteractionsCapability};
 use crate::codec::interactions::response::Ingress;
 use crate::codec::{self, BodyMode, Capability, Operation, RequestView, document::Value};
-use crate::codex_exec::{copy, encoding, source, streaming};
 use crate::devin::DevinExecutor;
 use crate::exec::{ExecError, ExecRequest, Operation as ExecOperation, ResponseBody};
+use crate::exec::{copy, encoding, source, streaming};
 use crate::format::Format;
 use crate::gemini::MAX_LINE;
 use crate::gemini_interactions_exec::summarized;
@@ -89,7 +89,7 @@ impl Execute for DevinExecutor {
             None => streaming(doc).map_err(encoding)?,
         };
         let protocol = source(doc).map_err(encoding)?;
-        let requested_model = crate::gemini_exec::requested_model(doc).map_err(encoding)?;
+        let requested_model = crate::exec::requested_model(doc).map_err(encoding)?;
         // The body names the attempt's model; the summary step reads the client's original body.
         let egress = Egress {
             model: attempt.model,

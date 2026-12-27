@@ -383,7 +383,7 @@ fn sign_in(rt: &Runtime, base: &str, proxied: bool) {
     let config = rt.config();
     let path = config.auth_dir.join("up.json");
     let login = login.to_string();
-    let credential = ck_provider::credentials::from_file(&config, &config.auth_dir, &path, login.as_bytes());
+    let credential = ck_provider::credentials::from_file(&config.auth_dir, &path, login.as_bytes());
     assert!(rt.store().add_runtime(credential.unwrap().unwrap()));
 }
 

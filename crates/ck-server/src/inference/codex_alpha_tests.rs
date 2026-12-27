@@ -10,7 +10,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use ck_provider::codex::CodexExecutor;
 use ck_provider::codex_oauth::CodexOAuth;
-use ck_provider::credential::Credential;
 
 use crate::Runtime;
 
@@ -144,7 +143,10 @@ async fn runtime(directory: &PathBuf, upstream_url: &str, oauth: &[&str]) -> Arc
     for id in oauth {
         let meta = serde_json::json!({"type":"codex","access_token":format!("at-{id}"),"account_id":"acct-FAKE"});
         let file = config.auth_dir.join(format!("{id}-oauth.json"));
-        let mut credential = Credential::from_file(&config.auth_dir, &file, meta.as_object().unwrap().clone()).unwrap();
+        let mut credential =
+            ck_provider::credentials::from_document(&config.auth_dir, &file, meta.as_object().unwrap().clone())
+                .unwrap()
+                .unwrap();
         credential.attributes.insert("auth_kind".into(), "oauth".into());
         credentials.push(credential);
     }

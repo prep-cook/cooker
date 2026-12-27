@@ -62,11 +62,12 @@ pub(super) async fn upstream_fixture(upstream: axum::Router) -> (CodexExecutor, 
     let executor = CodexExecutor::with_client(wreq::Client::new(), CodexOAuth::new(wreq::Client::new()))
         .with_live_endpoints(format!("{up}/calls"), up);
     let meta = serde_json::json!({"type": "codex", "access_token": "test-token", "proxy_url": "direct"});
-    let credential = Credential::from_file(
+    let credential = ck_provider::credentials::from_document(
         std::path::Path::new("/fake"),
         std::path::Path::new("/fake/codex.json"),
         meta.as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap();
     (executor, credential)
 }

@@ -90,6 +90,25 @@ fn retry_wait_obeys_exact_cap_and_attempted_quota_floor() {
     assert_eq!(ask(&w, 0, true, 1, later), None);
 }
 
+#[test]
+fn retry_selection_uses_the_credential_override_before_the_routing_default() {
+    for (global, entry, waits) in [
+        (1, "", true),
+        (1, "      request-retry: 0\n", false),
+        (0, "      request-retry: 1\n", true),
+    ] {
+        let config = keyed(&format!("routing: {{retry: {{request-retry: {global}}}}}\n"), 1);
+        let config = config.replace("      keys:", &format!("{entry}      keys:"));
+        let w = World::new(&config);
+        let (route, candidates) = w.route("fast");
+        assert_eq!(candidates.len(), 1);
+        let actual = w
+            .selector
+            .retry_wait(&w.routing, &route, &[&candidates[0]], 0, &[], Instant::now());
+        assert_eq!(actual, waits.then_some(Duration::ZERO), "{global}, {entry}");
+    }
+}
+
 /// A 429 with a reset six days away (`max-trusted-cooldown` bounds it).
 fn weekly_limit(scope: FailureScope) -> ExecError {
     let mut error = ExecError::local(429, scope, "usage_limit_reached");

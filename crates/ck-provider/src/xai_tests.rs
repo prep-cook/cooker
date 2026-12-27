@@ -22,15 +22,22 @@ fn credential(s: &Value, cfg: &Config) -> Credential {
     }
     let mut metadata = s["metadata"].as_object().cloned().unwrap_or_default();
     metadata.insert("type".into(), "xai".into());
-    let mut c = Credential::from_file(
-        std::path::Path::new("/fixture"),
-        std::path::Path::new("/fixture/xai.json"),
+    let mut c = Credential {
+        id: "xai.json".into(),
+        provider: "xai".into(),
+        source: crate::credential::Source::Runtime,
+        disabled: false,
+        label: String::new(),
+        attributes: s["attributes"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
+            .collect(),
         metadata,
-    )
-    .unwrap();
-    for (k, v) in s["attributes"].as_object().into_iter().flatten() {
-        c.attributes.insert(k.clone(), v.as_str().unwrap().to_owned());
-    }
+        revision: 0,
+    };
+    c.refresh_derived();
     c
 }
 

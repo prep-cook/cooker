@@ -69,11 +69,12 @@ fn harness_credential() -> Credential {
         "claude_device_ids": ["0123456789abcdef".repeat(4)],
         "expired": "2099-01-01T00:00:00Z", "last_refresh": "2026-10-01T00:00:00Z",
     });
-    Credential::from_file(
+    crate::credentials::from_document(
         Path::new("/auth"),
         Path::new("/auth/fixture.json"),
         metadata.as_object().unwrap().clone(),
     )
+    .unwrap()
     .unwrap()
 }
 
@@ -117,12 +118,11 @@ async fn messages_responses_record_the_quota_snapshot() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
-    let mut credential = Credential::from_file(
-        Path::new("/fake"),
-        Path::new("/fake/claude.json"),
-        serde_json::json!({"type":"claude"}).as_object().unwrap().clone(),
-    )
-    .unwrap();
+    let metadata = serde_json::from_str(r#"{"type":"claude"}"#).unwrap();
+    let mut credential =
+        crate::credentials::from_document(Path::new("/fake"), Path::new("/fake/claude.json"), metadata)
+            .unwrap()
+            .unwrap();
     credential
         .attributes
         .insert("api_key".into(), "fake-gateway-key".into());

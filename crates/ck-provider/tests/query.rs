@@ -1,5 +1,4 @@
-//! gjson v1.18.0 array-query predicates (`#(path op value)`) against Go goldens
-//! recorded by `tests/reference/query/main.go`.
+//! gjson v1.18.0 array-query predicates (`#(path op value)`) against recorded Go results.
 
 use ck_provider::json;
 

@@ -9,9 +9,10 @@ use crate::codec::{BodyMode, Media};
 use crate::exec::ExecError;
 use crate::thinking::parse_suffix;
 
+use crate::exec::encoding;
 use crate::media_exec::{self, MediaIngress};
 use crate::openai_compat as compat;
-use crate::openai_compat_exec::{DESTINATION, RelayIngress, Route, encoding, send};
+use crate::openai_compat_exec::{DESTINATION, RelayIngress, Route, send};
 use crate::types::{Attempt, Request, Streams, Upstream};
 
 /// The placeholder boundary the fence checks a multipart edit with: the form's shape does not

@@ -57,39 +57,14 @@ pub(crate) fn parse_signature(raw: &[u8]) -> (Vec<u8>, &'static str) {
             return (sig.to_vec(), "gemini");
         }
     }
-    (sig.to_vec(), signature_type(sig))
-}
-
-/// `detectSignatureType`.
-pub(super) fn signature_type(sig: &[u8]) -> &'static str {
-    let sig = trim_space(sig);
-    if sig.starts_with(b"sealed.v1.") {
-        return "sealed";
-    }
-    if sig.starts_with(b"claude#") {
-        return "anthropic";
-    }
-    if sig.starts_with(b"gpt#") {
-        return "openai";
-    }
-    if sig.starts_with(b"gemini#") {
-        return "gemini";
-    }
-    match detect_provider(sig) {
-        Provider::Claude => return "anthropic",
-        Provider::Gpt => return "openai",
-        Provider::Gemini => return "gemini",
-        _ => {}
-    }
-    if sig.starts_with(b"CAQS") || sig.starts_with(b"CAIS") {
+    let kind = if sig.starts_with(b"CAQS") || sig.starts_with(b"CAIS") {
         "anthropic"
     } else if sig.starts_with(b"gAAAA") {
         "openai"
-    } else if sig.starts_with(b"AY") {
-        "gemini"
     } else {
         "sealed"
-    }
+    };
+    (sig.to_vec(), kind)
 }
 
 /// `supplementSignaturesFromOriginal`: assistant turns, in order, take the thinking

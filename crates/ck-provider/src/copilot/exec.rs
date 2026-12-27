@@ -10,11 +10,9 @@ use crate::codec::{self, BodyMode, Capability, Operation, RequestEgress, Request
 use crate::codec::{anthropic, chat, responses};
 use crate::copilot_auth::api_address;
 use crate::credential::Credential;
-use crate::exec::{ExecError, FailureScope};
-use crate::gemini_exec::{copy, encoding, streaming};
+use crate::exec::{ExecError, FailureScope, copy, encoding, source, streaming};
 use crate::openai_compat as compat;
 use crate::openai_compat_exec::RelayIngress as Ingress;
-use crate::openai_compat_exec::source;
 use crate::proxy::{MAX_ERROR_BODY, read_all, request_once};
 use crate::types::{Attempt, Counted, Execute, Request, Streams, Upstream};
 use crate::upstream::{record_answer, record_failure, record_send};
@@ -118,7 +116,7 @@ impl Capability for CopilotCapability {
             operation: Operation::Generate,
             ..view
         };
-        match self.endpoint(source(view.document)?)? {
+        match self.endpoint(source(view.document)?.as_str())? {
             Endpoint::Chat => chat::request::ChatCapability.validate(view),
             Endpoint::Responses => responses::request::validate::validate(view, DESTINATION),
             Endpoint::Messages => self.messages.validate(view),
@@ -164,7 +162,7 @@ impl Execute for CopilotExecutor {
     ) -> Result<Upstream<Ingress>, ExecError> {
         let capability = self.capability(attempt);
         let document = request.validated().view().document;
-        let source = source(document).map_err(encoding)?;
+        let source = source(document).map_err(encoding)?.as_str();
         let endpoint = capability.endpoint(source).map_err(encoding)?;
         let (url, token) = self.target(attempt.credential, endpoint.path())?;
         let stream = streaming(document).map_err(encoding)?;

@@ -245,8 +245,8 @@ fn every_other_403_keeps_its_thirty_minutes() {
 /// The same answer about another provider's credential, or one the server made up itself.
 #[test]
 fn only_an_antigravity_answer_suspends() {
-    let store = test_store(vec![cred("c.json", "gemini", false)]);
-    select(&store, "gemini").unwrap().fail(refused());
+    let store = test_store(vec![cred("c.json", "codex", false)]);
+    select(&store, "codex").unwrap().fail(refused());
     assert!(!store.get("c.json").unwrap().disabled);
     let f = Fixture::new();
     select(&f.store, "antigravity")

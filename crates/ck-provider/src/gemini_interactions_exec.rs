@@ -12,9 +12,10 @@ use crate::codec::interactions::request::{Egress, InteractionsCapability};
 use crate::codec::interactions::response::Ingress as InteractionsIngress;
 use crate::codec::{self, BodyMode, Capability, Operation, RequestView, ResponseIngress};
 use crate::exec::ExecError;
+use crate::exec::{copy, encoding, streaming};
 use crate::format::Format;
 use crate::gemini::{self, API_VERSION, GeminiExecutor, MAX_LINE};
-use crate::gemini_exec::{Call, copy, encoding, refused, streaming};
+use crate::gemini_exec::{Call, check_url, refused};
 use crate::proxy::{self, GoHeaders};
 use crate::types::{Attempt, Counted, Execute, Request, Streams, Upstream};
 use bytes::Bytes;
@@ -23,8 +24,7 @@ use ck_stream::Writer;
 /// The provider this executor serves through the pipeline.
 pub const PROVIDER: &str = "gemini-interactions";
 
-/// `Api-Revision` when neither the credential nor the client names one
-/// (`gemini.rs` `INTERACTIONS_REVISION`).
+/// `Api-Revision` when neither the credential nor the client names one.
 const REVISION: &str = "2026-05-20";
 
 /// The `gemini-interactions` executor: the Gemini key's client, its generation sent to
@@ -174,24 +174,10 @@ impl GeminiInteractions<'_> {
     async fn send(&self, call: &Call<'_>, body: Vec<u8>) -> Result<proxy::Upstream, ExecError> {
         let credential = call.attempt().credential;
         let url = format!("{}/{API_VERSION}/interactions", gemini::base_url(credential));
-        let mut headers = GoHeaders::new();
-        headers.set("Content-Type", "application/json");
-        let key = gemini::api_key(credential);
-        if !key.is_empty() {
-            headers.set("x-goog-api-key", key);
-        }
         let client = &call.request().client;
-        let session = crate::session::cpa_session_id(client.session);
-        for (name, value) in crate::headers::custom_headers(&credential.attributes, client.headers, session.as_deref())
-        {
-            headers.set(&name, value);
-        }
-        headers.set("User-Agent", "cooker");
+        let mut headers = call.google_key_headers();
         revision(&mut headers, client.headers);
-        crate::endpoint_url::new_request(&url)?;
-        if let Some(error) = crate::endpoint_url::transport_refusal(&url) {
-            return Err(error);
-        }
+        check_url(&url)?;
         let http = self.0.client(credential, call.attempt().cfg);
         client.usage.mark_sent();
         let upstream = proxy::send(&http, &url, headers, Bytes::from(body), None).await?;

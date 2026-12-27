@@ -13,9 +13,8 @@ use crate::codec::responses::request::{Egress, validate_xai};
 use crate::codec::responses::response::Ingress;
 use crate::codec::{self, BodyMode, Capability, Operation, RequestEgress, RequestView};
 use crate::exec::ExecError;
-pub(crate) use crate::exec::encoding;
+use crate::exec::{copy, encoding, requested_model, source};
 use crate::format::Format;
-use crate::gemini_exec::{copy, requested_model};
 use crate::json::{self as gj, Kind};
 use crate::thinking::parse_suffix;
 use bytes::Bytes;
@@ -466,21 +465,4 @@ pub(crate) fn encode(
         upstream_stream: stream,
     };
     copy(&egress.encode(request, owner).map_err(encoding)?)
-}
-
-/// The client's protocol.
-fn source(doc: &Document) -> codec::Result<Format> {
-    let x = doc.required(doc.root(), "x_ck")?;
-    let protocol = doc.required(x, "original_protocol")?;
-    for (name, format) in [
-        ("chat", Format::OpenAI),
-        ("responses", Format::OpenAIResponse),
-        ("anthropic", Format::Claude),
-        ("gemini", Format::Gemini),
-    ] {
-        if doc.string_is(protocol, name)? {
-            return Ok(format);
-        }
-    }
-    Err(codec::Error::Schema)
 }

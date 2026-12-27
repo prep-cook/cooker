@@ -8,7 +8,7 @@ use super::*;
 pub(super) fn escape_key(key: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(key.len());
     for &c in key {
-        if matches!(c, b'.' | b'*' | b'?') {
+        if matches!(c, b'.' | b'*' | b'?' | b'\\' | b'@' | b'#' | b'|') {
             out.push(b'\\');
         }
         out.push(c);

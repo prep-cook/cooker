@@ -138,13 +138,13 @@ async fn config_routing_drives_policy_at_startup_and_on_publish() {
     .await;
     let routing = rt.control.selector().routing();
     assert_eq!(routing.strategy, Strategy::FillFirst);
-    assert_eq!(rt.request_snapshot().1.request_retry, 2);
+    assert_eq!(routing.request_retry, 2);
     assert_eq!(routing.session_affinity_ttl, Duration::from_secs(1));
 
     rt.publish_config(Config::parse("routing:\n  strategy: weighted-round-robin\n").unwrap());
     let routing = rt.control.selector().routing();
     assert_eq!(routing.strategy, Strategy::WeightedRoundRobin);
-    assert_eq!(rt.request_snapshot().1.request_retry, 0);
+    assert_eq!(routing.request_retry, 0);
     assert_eq!(routing.session_affinity_ttl, Duration::from_secs(3600));
 }
 

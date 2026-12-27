@@ -190,20 +190,24 @@ fn refusals_end_with_their_minute_and_are_bounded() {
 fn login(rt: &Runtime, provider: &str, name: &str, disabled: bool) -> Credential {
     let meta = json!({"type": provider, "access_token": "fake-access", "disabled": disabled,
         "email": format!("someone-{name}@example.com")});
-    let dir = rt.config().auth_dir.clone();
-    let path = dir.join(format!("someone-{name}.json"));
-    Credential::from_file(&dir, &path, meta.as_object().unwrap().clone()).unwrap()
+    load_login(rt, name, meta)
 }
 
-/// The Claude sign-in `a` of the account `email`, with `token` and the document's other `fields`.
+fn load_login(rt: &Runtime, name: &str, meta: Value) -> Credential {
+    let dir = rt.config().auth_dir.clone();
+    let path = dir.join(format!("someone-{name}.json"));
+    ck_provider::credentials::from_document(&dir, &path, meta.as_object().unwrap().clone())
+        .unwrap()
+        .unwrap()
+}
+
+/// The Claude sign-in `a` with the given account and any other document fields.
 fn claude_login(rt: &Runtime, email: &str, token: &str, fields: Value) -> Credential {
-    let mut credential = login(rt, "claude", "a", false);
-    credential.metadata.extend([
-        ("email".to_owned(), json!(email)),
-        ("access_token".to_owned(), json!(token)),
-    ]);
-    credential.metadata.extend(fields.as_object().unwrap().clone());
-    credential
+    let mut meta = json!({"type":"claude", "email":email, "access_token":token});
+    meta.as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    load_login(rt, "a", meta)
 }
 
 /// A Claude report: the used part and the seconds until the reset of either window.

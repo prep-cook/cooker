@@ -1,5 +1,5 @@
 //! Differential test for ck_provider::gemini_schema against the pinned Go cleaners
-//! (fixtures from tests/reference/gemini_schema/main.go, recorded at v8.0.35). One test per
+//! (recorded at v8.0.35). One test per
 //! cleaner, so nextest runs them in parallel: Go's own reference-budget inputs make the
 //! cleaners quadratic for seconds per call, in Go as here.
 
@@ -16,6 +16,18 @@ fn bytes(v: &Value) -> Vec<u8> {
 fn since_fixed(name: &str, input: &[u8]) -> Option<Vec<u8>> {
     if input == br#"{"type":"object","properties":{"const":{"type":"string"}}}"# {
         return (name != "inline_local_refs").then(|| input.to_vec());
+    }
+    // Go reads `|`, `#` and `@` in a property's name as a path.
+    if input.starts_with(br#"{"properties":{"p|q""#) {
+        let hash = match name {
+            "gemini" | "gemini_json_schema" => r#""enum":["a","b"],"type":"string","description":"Allowed: a, b""#,
+            "antigravity_response" => r#""enum":["a","b"],"description":"Allowed: a, b""#,
+            "inline_local_refs" => return None,
+            _ => r#""description":"Allowed: a, b""#,
+        };
+        let properties = format!(r##""#hash":{{{hash}}},"@at":{{}},"p|q":{{"type":"string"}}"##);
+        let literal = format!(r##"{{"properties":{{{properties}}},"required":["p|q","#hash"],"type":"object"}}"##);
+        return Some(literal.into_bytes());
     }
     let catalog = String::from_utf8_lossy(input).contains(r#""catalog""#);
     (name == "antigravity" && catalog).then(|| OBJECT_PLACEHOLDERS.to_vec())

@@ -188,11 +188,12 @@ mod tests {
     }
 
     fn credential(meta: Value) -> Credential {
-        Credential::from_file(
+        crate::credentials::from_document(
             std::path::Path::new("/fake"),
             std::path::Path::new("/fake/a.json"),
             meta.as_object().unwrap().clone(),
         )
+        .unwrap()
         .unwrap()
     }
 
