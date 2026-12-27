@@ -10,6 +10,7 @@ use crate::store::credential_store::CredentialDb;
 
 mod address;
 mod antigravity;
+mod copilot;
 mod logs;
 mod mixed;
 mod quota;

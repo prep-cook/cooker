@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use super::*;
 
 #[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
+pub(super) struct Log(pub(super) Arc<Mutex<Vec<u8>>>);
 
 impl Write for Log {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -52,7 +52,7 @@ impl Served {
 }
 
 /// What is written to `Log` on this thread, whatever its level, until the guard is dropped.
-fn logged() -> (Log, tracing::subscriber::DefaultGuard) {
+pub(super) fn logged() -> (Log, tracing::subscriber::DefaultGuard) {
     let log = Log::default();
     let writer = log.clone();
     let subscriber = tracing_subscriber::fmt()

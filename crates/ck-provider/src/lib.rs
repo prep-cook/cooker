@@ -117,6 +117,8 @@ pub(crate) mod codex_sse;
 pub(crate) mod codex_tls;
 pub(crate) mod codex_upload;
 pub(crate) mod codex_ws;
+pub mod copilot;
+pub mod copilot_auth;
 pub mod devin;
 pub mod devin_auth;
 pub(crate) mod devin_exec;

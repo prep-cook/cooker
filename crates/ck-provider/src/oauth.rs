@@ -30,7 +30,7 @@ mod patch;
 use patch::{copy_nonempty, copy_profile};
 
 mod refusal;
-pub use refusal::{ACCOUNT_ON_HOLD, SIGN_IN_AGAIN, known_error_code, needs_person};
+pub use refusal::{ACCOUNT_ON_HOLD, GITHUB_REFUSED, SIGN_IN_AGAIN, known_error_code, needs_person};
 use refusal::{HTTP_FAILURE, failure_text};
 
 pub const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";

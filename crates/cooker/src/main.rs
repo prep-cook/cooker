@@ -98,6 +98,9 @@ struct Args {
     /// Login to Meta using OAuth
     #[arg(long)]
     meta_login: bool,
+    /// Login to GitHub Copilot using device code flow
+    #[arg(long)]
+    copilot_login: bool,
     /// Import Vertex service account key JSON file
     #[arg(long, value_parser = NonEmptyStringValueParser::new())]
     vertex_import: Option<String>,

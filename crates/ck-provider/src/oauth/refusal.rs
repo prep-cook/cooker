@@ -10,6 +10,8 @@ pub(super) const HTTP_FAILURE: &str = "Claude OAuth acquisition failed";
 
 /// The refresh token expired or was revoked.
 pub const SIGN_IN_AGAIN: &str = "sign in again";
+/// The renewal failure of a Copilot credential whose GitHub token was refused.
+pub const GITHUB_REFUSED: &str = "copilot: GitHub refused the sign-in (sign in again)";
 /// The upstream holds the account; a new sign-in does not lift that.
 pub const ACCOUNT_ON_HOLD: &str = "account on hold";
 
@@ -39,8 +41,11 @@ pub(super) fn failure_text(status: u16, body: &[u8]) -> String {
 }
 
 /// Why the exchange that failed with `error` cannot succeed until a person acts:
-/// [`SIGN_IN_AGAIN`] or [`ACCOUNT_ON_HOLD`], as [`failure_text`] wrote it.
+/// [`SIGN_IN_AGAIN`] or [`ACCOUNT_ON_HOLD`], as [`failure_text`] or [`GITHUB_REFUSED`] says.
 pub fn needs_person(error: &ExecError) -> Option<&'static str> {
+    if error.body.as_ref() == GITHUB_REFUSED.as_bytes() {
+        return Some(SIGN_IN_AGAIN);
+    }
     let rest = error.body.strip_prefix(HTTP_FAILURE.as_bytes())?;
     [SIGN_IN_AGAIN, ACCOUNT_ON_HOLD]
         .into_iter()

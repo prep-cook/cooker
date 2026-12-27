@@ -2,6 +2,8 @@
 
 mod capability_probes;
 pub mod config_publication;
+#[cfg(test)]
+mod copilot_refresh_tests;
 pub mod credential_store;
 #[cfg(test)]
 mod lost_refresh_tests;

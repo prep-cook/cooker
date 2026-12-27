@@ -11,6 +11,7 @@ use super::{Management, admit_grant_work, recovery_required};
 mod antigravity;
 mod claude;
 mod codex;
+mod copilot;
 mod devin;
 mod kimi;
 mod meta;
@@ -19,6 +20,7 @@ mod xai;
 use antigravity::start_antigravity;
 pub(super) use claude::start_claude;
 pub(super) use codex::start_codex;
+use copilot::start_copilot;
 use devin::start_devin;
 use kimi::start_kimi;
 use meta::start_meta;
@@ -52,6 +54,7 @@ pub(in super::super) async fn start(
         }
         "kimi-ai" => start_kimi(state, DOMAIN_AI).await,
         "meta" => start_meta(state).await,
+        "copilot" => start_copilot(state).await,
         "xai" => start_xai(state).await,
         "devin" => start_devin(state).await,
         _ => {

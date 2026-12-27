@@ -60,6 +60,8 @@ impl Management {
         for c in self.rt.store().snapshot().iter() {
             if matches!(c.source, Source::File(_))
                 && !self.rt.executors.supports(&c.provider)
+                // Signed in here, and listed as serving no model yet.
+                && c.provider != ck_provider::copilot::PROVIDER
                 && before.get(&c.id) != Some(&c.revision)
             {
                 tracing::warn!(

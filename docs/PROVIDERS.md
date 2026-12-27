@@ -104,6 +104,8 @@ A `models` entry with an `alias` sets a per-file model alias in any auth file, t
 
 These settings are under `oauth` and apply to account sign-ins, not to API keys. Each is a map keyed by provider, such as `claude`, `codex`, `vertex` or `kimi`.
 
+A GitHub Copilot account (`copilot`) can sign in from the dashboard's API, the TUI or `cooker --copilot-login`. Its token is renewed five minutes before it expires, and an account whose GitHub token is refused has to sign in again. No model is served from it yet, so no request is routed to it.
+
 ```yaml
 oauth:
   model-alias:

@@ -79,7 +79,7 @@ pub enum Readiness {
 pub struct Executors {
     pub claude: claude::ClaudeExecutor,
     pub codex: codex::CodexExecutor,
-    /// Device-login providers (Kimi, Meta, Devin). `Default` builds production clients.
+    /// Device-login providers (Kimi, Meta, Devin, Copilot). `Default` builds production clients.
     pub devices: DeviceExecutors,
     /// API-key upstreams speaking OpenAI wire formats (OpenAI-compatible providers, xAI).
     pub openai: OpenAIExecutors,
@@ -114,6 +114,8 @@ pub struct DeviceExecutors {
     pub kimi: kimi::KimiExecutor,
     pub meta: meta::MetaExecutor,
     pub devin: devin::DevinExecutor,
+    /// Sign-in and token renewal only: it serves no model yet.
+    pub copilot: copilot::CopilotExecutor,
 }
 
 /// The execution contract's selector. Each provider has an arm in `destination`, `refence` and
@@ -417,6 +419,7 @@ impl Executors {
             meta::PROVIDER => self.devices.meta.needs_prepare_at(credential, cfg, now),
             xai::PROVIDER => self.openai.xai.needs_prepare_at(credential, cfg, now),
             devin::PROVIDER => self.devices.devin.needs_prepare_at(credential, cfg, now),
+            copilot::PROVIDER => self.devices.copilot.needs_prepare_at(credential, cfg, now),
             antigravity::PROVIDER => self.google.antigravity.needs_prepare_at(credential, cfg, now),
             _ => false,
         }
@@ -487,6 +490,7 @@ impl Executors {
             meta::PROVIDER => self.devices.meta.prepare(credential, cfg).await,
             xai::PROVIDER => self.openai.xai.prepare(credential, cfg).await,
             devin::PROVIDER => self.devices.devin.prepare(credential, cfg).await,
+            copilot::PROVIDER => self.devices.copilot.prepare(credential, cfg).await,
             antigravity::PROVIDER => self.google.antigravity.prepare(credential, cfg).await,
             other => Err(no_executor(other)),
         }

@@ -26,6 +26,7 @@ pub(super) enum BuiltinCommand {
     Xai,
     Devin,
     Meta,
+    Copilot,
 }
 
 impl BuiltinCommand {
@@ -52,6 +53,7 @@ pub(super) fn selected_command(args: &Args) -> Option<BuiltinCommand> {
         (args.xai_login, BuiltinCommand::Xai),
         (args.devin_login, BuiltinCommand::Devin),
         (args.meta_login, BuiltinCommand::Meta),
+        (args.copilot_login, BuiltinCommand::Copilot),
     ]
     .into_iter()
     .find_map(|(enabled, command)| enabled.then_some(command))
@@ -485,6 +487,11 @@ async fn command_inner(args: &Args, config: &Config, save: ck_provider::login_st
             ck_provider::meta_auth::login(config, args.no_browser, Some(save)).await,
         )?;
         return Ok(Ran::Login(path, "Meta"));
+    }
+    if command == Some(BuiltinCommand::Copilot) {
+        let login = ck_provider::copilot_auth::login(config, args.no_browser, Some(save)).await;
+        let path = login.map_err(|error| anyhow::anyhow!("GitHub Copilot authentication failed: {error}"))?;
+        return Ok(Ran::Login(path, "GitHub Copilot"));
     }
     Ok(Ran::Nothing)
 }

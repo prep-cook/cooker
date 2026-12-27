@@ -128,9 +128,11 @@ impl Credential {
     /// Recomputes the fields derived from `metadata`. Call after every metadata change.
     pub fn refresh_derived(&mut self) {
         self.disabled = self.metadata.get("disabled").and_then(Value::as_bool).unwrap_or(false);
-        self.label = match self.str("email") {
-            Some(email) if !email.is_empty() => email.to_owned(),
-            _ => self.provider.clone(),
+        // A Copilot account is named by its GitHub login: the sign-in reads no address.
+        let login = || self.str("login").filter(|_| self.provider == crate::copilot::PROVIDER);
+        self.label = match self.str("email").filter(|email| !email.is_empty()).or_else(login) {
+            Some(name) => name.to_owned(),
+            None => self.provider.clone(),
         };
     }
 }
