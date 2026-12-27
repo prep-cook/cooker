@@ -84,7 +84,7 @@ pub fn save_login(
                 .map_err(|e| format!("auth filestore: invalid metadata weight: {e}"))?;
         }
         metadata.insert("disabled".into(), GoValue::Bool(disabled));
-        save_token_file(&path, &storage, Some(&metadata)).map_err(|e| format!("meta token storage: {e}"))
+        save_token_file(&path, &storage, &metadata).map_err(|e| format!("meta token storage: {e}"))
     })?;
     Ok(LoginOutcome { path, label })
 }

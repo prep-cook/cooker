@@ -15,7 +15,6 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use crate::credential::{AccountId, Credential, MetadataPatch};
 use crate::exec::{ExecError, ExecRequest, ExecResponse, ExecStream, FailureScope, ResponseBody};
@@ -140,18 +139,8 @@ fn go_uuid_parses(s: &str) -> bool {
     }
 }
 
-/// Go's statusErr scope conventions: a 429 cools the model, auth and server faults the
-/// credential, anything else is the request's.
-fn scope(status: u16) -> FailureScope {
-    match status {
-        429 => FailureScope::Model,
-        401 | 402 | 403 | 408 | 500.. => FailureScope::Credential,
-        _ => FailureScope::Request,
-    }
-}
-
 fn status_error(status: u16, message: impl Into<String>) -> ExecError {
-    ExecError::local(status, scope(status), message)
+    ExecError::local(status, crate::upstream::scope_for(status), message)
 }
 
 /// A plain Go error (no status): the handler answers 500.
@@ -166,28 +155,10 @@ fn apply_patch_error() -> ExecError {
 /// `newDevinStatusError`: the upstream body, with a 429's `Retry-After` (seconds or an
 /// HTTP date) as the cooldown hint.
 fn upstream_error(status: u16, headers: http::HeaderMap, body: Bytes) -> ExecError {
-    let mut retry_after = None;
-    if status == 429
-        && let Some(raw) = headers
-            .get(http::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-    {
-        if let Ok(seconds) = raw.parse::<i64>() {
-            if seconds >= 0 {
-                retry_after = Some(Duration::from_secs(seconds as u64));
-            }
-        } else if let Ok(at) = httpdate::parse_http_date(raw) {
-            retry_after = at
-                .duration_since(std::time::SystemTime::now())
-                .ok()
-                .filter(|d| !d.is_zero());
-        }
-    }
+    let retry_after = crate::upstream::rate_limit_delay(status, &headers);
     ExecError {
         status,
-        scope: scope(status),
+        scope: crate::upstream::scope_for(status),
         body,
         headers: Box::new(headers),
         retry_after,

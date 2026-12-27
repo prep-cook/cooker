@@ -5,21 +5,19 @@
 //! `net/url` rules (Go `ValidateOAuthEndpoint`, see endpoint_url.rs). The discovered token
 //! endpoint is saved with the credential and reused for refresh.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use crate::credential::{Credential, MetadataPatch};
 use crate::exec::{ExecError, FailureScope};
-use crate::gostr::{GoStr, quote};
+use crate::gostr::{GoStr, quote, values_encode};
 use crate::json::GoValue;
+use crate::refresh_flight::Flights;
 use base64::Engine;
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ck_config::Config;
-use futures_util::FutureExt;
-use futures_util::future::{BoxFuture, Shared};
 use serde_json::{Value, json};
 
 use crate::endpoint_url;
@@ -28,10 +26,10 @@ use crate::proxy::{GoClients, GoHeaders, Proxy};
 mod decode;
 use decode::{DeviceReply, DiscoveryReply, TokenReply, Tokens, decode};
 mod record;
+pub(crate) use record::metadata_string;
 pub use record::{
     LoginRecord, credential_file_name, login_record, needs_refresh, refresh, refresh_patch, saved_document,
 };
-pub(crate) use record::{go_float_v, metadata_string};
 mod login;
 pub use login::{login, login_with};
 
@@ -76,30 +74,6 @@ pub fn validate_endpoint(raw: &str, field: &str) -> Result<String, String> {
         return Err(format!("xai discovery {field} host {} is not on x.ai", quote(&host)));
     }
     Ok(raw.to_owned())
-}
-
-/// Go `url.QueryEscape`.
-fn query_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
-            b' ' => out.push('+'),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-/// Go `url.Values.Encode`: keys sorted.
-fn form(pairs: &[(&str, &str)]) -> String {
-    let mut pairs = pairs.to_vec();
-    pairs.sort_by(|a, b| a.0.cmp(b.0));
-    pairs
-        .iter()
-        .map(|(k, v)| format!("{}={}", query_escape(k), query_escape(v)))
-        .collect::<Vec<_>>()
-        .join("&")
 }
 
 /// Discovered OAuth endpoints.
@@ -385,7 +359,10 @@ impl XaiAuth {
             ));
         }
         let (status, body) = self
-            .post_form(device_endpoint, form(&[("client_id", CLIENT_ID), ("scope", SCOPE)]))
+            .post_form(
+                device_endpoint,
+                values_encode(&[("client_id", CLIENT_ID), ("scope", SCOPE)]),
+            )
             .await
             .map_err(|_| fail("xai device code request failed".into()))?;
         if status != 200 {
@@ -431,7 +408,7 @@ impl XaiAuth {
         interval: &mut Duration,
     ) -> Result<Option<TokenData>, ExecError> {
         let fail = |m: String| auth_error(400, m);
-        let body = form(&[
+        let body = values_encode(&[
             ("client_id", CLIENT_ID),
             ("device_code", device_code.trim()),
             ("grant_type", DEVICE_GRANT),
@@ -511,40 +488,20 @@ impl XaiAuth {
         if token_endpoint.is_empty() {
             token_endpoint = self.discover().await?.token_endpoint;
         }
-        type Flight = Shared<BoxFuture<'static, Result<TokenData, ExecError>>>;
-        static FLIGHTS: LazyLock<Mutex<HashMap<String, Flight>>> = LazyLock::new(Mutex::default);
-        let flight = {
-            let mut flights = FLIGHTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            match flights.get(&refresh_token) {
-                Some(flight) => flight.clone(),
-                None => {
-                    let auth = self.clone();
-                    let key = refresh_token.clone();
-                    let task = tokio::spawn(async move {
-                        let result = auth.refresh_once(&key, &token_endpoint).await;
-                        FLIGHTS
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .remove(&key);
-                        result
-                    });
-                    let flight = async move {
-                        task.await
-                            .map_err(|_| auth_error(502, "xai token refresh task failed"))?
-                    }
-                    .boxed()
-                    .shared();
-                    flights.insert(refresh_token, flight.clone());
-                    flight
-                }
-            }
-        };
-        flight.await
+        static FLIGHTS: Flights<TokenData, ExecError> = Flights::new();
+        let auth = self.clone();
+        FLIGHTS
+            .run(
+                refresh_token.clone(),
+                async move { auth.refresh_once(&refresh_token, &token_endpoint).await },
+                || auth_error(502, "xai token refresh task failed"),
+            )
+            .await
     }
 
     /// `refreshTokensSingleFlight` + `postTokenForm`.
     async fn refresh_once(&self, refresh_token: &str, token_endpoint: &str) -> Result<TokenData, ExecError> {
-        let body = form(&[
+        let body = values_encode(&[
             ("client_id", CLIENT_ID),
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token),
@@ -554,13 +511,9 @@ impl XaiAuth {
             .await
             .map_err(|_| auth_error(502, "xai token request failed"))?;
         if status != 200 {
-            // ponytail: Go appends the response body; it is withheld because token
-            // endpoints may echo credentials and the message reaches management clients
-            // (same choice as the Kimi refresh).
-            return Err(auth_error(
-                status,
-                format!("xai token request failed with status {status}"),
-            ));
+            let message = crate::oauth::grant_failure(status, &body)
+                .unwrap_or_else(|| format!("xai token request failed with status {status}"));
+            return Err(auth_error(status, message));
         }
         let wire: Tokens = decode(&body, "xai token response: invalid JSON response")?;
         let tokens = token_data(&wire, Utc::now());

@@ -8,106 +8,22 @@
 //! conditional on the generation the request read, so a slower request never
 //! overwrites newer content.
 
-use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::credential::Credential;
 use crate::json as gj;
+use crate::replay::store::{Snapshot, Store};
+use crate::replay::{Accumulator, MAX_BLOCKS_PER_ENTRY, MAX_BYTES_PER_ENTRY};
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
 
-const TTL: Duration = Duration::from_secs(3600);
-const MAX_ENTRIES: usize = 10240;
-const EVICT_BATCH: usize = 128;
 const MAX_BYTES_PER_SESSION: usize = MAX_BYTES_PER_ENTRY;
 const MAX_TURNS_PER_SESSION: usize = 64;
-/// The most bytes of keys and content all sessions keep together.
-const MAX_TOTAL_BYTES: usize = 256 << 20;
-const SWEEP_INTERVAL: Duration = Duration::from_secs(600);
-
-use crate::replay::{Accumulator, MAX_BLOCKS_PER_ENTRY, MAX_BYTES_PER_ENTRY};
-
-struct Entry {
-    contents: Vec<Arc<[u8]>>,
-    at: Instant,
-    generation: u64,
-}
-
-impl Entry {
-    fn bytes(&self) -> usize {
-        self.contents.iter().map(|c| c.len()).sum()
-    }
-}
 
 #[derive(Default)]
-struct Inner {
-    entries: HashMap<String, Entry>,
-    total: usize,
-    next_generation: u64,
-    /// When the last expiry sweep ran (Go's ten-minute cache cleanup ticker).
-    swept: Option<Instant>,
-}
-
-impl Inner {
-    fn generation(&mut self) -> u64 {
-        self.next_generation += 1;
-        self.next_generation
-    }
-
-    fn put(&mut self, key: &str, entry: Entry) {
-        self.total += key.len() + entry.bytes();
-        if let Some(old) = self.entries.insert(key.to_owned(), entry) {
-            self.total -= key.len() + old.bytes();
-        }
-    }
-
-    fn remove(&mut self, key: &str) {
-        if let Some(old) = self.entries.remove(key) {
-            self.total -= key.len() + old.bytes();
-        }
-    }
-
-    /// `purgeExpiredClaudeThinkingReplayCache`, run when Go's ten-minute cleanup would
-    /// have: expired entries are removed, so their old generations stop accepting writes.
-    // ponytail: swept lazily on cache access instead of by a background ticker; an idle
-    // cache keeps expired content in memory until the next request.
-    fn sweep(&mut self, now: Instant) {
-        if self.swept.is_some_and(|at| now.duration_since(at) < SWEEP_INTERVAL) {
-            return;
-        }
-        self.swept = Some(now);
-        let expired: Vec<String> = self
-            .entries
-            .iter()
-            .filter(|(_, e)| now.duration_since(e.at) > TTL)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for key in expired {
-            self.remove(&key);
-        }
-    }
-
-    /// `enforceClaudeThinkingReplayLimitsLocked`: drop the oldest 128 at a time.
-    fn enforce(&mut self) {
-        while self.entries.len() > MAX_ENTRIES || self.total > MAX_TOTAL_BYTES {
-            let mut oldest: Vec<(Instant, String)> = self.entries.iter().map(|(k, e)| (e.at, k.clone())).collect();
-            oldest.sort();
-            for (_, key) in oldest.into_iter().take(EVICT_BATCH) {
-                self.remove(&key);
-            }
-        }
-    }
-}
-
-/// The generation a request read (Go `ClaudeThinkingReplaySnapshot`).
-#[derive(Clone, Copy)]
-struct Snapshot(u64);
-
-/// Process-wide Claude replay cache.
-#[derive(Default)]
-pub(crate) struct ReplayCache(Mutex<Inner>);
+pub(crate) struct ReplayCache(Store<Vec<Arc<[u8]>>>);
 
 /// The process's cache, shared by every executor like Go's package-level cache.
 pub(crate) fn shared() -> Arc<ReplayCache> {
@@ -116,33 +32,10 @@ pub(crate) fn shared() -> Arc<ReplayCache> {
 }
 
 impl ReplayCache {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// `GetClaudeThinkingReplayWithSnapshotRequired`: a missing or expired entry is
-    /// reserved as deleted so a conditional write can follow.
     fn get(&self, key: &str, now: Instant) -> (Vec<Arc<[u8]>>, Snapshot) {
-        let mut inner = self.lock();
-        inner.sweep(now);
-        if let Some(entry) = inner.entries.get_mut(key).filter(|e| now.duration_since(e.at) <= TTL) {
-            entry.at = now;
-            return (entry.contents.clone(), Snapshot(entry.generation));
-        }
-        let generation = inner.generation();
-        inner.put(
-            key,
-            Entry {
-                contents: Vec::new(),
-                at: now,
-                generation,
-            },
-        );
-        inner.enforce();
-        (Vec::new(), Snapshot(generation))
+        self.0.get(key, now)
     }
 
-    /// `ReplaceClaudeThinkingReplayIfUnchanged` with `appendClaudeThinkingReplayContent`.
     fn append_if_unchanged(&self, key: &str, snapshot: Snapshot, content: &[u8]) -> bool {
         self.append_at(key, snapshot, content, Instant::now())
     }
@@ -151,50 +44,14 @@ impl ReplayCache {
         if !valid_content(content) {
             return false;
         }
-        let mut inner = self.lock();
-        inner.sweep(now);
-        let Some(entry) = inner.entries.get(key).filter(|e| e.generation == snapshot.0) else {
-            return false;
-        };
-        let mut contents = entry.contents.clone();
-        drop(inner);
-        // Comparing large JSON turns must not block unrelated sessions.
-        append_turn(&mut contents, content);
-        let mut inner = self.lock();
-        let Some(entry) = inner.entries.get(key).filter(|e| e.generation == snapshot.0) else {
-            return false;
-        };
-        // Reads refresh recency without changing the generation while turns are compared.
-        let at = entry.at.max(now);
-        let generation = inner.generation();
-        inner.put(
-            key,
-            Entry {
-                contents,
-                at,
-                generation,
-            },
-        );
-        inner.enforce();
-        true
+        self.0.update(key, snapshot, now, |contents| {
+            append_turn(contents, content);
+            contents.iter().map(|c| c.len()).sum()
+        })
     }
 
-    /// `DeleteClaudeThinkingReplayIfUnchanged`: a tombstone with a new generation.
     fn delete_if_unchanged(&self, key: &str, snapshot: Snapshot) -> bool {
-        let mut inner = self.lock();
-        if inner.entries.get(key).is_none_or(|e| e.generation != snapshot.0) {
-            return false;
-        }
-        let generation = inner.generation();
-        inner.put(
-            key,
-            Entry {
-                contents: Vec::new(),
-                at: Instant::now(),
-                generation,
-            },
-        );
-        true
+        self.0.delete_without_sweep(key, snapshot)
     }
 }
 

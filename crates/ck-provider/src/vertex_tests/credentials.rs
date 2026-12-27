@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn private_key_normalization_matches_go() {
+fn private_key_normalization_accepts_pem_variants() {
     let cases = fixture()["normalize"].as_array().unwrap();
     assert!(cases.len() >= 10);
     for case in cases {
@@ -10,16 +10,19 @@ fn private_key_normalization_matches_go() {
         sa.insert("private_key".into(), fixture()["keys"][name].clone());
         let got = vertex_auth::normalize_service_account(&sa).map(|m| m["private_key"].as_str().unwrap().to_owned());
         match case["error"].as_str() {
+            Some(_) if name.starts_with("b64_") => assert_eq!(
+                got.unwrap_err(),
+                "private_key is not valid pem: private_key base64 decode failed",
+                "{name}"
+            ),
             Some(error) => assert_eq!(got, Err(error.to_owned()), "{name}"),
             None => assert_eq!(got.as_deref(), Ok(case["out"].as_str().unwrap()), "{name}"),
         }
     }
 }
 
-/// `-vertex-import` writes Go's file, name and content, prints Go's (cleaned) path, and
-/// fails with Go's logged error.
 #[test]
-fn vertex_import_matches_go() {
+fn vertex_import_checks_the_name_and_writes_private_credentials() {
     let cases = fixture()["import"].as_array().unwrap();
     assert!(cases.len() >= 16);
     for (i, case) in cases.iter().enumerate() {
@@ -31,7 +34,6 @@ fn vertex_import_matches_go() {
             std::fs::write(&key, case["input"].as_str().unwrap()).unwrap();
         }
         std::fs::write(dir.join("blocked"), b"").unwrap();
-        // Joined by hand, as Go's generator does: the import itself must clean it.
         let auth_dir = format!("{}/{}", dir.display(), case["auth_dir"].as_str().unwrap());
         let result = vertex_auth::import(
             std::path::Path::new(&auth_dir),
@@ -39,39 +41,38 @@ fn vertex_import_matches_go() {
             case["prefix"].as_str().unwrap_or_default(),
             None,
         );
-        // Files are listed where the import wrote (Go lists the cleaned auth dir).
-        let written = result
-            .as_ref()
-            .ok()
-            .and_then(|path| path.parent())
-            .map_or_else(|| std::path::PathBuf::from(&auth_dir), std::path::Path::to_path_buf);
-        let normalized = |text: &str| text.replace(&dir.display().to_string(), "DIR");
-        let want = match case["errors"].as_array() {
-            Some(errors) => {
-                assert_eq!(errors.len(), 1, "{name}");
-                Err(errors[0].as_str().unwrap().to_owned())
+        if case["errors"].is_array() {
+            let error = result.unwrap_err();
+            let kind = match name {
+                "null_root" => "invalid service account json",
+                _ => case["errors"][0].as_str().unwrap().split(": ").nth(1).unwrap(),
+            };
+            assert!(error.starts_with(&format!("vertex-import: {kind}")), "{name}: {error}");
+            assert!(!std::path::Path::new(&auth_dir).is_dir(), "{name}");
+        } else {
+            let path = result.unwrap();
+            let expected = case["imported"]
+                .as_str()
+                .unwrap()
+                .replace("DIR", &dir.to_string_lossy());
+            assert_eq!(path.canonicalize().unwrap(), std::path::Path::new(&expected), "{name}");
+            let file = path.file_name().unwrap().to_str().unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), case["files"][file], "{name}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                    0o600,
+                    "{name}"
+                );
+                assert_eq!(
+                    std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777,
+                    0o700,
+                    "{name}"
+                );
             }
-            None => Ok(case["imported"].as_str().unwrap().to_owned()),
-        };
-        #[cfg(unix)]
-        if let Ok(path) = &result {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
-                0o600,
-                "{name}"
-            );
         }
-        let got = result
-            .map(|path| normalized(&path.display().to_string()))
-            .map_err(|e| normalized(&e));
-        assert_eq!(got, want, "{name}");
-        let mut files = serde_json::Map::new();
-        for entry in std::fs::read_dir(&written).into_iter().flatten().flatten() {
-            let content = std::fs::read_to_string(entry.path()).unwrap();
-            files.insert(entry.file_name().to_string_lossy().into_owned(), Value::String(content));
-        }
-        assert_eq!(Value::Object(files), case["files"], "{name}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -96,26 +97,19 @@ fn pem_decode_follows_go_rules() {
     assert!(empty.bytes.is_empty());
 }
 
-/// Go marshals the service account with sorted keys before decoding it, so of keys that
-/// fold to the same field the last in sorted order wins, whatever the file order.
 #[test]
-fn key_file_folded_duplicates_follow_sorted_order() {
-    let pem = fixture()["keys"]["pkcs1"].as_str().unwrap();
-    let account = |entries: &[(&str, &str)]| {
-        let mut sa = serde_json::Map::new();
-        for (k, v) in entries {
-            sa.insert((*k).into(), Value::String((*v).into()));
-        }
-        sa.insert("private_key".into(), Value::String(pem.into()));
-        sa
-    };
-    // File order puts the bogus value last; sorted, "typE" < "type".
-    let sa = account(&[("type", "service_account"), ("typE", "bogus")]);
-    let token = vertex_auth::token_request(&sa, 1_700_000_000);
-    assert!(token.is_ok(), "{token:?}");
-    let sa = account(&[("typE", "service_account"), ("type", "bogus")]);
-    let token = vertex_auth::token_request(&sa, 1_700_000_000);
-    assert_eq!(token.err().as_deref(), Some(r#"unknown credential type: "bogus""#));
+fn key_file_checks_used_fields_only_and_requires_a_string_project() {
+    let mut sa: Value = serde_json::from_str(fixture()["import"][0]["input"].as_str().unwrap()).unwrap();
+    sa["delegates"] = false.into();
+    sa["auth_uri"] = 23.into();
+    assert!(vertex_auth::token_request(sa.as_object().unwrap(), 1_700_000_000).is_ok());
+    sa["project_id"] = 1000000.into();
+    assert!(matches!(
+        vertex_auth::import_upload(std::path::Path::new("."), sa.to_string().as_bytes(), ""),
+        Err(vertex_auth::UploadError::ProjectMissing)
+    ));
+    sa["token_uri"] = 123.into();
+    assert!(vertex_auth::token_request(sa.as_object().unwrap(), 1_700_000_000).is_err());
 }
 
 /// Two accounts of one project keep their own documents, and importing one of them again,
@@ -149,11 +143,28 @@ fn accounts_of_one_project_keep_their_own_documents() {
     assert_eq!(import(key_of("one@proj-1.example", "one-new")), first);
     assert_eq!(stored(&first), "one-new");
 
+    let mut previous: Value = serde_json::from_slice(&std::fs::read(&second).unwrap()).unwrap();
+    let settings = serde_json::json!({"disabled":true,"priority":7,"prefix":"saved","label":"custom","location":"us-east5","proxy_url":"direct"});
+    previous
+        .as_object_mut()
+        .unwrap()
+        .extend(settings.as_object().unwrap().clone());
+    std::fs::write(&second, previous.to_string()).unwrap();
     let key = dir.join("key.json");
     std::fs::write(&key, key_of("two@proj-1.example", "two-new")).unwrap();
     let imported = vertex_auth::import(&dir, key.to_str().unwrap(), "", None).unwrap();
     assert_eq!(imported, second);
     assert_eq!(stored(&second), "two-new");
+    let rotated: Value = serde_json::from_slice(&std::fs::read(&second).unwrap()).unwrap();
+    for (key, value) in settings.as_object().unwrap() {
+        assert_eq!(&rotated[key], value, "{key}");
+    }
+    let mut upload = vertex_auth::import_upload(&dir, &std::fs::read(&key).unwrap(), "").unwrap();
+    upload.write().unwrap();
+    assert_eq!(upload.location, "us-central1");
+    let managed: Value = serde_json::from_slice(&std::fs::read(&second).unwrap()).unwrap();
+    assert_eq!(managed["location"], "us-central1");
+    assert_eq!(managed["disabled"], true);
     assert_eq!(stored(&first), "one-new");
     let _ = std::fs::remove_dir_all(&dir);
 }

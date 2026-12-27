@@ -156,20 +156,16 @@ fn file_names_and_writer_match_go() {
     for case in fx["extra"]["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let storage: TokenStorage = serde_json::from_value(case["storage"].clone()).unwrap();
-        let snapshot: Option<GoMap> = case["snapshot"]
-            .as_object()
-            .map(|m| go_map_from_json(&serde_json::to_vec(m).unwrap()).unwrap().0);
+        let Some(map) = case["snapshot"].as_object() else {
+            continue;
+        };
+        let snapshot = go_map_from_json(&serde_json::to_vec(map).unwrap()).unwrap().0;
         let disk = case["disk"].as_str().unwrap();
         let out = case["out"].as_str().unwrap();
-        assert_eq!(
-            encode_token_file(&storage, snapshot.as_ref(), Some(disk.as_bytes())),
-            out,
-            "{name}"
-        );
-        // The file path: disk is read only without a snapshot, then atomically replaced.
+        assert_eq!(encode_token_file(&storage, &snapshot), out, "{name}");
         let path = dir.path().join(format!("{name}.json"));
         std::fs::write(&path, disk).unwrap();
-        meta_auth::save_token_file(&path, &storage, snapshot.as_ref()).unwrap();
+        meta_auth::save_token_file(&path, &storage, &snapshot).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), out, "{name}: file");
         #[cfg(unix)]
         {

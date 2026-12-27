@@ -7,146 +7,23 @@
 //! assistant turn. Writes are conditional on the generation read, so a slower request
 //! never overwrites newer content.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Instant;
 
 use crate::exec::ExecError;
 use crate::json as gj;
+use crate::replay::store::{Snapshot, Store};
 use bytes::Bytes;
 
 use crate::replay::{MAX_BLOCKS_PER_ENTRY, MAX_BYTES_PER_ENTRY, key_digest, replayable, restore_turn};
 
-const TTL: Duration = Duration::from_secs(3600);
-const MAX_ENTRIES: usize = 10240;
-const EVICT_BATCH: usize = 128;
-/// The most bytes of keys and content all entries keep together.
-const MAX_TOTAL_BYTES: usize = 256 << 20;
-
-#[derive(Clone)]
-struct Entry {
-    content: Option<Arc<[u8]>>,
-    at: Instant,
-    generation: u64,
-}
-
-impl Entry {
-    fn bytes(&self) -> usize {
-        self.content.as_ref().map_or(0, |c| c.len())
-    }
-}
-
+/// Each executor owns its own cache.
 #[derive(Default)]
-struct Inner {
-    entries: HashMap<String, Entry>,
-    total: usize,
-    next_generation: u64,
-    last_purge: Option<Instant>,
-}
-
-/// Go's cache cleanup ticker interval (signature_cache.go startCacheCleanup).
-const PURGE_INTERVAL: Duration = Duration::from_secs(600);
-
-/// The replay cache. One per Kimi executor (Go keeps one per process).
-#[derive(Default)]
-pub(crate) struct ReplayCache {
-    inner: Mutex<Inner>,
-}
-
-/// The cache state one request read: replace/delete only if it is still current.
-#[derive(Debug, Clone, Copy)]
-struct Snapshot {
-    generation: u64,
-}
-
-impl Inner {
-    fn generation(&mut self) -> u64 {
-        self.next_generation += 1;
-        self.next_generation
-    }
-
-    fn put(&mut self, key: &str, entry: Entry) {
-        self.total += key.len() + entry.bytes();
-        if let Some(old) = self.entries.insert(key.to_owned(), entry) {
-            self.total -= key.len() + old.bytes();
-        }
-    }
-
-    fn remove(&mut self, key: &str) {
-        if let Some(old) = self.entries.remove(key) {
-            self.total -= key.len() + old.bytes();
-        }
-    }
-
-    /// Drops expired entries at most once per cleanup interval, like Go's ticker, so a
-    /// request whose snapshot outlived the TTL cannot write into a purged key.
-    fn purge(&mut self, now: Instant) {
-        let last = *self.last_purge.get_or_insert(now);
-        if now.duration_since(last) < PURGE_INTERVAL {
-            return;
-        }
-        self.last_purge = Some(now);
-        let total = &mut self.total;
-        self.entries.retain(|key, e| {
-            let keep = now.duration_since(e.at) <= TTL;
-            if !keep {
-                *total -= key.len() + e.bytes();
-            }
-            keep
-        });
-    }
-
-    fn enforce_limits(&mut self) {
-        while self.entries.len() > MAX_ENTRIES || self.total > MAX_TOTAL_BYTES {
-            if self.entries.is_empty() {
-                self.total = 0;
-                return;
-            }
-            let mut oldest: Vec<(Instant, String)> = self.entries.iter().map(|(k, e)| (e.at, k.clone())).collect();
-            oldest.sort();
-            for (_, key) in oldest.into_iter().take(EVICT_BATCH) {
-                self.remove(&key);
-            }
-        }
-    }
-}
+pub(crate) struct ReplayCache(Store<Option<Arc<[u8]>>>);
 
 impl ReplayCache {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Reads the entry, reserving a tombstone when absent so a later write can be
-    /// conditional on this read (GetKimiThinkingReplayWithSnapshotRequired).
     fn get(&self, key: &str, now: Instant) -> (Option<Arc<[u8]>>, Snapshot) {
-        let mut inner = self.lock();
-        inner.purge(now);
-        let expired = inner.entries.get(key).is_some_and(|e| now.duration_since(e.at) > TTL);
-        if expired {
-            inner.remove(key);
-        }
-        if !inner.entries.contains_key(key) {
-            let generation = inner.generation();
-            inner.put(
-                key,
-                Entry {
-                    content: None,
-                    at: now,
-                    generation,
-                },
-            );
-            inner.enforce_limits();
-        }
-        let Some(entry) = inner.entries.get_mut(key) else {
-            return (None, Snapshot { generation: 0 });
-        };
-        entry.at = now;
-        (
-            entry.content.clone(),
-            Snapshot {
-                generation: entry.generation,
-            },
-        )
+        self.0.get(key, now)
     }
 
     fn replace_if_unchanged(&self, key: &str, snapshot: Snapshot, content: &[u8]) -> bool {
@@ -157,48 +34,17 @@ impl ReplayCache {
         if !valid_content(content) {
             return false;
         }
-        let mut inner = self.lock();
-        inner.purge(now);
-        if inner
-            .entries
-            .get(key)
-            .is_none_or(|e| e.generation != snapshot.generation)
-        {
-            return false;
-        }
-        let generation = inner.generation();
-        inner.put(
-            key,
-            Entry {
-                content: Some(Arc::from(content)),
-                at: Instant::now(),
-                generation,
-            },
-        );
-        inner.enforce_limits();
-        true
+        self.0.update(key, snapshot, now, |value| {
+            *value = Some(Arc::from(content));
+            content.len()
+        })
     }
 
     fn delete_if_unchanged(&self, key: &str, snapshot: Snapshot) -> bool {
-        let mut inner = self.lock();
-        inner.purge(Instant::now());
-        if inner
-            .entries
-            .get(key)
-            .is_none_or(|e| e.generation != snapshot.generation)
-        {
-            return false;
-        }
-        let generation = inner.generation();
-        inner.put(
-            key,
-            Entry {
-                content: None,
-                at: Instant::now(),
-                generation,
-            },
-        );
-        true
+        self.0.update(key, snapshot, Instant::now(), |value| {
+            *value = None;
+            0
+        })
     }
 }
 
@@ -316,6 +162,8 @@ pub(crate) fn clears_after(error: &ExecError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::replay::store::{SWEEP_INTERVAL, TTL};
+    use std::time::Duration;
 
     const CACHED: &str = r#"[{"type":"thinking","thinking":"plan","signature":"sig-1"},{"type":"text","text":"Calling."},{"type":"tool_use","id":"toolu_1","name":"read","input":{"path":"a"}}]"#;
 
@@ -347,7 +195,7 @@ mod tests {
         // A snapshot that outlives the TTL cannot write after the cleanup purged its key.
         let cache = ReplayCache::default();
         let (_, stale) = cache.get("k", now);
-        let late = now + TTL + PURGE_INTERVAL + Duration::from_secs(1);
+        let late = now + TTL + SWEEP_INTERVAL + Duration::from_secs(1);
         assert!(!cache.replace_at("k", stale, CACHED.as_bytes(), late));
     }
 
@@ -376,8 +224,8 @@ mod tests {
         let credential = crate::credential::Credential::relay_session("kimi.json");
         let (scope, _) = prepare_contract(&cache, &credential, "kimi-k3", &client, body.as_bytes());
         assert_eq!(scope.key.len(), 64);
-        assert_eq!(cache.lock().total, 64);
+        assert_eq!(cache.0.stats().1, 64);
         scope.store(CACHED.as_bytes());
-        assert_eq!(cache.lock().total, 64 + CACHED.len());
+        assert_eq!(cache.0.stats().1, 64 + CACHED.len());
     }
 }

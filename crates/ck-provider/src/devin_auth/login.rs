@@ -271,7 +271,7 @@ async fn browser_callback(
     let redirect = format!("http://127.0.0.1:{actual}/callback");
     let url = auth.build_authorization_url(&redirect, &pkce.challenge, state);
     println!("Opening browser for Devin authentication...");
-    if !crate::kimi_auth::open_browser(&url) {
+    if !crate::sign_in::open_browser(&url) {
         tracing::warn!("No browser available; please open the URL manually");
         crate::claude_login::print_ssh_tunnel_instructions(actual);
         println!("Visit the following URL to continue authentication:\n{url}");

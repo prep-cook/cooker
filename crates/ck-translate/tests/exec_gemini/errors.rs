@@ -44,7 +44,8 @@ async fn an_error_in_the_stream_keeps_its_status_and_code() {
 
 fn scope_of(status: u16) -> FailureScope {
     match status {
-        429 | 500.. => FailureScope::Credential,
+        429 => FailureScope::Model,
+        500.. => FailureScope::Credential,
         _ => FailureScope::Request,
     }
 }
@@ -67,6 +68,7 @@ async fn a_429_carries_the_upstream_retry_delay() {
         let upstream = StreamUpstream::start([reply]).await;
         let run = run(&streams, &upstream, Client::Gemini, Operation::Generate, ASK, 64).await;
         let error = run.started.err().unwrap();
+        assert_eq!(error.scope, FailureScope::Model);
         assert_eq!(
             error.retry_after,
             expected.map(Duration::from_secs),

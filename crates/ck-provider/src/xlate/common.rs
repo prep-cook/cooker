@@ -20,30 +20,7 @@ pub use tool_names::{restore_sanitized_tool_name, sanitize_function_name, saniti
 pub use tool_schema::sanitize_claude_tool_id;
 pub use user_turns::{UserRun, UserTurnDrops, gemini_part_is_sendable};
 
-/// strings.TrimSpace on bytes: Unicode whitespace from both ends; invalid UTF-8 is not
-/// whitespace.
-pub fn trim_space(s: &[u8]) -> &[u8] {
-    let mut start = 0;
-    while start < s.len() {
-        match gj::decode_rune(&s[start..]) {
-            (Some(c), n) if c.is_whitespace() => start += n,
-            _ => break,
-        }
-    }
-    let mut end = s.len();
-    while end > start {
-        let tail = &s[start..end];
-        let from = tail.len().saturating_sub(4);
-        let Some(i) = (from..tail.len()).rev().find(|&i| tail[i] & 0xC0 != 0x80) else {
-            break;
-        };
-        match gj::decode_rune(&tail[i..]) {
-            (Some(c), n) if i + n == tail.len() && c.is_whitespace() => end = start + i,
-            _ => break,
-        }
-    }
-    &s[start..end]
-}
+pub use ck_config::gostr::trim_space;
 
 pub fn now_unix() -> i64 {
     SystemTime::now()

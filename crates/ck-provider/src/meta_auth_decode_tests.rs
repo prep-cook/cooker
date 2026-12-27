@@ -177,8 +177,7 @@ async fn poll_errors_use_go_partial_decoding_and_key_folding() {
 }
 #[test]
 fn login_merge_skips_an_existing_file_go_cannot_decode() {
-    // Manager.Login ignores an existing file whose map decode fails (float64 overflow);
-    // the standalone writer keeps Go's partial map with null.
+    // Manager.Login ignores an existing file whose map decode fails (float64 overflow).
     let dir = TempDir::new();
     let bundle = meta_auth::Bundle {
         token: meta_auth::TokenData {
@@ -196,14 +195,6 @@ fn login_merge_skips_an_existing_file_go_cannot_decode() {
     let written = std::fs::read_to_string(&outcome.path).unwrap();
     assert!(serde_json::from_str::<Value>(&written).is_ok(), "valid JSON: {written}");
     assert!(!written.contains("prefix") && !written.contains("custom"), "{written}");
-    let storage = TokenStorage {
-        access_token: "a".into(),
-        ..Default::default()
-    };
-    assert_eq!(
-        encode_token_file(&storage, None, Some(br#"{"custom":1e400,"n":1.0}"#)),
-        "{\n  \"access_token\": \"a\",\n  \"auth_kind\": \"oauth\",\n  \"custom\": null,\n  \"n\": 1,\n  \"type\": \"meta\"\n}\n"
-    );
 }
 
 #[tokio::test]

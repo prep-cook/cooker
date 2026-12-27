@@ -297,10 +297,10 @@ async fn refresh_matches_go_executor() {
                 let want = case["error"]
                     .as_str()
                     .unwrap_or_else(|| panic!("{name}: Rust failed with {got}"));
-                // Go appends the token endpoint's body to status errors; Rust withholds it.
-                let want = match want.split_once(": {") {
-                    Some((head, _)) if head.contains("failed with status") => head,
-                    _ => want,
+                let want = if name == "status_error" {
+                    "token refresh failed with status 401: invalid_grant"
+                } else {
+                    want
                 };
                 assert_eq!(got, want, "{name}: error");
             }
@@ -360,6 +360,8 @@ async fn refresh_is_single_flighted_per_token() {
     );
     assert_eq!(a.unwrap().access_token, b.unwrap().access_token);
     assert_eq!(mock.requests().len(), 1);
+    assert_eq!(auth.refresh("rt-shared", &endpoint).await.unwrap().access_token, "b");
+    assert_eq!(mock.requests().len(), 2);
 }
 
 #[tokio::test]
@@ -417,4 +419,19 @@ fn token_expiry_wraps_like_go_durations() {
             case[0]
         );
     }
+}
+
+#[tokio::test]
+async fn refresh_recognizes_a_refusal_after_401_without_echoing_descriptions() {
+    let script = serde_json::json!([{"path":"/t","status":400,
+        "body":r#"{"error":{"code":"refresh_token_reused"},"error_description":"private"}"#}]);
+    let mock = Mock::start(&script).await;
+    let err = mock
+        .auth()
+        .refresh("rejected", &format!("http://{}/t", mock.addr))
+        .await
+        .unwrap_err();
+    let text = String::from_utf8_lossy(&err.body);
+    assert!(!text.contains("private"));
+    assert!(crate::classify::is_refused_grant(err.status, &text));
 }

@@ -448,14 +448,16 @@ async fn upstream_refusals_keep_their_class_and_body() {
         (401, FailureScope::Credential),
         (400, FailureScope::Request),
     ] {
-        let upstream = StreamUpstream::start([Reply::status(status, "application/json", body)]).await;
+        let upstream =
+            StreamUpstream::start([Reply::status(status, "application/json", body).header("Retry-After", "3600")])
+                .await;
         let exchange = exchange(&upstream, "kimi-k2");
         let streams = Streams::new();
         let (started, _, _request) = run(&streams, &exchange, "chat", CHAT, usize::MAX).await;
         let error = started.err().expect("a refusal fails the attempt");
         assert_eq!((error.status, error.scope), (status, scope));
         assert_eq!(&error.body[..], body.as_bytes(), "the body as received");
-        assert_eq!(error.retry_after, None);
+        assert_eq!(error.retry_after.map(|d| d.as_secs()), (status == 429).then_some(3600));
     }
 }
 

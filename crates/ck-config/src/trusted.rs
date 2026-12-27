@@ -10,26 +10,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use anyhow::bail;
 
-/// Go `bytes.TrimSpace`: trims Unicode white space runes at both ends; an invalid
-/// UTF-8 sequence is not white space and stops trimming.
-pub fn go_trim_space(mut b: &[u8]) -> &[u8] {
-    fn edge(b: &[u8], front: bool) -> Option<(char, usize)> {
-        (1..=b.len().min(4)).find_map(|n| {
-            let part = if front { &b[..n] } else { &b[b.len() - n..] };
-            let s = std::str::from_utf8(part).ok()?;
-            let c = if front { s.chars().next() } else { s.chars().next_back() }?;
-            Some((c, n))
-        })
-    }
-    while let Some((c, n)) = edge(b, true).filter(|(c, _)| c.is_whitespace()) {
-        let _ = c;
-        b = &b[n..];
-    }
-    while let Some((_, n)) = edge(b, false).filter(|(c, _)| c.is_whitespace()) {
-        b = &b[..b.len() - n];
-    }
-    b
-}
+use crate::gostr::trim_space;
 
 /// One parsed `net.IPNet`, already reduced the way `networkNumberAndMask` reduces it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,7 +170,7 @@ impl TrustedProxies {
     fn forwarded<'a>(&self, values: impl DoubleEndedIterator<Item = &'a [u8]>) -> Option<String> {
         let mut items = values.flat_map(|v| v.split(|&b| b == b',')).rev().peekable();
         while let Some(item) = items.next() {
-            let text = std::str::from_utf8(go_trim_space(item)).ok()?;
+            let text = std::str::from_utf8(trim_space(item)).ok()?;
             let ip = parse_ip(text)?;
             if items.peek().is_none() || !self.contains(ip) {
                 return Some(text.to_owned());

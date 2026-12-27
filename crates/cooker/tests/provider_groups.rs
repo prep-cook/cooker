@@ -31,7 +31,7 @@ async fn upstream(State(state): State<Arc<Upstream>>, uri: Uri, headers: HeaderM
         .get("x-goog-api-key")
         .or_else(|| headers.get(header::AUTHORIZATION)))
     .and_then(|v| v.to_str().ok());
-    if key.is_some_and(|key| key.ends_with("fake-limited")) {
+    if key.is_some_and(|key| key.ends_with("fake-limited")) && !uri.path().contains("sibling") {
         let error = json!({"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}});
         return (StatusCode::TOO_MANY_REQUESTS, axum::Json(error)).into_response();
     }
@@ -74,9 +74,14 @@ impl Server {
             .with_state(upstream_state.clone());
         tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         let group = |name: &str, key: &str| {
+            let sibling = if name == "limited" {
+                ", {name: up-sibling, alias: sibling}"
+            } else {
+                ""
+            };
             format!(
                 "    - name: {name}\n      base-url: {base}\n      keys: [{{api-key: {key}}}]\n      \
-                 models: [{{name: up-{name}, alias: {name}-model}}]\n"
+                 models: [{{name: up-{name}, alias: {name}-model}}{sibling}]\n"
             )
         };
         let [first, second] = groups.map(|(name, key)| group(name, key));
@@ -166,7 +171,7 @@ impl Server {
 #[tokio::test]
 async fn a_switched_off_group_leaves_routing_and_the_model_list_and_finishes_its_requests() {
     let server = Arc::new(Server::start().await);
-    assert_eq!(server.models().await, ["held-model", "limited-model"]);
+    assert_eq!(server.models().await, ["held-model", "limited-model", "sibling"]);
     let running = {
         let (server, request) = (server.clone(), server.chat("held-model"));
         tokio::spawn(async move { server.send(request).await })
@@ -182,7 +187,7 @@ async fn a_switched_off_group_leaves_routing_and_the_model_list_and_finishes_its
     let (status, _, body) = server.send(patch).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(server.get(&path).await.1["spec"]["disabled"], true);
-    assert_eq!(server.models().await, ["limited-model"]);
+    assert_eq!(server.models().await, ["limited-model", "sibling"]);
     let (status, _, body) = server.send(server.chat("held-model")).await;
     assert!(status.is_client_error() || status.is_server_error(), "{status}: {body}");
     assert_eq!(server.upstream.hits.load(Ordering::SeqCst), 1, "{body}");
@@ -215,10 +220,13 @@ async fn a_key_held_back_says_why_and_until_when_and_can_be_reset() {
     let keys = held_back(&report);
     assert_eq!(keys.len(), 1, "{report}");
     let cooldown = &keys[0]["cooldowns"][0];
-    assert_eq!(cooldown["reason"], "credential_quota", "{report}");
+    assert_eq!(cooldown["reason"], "quota", "{report}");
     assert!(cooldown["remaining_seconds"].as_u64().unwrap() > 0, "{report}");
     assert!(cooldown["retry_at"].is_string(), "{report}");
 
+    server.upstream.release.add_permits(1);
+    let (status, _, body) = server.send(server.chat("sibling")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let reset = reset_path(&keys[0]);
     let (status, _, body) = server.send(server.request(Method::POST, &reset, None, None)).await;
     assert_eq!(status, StatusCode::OK, "{body}");

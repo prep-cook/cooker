@@ -40,7 +40,7 @@ pub use realtime::Realtime;
 pub use schema::ValidationPath;
 pub use schema::validate as validate_config_fields;
 pub use settings::Logs;
-pub use trusted::{TrustedProxies, go_trim_space};
+pub use trusted::TrustedProxies;
 pub use upstream_timeouts::UpstreamTimeouts;
 pub use validate::{
     catalog_sources as validate_catalog_sources, go_is_abs, parse_duration, parse_proxy_url, stream_bootstrap_timeout,

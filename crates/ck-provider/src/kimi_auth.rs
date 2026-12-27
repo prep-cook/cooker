@@ -4,16 +4,14 @@
 //! The public functions are the building blocks the CLI flags and the management
 //! `kimi-auth-url` flow both need: start, poll, build the record, write it.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use crate::credential::{Credential, MetadataPatch};
 use crate::exec::{ExecError, FailureScope};
+use crate::gostr::values_encode;
+use crate::refresh_flight::Flights;
 use chrono::{TimeZone, Utc};
-use futures_util::FutureExt;
-use futures_util::future::{BoxFuture, Shared};
 use serde_json::{Map, Value, json};
 
 use crate::json::GoValue;
@@ -22,6 +20,7 @@ use crate::login_store::{LoginSave, save_login, write_private};
 use crate::proxy::GoHeaders;
 
 mod record;
+use crate::sign_in::open_browser;
 pub(crate) use record::encode_credential;
 use record::tokens;
 pub use record::{LoginRecord, login_record, refresh_patch, write_login};
@@ -143,30 +142,6 @@ pub fn resolve_domain(credential: &Credential) -> &'static str {
         })
 }
 
-/// Go `url.QueryEscape` for form bodies.
-fn query_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
-            b' ' => out.push('+'),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-/// Go `url.Values.Encode`: keys sorted.
-pub(crate) fn form(pairs: &[(&str, &str)]) -> String {
-    let mut pairs = pairs.to_vec();
-    pairs.sort_by(|a, b| a.0.cmp(b.0));
-    pairs
-        .iter()
-        .map(|(k, v)| format!("{}={}", query_escape(k), query_escape(v)))
-        .collect::<Vec<_>>()
-        .join("&")
-}
-
 /// Device-flow device model (`getDeviceModel`), unlike the executor's lowercase form.
 fn device_model() -> String {
     match go_os() {
@@ -228,7 +203,6 @@ struct TokenWire {
 #[serde(default)]
 struct PollWire {
     error: Option<String>,
-    error_description: Option<String>,
     #[serde(flatten)]
     token: TokenWire,
 }
@@ -324,7 +298,7 @@ impl DeviceFlow {
     /// Starts the device flow.
     pub async fn request_device_code(&self) -> Result<DeviceCode, ExecError> {
         let url = format!("{}/api/oauth/device_authorization", self.oauth_host);
-        let (status, body) = self.post(&url, form(&[("client_id", CLIENT_ID)])).await?;
+        let (status, body) = self.post(&url, values_encode(&[("client_id", CLIENT_ID)])).await?;
         if status != 200 {
             return Err(auth_error(
                 status,
@@ -350,9 +324,8 @@ impl DeviceFlow {
         Ok(code)
     }
 
-    /// One poll. `Ok(None)` means keep polling (authorization_pending / slow_down).
-    async fn exchange(&self, device_code: &str) -> Result<Option<Tokens>, ExecError> {
-        let body = form(&[
+    async fn exchange(&self, device_code: &str, interval: &mut Duration) -> Result<Option<Tokens>, ExecError> {
+        let body = values_encode(&[
             ("client_id", CLIENT_ID),
             ("device_code", device_code),
             ("grant_type", DEVICE_GRANT),
@@ -362,13 +335,14 @@ impl DeviceFlow {
             serde_json::from_slice(&body).map_err(|_| auth_error(502, "kimi: failed to parse token response"))?;
         match wire.error.as_deref().unwrap_or_default() {
             "" => {}
-            "authorization_pending" | "slow_down" => return Ok(None),
+            "authorization_pending" => return Ok(None),
+            "slow_down" => {
+                *interval += Duration::from_secs(5);
+                return Ok(None);
+            }
             "expired_token" => return Err(auth_error(400, "kimi: device code expired")),
             "access_denied" => return Err(auth_error(403, "kimi: access denied by user")),
-            other => {
-                let description = wire.error_description.unwrap_or_default();
-                return Err(auth_error(400, format!("kimi: OAuth error: {other} - {description}")));
-            }
+            _ => return Err(auth_error(400, "kimi: OAuth error")),
         }
         tokens(wire.token)
             .map(Some)
@@ -377,21 +351,32 @@ impl DeviceFlow {
 
     /// Polls until authorized, denied or expired (interval at least 5s, at most 15 minutes).
     pub async fn poll(&self, code: &DeviceCode) -> Result<Tokens, ExecError> {
-        let interval = Duration::from_secs(code.interval.max(0) as u64).max(self.min_interval);
-        let mut deadline = tokio::time::Instant::now() + MAX_POLL_DURATION;
-        if code.expires_in > 0 {
-            deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(code.expires_in as u64));
-        }
-        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
-        loop {
-            ticker.tick().await;
-            if tokio::time::Instant::now() > deadline {
-                return Err(auth_error(400, "kimi: device code expired"));
+        let lifetime = if code.expires_in > 0 {
+            MAX_POLL_DURATION.min(Duration::from_secs(code.expires_in as u64))
+        } else {
+            MAX_POLL_DURATION
+        };
+        let mut interval = Duration::from_secs(code.interval.max(0) as u64)
+            .max(self.min_interval)
+            .min(lifetime);
+        let deadline = tokio::time::Instant::now() + lifetime;
+        tokio::time::timeout_at(deadline, async {
+            loop {
+                // Start each wait after the previous response, even after a slow request.
+                tokio::time::sleep(interval).await;
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(auth_error(400, "kimi: device code expired"));
+                }
+                match self.exchange(&code.device_code, &mut interval).await {
+                    Ok(Some(tokens)) => return Ok(tokens),
+                    Ok(None) => {}
+                    Err(e) if e.scope == FailureScope::Transport => interval = (interval * 2).min(lifetime),
+                    Err(e) => return Err(e),
+                }
             }
-            if let Some(tokens) = self.exchange(&code.device_code).await? {
-                return Ok(tokens);
-            }
-        }
+        })
+        .await
+        .unwrap_or_else(|_| Err(auth_error(400, "kimi: device code expired")))
     }
 
     /// Refresh grant, single-flighted per token endpoint and refresh token across every
@@ -401,75 +386,35 @@ impl DeviceFlow {
         if refresh_token.is_empty() {
             return Err(auth_error(400, "kimi: refresh token is required"));
         }
-        type Flight = Shared<BoxFuture<'static, Result<Tokens, ExecError>>>;
-        static FLIGHTS: LazyLock<Mutex<HashMap<String, Flight>>> = LazyLock::new(Mutex::default);
-        let key = format!("{}:{refresh_token}", self.token_url());
-        let flight = {
-            let mut flights = FLIGHTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(flight) = flights.get(&key) {
-                flight.clone()
-            } else {
-                let flow = self.clone();
-                let task_key = key.clone();
-                let task = tokio::spawn(async move {
-                    let result = flow.refresh_once(&refresh_token).await;
-                    FLIGHTS
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(&task_key);
-                    result
-                });
-                let flight = async move { task.await.map_err(|_| auth_error(502, "kimi: refresh task failed"))? }
-                    .boxed()
-                    .shared();
-                flights.insert(key, flight.clone());
-                flight
-            }
-        };
-        flight.await
+        static FLIGHTS: Flights<Tokens, ExecError> = Flights::new();
+        let auth = self.clone();
+        FLIGHTS
+            .run(
+                format!("{}:{refresh_token}", self.token_url()),
+                async move { auth.refresh_once(&refresh_token).await },
+                || auth_error(502, "kimi: refresh task failed"),
+            )
+            .await
     }
 
     async fn refresh_once(&self, refresh_token: &str) -> Result<Tokens, ExecError> {
-        let body = form(&[
+        let body = values_encode(&[
             ("client_id", CLIENT_ID),
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token),
         ]);
         let (status, body) = self.post(&self.token_url(), body).await?;
-        if status == 401 || status == 403 {
-            return Err(auth_error(
-                status,
-                format!("kimi: refresh token rejected (status {status})"),
-            ));
-        }
         if status != 200 {
-            // ponytail: Go appends the response body; it is withheld here because token
-            // endpoints may echo credentials and this message can reach clients.
-            return Err(auth_error(status, format!("kimi: refresh failed with status {status}")));
+            let message = crate::oauth::grant_failure(status, &body).unwrap_or_else(|| match status {
+                401 | 403 => format!("kimi: refresh token rejected (status {status})"),
+                _ => format!("kimi: refresh failed with status {status}"),
+            });
+            return Err(auth_error(status, message));
         }
         let wire: TokenWire =
             serde_json::from_slice(&body).map_err(|_| auth_error(502, "kimi: failed to parse refresh response"))?;
         tokens(wire).ok_or_else(|| auth_error(502, "kimi: empty access token in refresh response"))
     }
-}
-
-/// Opens `url` in the desktop browser; returns whether a launcher started.
-pub(crate) fn open_browser(url: &str) -> bool {
-    let launcher = match go_os() {
-        "darwin" => "open",
-        "windows" => "rundll32",
-        _ => "xdg-open",
-    };
-    let mut command = std::process::Command::new(launcher);
-    if go_os() == "windows" {
-        command.arg("url.dll,FileProtocolHandler");
-    }
-    command
-        .arg(url)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .is_ok()
 }
 
 /// `--kimi-login` (`provider` "kimi") or `--kimi-ai-login` ("kimi-ai"): device flow
@@ -586,7 +531,7 @@ mod tests {
     #[test]
     fn form_matches_go_values_encode() {
         assert_eq!(
-            form(&[("grant_type", DEVICE_GRANT), ("client_id", "a b*~")]),
+            values_encode(&[("grant_type", DEVICE_GRANT), ("client_id", "a b*~")]),
             "client_id=a+b%2A~&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"
         );
     }

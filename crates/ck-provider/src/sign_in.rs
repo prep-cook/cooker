@@ -6,6 +6,25 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+/// Opens `url` in the desktop browser; returns whether a launcher started.
+pub(crate) fn open_browser(url: &str) -> bool {
+    let launcher = match std::env::consts::OS {
+        "macos" => "open",
+        "windows" => "rundll32",
+        _ => "xdg-open",
+    };
+    let mut command = std::process::Command::new(launcher);
+    if std::env::consts::OS == "windows" {
+        command.arg("url.dll,FileProtocolHandler");
+    }
+    command
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
 /// The most a callback listener reads of a request: the request line and the headers
 /// together, so no line is longer either. A browser sends every cookie of the host,
 /// whatever its port, so this leaves room for them.

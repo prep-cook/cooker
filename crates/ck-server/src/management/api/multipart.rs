@@ -19,10 +19,15 @@ pub(super) struct FilePart {
 
 pub(super) type Files = BTreeMap<String, Vec<FilePart>>;
 
-mod media_type;
 mod reader;
 
-use media_type::parse_media_type;
+fn parse_media_type(v: &str) -> Option<(String, BTreeMap<String, String>)> {
+    match ck_provider::mime::parse_media_type(v) {
+        ck_provider::mime::MediaType::Ok(media, params) => Some((media, params)),
+        _ => None,
+    }
+}
+
 use reader::Reader;
 
 const NOT_MULTIPART: &str = "request Content-Type isn't multipart/form-data";
@@ -84,7 +89,7 @@ fn read_form(
     hit_limit: &mut bool,
     limited: bool,
 ) -> Result<(Files, HashMap<String, Vec<String>>), String> {
-    let (media, params) = parse_media_type(content_type).map_err(|_| NOT_MULTIPART.to_owned())?;
+    let (media, params) = parse_media_type(content_type).ok_or(NOT_MULTIPART)?;
     if media != "multipart/form-data" {
         return Err(NOT_MULTIPART.into());
     }
@@ -110,7 +115,7 @@ fn read_form(
         }
         let (disposition, params) = headers
             .get("content-disposition")
-            .and_then(|v| parse_media_type(v).ok())
+            .and_then(|v| parse_media_type(v))
             .unwrap_or_default();
         let name = if disposition == "form-data" {
             params.get("name").cloned().unwrap_or_default()
@@ -166,6 +171,24 @@ mod tests {
         let got: Vec<_> = files.iter().map(|f| (f.filename.as_str(), f.data.as_slice())).collect();
         // Field "c" sorts before field "z".
         assert_eq!(got, [("b.json", &b"[1]"[..]), ("a.json", &b"{}"[..])]);
+    }
+
+    #[test]
+    fn media_type_params_follow_go() {
+        let (t, p) = parse_media_type("Form-Data; Name=\"a\\\"b\"; filename*=UTF-8''x%2Ey; k*0=p; k*1*=%41").unwrap();
+        assert_eq!(t, "form-data");
+        assert_eq!(p["name"], "a\"b");
+        assert_eq!(p["filename"], "x.y");
+        assert_eq!(p["k"], "pA");
+        assert!(parse_media_type("a/b; x=1; x=2").is_none());
+        assert!(parse_media_type("a/b; x=1; x=1").is_some());
+        assert!(parse_media_type("a/b/c").is_none());
+        assert!(parse_media_type("a/b; x=\"open").is_none());
+    }
+    #[test]
+    fn filename_can_split_a_character_between_parts() {
+        let body = b"--b\r\nContent-Disposition: form-data; name=f; filename*0*=UTF-8''%C3; filename*1*=%A9.json\r\n\r\n{}\r\n--b--\r\n";
+        assert_eq!(form_files(CT, body).unwrap()[0].filename, "é.json");
     }
 
     fn refusal(body: &str, limited: bool) -> Option<String> {

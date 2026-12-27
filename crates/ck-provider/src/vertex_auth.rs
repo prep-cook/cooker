@@ -16,11 +16,10 @@ use base64::Engine;
 use bytes::Bytes;
 use serde_json::{Map, Value};
 
-use crate::meta_wire::{self, Slot};
 use crate::proxy::{self, GoHeaders};
+use serde::Deserialize;
+use serde::de::value::MapDeserializer;
 
-mod go_fs;
-use go_fs::{go_clean, go_mkdir_all, path_error};
 mod private_key;
 pub use private_key::{PemBlock, normalize_service_account, pem_decode, pem_encode, sanitize_private_key};
 use private_key::{parse_pkcs1, parse_pkcs8_rsa};
@@ -32,56 +31,16 @@ pub const DEFAULT_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
 /// The key-file fields the JWT token source reads.
-#[derive(Default)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct KeyFile {
+    #[serde(rename = "type")]
     kind: String,
     client_email: String,
     private_key: String,
     private_key_id: String,
     token_uri: String,
     audience: String,
-}
-
-impl KeyFile {
-    /// `google.CredentialsFromJSON`: Go marshals the normalized map with its keys sorted
-    /// and unmarshals it into `credentialsFile` (oauth2 v0.30.0), so a wrongly typed
-    /// member of any field fails and, of keys that fold together, the last sorted wins.
-    /// The workspace map keeps file order, so the keys are sorted here.
-    fn parse(sa: &Map<String, Value>) -> Result<Self, String> {
-        let sorted: BTreeMap<&String, &Value> = sa.iter().collect();
-        let data = serde_json::to_vec(&sorted).map_err(|e| e.to_string())?;
-        let mut f = Self::default();
-        let mut unused: [String; 13] = Default::default();
-        let mut unused = unused.iter_mut();
-        let mut other = || Slot::Str(unused.next().expect("one string per unread field"));
-        let mut fields = [
-            ("type", Slot::Str(&mut f.kind)),
-            ("client_email", Slot::Str(&mut f.client_email)),
-            ("private_key_id", Slot::Str(&mut f.private_key_id)),
-            ("private_key", Slot::Str(&mut f.private_key)),
-            ("auth_uri", other()),
-            ("token_uri", Slot::Str(&mut f.token_uri)),
-            ("project_id", other()),
-            ("universe_domain", other()),
-            ("client_secret", other()),
-            ("client_id", other()),
-            ("refresh_token", other()),
-            ("audience", Slot::Str(&mut f.audience)),
-            ("subject_token_type", other()),
-            ("token_url", other()),
-            ("token_info_url", other()),
-            ("service_account_impersonation_url", other()),
-            ("service_account_impersonation", Slot::Object),
-            ("delegates", Slot::Strs),
-            ("credential_source", Slot::Object),
-            ("quota_project_id", other()),
-            ("workforce_pool_user_project", other()),
-            ("revoke_url", other()),
-            ("source_credentials", Slot::Object),
-        ];
-        meta_wire::unmarshal(&data, "google", "credentialsFile", &mut fields)?;
-        Ok(f)
-    }
 }
 
 /// `oauth2/internal.ParseKey`: a PEM block or bare DER, PKCS#8 then PKCS#1, RSA only.
@@ -143,19 +102,14 @@ pub struct KeyFileView<'a> {
 /// The token request for a key file: Go's `jwtSource` URL and form body, signed at
 /// `now` (Unix seconds), after `CredentialsFromJSON` decoded the key.
 pub fn token_request(sa: &Map<String, Value>, now: i64) -> Result<(String, String), String> {
-    // ponytail: Go first tries the key as a `web`/`installed` OAuth client file
-    // (ConfigFromJSON), whose token source then needs an interactive handler; a Go
-    // service-account file never has those members.
-    let file = KeyFile::parse(sa)?;
+    let fields = sa.iter().map(|(key, value)| (key.as_str(), value));
+    let file = KeyFile::deserialize(MapDeserializer::<_, serde_json::Error>::new(fields))
+        .map_err(|_| "invalid service account fields")?;
     match file.kind.as_str() {
         "service_account" => {}
-        // ponytail: with a refresh token Go refreshes an `authorized_user` key at its token
-        // URL, and it runs the external-account, impersonation and GDCH flows for those
-        // types. Vertex service-account files carry none of them; without a refresh token
-        // Go fails like this.
         "authorized_user" => return Err("oauth2: token expired and refresh token is not set".into()),
         "" => return Err("missing 'type' field in credentials".into()),
-        other => return Err(format!("unknown credential type: {}", gostr_quote(other))),
+        other => return Err(format!("unknown credential type: {}", crate::gostr::quote(other))),
     }
     let token_url = if file.token_uri.is_empty() {
         DEFAULT_TOKEN_URL
@@ -187,97 +141,39 @@ pub fn token_request(sa: &Map<String, Value>, now: i64) -> Result<(String, Strin
 /// One token from the key file: `google.CredentialsFromJSON(...).TokenSource.Token()`.
 /// Returns the access token, which may be empty (Go then sends no `Authorization`).
 pub async fn access_token(client: &wreq::Client, sa: &Map<String, Value>, now: i64) -> Result<String, String> {
-    let (token_url, body) = token_request(sa, now)?;
+    // Only fixed classes and HTTP status codes may reach the log or the caller.
+    let (token_url, body) = token_request(sa, now).map_err(|_| "invalid service account")?;
     let token_url = token_url.as_str();
     let mut headers = GoHeaders::new();
     headers.set("Content-Type", "application/x-www-form-urlencoded");
     let upstream = proxy::send(client, token_url, headers, Bytes::from(body), None)
         .await
-        .map_err(|e| format!("oauth2: cannot fetch token: {}", String::from_utf8_lossy(&e.body)))?;
-    let status = upstream.status;
+        .map_err(|_| "token request failed")?;
+    if !(200..=299).contains(&upstream.status) {
+        return Err(format!("HTTP {}", upstream.status));
+    }
     let data = proxy::read_all(upstream.body, 1 << 20, false)
         .await
-        .map_err(|e| format!("oauth2: cannot fetch token: {}", String::from_utf8_lossy(&e.body)))?;
-    if !(200..=299).contains(&status) {
-        // oauth2.RetrieveError: the response status line, then the body.
-        let reason = http::StatusCode::from_u16(status)
-            .ok()
-            .and_then(|s| s.canonical_reason())
-            .unwrap_or_default();
-        return Err(format!(
-            "oauth2: cannot fetch token: {status} {reason}\nResponse: {}",
-            String::from_utf8_lossy(&data)
-        ));
-    }
+        .map_err(|_| "token response read failed")?;
     parse_token(&data)
 }
 
-fn gostr_quote(s: &str) -> String {
-    crate::gostr::quote(s)
-}
-
-/// The access token from a token response, decoded as Go's `jwtSource.Token` does into
-/// `struct { oauth2.Token; IDToken string }`: a wrongly typed member fails, and an
-/// `id_token` must decode as a JWT claim set.
+/// Keep the token response contract, including an integer lifetime if supplied.
 fn parse_token(data: &[u8]) -> Result<String, String> {
-    let (mut access, mut token_type, mut refresh, mut id_token, mut expires_in) = Default::default();
-    let mut fields = [
-        ("access_token", Slot::Str(&mut access)),
-        ("token_type", Slot::Str(&mut token_type)),
-        ("refresh_token", Slot::Str(&mut refresh)),
-        ("expiry", Slot::Time),
-        ("expires_in", Slot::Int(&mut expires_in, "int64")),
-        ("id_token", Slot::Str(&mut id_token)),
-    ];
-    meta_wire::unmarshal(data, "oauth2", "Token", &mut fields)
-        .map_err(|e| format!("oauth2: cannot fetch token: {e}"))?;
-    if !id_token.is_empty() {
-        decode_id_token(&id_token).map_err(|e| format!("oauth2: error decoding JWT token: {e}"))?;
+    #[derive(Deserialize)]
+    struct Token {
+        access_token: Option<String>,
+        #[serde(rename = "expires_in")]
+        _expires_in: Option<i64>,
     }
-    Ok(access)
-}
-
-/// `jws.Decode`: exactly three dot-separated segments; the second is unpadded base64url
-/// (line breaks ignored) whose first JSON value decodes into a `jws.ClaimSet`. What
-/// follows that value is never read.
-fn decode_id_token(token: &str) -> Result<(), String> {
-    let segments: Vec<&str> = token.split('.').collect();
-    if segments.len() != 3 {
-        return Err("jws: invalid token received".into());
-    }
-    let engine = base64::engine::GeneralPurpose::new(
-        &base64::alphabet::URL_SAFE,
-        base64::engine::GeneralPurposeConfig::new()
-            .with_decode_allow_trailing_bits(true)
-            .with_decode_padding_mode(base64::engine::DecodePaddingMode::RequireNone),
-    );
-    let claims: Vec<u8> = segments[1].bytes().filter(|b| *b != b'\r' && *b != b'\n').collect();
-    let claims = engine.decode(claims).map_err(|e| format!("illegal base64 data: {e}"))?;
-    let Some(start) = claims.iter().position(|c| !matches!(c, b' ' | b'\t' | b'\r' | b'\n')) else {
-        return Err("EOF".into());
-    };
-    let value = &claims[start..];
-    if value.starts_with(b"null") {
-        return Ok(());
-    }
-    if !value.starts_with(b"{") {
-        // Any other first value fails: a non-object cannot fill the struct.
-        return Err("json: cannot unmarshal into Go value of type jws.ClaimSet".into());
-    }
-    let end = meta_wire::object_end(value).ok_or("unexpected EOF")?;
-    let (mut iss, mut scope, mut aud, mut typ, mut sub, mut prn) = Default::default();
-    let (mut exp, mut iat) = (0, 0);
-    let mut fields = [
-        ("iss", Slot::Str(&mut iss)),
-        ("scope", Slot::Str(&mut scope)),
-        ("aud", Slot::Str(&mut aud)),
-        ("exp", Slot::Int(&mut exp, "int64")),
-        ("iat", Slot::Int(&mut iat, "int64")),
-        ("typ", Slot::Str(&mut typ)),
-        ("sub", Slot::Str(&mut sub)),
-        ("prn", Slot::Str(&mut prn)),
-    ];
-    meta_wire::unmarshal(&value[..end], "jws", "ClaimSet", &mut fields)
+    // A struct alone would also accept a positional array as a token response.
+    let invalid = "invalid token response";
+    let fields: Option<Map<String, Value>> = serde_json::from_slice(data).map_err(|_| invalid)?;
+    let token = Token::deserialize(MapDeserializer::<_, serde_json::Error>::new(
+        fields.unwrap_or_default().into_iter(),
+    ))
+    .map_err(|_| invalid)?;
+    Ok(token.access_token.unwrap_or_default())
 }
 
 /// `sanitizeFilePart`.
@@ -303,8 +199,7 @@ fn document_name(prefix: &str, project: &str, email: &str) -> String {
     format!("vertex-{}.json", parts.join("-"))
 }
 
-/// `-vertex-import`: reads a service-account key, normalizes its private key and writes
-/// its document ([`document_name`]) in `auth_dir`. Errors are Go's log messages.
+/// Import a service account under an optional single-segment prefix.
 pub fn import(
     auth_dir: &Path,
     key_path: &str,
@@ -315,112 +210,41 @@ pub fn import(
     if path.is_empty() {
         return Err("vertex-import: missing service account key path".into());
     }
-    let data = std::fs::read(path).map_err(|e| {
-        format!(
-            "vertex-import: read file failed: {}",
-            path_error("open", Path::new(path), &e)
-        )
-    })?;
-    let sa = decode_service_account(&data)
-        .map_err(|e| format!("vertex-import: invalid service account json: {e}"))
-        .and_then(|sa| normalize_decoded(sa).map_err(|e| format!("vertex-import: {e}")))?;
-    let text = |sa: &BTreeMap<String, GoValue>, key: &str| match sa.get(key) {
-        Some(GoValue::String(s)) => s.clone(),
-        _ => String::new(),
-    };
-    let (email, project) = (text(&sa, "client_email"), text(&sa, "project_id"));
-    if project.trim().is_empty() {
-        return Err("vertex-import: project_id missing in service account json".into());
+    let data = std::fs::read(path).map_err(|e| format!("vertex-import: read file failed: {path}: {e}"))?;
+    let prefix = prefix.trim().trim_matches('/');
+    if prefix.contains('/') {
+        return Err(format!(
+            "vertex-import: prefix must be a single segment (no '/' allowed): {prefix:?}"
+        ));
     }
+    let mut upload = upload(auth_dir, &data, None, Some(prefix)).map_err(import_error)?;
     // Both name the document, whose path is printed.
-    for (field, value) in [("project_id", &project), ("client_email", &email)] {
+    for (field, value) in [("project_id", &upload.project), ("client_email", &upload.email)] {
         if ck_config::sensitive::found(value) {
             return Err(format!("vertex-import: {field} holds a secret or a card number"));
         }
     }
-    if email.trim().is_empty() {
+    if upload.email.is_empty() {
         tracing::warn!("vertex-import: client_email missing in service account json");
     }
-    let prefix = prefix.trim().trim_matches('/');
-    if prefix.contains('/') {
-        return Err(format!(
-            "vertex-import: prefix must be a single segment (no '/' allowed): {}",
-            gostr_quote(prefix)
-        ));
-    }
-    let name = document_name(prefix, &project, &email);
-    let mut doc = BTreeMap::new();
-    doc.insert("disabled".to_owned(), GoValue::Bool(false));
-    doc.insert("email".to_owned(), GoValue::String(email.clone()));
-    doc.insert("label".to_owned(), GoValue::String(label(&project, &email)));
-    doc.insert("location".to_owned(), GoValue::String("us-central1".into()));
-    doc.insert("prefix".to_owned(), GoValue::String(prefix.to_owned()));
-    doc.insert("project_id".to_owned(), GoValue::String(project));
-    doc.insert("service_account".to_owned(), GoValue::Object(sa));
-    doc.insert("type".to_owned(), GoValue::String("vertex".into()));
-    // FileTokenStore.Save: filepath.Join (cleaned), MkdirAll of its directory, then
-    // VertexCredentialStorage.SaveTokenToFile.
-    let out = go_clean(&auth_dir.join(name));
-    let save_failed = |e: String| format!("vertex-import: save credential failed: {e}");
-    let dir = out.parent().unwrap_or(Path::new("."));
-    go_mkdir_all(dir).map_err(|e| save_failed(format!("auth filestore: create dir failed: {e}")))?;
-    // misc.LogSavingCredentials.
+    let out = upload.path.clone();
     println!("Saving credentials to {}", out.display());
-    // Private (0600) and atomic, like every other credential writer; Go uses os.Create.
     crate::login_store::save_login(save, std::slice::from_ref(&out), || {
-        crate::login_store::write_private(&out, &GoValue::Object(doc).encode_indented()).map_err(|e| {
-            save_failed(format!(
-                "vertex credential: create file failed: {}",
-                path_error("open", &out, &e)
-            ))
-        })
+        upload.write().map_err(import_error)
     })?;
     Ok(out)
 }
 
-/// `json.Unmarshal` into `map[string]any` with Go's error text; `None` for `null`.
-fn decode_service_account(data: &[u8]) -> Result<Option<BTreeMap<String, GoValue>>, String> {
-    match crate::credentials::parse_document(data).map(GoValue::into_object) {
-        Some(Ok(sa)) => Ok(Some(sa)),
-        // `null` leaves the map nil.
-        Some(Err(GoValue::Null)) => Ok(None),
-        Some(Err(other)) => {
-            let kind = match other {
-                GoValue::Array(_) => "array",
-                GoValue::String(_) => "string",
-                GoValue::Bool(_) => "bool",
-                _ => "number",
-            };
-            Err(format!(
-                "json: cannot unmarshal {kind} into Go value of type map[string]interface {{}}"
-            ))
-        }
-        // Go's syntax error, else the first number beyond float64.
-        None => Err(meta_wire::check_valid(data).err().unwrap_or_else(|| {
-            let number = first_overflow(&gj::parse(data)).unwrap_or_default();
-            format!("json: cannot unmarshal number {number} into Go value of type float64")
-        })),
+fn import_error(error: UploadError) -> String {
+    match error {
+        UploadError::InvalidJson(e) => format!("vertex-import: invalid service account json: {e}"),
+        UploadError::InvalidServiceAccount(e) => format!("vertex-import: {e}"),
+        UploadError::ProjectMissing => "vertex-import: project_id missing in service account json".into(),
+        UploadError::Save(e) => format!("vertex-import: save credential failed: {e}"),
     }
 }
 
-/// [`normalize_service_account`] for a decoded Go map; `None` is a nil map.
-fn normalize_decoded(sa: Option<BTreeMap<String, GoValue>>) -> Result<BTreeMap<String, GoValue>, String> {
-    let mut sa = sa.ok_or("service account payload is empty")?;
-    let private_key = match sa.get("private_key") {
-        Some(GoValue::String(s)) => s.clone(),
-        _ => String::new(),
-    };
-    if private_key.trim().is_empty() {
-        return Err("service account missing private_key".into());
-    }
-    sa.insert(
-        "private_key".into(),
-        GoValue::String(sanitize_private_key(&private_key)?),
-    );
-    Ok(sa)
-}
-
-/// A checked service account ready for the Management API's durable writer.
+/// A checked service account ready for its durable writer.
 #[derive(Clone)]
 pub struct Upload {
     pub path: PathBuf,
@@ -442,13 +266,35 @@ impl std::fmt::Debug for Upload {
 }
 
 impl Upload {
-    /// Go `VertexCredentialStorage.SaveTokenToFile`, called by the token store's `Save`.
+    /// Read the previous document inside the owner's transaction so a CLI key
+    /// rotation keeps the operator's settings, including the region.
     pub fn write(&mut self) -> Result<(), UploadError> {
-        let disabled = std::fs::read(&self.path)
-            .ok()
-            .and_then(|raw| crate::meta_auth::go_map_from_json(&raw))
-            .and_then(|(existing, _)| crate::meta_auth::merge_existing(&mut self.metadata, &existing, "vertex"))
-            .unwrap_or(false);
+        let mut disabled = false;
+        match std::fs::read(&self.path) {
+            Ok(raw) => {
+                let Some(GoValue::Object(ref existing)) = crate::credentials::parse_document(&raw) else {
+                    return Err(UploadError::Save("invalid existing credential".into()));
+                };
+                if existing.contains_key("prefix")
+                    && matches!(self.metadata.get("prefix"),Some(GoValue::String(s)) if s.is_empty())
+                {
+                    self.metadata.remove("prefix");
+                }
+                disabled = crate::meta_auth::merge_existing(&mut self.metadata, existing, "vertex").unwrap_or(false);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(UploadError::Save(error.to_string())),
+        }
+        self.metadata
+            .entry("label".into())
+            .or_insert_with(|| GoValue::String(label(&self.project, &self.email)));
+        let location = self
+            .metadata
+            .entry("location".into())
+            .or_insert_with(|| GoValue::String(self.location.clone()));
+        if let GoValue::String(location) = location {
+            self.location = location.clone();
+        }
         crate::credentials::normalize_document(&mut self.metadata);
         if let Some(weight) = self.metadata.get("weight") {
             let json: Value = serde_json::from_slice(&weight.marshal()).unwrap_or(Value::Null);
@@ -457,18 +303,11 @@ impl Upload {
         }
         self.metadata.insert("disabled".to_owned(), GoValue::Bool(disabled));
         let contents = GoValue::Object(std::mem::take(&mut self.metadata)).encode_indented();
-        let dir = self.path.parent().unwrap_or(Path::new("."));
-        go_mkdir_all(dir).map_err(|e| UploadError::Save(format!("auth filestore: create dir failed: {e}")))?;
-        crate::login_store::write_private(&self.path, &contents).map_err(|e| {
-            UploadError::Save(format!(
-                "vertex credential: create file failed: {}",
-                path_error("open", &self.path, &e)
-            ))
-        })
+        crate::login_store::write_private(&self.path, &contents).map_err(|e| UploadError::Save(e.to_string()))
     }
 }
 
-/// Why a Management API import failed, with Go's message for each answer.
+/// Why a service account import failed.
 #[derive(Debug)]
 pub enum UploadError {
     InvalidJson(String),
@@ -477,72 +316,45 @@ pub enum UploadError {
     Save(String),
 }
 
-/// Management `ImportVertexCredential`: like `-vertex-import`, but without a prefix,
-/// with the given location (`us-central1` when empty), and saved as the management
-/// token store saves: [`Upload::write`] merges settings and `disabled` from the
-/// canonical working file. The caller must hydrate that path before invoking it.
+/// Management imports use no prefix. Hydrate the working file before calling
+/// [`Upload::write`] so a key rotation keeps the operator's settings.
 pub fn import_upload(auth_dir: &Path, data: &[u8], location: &str) -> Result<Upload, UploadError> {
-    let sa = decode_service_account(data).map_err(UploadError::InvalidJson)?;
-    let sa = normalize_decoded(sa).map_err(UploadError::InvalidServiceAccount)?;
-    // `valueAsString`: `fmt.Sprint` for a value that is not a string, so a numeric
-    // project ID 1000000 reads `1e+06`, as in Go.
-    let text = |key: &str| match sa.get(key) {
-        None | Some(GoValue::Null) => String::new(),
-        Some(value) => go_sprint(value).trim().to_owned(),
+    upload(auth_dir, data, Some(location), None)
+}
+
+fn upload(auth_dir: &Path, data: &[u8], location: Option<&str>, prefix: Option<&str>) -> Result<Upload, UploadError> {
+    let account: Map<String, Value> =
+        serde_json::from_slice(data).map_err(|e| UploadError::InvalidJson(e.to_string()))?;
+    let sa = normalize_service_account(&account).map_err(UploadError::InvalidServiceAccount)?;
+    let text = |key: &str| {
+        sa.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
     };
     let (project, email) = (text("project_id"), text("client_email"));
     if project.is_empty() {
         return Err(UploadError::ProjectMissing);
     }
-    let location = match location.trim() {
-        "" => "us-central1".to_owned(),
-        l => l.to_owned(),
-    };
-    let mut doc = BTreeMap::new();
-    doc.insert("email".to_owned(), GoValue::String(email.clone()));
-    doc.insert("label".to_owned(), GoValue::String(label(&project, &email)));
-    doc.insert("location".to_owned(), GoValue::String(location.clone()));
-    doc.insert("project_id".to_owned(), GoValue::String(project.clone()));
-    doc.insert("service_account".to_owned(), GoValue::Object(sa));
-    doc.insert("type".to_owned(), GoValue::String("vertex".into()));
-    let path = go_clean(&auth_dir.join(document_name("", &project, &email)));
+    let path = auth_dir.join(document_name(prefix.unwrap_or_default(), &project, &email));
+    let mut metadata = BTreeMap::new();
+    if let Some(prefix) = prefix {
+        metadata.insert("prefix".into(), GoValue::String(prefix.to_owned()));
+    }
+    let normalized = crate::vertex::normalized_location(location.unwrap_or_default()).to_owned();
+    if location.is_some() {
+        metadata.insert("location".into(), GoValue::String(normalized.clone()));
+    }
+    metadata.insert("email".into(), GoValue::String(email.clone()));
+    metadata.insert("project_id".into(), GoValue::String(project.clone()));
+    metadata.insert("service_account".into(), GoValue::from_json(&Value::Object(sa)));
+    metadata.insert("type".into(), GoValue::String("vertex".into()));
     Ok(Upload {
         path,
         project,
         email,
-        location,
-        metadata: doc,
+        location: normalized,
+        metadata,
     })
-}
-
-/// `fmt.Sprint` of a value `json.Unmarshal` decoded into `any`: numbers are float64
-/// printed as `%v`, maps print their keys sorted.
-fn go_sprint(value: &GoValue) -> String {
-    match value {
-        GoValue::Null => "<nil>".into(),
-        GoValue::Bool(b) => b.to_string(),
-        GoValue::String(s) => s.clone(),
-        GoValue::Number(n) => crate::xai_auth::go_float_v(crate::json::parse_float(n.as_bytes())),
-        GoValue::Array(items) => format!("[{}]", items.iter().map(go_sprint).collect::<Vec<_>>().join(" ")),
-        GoValue::Object(map) => {
-            let items: Vec<String> = map.iter().map(|(k, v)| format!("{k}:{}", go_sprint(v))).collect();
-            format!("map[{}]", items.join(" "))
-        }
-    }
-}
-
-/// The first number, in document order, that does not fit a float64.
-fn first_overflow(value: &gj::Res<'_>) -> Option<String> {
-    if value.kind == gj::Kind::Number {
-        let raw = String::from_utf8_lossy(value.raw()).into_owned();
-        return gj::go_parse_float(value.raw()).is_err().then_some(raw);
-    }
-    let mut found = None;
-    if value.kind == gj::Kind::Json {
-        value.each(|_, item| {
-            found = first_overflow(&item);
-            found.is_none()
-        });
-    }
-    found
 }

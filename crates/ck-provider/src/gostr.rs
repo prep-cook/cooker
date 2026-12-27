@@ -3,32 +3,7 @@
 //! `ck_config::gostr`, which owns Go's Unicode tables so the config and credential
 //! loaders share them), and `strings.TrimSpace`.
 
-use crate::json::decode_rune;
 pub use ck_config::gostr::*;
-
-/// `strings.TrimSpace` on a Go byte string: Unicode white space at both ends; invalid
-/// UTF-8 is never space.
-pub fn trim_space(b: &[u8]) -> &[u8] {
-    let mut start = 0;
-    while start < b.len() {
-        match decode_rune(&b[start..]) {
-            (Some(c), n) if c.is_whitespace() => start += n,
-            _ => break,
-        }
-    }
-    let mut end = b.len();
-    while end > start {
-        let mut i = end - 1;
-        while i > start && end - i < 4 && b[i] & 0xC0 == 0x80 {
-            i -= 1;
-        }
-        match decode_rune(&b[i..end]) {
-            (Some(c), n) if i + n == end && c.is_whitespace() => end = i,
-            _ => break,
-        }
-    }
-    &b[start..end]
-}
 
 /// `strings.ToLower` on a Go byte string. Invalid bytes become U+FFFD as in Go.
 pub fn lower_bytes(b: &[u8]) -> String {

@@ -120,8 +120,7 @@ impl MetaExecutor {
     }
 
     /// ensureAuth + enrichAuth: a usable key (minting inline from the DCA token when
-    /// missing), `base_url`/`api_key` attributes, and Meta's User-Agent as a default
-    /// custom header.
+    /// missing) and `base_url`/`api_key` attributes.
     pub(crate) async fn ensure_auth(&self, credential: &Credential, cfg: &Config) -> Result<Credential, ExecError> {
         let mut c = credential.clone();
         if creds(&c).1.is_empty() && dca_token(&c).is_some() {
@@ -149,9 +148,6 @@ impl MetaExecutor {
         if c.attributes.get("api_key").is_none_or(|v| v.trim().is_empty()) {
             c.attributes.insert("api_key".into(), token);
         }
-        c.attributes
-            .entry("header:User-Agent".into())
-            .or_insert_with(|| USER_AGENT.into());
         Ok(c)
     }
 }

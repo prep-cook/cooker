@@ -136,7 +136,7 @@ impl Execute for AiStudioExecutor {
         )
         .await?;
         if !(200..300).contains(&answer.status) {
-            return Err(status_error(answer.status, answer.body));
+            return Err(status_error(answer.status, &answer.headers, answer.body));
         }
         if gj::get(&answer.body, "totalTokens").int() <= 0 {
             return Err(plain_error("wsrelay: totalTokens missing in response"));
@@ -251,7 +251,7 @@ impl AiStudioExecutor {
                 usage = reported_usage(&answer.body);
             }
             publish_usage(attempt, response, &usage);
-            return Err(status_error(answer.status, answer.body));
+            return Err(status_error(answer.status, &answer.headers, answer.body));
         }
         let framing = if crate::gostr::trim_space(&answer.body).starts_with(b"[") {
             Framing::JsonArray
@@ -397,7 +397,7 @@ pub(crate) async fn refused_start(
             }
         }
     }
-    status_error(first.status, body)
+    status_error(first.status, &first.headers, body)
 }
 
 /// The relay events of a streamed answer as Gemini SSE bytes (Go's `processEvent`): the
@@ -469,7 +469,7 @@ impl Events {
                 self.ended = true;
                 // Go 5ec31442: a relayed non-2xx answer ends the stream with its status.
                 if !(200..300).contains(&event.status) {
-                    let error = status_error(event.status, event.payload);
+                    let error = status_error(event.status, &event.headers, event.payload);
                     self.capture
                         .record(CaptureEvent::ResponseError(&String::from_utf8_lossy(&error.body)));
                     return Some(self.fail(error));
@@ -502,6 +502,20 @@ mod tests {
     use crate::exec::CaptureSink;
     use crate::proxy::MAX_ERROR_BODY;
     use crate::wsrelay::{STREAM_CHUNK, STREAM_START, StreamEvent};
+
+    #[tokio::test]
+    async fn relay_retry_after_applies_to_the_requested_model() {
+        let (_tx, mut events) = tokio::sync::mpsc::channel(1);
+        let first = StreamEvent {
+            kind: crate::wsrelay::STREAM_END.into(),
+            status: 429,
+            headers: [("Retry-After".into(), vec!["65".into()])].into(),
+            ..StreamEvent::default()
+        };
+        let error = refused_start(&CaptureSink::default(), first, &mut events).await;
+        assert_eq!(error.scope, crate::exec::FailureScope::Model);
+        assert_eq!(error.retry_after, Some(std::time::Duration::from_secs(65)));
+    }
 
     /// The browser never ends the refusal, so only the limit does.
     #[tokio::test]

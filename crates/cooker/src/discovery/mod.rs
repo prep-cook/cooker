@@ -131,7 +131,7 @@ pub fn build_txt_records(opts: &TxtOptions) -> Vec<String> {
 /// Go `strings.TrimSpace` (Unicode White_Space).
 pub(crate) fn go_trim(s: &str) -> &str {
     // Trimming whole whitespace characters keeps valid UTF-8 valid.
-    std::str::from_utf8(ck_config::go_trim_space(s.as_bytes())).unwrap_or(s)
+    std::str::from_utf8(ck_config::gostr::trim_space(s.as_bytes())).unwrap_or(s)
 }
 
 /// Go `ParseTXTRecords`: keys trimmed and lowercased, last duplicate wins.

@@ -19,11 +19,13 @@ async fn upstream_refusals_fail_the_attempt_before_commitment() {
     let quota = r#"{"error":{"code":"rate_limit_exceeded","message":"Subscription quota exhausted"}}"#;
     let missing = r#"{"error":{"message":"no such model"}}"#;
     for (body, status, scope, retry) in [
-        (quota, 429, FailureScope::Credential, None),
+        (quota, 429, FailureScope::Credential, Some(57)),
         (missing, 404, FailureScope::Model, Some(300)),
         (r#"{"error":{"message":"bad"}}"#, 400, FailureScope::Request, None),
     ] {
-        let reply = Reply::status(status, "application/json", body).header("x-request-id", "r1");
+        let reply = Reply::status(status, "application/json", body)
+            .header("x-request-id", "r1")
+            .header("retry-after", "57");
         let upstream = StreamUpstream::start([reply]).await;
         let (streams, exchange) = (Streams::new(), exchange(&upstream));
         let (started, id, _request) = run(&streams, &exchange, "chat", Operation::Generate, CHAT, 64).await;

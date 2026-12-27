@@ -111,8 +111,7 @@ fn sanitize(error: SendError) -> ExecError {
     match error {
         SendError::Transport { error, .. } => crate::upstream::transport_error(error),
         SendError::Local { error, .. } => error,
-        // What `transport_error` makes of the transport's own timeout.
-        SendError::Timeout { .. } => ExecError::local(502, FailureScope::Transport, "upstream request failed"),
+        SendError::Timeout { .. } => crate::upstream::transport_failure("local_timeout"),
     }
 }
 
@@ -264,4 +263,32 @@ pub async fn request_once(
         })
     };
     upstream(exchange(&route, method, url, headers, body, timeout, false, None).await)
+}
+
+#[tokio::test]
+async fn transport_logs_classify_failures_without_exposing_the_url() {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("http://{}/private-path", socket.local_addr().unwrap());
+    let client = wreq::Client::builder().no_proxy().build().unwrap();
+    let check = |failure, cause: &str| {
+        let capture = crate::kimi_fixture::LogCapture::default();
+        let _guard = capture.install();
+        let error = sanitize(failure);
+        assert_eq!((error.status, error.scope), (502, FailureScope::Transport));
+        assert_eq!(error.body, "upstream request failed");
+        let logs = capture.0.lock().unwrap().concat();
+        assert!(logs.contains(&format!("cause={cause:?}")), "{logs}");
+        assert!(!logs.contains("private-path"));
+    };
+    let transport = |error| SendError::Transport {
+        error,
+        url: url.clone(),
+    };
+    check(transport(client.get(&url).send().await.unwrap_err()), "connect");
+    // A listening socket without a responder lets the request time out after connecting.
+    let _listener = socket.listen(1).unwrap();
+    let request = client.get(&url).timeout(std::time::Duration::from_millis(50));
+    check(transport(request.send().await.unwrap_err()), "timeout");
+    check(SendError::Timeout { url }, "local_timeout");
 }

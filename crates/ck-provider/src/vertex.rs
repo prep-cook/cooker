@@ -25,7 +25,7 @@ use crate::{vertex_auth, vertex_openapi};
 mod imagen;
 pub(crate) use imagen::{imagen_request, imagen_response, is_imagen};
 mod urls;
-pub(crate) use urls::{check_url, models_url};
+pub(crate) use urls::{check_url, ends_in_version, models_url, normalized_location, regional_base};
 mod openapi;
 pub(crate) use openapi::{OpenApiKey, openapi_route};
 
@@ -90,10 +90,7 @@ fn service_account(credential: &Credential) -> Result<Auth, ExecError> {
     if project.is_empty() {
         return Err(plain_error("vertex executor: missing project_id in credentials"));
     }
-    let mut location = text("location");
-    if location.is_empty() {
-        location = DEFAULT_LOCATION.into();
-    }
+    let location = normalized_location(credential.str("location").unwrap_or_default()).to_owned();
     let Some(Value::Object(account)) = credential.metadata.get("service_account") else {
         return Err(plain_error("vertex executor: missing service_account in credentials"));
     };
@@ -198,9 +195,9 @@ impl VertexExecutor {
     pub(crate) async fn mint(&self, client: &wreq::Client, account: &Map<String, Value>) -> Result<String, ExecError> {
         vertex_auth::access_token(client, account, (self.now)())
             .await
-            .map_err(|error| {
-                tracing::error!(%error, "vertex executor: access token error");
-                status_err(500, "internal server error")
+            .map_err(|cause| {
+                tracing::error!(%cause, "vertex executor: access token error");
+                status_err(500, format!("token exchange failed: {cause}"))
             })
     }
 }

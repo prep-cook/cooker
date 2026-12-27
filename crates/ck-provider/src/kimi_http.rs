@@ -112,24 +112,17 @@ pub(crate) fn client_headers(
 /// Version reported where Go sends `buildinfo.Version`.
 pub(crate) const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// `statusErr{code, msg: body}`. Go's Kimi errors carry no retry hint (Retry-After is not
-/// read) and are not credential-scoped, so a 429 cools only the model: the scheduler
-/// reserves credential-wide quota cooldowns for credential-scoped 429s.
 pub(crate) async fn status_error(upstream: crate::proxy::Upstream) -> ExecError {
     let body = crate::proxy::read_all(upstream.body, crate::proxy::MAX_ERROR_BODY, true)
         .await
         .unwrap_or_default();
-    let scope = match upstream.status {
-        429 => FailureScope::Model,
-        401 | 402 | 403 | 408 | 500.. => FailureScope::Credential,
-        _ => FailureScope::Request,
-    };
+    let retry_after = crate::upstream::rate_limit_delay(upstream.status, &upstream.headers);
     ExecError {
         status: upstream.status,
-        scope,
+        scope: crate::upstream::scope_for(upstream.status),
         body,
         headers: Box::new(upstream.headers),
-        retry_after: None,
+        retry_after,
         direct: false,
         addon: None,
         upstream: true,

@@ -127,7 +127,7 @@ impl Execute for MetaExecutor {
                 .inspect_err(|e| capture_error(capture, e))?;
             capture_chunk(capture, &error_body);
             let mut error = meta::upstream_error(upstream.status, &error_body);
-            error.headers = Box::new(upstream.headers);
+            crate::upstream::attach_headers(&mut error, upstream.headers);
             return Err(error);
         }
         let rules = Events::new(scratch, false, Backend::Meta, None).bridged(bridge);

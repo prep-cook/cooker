@@ -129,6 +129,28 @@ fn recorded_iat(request: &str) -> i64 {
         .unwrap()
 }
 
+/// A differently cased key is an unrelated field. With no exact type, the key
+/// has no type. With only unused fields changed, the signed request is identical.
+fn expected_exchange(s: &Value) -> &Value {
+    let name = match s["name"].as_str().unwrap() {
+        "keyfile_type_folded" => "keyfile_type_missing",
+        "keyfile_client_id_number"
+        | "keyfile_project_id_number"
+        | "keyfile_universe_domain_bool"
+        | "keyfile_delegates_string"
+        | "keyfile_credential_source_string"
+        | "keyfile_token_uri_folded"
+        | "keyfile_audience_folded" => "sa_generate_default_location",
+        _ => return s,
+    };
+    fixture()["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == name)
+        .unwrap()
+}
+
 /// The token exchange of every recorded service-account request: the bytes the token endpoint
 /// reads, the token the model request then carries, and the errors.
 #[tokio::test]
@@ -141,6 +163,8 @@ async fn token_exchanges_match_the_recordings() {
     };
     let executor = VertexExecutor::with_hooks(hooks, now);
     let cfg = Config::default();
+    let capture = crate::kimi_fixture::LogCapture::default();
+    let _guard = capture.install();
     let mut ran = 0;
     for s in fixture()["scenarios"].as_array().unwrap() {
         let name = s["name"].as_str().unwrap();
@@ -149,13 +173,15 @@ async fn token_exchanges_match_the_recordings() {
         if s["config_auth"] != -1 || refused || name == "file_access_token_as_api_key" {
             continue;
         }
-        let recorded = s["requests"].as_array().cloned().unwrap_or_default();
+        let expected = expected_exchange(s);
+        let recorded = expected["requests"].as_array().cloned().unwrap_or_default();
         let exchange = recorded.first().and_then(Value::as_str);
         if let Some(exchange) = exchange {
             NOW.store(recorded_iat(exchange) + 10, Ordering::SeqCst);
         }
         let (proxy, requests) = token_endpoint(s["replies"][0].clone()).await;
         let cred = credential(s, &proxy);
+        capture.0.lock().unwrap().clear();
         let token = match auth_for(&cred) {
             Ok(Auth::ServiceAccount { account, .. }) => executor.mint(&executor.client(&cred, &cfg), &account).await,
             Ok(Auth::ApiKey { .. }) => panic!("{name}: no service account"),
@@ -163,9 +189,21 @@ async fn token_exchanges_match_the_recordings() {
         };
         let sent = requests.lock().unwrap().clone();
         assert_eq!(sent.first().map(String::as_str), exchange, "{name}: exchange");
+        // Only the exact access_token field supplies the bearer. Neither expiry
+        // nor id_token is used to authorize the model request.
+        let bearer = match name {
+            "token_fold_later_wins" => Some("ya29.a"),
+            _ if name.starts_with("token_id_") => Some("ya29.id"),
+            _ if name.starts_with("token_expiry_") => Some("ya29.x"),
+            _ => None,
+        };
         match token {
+            result if bearer.is_some() => assert_eq!(result.ok().as_deref(), bearer, "{name}"),
             Ok(token) => {
-                assert_ne!(s["error"]["message"], "internal server error", "{name}: accepted");
+                assert_ne!(
+                    expected["error"]["message"], "internal server error",
+                    "{name}: accepted"
+                );
                 if let Some(model_request) = recorded.get(1).and_then(Value::as_str) {
                     let bearer = model_request
                         .lines()
@@ -173,9 +211,21 @@ async fn token_exchanges_match_the_recordings() {
                     assert_eq!(token, bearer.unwrap_or_default(), "{name}: token");
                 }
             }
+            Err(error) if expected["error"]["status"] == 500 => {
+                let cause = match expected["name"].as_str().unwrap() {
+                    "sa_token_rejected" => "HTTP 400",
+                    "sa_wrong_credential_type" | "keyfile_type_missing" => "invalid service account",
+                    _ => "invalid token response",
+                };
+                assert_eq!(error.status, 500, "{name}");
+                assert_eq!(error.body, format!("token exchange failed: {cause}"), "{name}");
+                let logs = capture.0.lock().unwrap().concat();
+                assert!(logs.contains(cause), "{name}");
+                assert!(!logs.contains("invalid_grant") && !logs.contains("Invalid JWT Signature"));
+            }
             Err(error) => assert_eq!(
                 String::from_utf8_lossy(&error.body),
-                s["error"]["message"].as_str().unwrap_or_default(),
+                expected["error"]["message"].as_str().unwrap_or_default(),
                 "{name}: error"
             ),
         }
@@ -198,11 +248,16 @@ fn model_addresses_follow_the_location_or_the_base() {
     assert_eq!(key(""), format!("https://aiplatform.googleapis.com/v1/{models}"));
     assert_eq!(key("http://relay/api//"), format!("http://relay/api/v1/{models}"));
     assert_eq!(key("http://relay/v1beta1/"), format!("http://relay/v1beta1/{models}"));
+    assert_eq!(
+        key("http://relay/v1/custom"),
+        format!("http://relay/v1/custom/v1/{models}")
+    );
     let collection = format!("http://relay/v1/projects/p-1/locations/us-central1/{models}");
     assert_eq!(key(&format!("{collection}/")), collection);
     for (location, host) in [
         ("us-central1", "us-central1-aiplatform.googleapis.com"),
         ("global", "aiplatform.googleapis.com"),
+        ("Global", "aiplatform.googleapis.com"),
         ("eu", "aiplatform.eu.rep.googleapis.com"),
     ] {
         let auth = Auth::ServiceAccount {
@@ -212,7 +267,10 @@ fn model_addresses_follow_the_location_or_the_base() {
         };
         assert_eq!(
             models_url(&auth),
-            format!("https://{host}/v1/projects/p-1/locations/{location}/{models}")
+            format!(
+                "https://{host}/v1/projects/p-1/locations/{}/{models}",
+                location.to_ascii_lowercase()
+            )
         );
     }
 }
@@ -252,7 +310,7 @@ async fn token_exchange_uses_the_credential_proxy() {
     let executor = VertexExecutor::default();
     let sa = cred.metadata["service_account"].as_object().unwrap().clone();
     let result = vertex_auth::access_token(&executor.client(&cred, &cfg), &sa, now()).await;
-    assert!(result.is_err(), "{result:?}");
+    assert_eq!(result.unwrap_err(), "token request failed");
     assert!(
         credential_hits.load(Ordering::SeqCst) > 0,
         "the credential proxy was not used"

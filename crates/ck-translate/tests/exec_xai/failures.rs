@@ -79,6 +79,21 @@ async fn an_invalid_event_name_is_not_repaired() {
     );
 }
 
+#[tokio::test]
+async fn upstream_refusals_honor_an_http_date() {
+    let streams = Streams::new();
+    let reply = Reply::status(429, "application/json", "{}").header("Retry-After", "Fri, 01 Jan 2100 00:00:00 GMT");
+    let upstream = StreamUpstream::start([reply]).await;
+    let run = run(&streams, &upstream, Client::Responses, RESPONSES, 64).await;
+    let error = run.started.err().unwrap();
+    assert_eq!(error.scope, FailureScope::Model);
+    let until = std::time::SystemTime::now() + error.retry_after.unwrap();
+    assert_eq!(
+        until.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),
+        4_102_444_800
+    );
+}
+
 /// Refusals are attempt failures with `xaiStatusErr`'s status and retry hint, the upstream's
 /// body as received, and the response stream discarded.
 #[tokio::test]

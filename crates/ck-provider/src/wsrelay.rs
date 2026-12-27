@@ -470,7 +470,7 @@ impl Session {
     }
 
     /// `session.send`.
-    fn send(&self, msg: &Message) -> Result<(), String> {
+    fn send(&self, msg: Message) -> Result<(), String> {
         if self.is_closed() {
             return Err(CLOSED.into());
         }
@@ -506,7 +506,7 @@ impl Session {
             session: self.clone(),
             id: msg.id.clone(),
         };
-        self.send(&msg)?;
+        self.send(msg)?;
         Ok(responses)
     }
 
@@ -521,7 +521,7 @@ impl Session {
             }
         };
         if msg.kind == PING {
-            let _ = self.send(&Message {
+            let _ = self.send(Message {
                 id: msg.id,
                 kind: PONG.into(),
                 payload: None,

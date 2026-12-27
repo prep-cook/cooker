@@ -195,9 +195,8 @@ fn all_numbers_finite(raw: &[u8]) -> bool {
     true
 }
 
-/// SaveTokenToFile's content. With a `snapshot` (managed saves) its non-credential keys
-/// override storage; without one, non-credential keys from `disk` fill only missing keys.
-pub(crate) fn encode_token_file(storage: &TokenStorage, snapshot: Option<&GoMap>, disk: Option<&[u8]>) -> String {
+/// Settings from the managed snapshot override storage, except for credential fields.
+pub(crate) fn encode_token_file(storage: &TokenStorage, snapshot: &GoMap) -> String {
     let s = |v: &str| GoValue::String(v.to_owned());
     let mut data = GoMap::new();
     data.insert("type".into(), s("meta"));
@@ -228,20 +227,9 @@ pub(crate) fn encode_token_file(storage: &TokenStorage, snapshot: Option<&GoMap>
             GoValue::Number(storage.dca_expires_at.to_string()),
         );
     }
-    // Go ignores the decode error and uses whatever the map holds.
-    let from_disk = if snapshot.is_none() {
-        disk.and_then(go_map_from_json).map(|(map, _)| map)
-    } else {
-        None
-    };
-    if let Some(metadata) = snapshot.or(from_disk.as_ref()) {
-        for (key, value) in metadata {
-            if CREDENTIAL_FIELDS.contains(&key.as_str()) {
-                continue;
-            }
-            if snapshot.is_some() || !data.contains_key(key) {
-                data.insert(key.clone(), value.clone());
-            }
+    for (key, value) in snapshot {
+        if !CREDENTIAL_FIELDS.contains(&key.as_str()) {
+            data.insert(key.clone(), value.clone());
         }
     }
     String::from_utf8_lossy(&GoValue::Object(data).encode_indented()).into_owned()
@@ -249,13 +237,8 @@ pub(crate) fn encode_token_file(storage: &TokenStorage, snapshot: Option<&GoMap>
 
 /// SaveTokenToFile: indented JSON plus newline, atomically replaced through a private
 /// temporary file in the same directory.
-pub(crate) fn save_token_file(path: &Path, storage: &TokenStorage, snapshot: Option<&GoMap>) -> std::io::Result<()> {
-    let disk = if snapshot.is_none() {
-        std::fs::read(path).ok()
-    } else {
-        None
-    };
-    write_private(path, encode_token_file(storage, snapshot, disk.as_deref()).as_bytes())
+pub(crate) fn save_token_file(path: &Path, storage: &TokenStorage, snapshot: &GoMap) -> std::io::Result<()> {
+    write_private(path, encode_token_file(storage, snapshot).as_bytes())
 }
 
 /// `IsAuthTokenPayloadKey`: token fields a re-login always replaces.

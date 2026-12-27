@@ -8,7 +8,7 @@ use super::*;
 use crate::json as gj;
 use crate::kimi_fixture::{Captured, Mock, assert_same_request, fixture};
 use crate::meta_auth::{
-    self, GoMap, MetaAuth, TokenStorage, credential_file_name, encode_token_file, go_map_from_json, login_with,
+    self, MetaAuth, TokenStorage, credential_file_name, encode_token_file, go_map_from_json, login_with,
 };
 use futures_util::StreamExt;
 #[path = "meta_auth_decode_tests.rs"]

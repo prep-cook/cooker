@@ -1,4 +1,6 @@
 use super::*;
+use crate::replay::store::{SWEEP_INTERVAL, TTL};
+use std::time::Duration;
 
 const TURN_A: &str = r#"[{"type":"thinking","thinking":"a","signature":"sig-a"},{"type":"tool_use","id":"toolu_a","name":"read","input":{"path":"a"}}]"#;
 const TURN_B: &str = r#"[{"type":"thinking","thinking":"b","signature":"sig-b"},{"type":"tool_use","id":"toolu_b","name":"read","input":{"path":"b"}}]"#;
@@ -48,8 +50,7 @@ fn expired_entries_are_swept_and_their_generations_stop_accepting_writes() {
     // Past the TTL and a sweep interval, a write from the old read is rejected.
     let later = start + TTL + SWEEP_INTERVAL + Duration::from_secs(1);
     assert!(!cache.append_at("k", pending, TURN_B.as_bytes(), later));
-    assert!(cache.lock().entries.is_empty());
-    assert_eq!(cache.lock().total, 0);
+    assert_eq!(cache.0.stats(), (0, 0));
 }
 
 #[test]
@@ -176,9 +177,9 @@ fn a_session_of_any_length_costs_a_fixed_key() {
     let (scope, restored) = prepare(&cache, &gate, &input).expect("replay applies");
     assert!(restored.is_none());
     assert_eq!(scope.key.len(), 64);
-    assert_eq!(cache.lock().total, 64);
+    assert_eq!(cache.0.stats().1, 64);
     scope.store(TURN_A.as_bytes());
-    assert_eq!(cache.lock().total, 64 + TURN_A.len());
+    assert_eq!(cache.0.stats().1, 64 + TURN_A.len());
 }
 
 #[test]
@@ -192,9 +193,7 @@ fn append_preserves_a_newer_read_timestamp() {
     let later = start + Duration::from_secs(1);
     cache.get("k", later);
     assert!(cache.append_at("k", pending, TURN_B.as_bytes(), start));
-    let inner = cache.lock();
-    assert_eq!(inner.entries["k"].at, later);
-    assert_eq!(inner.entries["k"].contents.len(), 2);
+    assert_eq!(cache.get("k", later + TTL).0.len(), 2);
 }
 
 #[test]
@@ -210,5 +209,5 @@ fn appending_past_the_byte_limit_evicts_the_oldest_turn() {
     let (contents, _) = cache.get("k", now);
     assert_eq!(contents.len(), 1);
     assert_eq!(contents[0].as_ref(), TURN_B.as_bytes());
-    assert_eq!(cache.lock().total, 1 + TURN_B.len());
+    assert_eq!(cache.0.stats().1, 1 + TURN_B.len());
 }

@@ -14,7 +14,7 @@ use crate::inference::models;
 use crate::management::api::{self as admin, Management};
 use crate::net::access;
 use crate::{MAX_REQUEST_BYTES, Runtime, flow, runtime};
-use ck_config::go_trim_space;
+use ck_config::gostr::trim_space;
 
 /// The API routes alone.
 pub fn router(rt: Arc<Runtime>) -> Router {
@@ -226,7 +226,7 @@ fn callback_query(query: &str, trim: bool) -> (String, String, String) {
             .map(|v| String::from_utf8_lossy(&v).into_owned())
             .unwrap_or_default();
         if trim {
-            String::from_utf8_lossy(go_trim_space(value.as_bytes())).into_owned()
+            String::from_utf8_lossy(trim_space(value.as_bytes())).into_owned()
         } else {
             value
         }

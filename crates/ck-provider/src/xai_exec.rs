@@ -24,8 +24,7 @@ use crate::native_responses::{self, Alternate, Target, Wire};
 
 use crate::openai_compat_http::{self as wire, GoHeaders};
 use crate::types::{Attempt, Counted, Execute, Request, Streams, Upstream};
-use crate::xai::MAX_LINE;
-use crate::xai::{self, XaiExecutor};
+use crate::xai::{self, MAX_LINE, XaiExecutor};
 use crate::xai_events::{Compaction, Events, XaiIngress};
 use crate::xai_request::Prepared;
 use crate::xai_response::{self as response, text};
@@ -263,7 +262,7 @@ impl XaiExecutor {
         capture.chunk(&body);
         let mut error = response::status_error(status, &body);
         error.body = body;
-        error.headers = Box::new(headers);
+        crate::upstream::attach_headers(&mut error, headers);
         Err(error)
     }
 }

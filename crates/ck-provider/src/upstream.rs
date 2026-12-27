@@ -23,12 +23,23 @@ pub(crate) const MAX_ERROR_BODY: usize = 64 * 1024;
 const MAX_ANSWER: usize = 16 << 20;
 
 pub(crate) fn transport_error(e: wreq::Error) -> ExecError {
-    // wreq errors may include a URL with credential-bearing query parameters.
-    let _ = e;
+    // Source text can include credentials even after removing URLs.
+    let cause = if e.is_timeout() {
+        "timeout"
+    } else if e.is_connect() {
+        "connect"
+    } else {
+        "other"
+    };
+    transport_failure(cause)
+}
+
+pub(crate) fn transport_failure(cause: &'static str) -> ExecError {
+    tracing::debug!(cause, "upstream request failed");
     ExecError::local(502, FailureScope::Transport, "upstream request failed")
 }
 
-/// `error` and its sources as text for errors and logs. wreq's own text names the
+/// `error` and its sources as text for errors, never logs. wreq's own text names the
 /// request URI, which can carry credentials, so each wreq error in the chain prints its
 /// kind and the URI as [`crate::redact::url`] renders it, and any other URL in a source
 /// is rendered the same way.
@@ -113,7 +124,12 @@ pub(crate) async fn into_response(res: wreq::Response) -> Result<ExecResponse, E
         let body = read_bounded(body, MAX_ERROR_BODY).await?;
         return Err(ExecError {
             status,
-            scope: scope_for(status),
+            // This exchange prepares credentials, so a refusal applies across models.
+            scope: if status == 429 {
+                FailureScope::Credential
+            } else {
+                scope_for(status)
+            },
             retry_after: retry_after(&headers),
             headers: Box::new(headers),
             body,
@@ -358,14 +374,17 @@ where
     .boxed()
 }
 
-// ponytail: status-only classification. The scheduler port (sdk/cliproxy/auth, custom
-// request-error rules) replaces this with per-provider and per-credential rules.
+/// Inference limits apply to the requested model unless the provider reports a shared limit.
 pub(crate) fn scope_for(status: u16) -> FailureScope {
     match status {
-        401 | 402 | 403 | 408 | 429 | 500.. => FailureScope::Credential,
+        429 => FailureScope::Model,
+        401 | 402 | 403 | 408 | 500.. => FailureScope::Credential,
         _ => FailureScope::Request,
     }
 }
+
+mod retry;
+pub(crate) use retry::{attach_headers, http_retry_after, rate_limit_delay};
 
 fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     let now = std::time::SystemTime::now();

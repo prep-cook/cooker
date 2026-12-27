@@ -27,7 +27,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use ck_config::{Config, TrustedProxies, go_trim_space};
+use ck_config::{Config, TrustedProxies, gostr::trim_space};
 use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 
@@ -226,7 +226,7 @@ impl Access {
             Some(value) => value.into_bytes(),
             None => env_bytes("CK_MANAGEMENT_PASSWORD"),
         };
-        let env_secret = go_trim_space(&raw).to_vec();
+        let env_secret = trim_space(&raw).to_vec();
         let local_password = options.local_password;
         let local_secret = options.standalone && !local_password.is_empty();
         let enabled = !cfg.management.secret_key.is_empty() || !env_secret.is_empty() || !local_password.is_empty();
