@@ -1,7 +1,9 @@
 use super::request::originals;
 use super::request_foreign::{self as foreign, SystemRun, empty, has_calls, omitted, omitted_part};
+use super::request_schema::{Answers, Turn, index_calls};
 use crate::codec::{
     Error, RequestView, Result,
+    chat::request::strings::Strings,
     client_tools::ClientTools,
     document::{Document, Value},
     encode::Encoder,
@@ -28,8 +30,13 @@ pub(super) fn write(view: RequestView<'_>, e: &mut Encoder<'_, '_>) -> Result<()
     }
     let tools = ClientTools::of(doc)?;
     e.bytes(b"{\"contents\":[")?;
-    contents(view, &tools, e)?;
-    system_instruction(view, &tools, e)?;
+    let messages = doc.required(root, "messages")?;
+    doc.with_table(|table| {
+        let mut calls = Strings::new(table);
+        index_calls(doc, messages, &mut calls)?;
+        contents(view, &calls, &tools, e)?;
+        system_instruction(view, &calls, &tools, e)
+    })?;
     let native = super::request_schema::native(doc)?;
     config(doc, x, native, e)?;
     tool_declarations(doc, x, &tools, e)?;
@@ -53,16 +60,43 @@ pub(super) fn write(view: RequestView<'_>, e: &mut Encoder<'_, '_>) -> Result<()
     }
     Ok(())
 }
+/// What a message is written against.
+#[derive(Clone, Copy)]
+struct Before<'a> {
+    /// The calls of every model turn by id.
+    calls: &'a Strings<'a>,
+    /// The open turn, or else the model turn before, whose calls its tool results answer.
+    turn: Option<Turn>,
+    /// Whether that open turn already holds a call.
+    called: bool,
+}
+impl<'a> Before<'a> {
+    /// Before a system message, which no turn precedes.
+    fn nothing(calls: &'a Strings<'a>) -> Self {
+        Self {
+            calls,
+            turn: None,
+            called: false,
+        }
+    }
+    fn answers(self) -> Answers<'a> {
+        Answers {
+            calls: self.calls,
+            run: self.turn.map(|turn| turn.start),
+        }
+    }
+}
 /// Writes the turns of the messages after the system instruction.
-fn contents(view: RequestView<'_>, tools: &ClientTools, e: &mut Encoder<'_, '_>) -> Result<()> {
+fn contents(view: RequestView<'_>, calls: &Strings<'_>, tools: &ClientTools, e: &mut Encoder<'_, '_>) -> Result<()> {
     let doc = view.document;
     let messages = doc.required(doc.root(), "messages")?;
     let mut first = true;
     // Consecutive Chat tool messages answer the preceding model turn's calls in one user turn;
-    // `run` is that turn's first message and `open` whether the next message joins the turn.
+    // `turn` is that model turn, `open` whether the next message joins it and `called` whether
+    // it holds a call so far.
     // The leading system messages are the system instruction; `pending` is the first one
     // waiting for the results it stands before.
-    let (mut run, mut results, mut open) = (None, false, false);
+    let (mut turn, mut results, mut open, mut called) = (None, false, false, false);
     let (mut leading, mut pending) = (true, None);
     // The signature a replayed reasoning item holds for the call after it.
     let mut carried = None;
@@ -85,32 +119,37 @@ fn contents(view: RequestView<'_>, tools: &ClientTools, e: &mut Encoder<'_, '_>)
         let signature = if has_calls(doc, message)? { carried.take() } else { None };
         if results && !tool {
             e.bytes(b"]}")?;
-            write_deferred(view, pending.take(), Some(message), tools, e)?;
+            write_deferred(view, pending.take(), Some(message), Before::nothing(calls), tools, e)?;
         }
         if !(results && tool || open) {
             comma(&mut first, e)?;
         }
+        let before = Before { calls, turn, called };
         if tool && !results {
             e.bytes(b"{\"role\":\"user\",\"parts\":[")?;
-            function_results(view, message, run, tools, e)?;
+            function_results(view, message, before.answers(), tools, e)?;
         } else if !tool {
             let joined = open;
-            open = write_message(view, message, run, joined, signature, tools, e)?;
-            if !joined {
-                run = Some(message);
-            }
+            let (own, joins) = write_message(view, message, before, joined, signature, tools, e)?;
+            (turn, open) = (Some(own), joins);
+            called = joined && called || has_calls(doc, message)?;
         }
         results = tool;
     }
     if results {
         e.bytes(b"]}")?;
-        write_deferred(view, pending, None, tools, e)?;
+        write_deferred(view, pending, None, Before::nothing(calls), tools, e)?;
     }
     e.bytes(b"]")?;
     Ok(())
 }
 /// Writes `,"systemInstruction":...` from the leading system messages, in order.
-fn system_instruction(view: RequestView<'_>, tools: &ClientTools, e: &mut Encoder<'_, '_>) -> Result<()> {
+fn system_instruction(
+    view: RequestView<'_>,
+    calls: &Strings<'_>,
+    tools: &ClientTools,
+    e: &mut Encoder<'_, '_>,
+) -> Result<()> {
     let doc = view.document;
     let (mut head_of, mut first) = (None, true);
     for message in doc.children(doc.required(doc.root(), "messages")?)? {
@@ -125,7 +164,7 @@ fn system_instruction(view: RequestView<'_>, tools: &ClientTools, e: &mut Encode
             head(doc, message, true, e)?;
             head_of = Some(message);
         }
-        write_parts(view, message, None, &mut first, None, tools, e)?;
+        write_parts(view, message, Before::nothing(calls), &mut first, None, tools, e)?;
     }
     if let Some(message) = head_of {
         e.bytes(b"]")?;
@@ -139,6 +178,7 @@ fn write_deferred(
     view: RequestView<'_>,
     from: Option<usize>,
     until: Option<usize>,
+    before: Before<'_>,
     tools: &ClientTools,
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
@@ -148,7 +188,7 @@ fn write_deferred(
     {
         if !omitted(view.document, message)? && system_run.deferred(view.document, message)? {
             e.bytes(b",")?;
-            write_message(view, message, None, false, None, tools, e)?;
+            write_message(view, message, before, false, None, tools, e)?;
         }
         next = view.document.node(message)?.next;
     }
@@ -261,53 +301,52 @@ fn comma(first: &mut bool, e: &mut Encoder<'_, '_>) -> Result<()> {
     *first = false;
     Ok(())
 }
-/// Writes a content turn, or with `joined` adds the parts to the open one; `previous` is the
-/// first message of the open turn, or else of the model turn its tool results answer, and
-/// `signature` a replayed one for the first call. Returns whether the next message joins this
-/// turn.
+/// Writes a content turn, or with `joined` adds the parts to the open one; `signature` is a
+/// replayed one for the first call. Returns the turn written to and whether the next message
+/// joins it.
 fn write_message(
     view: RequestView<'_>,
     message: usize,
-    previous: Option<usize>,
+    before: Before<'_>,
     joined: bool,
     signature: Option<usize>,
     tools: &ClientTools,
     e: &mut Encoder<'_, '_>,
-) -> Result<bool> {
+) -> Result<(Turn, bool)> {
     let doc = view.document;
     if !joined {
         head(doc, message, false, e)?;
     }
     let mut first = !joined;
     if !(joined && empty(doc, message)?) {
-        write_parts(view, message, previous, &mut first, signature, tools, e)?;
+        write_parts(view, message, before, &mut first, signature, tools, e)?;
     }
-    let start = previous.filter(|_| joined).unwrap_or(message);
-    if super::request_schema::next_in_turn(doc, start, message)?.is_some() {
-        return Ok(true);
+    let turn = match before.turn.filter(|_| joined) {
+        Some(turn) => turn,
+        None => Turn::new(doc, message)?,
+    };
+    if turn.after(doc, message)?.is_some() {
+        return Ok((turn, true));
     }
     // Only a Gemini client's turns carry Gemini originals, and those are never joined.
     e.bytes(b"]")?;
     originals(doc, message, None, e)?;
     e.bytes(b"}")?;
-    Ok(false)
+    Ok((turn, false))
 }
 /// Writes a message's parts into the open turn; `carried` signs its first call.
 fn write_parts(
     view: RequestView<'_>,
     message: usize,
-    previous: Option<usize>,
+    before: Before<'_>,
     first: &mut bool,
     mut carried: Option<usize>,
     tools: &ClientTools,
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
     let doc = view.document;
-    // Whether the next call is the first of its turn; a message without one need not ask.
-    let mut opens = match previous.filter(|_| !*first) {
-        Some(start) if has_calls(doc, message)? => !super::request_schema::called(doc, start, message)?,
-        _ => true,
-    };
+    // Whether the next call is the first of its turn.
+    let mut opens = *first || !before.called;
     // A null content beside tool calls carries no text.
     let content = match doc.member(message, "content")? {
         Some(n) if matches!(doc.node(n)?.value, Value::Null) => None,
@@ -340,7 +379,7 @@ fn write_parts(
                 }
                 comma(first, e)?;
                 if result {
-                    function_results(view, part, previous, tools, e)?;
+                    function_results(view, part, before.answers(), tools, e)?;
                 } else {
                     let replayed = signed.and_then(|(of, signature)| (of == part).then_some(signature));
                     write_part(view, part, None, replayed, false, tools, e)?;

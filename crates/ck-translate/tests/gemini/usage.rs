@@ -94,3 +94,38 @@ fn unknown_tool_use_count_leaves_the_input_unknown() {
         assert!(usage.get("derived").is_none());
     }
 }
+
+#[test]
+fn a_partial_snapshot_keeps_every_member_it_omits() {
+    let mut metadata = json!({"promptTokenCount":3});
+    for i in 0..500 {
+        metadata[format!("vendor{i}")] = i.into();
+    }
+    let mut rows = vec![json!({"candidates":[{"content":{"parts":[{"text":"a"}]}}],"usageMetadata":metadata})];
+    rows.extend(vec![json!({"usageMetadata":{"vendor0":"new"}}); 20]);
+    rows.push(json!({"candidates":[{"finishReason":"STOP"}]}));
+    let (_, out) = usage(&rows);
+    metadata["vendor0"] = "new".into();
+    assert_eq!(out["usageMetadata"], metadata);
+}
+
+/// Every later usage event publishes the whole snapshot again, so its size has a limit.
+#[test]
+fn an_oversized_usage_snapshot_fails_the_stream() {
+    let mut metadata = json!({});
+    for i in 0..2000 {
+        metadata[format!("vendor{i}")] = i.into();
+    }
+    let mut mapped = Mapped::new();
+    let mut ingress = ck_provider::codec::gemini::response::Ingress::with_framing(
+        &mut mapped.writer,
+        identity(Direction::Response),
+        Operation::Generate,
+        Framing::Sse,
+        1024 * 1024,
+    )
+    .unwrap();
+    let input = sse(&[json!({"candidates":[{"content":{"parts":[{"text":"a"}]}}],"usageMetadata":metadata})]);
+    let refused = ingress.advance(&mut mapped.writer, &input);
+    assert!(matches!(refused, Err(codec::Error::Limit)), "{refused:?}");
+}

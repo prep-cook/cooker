@@ -11,6 +11,7 @@ use crate::codec::{
     gemini::reasoning_signature,
 };
 use crate::gostr::GoStr;
+use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Part {
@@ -255,7 +256,7 @@ fn assistant(ctx: &Ctx<'_>, message: usize, steps: &mut Steps, e: &mut Encoder<'
         && matches!(doc.node(calls)?.value, Value::Array)
     {
         for call in doc.children(calls)? {
-            call_step(ctx, message, call, steps, e)?;
+            call_step(ctx, call, steps, e)?;
         }
     }
     Ok(())
@@ -312,7 +313,7 @@ fn gemini_turn(ctx: &Ctx<'_>, message: usize, kind: &str, steps: &mut Steps, e: 
         };
         let parent = doc.node(node)?.parent;
         if parent.is_some() && parent == calls {
-            call_step(ctx, message, node, steps, e)?;
+            call_step(ctx, node, steps, e)?;
         } else if parent.is_some() && parent == content {
             content_part(ctx, message, node, kind, steps, e)?;
         }
@@ -321,7 +322,7 @@ fn gemini_turn(ctx: &Ctx<'_>, message: usize, kind: &str, steps: &mut Steps, e: 
 }
 
 /// A history call: its Gemini signature as a thought step first, then the `function_call` step.
-fn call_step(ctx: &Ctx<'_>, message: usize, call: usize, steps: &mut Steps, e: &mut Encoder<'_, '_>) -> Result<()> {
+fn call_step(ctx: &Ctx<'_>, call: usize, steps: &mut Steps, e: &mut Encoder<'_, '_>) -> Result<()> {
     let doc = ctx.doc;
     if let Some(kind) = doc.member(call, "type")?
         && !empty(doc, kind)?
@@ -337,7 +338,7 @@ fn call_step(ctx: &Ctx<'_>, message: usize, call: usize, steps: &mut Steps, e: &
         thought(doc, Some(signature), &[], e)?;
     }
     steps.begin(e)?;
-    function_call(ctx, message, call, function, e)
+    function_call(ctx, call, function, e)
 }
 
 /// The steps of one turn's content. A string is one text part (a Chat client's empty string
@@ -427,16 +428,7 @@ fn aligned(ctx: &Ctx<'_>, message: usize, content: usize) -> Result<Vec<usize>> 
     if ctx.src != Source::Anthropic || !is(doc, message, "role", "user")? {
         return Ok(parts);
     }
-    let messages = doc.required(doc.root(), "messages")?;
-    let mut previous = None;
-    for m in doc.children(messages)? {
-        if m == message {
-            break;
-        }
-        if !is(doc, m, "role", "system")? {
-            previous = Some(m);
-        }
-    }
+    let previous = ctx.history.previous(message);
     let Some(calls) = previous.map(|p| doc.member(p, "tool_calls")).transpose()?.flatten() else {
         return Ok(parts);
     };
@@ -450,24 +442,22 @@ fn aligned(ctx: &Ctx<'_>, message: usize, content: usize) -> Result<Vec<usize>> 
     if ids.is_empty() || slots.len() != ids.len() {
         return Ok(parts);
     }
-    let mut used = vec![false; slots.len()];
+    // The slots that answer each id, in their order, so that every call takes the first left.
+    let mut answers = HashMap::<String, VecDeque<usize>>::new();
+    for &slot in &slots {
+        if let Some(answer) = doc.member(parts[slot], "tool_call_id")? {
+            answers.entry(text(doc, answer)?).or_default().push_back(slot);
+        }
+    }
     let mut order = Vec::with_capacity(slots.len());
     for &id in &ids {
-        let mut found = None;
-        for (n, &slot) in slots.iter().enumerate() {
-            if used[n] || empty(doc, id)? {
-                continue;
-            }
-            if let Some(answer) = doc.member(parts[slot], "tool_call_id")?
-                && doc.equal_strings(answer, id)?
-            {
-                found = Some(n);
-                break;
-            }
+        if empty(doc, id)? {
+            return Ok(parts);
         }
-        let Some(n) = found else { return Ok(parts) };
-        used[n] = true;
-        order.push(slots[n]);
+        let Some(slot) = answers.get_mut(&text(doc, id)?).and_then(VecDeque::pop_front) else {
+            return Ok(parts);
+        };
+        order.push(slot);
     }
     let mut out = parts.clone();
     for (slot, from) in slots.iter().zip(order) {

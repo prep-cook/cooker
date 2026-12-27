@@ -1,4 +1,6 @@
 use super::*;
+use crate::codec::chat::request::strings::name_text;
+use std::collections::HashMap;
 
 impl Item {
     /// Adds `fragment` to string member `name` of `parent`: a delta as a piece, the rest that a
@@ -370,13 +372,18 @@ fn late_attributes(
     doc: &Document,
     part: usize,
 ) -> Result<Document> {
-    let value = block.value;
+    // The published members by name, read once for the whole part.
+    let mut published = HashMap::new();
+    for child in stored.children(block.value)? {
+        let name = name_text(stored, stored.node(child)?.name.ok_or(Error::Schema)?)?;
+        published.entry(name).or_insert(child);
+    }
     super::super::mapped(owner, |e| {
         e.bytes(b"{")?;
         let mut first = true;
         for field in doc.children(part)? {
             let name = doc.node(field)?.name.ok_or(Error::Schema)?;
-            let started = stored_member(stored, value, doc, name)?;
+            let started = published.get(&name_text(doc, name)?).copied();
             let mut known = false;
             for content in ["text", "refusal", "annotations", "logprobs"] {
                 known |= !block.opaque && doc.name_is(name, content)?;
@@ -401,22 +408,4 @@ fn late_attributes(
         }
         e.bytes(b"}")
     })
-}
-
-/// The member of object `parent` of `stored` named `name` of `doc`.
-fn stored_member(stored: &Document, parent: usize, doc: &Document, name: Name) -> Result<Option<usize>> {
-    for child in stored.children(parent)? {
-        let mut a = stored.name_chars(stored.node(child)?.name.ok_or(Error::Schema)?)?;
-        let mut b = doc.name_chars(name)?;
-        loop {
-            let (x, y) = (a.next_scalar()?, b.next_scalar()?);
-            if x != y {
-                break;
-            }
-            if x.is_none() {
-                return Ok(Some(child));
-            }
-        }
-    }
-    Ok(None)
 }

@@ -1,6 +1,7 @@
 use super::request_foreign::{SystemRun, following, gemini_source, has_calls, omitted, omitted_part, signed_reasoning};
 use crate::codec::{
     Error, Operation, RequestView, Result,
+    chat::request::strings::{RepeatedNames, Strings},
     client_tools::from_responses,
     document::{Document, Value},
 };
@@ -28,39 +29,53 @@ fn messages(view: RequestView<'_>) -> Result<()> {
     let root = doc.root();
     let messages = doc.required(root, "messages")?;
     super::array(doc, messages)?;
-    let (mut run, mut last) = (None, None);
+    doc.with_table(|table| {
+        let mut calls = Strings::new(table);
+        index_calls(doc, messages, &mut calls)?;
+        turns(view, messages, &calls)
+    })
+}
+/// Checks each message against the model turn before it.
+fn turns(view: RequestView<'_>, messages: usize, index: &Strings<'_>) -> Result<()> {
+    let doc = view.document;
+    let (mut turn, mut last) = (None::<Turn>, None);
     let mut system_run = SystemRun::default();
+    let mut names = RepeatedNames::default();
     for message in doc.children(messages)? {
         if omitted(doc, message)? {
             continue;
         }
+        let answers = Answers {
+            calls: index,
+            run: turn.map(|turn| turn.start),
+        };
         // A system message between calls and their results ends no turn.
         if system_run.deferred(doc, message)? {
-            content(view, message, run)?;
+            content(view, message, answers, &mut names)?;
             continue;
         }
         let previous = last.replace(message);
         let role = doc.required(message, "role")?;
         if doc.string_is(role, "tool")? {
-            tool_message(view, message, run)?;
+            tool_message(view, message, answers, &mut names)?;
             continue;
         }
         if !system(doc, message)? && !doc.string_is(role, "user")? && !doc.string_is(role, "assistant")? {
             return Err(Error::Unsupported);
         }
-        content(view, message, run)?;
+        content(view, message, answers, &mut names)?;
         if let Some(calls) = doc.member(message, "tool_calls")? {
             super::array(doc, calls)?;
             for call in doc.children(calls)? {
                 history_call(doc, call)?;
             }
         }
-        let joins = match (previous, run) {
-            (Some(p), Some(start)) => !super::is(doc, p, "role", "tool")? && continues(doc, start, message)?,
+        let joins = match (previous, turn) {
+            (Some(p), Some(turn)) => !super::is(doc, p, "role", "tool")? && turn.continues(doc, message)?,
             _ => false,
         };
         if !joins {
-            run = Some(message);
+            turn = Some(Turn::new(doc, message)?);
         }
     }
     Ok(())
@@ -89,8 +104,8 @@ fn history_call(doc: &Document, call: usize) -> Result<()> {
         _ => Ok(()),
     }
 }
-/// A message's content other than a tool message's; `run` is the model turn before it.
-fn content(view: RequestView<'_>, message: usize, run: Option<usize>) -> Result<()> {
+/// A message's content other than a tool message's; `answers` holds the model turn before it.
+fn content(view: RequestView<'_>, message: usize, answers: Answers<'_>, names: &mut RepeatedNames) -> Result<()> {
     let doc = view.document;
     let Some(content) = doc.member(message, "content")? else {
         return Ok(());
@@ -104,7 +119,7 @@ fn content(view: RequestView<'_>, message: usize, run: Option<usize>) -> Result<
             let signed = signed_reasoning(doc, message)?;
             for part in doc.children(content)? {
                 if !omitted_part(doc, part, signed)? {
-                    validate_part(view, part, run)?;
+                    validate_part(view, part, answers, names)?;
                 }
                 let result = is_result(doc, part)?;
                 blocks += usize::from(result && !inside);
@@ -129,52 +144,86 @@ fn content(view: RequestView<'_>, message: usize, run: Option<usize>) -> Result<
         _ => Err(Error::Unsupported),
     }
 }
-/// Whether assistant `message`, next to the model turn that starts at `start`, belongs to it. A
-/// Responses client sends each call and text of one answer as its own item, which ingress wraps
-/// in its own message; Gemini states them as one turn with the results right behind it. The
-/// turn starts with a call or signed reasoning, so it already has a part. Gemini's own turns
-/// stay as sent.
-fn continues(doc: &Document, start: usize, message: usize) -> Result<bool> {
-    for m in [start, message] {
-        if !super::is(doc, m, "role", "assistant")? || super::origin(doc, m, "parts")?.is_some() {
-            return Ok(false);
-        }
-    }
-    Ok(has_calls(doc, start)? || signed_reasoning(doc, start)?.is_some())
+/// A model turn by its first message. Whether later messages may join it depends on that message
+/// alone, so it is found once rather than for every message of a long turn.
+#[derive(Clone, Copy)]
+pub(super) struct Turn {
+    pub(super) start: usize,
+    joinable: bool,
 }
-/// Whether the model turn that starts at `start` holds a call before `message`.
-pub(super) fn called(doc: &Document, start: usize, message: usize) -> Result<bool> {
-    let mut at = Some(start);
-    while let Some(m) = at.filter(|&m| m != message) {
-        if has_calls(doc, m)? {
-            return Ok(true);
-        }
-        at = next_in_turn(doc, start, m)?;
+impl Turn {
+    /// A Responses client sends each call and text of one answer as its own item, which ingress
+    /// wraps in its own message; Gemini states them as one turn with the results right behind it.
+    /// Such a turn starts with a call or signed reasoning, so it already has a part. Gemini's own
+    /// turns stay as sent.
+    pub(super) fn new(doc: &Document, start: usize) -> Result<Self> {
+        let joinable = is_split(doc, start)? && (has_calls(doc, start)? || signed_reasoning(doc, start)?.is_some());
+        Ok(Self { start, joinable })
     }
-    Ok(false)
+    /// Whether `message`, next to this turn, belongs to it.
+    pub(super) fn continues(self, doc: &Document, message: usize) -> Result<bool> {
+        Ok(self.joinable && is_split(doc, message)?)
+    }
+    /// The message of this turn after `message`.
+    pub(super) fn after(self, doc: &Document, message: usize) -> Result<Option<usize>> {
+        // Only a turn that takes more looks ahead: that passes the system messages behind it.
+        if !self.joinable {
+            return Ok(None);
+        }
+        Ok(match following(doc, message)? {
+            Some(n) if self.continues(doc, n)? => Some(n),
+            _ => None,
+        })
+    }
 }
-/// The one call with `id` in the model turn starting at message `run`; none when no call or
-/// several carry it.
-pub(super) fn answered(doc: &Document, run: Option<usize>, id: usize) -> Result<Option<usize>> {
-    let (mut found, mut count, mut message) = (None, 0, run);
-    while let Some(m) = message {
-        for call in doc
-            .member(m, "tool_calls")?
-            .map(|c| doc.children(c))
-            .transpose()?
-            .into_iter()
-            .flatten()
-        {
-            if doc.equal_strings(doc.required(call, "id")?, id)? {
-                (found, count) = (Some(call), count + 1);
+/// Whether `message` is an assistant message of another protocol, not a Gemini turn as sent.
+fn is_split(doc: &Document, message: usize) -> Result<bool> {
+    Ok(super::is(doc, message, "role", "assistant")? && super::origin(doc, message, "parts")?.is_none())
+}
+/// Indexes every call ID under the first message of its model turn: one pass over the history
+/// replaces a rescan of the turn for each of its results.
+pub(super) fn index_calls(doc: &Document, messages: usize, index: &mut Strings<'_>) -> Result<()> {
+    let (mut turn, mut system_run) = (None::<Turn>, SystemRun::default());
+    for message in doc.children(messages)? {
+        if omitted(doc, message)? || system_run.deferred(doc, message)? {
+            continue;
+        }
+        let own = match turn {
+            Some(turn) if turn.continues(doc, message)? => turn,
+            _ => Turn::new(doc, message)?,
+        };
+        turn = Some(own);
+        if let Some(calls) = doc.member(message, "tool_calls")? {
+            for call in doc.children(calls)? {
+                if let Some(id) = doc.member(call, "id")? {
+                    index.push(doc, id, own.start, call)?;
+                }
             }
         }
-        message = match run {
-            Some(start) => next_in_turn(doc, start, m)?,
-            None => None,
-        };
     }
-    Ok(found.filter(|_| count == 1))
+    index.sort();
+    Ok(())
+}
+/// The calls a result may answer: those of the model turn that starts at message `run`.
+#[derive(Clone, Copy)]
+pub(super) struct Answers<'a> {
+    pub(super) calls: &'a Strings<'a>,
+    pub(super) run: Option<usize>,
+}
+impl Answers<'_> {
+    /// The one call with `id`, behind its place in the history; none when no call or several of
+    /// the turn carry it.
+    pub(super) fn call(self, doc: &Document, id: usize) -> Result<Option<(usize, usize)>> {
+        let Some(turn) = self.run else {
+            return Ok(None);
+        };
+        let mut found = self.calls.find(doc, id, turn, usize::MAX)?;
+        let first = found.next().transpose()?;
+        Ok(match found.next() {
+            Some(second) => second.map(|_| None)?,
+            None => first,
+        })
+    }
 }
 /// Whether `node` is a Chat tool message or a tool result part without Gemini's `result`: both
 /// answer a call of the preceding model turn by id.
@@ -182,22 +231,15 @@ pub(super) fn is_result(doc: &Document, node: usize) -> Result<bool> {
     Ok(super::is(doc, node, "role", "tool")?
         || (super::is(doc, node, "type", "tool_result")? && doc.member(node, "result")?.is_none()))
 }
-/// The message after `message` in the model turn that starts at `start`.
-pub(super) fn next_in_turn(doc: &Document, start: usize, message: usize) -> Result<Option<usize>> {
-    Ok(match following(doc, message)? {
-        Some(n) if continues(doc, start, n)? => Some(n),
-        _ => None,
-    })
-}
 /// A Chat tool message, or a tool result without Gemini's `result`, answers a call of the
 /// preceding model turn. Its text and media are sent as they are, anything else as JSON text.
-fn tool_message(view: RequestView<'_>, message: usize, run: Option<usize>) -> Result<()> {
+/// Egress writes the name of that call into it, which `names` counts.
+fn tool_message(view: RequestView<'_>, message: usize, answers: Answers<'_>, names: &mut RepeatedNames) -> Result<()> {
     let doc = view.document;
     let id = doc.required(message, "tool_call_id")?;
     super::string(doc, id)?;
-    if answered(doc, run, id)?.is_none() {
-        return Err(Error::Unsupported);
-    }
+    let (_, call) = answers.call(doc, id)?.ok_or(Error::Unsupported)?;
+    names.add(doc, doc.required(call, "function")?)?;
     if let Some(content) = doc.member(message, "content")?
         && matches!(doc.node(content)?.value, Value::Array)
     {
@@ -205,7 +247,7 @@ fn tool_message(view: RequestView<'_>, message: usize, run: Option<usize>) -> Re
             if super::is(doc, part, "type", "text")? {
                 super::string(doc, doc.required(part, "text")?)?;
             } else if is_media(doc, part)? {
-                validate_part(view, part, run)?;
+                validate_part(view, part, answers, names)?;
             }
         }
     }
@@ -381,7 +423,7 @@ fn responses_parameters(doc: &Document, native: usize) -> Result<()> {
     }
     Ok(())
 }
-fn validate_part(view: RequestView<'_>, part: usize, run: Option<usize>) -> Result<()> {
+fn validate_part(view: RequestView<'_>, part: usize, answers: Answers<'_>, names: &mut RepeatedNames) -> Result<()> {
     let doc = view.document;
     let kind = doc.required(part, "type")?;
     if doc.string_is(kind, "encrypted")? {
@@ -395,7 +437,7 @@ fn validate_part(view: RequestView<'_>, part: usize, run: Option<usize>) -> Resu
     }
     if doc.string_is(kind, "tool_result")? {
         if doc.member(part, "result")?.is_none() {
-            return tool_message(view, part, run);
+            return tool_message(view, part, answers, names);
         }
         super::string(doc, doc.required(part, "tool_call_id")?)?;
         return Ok(());

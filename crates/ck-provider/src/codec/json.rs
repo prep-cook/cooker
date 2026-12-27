@@ -13,7 +13,7 @@ use super::{
     document::{Digest, Name, NameHash, Text},
     source::{Source, Span},
 };
-use decode::string_eq;
+use decode::{number, string_eq};
 
 /// True when `error` says scanned text is not JSON, as opposed to a storage, position or
 /// size failure. Model-generated tool arguments may be such text.
@@ -93,6 +93,8 @@ pub struct Scanner {
     nodes: Vec<Node>,
     frames: Vec<Frame>,
     keys: Vec<Key>,
+    /// The places in `keys` of the members of the objects still open, in input order.
+    open: Vec<usize>,
     key_heads: HashMap<(usize, u64), usize>,
     hash: std::collections::hash_map::RandomState,
     mode: Mode,
@@ -112,6 +114,7 @@ impl Scanner {
             nodes: Vec::new(),
             frames: Vec::new(),
             keys: Vec::new(),
+            open: Vec::new(),
             key_heads: HashMap::new(),
             hash: Default::default(),
             mode: Mode::Idle,
@@ -217,16 +220,13 @@ impl Scanner {
     }
 
     pub fn raw_floor(&self) -> u64 {
-        let mut floor = match self.mode {
+        let floor = match self.mode {
             Mode::String { start, key: true, .. } | Mode::Atom { start } => start,
             _ => self.offset,
         };
-        for key in &self.keys {
-            if key.retained.is_none() && self.frames.iter().any(|frame| frame.node == key.parent) {
-                floor = floor.min(key.span.start);
-            }
-        }
-        floor
+        // Closed objects' keys left the list, so the cost does not grow with every key seen.
+        let unbound = self.open.iter().find(|&&key| self.keys[key].retained.is_none());
+        unbound.map_or(floor, |&key| floor.min(self.keys[key].span.start))
     }
 
     fn scan(&mut self, source: &Source, document: Option<&super::document::Document>) -> Result<()> {
@@ -299,8 +299,10 @@ impl Scanner {
                 if !valid {
                     return Err(Error::Json);
                 }
-                self.nodes[frame.node].span.end = at + 1;
+                let node = frame.node;
+                self.nodes[node].span.end = at + 1;
                 self.frames.pop();
+                while self.open.pop_if(|&mut key| self.keys[key].parent == node).is_some() {}
             }
             b',' => {
                 let frame = self.frames.last_mut().ok_or(Error::Json)?;
@@ -407,6 +409,8 @@ impl Scanner {
             self.key_heads
                 .try_reserve(k - self.key_heads.len())
                 .map_err(|_| Error::Limit)?;
+            // Within the four buckets per key charged above.
+            self.open.try_reserve(k - self.open.len()).map_err(|_| Error::Limit)?;
         }
         Ok(())
     }
@@ -447,6 +451,7 @@ impl Scanner {
         }
         self.reserve(0, 0, 1)?;
         self.key_heads.insert(key, self.keys.len());
+        self.open.push(self.keys.len());
         self.keys.push(Key {
             span,
             parent,
@@ -552,44 +557,5 @@ fn capacity(needed: usize, current: usize) -> usize {
     }
 }
 
-fn number(source: &Source, span: Span) -> Result<()> {
-    let mut cursor = source.cursor(span)?;
-    let mut byte = cursor.next_byte()?;
-    if byte == Some(b'-') {
-        byte = cursor.next_byte()?;
-    }
-    match byte {
-        Some(b'0') => byte = cursor.next_byte()?,
-        Some(b'1'..=b'9') => {
-            while matches!(byte, Some(b'0'..=b'9')) {
-                byte = cursor.next_byte()?;
-            }
-        }
-        _ => return Err(Error::Json),
-    }
-    if byte == Some(b'.') {
-        byte = cursor.next_byte()?;
-        if !matches!(byte, Some(b'0'..=b'9')) {
-            return Err(Error::Json);
-        }
-        while matches!(byte, Some(b'0'..=b'9')) {
-            byte = cursor.next_byte()?;
-        }
-    }
-    if matches!(byte, Some(b'e' | b'E')) {
-        byte = cursor.next_byte()?;
-        if matches!(byte, Some(b'+' | b'-')) {
-            byte = cursor.next_byte()?;
-        }
-        if !matches!(byte, Some(b'0'..=b'9')) {
-            return Err(Error::Json);
-        }
-        while matches!(byte, Some(b'0'..=b'9')) {
-            byte = cursor.next_byte()?;
-        }
-    }
-    if byte.is_some() {
-        return Err(Error::Json);
-    }
-    Ok(())
-}
+#[cfg(test)]
+mod tests;

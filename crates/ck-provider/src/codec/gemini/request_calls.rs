@@ -2,7 +2,7 @@
 use super::super::{
     member, members,
     request_foreign::{following, namespace, write_name},
-    request_schema::{is_media, is_result, next_in_turn},
+    request_schema::{Answers, is_media, is_result},
 };
 use crate::codec::{
     Error, RequestView, Result,
@@ -63,50 +63,33 @@ pub(super) fn function_response(
     e.bytes(b"}")
 }
 /// Writes the tool messages or tool result parts from `first` on as `functionResponse` parts in
-/// the order of the calls of model turn `run` they answer, since Gemini before 3 pairs responses
+/// the order of the calls of the model turn they answer, since Gemini before 3 pairs responses
 /// with calls by position. The fence matched each to exactly one call by id, so the pairing stays
 /// the client's.
 pub(super) fn function_results(
     view: RequestView<'_>,
     first: usize,
-    run: Option<usize>,
+    answers: Answers<'_>,
     tools: &ClientTools,
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
     let doc = view.document;
-    let (mut written, mut message) = (0, run);
-    while let Some(m) = message {
-        // A text of the turn stands between its calls as a message without any.
-        let calls = doc.member(m, "tool_calls")?.map(|c| doc.children(c)).transpose()?;
-        for call in calls.into_iter().flatten() {
-            let mut tool = Some(first);
-            while let Some(t) = tool
-                && is_result(doc, t)?
-            {
-                if doc.equal_strings(doc.required(t, "tool_call_id")?, doc.required(call, "id")?)? {
-                    e.bytes(if written == 0 { b"{" } else { b",{" })?;
-                    function_result(view, t, call, tools, e)?;
-                    e.bytes(b"}")?;
-                    sibling_media(view, t, e)?;
-                    written += 1;
-                }
-                tool = following(doc, t)?;
-            }
-        }
-        message = match run {
-            Some(start) => next_in_turn(doc, start, m)?,
-            None => None,
-        };
-    }
-    // Every message of the group was written once.
-    let (mut total, mut tool) = (0, Some(first));
+    let (mut results, mut tool) = (Vec::new(), Some(first));
     while let Some(t) = tool
         && is_result(doc, t)?
     {
-        (total, tool) = (total + 1, following(doc, t)?);
+        let found = answers.call(doc, doc.required(t, "tool_call_id")?)?;
+        let (place, call) = found.ok_or(Error::Schema)?;
+        results.push((place, t, call));
+        tool = following(doc, t)?;
     }
-    if written != total {
-        return Err(Error::Schema);
+    // A stable sort: several results of one call keep their order.
+    results.sort_by_key(|&(place, ..)| place);
+    for (written, (_, t, call)) in results.into_iter().enumerate() {
+        e.bytes(if written == 0 { b"{" } else { b",{" })?;
+        function_result(view, t, call, tools, e)?;
+        e.bytes(b"}")?;
+        sibling_media(view, t, e)?;
     }
     Ok(())
 }

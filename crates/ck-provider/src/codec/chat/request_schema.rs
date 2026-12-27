@@ -1,8 +1,10 @@
 use super::request::require_string;
+use super::request::strings::{Entry, Strings};
 use crate::codec::{
     Error, Result,
     document::{Document, Value},
     media::Registry,
+    table::Table,
 };
 
 pub fn validate(doc: &Document, media: &Registry) -> Result<()> {
@@ -236,18 +238,21 @@ fn tool_choice(doc: &Document, choice: usize) -> Result<()> {
         return enumeration(doc, choice, &["auto", "none", "required"]);
     }
     let kind = doc.required(choice, "type")?;
-    if doc.string_is(kind, "allowed_tools")? {
+    doc.with_table(|table| {
+        let names = declarations(doc, table)?;
+        if !doc.string_is(kind, "allowed_tools")? {
+            return declared(doc, &names, choice);
+        }
         let allowed = doc.required(choice, "allowed_tools")?;
         object(doc, allowed)?;
         enumeration(doc, doc.required(allowed, "mode")?, &["auto", "required"])?;
         let list = doc.required(allowed, "tools")?;
         array(doc, list)?;
         for tool in doc.children(list)? {
-            declared(doc, tool)?;
+            declared(doc, &names, tool)?;
         }
-        return Ok(());
-    }
-    declared(doc, choice)
+        Ok(())
+    })
 }
 
 /// Refuses a member of object `node` outside `names` as unsupported.
@@ -265,37 +270,40 @@ pub fn only(doc: &Document, node: usize, names: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Checks that `choice` names one declared function or custom tool.
-fn declared(doc: &Document, choice: usize) -> Result<()> {
-    let kind = doc.required(choice, "type")?;
-    enumeration(doc, kind, &["function", "custom"])?;
-    let name = if doc.string_is(kind, "custom")? {
-        "custom"
-    } else {
-        "function"
-    };
-    let chosen = doc.required(doc.required(choice, name)?, "name")?;
-    require_string(doc, chosen)?;
-    listed(doc, kind, chosen)
-}
+/// The tool types a choice may name; a name is indexed under its type's place here.
+const NAMED: [&str; 2] = ["function", "custom"];
 
-/// Checks that a tool of type `kind` named `chosen` is declared in `tools`.
-fn listed(doc: &Document, kind: usize, chosen: usize) -> Result<()> {
-    let name = if doc.string_is(kind, "custom")? {
-        "custom"
-    } else {
-        "function"
-    };
-    let tools = doc.required(doc.root(), "tools")?;
-    array(doc, tools)?;
-    for tool in doc.children(tools)? {
-        if doc.equal_strings(kind, doc.required(tool, "type")?)?
-            && doc.equal_strings(chosen, doc.required(doc.required(tool, name)?, "name")?)?
-        {
-            return Ok(());
+/// The names of the declared function and custom tools.
+fn declarations<'t>(doc: &Document, table: &'t mut Table<Entry>) -> Result<Strings<'t>> {
+    let mut names = Strings::new(table);
+    if let Some(tools) = doc.member(doc.root(), "tools")?
+        && matches!(doc.node(tools)?.value, Value::Array)
+    {
+        for tool in doc.children(tools)? {
+            let kind = doc.required(tool, "type")?;
+            for (group, carrier) in NAMED.into_iter().enumerate() {
+                if doc.string_is(kind, carrier)? {
+                    let name = doc.required(doc.required(tool, carrier)?, "name")?;
+                    names.push(doc, name, group, tool)?;
+                }
+            }
         }
     }
-    Err(Error::Schema)
+    names.sort();
+    Ok(names)
+}
+
+/// Checks that `choice` names one declared function or custom tool.
+fn declared(doc: &Document, names: &Strings<'_>, choice: usize) -> Result<()> {
+    let kind = doc.required(choice, "type")?;
+    enumeration(doc, kind, &NAMED)?;
+    let group = usize::from(doc.string_is(kind, "custom")?);
+    let chosen = doc.required(doc.required(choice, NAMED[group])?, "name")?;
+    require_string(doc, chosen)?;
+    match names.find(doc, chosen, group, usize::MAX)?.next() {
+        Some(found) => found.map(drop),
+        None => Err(Error::Schema),
+    }
 }
 
 fn prediction(doc: &Document, prediction: usize) -> Result<()> {

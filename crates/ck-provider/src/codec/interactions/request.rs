@@ -23,7 +23,7 @@ mod calls;
 mod generation;
 mod input;
 
-use calls::tools;
+use calls::{History, check_names, tools};
 use generation::generation_config;
 use input::{Part, input, part_kind};
 
@@ -107,8 +107,9 @@ fn source(doc: &Document) -> Result<Source> {
 // Validation
 
 /// The fence: the generation operation only (a count has no Interactions endpoint and is
-/// refused by the executor; there is no native compact), string roles the pairs know, and no
-/// user turn that only unsendable attachments filled (`UserTurnDrops` of the pairs).
+/// refused by the executor; there is no native compact), string roles the pairs know, no user
+/// turn that only unsendable attachments filled (`UserTurnDrops` of the pairs), and no names
+/// repeated without end.
 pub fn validate(view: RequestView<'_>) -> Result<()> {
     if view.operation == Operation::Compact {
         return Err(Error::Unsupported);
@@ -146,6 +147,7 @@ pub fn validate(view: RequestView<'_>) -> Result<()> {
             return Err(Error::Unsupported);
         }
     }
+    check_names(doc)?;
     view.media.validate_registrations(doc, 0)?;
     Ok(())
 }
@@ -242,6 +244,7 @@ struct Ctx<'v> {
     /// `isAntigravityModel`: client tool names that collide with the agent's sandbox tools
     /// get one more `external_`, and the token limit moves to `agent_config`.
     antigravity: bool,
+    history: History<'v>,
 }
 
 fn write(
@@ -251,14 +254,27 @@ fn write(
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
     let doc = view.document;
+    doc.with_table(|table| {
+        let ctx = Ctx {
+            view,
+            doc,
+            src: source(doc)?,
+            responses: native_tools.is_some(),
+            antigravity: egress.model.go_lower().contains("antigravity"),
+            history: History::read(doc, table)?,
+        };
+        body(&ctx, egress, native_tools, e)
+    })
+}
+
+fn body(
+    ctx: &Ctx<'_>,
+    egress: &Egress<'_>,
+    native_tools: Option<&[crate::xlate::responses_tools::Descriptor<'_>]>,
+    e: &mut Encoder<'_, '_>,
+) -> Result<()> {
+    let doc = ctx.doc;
     let root = doc.root();
-    let ctx = Ctx {
-        view,
-        doc,
-        src: source(doc)?,
-        responses: native_tools.is_some(),
-        antigravity: egress.model.go_lower().contains("antigravity"),
-    };
     e.bytes(b"{\"model\":")?;
     if egress.model.trim().is_empty() {
         quoted(doc, doc.required(root, "model")?, e)?;
@@ -266,14 +282,14 @@ fn write(
         e.string(egress.model)?;
     }
     e.bytes(b",\"input\":[")?;
-    input(&ctx, e)?;
+    input(ctx, e)?;
     e.bytes(b"]")?;
-    stream(&ctx, egress, e)?;
+    stream(ctx, egress, e)?;
     if ctx.src == Source::Chat {
-        session(&ctx, e)?;
+        session(ctx, e)?;
     }
-    system_instruction(&ctx, e)?;
-    generation_config(&ctx, e)?;
+    system_instruction(ctx, e)?;
+    generation_config(ctx, e)?;
     if ctx.src == Source::Chat {
         crate::boundary::member(doc, root, "response_format", e)?;
         if let Some(modalities) = doc.member(root, "modalities")? {
@@ -290,7 +306,7 @@ fn write(
     if let Some(raw) = native_tools {
         declarations::write(raw, ctx.antigravity, e)?;
     } else {
-        tools(&ctx, e)?;
+        tools(ctx, e)?;
     }
     e.bytes(b"}")
 }

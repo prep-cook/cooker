@@ -222,3 +222,66 @@ fn translated_format_keeps_the_schema_without_openai_wrappers() {
     );
     assert_eq!(out["thinking"], json!({"type":"adaptive"}));
 }
+
+#[test]
+fn an_allow_list_keeps_only_the_client_tools_it_names() {
+    use super::super::request_tools::{client_tools, write};
+    let function = |i| json!({"type":"function","function":{"name":format!("f{i}")}});
+    let input = json!({
+        "messages": [],
+        "x_ck": {"original_protocol":"responses","tools":[{"pointer":"/tools/0","declaration":{"type":"custom","name":"patch"}}]},
+        "tools": (0..80).map(function).collect::<Vec<_>>(),
+        "tool_choice": {"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"f7"},{"type":"custom","name":"patch"}]},
+    });
+    with_document(input, |doc, owner| {
+        let tools = client_tools(&doc)?;
+        let lease = crate::codec::encode::scratch(owner, |e| {
+            e.bytes(b"{\"_\":0")?;
+            write(&doc, &tools, e)?;
+            e.bytes(b"}")
+        })?;
+        let mut bytes = Vec::new();
+        while bytes.len() < lease.len() {
+            bytes.extend_from_slice(lease.chunk(bytes.len())?);
+        }
+        let out: Value = serde_json::from_slice(&bytes).unwrap();
+        let names: Vec<_> = out["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].clone())
+            .collect();
+        assert_eq!(names, ["patch", "f7"]);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_allow_list_names_tools_by_namespace_and_kind() {
+    use super::super::request_tools::{choice, client_tools};
+    let search = json!({"type":"function","name":"search"});
+    let choose = |entry: Value| {
+        let input = json!({
+            "messages": [],
+            "x_ck": {"original_protocol":"responses","tools":[
+                {"pointer":"/tools/0","declaration":{"type":"namespace","name":"docs","tools":[search]}}]},
+            "tools": [{"type":"function","function":{"name":"search"}}],
+            "tool_choice": {"type":"allowed_tools","mode":"auto","tools":[entry]},
+        });
+        with_document(input, |doc, _| {
+            let tools = client_tools(&doc)?;
+            let (_, names) = choice(&doc, doc.required(doc.root(), "tool_choice")?, &tools)?;
+            Ok(names.into_iter().map(str::to_owned).collect::<Vec<_>>())
+        })
+    };
+    assert_eq!(choose(search.clone()).unwrap(), ["search"]);
+    let nested = json!({"type":"function","namespace":"docs","name":"search"});
+    assert_eq!(choose(nested).unwrap(), ["docs__search"]);
+    for entry in [
+        json!({"type":"custom","name":"search"}),
+        json!({"type":"function","namespace":"mail","name":"search"}),
+    ] {
+        assert!(matches!(choose(entry), Err(Error::Schema)));
+    }
+}
