@@ -226,7 +226,7 @@ async fn video_jobs_belong_to_their_caller_and_a_full_table_sends_nothing() {
         Reply::json(r#"{"status":"pending"}"#),
     ])
     .await;
-    let xai = XaiExecutor::with_client(wreq::Client::new()).with_video_capacity(1);
+    let xai = XaiExecutor::with_client(wreq::Client::new()).with_job_capacity(1);
     for (i, (who, job, create, refused, sent)) in steps.into_iter().enumerate() {
         let streams = Streams::new();
         let mut exchange = exchange(Provider::Xai, &upstream, "grok-imagine-video");
@@ -254,7 +254,7 @@ async fn video_jobs_belong_to_their_caller_and_a_full_table_sends_nothing() {
 }
 
 const LARGE_DONE: &str = r#"{"data":[{"url":"https://x/1.png"}],"usage":{"cost_in_usd_ticks":7,"input_tokens":1000000000000000000,"output_tokens":1000000000000000000,"total_tokens":2000000000000000000}}"#;
-const DEFERRED: &str = r#"{"model":"grok-imagine-image","prompt":"a cat","deferred":true,"storage_options":{"bucket":"b"},"output":{"upload_urls":["https://u/1"]}}"#;
+const DEFERRED: &str = r#"{"model":"image-alias","prompt":"a cat","deferred":true,"storage_options":{"bucket":"b"},"output":{"upload_urls":["https://u/1"]}}"#;
 
 /// A deferred xAI image create (X16) sends its controls and takes a place in the job table before
 /// anything is sent, which it shares with video jobs: a full table refuses the next create with
@@ -277,7 +277,7 @@ async fn deferred_image_creates_take_a_place_and_polls_go_to_the_jobs_credential
         codex: Default::default(),
         devices: Default::default(),
         openai: ck_provider::OpenAIExecutors {
-            xai: XaiExecutor::with_client(wreq::Client::new()).with_video_capacity(1),
+            xai: XaiExecutor::with_client(wreq::Client::new()).with_job_capacity(1),
             ..Default::default()
         },
         google: Default::default(),
@@ -319,6 +319,7 @@ async fn deferred_image_creates_take_a_place_and_polls_go_to_the_jobs_credential
                 .image_binding(&exchange.caller, "img_1")
                 .expect("the job's binding");
             assert_eq!(bound.credential, exchange.credential.id, "{case}");
+            assert_eq!(bound.model, "grok-imagine-image", "{case}");
             assert_eq!(executors.video_binding(&exchange.caller, "img_1"), None, "{case}");
         }
     }
@@ -326,6 +327,7 @@ async fn deferred_image_creates_take_a_place_and_polls_go_to_the_jobs_credential
     let captured = upstream.captured();
     let sent = sent_body(&captured[0]);
     assert_eq!(sent["deferred"], true);
+    assert_eq!(sent["model"], "grok-imagine-image");
     assert_eq!(sent["storage_options"], json!({"bucket":"b"}));
     assert_eq!(sent["output"], json!({"upload_urls":["https://u/1"]}));
     assert_eq!(

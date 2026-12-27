@@ -296,23 +296,23 @@ fn turn_error(lost: &ExecError) -> ExecError {
 /// `buildCodexResponsesWebsocketURL`. Go returns its parse, scheme and empty-host errors
 /// as plain errors before dialing.
 fn ws_url(http_url: &str) -> Result<String, ExecError> {
-    let mut parsed = crate::xai_url::parse(http_url.trim()).map_err(crate::xai_url::statusless)?;
+    let mut parsed = crate::endpoint_url::parse(http_url.trim()).map_err(crate::endpoint_url::statusless)?;
     parsed.scheme = match parsed.scheme.as_str() {
         "http" => "ws".to_owned(),
         "https" => "wss".to_owned(),
         other => {
-            return Err(crate::xai_url::statusless(format!(
+            return Err(crate::endpoint_url::statusless(format!(
                 "codex websockets executor: unsupported responses websocket URL scheme {}",
                 crate::gostr::quote(other)
             )));
         }
     };
     if parsed.host.trim().is_empty() {
-        return Err(crate::xai_url::statusless(
+        return Err(crate::endpoint_url::statusless(
             "codex websockets executor: responses websocket URL host is empty",
         ));
     }
-    Ok(crate::xai_url::string(&parsed))
+    Ok(crate::endpoint_url::string(&parsed))
 }
 
 /// `frameCodexWebsocketRequestBody`: every turn is a `response.create`.

@@ -108,7 +108,7 @@ class Paths(unittest.TestCase):
     def test_test_only_rust_skips_the_image(self):
         for path in ("crates/ck-server/tests/realtime.rs",
                      "crates/ck-provider/tests/fixtures/gemini_go.json",
-                     "crates/ck-translate/tests/reference/xai/main.go",
+                     "crates/ck-translate/tests/fixtures/pairs/gemini-openai.json",
                      "crates/ck-server/examples/x.rs", "crates/ck-config/benches/b.rs"):
             with self.subTest(path=path):
                 self.assertEqual(lanes(path), {"check", "test"})

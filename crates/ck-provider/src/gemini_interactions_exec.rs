@@ -188,8 +188,8 @@ impl GeminiInteractions<'_> {
         }
         headers.set("User-Agent", "cooker");
         revision(&mut headers, client.headers);
-        crate::xai_url::new_request(&url)?;
-        if let Some(error) = crate::xai_url::transport_refusal(&url) {
+        crate::endpoint_url::new_request(&url)?;
+        if let Some(error) = crate::endpoint_url::transport_refusal(&url) {
             return Err(error);
         }
         let http = self.0.client(credential, call.attempt().cfg);

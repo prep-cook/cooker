@@ -1,6 +1,6 @@
 //! xAI Grok (internal/runtime/executor/xai_executor*.go): the Responses API reached with
 //! an API key at `api.x.ai` or with a Grok OAuth token at the Grok CLI chat proxy, plus
-//! Responses compact, token counting and the image and video APIs.
+//! Responses compact and the media APIs.
 //!
 //! The credentials, endpoints and headers; `xai_exec` sends the requests. Request shaping
 //! lives in xai_request, response rewrites in xai_response and reasoning replay in
@@ -34,7 +34,7 @@ const CLIENT_VERSION: &str = "1.0.44";
 /// Go `url.Parse(raw)` succeeds with an `http` or `https` scheme and a host (the video
 /// content URL check of the videos handler).
 pub fn is_http_url(raw: &str) -> bool {
-    crate::xai_url::parse(raw)
+    crate::endpoint_url::parse(raw)
         .is_ok_and(|u| matches!(u.scheme.as_str(), "http" | "https") && !(u.hostname.is_empty() && u.port.is_empty()))
 }
 
@@ -45,7 +45,7 @@ pub struct XaiExecutor {
     /// The upstream Responses WebSocket sessions (xai_ws.rs).
     pub(crate) ws: Arc<crate::xai_ws::Ws>,
     /// Media and deferred jobs this process created or charged (xai_media.rs).
-    pub(crate) jobs: crate::xai_media::VideoJobs,
+    pub(crate) jobs: crate::xai_media::JobTable,
 }
 
 // --- credentials and endpoints (xai_executor_request.go) ---------------------------------
@@ -191,10 +191,9 @@ impl XaiExecutor {
         self
     }
 
-    /// The executor with a video job table that holds at most `capacity` jobs and pending creates
-    /// (the default is 4096).
-    pub fn with_video_capacity(mut self, capacity: usize) -> Self {
-        self.jobs = crate::xai_media::VideoJobs::with_clock(std::sync::Arc::new(std::time::Instant::now), capacity);
+    /// Set the shared capacity for image, video and deferred Chat jobs in tests.
+    pub fn with_job_capacity(mut self, capacity: usize) -> Self {
+        self.jobs = crate::xai_media::JobTable::with_clock(std::sync::Arc::new(std::time::Instant::now), capacity);
         self
     }
 

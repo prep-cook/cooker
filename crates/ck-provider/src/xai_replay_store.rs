@@ -43,11 +43,17 @@ impl Entries {
         }
     }
 
-    /// Drops the oldest entries: a batch past the count bound, then until the bytes fit.
+    /// Drops the oldest entries: a batch past the count bound, or down to a byte low-water mark.
     fn evict(&mut self, max_bytes: usize) {
         if self.map.len() <= MAX_ENTRIES && self.bytes <= max_bytes {
             return;
         }
+        // Leave room for subsequent charges without sorting again at the next overflow.
+        let max_bytes = if self.bytes > max_bytes {
+            max_bytes - max_bytes / 16
+        } else {
+            max_bytes
+        };
         let mut oldest: Vec<(Instant, String)> = self.map.iter().map(|(k, e)| (e.timestamp, k.clone())).collect();
         oldest.sort();
         let batch = if self.map.len() > MAX_ENTRIES { EVICT_BATCH } else { 0 };
@@ -283,6 +289,23 @@ mod tests {
             (10_000 + KEY, 10_000),
             "entries leave room for what is reserved"
         );
+    }
+
+    #[test]
+    fn byte_overflow_leaves_room_for_more_charges() {
+        let bytes = 64 + KEY;
+        let store = Store::with_limits(64, 64 * bytes);
+        for i in 0..64 {
+            assert!(store.put(&scope(&i.to_string()), vec![vec![b'x'; 64]], store.reserve()));
+        }
+        let mut held = store.reserve();
+        assert!(held.charge(1));
+        let after_overflow = store.lock().bytes;
+        assert_eq!(after_overflow, 60 * bytes);
+        assert!(held.charge(63));
+        assert_eq!(store.lock().bytes, after_overflow);
+        assert!(store.get(&scope("0")).is_none());
+        assert!(store.get(&scope("63")).is_some());
     }
 
     /// A kept turn's reservation becomes its entry in one step, so it does not count twice

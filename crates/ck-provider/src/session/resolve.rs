@@ -5,7 +5,7 @@
 use http::HeaderMap;
 
 use crate::format::Format;
-use crate::session::{self as identity, Meta};
+use crate::session as identity;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Session {
@@ -31,17 +31,14 @@ pub struct Session {
 /// Resolves the session of a request in `format` from its client headers and body.
 /// `caller` is the matched client key; it scopes the derived identity.
 pub fn resolve(format: Format, headers: &HeaderMap, body: &[u8], execution: Option<&str>, caller: &str) -> Session {
-    let scope = identity::caller_scope(caller);
     let request = identity::Body::new(body);
-    let derived = identity::derived_from(format, headers, &request, execution, &scope);
-    let meta = Meta {
-        execution_session: execution,
-        derived: derived.as_deref(),
-    };
-    let (mut primary, mut parent, fork, mut source) = identity::explicit_session(headers, &request, &meta);
+    let (mut primary, mut parent, fork, mut source) = identity::explicit_session(headers, &request, execution);
     let explicit = !primary.is_empty();
+    let mut derived = None;
     if !explicit {
-        (primary, parent) = identity::fallback_session_ids(body, &meta);
+        let scope = identity::caller_scope(caller);
+        derived = identity::derive_unnamed(format, headers, &request, &scope);
+        (primary, parent) = identity::fallback_session_ids(body, derived.as_deref());
         source = match primary.as_str() {
             "" => "",
             id if id.starts_with("derived:") => "derived",
@@ -88,13 +85,37 @@ mod tests {
                 let b = |k: &str| go.get(k).and_then(Value::as_bool).unwrap_or_default();
                 assert_eq!(info.session_id, s("session_id"), "{name} session");
                 assert_eq!(info.parent_session_id, s("parent_session_id"), "{name} parent");
-                assert_eq!(info.agent_name, s("agent_name"), "{name} agent");
-                assert_eq!(info.client_type, s("client_type"), "{name} client");
                 assert_eq!(info.is_fork, b("is_fork"), "{name} fork");
-                assert_eq!(info.is_subagent, b("is_subagent"), "{name} subagent");
             }
             (rust, go) => panic!("{name}: rust {rust:?}, go {go:?}"),
         }
+    }
+
+    #[test]
+    fn explicit_aliases_and_standalone_forks_suppress_derivation() {
+        let mut headers = super::HeaderMap::new();
+        for (fields, id) in [
+            (r#""actionID":"a""#, "task:a"),
+            (r#""metadata":{"action_id":"a"}"#, "task:a"),
+            (r#""metadata":{"child_session_id":"s"}"#, "session:s"),
+            (r#""extra_body":{"sessionId":"s"}"#, "session:s"),
+        ] {
+            let body = format!(r#"{{{fields},"messages":[{{"role":"user","content":"hi"}}]}}"#);
+            let session = super::resolve(Format::OpenAI, &headers, body.as_bytes(), None, "caller");
+            assert_eq!(session.id.as_deref(), Some(id));
+            assert!(session.explicit && session.derived.is_none());
+        }
+        let body = br#"{"messages":[{"role":"user","content":"hi"}]}"#;
+        headers.insert("Thread_id", HeaderValue::from_static("t"));
+        let session = super::resolve(Format::OpenAI, &headers, body, None, "caller");
+        assert_eq!(session.id.as_deref(), Some("codex:t"));
+        assert!(session.explicit && session.derived.is_none());
+
+        headers.clear();
+        let body = br#"{"forked_from_thread_id":"t","messages":[{"role":"user","content":"hi"}]}"#;
+        let session = super::resolve(Format::OpenAI, &headers, body, None, "caller");
+        assert!(session.id.unwrap().starts_with("msg:"));
+        assert!(!session.explicit && session.derived.is_none());
     }
 
     /// Goldens from Go `session.ExtractSessionInfo`, `session.Enrich` and
@@ -122,9 +143,7 @@ mod tests {
                 case["derived"].as_str().unwrap(),
                 "{name} derived"
             );
-            // Enrich's canonical and parent metadata: the explicit (or execution) session.
-            let explicit = execution.is_some() || identity::has_explicit_session(&headers, payload);
-            let canonical = info.as_ref().filter(|_| explicit);
+            let canonical = info.as_ref();
             assert_eq!(
                 canonical.map_or("", |i| i.session_id.as_str()),
                 case["canonical"].as_str().unwrap(),
@@ -160,6 +179,7 @@ mod tests {
                 execution,
                 case["client_key"].as_str().unwrap(),
             );
+            assert_eq!(resolved.derived, derived, "{name} resolved derived");
             assert_eq!(
                 resolved.id.as_deref().unwrap_or_default(),
                 case["session_id"].as_str().unwrap(),

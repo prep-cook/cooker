@@ -131,19 +131,25 @@ async fn claude_reasoning_is_replayed_within_its_execution_session() {
     );
 }
 
-/// An explicit thinking switch-off reaches Codex: Anthropic's `disabled` and Gemini's zero
-/// budget are `effort:"none"`, not the backend default.
+/// Thinking off reaches the upstream explicitly unless the client also supplies an effort.
 #[tokio::test]
 async fn explicit_thinking_off_reaches_codex() {
     let anthropic = br#"{"model":"client-model","max_tokens":64,"stream":true,"thinking":{"type":"disabled"},"messages":[{"role":"user","content":"hi"}]}"#;
+    let between_tools = br#"{"model":"client-model","max_tokens":64,"stream":true,"thinking":{"type":"between_tools"},"messages":[{"role":"user","content":"hi"}]}"#;
+    let explicit_effort = br#"{"model":"client-model","max_tokens":64,"stream":true,"thinking":{"type":"between_tools"},"output_config":{"effort":"low"},"messages":[{"role":"user","content":"hi"}]}"#;
     let gemini = br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":0}}}"#;
-    for (protocol, body) in [("anthropic", &anthropic[..]), ("gemini", &gemini[..])] {
+    for (protocol, body, effort) in [
+        ("anthropic", &anthropic[..], "none"),
+        ("anthropic", &between_tools[..], "none"),
+        ("anthropic", &explicit_effort[..], "low"),
+        ("gemini", &gemini[..], "none"),
+    ] {
         let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
         let (streams, exchange) = (Streams::new(), exchange(&upstream));
         let (started, id, _request) = run(&streams, &exchange, protocol, Operation::Generate, body, 9).await;
         finish(&streams, started.unwrap(), id).await.0.unwrap();
         let sent = json_body(&upstream.captured()[0]);
-        assert_eq!(sent["reasoning"]["effort"], "none", "{protocol}: {sent}");
+        assert_eq!(sent["reasoning"]["effort"], effort, "{protocol}: {sent}");
     }
 }
 

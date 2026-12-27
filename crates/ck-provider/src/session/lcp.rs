@@ -68,9 +68,7 @@ pub struct Turn {
     pub parts: Vec<Part>,
 }
 
-/// Go `FastTurnFingerprint`.
-pub fn fingerprint(turn: &Turn) -> Fingerprint {
-    let turn = normalize_turn(turn);
+fn fingerprint(turn: &Turn) -> Fingerprint {
     let mut hash = Sha256::new();
     field(&mut hash, TURN_VERSION.as_bytes());
     field(&mut hash, turn.role.as_bytes());
@@ -267,7 +265,7 @@ fn sparse_sample(value: &[u8], limit: usize) -> Vec<u8> {
 
 /// Go `PrepareExt`: what a request contributes to matching (old `Prepared::new`, a free
 /// function now that [`Prepared`] belongs to ck-data-control).
-pub fn prepare(turns: &[Turn]) -> Prepared {
+fn prepare(turns: &[Turn]) -> Prepared {
     let kept = turns.len().min(MAX_TURNS);
     let fingerprints: Vec<Fingerprint> = turns[..kept].iter().map(fingerprint).collect();
     // A turn past the cap still counts in the tail window or as a system turn.

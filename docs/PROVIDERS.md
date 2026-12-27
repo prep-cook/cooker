@@ -34,7 +34,7 @@ api-keys:
 
 `disabled: true` on an entry of any provider switches it off: its keys serve no new request, and a model that only they served leaves the model list. Requests already running finish.
 
-The Interactions client route (`/v1beta/interactions`) is not available yet and answers 501, so `interactions: true` on a `vertex` key, and `"interactions"` or `"native_interactions"` in a Vertex service-account file, have no effect.
+The Interactions client route (`/v1beta/interactions`) returns 501.
 
 A `codex` or `xai` entry needs a `base-url`; without one its keys are not used. A `meta` key defaults to `https://api.meta.ai/v1`.
 
@@ -74,7 +74,6 @@ An entry holds what its keys share. For a field marked "both", a key in `keys` c
 | `fingerprint-profile` | `claude` key | `claude-code-cli` uses the Claude Code CLI request profile. |
 | `rebuild-mid-system-message` | `claude` key | `true` rewrites system messages in the middle of a conversation. |
 | `native-tool-search` | `claude` key | `true` declares that the upstream supports Anthropic tool search. |
-| `interactions` | `vertex` key | Has no effect while the Interactions client route answers 501. |
 
 A `models` entry has these fields.
 

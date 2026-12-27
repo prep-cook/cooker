@@ -66,7 +66,6 @@ fn urls_follow_go_resolution() {
 
 #[test]
 fn pure_functions_match_go_vectors() {
-    // vectors.json: inputs run through the Go functions by zz_rsfix_vectors_test.go.
     let path = format!("{}/tests/device_fixtures/kimi/vectors.json", env!("CARGO_MANIFEST_DIR"));
     let vectors: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     assert!(vectors.len() >= 30);

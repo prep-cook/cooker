@@ -38,10 +38,7 @@ mod extract;
 pub use extract::extract_session_info;
 mod explicit;
 use explicit::*;
-pub use explicit::{
-    Meta, cpa_session_id, explicit_session_ids, extract_session_id, has_explicit_session, is_subagent_session,
-    session_ids,
-};
+pub use explicit::{Meta, cpa_session_id, extract_session_id, is_subagent_session, session_ids};
 mod transcript;
 use transcript::*;
 mod hash;
@@ -53,10 +50,7 @@ pub use hash::{derive_id, derived_id};
 pub struct SessionInfo {
     pub session_id: String,
     pub parent_session_id: String,
-    pub agent_name: String,
-    pub client_type: &'static str,
     pub is_fork: bool,
-    pub is_subagent: bool,
     /// Where the session came from, for the usage record (not in Go): `header` (a
     /// client session header), `metadata` (a session in Claude `metadata.user_id`),
     /// `user_id` (a plain `metadata.user_id`, which names a user rather than one

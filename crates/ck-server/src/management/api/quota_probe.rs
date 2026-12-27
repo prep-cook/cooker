@@ -86,7 +86,7 @@ fn probe_request(auth: &Credential, probe: &Map<String, Value>) -> Option<Result
         && method
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
-    let parsed = ck_provider::xai_url::parse(&url).ok().filter(|_| valid_method)?;
+    let parsed = ck_provider::endpoint_url::parse(&url).ok().filter(|_| valid_method)?;
     let Ok(wire_method) = axum::http::Method::from_bytes(method.as_bytes()) else {
         return None;
     };

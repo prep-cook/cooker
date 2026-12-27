@@ -264,7 +264,13 @@ pub(super) fn normalize_input_namespace_tool_calls(mut body: Vec<u8>, fold: bool
 /// in the payload use xAI's `url` field instead of OpenAI's `image_url`. Go re-encodes
 /// the whole document when it changes anything.
 pub(super) fn normalize_image_refs(body: Vec<u8>) -> Vec<u8> {
-    if !gj::valid(&body) {
+    // Escaped keys can name an image even when none of the literal markers appear.
+    let markers: &[&[u8]] = &[br#""image""#, br#""images""#, br#""reference_images""#, br#"\u"#];
+    if !markers
+        .iter()
+        .any(|marker| memchr::memmem::find(&body, marker).is_some())
+        || !gj::valid(&body)
+    {
         return body;
     }
     let Some(mut value) = GoValue::parse(&body) else {
@@ -332,4 +338,14 @@ fn image_ref(value: &mut GoValue) -> bool {
     r.insert("url".into(), GoValue::String(url));
     r.remove("image_url");
     true
+}
+
+#[cfg(test)]
+#[test]
+fn image_normalization_keeps_text_and_finds_escaped_keys() {
+    let text = br#"{ "input": [{"text": "hello"}] }"#;
+    assert_eq!(normalize_image_refs(text.to_vec()), text);
+    let escaped = br#"{"input":[{"\u0069mage":{"image_url":" https://example.test/a "}}]}"#;
+    let normalized = normalize_image_refs(escaped.to_vec());
+    assert_eq!(normalized, br#"{"input":[{"image":{"url":"https://example.test/a"}}]}"#);
 }

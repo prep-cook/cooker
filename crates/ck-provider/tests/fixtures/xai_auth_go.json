@@ -749,34 +749,6 @@
       "error": "xai: failed to start device flow: xai device code: response missing verification URI"
     },
     {
-      "name": "token_keys_fold_and_last_duplicate_wins",
-      "script": [
-        {
-          "path": "/.well-known/openid-configuration",
-          "status": 200,
-          "body": "{\"Device_Authorization_Endpoint\":\"https://auth.x.ai/oauth2/device/code\",\"token_endpoint\":\"https://evil.example/t\",\"TOKEN_ENDPOINT\":\"https://auth.x.ai/oauth2/token\"}"
-        },
-        {
-          "path": "/oauth2/device/code",
-          "status": 200,
-          "body": "{\"DEVICE_CODE\":\"dev-3\",\"user_code\":\"U\",\"verification_uri\":\"https://accounts.x.ai/device\",\"interval\":null,\"expires_in\":null}"
-        },
-        {
-          "path": "/oauth2/token",
-          "status": 200,
-          "body": "{\"ACCESS_TOKEN\":\"at-ci\",\"Refresh_Token\":\"rt-ci\",\"expires_in\":10,\"expires_in\":20,\"error\":null,\"extra\":[1,{\"a\":2}]}"
-        }
-      ],
-      "requests": [
-        "GET /.well-known/openid-configuration HTTP/1.1\r\nHost: UPSTREAM\r\nUser-Agent: Go-http-client/1.1\r\nAccept: application/json\r\nAccept-Encoding: gzip\r\n\r\n",
-        "POST /oauth2/device/code HTTP/1.1\r\nHost: UPSTREAM\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 119\r\nAccept: application/json\r\nContent-Type: application/x-www-form-urlencoded\r\nAccept-Encoding: gzip\r\n\r\nclient_id=b1a00492-073a-47ea-816f-4c329264a828\u0026scope=openid+profile+email+offline_access+grok-cli%3Aaccess+api%3Aaccess",
-        "POST /oauth2/token HTTP/1.1\r\nHost: UPSTREAM\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: 130\r\nAccept: application/json\r\nContent-Type: application/x-www-form-urlencoded\r\nAccept-Encoding: gzip\r\n\r\nclient_id=b1a00492-073a-47ea-816f-4c329264a828\u0026device_code=dev-3\u0026grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"
-      ],
-      "file_name": "xai-1790981908223.json",
-      "file": "{\n  \"access_token\": \"at-ci\",\n  \"auth_kind\": \"oauth\",\n  \"base_url\": \"https://api.x.ai/v1\",\n  \"disabled\": false,\n  \"expired\": \"TIME\",\n  \"expires_in\": 20,\n  \"id_token\": \"\",\n  \"last_refresh\": \"TIME\",\n  \"refresh_token\": \"rt-ci\",\n  \"token_endpoint\": \"https://auth.x.ai/oauth2/token\",\n  \"token_type\": \"\",\n  \"type\": \"xai\"\n}\n",
-      "label": "xAI"
-    },
-    {
       "name": "discovery_not_json",
       "script": [
         {

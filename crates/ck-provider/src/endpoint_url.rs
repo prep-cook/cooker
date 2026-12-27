@@ -1,7 +1,6 @@
-//! The part of Go's `net/url.Parse` that xAI endpoint validation depends on: the same
-//! accept/reject decisions, the same `Hostname()` and the same error text. Rust's `url`
-//! crate follows WHATWG and disagrees with Go on inputs such as `https://%61uth.x.ai`,
-//! `https://auth.x.ai\@evil.com`, embedded tabs, `https:auth.x.ai` and port 99999.
+//! Shared endpoint parsing for HTTP, WebSocket and authentication callers.
+//! Keep authority checks and refusal messages consistent even when the transport's URL
+//! parser would accept the input differently.
 
 use crate::gostr::quote;
 
@@ -580,5 +579,5 @@ pub fn same_authority(raw: &str) -> bool {
 }
 
 #[cfg(test)]
-#[path = "xai_url_tests.rs"]
+#[path = "endpoint_url_tests.rs"]
 mod tests;

@@ -197,7 +197,18 @@ fn suffix_and_conversion_edges() {
 #[test]
 fn thinking_off_on_claude_models_that_refuse_disabled() {
     let apply = |model: &str, body: &str| -> Value {
-        let out = apply_thinking(body.as_bytes(), model, "claude", "claude", "claude").unwrap();
+        let out = run(
+            body.as_bytes().to_vec(),
+            Some(b""),
+            model,
+            "claude",
+            "claude",
+            "claude",
+            None,
+            SummaryConfig::default(),
+            false,
+        )
+        .unwrap();
         serde_json::from_slice(&out).unwrap()
     };
     let msgs = r#""messages":[{"role":"user","content":"hi"}]"#;
@@ -282,6 +293,11 @@ fn thinking_off_on_claude_models_that_refuse_disabled() {
             );
         }
     }
+}
+
+#[test]
+fn thinking_off_falls_back_to_low_regardless_of_catalog_order() {
+    let msgs = r#""messages":[{"role":"user","content":"hi"}]"#;
     // Configured levels in any order, or with `auto`, still fall back to `low`.
     for levels in [["high", "medium", "low"], ["auto", "high", "low"]] {
         let info = ModelCaps {
@@ -295,14 +311,16 @@ fn thinking_off_on_claude_models_that_refuse_disabled() {
             ..Default::default()
         };
         let body = format!(r#"{{"model":"claude-opus-5-5",{msgs},"thinking":{{"type":"disabled"}}}}"#);
-        let out = apply_thinking_with_model_info(
-            body.as_bytes(),
-            b"",
+        let out = run(
+            body.as_bytes().to_vec(),
+            Some(b""),
             "claude-opus-5-5",
             "claude",
             "claude",
             "claude",
-            Some(&info),
+            Some(Some(&info)),
+            extract_summary_config(body.as_bytes(), "claude"),
+            false,
         )
         .unwrap();
         let out: Value = serde_json::from_slice(&out).unwrap();
@@ -312,6 +330,26 @@ fn thinking_off_on_claude_models_that_refuse_disabled() {
             "{levels:?}: {out}"
         );
     }
+}
+
+#[test]
+fn adaptive_only_claude_models_map_budgets_to_effort() {
+    let apply = |model: &str, body: &str| -> Value {
+        let out = run(
+            body.as_bytes().to_vec(),
+            Some(b""),
+            model,
+            "claude",
+            "claude",
+            "claude",
+            None,
+            extract_summary_config(body.as_bytes(), "claude"),
+            false,
+        )
+        .unwrap();
+        serde_json::from_slice(&out).unwrap()
+    };
+    let msgs = r#""messages":[{"role":"user","content":"hi"}]"#;
     // Adaptive-only models map budgets to the nearest effort and keep auto plain
     // adaptive; Opus 4.6 still takes a budget.
     for model in [
@@ -371,7 +409,18 @@ fn later_models_snap_levels_they_lack() {
         for (requested, expected) in [("minimal", "low"), ("none", "low"), ("xhigh", "xhigh"), ("max", "max")] {
             let suffixed = format!("{model}({requested})");
             let body = format!(r#"{{"model":"{model}"}}"#);
-            let out = apply_thinking(body.as_bytes(), &suffixed, to, to, to).unwrap();
+            let out = run(
+                body.as_bytes().to_vec(),
+                Some(b""),
+                &suffixed,
+                to,
+                to,
+                to,
+                None,
+                extract_summary_config(body.as_bytes(), to),
+                false,
+            )
+            .unwrap();
             let out: Value = serde_json::from_slice(&out).unwrap();
             assert_eq!(
                 out.pointer(path).and_then(Value::as_str),

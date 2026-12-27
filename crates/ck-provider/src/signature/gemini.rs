@@ -1,10 +1,9 @@
 //! Gemini `thoughtSignature` validation (gemini_validation.go).
 
 use super::claude::is_valid_claude_cais_signature;
-use super::gemini_sanitize::{has_normalized_part_signature, part_thought_signature};
 use super::wire::{self, BYTES, FIXED32, FIXED64, RAW_STD, STD, VARINT};
 use super::{Error, err};
-use crate::gostr::{GoStr, lower_bytes, trim_space};
+use crate::gostr::{lower_bytes, trim_space};
 use crate::json::{self, Res};
 
 pub const MAX_GEMINI_THOUGHT_SIGNATURE_LEN: usize = 32 * 1024 * 1024;
@@ -12,63 +11,14 @@ pub const MAX_GEMINI_THOUGHT_SIGNATURE_LEN: usize = 32 * 1024 * 1024;
 pub const GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR: &str = "skip_thought_signature_validator";
 pub const GEMINI_CONTEXT_ENGINEERING_BYPASS: &str = "context_engineering_is_the_way_to_go";
 
-/// `GeminiThoughtSignatureValidationOptions`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct GeminiValidation {
-    pub allow_bypass_sentinel: bool,
-    pub require_known_envelope: bool,
-    pub require_observed_marker: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GeminiEnvelope {
-    Unknown,
-    ProtobufField2,
-    AsciiUuid,
-}
-
-impl GeminiEnvelope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unknown => "unknown",
-            Self::ProtobufField2 => "protobuf_field_2",
-            Self::AsciiUuid => "ascii_uuid",
-        }
-    }
-}
-
-/// `GeminiThoughtSignatureInfo`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GeminiSignatureInfo {
-    pub is_bypass_sentinel: bool,
-    pub bypass_sentinel: String,
-    pub decoded_len: usize,
-    pub first_byte: u8,
-    pub has_observed_marker: bool,
-    pub known_envelope: bool,
-    /// `None` for the bypass sentinel, which is not decoded.
-    pub envelope: Option<GeminiEnvelope>,
-    pub record_count: usize,
-    pub opaque_payload_len: usize,
-}
-
 /// `IsGeminiThoughtSignatureBypass`.
 pub fn is_gemini_bypass(raw: impl AsRef<[u8]>) -> bool {
     let raw = trim_space(raw.as_ref());
     raw == GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.as_bytes() || raw == GEMINI_CONTEXT_ENGINEERING_BYPASS.as_bytes()
 }
 
-/// `IsValidGeminiThoughtSignature`.
-pub fn is_valid_gemini_thought_signature(raw: impl AsRef<[u8]>, opt: GeminiValidation) -> bool {
-    inspect_gemini_thought_signature(raw, opt).is_ok()
-}
-
-/// `InspectGeminiThoughtSignature`.
-pub fn inspect_gemini_thought_signature(
-    raw: impl AsRef<[u8]>,
-    opt: GeminiValidation,
-) -> Result<GeminiSignatureInfo, Error> {
-    let sig = trim_space(raw.as_ref());
+pub(super) fn validate_gemini_signature(raw: &[u8]) -> Result<(), Error> {
+    let sig = trim_space(raw);
     if sig.is_empty() {
         return err("empty Gemini thought signature");
     }
@@ -76,48 +26,16 @@ pub fn inspect_gemini_thought_signature(
         return err("invalid Gemini thought signature: detected Claude CAIS signature");
     }
     if is_gemini_bypass(sig) {
-        if !opt.allow_bypass_sentinel {
-            return err("Gemini thought signature bypass sentinel is not allowed");
-        }
-        return Ok(GeminiSignatureInfo {
-            is_bypass_sentinel: true,
-            bypass_sentinel: super::ascii(sig),
-            ..Default::default()
-        });
+        return err("Gemini thought signature bypass sentinel is not allowed");
     }
     let decoded = decode(sig)?;
     if decoded.is_empty() {
         return err("invalid Gemini thought signature: empty decoded payload");
     }
-    let (envelope, known) = classify_envelope(&decoded);
-    let (record_count, opaque_len) = if envelope == GeminiEnvelope::ProtobufField2 {
-        field2_envelope(&decoded).map_or((0, 0), |len| (1, len))
-    } else {
-        (0, 0)
-    };
-    let info = GeminiSignatureInfo {
-        decoded_len: decoded.len(),
-        first_byte: decoded[0],
-        has_observed_marker: decoded[0] == 0x12,
-        known_envelope: known,
-        envelope: Some(envelope),
-        record_count,
-        opaque_payload_len: opaque_len,
-        ..Default::default()
-    };
-    if opt.require_known_envelope && !info.known_envelope {
-        return err(format!(
-            "invalid Gemini thought signature: unknown envelope {}",
-            crate::gostr::quote(envelope.as_str())
-        ));
+    if !has_known_envelope(&decoded) {
+        return err("invalid Gemini thought signature: unknown envelope");
     }
-    if opt.require_observed_marker && !info.has_observed_marker {
-        return err(format!(
-            "invalid Gemini thought signature: expected observed marker 0x12, got 0x{:02x}",
-            info.first_byte
-        ));
-    }
-    Ok(info)
+    Ok(())
 }
 
 fn decode(sig: &[u8]) -> Result<Vec<u8>, Error> {
@@ -143,61 +61,6 @@ pub(crate) fn contents(body: &[u8]) -> (Res<'_>, &'static str) {
         return (contents, "contents");
     }
     (json::get(body, "request.contents"), "request.contents")
-}
-
-/// `ValidateGeminiThoughtSignatures`.
-pub fn validate_gemini_thought_signatures(body: &[u8], opt: GeminiValidation) -> Result<(), Error> {
-    let (contents, path) = contents(body);
-    if !contents.is_array() {
-        return Ok(());
-    }
-    for (i, content) in contents.array().iter().enumerate() {
-        let parts = content.get("parts");
-        if !parts.is_array() {
-            continue;
-        }
-        let model_turn = String::from_utf8_lossy(trim_space(&content.get("role").bytes())).go_eq_fold("model");
-        let mut first_call_seen = false;
-        for (j, part) in parts.array().iter().enumerate() {
-            let has_call = part.get("functionCall").exists();
-            let first_call = model_turn && has_call && !first_call_seen;
-            if model_turn && has_call {
-                first_call_seen = true;
-            }
-            let (raw, has_sig) = part_thought_signature(part);
-            if !has_call && !has_sig {
-                continue;
-            }
-            let part_path = format!("{path}[{i}].parts[{j}]");
-            let raw = trim_space(&raw);
-            if part.get("functionResponse").exists() && has_sig {
-                return err(format!("{part_path}: functionResponse must not carry thoughtSignature"));
-            }
-            if raw.is_empty() {
-                if first_call {
-                    return err(format!("{part_path}: missing thoughtSignature on first functionCall"));
-                }
-                if has_sig {
-                    return err(format!("{part_path}: empty thoughtSignature"));
-                }
-                continue;
-            }
-            if is_gemini_bypass(raw) && !first_call {
-                return err(format!(
-                    "{part_path}: Gemini bypass sentinel is allowed only on the first model functionCall"
-                ));
-            }
-            if !has_normalized_part_signature(part, raw) {
-                return err(format!(
-                    "{part_path}: thoughtSignature must use one canonical top-level field"
-                ));
-            }
-            if let Err(e) = inspect_gemini_thought_signature(raw, opt) {
-                return err(format!("{part_path}: {e}"));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// `ValidateGeminiFunctionCallPairing`: every functionCall group is answered by the
@@ -327,23 +190,9 @@ pub fn validate_gemini_function_call_pairing(body: &[u8]) -> Result<(), Error> {
     result
 }
 
-fn classify_envelope(decoded: &[u8]) -> (GeminiEnvelope, bool) {
-    if decoded.is_empty() {
-        return (GeminiEnvelope::Unknown, false);
-    }
-    if is_ascii_uuid(decoded) {
-        return (GeminiEnvelope::AsciiUuid, false);
-    }
-    if field2_envelope(decoded).is_some_and(|len| len > 0) {
-        return (GeminiEnvelope::ProtobufField2, true);
-    }
-    (GeminiEnvelope::Unknown, false)
-}
-
-/// `inspectGeminiField2Envelope`: the opaque payload length of `{2: {1: payload}}`.
-fn field2_envelope(decoded: &[u8]) -> Option<usize> {
-    let value = field2_field1_value(decoded)?;
-    (opaque_payload(value) || is_ascii_uuid(value) || tool_invocation_payload(value)).then_some(value.len())
+fn has_known_envelope(decoded: &[u8]) -> bool {
+    field2_field1_value(decoded)
+        .is_some_and(|value| opaque_payload(value) || is_ascii_uuid(value) || tool_invocation_payload(value))
 }
 
 fn field2_field1_value(decoded: &[u8]) -> Option<&[u8]> {

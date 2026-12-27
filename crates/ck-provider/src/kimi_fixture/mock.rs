@@ -180,7 +180,7 @@ impl Mock {
     }
 }
 
-/// The `buildinfo.Version` the Go generator pinned when recording (go/zz_rsfix_*_test.go).
+/// The build version expected by the recorded headers.
 const RECORDED_VERSION: &str = "0.1.0";
 
 /// Go sends its build version in `User-Agent: CLIProxyAPI/<version>` and `X-Msh-Version`;

@@ -56,8 +56,8 @@ fn ends_in_version(base: &str) -> bool {
 /// its transport refuses (no host, or a scheme other than http and https) passes here;
 /// the caller refuses it before the exchange too.
 pub(crate) fn check_url(url: &str) -> Result<(), ExecError> {
-    crate::xai_url::new_request(url)?;
-    if crate::xai_url::transport_refusal(url).is_some() {
+    crate::endpoint_url::new_request(url)?;
+    if crate::endpoint_url::transport_refusal(url).is_some() {
         return Ok(());
     }
     // The shared client's own URL check (`proxy::send`), before the token exchange too.

@@ -326,7 +326,7 @@ fn gw(v: Value) -> DiscoveredService {
     d
 }
 
-/// The four gateways Go's generator feeds its fake browser (cmd_fixture_test.go).
+/// Gateways matching the discovery fixture.
 fn gateways() -> Vec<DiscoveredService> {
     vec![
         gw(serde_json::json!({

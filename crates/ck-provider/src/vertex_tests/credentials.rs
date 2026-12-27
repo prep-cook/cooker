@@ -178,3 +178,16 @@ fn an_import_that_would_print_a_secret_is_refused() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn vertex_keys_do_not_synthesize_an_interactions_attribute() {
+    let cfg = ck_config::Config::parse(
+        "api-keys:\n  vertex:\n    - base-url: https://vertex.example.test\n      keys:\n        - api-key: fixture\n          interactions: true\n",
+    ).unwrap();
+    let credentials = crate::credentials::from_config(&cfg);
+    let [vertex] = credentials.as_slice() else {
+        panic!("expected one Vertex key");
+    };
+    assert_eq!(vertex.provider, "vertex");
+    assert!(!vertex.attributes.contains_key("interactions"));
+}

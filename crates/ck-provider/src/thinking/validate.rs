@@ -30,7 +30,6 @@ pub fn validate_config(
                 code: Some(ErrorCode::ThinkingNotSupported),
                 message: "thinking not supported for this model".into(),
                 model: model.into(),
-                body: None,
             });
         }
         return Ok(config);

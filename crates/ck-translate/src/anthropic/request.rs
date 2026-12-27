@@ -250,13 +250,13 @@ fn controls(doc: &mut Document, root: usize, x: usize) -> Result<(usize, usize)>
             doc.append(native, node)?;
         }
     }
+    let mut between_tools = false;
     if let Some(thinking) = doc.remove(root, "thinking")? {
         let kind = doc.member(thinking, "type")?;
         if let Some(kind) = kind
             && doc.string_is(kind, "between_tools")?
         {
-            // No other protocol has this mode: as an Anthropic-only control it reaches
-            // Anthropic unchanged, and every other destination's fence refuses it.
+            between_tools = true;
             doc.append(native, thinking)?;
         } else {
             let normalized = doc.set(x, "thinking", Value::Object)?;
@@ -296,6 +296,11 @@ fn controls(doc: &mut Document, root: usize, x: usize) -> Result<(usize, usize)>
         if doc.node(output)?.first.is_some() {
             doc.append(native, output)?;
         }
+    }
+    if between_tools && doc.member(x, "thinking")?.is_none() {
+        // Keep the native mode intact and give other destinations an off switch.
+        let normalized = doc.set(x, "thinking", Value::Object)?;
+        doc.set(normalized, "enabled", Value::Bool(false))?;
     }
     Ok((provider, native))
 }

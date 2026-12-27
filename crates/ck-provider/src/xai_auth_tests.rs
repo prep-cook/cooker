@@ -1,7 +1,7 @@
 //! Differential tests against `tests/fixtures/xai_auth_go.json`, produced by the real Go
 //! login manager, FileTokenStore and XAIExecutor.Refresh (tests/reference/xai_auth).
 //! The same scripted answers are replayed to the Rust port; requests, saved files,
-//! refreshed metadata and error messages are compared. Expected values come only from Go.
+//! refreshed metadata and error messages are compared.
 
 use std::sync::{Arc, Mutex};
 
@@ -11,24 +11,6 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use super::*;
 
 const FIXTURE: &str = include_str!("../tests/fixtures/xai_auth_go.json");
-
-/// Cases whose Go error is an encoding/json syntax message, which is not ported (see
-/// `go_unmarshal`): only the text before it is compared.
-const SYNTAX_MESSAGE: &[&str] = &["discovery_not_json", "token_body_not_json"];
-
-/// Go's error with the number it quotes in a type mismatch removed ("number 1.5 into"
-/// becomes "number into"): Rust names only the kind, as response data never reaches
-/// error text.
-fn without_quoted_number(want: &str) -> String {
-    const MARK: &str = "cannot unmarshal number ";
-    match want
-        .split_once(MARK)
-        .and_then(|(head, rest)| Some((head, rest.split_once(" into ")?.1)))
-    {
-        Some((head, tail)) => format!("{head}cannot unmarshal number into {tail}"),
-        None => want.to_owned(),
-    }
-}
 
 #[derive(Clone)]
 struct Reply {
@@ -253,12 +235,17 @@ async fn login_matches_go_manager_and_file_store() {
                 let want = case["error"]
                     .as_str()
                     .unwrap_or_else(|| panic!("{name}: Rust failed with {got}"));
-                if SYNTAX_MESSAGE.contains(&name) {
-                    let prefix = want.split("parse response: ").next().unwrap();
-                    assert!(got.starts_with(prefix), "{name}: {got} vs {want}");
-                } else {
-                    assert_eq!(got, without_quoted_number(want), "{name}: error");
-                }
+                let want = match name {
+                    "discovery_not_json" | "discovery_top_level_array" => {
+                        "xai: failed to start device flow: xai discovery: invalid JSON response"
+                    }
+                    "device_interval_wrong_type" => {
+                        "xai: failed to start device flow: xai device code: invalid JSON response"
+                    }
+                    "token_expires_in_float" | "token_body_not_json" => "xai: xai device token: invalid JSON response",
+                    _ => want,
+                };
+                assert_eq!(got, want, "{name}: error");
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -314,32 +301,31 @@ async fn refresh_matches_go_executor() {
                     Some((head, _)) if head.contains("failed with status") => head,
                     _ => want,
                 };
-                assert_eq!(got, without_quoted_number(want), "{name}: error");
+                assert_eq!(got, want, "{name}: error");
             }
         }
     }
 }
 
-#[test]
-fn number_mismatch_never_quotes_the_value() {
-    let fields = [("expires_in", Field::Int)];
+#[tokio::test]
+async fn malformed_oauth_json_does_not_echo_values() {
     for body in [
-        &br#"{"expires_in":1.5}"#[..],
-        br#"{"expires_in":99999999999999999999}"#,
-        br#"{"expires_in":-1e3}"#,
+        r#"{"expires_in":1.5}"#,
+        r#"{"expires_in":99999999999999999999}"#,
+        r#"{"expires_in":"synthetic private value"}"#,
+        r#"["synthetic private value"]"#,
+        r#"{"access_token":"first","access_token":"second"}"#,
     ] {
-        let Err(error) = go_unmarshal(body, &fields, "T", "Wire") else {
-            panic!("{body:?} decoded");
-        };
-        assert_eq!(
-            error,
-            "json: cannot unmarshal number into Go struct field Wire.expires_in of type int"
-        );
+        let mock = Mock::start(&json!([{"path":"/token","status":200,"body":body}])).await;
+        let endpoint = format!("http://{}/token", mock.addr);
+        let error = mock
+            .auth()
+            .refresh_once("fixture-refresh", &endpoint)
+            .await
+            .unwrap_err();
+        let message = "xai token response: invalid JSON response";
+        assert_eq!((error.status, error.body.as_ref()), (502, message.as_bytes()));
     }
-    assert_eq!(
-        without_quoted_number("x: json: cannot unmarshal number 1.5 into Go struct field .e of type int"),
-        "x: json: cannot unmarshal number into Go struct field .e of type int"
-    );
 }
 
 #[test]
@@ -416,9 +402,11 @@ fn metadata_strings_follow_go_fmt_sprint() {
 fn token_expiry_wraps_like_go_durations() {
     let now = DateTime::from_timestamp(1_000_000_000, 0).unwrap();
     for case in fixture()["expiry"].as_array().unwrap() {
-        let mut decoded = Decoded::default();
-        decoded.strs.insert("access_token", "a".into());
-        decoded.ints.insert("expires_in", case[0].as_i64().unwrap());
+        let decoded = Tokens {
+            access_token: Some("a".into()),
+            expires_in: case[0].as_i64(),
+            ..Tokens::default()
+        };
         assert_eq!(
             token_data(&decoded, now).expire,
             case[1].as_str().unwrap(),

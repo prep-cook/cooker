@@ -1097,7 +1097,7 @@
    "caller_scope": ""
   },
   {
-   "name": "explicit_missed_by_has_explicit",
+   "name": "explicit_metadata_session_id",
    "headers": null,
    "payload": "{\"metadata\":{\"sessionID\":\"x\"},\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
    "execution": "",
@@ -1108,8 +1108,8 @@
     "agent_name": "main",
     "client_type": "generic"
    },
-   "derived": "ctx:v1:1211c3ff60af63a561f0413f04b6c10dc806fc8a96c651902c73d8817f34b327",
-   "canonical": "",
+   "derived": "",
+   "canonical": "session:x",
    "parent": "",
    "session_id": "session:x",
    "hash_session_id": "session:x",

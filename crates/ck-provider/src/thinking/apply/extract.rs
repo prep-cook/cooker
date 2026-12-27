@@ -2,12 +2,13 @@
 
 use super::*;
 
-pub(in crate::thinking) fn extract_source_thinking_config(body: &[u8], provider: &str) -> Config {
+pub(in crate::thinking) fn extract_source_thinking_config(body: &[u8], provider: &str, target: &str) -> Config {
     let provider = provider.trim().go_lower();
-    if provider == "openai-response" {
-        return extract_codex_config(body);
+    match provider.as_str() {
+        "openai-response" => extract_codex_config(body),
+        "claude" if target != "claude" && json::valid(body) => extract_claude_config(body, true),
+        _ => extract_thinking_config(body, &provider),
     }
-    extract_thinking_config(body, &provider)
 }
 
 /// `parseSuffixToConfig`: special values, then levels, then budgets.
@@ -33,7 +34,7 @@ pub fn extract_thinking_config(body: &[u8], provider: &str) -> Config {
         return Config::default();
     }
     match provider {
-        "claude" => extract_claude_config(body),
+        "claude" => extract_claude_config(body, false),
         "gemini" | "antigravity" => extract_gemini_config(body, provider),
         "interactions" => extract_interactions_config(body),
         "openai" => extract_openai_config(body),
@@ -118,7 +119,7 @@ fn budget_config(value: i64) -> Config {
 
 /// Claude: `thinking.type` disabled wins, adaptive uses `output_config.effort`, then
 /// `thinking.budget_tokens`, then enabled with effort or auto.
-fn extract_claude_config(body: &[u8]) -> Config {
+fn extract_claude_config(body: &[u8], translated: bool) -> Config {
     let kind = json::get(body, "thinking.type").str().into_owned();
     let effort = || {
         let effort = json::get(body, "output_config.effort");
@@ -135,6 +136,15 @@ fn extract_claude_config(body: &[u8]) -> Config {
         };
     }
     let budget = json::get(body, "thinking.budget_tokens");
+    // Other protocols need an off setting when neither effort nor budget is supplied.
+    if kind == "between_tools" && translated {
+        if let Some(value) = effort().filter(|v| !v.is_empty()) {
+            return level_or_special(&value);
+        }
+        if !budget.exists() {
+            return Config::none();
+        }
+    }
     if budget.exists() {
         return budget_config(budget.int());
     }

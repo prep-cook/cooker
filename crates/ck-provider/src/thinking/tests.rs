@@ -124,33 +124,20 @@ fn replay(fn_name: &str, input: &Value) -> Option<Value> {
     let out = match fn_name {
         "apply_thinking" => {
             let info = caps(&input["info"]);
-            let result = if input["resolved"].as_bool().unwrap() {
-                apply_thinking_with_model_info_and_summary(
-                    &b(&input["body"]),
-                    &b(&input["source"]),
-                    s(&input["model"]),
-                    s(&input["from"]),
-                    s(&input["to"]),
-                    s(&input["provider"]),
-                    info.as_ref(),
-                    summary(&input["summary"]),
-                    input["updates_changed"].as_bool().unwrap(),
-                )
-            } else {
-                apply_thinking_with_source_and_summary(
-                    &b(&input["body"]),
-                    &b(&input["source"]),
-                    s(&input["model"]),
-                    s(&input["from"]),
-                    s(&input["to"]),
-                    s(&input["provider"]),
-                    summary(&input["summary"]),
-                    input["updates_changed"].as_bool().unwrap(),
-                )
-            };
+            let result = run(
+                b(&input["body"]),
+                Some(&b(&input["source"])),
+                s(&input["model"]),
+                s(&input["from"]),
+                s(&input["to"]),
+                s(&input["provider"]),
+                input["resolved"].as_bool().unwrap().then_some(info.as_ref()),
+                summary(&input["summary"]),
+                input["updates_changed"].as_bool().unwrap(),
+            );
             match result {
                 Ok(body) => serde_json::json!({"body": enc(&body), "err": null}),
-                Err(e) => serde_json::json!({"body": e.body.as_deref().map(enc), "err": err_json(&e)}),
+                Err(e) => serde_json::json!({"err": err_json(&e)}),
             }
         }
         "validate_config" => {
@@ -203,14 +190,11 @@ fn replay(fn_name: &str, input: &Value) -> Option<Value> {
         }
         "applier" => {
             let info = caps(&input["info"]);
-            match apply_provider(
-                s(&input["provider"]),
+            match super::providers::applier(s(&input["provider"])).expect("registered applier")(
                 b(&input["body"]),
                 &config(&input["config"]),
                 info.as_ref(),
-            )
-            .expect("registered applier")
-            {
+            ) {
                 Ok(body) => serde_json::json!({"body": enc(&body), "err": null}),
                 Err(e) => serde_json::json!({"err": e.message}),
             }
@@ -298,7 +282,6 @@ fn the_body_as_its_own_source_matches_a_copy() {
                     summary(&input["summary"]),
                     input["updates_changed"].as_bool().unwrap(),
                 )
-                .map_err(|e| (e.message, e.body))
             })
         };
         assert_eq!(think(None), think(Some(&body)), "{input}");
@@ -365,9 +348,12 @@ fn replay_all(lines: impl Iterator<Item = String>, suite: &str) -> std::collecti
         let got = with_lookups(&record, || replay(&fn_name, &record["in"]));
         let Some(got) = got else { continue };
         *ran.entry(fn_name.clone()).or_default() += 1;
-        let want = snapping[suite].get(index.to_string()).unwrap_or(&record["out"]);
+        let mut want = snapping[suite].get(index.to_string()).unwrap_or(&record["out"]).clone();
+        if fn_name == "apply_thinking" && !want["err"].is_null() {
+            want.as_object_mut().unwrap().remove("body");
+        }
         let missed = MISSED.with(|m| m.borrow().clone());
-        if &got != want || !missed.is_empty() {
+        if got != want || !missed.is_empty() {
             failures.push(format!(
                 "{fn_name}\n  in:   {}\n  want: {want}\n  got:  {got}\n  unrecorded lookups: {missed:?}",
                 record["in"]

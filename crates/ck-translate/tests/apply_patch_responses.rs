@@ -1,5 +1,5 @@
 //! Replays Go-generated apply_patch Responses bridge vectors
-//! (tests/fixtures/apply_patch_responses.json, from tests/reference/apply_patch.go):
+//! (tests/fixtures/apply_patch_responses.json):
 //! every op's payloads and error text must match Go byte for byte.
 use ck_provider::format::Format;
 use ck_provider::xlate::apply_patch_responses::{Bridge, State, normalize_executor_request, normalize_request};

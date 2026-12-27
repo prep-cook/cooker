@@ -148,6 +148,15 @@ fn scenario_request(
     let addr = upstream.url();
     let addr = addr.trim_start_matches("http://");
     let mut exchange = Exchange::new(credential(s, addr), model, "/client");
+    if s["resolve_model"] == true {
+        let catalog = ck_provider::registry::pinned();
+        let models = catalog.channel("antigravity");
+        let info = models.iter().find(|m| m.id == model).unwrap().clone();
+        exchange.resolved_model = Some(ck_provider::exec::ResolvedModel {
+            info,
+            source: ck_provider::exec::ResolvedSource::Registered,
+        });
+    }
     exchange.cfg = Config::parse(s["config"].as_str().unwrap_or_default()).unwrap();
     exchange.usage = usage;
     for (k, v) in s["headers"].as_object().into_iter().flatten() {

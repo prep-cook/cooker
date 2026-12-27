@@ -65,7 +65,7 @@ impl SourceReads<'_> {
             && !is_user_defined_model(info)
             && info.is_some_and(|i| i.thinking.is_some())
         {
-            extract_source_thinking_config(source, from)
+            extract_source_thinking_config(source, from, target)
         } else {
             Config::default()
         };

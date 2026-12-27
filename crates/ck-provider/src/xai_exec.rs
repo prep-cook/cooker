@@ -3,8 +3,7 @@
 //! Generation always streams upstream: `/responses` with `stream: true` under the chat base
 //! URL, through the Responses request egress; the upstream body passes xAI's line rules
 //! (`xai_events`) into the Responses response ingress. A native compact goes buffered to
-//! `/responses/compact` on the official API. A token count is local: xAI's API counts no
-//! Responses request. The executor shapes its own encoded upload, never the client body
+//! `/responses/compact` on the official API. The executor shapes its encoded upload, never the client body
 //! (`xai_shape`), with the payload rules last. Compaction triggers are sent to xAI as
 //! ordinary generation input; only xAI performs compaction.
 
@@ -16,11 +15,11 @@ use crate::codec::{self, BodyMode, Capability, Operation, RequestEgress, Request
 use crate::exec::ExecError;
 pub(crate) use crate::exec::encoding;
 use crate::format::Format;
+use crate::gemini_exec::{copy, requested_model};
 use crate::json::{self as gj, Kind};
 use crate::thinking::parse_suffix;
 use bytes::Bytes;
 use ck_config::Config;
-use ck_stream::ScratchLease;
 use sha2::{Digest, Sha256};
 
 use crate::native_responses::{self, Alternate, Target, Wire};
@@ -176,7 +175,7 @@ impl Execute for XaiExecutor {
         })
     }
 
-    /// `countXAIInputTokens` over the body generation would send.
+    /// xAI has no Responses count endpoint, so cooker refuses token counts.
     async fn count_tokens(
         &self,
         _attempt: &Attempt<'_>,
@@ -238,8 +237,8 @@ impl XaiExecutor {
     ) -> Result<wire::Upstream, ExecError> {
         // Refused before anything is sent, so the token never reaches a host the url crate
         // reads differently from Go.
-        crate::xai_url::new_request(&url)?;
-        if let Some(error) = crate::xai_url::transport_refusal(&url) {
+        crate::endpoint_url::new_request(&url)?;
+        if let Some(error) = crate::endpoint_url::transport_refusal(&url) {
             return Err(error);
         }
         let client = self.clients.for_credential(call.attempt.credential, call.cfg);
@@ -484,25 +483,4 @@ fn source(doc: &Document) -> codec::Result<Format> {
         }
     }
     Err(codec::Error::Schema)
-}
-
-/// The request's `model`: the client's model, or a Gemini client's URL model.
-fn requested_model(doc: &Document) -> codec::Result<String> {
-    let mut chars = doc.chars(doc.required(doc.root(), "model")?)?;
-    let mut model = String::new();
-    while let Some(c) = chars.next_scalar()? {
-        model.push(c);
-    }
-    Ok(model.trim().to_owned())
-}
-
-fn copy(lease: &ScratchLease) -> Result<Vec<u8>, ExecError> {
-    let mut body = Vec::with_capacity(lease.len());
-    while body.len() < lease.len() {
-        let chunk = lease
-            .chunk(body.len())
-            .map_err(|e| encoding(codec::Error::Storage(e)))?;
-        body.extend_from_slice(chunk);
-    }
-    Ok(body)
 }

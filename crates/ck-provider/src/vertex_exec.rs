@@ -269,7 +269,7 @@ impl VertexExecutor {
         // Refused before the token exchange and before anything is sent, so no credential
         // reaches a host the url crate reads differently from Go.
         vertex::check_url(url)?;
-        if let Some(error) = crate::xai_url::transport_refusal(url) {
+        if let Some(error) = crate::endpoint_url::transport_refusal(url) {
             return Err(error);
         }
         let client = self.client(credential, attempt.cfg);
@@ -332,8 +332,8 @@ impl VertexExecutor {
             let (base_url, key) = vertex::openapi_route(attempt.credential)?;
             // Refused before the token exchange, as the relay refuses it before its send.
             let url = crate::openai_compat::endpoint(&base_url, CHAT_PATH);
-            crate::xai_url::new_request(&url)?;
-            if let Some(error) = crate::xai_url::transport_refusal(&url) {
+            crate::endpoint_url::new_request(&url)?;
+            if let Some(error) = crate::endpoint_url::transport_refusal(&url) {
                 return Err(error);
             }
             let client = self.client(attempt.credential, attempt.cfg);

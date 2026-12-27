@@ -192,7 +192,7 @@ fn capacity_rows() -> Vec<Row> {
 
 /// Runs one row's steps on a fresh table.
 fn run_row(name: &str, capacity: usize, steps: Vec<Step>) {
-    use crate::xai_media::{JobBinding, Slot, VideoJobs};
+    use crate::xai_media::{JobBinding, JobTable, Slot};
     use Step::*;
     let callers: [crate::exec::Caller; 2] = std::array::from_fn(|i| crate::exec::Caller {
         principal: format!("client-key-{i}"),
@@ -202,7 +202,7 @@ fn run_row(name: &str, capacity: usize, steps: Vec<Step>) {
     let time: Arc<Mutex<Duration>> = Arc::default();
     let base = std::time::Instant::now();
     let now = time.clone();
-    let jobs = VideoJobs::with_clock(Arc::new(move || base + *now.lock().unwrap()), capacity);
+    let jobs = JobTable::with_clock(Arc::new(move || base + *now.lock().unwrap()), capacity);
     let mut held: [Option<crate::xai_media::Admission>; 3] = [None, None, None];
     let mut pending: [Option<Slot>; 3] = [None, None, None];
     let binding = || JobBinding {

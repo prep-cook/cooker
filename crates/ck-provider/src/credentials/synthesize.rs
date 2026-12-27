@@ -421,9 +421,6 @@ fn vertex_keys(cfg: &Config, ids: &mut Ids, out: &mut Synthesized) {
         if !key.is_empty() {
             attrs.insert("api_key".into(), key.into());
         }
-        if k.interactions {
-            attrs.insert("interactions".into(), "true".into());
-        }
         for (name, value) in &k.headers {
             attrs.insert(format!("header:{name}"), value.clone());
         }
