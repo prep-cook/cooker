@@ -1,5 +1,5 @@
 //! Network interfaces and Go's `FilterInterfaces` rules for picking LAN adapters.
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 /// Go `net.Interface` plus its `Addrs()`, in interface index order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,6 +11,8 @@ pub struct Iface {
     pub point_to_point: bool,
     pub multicast: bool,
     pub addrs: Vec<IpAddr>,
+    /// The networks the interface is on, as (address, netmask).
+    pub nets: Vec<(IpAddr, IpAddr)>,
 }
 
 impl Iface {
@@ -19,6 +21,24 @@ impl Iface {
             IpAddr::V4(v4) => Some(*v4),
             IpAddr::V6(_) => None,
         })
+    }
+}
+
+/// Whether a datagram from `from` is on the local link of one of `ifaces` (RFC 6762
+/// section 11). A link-local IPv6 source carries the index of the interface it arrived
+/// on; any other source must share a network with an interface address.
+pub fn on_link(ifaces: &[Iface], from: SocketAddr) -> bool {
+    ifaces.iter().any(|i| match from {
+        SocketAddr::V6(v6) if v6.ip().is_unicast_link_local() => v6.scope_id() == i.index,
+        _ => i.nets.iter().any(|&(addr, mask)| same_net(addr, mask, from.ip())),
+    })
+}
+
+fn same_net(addr: IpAddr, mask: IpAddr, other: IpAddr) -> bool {
+    match (addr, mask, other) {
+        (IpAddr::V4(a), IpAddr::V4(m), IpAddr::V4(o)) => (a.to_bits() ^ o.to_bits()) & m.to_bits() == 0,
+        (IpAddr::V6(a), IpAddr::V6(m), IpAddr::V6(o)) => (a.to_bits() ^ o.to_bits()) & m.to_bits() == 0,
+        _ => false,
     }
 }
 
@@ -108,6 +128,30 @@ pub fn filter(include: &[String], exclude: &[String]) -> Result<Vec<Iface>, Stri
     Ok(filter_from(interfaces()?, include, exclude))
 }
 
+/// The IPv4 or IPv6 address in `sa`.
+///
+/// # Safety
+/// `sa` is null or points at a socket address as large as its family says.
+unsafe fn sockaddr_ip(sa: *const libc::sockaddr) -> Option<IpAddr> {
+    if sa.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's contract; the family says how to read the rest.
+    unsafe {
+        match (*sa).sa_family as libc::c_int {
+            libc::AF_INET => {
+                let sin = &*(sa as *const libc::sockaddr_in);
+                Some(IpAddr::from(u32::from_be(sin.sin_addr.s_addr).to_be_bytes()))
+            }
+            libc::AF_INET6 => {
+                let sin6 = &*(sa as *const libc::sockaddr_in6);
+                Some(IpAddr::from(sin6.sin6_addr.s6_addr))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Go `net.Interfaces()` with addresses.
 pub fn interfaces() -> Result<Vec<Iface>, String> {
     use std::collections::BTreeMap;
@@ -144,26 +188,13 @@ pub fn interfaces() -> Result<Vec<Iface>, String> {
             point_to_point: flags & libc::IFF_POINTOPOINT != 0,
             multicast: flags & libc::IFF_MULTICAST != 0,
             addrs: Vec::new(),
+            nets: Vec::new(),
         });
-        if entry.ifa_addr.is_null() {
-            continue;
-        }
-        // SAFETY: ifa_addr points at a sockaddr whose family says how to read it.
-        let addr = unsafe {
-            match (*entry.ifa_addr).sa_family as libc::c_int {
-                libc::AF_INET => {
-                    let sin = &*(entry.ifa_addr as *const libc::sockaddr_in);
-                    Some(IpAddr::from(u32::from_be(sin.sin_addr.s_addr).to_be_bytes()))
-                }
-                libc::AF_INET6 => {
-                    let sin6 = &*(entry.ifa_addr as *const libc::sockaddr_in6);
-                    Some(IpAddr::from(sin6.sin6_addr.s6_addr))
-                }
-                _ => None,
-            }
-        };
+        // SAFETY: ifa_addr and ifa_netmask are null or socket addresses of the list.
+        let (addr, mask) = unsafe { (sockaddr_ip(entry.ifa_addr), sockaddr_ip(entry.ifa_netmask)) };
         if let Some(addr) = addr {
             iface.addrs.push(addr);
+            iface.nets.extend(mask.map(|mask| (addr, mask)));
         }
     }
     // SAFETY: `head` came from a successful getifaddrs.

@@ -420,7 +420,8 @@ pub struct ServiceSpec {
 }
 
 impl PartialEq for ServiceSpec {
-    /// Go `specEqual`: interfaces compare by index and name only.
+    /// Go `specEqual`, plus the interfaces' networks: the responder checks each sender
+    /// against the ones it was started with.
     fn eq(&self, o: &Self) -> bool {
         self.instance_name == o.instance_name
             && self.service_type == o.service_type
@@ -434,7 +435,7 @@ impl PartialEq for ServiceSpec {
                 .interfaces
                 .iter()
                 .zip(&o.interfaces)
-                .all(|(a, b)| a.index == b.index && a.name == b.name)
+                .all(|(a, b)| a.index == b.index && a.name == b.name && a.nets == b.nets)
     }
 }
 
