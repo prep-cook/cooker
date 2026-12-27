@@ -143,25 +143,10 @@ impl Default for AntigravityExecutor {
     }
 }
 
-/// Go `parseBoolAny` on `disable_cooling` / `disable-cooling` metadata.
-fn disable_cooling_override(credential: &Credential) -> Option<bool> {
-    ["disable_cooling", "disable-cooling"].iter().find_map(|key| {
-        let value = credential.metadata.get(*key)?;
-        value
-            .as_bool()
-            .or_else(|| match value.as_str()?.trim() {
-                "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
-                "0" | "f" | "F" | "FALSE" | "false" | "False" => Some(false),
-                _ => None,
-            })
-            .or_else(|| value.as_f64().map(|n| n != 0.0))
-    })
-}
-
 /// `antigravityCoolingDisabled` (QuotaCooldownDisabledForAuthWithConfig): the
 /// credential's override, then `disable-cooling`.
 fn cooling_disabled(credential: &Credential, cfg: &Config) -> bool {
-    disable_cooling_override(credential).unwrap_or(cfg.routing.disable_cooling)
+    crate::candidate::boolean(credential, "disable_cooling").unwrap_or(cfg.routing.disable_cooling)
 }
 
 /// `antigravityShortCooldownKey`: empty when the credential or model has no name.

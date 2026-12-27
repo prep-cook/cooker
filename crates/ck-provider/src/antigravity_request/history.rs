@@ -29,7 +29,7 @@ pub(crate) fn normalize_function_response_roles(body: Vec<u8>) -> Vec<u8> {
             continue;
         }
         let (mut calls, mut responses) = (Vec::new(), Vec::new());
-        let (mut response_parts, mut other_parts): (Vec<Vec<u8>>, Vec<Vec<u8>>) = (Vec::new(), Vec::new());
+        let (mut response_parts, mut other_parts) = (Vec::new(), Vec::new());
         let items = parts.array();
         for part in &items {
             if part.get("functionCall").exists() {
@@ -42,9 +42,9 @@ pub(crate) fn normalize_function_response_roles(body: Vec<u8>) -> Vec<u8> {
                     id: part.get("functionResponse.id").bytes().into_owned(),
                     name: part.get("functionResponse.name").bytes().into_owned(),
                 });
-                response_parts.push(part.raw().to_vec());
+                response_parts.push(part.raw());
             } else {
-                other_parts.push(part.raw().to_vec());
+                other_parts.push(part.raw());
             }
         }
         if items.is_empty() {
@@ -68,7 +68,7 @@ pub(crate) fn normalize_function_response_roles(body: Vec<u8>) -> Vec<u8> {
         let mut replacement: Option<Vec<u8>> = None;
         if !pending.is_empty() {
             let mut ordered = in_call_order(&pending, &responses, &response_parts);
-            ordered.extend(other_parts.iter().map(Vec::as_slice));
+            ordered.extend(other_parts.iter().copied());
             // json.Marshal of []json.RawMessage: each part compacted, HTML escaped.
             let compacted: Vec<Vec<u8>> = ordered.iter().map(|p| gj::compact(p, true)).collect();
             let encoded = gj::join(&compacted);
@@ -96,7 +96,7 @@ pub(crate) fn normalize_function_response_roles(body: Vec<u8>) -> Vec<u8> {
 /// The response parts in the order of their calls, the rest after them. A call takes the
 /// first free response with its ID, or with its name when it has no ID. Both are indexed,
 /// so a turn costs its calls plus its responses.
-fn in_call_order<'a>(calls: &[FunctionRef], responses: &[FunctionRef], parts: &'a [Vec<u8>]) -> Vec<&'a [u8]> {
+fn in_call_order<'a>(calls: &[FunctionRef], responses: &[FunctionRef], parts: &[&'a [u8]]) -> Vec<&'a [u8]> {
     let mut by_id: HashMap<&[u8], VecDeque<usize>> = HashMap::new();
     let mut by_name: HashMap<&[u8], VecDeque<usize>> = HashMap::new();
     for (i, response) in responses.iter().enumerate() {
@@ -117,13 +117,13 @@ fn in_call_order<'a>(calls: &[FunctionRef], responses: &[FunctionRef], parts: &'
         // A response the other index gave away is skipped, once.
         while let Some(i) = queue.pop_front() {
             if !std::mem::replace(&mut used[i], true) {
-                ordered.push(&parts[i]);
+                ordered.push(parts[i]);
                 break;
             }
         }
     }
     let unused = parts.iter().zip(&used).filter(|(_, used)| !**used);
-    ordered.extend(unused.map(|(part, _)| part.as_slice()));
+    ordered.extend(unused.map(|(part, _)| *part));
     ordered
 }
 

@@ -4,7 +4,6 @@ fn crates/ck-config/src/validate.rs::parse_duration 84
 fn crates/ck-data-control/src/lcp.rs::Matcher::bind_locked 82
 fn crates/ck-provider/src/antigravity_replay/accumulate.rs::Accumulator::observe_part 131
 fn crates/ck-provider/src/antigravity_request/merge.rs::merge_stream 111
-fn crates/ck-provider/src/antigravity_tests.rs::credits_lookup_loads_the_hint 81
 fn crates/ck-provider/src/claude/alias.rs::plan 123
 fn crates/ck-provider/src/claude/alias/restore.rs::Resolver::resolve 110
 fn crates/ck-provider/src/claude/betas.rs::cli 93

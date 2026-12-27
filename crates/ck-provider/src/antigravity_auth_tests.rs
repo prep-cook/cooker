@@ -1,8 +1,8 @@
 //! Antigravity auth against `tests/fixtures/antigravity_go.json`: Go's
 //! `CompleteAntigravityOAuth`, `PrepareRequestAuth` and `Refresh` answered by scripted
 //! replies (tests/reference/antigravity). The Rust calls go to one local TLS server that
-//! every Google host resolves to and that answers the same replies; each request must
-//! carry what Go handed its transport, and the outcome must be Go's.
+//! every Google host resolves to. The fixture checks the recorded wire requests and
+//! outcomes, except preparation no longer retries a permanent project lookup failure.
 //!
 //! Go's internal/auth/antigravity auth_test.go cases are among them, with the same
 //! requests and outcomes: TestFetchProjectIDFromLoadCodeAssist is `complete_basic` (the
@@ -53,8 +53,23 @@ struct Mock {
     requests: Arc<Mutex<Vec<String>>>,
 }
 
+enum Reply {
+    Http(u16, String),
+    Disconnect(&'static str),
+}
+
 impl Mock {
     async fn start(replies: Vec<(u16, String)>) -> Self {
+        Self::scripted(
+            replies
+                .into_iter()
+                .map(|(status, body)| Reply::Http(status, body))
+                .collect(),
+        )
+        .await
+    }
+
+    async fn scripted(replies: Vec<Reply>) -> Self {
         let tls = tls();
         let cert = btls::x509::X509::from_pem(tls["leaf_pem"].as_str().unwrap().as_bytes()).unwrap();
         let key = btls::pkey::PKey::private_key_from_pem(tls["leaf_key_pem"].as_str().unwrap().as_bytes()).unwrap();
@@ -97,11 +112,16 @@ impl Mock {
                         reader.read_exact(&mut body).await.unwrap();
                         raw.push_str(&String::from_utf8_lossy(&body));
                         log.lock().unwrap().push(raw);
-                        let (status, body) = replies
-                            .lock()
-                            .unwrap()
-                            .pop_front()
-                            .unwrap_or((599, "unscripted".into()));
+                        let reply = replies.lock().unwrap().pop_front();
+                        let (status, body) = match reply {
+                            Some(Reply::Http(status, body)) => (status, body),
+                            Some(Reply::Disconnect(partial)) => {
+                                let _ = reader.get_mut().write_all(partial.as_bytes()).await;
+                                let _ = reader.get_mut().shutdown().await;
+                                return;
+                            }
+                            None => (599, "unscripted".into()),
+                        };
                         let reply = format!(
                             "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
                             body.len()
@@ -341,6 +361,51 @@ async fn auth_matches_go() {
             check_request(name, wire, go);
         }
     }
+}
+
+async fn prepare_with_first_lookup(reply: Reply) -> (Result<MetadataPatch, ExecError>, usize) {
+    let mock = Mock::scripted(vec![
+        Reply::Http(200, r#"{"access_token":"new","expires_in":3600}"#.into()),
+        reply,
+        Reply::Http(200, r#"{"project":"proj-retried"}"#.into()),
+    ])
+    .await;
+    let credential = credential(&json!({
+        "metadata": {"access_token": "old", "expired": "PAST", "refresh_token": "fake-refresh", "type": "antigravity"}
+    }));
+    let cfg = Config::parse("{}\n").unwrap();
+    let result = prepare(&mock.clients(), &credential, &cfg).await;
+    let requests = mock.requests.lock().unwrap().len();
+    (result, requests)
+}
+
+async fn check_project_lookup_retry(partial: &'static str) {
+    let (result, requests) = prepare_with_first_lookup(Reply::Disconnect(partial)).await;
+    assert_eq!(result.unwrap().set["project_id"], "proj-retried");
+    assert_eq!(requests, 3);
+}
+
+#[tokio::test]
+async fn prepare_retries_project_lookup_after_send_failure() {
+    check_project_lookup_retry("").await;
+}
+
+#[tokio::test]
+async fn prepare_retries_project_lookup_after_body_read_failure() {
+    check_project_lookup_retry("HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{").await;
+}
+
+#[tokio::test]
+async fn prepare_does_not_retry_project_lookup_after_decode_failure() {
+    let (result, requests) = prepare_with_first_lookup(Reply::Http(200, "{".into())).await;
+    let error = result.unwrap_err();
+    assert_eq!(error.status, 400);
+    assert!(
+        error
+            .body
+            .starts_with(b"antigravity auth missing project_id: decode response:")
+    );
+    assert_eq!(requests, 2);
 }
 
 /// `BuildAntigravityAuthURL` as Go built it.

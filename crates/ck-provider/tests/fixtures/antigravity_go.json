@@ -1720,10 +1720,6 @@
         {
           "status": 403,
           "body": "first"
-        },
-        {
-          "status": 404,
-          "body": "second"
         }
       ],
       "requests": [
@@ -1768,33 +1764,10 @@
             ]
           ],
           "body": "{\"metadata\":{\"ideType\":\"ANTIGRAVITY\"}}"
-        },
-        {
-          "method": "POST",
-          "url": "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
-          "headers": [
-            [
-              "Accept",
-              "*/*"
-            ],
-            [
-              "Authorization",
-              "Bearer ya29.fake-new"
-            ],
-            [
-              "Content-Type",
-              "application/json"
-            ],
-            [
-              "User-Agent",
-              "antigravity/hub/2.9.1 darwin/arm64"
-            ]
-          ],
-          "body": "{\"metadata\":{\"ideType\":\"ANTIGRAVITY\"}}"
         }
       ],
-      "error": "antigravity auth missing project_id: request failed with status 404: second",
-      "status": 404
+      "error": "antigravity auth missing project_id: request failed with status 403: first",
+      "status": 403
     },
     {
       "name": "prepare_expired_token_second_lookup_ok",

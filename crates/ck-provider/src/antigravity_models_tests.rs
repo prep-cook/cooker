@@ -140,28 +140,15 @@ fn ids(list: &[&str]) -> Hints {
 }
 
 #[test]
-fn base_urls_follow_go() {
-    // TestAntigravityModelBaseURLs_DefaultDaily.
-    assert_eq!(base_urls(&credential("a", "t", &[])), vec![DAILY_BASE_URL]);
-    assert_eq!(
-        base_urls(&credential(
-            "a",
-            "t",
-            &[("base_urls", " http://a/ , ,http://b//"), ("base_url", "http://c")]
-        )),
-        vec!["http://a", "http://b"]
-    );
-    assert_eq!(
-        base_urls(&credential(
-            "a",
-            "t",
-            &[("base_urls", " , "), ("base_url", " http://c/ ")]
-        )),
-        vec!["http://c"]
-    );
-    let mut from_metadata = credential("a", "t", &[]);
-    from_metadata.metadata.insert("base_url".into(), " http://m/ ".into());
-    assert_eq!(base_urls(&from_metadata), vec!["http://m"]);
+fn probe_base_url_uses_attribute_then_metadata_then_daily() {
+    let mut c = credential("a", "t", &[]);
+    assert_eq!(base_url(&c), BASE_URL_DAILY);
+    c.attributes.insert("base_url".into(), " /// ".into());
+    assert_eq!(base_url(&c), BASE_URL_DAILY);
+    c.metadata.insert("base_url".into(), " http://metadata/ ".into());
+    assert_eq!(base_url(&c), "http://metadata");
+    c.attributes.insert("base_url".into(), " http://attribute/ ".into());
+    assert_eq!(base_url(&c), "http://attribute");
 }
 
 #[test]
@@ -465,50 +452,4 @@ async fn probes_time_out() {
     );
     // A timeout is a transient failure: cached for a minute.
     assert_eq!(caps.cached(&format!("{}#", up.base), (caps.clock)()), Some(None));
-}
-
-#[tokio::test]
-async fn base_urls_are_probed_concurrently() {
-    // TestAntigravityCapabilityProbe_ConcurrentBaseURLs.
-    let slow = upstream(|_| Reply::Hang).await;
-    let fast = upstream(|_| Reply::Answer(200, r#"{"webSearchModelIds":["gemini-3.1-flash-lite"]}"#)).await;
-    let caps = clock().0;
-    let started = Instant::now();
-    let c = credential(
-        "multi",
-        "ya29",
-        &[("base_urls", &format!("{},{}", slow.base, fast.base))],
-    );
-    assert_eq!(
-        caps.fetch(&client(), &c, "").await,
-        Some(ids(&["gemini-3.1-flash-lite"]))
-    );
-    assert!(started.elapsed() < Duration::from_secs(2));
-    assert_eq!(slow.hits.load(Ordering::SeqCst), 1);
-    // A success without models waits for the others, then wins over a rejection.
-    let empty = upstream(|_| Reply::Answer(200, r#"{"webSearchModelIds":[]}"#)).await;
-    let failing = upstream(|_| Reply::Answer(401, "")).await;
-    let caps = quick();
-    let c = credential(
-        "multi-2",
-        "ya29",
-        &[("base_urls", &format!("{},{}", failing.base, empty.base))],
-    );
-    assert_eq!(caps.fetch(&client(), &c, "").await, Some(Hints::new()));
-    let key = format!("{}|{}#", failing.base, empty.base);
-    assert_eq!(caps.cached(&key, (caps.clock)()), Some(Some(Hints::new())));
-    // Only rejections: an auth error, nothing cached.
-    let caps = quick();
-    let other = upstream(|_| Reply::Answer(403, "")).await;
-    let c = credential(
-        "multi-4",
-        "ya29",
-        &[("base_urls", &format!("{},{}", failing.base, other.base))],
-    );
-    assert!(caps.fetch(&client(), &c, "").await.is_none());
-    assert_eq!(
-        caps.cached(&format!("{}|{}#", failing.base, other.base), (caps.clock)()),
-        None
-    );
-    assert_eq!(lock(&caps.failures).len(), 1);
 }

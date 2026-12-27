@@ -31,9 +31,6 @@ pub(crate) const REQUEST_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Hint {
     pub known: bool,
     pub available: bool,
-    pub credit_amount: f64,
-    pub min_credit_amount: f64,
-    pub paid_tier_id: String,
 }
 
 static HINTS: LazyLock<Mutex<HashMap<String, Hint>>> = LazyLock::new(Mutex::default);
@@ -131,9 +128,6 @@ pub(crate) fn mark_exhausted(id: &str) {
         Hint {
             known: true,
             available: false,
-            credit_amount: 0.0,
-            min_credit_amount: 1.0,
-            paid_tier_id: String::new(),
         },
     );
 }
@@ -174,14 +168,11 @@ pub(crate) fn end_refresh(id: &str) {
 /// the Google One AI credit of `paidTier.availableCredits`, or no credits at all when
 /// that list is missing. `None` when the list has no usable Google One AI entry.
 pub(crate) fn hint_from_load_code_assist(body: &[u8]) -> Option<Hint> {
-    let paid_tier_id = String::from_utf8_lossy(trim_space(&gj::get(body, "paidTier.id").bytes())).into_owned();
     let credits = gj::get(body, "paidTier.availableCredits");
     if !credits.is_array() {
         return Some(Hint {
             known: true,
             available: false,
-            paid_tier_id,
-            ..Hint::default()
         });
     }
     let number = |r: gj::Res<'_>| crate::json::go_parse_float(trim_space(&r.bytes())).ok();
@@ -194,9 +185,6 @@ pub(crate) fn hint_from_load_code_assist(body: &[u8]) -> Option<Hint> {
         Some(Hint {
             known: true,
             available: amount >= minimum,
-            credit_amount: amount,
-            min_credit_amount: minimum,
-            paid_tier_id: paid_tier_id.clone(),
         })
     })
 }
@@ -209,16 +197,7 @@ mod tests {
     /// unknown, each sorted; known-unavailable excluded.
     #[test]
     fn candidates_follow_go_order() {
-        let hinted = |id: &str, available: bool| {
-            set_hint(
-                id,
-                Hint {
-                    known: true,
-                    available,
-                    ..Hint::default()
-                },
-            )
-        };
+        let hinted = |id: &str, available: bool| set_hint(id, Hint { known: true, available });
         hinted("cc-known-b", true);
         hinted("cc-known-a", true);
         hinted("cc-empty", false);
@@ -240,11 +219,12 @@ mod tests {
             body(r#"[{"creditType":"OTHER","creditAmount":"9","minimumCreditAmountForUsage":"1"},{"creditType":"google_one_ai","creditAmount":" 2.5 ","minimumCreditAmountForUsage":"3"}]"#).as_bytes(),
         )
         .unwrap();
-        assert_eq!(
-            (hint.known, hint.available, hint.credit_amount, hint.min_credit_amount),
-            (true, false, 2.5, 3.0)
-        );
-        assert_eq!(hint.paid_tier_id, "g1-pro");
+        assert_eq!((hint.known, hint.available), (true, false));
+        let hint = hint_from_load_code_assist(
+            body(r#"[{"creditType":"GOOGLE_ONE_AI","creditAmount":"3","minimumCreditAmountForUsage":"3"}]"#).as_bytes(),
+        )
+        .unwrap();
+        assert_eq!((hint.known, hint.available), (true, true));
         // An unparsable amount skips the entry; no usable entry leaves the hint unknown.
         assert_eq!(
             hint_from_load_code_assist(
@@ -254,10 +234,7 @@ mod tests {
             None
         );
         let none = hint_from_load_code_assist(br#"{"paidTier":{"id":"free"}}"#).unwrap();
-        assert_eq!(
-            (none.known, none.available, none.paid_tier_id.as_str()),
-            (true, false, "free")
-        );
+        assert_eq!((none.known, none.available), (true, false));
         assert!(balance_exhausted(
             br#"{"error":{"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":" insufficient_g1_credits_balance "}]}}"#
         ));

@@ -67,7 +67,7 @@ fn integer(c: &Credential, key: &str) -> Option<i64> {
         })
 }
 
-fn boolean(c: &Credential, key: &str) -> Option<bool> {
+pub(crate) fn boolean(c: &Credential, key: &str) -> Option<bool> {
     let parse = |s: &str| match s.trim() {
         "true" | "True" | "TRUE" | "1" | "t" | "T" => Some(true),
         "false" | "False" | "FALSE" | "0" | "f" | "F" => Some(false),

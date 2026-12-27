@@ -113,12 +113,12 @@ fn antigravity_family(lower: &str) -> bool {
     lower.starts_with("antigravity/hub/") || lower.starts_with("antigravity/")
 }
 
-/// `antigravityBaseUserAgent`: a configured user agent without its Node client suffix,
+/// A configured user agent without its Node client suffix,
 /// or the Hub user agent when none is configured.
 // ponytail: matching uses ASCII lower case, so offsets stay valid in the original. Go's
 // strings.ToLower can change byte lengths, which shifts its cut when a non-ASCII
 // character precedes the suffix; every token matched here is ASCII.
-fn base_user_agent(user_agent: &str) -> String {
+pub fn request_user_agent(user_agent: &str) -> String {
     let user_agent = user_agent.trim();
     if user_agent.is_empty() {
         return self::user_agent();
@@ -135,16 +135,6 @@ fn base_user_agent(user_agent: &str) -> String {
     user_agent.to_owned()
 }
 
-/// `AntigravityRequestUserAgent`.
-pub fn request_user_agent(user_agent: &str) -> String {
-    base_user_agent(user_agent)
-}
-
-/// `AntigravityLoadCodeAssistUserAgent`.
-pub fn load_code_assist_user_agent(user_agent: &str) -> String {
-    request_user_agent(user_agent)
-}
-
 /// `AntigravityOnboardUserUserAgent`: the Antigravity user agent with the Node API
 /// client suffix; a non-Antigravity configured value is kept as is.
 pub fn onboard_user_user_agent(user_agent: &str) -> String {
@@ -156,13 +146,13 @@ pub fn onboard_user_user_agent(user_agent: &str) -> String {
     if !antigravity_family(&lower) || lower.contains("google-api-nodejs-client/") {
         return user_agent.to_owned();
     }
-    format!("{} {NODE_API_CLIENT_UA}", base_user_agent(user_agent))
+    format!("{} {NODE_API_CLIENT_UA}", request_user_agent(user_agent))
 }
 
 /// `AntigravityVersionFromUserAgent`: the version token of an Antigravity user agent,
 /// else the latest version.
 pub fn version_from_user_agent(user_agent: &str) -> String {
-    let base = base_user_agent(user_agent);
+    let base = request_user_agent(user_agent);
     let lower = base.to_ascii_lowercase();
     let rest = if lower.starts_with("antigravity/hub/") {
         &base["antigravity/hub/".len()..]

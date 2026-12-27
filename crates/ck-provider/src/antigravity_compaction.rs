@@ -154,10 +154,8 @@ pub(crate) fn expand(payload: &[u8]) -> Result<Vec<u8>, String> {
     gj::try_set_raw(payload, "input", gj::join(&items))
 }
 
-/// `ExtractAntigravitySummaryText`: Responses output text, else Gemini parts (no
-/// thoughts), else Claude text blocks, else the chat message.
+/// Text from the Responses summary turn.
 pub(crate) fn summary_text(response: &[u8]) -> Result<String, String> {
-    let join = |parts: Vec<String>| (!parts.is_empty()).then(|| parts.join("\n"));
     let output = gj::get(response, "output");
     if output.is_array() {
         let mut texts = Vec::new();
@@ -178,91 +176,20 @@ pub(crate) fn summary_text(response: &[u8]) -> Result<String, String> {
                 texts.push(content.str().into_owned());
             }
         }
-        if let Some(text) = join(texts) {
-            return Ok(text);
+        if !texts.is_empty() {
+            return Ok(texts.join("\n"));
         }
-    }
-    let mut candidates = gj::get(response, "response.candidates");
-    if !candidates.exists() {
-        candidates = gj::get(response, "candidates");
-    }
-    if candidates.is_array()
-        && let Some(first) = candidates.array().first()
-    {
-        let parts = first.get("content.parts");
-        let texts: Vec<String> = if parts.is_array() {
-            parts
-                .array()
-                .iter()
-                .filter(|p| !p.get("thought").bool())
-                .map(|p| p.get("text").str().into_owned())
-                .filter(|t| !t.is_empty())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        if let Some(text) = join(texts) {
-            return Ok(text);
-        }
-    }
-    let content = gj::get(response, "content");
-    if content.is_array() {
-        let texts: Vec<String> = content
-            .array()
-            .iter()
-            .filter(|b| *b.get("type").bytes() == *b"text")
-            .map(|b| b.get("text").str().into_owned())
-            .filter(|t| !t.is_empty())
-            .collect();
-        if let Some(text) = join(texts) {
-            return Ok(text);
-        }
-    }
-    let chat = gj::get(response, "choices.0.message.content").str().into_owned();
-    if !chat.is_empty() {
-        return Ok(chat);
     }
     Err("no summary text found in upstream response".into())
 }
 
-/// Token counts of the summary answer: its Responses usage, else Go's OpenAI usage
-/// parse when both input and total are zero.
+/// Token counts from the Responses summary turn.
 pub(crate) fn summary_usage(response: &[u8]) -> (i64, i64, i64) {
     let field = |path: &str| gj::get(response, path).int();
-    let (input, output, total) = (
+    (
         field("usage.input_tokens"),
         field("usage.output_tokens"),
         field("usage.total_tokens"),
-    );
-    if total != 0 || input != 0 {
-        return (input, output, total);
-    }
-    let usage = gj::get(response, "usage");
-    let bucket = [
-        "prompt_tokens",
-        "input_tokens",
-        "completion_tokens",
-        "output_tokens",
-        "prompt_tokens_details.cached_tokens",
-        "input_tokens_details.cached_tokens",
-        "prompt_tokens_details.cache_write_tokens",
-        "prompt_tokens_details.cache_creation_tokens",
-        "input_tokens_details.cache_write_tokens",
-        "input_tokens_details.cache_creation_tokens",
-        "completion_tokens_details.reasoning_tokens",
-        "output_tokens_details.reasoning_tokens",
-    ];
-    if !usage.is_object() || !(usage.get("total_tokens").exists() || bucket.iter().any(|p| usage.get(p).exists())) {
-        return (0, 0, 0);
-    }
-    let first = |a: &str, b: &str| {
-        let node = usage.get(a);
-        if node.exists() { node.int() } else { usage.get(b).int() }
-    };
-    (
-        first("prompt_tokens", "input_tokens"),
-        first("completion_tokens", "output_tokens"),
-        usage.get("total_tokens").int(),
     )
 }
 
@@ -382,6 +309,15 @@ pub(crate) fn stream_chunks(model: &str, capsule: &str, (input, output, total): 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_usage_keeps_output_only_counts() {
+        assert_eq!(summary_usage(br#"{"usage":{"output_tokens":7}}"#), (0, 7, 0));
+        assert_eq!(
+            summary_usage(br#"{"usage":{"input_tokens":0,"output_tokens":7,"total_tokens":0}}"#),
+            (0, 7, 0)
+        );
+    }
 
     #[test]
     fn capsules_round_trip_and_reject_tampering() {

@@ -166,13 +166,8 @@ fn missing_project(cause: Option<AuthError>) -> ExecError {
     error
 }
 
-/// Credential preparation: `PrepareRequestAuth` for a credential without a project
-/// (fresh access token, then the project lookup, whose failure blocks requests), else
-/// the background `Refresh` (refresh grant; a project lookup failure only logs).
-// ponytail: Go shares one refresh per refresh token across credentials (singleflight);
-// the runtime's per-credential prepare lock covers the usual one-file-per-token case.
-// Credits hints and refresh queues (antigravity_executor_credits.go) come with the
-// executor.
+/// Refresh the token when needed and look up the project only when it is missing.
+/// The executor queues a separate credits lookup after a successful refresh.
 pub(crate) async fn prepare(
     clients: &GoClients,
     credential: &Credential,
@@ -184,18 +179,6 @@ pub(crate) async fn prepare(
     let mut access = meta_string(credential, "access_token").to_owned();
     let fresh = token_fresh(credential, now);
     let missing = project_id(credential).is_empty();
-    let lookup = |access: String| {
-        let oauth = &oauth;
-        async move {
-            if access.trim().is_empty() {
-                return Ok(String::new());
-            }
-            match tokio::time::timeout(ACQUISITION_TIMEOUT, oauth.project_id(&access)).await {
-                Ok(result) => result,
-                Err(_) => Err(AuthError::plain("context deadline exceeded")),
-            }
-        }
-    };
     let refreshed = !missing || access.is_empty() || !fresh;
     if refreshed {
         let refresh = meta_string(credential, "refresh_token");
@@ -211,19 +194,22 @@ pub(crate) async fn prepare(
     if !missing {
         return Ok(patch);
     }
-    // A refresh already tried the lookup (ensureAntigravityProjectID, failure logged);
-    // PrepareRequestAuth then looks again and reports its own outcome.
-    let mut project = lookup(access.clone()).await;
-    if refreshed {
-        match &project {
-            Ok(found) if !found.is_empty() => {}
-            Ok(_) => project = lookup(access.clone()).await,
-            Err(error) => {
-                tracing::warn!("antigravity executor: ensure project id failed: {error}");
-                project = lookup(access.clone()).await;
-            }
-        }
+    if access.trim().is_empty() {
+        return Err(missing_project(None));
     }
+    let project = tokio::time::timeout(ACQUISITION_TIMEOUT, async {
+        let project = oauth.project_id(&access).await;
+        if refreshed
+            && let Err(error) = &project
+            && (error.transport || matches!(error.status, Some(408 | 500 | 502..=504)))
+        {
+            tracing::warn!(status = error.status, "antigravity: retrying project lookup");
+            return oauth.project_id(&access).await;
+        }
+        project
+    })
+    .await
+    .unwrap_or_else(|_| Err(AuthError::plain("context deadline exceeded")));
     match project {
         Ok(project) if !project.is_empty() => {
             patch.set.insert("project_id".into(), Value::String(project));

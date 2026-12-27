@@ -76,7 +76,6 @@ fn credential(s: &Value, addr: &str) -> Credential {
         let known = credits::Hint {
             known: true,
             available: true,
-            ..credits::Hint::default()
         };
         credits::set_hint(&credential.id, known);
     }
