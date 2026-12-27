@@ -11,8 +11,10 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use crate::gemini::MAX_LINE;
 use crate::gostr::GoStr;
 use crate::json::{self as gj, GoValue};
+use crate::proxy::MAX_ERROR_BODY;
 use bytes::Bytes;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
@@ -48,6 +50,13 @@ const OUT_BYTES: usize = 64 << 20;
 
 /// The cause sessions end with when the reader stops without an error of its own.
 pub const CLOSED: &str = "websocket session closed";
+
+/// The cause a session ends with when another takes its name. No peer can end a session with
+/// it: what a browser sent stands behind a prefix in every other cause.
+pub const REPLACED: &str = "replaced by new connection";
+
+/// The error of a buffered answer past its limit ([`Relay::non_stream_into`]).
+pub(crate) const TOO_LARGE: &str = "wsrelay: response exceeds its size limit";
 
 /// Called with `(provider, None)` when a browser connects and `(provider, Some(cause))`
 /// when its session ends (Go `OnConnected` / `OnDisconnected`).
@@ -112,7 +121,7 @@ impl Relay {
         });
         let replaced = lock(&self.sessions).insert(session.provider.clone(), session.clone());
         if let Some(replaced) = replaced {
-            replaced.close("replaced by new connection");
+            replaced.close(REPLACED);
         }
         if let Some(observer) = self.observer() {
             observer(&session.provider, None);
@@ -160,16 +169,19 @@ impl Relay {
     }
 
     /// `Manager.NonStream`: an `http_response`, or the body of a streamed answer
-    /// collected until `stream_end` (or the session closing).
+    /// collected until `stream_end` (or the session closing), up to the Gemini body limit.
     pub async fn non_stream(&self, provider: &str, req: &HttpRequest) -> Result<HttpResponse, String> {
-        self.non_stream_into(provider, req, &mut Vec::new()).await
+        self.non_stream_into(provider, req, MAX_LINE, &mut Vec::new()).await
     }
 
-    /// [`Relay::non_stream`], leaving in `body` what a failed answer had streamed.
+    /// [`Relay::non_stream`], leaving in `body` what a failed answer had streamed. An answer of
+    /// more than `limit` bytes fails with [`TOO_LARGE`]; the body of a non-2xx one is cut there,
+    /// or at the limit of the other upstreams' error bodies. Either ends the relayed request.
     pub(crate) async fn non_stream_into(
         &self,
         provider: &str,
         req: &HttpRequest,
+        limit: usize,
         body: &mut Vec<u8>,
     ) -> Result<HttpResponse, String> {
         let mut responses = self.send(provider, Self::http_message(req))?;
@@ -190,19 +202,37 @@ impl Relay {
                     if stream.is_some() && !body.is_empty() && resp.body.is_empty() {
                         resp.body = std::mem::take(body);
                     }
+                    if resp.succeeded() && resp.body.len() > limit {
+                        return Err(TOO_LARGE.into());
+                    }
+                    resp.body.truncate(resp.body_limit(limit));
                     return Ok(resp);
                 }
                 ERROR => return Err(decode_error(&msg)),
-                STREAM_START => {
-                    stream = Some(decode_response(&msg));
-                    body.clear();
-                }
-                STREAM_CHUNK => {
-                    stream.get_or_insert_with(|| HttpResponse {
+                STREAM_START | STREAM_CHUNK => {
+                    let chunk = if msg.kind == STREAM_START {
+                        stream = Some(decode_response(&msg));
+                        body.clear();
+                        Vec::new()
+                    } else {
+                        decode_chunk(&msg)
+                    };
+                    let resp = stream.get_or_insert_with(|| HttpResponse {
                         status: 200,
                         ..HttpResponse::default()
                     });
-                    body.extend_from_slice(&decode_chunk(&msg));
+                    // The start's own body is no part of the answer, but it is held until the end.
+                    let held = resp.body.len() + body.len();
+                    let most = resp.body_limit(limit);
+                    if resp.succeeded() && held + chunk.len() > most {
+                        return Err(TOO_LARGE.into());
+                    }
+                    let room = most.saturating_sub(held);
+                    body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                    if !resp.succeeded() && chunk.len() >= room {
+                        resp.body = std::mem::take(body);
+                        return Ok(std::mem::take(resp));
+                    }
                 }
                 STREAM_END => {
                     let mut resp = stream.unwrap_or(HttpResponse {

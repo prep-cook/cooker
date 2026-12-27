@@ -19,7 +19,7 @@ mod quota;
 mod transport;
 pub(crate) use processor::{Gate, OutputItems, Processor, SCANNER_MAX_LINE, Step, restore};
 use quota::{POLICY_CODES, after, has, is_account_quota, is_policy_refusal, is_turn_rate_limit};
-pub(crate) use quota::{event_retry_after, is_limit, without_error_headers};
+pub(crate) use quota::{event_retry_after, is_limit, plan_lacks_model, without_error_headers};
 pub(crate) use transport::{Bootstrap, bootstrap, processed};
 
 pub(crate) const INCOMPLETE_MESSAGE: &str =
@@ -46,18 +46,22 @@ pub(crate) fn is_usage_limit(body: &str) -> bool {
     })
 }
 
-/// `isCodexModelCapacityError`.
+/// `isCodexModelCapacityError`: the capacity code, or the whole capacity message. A part of a
+/// message can repeat what the client sent, and a match cools the model on a shared credential.
+/// An `invalid_request_error` is about the request, so its message does not count.
 pub(crate) fn is_capacity(body: &str) -> bool {
-    [text(body, "error.message"), text(body, "message"), body.to_owned()]
-        .iter()
-        .map(|c| c.trim().to_ascii_lowercase())
-        .any(|l| {
-            !l.is_empty()
-                && (l.contains("model is at capacity")
-                    || l.contains("model_at_capacity")
-                    || l.contains("model_is_at_capacity")
-                    || (l.contains("model") && l.contains("at capacity")))
-        })
+    let codes = ["model_at_capacity", "model_is_at_capacity"];
+    let message = "selected model is at capacity. please try a different model.";
+    let about_request = has(
+        body,
+        &["error.type", "type", "body.error.type"],
+        &["invalid_request_error"],
+    );
+    has(
+        body,
+        &["error.code", "code", "body.error.code", "error.type", "type"],
+        &codes,
+    ) || (!about_request && has(body, &["error.message", "message", "body.error.message"], &[message]))
 }
 
 /// `codexStatusErrorClassification`.

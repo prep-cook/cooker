@@ -49,6 +49,17 @@ pub(super) fn is_turn_rate_limit(body: &str) -> bool {
     )
 }
 
+/// OpenAI's 400, without a code, for a model the account's plan lacks and another account may
+/// have. The model's name is the only free part of the sentence.
+pub(crate) fn plan_lacks_model(message: &str) -> bool {
+    message
+        .trim()
+        .to_ascii_lowercase()
+        .strip_prefix("the '")
+        .and_then(|rest| rest.strip_suffix("' model is not supported when using codex with a chatgpt account."))
+        .is_some_and(|model| !model.is_empty() && !model.contains('\''))
+}
+
 /// An account quota, a usage limit or a turn limit.
 pub(crate) fn is_limit(body: &str) -> bool {
     is_account_quota(body) || is_usage_limit(body) || is_turn_rate_limit(body)

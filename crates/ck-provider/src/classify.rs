@@ -5,9 +5,10 @@
 //! the error text (`err.Error()`, which is the upstream body or `status N`). Both feed
 //! retry, failover and cooldown decisions here so they cannot drift apart.
 
+use crate::codex_response::plan_lacks_model;
 use crate::exec::{ExecError, FailureScope};
 use crate::gostr::GoStr;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// The Claude executor's missing-thread message.
 pub const THREAD_NOT_FOUND: &str = "No thread state was found for the requested previous_message_id. Replay the full conversation with thread create to start a new Thread.";
@@ -67,17 +68,10 @@ pub fn upstream_attempted(e: &ExecError) -> bool {
     !e.headers.is_empty() || e.scope == FailureScope::Transport || e.status == 0
 }
 
-/// Go `isUnauthorizedError` for an attempt that was not an explicit request fault.
+/// Go `isUnauthorizedError` for an attempt that was not an explicit request fault: a 401. The
+/// text does not count, as it can repeat what the client sent.
 pub fn is_unauthorized(e: &ExecError) -> bool {
-    !explicit_request_scoped(e) && names_unauthorized(e)
-}
-
-/// Go `isUnauthorizedError` itself: a 401 status or text, whatever the scope. Result
-/// recording uses it with the cooldown policy, which a `*-and-cooldown` rule can force
-/// on a request-scoped 401.
-pub fn names_unauthorized(e: &ExecError) -> bool {
-    let raw = error_text(e).go_lower();
-    go_status(e) == 401 || raw.contains("status 401") || raw.contains("401 unauthorized")
+    !explicit_request_scoped(e) && go_status(e) == 401
 }
 
 /// Downstream status for a terminal error. Go answers status-less errors with 500.
@@ -124,6 +118,11 @@ fn any_path(v: &Value, paths: &[&str], pred: impl Fn(&str) -> bool) -> bool {
 const CODE_PATHS: [&str; 4] = ["error.code", "code", "response.error.code", "body.error.code"];
 const TYPE_PATHS: [&str; 4] = ["error.type", "type", "response.error.type", "body.error.type"];
 
+/// Whether the error code or type an upstream set itself is `name`.
+fn states(body: &Value, name: &str) -> bool {
+    any_path(body, &CODE_PATHS, |code| code == name) || any_path(body, &TYPE_PATHS, |kind| kind == name)
+}
+
 /// `clienterror.IsClaudeThreadNotFound` (v8.0.27, 5c959cb, e7b2226): Claude's 404 for
 /// a stale `previous_message_id` continuation, as a JSON error or plain text. Only a
 /// replay of the whole conversation helps, so no credential is cooled or rotated.
@@ -145,13 +144,19 @@ pub fn is_claude_thread_not_found(status: u16, text: &str) -> bool {
     }
 }
 
+const CREDIT_BALANCE_EMPTY: [&str; 2] = [
+    "Your credit balance is too low to access the Anthropic API.",
+    "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.",
+];
+
 /// Anthropic's 400 for a key whose API credit is used up: the key's payment failure,
-/// not a fault of the request.
+/// not a fault of the request. Only the whole message counts: Anthropic starts other
+/// messages with the name of a field the client sent.
 pub(crate) fn is_credit_balance_empty(status: u16, text: &str) -> bool {
     status == 400
         && json_body(text).is_some_and(|v| {
             path_str(&v, "error.type") == Some("invalid_request_error")
-                && path_str(&v, "error.message").is_some_and(|m| m.starts_with("Your credit balance is too low"))
+                && path_str(&v, "error.message").is_some_and(|m| CREDIT_BALANCE_EMPTY.contains(&m.trim()))
         })
 }
 
@@ -195,39 +200,47 @@ pub fn is_request_fault(status: u16, text: &str) -> bool {
     matches!(status, 400 | 409 | 413 | 422)
 }
 
-fn model_support_message(text: &str) -> bool {
-    let lower = text.trim().go_lower();
-    !lower.is_empty()
-        && [
-            "model_not_supported",
-            "requested model is not supported",
-            "requested model is unsupported",
-            "requested model is unavailable",
-            "model is not supported",
-            "model not supported",
-            "unsupported model",
-            "model unavailable",
-            "not available for your plan",
-            "not available for your account",
-        ]
-        .iter()
-        .any(|p| lower.contains(p))
+/// A refusal of the model, by its code or as the whole message. A part of a message can repeat
+/// what the client sent, which must not cool a credential the other clients share.
+fn refuses_model(text: &str) -> bool {
+    const MESSAGES: [&str; 3] = [
+        "model_not_supported",
+        "the requested model is not supported",
+        "the model is not supported for this account",
+    ];
+    let whole = |message: &str| MESSAGES.contains(&trim_sentence(message).as_str()) || plan_lacks_model(message);
+    match json_body(text) {
+        Some(body) => {
+            states(&body, "model_not_supported")
+                || any_path(&body, &["error.message", "message", "error", "detail"], whole)
+        }
+        None => whole(text),
+    }
 }
 
 /// `isModelSupportError`.
 pub fn is_model_support(status: u16, text: &str) -> bool {
-    explicit_model_not_found(text, "") || (matches!(status, 400 | 404 | 422) && model_support_message(text))
+    explicit_model_not_found(text, "") || (matches!(status, 400 | 404 | 422) && refuses_model(text))
 }
 
-/// `isInvalidGrantError`.
+/// `isInvalidGrantError` of an attempt: the OAuth error an upstream states, or the whole text
+/// of a token refresh the attempt itself made.
 pub fn is_invalid_grant(status: u16, text: &str) -> bool {
-    text.go_lower().contains("invalid_grant") && matches!(status, 0 | 400 | 401)
+    matches!(status, 0 | 400 | 401)
+        && match json_body(text) {
+            Some(body) => any_path(&body, &["error"], |e| e == "invalid_grant") || states(&body, "invalid_grant"),
+            None => {
+                let text = text.trim();
+                text == "invalid_grant" || text == format!("token refresh failed with status {status}: invalid_grant")
+            }
+        }
 }
 
 /// Whether a refresh failed because its refresh token is dead: `invalid_grant`, or
-/// OpenAI's own codes for a spent, expired or revoked one.
+/// OpenAI's own codes for a spent, expired or revoked one. `text` is of the refresh, which
+/// carries nothing of a client's request, so the code counts wherever it stands.
 pub fn is_refused_grant(status: u16, text: &str) -> bool {
-    is_invalid_grant(status, text)
+    (matches!(status, 0 | 400 | 401) && text.go_lower().contains("invalid_grant"))
         || (matches!(status, 400 | 401)
             && [
                 "refresh_token_reused",
@@ -238,14 +251,22 @@ pub fn is_refused_grant(status: u16, text: &str) -> bool {
             .any(|code| text.contains(code)))
 }
 
-/// `isCloudflareChallengeError`.
+/// `isCloudflareChallengeError`: the challenge page, by its title or the script it loads. A page
+/// escapes the text it quotes, so what a client sent cannot stand in either.
 pub fn is_cloudflare(status: u16, text: &str) -> bool {
-    let lower = text.trim().go_lower();
+    let page = text.trim().go_lower();
+    let loads_challenge = |page: &str| {
+        page.split("<script")
+            .skip(1)
+            .filter_map(|script| script.split("</script").next())
+            .any(|script| script.contains("/cdn-cgi/challenge-platform/"))
+    };
     status < 500
-        && (lower.contains("challenge-platform")
-            || lower.contains("cf-mitigated")
-            || lower.contains("cloudflare challenge")
-            || (lower.contains("just a moment") && lower.contains("cloudflare")))
+        && (page == "challenge-platform"
+            || (page.starts_with('<')
+                && (page.contains("<title>just a moment")
+                    || page.contains("<html>just a moment")
+                    || loads_challenge(&page))))
 }
 
 /// `isRequestInvalidError`: never failed over, never cooled.
@@ -414,54 +435,50 @@ pub fn is_retry_round(e: &ExecError) -> bool {
         || statusless(e).is_some_and(|(_, lower)| transient_message(&lower))
 }
 
-/// `isExplicitModelNotFoundError` on an error text.
+/// `isExplicitModelNotFoundError` on an error text. Only the objects an upstream states its
+/// error in count: anything nested deeper can be the client's own JSON, sent back.
 pub fn explicit_model_not_found(text: &str, requested: &str) -> bool {
-    json_body(text).is_some_and(|v| structured_not_found(&v, requested))
+    json_body(text).is_some_and(|v| {
+        let bodies = v.as_array().map_or(std::slice::from_ref(&v), Vec::as_slice);
+        bodies.iter().any(|body| {
+            ["", "/error", "/response/error", "/body/error"]
+                .iter()
+                .filter_map(|path| body.pointer(path)?.as_object())
+                .any(|error| names_missing_model(error, requested))
+        })
+    })
 }
 
-fn structured_not_found(v: &Value, requested: &str) -> bool {
-    match v {
-        Value::Object(map) => {
-            let mut not_found_type = false;
-            let mut exact_reference = false;
-            for (key, item) in map {
-                if let Value::String(text) = item {
-                    match key.trim().go_lower().as_str() {
-                        "code" if model_not_found_identifier(text) => return true,
-                        "type" => {
-                            if model_not_found_identifier(text) {
-                                return true;
-                            }
-                            not_found_type |= not_found_identifier(text);
-                        }
-                        "error" | "message" | "detail" | "error_description" | "title" => {
-                            if explicit_not_found_message(text, requested) {
-                                return true;
-                            }
-                            exact_reference |= exact_model_reference(text, requested);
-                        }
-                        _ => {}
-                    }
-                }
-                if matches!(item, Value::Object(_) | Value::Array(_)) && structured_not_found(item, requested) {
+fn names_missing_model(error: &Map<String, Value>, requested: &str) -> bool {
+    let mut not_found_type = false;
+    let mut exact_reference = false;
+    for (key, item) in error {
+        let Value::String(text) = item else { continue };
+        match key.trim().go_lower().as_str() {
+            "code" if model_not_found_identifier(text) => return true,
+            "type" => {
+                if model_not_found_identifier(text) {
                     return true;
                 }
+                not_found_type |= not_found_identifier(text);
             }
-            not_found_type && exact_reference
+            "error" | "message" | "detail" | "error_description" | "title" => {
+                if explicit_not_found_message(text, requested) {
+                    return true;
+                }
+                exact_reference |= exact_model_reference(text, requested);
+            }
+            _ => {}
         }
-        Value::Array(items) => items.iter().any(|item| {
-            item.as_str().is_some_and(|t| explicit_not_found_message(t, requested))
-                || structured_not_found(item, requested)
-        }),
-        _ => false,
     }
+    not_found_type && exact_reference
 }
 
 fn normalize_identifier(s: &str) -> String {
     s.replace(['-', ' '], "_")
 }
 
-fn model_not_found_identifier(value: &str) -> bool {
+pub(crate) fn model_not_found_identifier(value: &str) -> bool {
     let mut candidate = value.trim().go_lower();
     match candidate.rfind('#') {
         Some(i) if i + 1 < candidate.len() => candidate = candidate[i + 1..].to_owned(),
@@ -507,13 +524,10 @@ fn strip_prefix<'a>(lower: &'a str, prefix: &str) -> Option<&'a str> {
     Some(rest.strip_prefix(':').unwrap_or(rest).trim())
 }
 
+/// Whether the whole message says that the model is missing.
 fn explicit_not_found_message(message: &str, requested: &str) -> bool {
     let lower = trim_sentence(message);
-    if lower.is_empty() || lower.contains("in request") || lower.contains("in body") || lower.contains("request body") {
-        return false;
-    }
-    let normalized = lower.replace('-', "_");
-    if normalized.contains("model_not_found") || normalized.contains("unknown_model") {
+    if matches!(lower.replace('-', "_").as_str(), "model_not_found" | "unknown_model") {
         return true;
     }
     for prefix in ["no such model", "unknown model"] {

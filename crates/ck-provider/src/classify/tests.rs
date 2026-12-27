@@ -229,3 +229,70 @@ fn a_bare_count_404_405_or_501_is_a_missing_endpoint() {
     let challenge = upstream(405, "<script src=\"/cdn-cgi/challenge-platform/x\"></script>");
     assert!(!is_count_endpoint_missing(&challenge, "some-model"));
 }
+
+/// Upstreams quote what the client sent in the text of a refusal, and validators send its JSON
+/// back; neither says anything about the credential.
+#[test]
+fn a_refusal_that_repeats_the_clients_words_stays_the_requests_fault() {
+    for words in [
+        "invalid_grant",
+        "model is not supported",
+        "The 'gpt-x' model is not supported when using Codex with a ChatGPT account.",
+        "The requested model is not supported",
+        "model_not_found",
+        "unknown_model",
+        "just a moment cloudflare",
+        "/cdn-cgi/challenge-platform/",
+        "status 401: 401 unauthorized",
+    ] {
+        for (status, body) in [
+            (
+                400,
+                format!(r#"{{"error":{{"type":"invalid_request_error","message":"Unknown parameter: '{words}'."}}}}"#),
+            ),
+            (400, format!(r#"{{"detail":"Unsupported value: {words}"}}"#)),
+            (
+                422,
+                format!(
+                    r#"{{"detail":[{{"type":"missing","msg":"Field required","input":{{"code":"{words}","type":"{words}","message":"{words}"}}}}]}}"#
+                ),
+            ),
+            (400, format!("unknown tool {words}")),
+            (400, format!("<html><body>&lt;title&gt;{words}</body></html>")),
+        ] {
+            let e = upstream(status, &body);
+            assert!(is_request_invalid(&e) && skips_cooldown(&e), "{body}");
+            assert!(!is_unauthorized(&e), "{body}");
+        }
+    }
+    // The model's name is the only free part of the sentence.
+    for message in [
+        "The 'x' tool of the 'gpt-x' model is not supported when using Codex with a ChatGPT account.",
+        "The '' model is not supported when using Codex with a ChatGPT account.",
+    ] {
+        let e = upstream(400, &format!(r#"{{"detail":"{message}"}}"#));
+        assert!(is_request_invalid(&e), "{message}");
+    }
+    let field = r#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low: Extra inputs are not permitted"}}"#;
+    assert!(is_request_invalid(&upstream(400, field)));
+}
+
+#[test]
+fn a_code_or_a_whole_message_still_names_the_credentials_fault() {
+    for body in [
+        r#"{"error":"invalid_grant","error_description":"Bad Request"}"#,
+        r#"{"error":{"type":"invalid_grant","message":"x"}}"#,
+        "token refresh failed with status 400: invalid_grant",
+        r#"{"error":{"code":"model_not_supported","message":"x"}}"#,
+        r#"{"error":{"message":"The requested model is not supported."}}"#,
+        r#"{"detail":"The 'gpt-x' model is not supported when using Codex with a ChatGPT account."}"#,
+        r#"{"error":{"type":"invalid_request_error","message":"The 'gpt-x' model is not supported when using Codex with a ChatGPT account."}}"#,
+        r#"[{"error":{"code":"model_not_found"}}]"#,
+        r#"{"response":{"error":{"type":"model_not_found"}}}"#,
+        "<html><script src=\"/cdn-cgi/challenge-platform/x\"></script></html>",
+    ] {
+        let e = upstream(400, body);
+        assert!(!is_request_invalid(&e) && !skips_cooldown(&e), "{body}");
+    }
+    assert!(is_unauthorized(&upstream(401, "no")));
+}

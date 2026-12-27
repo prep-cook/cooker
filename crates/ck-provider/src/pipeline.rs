@@ -252,18 +252,21 @@ fn timed_out(expired: Expired, scope: FailureScope) -> ExecError {
     ExecError::local(504, scope, message)
 }
 
+/// The failure of a private exchange whose reply passes its limit.
+pub(crate) fn reply_too_large() -> ExecError {
+    ExecError::local(
+        502,
+        FailureScope::Request,
+        "private upstream reply exceeds its byte limit",
+    )
+}
+
 /// Reject a chunk before either ingress or error-body collection can retain it.
 pub(crate) fn bounded_reply(body: Body, limit: Option<usize>) -> Body {
     let Some(mut remaining) = limit else { return body };
     Box::pin(body.map(move |chunk| {
         let chunk = chunk?;
-        remaining = remaining.checked_sub(chunk.len()).ok_or_else(|| {
-            ExecError::local(
-                502,
-                FailureScope::Request,
-                "private upstream reply exceeds its byte limit",
-            )
-        })?;
+        remaining = remaining.checked_sub(chunk.len()).ok_or_else(reply_too_large)?;
         Ok(chunk)
     }))
 }

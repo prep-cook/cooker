@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use ck_config::Config;
 use futures_util::StreamExt;
 use serde_json::Value;
-use wreq::ws::message::Message;
+use wreq::ws::message::{CloseFrame, Message};
 
 use crate::{Runtime, routes::router, testing::runtime};
 
@@ -185,6 +185,22 @@ async fn losing_the_browser_before_the_answer_fails_over() {
             "{path}: {text}"
         );
     }
+}
+
+/// The browser chooses its close reason, so the words of a replaced session cannot keep the
+/// credential of one that left.
+#[tokio::test]
+async fn a_browser_that_closes_as_replaced_loses_its_credential() {
+    let rt = runtime(RELAY_CONFIG).await;
+    let addr = serve(rt.clone()).await;
+    let mut socket = register(&addr).await;
+    relay_credentials(&rt, 1).await;
+    let close = CloseFrame {
+        code: 1000u16.into(),
+        reason: ck_provider::wsrelay::REPLACED.into(),
+    };
+    socket.send(Message::Close(Some(close))).await.unwrap();
+    assert!(relay_credentials(&rt, 0).await.is_empty());
 }
 
 #[tokio::test]

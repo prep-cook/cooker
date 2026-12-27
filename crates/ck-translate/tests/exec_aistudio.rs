@@ -224,7 +224,8 @@ async fn run<I: RequestIngress>(
         Err(error) => panic!("{}: request fence: {error:?}", s["name"]),
     };
     // The server hands every executor the client body as received.
-    let mut request = exchange.request_with(validated, body);
+    let reply_limit = s["reply_limit"].as_u64().map(|limit| limit as usize);
+    let mut request = exchange.request_with(validated, body).with_reply_limit(reply_limit);
     let started = match executors
         .start(&attempt, &mut request, &mut writer, response, readers)
         .await

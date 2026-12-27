@@ -26,9 +26,13 @@ use crate::gemini::{self as g, MAX_LINE};
 use crate::gemini_exec::{Call, copy, encoding, streaming};
 use crate::gemini_payload as payload;
 use crate::json as gj;
+use crate::proxy::MAX_ERROR_BODY;
 use crate::thinking;
 use crate::types::{Attempt, Body, Counted, Execute, Request, Streams, Upstream};
 use crate::wsrelay::{self, HttpRequest, StreamEvent};
+
+mod framer;
+use framer::{Framer, event_data, sse_event};
 
 /// The capability key is distinct from Gemini because Compact reaches an explicit refusal.
 const DESTINATION: &str = "aistudio";
@@ -88,7 +92,8 @@ impl Execute for AiStudioExecutor {
         let mut upstream = if stream {
             self.streaming(attempt, streams.response, capture, &relayed).await?
         } else {
-            self.buffered(attempt, streams.response, &capture, &relayed).await?
+            self.buffered(attempt, streams.response, &capture, &relayed, request.reply_limit)
+                .await?
         };
         upstream.ingress = upstream
             .ingress
@@ -122,7 +127,15 @@ impl Execute for AiStudioExecutor {
         )
         .map_err(encoding)?;
         let capture = request.client.usage.capture().clone();
-        let answer = non_stream_captured(&self.relay, &capture, attempt.credential, &relayed).await?;
+        let answer = non_stream_captured(
+            &self.relay,
+            &capture,
+            attempt.credential,
+            &relayed,
+            request.reply_limit,
+            &mut Vec::new(),
+        )
+        .await?;
         if !(200..300).contains(&answer.status) {
             return Err(status_error(answer.status, answer.body));
         }
@@ -240,24 +253,18 @@ impl AiStudioExecutor {
         response: &mut Writer,
         capture: &CaptureSink,
         relayed: &HttpRequest,
+        reply_limit: Option<usize>,
     ) -> Result<Upstream<Ingress>, ExecError> {
-        capture_request(capture, attempt.credential, relayed);
         let mut received = Vec::new();
-        let relay = self
-            .relay
-            .non_stream_into(&attempt.credential.id, relayed, &mut received);
-        let answer = match relay.await {
+        let relay = &self.relay;
+        let answer = non_stream_captured(relay, capture, attempt.credential, relayed, reply_limit, &mut received).await;
+        let answer = match answer {
             Ok(answer) => answer,
             Err(error) => {
-                capture.record(CaptureEvent::ResponseError(&error));
                 publish_usage(attempt, response, &reported_usage(&received));
-                return Err(plain_error(error));
+                return Err(error);
             }
         };
-        capture_metadata(capture, answer.status, &answer.headers);
-        if !answer.body.is_empty() {
-            capture.record(CaptureEvent::ResponseChunk(&answer.body));
-        }
         if !(200..300).contains(&answer.status) {
             // What was streamed before the status counts first, then the failing body.
             let mut usage = reported_usage(&received);
@@ -378,8 +385,8 @@ fn publish_usage(attempt: &Attempt<'_>, response: &mut Writer, bodies: &[Vec<u8>
 }
 
 /// A first relay event with a non-2xx status: the attempt's failure, with every payload until
-/// the stream ends (or its first error's text when it carried none).
-async fn refused_start(
+/// the stream ends (or its first error's text when it carried none) or the error-body limit.
+pub(crate) async fn refused_start(
     capture: &CaptureSink,
     first: StreamEvent,
     events: &mut tokio::sync::mpsc::Receiver<StreamEvent>,
@@ -388,9 +395,12 @@ async fn refused_start(
     if !first.payload.is_empty() {
         capture.record(CaptureEvent::ResponseChunk(&first.payload));
     }
-    let mut body = first.payload.clone();
+    let mut body = first.payload;
+    body.truncate(MAX_ERROR_BODY);
     if first.kind != wsrelay::STREAM_END {
-        while let Some(event) = events.recv().await {
+        while body.len() < MAX_ERROR_BODY
+            && let Some(event) = events.recv().await
+        {
             if let Some(error) = &event.error {
                 capture.record(CaptureEvent::ResponseError(error));
                 if body.is_empty() {
@@ -401,7 +411,8 @@ async fn refused_start(
             if !event.payload.is_empty() {
                 capture.record(CaptureEvent::ResponseChunk(&event.payload));
             }
-            body.extend_from_slice(&event.payload);
+            let room = MAX_ERROR_BODY - body.len();
+            body.extend_from_slice(&event.payload[..event.payload.len().min(room)]);
             if event.kind == wsrelay::STREAM_END {
                 break;
             }
@@ -497,7 +508,7 @@ impl Events {
     /// first event that usage stays out: a Gemini client would receive it as the start of the
     /// answer, and the request could no longer move to another credential.
     fn fail(&mut self, error: ExecError) -> Result<Bytes, ExecError> {
-        let usage = reported_usage(&event_data(&self.framer.pending));
+        let usage = reported_usage(&event_data(self.framer.unfinished()));
         if !self.begun || usage.is_empty() {
             return Err(error);
         }
@@ -506,92 +517,33 @@ impl Events {
     }
 }
 
-/// The relay can send bare JSON or SSE. A bare JSON chunk is one whole event; SSE can be cut
-/// anywhere, so an event waits for its blank line or the chunk that makes its data whole JSON.
-#[derive(Default)]
-struct Framer {
-    /// The unfinished SSE event. One past [`MAX_LINE`], the Gemini scanner's event limit, goes
-    /// to the scanner, which refuses it.
-    pending: Vec<u8>,
-    /// The current line holds nothing, or only its CR.
-    blank: bool,
-}
-
-impl Framer {
-    /// The events `payload` completes.
-    fn feed(&mut self, payload: &[u8]) -> Option<Bytes> {
-        if self.pending.is_empty() {
-            let text = crate::gostr::trim_space(payload);
-            if text.is_empty() || text == b"[DONE]" {
-                return None;
-            }
-            if text.starts_with(b"{") || text.starts_with(b"[") {
-                return Some(sse_event(text).into());
-            }
-        }
-        let held = self.pending.len();
-        let mut whole = 0;
-        for (at, byte) in payload.iter().enumerate() {
-            match byte {
-                b'\n' => {
-                    if self.blank {
-                        whole = held + at + 1;
-                    }
-                    self.blank = true;
-                }
-                b'\r' => {}
-                _ => self.blank = false,
-            }
-        }
-        self.pending.extend_from_slice(payload);
-        let open = crate::gostr::trim_space(&self.pending[whole..]);
-        if (open.ends_with(b"}") || open.ends_with(b"]")) && gj::valid(&event_data(open)) {
-            return self.finish();
-        }
-        if self.pending.len() - whole > MAX_LINE {
-            whole = self.pending.len();
-        }
-        if whole == 0 {
-            return None;
-        }
-        let rest = self.pending.split_off(whole);
-        Some(std::mem::replace(&mut self.pending, rest).into())
-    }
-
-    /// The last event, which the relay may leave without its blank line.
-    fn finish(&mut self) -> Option<Bytes> {
-        if self.pending.is_empty() {
-            return None;
-        }
-        let end: &[u8] = if self.blank { b"\n" } else { b"\n\n" };
-        self.pending.extend_from_slice(end);
-        self.blank = true;
-        Some(std::mem::take(&mut self.pending).into())
-    }
-}
-
-/// The data lines of one SSE event, joined.
-fn event_data(event: &[u8]) -> Vec<u8> {
-    let lines = event.split(|byte| *byte == b'\n');
-    let data: Vec<_> = lines.filter_map(|line| line.strip_prefix(b"data:")).collect();
-    data.join(&b'\n')
-}
-
-fn sse_event(body: &[u8]) -> Vec<u8> {
-    [b"data: ".as_slice(), body, b"\n\n"].concat()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Framer, MAX_LINE};
+    use super::refused_start;
+    use crate::exec::CaptureSink;
+    use crate::proxy::MAX_ERROR_BODY;
+    use crate::wsrelay::{STREAM_CHUNK, STREAM_START, StreamEvent};
 
-    #[test]
-    fn an_unfinished_event_is_held_up_to_the_scanner_limit() {
-        let mut framer = Framer::default();
-        let half = vec![b'x'; MAX_LINE / 2];
-        assert!(framer.feed(&half).is_none());
-        assert!(framer.feed(&half).is_none());
-        assert_eq!(framer.feed(b"x").map(|event| event.len()), Some(MAX_LINE + 1));
-        assert!(framer.pending.is_empty());
+    /// The browser never ends the refusal, so only the limit does.
+    #[tokio::test]
+    async fn an_endless_refusal_is_cut_at_the_error_body_limit() {
+        let (tx, mut events) = tokio::sync::mpsc::channel(1);
+        let browser = tokio::spawn(async move {
+            let chunk = StreamEvent {
+                kind: STREAM_CHUNK.into(),
+                payload: vec![b'x'; (1 << 20) + 1],
+                ..StreamEvent::default()
+            };
+            while tx.send(chunk.clone()).await.is_ok() {}
+        });
+        let first = StreamEvent {
+            kind: STREAM_START.into(),
+            status: 403,
+            ..StreamEvent::default()
+        };
+        let error = refused_start(&CaptureSink::default(), first, &mut events).await;
+        assert_eq!((error.status, error.body.len()), (403, MAX_ERROR_BODY));
+        drop(events);
+        browser.await.unwrap();
     }
 }

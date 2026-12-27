@@ -40,8 +40,10 @@ pub(crate) fn plain_error(message: impl Into<String>) -> ExecError {
     ExecError::local(500, FailureScope::Credential, message)
 }
 
-/// Go's `statusErr{code: status}`; a status outside HTTP's range is answered as 500.
-pub(crate) fn status_error(status: i64, body: Vec<u8>) -> ExecError {
+/// Go's `statusErr{code: status}`; a status outside HTTP's range is answered as 500. The body
+/// is cut at the limit of the other upstreams' error bodies.
+pub(crate) fn status_error(status: i64, mut body: Vec<u8>) -> ExecError {
+    body.truncate(crate::proxy::MAX_ERROR_BODY);
     g::status_err(u16::try_from(status).ok().filter(|s| *s >= 100).unwrap_or(500), body).from_upstream()
 }
 
@@ -255,17 +257,28 @@ pub(crate) fn capture_metadata(
     }
 }
 
-/// `NonStream` with Go's capture: the error, or the metadata and a non-empty body.
+/// `NonStream` with Go's capture: the error, or the metadata and a non-empty body. The answer
+/// has the limit of a private exchange, if any, below that of every Gemini body. `received`
+/// keeps what a failed answer had streamed.
 pub(crate) async fn non_stream_captured(
     relay: &Relay,
     capture: &CaptureSink,
     credential: &Credential,
     relayed: &HttpRequest,
+    reply_limit: Option<usize>,
+    received: &mut Vec<u8>,
 ) -> Result<wsrelay::HttpResponse, ExecError> {
     capture_request(capture, credential, relayed);
-    let resp = relay.non_stream(&credential.id, relayed).await.map_err(|e| {
-        capture.record(CaptureEvent::ResponseError(&e));
-        plain_error(e)
+    let limit = reply_limit.map_or(g::MAX_LINE, |limit| limit.min(g::MAX_LINE));
+    let answer = relay.non_stream_into(&credential.id, relayed, limit, received).await;
+    let resp = answer.map_err(|error| {
+        capture.record(CaptureEvent::ResponseError(&error));
+        match reply_limit {
+            _ if error != wsrelay::TOO_LARGE => plain_error(error),
+            Some(_) => crate::pipeline::reply_too_large(),
+            // As the ingress fails a document past its limit.
+            None => ExecError::local(502, FailureScope::Credential, error),
+        }
     })?;
     capture_metadata(capture, resp.status, &resp.headers);
     if !resp.body.is_empty() {
@@ -301,7 +314,7 @@ impl AiStudioExecutor {
         if req.stream {
             return self.stream(credential, &req, relayed, body).await;
         }
-        let resp = non_stream_captured(&self.relay, req.capture(), credential, &relayed).await?;
+        let resp = non_stream_captured(&self.relay, req.capture(), credential, &relayed, None, &mut Vec::new()).await?;
         if !(200..300).contains(&resp.status) {
             return Err(status_error(resp.status, resp.body));
         }
@@ -336,30 +349,7 @@ impl AiStudioExecutor {
             .await
             .ok_or_else(|| fail("wsrelay: stream closed before start".into()))?;
         if first.status > 0 && !(200..300).contains(&first.status) {
-            capture_metadata(&capture, first.status, &first.headers);
-            if !first.payload.is_empty() {
-                capture.record(CaptureEvent::ResponseChunk(&first.payload));
-            }
-            let mut error_body = first.payload.clone();
-            if first.kind != wsrelay::STREAM_END {
-                while let Some(event) = events.recv().await {
-                    if let Some(error) = &event.error {
-                        capture.record(CaptureEvent::ResponseError(error));
-                        if error_body.is_empty() {
-                            error_body.extend_from_slice(error.as_bytes());
-                        }
-                        break;
-                    }
-                    if !event.payload.is_empty() {
-                        capture.record(CaptureEvent::ResponseChunk(&event.payload));
-                    }
-                    error_body.extend_from_slice(&event.payload);
-                    if event.kind == wsrelay::STREAM_END {
-                        break;
-                    }
-                }
-            }
-            return Err(status_error(first.status, error_body));
+            return Err(crate::aistudio_exec::refused_start(&capture, first, &mut events).await);
         }
         let headers = header_map(&first.headers);
         let output = Output::with_options(
@@ -401,7 +391,7 @@ impl AiStudioExecutor {
         let base_model = parse_suffix(&req.model).model_name;
         let (body, _) = translate(req, cfg, true)?;
         let relayed = http_request(endpoint(&base_model, "countTokens", ""), body.into(), Vec::new());
-        let resp = non_stream_captured(&self.relay, req.capture(), credential, &relayed).await?;
+        let resp = non_stream_captured(&self.relay, req.capture(), credential, &relayed, None, &mut Vec::new()).await?;
         if !(200..300).contains(&resp.status) {
             return Err(status_error(resp.status, resp.body));
         }
