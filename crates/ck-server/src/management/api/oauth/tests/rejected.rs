@@ -407,10 +407,11 @@ async fn terminal_builtin_login_captured_source_replaced_by_grant_does_not_block
     let session = state.oauth.get("captured").unwrap();
     assert!(!session.2);
     assert!(!session.1.is_empty());
-    // Dropping a dispatch lease can schedule owned cooldown persistence.
-    state.rt.begin_credential_shutdown();
-    state.rt.codex_refreshes.tasks.close();
-    state.rt.codex_refreshes.tasks.wait().await;
+    // Dropping a dispatch lease can queue credential persistence after the response.
+    tokio::time::timeout(std::time::Duration::from_secs(60), state.rt.clone().finish_shutdown())
+        .await
+        .expect("dispatch persistence finishes before directory cleanup")
+        .unwrap();
     drop((state, db));
     std::fs::remove_dir_all(root).unwrap();
 }

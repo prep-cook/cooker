@@ -408,6 +408,7 @@ async fn concurrent_write_responses_keep_the_committed_resource_and_revision_sna
                 wreq::Method::PUT,
                 &format!("/admin/v0/config/resources/client-key/racing-{i}"),
             )
+            .timeout(Duration::from_secs(60))
             .header("if-none-match", "*")
             .json(&json!({"spec": {"key": format!("racing-test-secret-{i}")}, "description": format!("writer-{i}")}));
         async move {

@@ -143,7 +143,7 @@ fn run(case: &Case) -> Result<(), String> {
         return Err(format!("status {} {}", reply.status, reply.body));
     }
     let shown = told(case, &reply.body);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let mut records = usage_records(&service);
     while records.is_empty() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));

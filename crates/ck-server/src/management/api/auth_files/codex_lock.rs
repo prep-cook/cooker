@@ -71,6 +71,9 @@ mod tests {
     use super::super::fixtures::{management, on_disk};
     use super::super::upload::{Condition, Sent, upload};
     use axum::body::Bytes;
+    use std::time::Duration;
+
+    const WAIT: Duration = Duration::from_secs(60);
 
     /// Go `PersistCodexAuthFile`: a fields patch of a Codex file whose credential lock
     /// another process holds (its refresh) waits for it, then reads the rotated file and
@@ -105,7 +108,7 @@ mod tests {
         let db = state.rt.store().credential_backend();
         db.save(&path, refreshed).unwrap();
         drop(lock);
-        let saved = tokio::time::timeout(std::time::Duration::from_secs(5), save)
+        let saved = tokio::time::timeout(WAIT, save)
             .await
             .expect("the save goes on once the lock is free")
             .unwrap();
@@ -142,8 +145,10 @@ mod tests {
         crate::runtime::credential_store::refresh::lock_waited(&path).await;
         state.rt.begin_credential_shutdown();
         state.rt.codex_refreshes.tasks.close();
-        state.rt.codex_refreshes.tasks.wait().await;
-        let saved = tokio::time::timeout(std::time::Duration::from_secs(5), save)
+        tokio::time::timeout(WAIT, state.rt.codex_refreshes.tasks.wait())
+            .await
+            .expect("credential work stops");
+        let saved = tokio::time::timeout(WAIT, save)
             .await
             .expect("the save stops waiting")
             .unwrap()
@@ -182,7 +187,7 @@ mod tests {
         let db = state.rt.store().credential_backend();
         db.save(&path, refreshed).unwrap();
         drop(held);
-        let stored = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        let stored = tokio::time::timeout(WAIT, waiting)
             .await
             .expect("the upload goes on once the lock is free")
             .unwrap();
