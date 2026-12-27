@@ -45,7 +45,7 @@ const OBJECT_PLACEHOLDERS: &[u8] = br#"{
 		}
 	}"#;
 
-fn matches_go(name: &str, clean: fn(&[u8]) -> Vec<u8>) {
+fn matches_go(name: &str, clean: fn(&[u8], &mut gs::SchemaWork) -> Vec<u8>) {
     use std::io::Read;
     let gz = include_bytes!("fixtures/gemini_schema.json.gz");
     let mut text = String::new();
@@ -57,7 +57,7 @@ fn matches_go(name: &str, clean: fn(&[u8]) -> Vec<u8>) {
     for f in &fixtures {
         let input = bytes(&f["input"]);
         let want = bytes(&f["outputs"][name]);
-        let got = clean(&input);
+        let got = clean(&input, &mut gs::SchemaWork::default());
         let same = got == since_fixed(name, &input).unwrap_or_else(|| want.clone());
         if !same {
             let cut = |b: &[u8]| String::from_utf8_lossy(&b[..b.len().min(2000)]).into_owned();
@@ -95,12 +95,14 @@ fn antigravity_matches_go() {
 
 #[test]
 fn antigravity_tool_matches_go() {
-    matches_go("antigravity_tool", |s| gs::for_antigravity_tool(s, false));
+    matches_go("antigravity_tool", |s, work| gs::for_antigravity_tool(s, false, work));
 }
 
 #[test]
 fn antigravity_claude_tool_matches_go() {
-    matches_go("antigravity_claude_tool", |s| gs::for_antigravity_claude_tool(s, false));
+    matches_go("antigravity_claude_tool", |s, work| {
+        gs::for_antigravity_claude_tool(s, false, work)
+    });
 }
 
 #[test]
@@ -110,7 +112,7 @@ fn antigravity_response_matches_go() {
 
 #[test]
 fn inline_local_refs_matches_go() {
-    matches_go("inline_local_refs", gs::inline_local_refs);
+    matches_go("inline_local_refs", |s, _| gs::inline_local_refs(s));
 }
 
 /// A chain of 1,000 definitions in a 5-deep schema expands to about 2,000 nesting levels
@@ -134,7 +136,7 @@ fn a_definition_chain_expands_on_a_small_stack() {
         .stack_size(2 << 20)
         .spawn(move || {
             (
-                gs::for_gemini(schema.as_bytes()),
+                gs::for_gemini(schema.as_bytes(), &mut gs::SchemaWork::default()),
                 gs::inline_local_refs(schema.as_bytes()),
             )
         })

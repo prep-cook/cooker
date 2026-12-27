@@ -1,6 +1,7 @@
 //! The `tools`, `tool_choice` and `parallel_tool_calls` of a Chat Completions request.
 
 use super::*;
+use crate::gemini_schema::{SchemaWork, for_gemini_json_schema};
 use std::collections::HashSet;
 
 const MODE: &str = "toolConfig.functionCallingConfig.mode";
@@ -14,6 +15,7 @@ pub(super) fn apply_tools(out: &mut Vec<u8>, raw: &[u8]) {
     let mut sanitized_counts: HashMap<Vec<u8>, usize> = HashMap::new();
     let mut declarations: Vec<Vec<u8>> = vec![];
     let mut has_strict = false;
+    let mut work = SchemaWork::default();
     let tools = gj::get(raw, "tools");
     let tool_list = tools.array();
     if tools.is_array() && !tool_list.is_empty() {
@@ -32,7 +34,7 @@ pub(super) fn apply_tools(out: &mut Vec<u8>, raw: &[u8]) {
                     let sanitized = sanitize_function_name(&original);
                     *sanitized_counts.entry(sanitized.clone()).or_default() += 1;
                     declared.insert(original.clone(), sanitized.clone());
-                    let Some((decl, strict)) = tool_declaration(t, &f, &original, &sanitized) else {
+                    let Some((decl, strict)) = tool_declaration(t, &f, &original, &sanitized, &mut work) else {
                         continue;
                     };
                     has_strict |= strict;
@@ -92,14 +94,20 @@ fn allowed_tools(choice: &Res<'_>) -> Option<(HashSet<Vec<u8>>, Vec<u8>)> {
 
 /// A function tool as a declaration and whether it is `strict`; `None` when the function
 /// gives no declaration.
-fn tool_declaration(t: &Res<'_>, f: &Res<'_>, original: &[u8], sanitized: &[u8]) -> Option<(Vec<u8>, bool)> {
+fn tool_declaration(
+    t: &Res<'_>,
+    f: &Res<'_>,
+    original: &[u8],
+    sanitized: &[u8],
+    work: &mut SchemaWork,
+) -> Option<(Vec<u8>, bool)> {
     let mut decl = function_declaration(f)?;
     if f.get("name").kind != Kind::String || sanitized != original {
         gj::set_str(&mut decl, "name", sanitized);
     }
     let params = gj::get(&decl, "parametersJsonSchema").into_owned();
     if params.exists() {
-        let cleaned = crate::gemini_schema::for_gemini_json_schema(&params.raw);
+        let cleaned = for_gemini_json_schema(&params.raw, work);
         if cleaned != *params.raw {
             gj::set_raw(&mut decl, "parametersJsonSchema", cleaned);
         }

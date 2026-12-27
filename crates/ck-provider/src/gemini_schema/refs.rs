@@ -7,10 +7,14 @@ use super::*;
 
 /// maxInlinedSchemaBytes: shared definitions fan out once per reference, so expansions past
 /// this budget degrade to a typed hint like cycles do.
-const MAX_INLINED_SCHEMA_BYTES: usize = 256 * 1024;
+pub(super) const MAX_INLINED_SCHEMA_BYTES: usize = 256 * 1024;
 
 /// maxFallbackDescriptionBytes: the longest target description a degraded reference copies.
 const MAX_FALLBACK_DESCRIPTION_BYTES: usize = 512;
+
+/// The longest `type` or `nullable` name a degraded reference copies. Every reference
+/// pays for the copy and the budget is not charged for it.
+pub(super) const MAX_FALLBACK_TYPE_BYTES: usize = 32;
 
 type Active = std::collections::HashSet<String>;
 
@@ -19,6 +23,8 @@ type Active = std::collections::HashSet<String>;
 /// every use, which is 14 s for 8,000 references to one 300 KB definition).
 struct Budget {
     left: usize,
+    /// How deep the value being resolved sits in the expansion.
+    depth: usize,
     sizes: HashMap<String, usize>,
 }
 
@@ -26,6 +32,7 @@ impl Budget {
     pub(super) fn new() -> Self {
         Self {
             left: MAX_INLINED_SCHEMA_BYTES,
+            depth: 0,
             sizes: HashMap::new(),
         }
     }
@@ -239,6 +246,19 @@ fn resolve_local_refs(
     budget: &mut Budget,
     for_clean: bool,
 ) -> GoValue {
+    budget.depth += 1;
+    let resolved = resolve_value(root, value, active, budget, for_clean);
+    budget.depth -= 1;
+    resolved
+}
+
+fn resolve_value(
+    root: &GoValue,
+    value: &GoValue,
+    active: &mut Active,
+    budget: &mut Budget,
+    for_clean: bool,
+) -> GoValue {
     match value {
         GoValue::Array(items) => GoValue::Array(
             items
@@ -258,7 +278,7 @@ fn resolve_local_refs(
                 }
                 // Each reference charges its stored target; nested references charge their own.
                 let size = budget.target_size(reference, target, for_clean);
-                if size > budget.left {
+                if size > budget.left || budget.depth >= MAX_SCHEMA_DEPTH {
                     return GoValue::Object(resolve_ref_fallback(
                         root, node, target, reference, active, budget, for_clean,
                     ));
@@ -298,8 +318,8 @@ fn resolve_local_refs(
     }
 }
 
-/// resolveRefFallback: a reference that cannot expand (cycle or spent budget) becomes a
-/// typed hint, and its sibling subschemas still resolve.
+/// resolveRefFallback: a reference that cannot expand (cycle, spent budget or depth limit)
+/// becomes a typed hint, and its sibling subschemas still resolve.
 fn resolve_ref_fallback(
     root: &GoValue,
     node: &Map,
@@ -328,11 +348,7 @@ fn resolve_ref_fallback(
         }
     }
     for (key, item) in node {
-        if key == "$ref" || key == "description" {
-            continue;
-        }
-        if for_clean && is_definitions(key) {
-            out.remove(key);
+        if key == "$ref" || key == "description" || (for_clean && is_definitions(key)) {
             continue;
         }
         let resolved = resolve_schema_entry(root, key, item, active, budget, for_clean);
@@ -382,22 +398,37 @@ fn resolve_pointer<'a>(root: &'a GoValue, reference: &str) -> Option<&'a GoValue
     Some(current)
 }
 
+/// A target's `type` or `nullable` that is a name or a short list of names.
+fn is_type_sized(value: &GoValue) -> bool {
+    let name = |value: &GoValue| match value {
+        GoValue::Null | GoValue::Bool(_) => true,
+        GoValue::Number(text) | GoValue::String(text) => text.len() <= MAX_FALLBACK_TYPE_BYTES,
+        GoValue::Array(_) | GoValue::Object(_) => false,
+    };
+    match value {
+        GoValue::Array(items) => items.len() <= 8 && items.iter().all(name),
+        other => name(other),
+    }
+}
+
+/// The target's type and short description under the reference's own description. The
+/// other siblings of the reference are resolved by the caller, so they are not copied.
 fn cyclic_ref_fallback(node: &Map, target: &GoValue, reference: &str) -> Map {
     let mut out = Map::new();
     if let GoValue::Object(target) = target {
-        for key in ["type", "nullable", "description"] {
-            if let Some(v) = target.get(key) {
-                if key == "description" && matches!(v, GoValue::String(d) if d.len() > MAX_FALLBACK_DESCRIPTION_BYTES) {
-                    continue;
-                }
+        for key in ["type", "nullable"] {
+            if let Some(v) = target.get(key).filter(|v| is_type_sized(v)) {
                 out.insert(key.into(), v.clone());
             }
         }
-    }
-    for (key, value) in node {
-        if key != "$ref" {
-            out.insert(key.clone(), value.clone());
+        if let Some(GoValue::String(d)) = target.get("description")
+            && d.len() <= MAX_FALLBACK_DESCRIPTION_BYTES
+        {
+            out.insert("description".into(), GoValue::String(d.clone()));
         }
+    }
+    if let Some(own) = node.get("description") {
+        out.insert("description".into(), own.clone());
     }
     let hint = [&b"See: "[..], &ref_name(reference.as_bytes())].concat();
     let description = match out.get("description") {
