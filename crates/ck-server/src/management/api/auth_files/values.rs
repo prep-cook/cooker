@@ -1,13 +1,13 @@
 //! Go-compatible parsing of metadata values and token expiry.
 use ck_provider::credential::Credential;
 use serde_json::{Map, Value};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 pub(super) fn meta_str<'a>(c: &'a Credential, key: &str) -> Option<&'a str> {
     c.metadata.get(key).and_then(Value::as_str)
 }
 
-pub(super) fn jwt_claims(token: &str) -> Option<Value> {
+pub(in crate::management::api) fn jwt_claims(token: &str) -> Option<Value> {
     use base64::Engine;
     let parts: Vec<&str> = token.trim().split('.').collect();
     if parts.len() != 3 {
@@ -18,12 +18,13 @@ pub(super) fn jwt_claims(token: &str) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Go `parseTimeValue`.
+/// Go `parseTimeValue`; `None` also past the last date a calendar type holds, which the
+/// callers that format the time would panic on.
 pub(super) fn parse_time(v: &Value) -> Option<SystemTime> {
-    let unix = |n: i64| -> SystemTime {
+    let unix = |n: i64| -> Option<SystemTime> {
         // normaliseUnix: millisecond values are scaled down.
         let secs = if n > 1_000_000_000_000 { n / 1000 } else { n };
-        SystemTime::UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64)
+        chrono::DateTime::from_timestamp(secs.max(0), 0).map(SystemTime::from)
     };
     match v {
         Value::String(s) => {
@@ -39,9 +40,9 @@ pub(super) fn parse_time(v: &Value) -> Option<SystemTime> {
                     return Some(t.and_utc().into());
                 }
             }
-            s.parse::<i64>().ok().map(unix)
+            s.parse::<i64>().ok().and_then(unix)
         }
-        Value::Number(n) => n.as_f64().map(|f| unix(f as i64)),
+        Value::Number(n) => n.as_f64().and_then(|f| unix(f as i64)),
         _ => None,
     }
 }
@@ -89,7 +90,10 @@ fn expiry_from(meta: &Map<String, Value>) -> Option<SystemTime> {
         .iter()
         .find_map(|k| meta.get(*k).and_then(parse_time));
     if let (Some(seconds), Some(issued)) = (seconds, issued) {
-        return Some(issued + Duration::from_secs(seconds as u64));
+        // The document chooses both, so their sum can lie past the last date.
+        let issued = chrono::DateTime::<chrono::Utc>::from(issued);
+        let expiry = chrono::TimeDelta::try_seconds(seconds).and_then(|lifetime| issued.checked_add_signed(lifetime));
+        return expiry.map(SystemTime::from);
     }
     ["token", "Token"]
         .iter()
@@ -114,5 +118,26 @@ pub(super) fn int_value(v: &Value) -> Option<i64> {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
         Value::String(s) => s.trim().parse().ok(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_expiry_past_the_last_date_is_unknown() {
+        let expiry = |document: Value| expiry_from(document.as_object().unwrap());
+        for document in [
+            json!({"timestamp": 1, "expires_in": i64::MAX}),
+            json!({"timestamp": 1, "expires_in": 9_000_000_000_000_000_i64}),
+            json!({"expired": i64::MAX}),
+            json!({"expired": 1e300}),
+        ] {
+            assert_eq!(expiry(document.clone()), None, "{document}");
+        }
+        let later = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(61);
+        assert_eq!(expiry(json!({"timestamp": 1, "expires_in": 60})), Some(later));
     }
 }

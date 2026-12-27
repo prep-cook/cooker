@@ -1,5 +1,5 @@
 //! The part reader, ported from Go `mime/multipart`.
-use super::TOO_LARGE;
+use super::{MAX_HEADER_BYTES, MAX_HEADERS, TOO_LARGE};
 use ck_provider::gostr::quote;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -104,7 +104,10 @@ impl<'a> Reader<'a, '_> {
                 return Ok(None);
             }
             if expect_new_part {
-                return Err(format!("multipart: expecting a new Part; got line {}", quote(line)));
+                return Err(format!(
+                    "multipart: expecting a new Part; got line {}",
+                    quote_start(line)
+                ));
             }
             if self.parts_read == 0 {
                 continue;
@@ -113,7 +116,7 @@ impl<'a> Reader<'a, '_> {
                 expect_new_part = true;
                 continue;
             }
-            return Err(format!("multipart: unexpected line in Next(): {}", quote(line)));
+            return Err(format!("multipart: unexpected line in Next(): {}", quote_start(line)));
         }
     }
 
@@ -213,13 +216,19 @@ impl<'a> Reader<'a, '_> {
         }
     }
 
-    /// One header line: the limited parse reads it as Go does, a whole body as one
-    /// line up to its newline. `None` is the end of the body.
-    fn header_line(&mut self, lim: usize) -> Result<Option<Cow<'a, [u8]>>, String> {
-        if self.limited {
-            return self.read_line_slice_go(lim);
+    /// One line of at most `lim` bytes of the headers that began at `start`: the
+    /// limited parse reads it as Go does, a whole body as one line up to its newline.
+    /// `None` is the end of the body.
+    fn header_line(&mut self, start: usize, lim: usize) -> Result<Option<Cow<'a, [u8]>>, String> {
+        let line = if self.limited {
+            self.read_line_slice_go(lim)?
+        } else {
+            self.read_line().map(Cow::Borrowed)
+        };
+        if line.as_ref().is_some_and(|l| l.len() > lim) || self.pos - start > MAX_HEADER_BYTES {
+            return Err(TOO_LARGE.into());
         }
-        Ok(self.read_line().map(Cow::Borrowed))
+        Ok(line)
     }
 
     /// The read error at the end of the body: `eof`, or the limit error.
@@ -249,6 +258,7 @@ impl<'a> Reader<'a, '_> {
     /// error fails it.
     fn headers(&mut self) -> Result<Option<HashMap<String, String>>, String> {
         let mut headers = HashMap::new();
+        let (start, mut fields) = (self.pos, 0);
         // `Peek(1)`.
         if self.limited && self.pos == self.window && !self.over {
             self.fill();
@@ -256,24 +266,25 @@ impl<'a> Reader<'a, '_> {
         let limited = self.limited;
         let visible = if limited { self.window } else { self.buf.len() };
         if matches!(self.buf[..visible].get(self.pos), Some(b' ' | b'\t')) {
-            let Some(line) = self.header_line(80)? else {
+            let Some(line) = self.header_line(start, 80)? else {
                 return self.ended();
             };
-            if line.len() > 80 {
-                return Err(TOO_LARGE.into());
-            }
-            return Err(format!("malformed MIME header initial line: {}", quote(&line)));
+            return Err(format!("malformed MIME header initial line: {}", quote_start(&line)));
         }
         loop {
-            let Some(first) = self.header_line(usize::MAX)? else {
+            let Some(first) = self.header_line(start, MAX_HEADER_BYTES)? else {
                 return self.ended();
             };
             let first = &*first;
             if first.is_empty() {
                 return Ok(Some(headers));
             }
+            fields += 1;
+            if fields > MAX_HEADERS {
+                return Err(TOO_LARGE.into());
+            }
             if !first.contains(&b':') {
-                return Err(format!("malformed MIME header: missing colon: {}", quote(first)));
+                return Err(format!("malformed MIME header: missing colon: {}", quote_start(first)));
             }
             // textproto trims spaces and tabs; a whole body keeps the wider trim.
             // ponytail: the limited parse only, where a cut line can end in "\r".
@@ -296,27 +307,12 @@ impl<'a> Reader<'a, '_> {
                 kv.push(b' ');
                 // Go stops at a continuation line it cannot read; the next line's read
                 // reports the error.
-                match self.header_line(usize::MAX)? {
+                match self.header_line(start, MAX_HEADER_BYTES)? {
                     Some(line) => kv.extend_from_slice(trim(&line)),
                     None => break,
                 }
             }
-            let malformed = || format!("malformed MIME header line: {}", quote(&kv));
-            let colon = kv.iter().position(|&b| b == b':').unwrap_or(kv.len());
-            let (key, value) = (&kv[..colon], &kv[(colon + 1).min(kv.len())..]);
-            if !key.iter().all(|&b| is_header_field_byte(b) || b == b' ') {
-                return Err(malformed());
-            }
-            if value.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7f) {
-                return Err(malformed());
-            }
-            // Keys with a space are kept but never canonicalized, so `Get` misses them.
-            if !key.contains(&b' ') {
-                let value = value.iter().skip_while(|&&b| b == b' ' || b == b'\t');
-                headers
-                    .entry(String::from_utf8_lossy(key).to_ascii_lowercase())
-                    .or_insert_with(|| String::from_utf8_lossy(&value.copied().collect::<Vec<_>>()).into_owned());
-            }
+            add_field(&mut headers, &kv)?;
         }
     }
 
@@ -466,6 +462,30 @@ fn match_after_prefix(buf: &[u8], prefix: &[u8]) -> bool {
         Some(b'-') => buf.get(prefix.len() + 1) == Some(&b'-'),
         Some(_) => false,
     }
+}
+
+/// Go `readMIMEHeader`'s checks of one field, kept by its lowercased name.
+fn add_field(headers: &mut HashMap<String, String>, kv: &[u8]) -> Result<(), String> {
+    let colon = kv.iter().position(|&b| b == b':').unwrap_or(kv.len());
+    let (key, value) = (&kv[..colon], &kv[(colon + 1).min(kv.len())..]);
+    if !key.iter().all(|&b| is_header_field_byte(b) || b == b' ')
+        || value.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7f)
+    {
+        return Err(format!("malformed MIME header line: {}", quote_start(kv)));
+    }
+    // Keys with a space are kept but never canonicalized, so `Get` misses them.
+    if !key.contains(&b' ') {
+        let value = value.iter().skip_while(|&&b| b == b' ' || b == b'\t');
+        headers
+            .entry(String::from_utf8_lossy(key).to_ascii_lowercase())
+            .or_insert_with(|| String::from_utf8_lossy(&value.copied().collect::<Vec<_>>()).into_owned());
+    }
+    Ok(())
+}
+
+/// The start of a body line, for an error: a line can be as long as the body.
+fn quote_start(line: &[u8]) -> String {
+    quote(&line[..line.len().min(80)])
 }
 
 fn skip_lwsp(b: &[u8]) -> &[u8] {

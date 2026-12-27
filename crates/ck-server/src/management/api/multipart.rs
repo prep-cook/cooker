@@ -2,7 +2,7 @@
 //! `mime.ParseMediaType`, `mime/multipart.Reader` and the `textproto` header rules,
 //! applied to a body that is already fully in memory.
 //!
-//! ponytail: no quoted-printable part decoding and no header count or size limits.
+//! ponytail: no quoted-printable part decoding.
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -29,6 +29,10 @@ const NOT_MULTIPART: &str = "request Content-Type isn't multipart/form-data";
 const MISSING_BOUNDARY: &str = "no multipart boundary param in Content-Type";
 const TOO_LARGE: &str = "multipart: message too large";
 const MAX_PARTS: usize = 1000;
+/// The most bytes the headers of one part may take, line ends included, and the most
+/// fields they may have.
+const MAX_HEADER_BYTES: usize = 64 << 10;
+const MAX_HEADERS: usize = 100;
 
 /// gin `Context.ContentType`: the header up to the first space or `;`, unchanged.
 pub(super) fn is_form(content_type: &str) -> bool {
@@ -162,6 +166,38 @@ mod tests {
         let got: Vec<_> = files.iter().map(|f| (f.filename.as_str(), f.data.as_slice())).collect();
         // Field "c" sorts before field "z".
         assert_eq!(got, [("b.json", &b"[1]"[..]), ("a.json", &b"{}"[..])]);
+    }
+
+    fn refusal(body: &str, limited: bool) -> Option<String> {
+        read_form(CT, body.as_bytes(), &mut false, limited).err()
+    }
+
+    #[test]
+    fn part_headers_are_limited_and_errors_quote_only_their_start() {
+        let part = |headers: &str| format!("--b\r\n{headers}\r\n\r\nv\r\n--b--\r\n");
+        let long = "x".repeat(MAX_HEADER_BYTES);
+        let many = "X: 1\r\n".repeat(MAX_HEADERS) + "Y: 1";
+        let folded = format!("X: 1{}", "\r\n ".repeat(MAX_HEADER_BYTES / 2));
+        for limited in [false, true] {
+            for headers in [&format!("X: {long}"), &long, &many, &folded] {
+                assert_eq!(refusal(&part(headers), limited).as_deref(), Some(TOO_LARGE));
+            }
+            for (headers, error) in [
+                ("", "malformed MIME header: missing colon: "),
+                ("X(: ", "malformed MIME header line: "),
+            ] {
+                let error = error.to_owned() + &format!("{:?}", (headers.to_owned() + &long)[..80].to_owned());
+                assert_eq!(
+                    refusal(&part(&format!("{headers}{}", &long[..1000])), limited),
+                    Some(error)
+                );
+            }
+        }
+        let allowed = "X: 1\r\n".repeat(MAX_HEADERS - 1) + "Y: 1";
+        assert_eq!(refusal(&part(&allowed), false), None);
+        // A body line that is no header is quoted by its start only.
+        let stray = format!("--b\r\nX: 1\r\n\r\nv\r\n--b {long}\r\n");
+        assert!(refusal(&stray, false).is_some_and(|e| e.len() < 200));
     }
 
     /// Deterministic fuzz over boundary-shaped fragments: never panics, and any

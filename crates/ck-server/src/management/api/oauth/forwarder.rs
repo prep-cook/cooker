@@ -1,9 +1,12 @@
 //! The loopback-port listener that redirects a provider callback to the main one.
 
+use std::io;
+use std::net::IpAddr;
 use std::sync::PoisonError;
 use std::time::Duration;
 
 use super::Management;
+use crate::net::listener::is_connection_error;
 
 /// A running callback forwarder (Go `callbackForwarder`).
 pub(crate) struct Forwarder {
@@ -11,8 +14,8 @@ pub(crate) struct Forwarder {
     task: tokio::task::JoinHandle<()>,
 }
 
-/// Go `startCallbackForwarder`: `0.0.0.0:<port>` redirects every request to the
-/// main listener's provider callback. A forwarder already on that port is stopped
+/// Go `startCallbackForwarder`: `<port>` on [`bind_address`] redirects every request to
+/// the main listener's provider callback. A forwarder already on that port is stopped
 /// (and its listener released) first. Errors carry Go's message for the 500 answer.
 pub(super) async fn start_forwarder(state: &Management, port: u16, path: &str) -> Result<u64, &'static str> {
     let cfg = state.rt.config();
@@ -36,19 +39,20 @@ pub(super) async fn start_forwarder(state: &Management, port: u16, path: &str) -
         previous.task.abort();
         let _ = previous.task.await;
     }
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+    // The running listener keeps the address it started with, whatever is published later.
+    let address = bind_address(crate::net::listener::host(&state.startup));
+    let listener = tokio::net::TcpListener::bind((address, port))
         .await
         .map_err(|_| "failed to start callback server")?;
     let work = state.work.clone();
     let stopping = state.stopping.clone();
     let task = state.work.spawn(async move {
         loop {
-            let accepted = tokio::select! {
+            let (stream, _) = tokio::select! {
                 biased;
                 () = stopping.cancelled() => return,
-                accepted = listener.accept() => accepted,
+                accepted = next_accepted(|| listener.accept()) => accepted,
             };
-            let Ok((stream, _)) = accepted else { return };
             let (stopping, target) = (stopping.clone(), target.clone());
             work.spawn(async move {
                 tokio::select! {
@@ -67,6 +71,29 @@ pub(super) async fn start_forwarder(state: &Management, port: u16, path: &str) -
         .unwrap_or_else(PoisonError::into_inner)
         .insert(port, Forwarder { id, task });
     Ok(id)
+}
+
+/// Loopback where the server listens on loopback only, so that no other computer reaches
+/// this listener either; else every IPv4 interface.
+fn bind_address(server_host: &str) -> &'static str {
+    let loopback =
+        server_host.eq_ignore_ascii_case("localhost") || server_host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if loopback { "127.0.0.1" } else { "0.0.0.0" }
+}
+
+/// The next connection. An accept error does not end the listener: it is waited out as
+/// the main listener does.
+async fn next_accepted<T, F: Future<Output = io::Result<T>>>(mut accept: impl FnMut() -> F) -> T {
+    loop {
+        match accept().await {
+            Ok(accepted) => return accepted,
+            Err(error) if is_connection_error(&error) => {}
+            Err(error) => {
+                tracing::error!(%error, "accept error");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
 }
 
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
@@ -151,6 +178,8 @@ pub(super) fn stop_forwarder(state: &Management, port: u16, id: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::store::config_store::ConfigStore;
 
     #[test]
     fn forwarder_redirect_keeps_the_query() {
@@ -172,6 +201,50 @@ mod tests {
             post.ends_with("Content-Length: 0\r\nConnection: close\r\n\r\n"),
             "{post}"
         );
+    }
+
+    #[test]
+    fn forwarder_listens_on_loopback_only_where_the_server_does() {
+        for host in ["127.0.0.1", "127.0.0.2", "::1", "LocalHost"] {
+            assert_eq!(bind_address(host), "127.0.0.1", "{host}");
+        }
+        for host in ["", "0.0.0.0", "::", "192.0.2.1", "gateway.example.invalid"] {
+            assert_eq!(bind_address(host), "0.0.0.0", "{host}");
+        }
+    }
+
+    /// A first client key moves the listener to every interface at the next start only.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_forwarder_follows_the_running_listener_not_the_published_config() {
+        let rt = crate::testing::runtime("").await;
+        let state = Management::new(rt, std::sync::Arc::new(ConfigStore::memory_with("")));
+        state
+            .commit_with(|store| store.import_yaml("access: {api-keys: [one]}\n", "test", ""))
+            .unwrap();
+        assert_eq!(crate::net::listener::host(&state.rt.config()), "", "as published");
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let id = start_forwarder(&state, port, "/codex/callback").await.unwrap();
+        // This binds only while the forwarder holds one loopback address, not every address.
+        std::net::TcpListener::bind(("127.0.0.2", port)).expect("the forwarder is on loopback");
+        stop_forwarder(&state, port, id);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_accept_error_does_not_end_the_forwarder() {
+        let mut results = [
+            Err(io::Error::from(io::ErrorKind::ConnectionAborted)),
+            Err(io::Error::other("too many open files")),
+            Ok(7),
+        ]
+        .into_iter();
+        let asked = tokio::time::Instant::now();
+        let accepted = next_accepted(|| std::future::ready(results.next().unwrap())).await;
+        assert_eq!(accepted, 7);
+        // Only the second error is worth a pause.
+        assert_eq!(asked.elapsed().as_secs(), 1);
     }
 
     /// A client that never finishes its request head is dropped after Go's 5 s

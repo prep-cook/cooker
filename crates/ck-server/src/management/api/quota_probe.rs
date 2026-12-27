@@ -3,6 +3,7 @@
 //! normalized quota, directly or through a gjson path mapping. `quota/fetch` (v0/quota.rs) runs it.
 
 use ck_config::gostr::GoStr;
+use std::collections::HashSet;
 use std::time::SystemTime;
 
 use axum::body::Bytes;
@@ -269,11 +270,14 @@ fn members(raw: &[u8]) -> Option<Vec<(String, gojson::Node)>> {
     let gojson::Node::Object(members) = &mut node else {
         return None;
     };
-    let mut out: Vec<(String, gojson::Node)> = Vec::new();
-    for (k, v) in std::mem::take(members) {
-        out.retain(|(key, _)| *key != k);
-        out.push((k, v));
-    }
+    // From the end, the first of a key is the one that wins.
+    let mut seen = HashSet::new();
+    let mut out: Vec<_> = std::mem::take(members)
+        .into_iter()
+        .rev()
+        .filter(|(key, _)| seen.insert(key.clone()))
+        .collect();
+    out.reverse();
     Some(out)
 }
 
@@ -523,6 +527,25 @@ mod tests {
             assert!((88_000..=90_000).contains(&offset), "{date}: {offset}");
         }
         assert_eq!(server_offset_ms("yesterday"), None);
+    }
+
+    #[test]
+    fn the_last_duplicate_member_wins_at_its_place() {
+        let number = |n: &str| gojson::Node::Number(n.into());
+        let got = members(br#"{"a":1,"b":2,"a":3,"c":4,"b":5}"#).unwrap();
+        let want = [("a", "3"), ("c", "4"), ("b", "5")].map(|(key, n)| (key.to_owned(), number(n)));
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn many_members_are_read_in_linear_time() {
+        // As many members as one answer may hold. Comparing each with every member kept so
+        // far takes far longer than the bound.
+        let all: Vec<_> = (0..99_999).map(|i| format!(r#""k{i:05}":0"#)).collect();
+        let body = format!("{{{}}}", all.join(","));
+        let started = std::time::Instant::now();
+        assert_eq!(members(body.as_bytes()).unwrap().len(), all.len());
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
     }
 
     #[test]

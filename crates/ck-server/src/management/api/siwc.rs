@@ -270,6 +270,16 @@ mod tests {
         format!(r#"{{"type":"codex","account_id":"{account}","access_token":"a","refresh_token":"r"}}"#)
     }
 
+    /// A token whose claims name `account`, as a sign-in's ID token does.
+    pub(super) fn account_jwt(account: &str) -> String {
+        use base64::Engine;
+        let claims = format!(r#"{{"https://api.openai.com/auth":{{"chatgpt_account_id":"{account}"}}}}"#);
+        format!(
+            "e30.{}.sig",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims)
+        )
+    }
+
     /// The state of a started binding, which its answer holds only inside the address.
     pub(super) fn started_state(state: &Management, started: Result<StartedSignIn, AdminError>) -> String {
         let Ok(started) = started else {

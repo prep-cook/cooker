@@ -6,7 +6,7 @@ use std::sync::{Arc, PoisonError};
 use ck_provider::codex_siwc::{self, Tokens};
 use serde_json::{Map, Value};
 
-use super::auth_files::{CodexLock, path_of};
+use super::auth_files::{CodexLock, jwt_claims, path_of};
 use super::{Flow, Management, eligible, has_outer};
 
 /// Go `siwcBindSession.fail`: the fixed message, never an upstream body.
@@ -81,9 +81,9 @@ pub(super) fn commit(
 /// publishes nothing.
 ///
 /// ponytail: Go also rejects a target re-registered since the start (its registration
-/// epoch, not reproduced here); this checks the same file and provider and
-/// the account the binding started with, and v8 uploads and deletes fail the binding
-/// explicitly.
+/// epoch, not reproduced here); this checks the same file and provider, the account
+/// the binding started with and the account of the tokens, and v8 uploads and deletes
+/// fail the binding explicitly.
 fn write_binding(
     state: &Management,
     flow: &Flow,
@@ -133,7 +133,14 @@ fn write_binding(
         if changed(current.str("account_id").filter(|a| !a.is_empty())) || changed(flow.account.as_deref()) {
             return Err(invalid("backing account changed"));
         }
-        let bytes = codex_siwc::bind_file(&disk, tokens).ok_or_else(|| invalid("invalid Codex OAuth file"))?;
+        // Whoever answers the sign-in's address chooses the account that signs in.
+        let own = disk_account.filter(|a| !a.is_empty());
+        let signed_in = signed_in_account(tokens);
+        if own.zip(signed_in.as_deref()).is_some_and(|(own, theirs)| own != theirs) {
+            return Err(invalid("the signed-in account is not the credential's"));
+        }
+        let taken = signed_in.as_deref().filter(|_| own.is_none());
+        let bytes = codex_siwc::bind_file(&disk, tokens, taken).ok_or_else(|| invalid("invalid Codex OAuth file"))?;
         // The canonical source, not a hydrated cache, supplies binding identity.
         // Retain complete bytes before the first fallible cache/lock effect.
         command
@@ -156,11 +163,21 @@ fn write_binding(
     Err(invalid("the credential kept changing"))
 }
 
+/// The account the sign-in was to, as its ID token, else its access token, names it. Both
+/// came from the token endpoint over TLS, so no signature is checked.
+fn signed_in_account(tokens: &Tokens) -> Option<String> {
+    [&tokens.id_token, &tokens.access_token].into_iter().find_map(|token| {
+        let claims = jwt_claims(token)?;
+        let id = claims.get("https://api.openai.com/auth")?.get("chatgpt_account_id")?;
+        id.as_str().filter(|id| !id.is_empty()).map(str::to_owned)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::auth_files;
     use super::super::shutdown_tests::{stored_fixture, token_endpoint};
-    use super::super::tests::{codex_file, fixture, started_state};
+    use super::super::tests::{account_jwt, codex_file, fixture, started_state};
     use super::super::{CallbackRequest, bind, callback};
     use super::*;
     use crate::management::api::v0::credential_sources::{BatchAttempt, credential_batch_locked};
@@ -279,7 +296,8 @@ mod tests {
             std::fs::remove_file(&file).unwrap();
             std::fs::create_dir(&file).unwrap(); // The old working-identity precheck/restore failed here.
             let tokens = Tokens {
-                access_token: "siwc-returned".into(),
+                // No ID token: the access token names the account.
+                access_token: account_jwt("old"),
                 refresh_token: "siwc-final".into(),
                 ..Default::default()
             };
@@ -307,6 +325,67 @@ mod tests {
                 raw
             );
             drop((lock, state, backend, owner));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn tokens_of_another_account_are_not_written() {
+        let (dir, file, state) = fixture(None);
+        let before = std::fs::read(&file).unwrap();
+        let sid = started_state(&state, bind(state.clone(), "codex.json".into()).await);
+        let flow = state.oauth.siwc(&sid).unwrap();
+        let tokens = Tokens {
+            access_token: "siwc-at".into(),
+            refresh_token: "siwc-rt".into(),
+            id_token: account_jwt("other"),
+            ..Default::default()
+        };
+        let mut lock = CodexLock::default();
+        commit(&state, &sid, &flow, Some(&tokens), &mut lock).unwrap();
+        let (_, status, completed) = state.oauth.details(&sid).unwrap();
+        assert_eq!(
+            (status.as_str(), completed),
+            ("Failed to save SIWC binding; the target may have changed", false)
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An account on one side only is no mismatch, and a credential that names none takes
+    /// the tokens' account.
+    #[tokio::test]
+    async fn a_binding_needs_no_account_on_both_sides() {
+        let unnamed = codex_file("old").replace(r#""account_id":"old","#, "");
+        let named = codex_file("old");
+        for (document, id_token, account) in [
+            (&named, "siwc-id".to_owned(), Some("old")),
+            (&unnamed, account_jwt("new"), Some("new")),
+            (&unnamed, "siwc-id".to_owned(), None),
+        ] {
+            let (dir, file, state) = fixture(None);
+            state
+                .rt
+                .store()
+                .credential_backend()
+                .save(&file, document.as_bytes())
+                .unwrap();
+            state.publish((*state.rt.config()).clone(), None);
+            let sid = started_state(&state, bind(state.clone(), "codex.json".into()).await);
+            let flow = state.oauth.siwc(&sid).unwrap();
+            let tokens = Tokens {
+                access_token: "siwc-at".into(),
+                refresh_token: "siwc-rt".into(),
+                id_token,
+                ..Default::default()
+            };
+            let mut lock = CodexLock::default();
+            commit(&state, &sid, &flow, Some(&tokens), &mut lock).unwrap();
+            assert!(state.oauth.details(&sid).unwrap().2, "{account:?}: bound");
+            let disk: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!(disk["siwc"]["refresh_token"], "siwc-rt", "{account:?}");
+            assert_eq!(disk.get("account_id").and_then(Value::as_str), account);
+            drop(lock);
             std::fs::remove_dir_all(dir).unwrap();
         }
     }

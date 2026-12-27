@@ -1,4 +1,4 @@
-use super::tests::{codex_file, started_state};
+use super::tests::{account_jwt, codex_file, started_state};
 use super::*;
 
 /// Shutdown waits for a claimed commit past its limit: the production commit is paused
@@ -82,11 +82,13 @@ pub(super) fn stored_fixture(
 
 /// The base URL of a loopback token endpoint that answers every exchange.
 pub(super) async fn token_endpoint() -> String {
+    let answer = format!(
+        r#"{{"access_token":"siwc-at","refresh_token":"siwc-rt","id_token":"{}","scope":"openid chatgpt.tokens.use.direct","expires_in":3600}}"#,
+        account_jwt("old")
+    );
     let app = axum::Router::new().route(
         "/api/accounts/oauth/token",
-        axum::routing::post(|| async {
-            r#"{"access_token":"siwc-at","refresh_token":"siwc-rt","id_token":"siwc-id","scope":"openid chatgpt.tokens.use.direct","expires_in":3600}"#
-        }),
+        axum::routing::post(move || std::future::ready(answer.clone())),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
