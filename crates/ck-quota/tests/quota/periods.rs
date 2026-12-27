@@ -43,7 +43,7 @@ async fn a_request_charges_the_period_in_which_it_settles() {
     let mut over_midnight = admit(&quota).scope();
     over_midnight.observe(total(3));
     calendar.turn("2026-12-27");
-    assert_eq!(quota.settle(&mut over_midnight).unwrap().used, 3);
+    assert_eq!(quota.settle(over_midnight).used, 3);
     calendar.turn("2026-12-26");
     assert_eq!(settle(&quota, total(1)), 4);
     calendar.turn("2026-12-27");
@@ -88,7 +88,7 @@ async fn a_changed_amount_keeps_the_count_and_a_changed_period_starts_it_anew() 
     running.observe(total(3));
     quota.configure([]);
     assert!(quota.admit("demo").unwrap().is_none());
-    quota.settle(&mut running).unwrap();
+    quota.settle(running);
     set(5, Reset::Month);
     assert_eq!(used(&quota), 0);
     eventually("the removed count gone", || {
@@ -107,21 +107,21 @@ async fn a_request_admitted_before_its_key_was_removed_charges_no_later_count() 
     running.observe(total(7));
     quota.configure([]);
     set(10);
-    let settled = quota.settle(&mut running).unwrap();
+    let settled = quota.settle(running);
     assert_eq!((settled.charge, settled.used), (Charge::Reported(0), 0));
     // A fallback attempt of that request still belongs to the removed key.
     let mut fallback = admission.scope();
     fallback.observe(total(3));
-    quota.settle(&mut fallback).unwrap();
+    quota.settle(fallback);
     assert_eq!((used(&quota), quota.revisions().live), (0, 0));
     // A key that stays keeps its count's identity through another amount.
     let mut kept = admit(&quota).scope();
     kept.observe(total(2));
     set(20);
-    assert_eq!(quota.settle(&mut kept).unwrap().used, 2);
+    assert_eq!(quota.settle(kept).used, 2);
     // Removed and not limited again.
     let mut unlimited = admit(&quota).scope();
     unlimited.observe(total(7));
     quota.configure([]);
-    assert_eq!(quota.settle(&mut unlimited).unwrap().charge, Charge::Reported(0));
+    assert_eq!(quota.settle(unlimited).charge, Charge::Reported(0));
 }

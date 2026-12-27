@@ -1,9 +1,7 @@
 //! ck-quota behaviour.
 
 use chrono::NaiveDate;
-use ck_quota::{
-    AlreadySettled, Charge, Clock, Image, Limit, Quota, Record, Refusal, Reset, Store, TokioClock, Usage, Writer,
-};
+use ck_quota::{Charge, Clock, Image, Limit, Quota, Record, Refusal, Reset, Store, TokioClock, Usage, Writer};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -195,7 +193,7 @@ fn used(quota: &Quota) -> u64 {
 fn settle(quota: &Quota, usage: Usage) -> u64 {
     let mut scope = admit(quota).scope();
     scope.observe(usage);
-    quota.settle(&mut scope).unwrap().used
+    quota.settle(scope).used
 }
 
 #[test]
@@ -226,7 +224,7 @@ fn the_charge_is_the_total_else_input_plus_output_else_unreported() {
 #[tokio::test]
 async fn missing_usage_charges_nothing_and_is_marked_unreported() {
     let (quota, _writer) = started(&MemoryStore::with(&[("demo", 5)]), 100).await;
-    let settled = quota.settle(&mut admit(&quota).scope()).unwrap();
+    let settled = quota.settle(admit(&quota).scope());
     assert_eq!((settled.charge, settled.used), (Charge::Unreported, 5));
     assert_eq!(quota.revisions().live, 0, "nothing to save");
 }
@@ -237,7 +235,7 @@ async fn cumulative_snapshots_charge_only_the_last() {
     let mut scope = admit(&quota).scope();
     scope.observe(total(4));
     scope.observe(total(7));
-    assert_eq!(quota.settle(&mut scope).unwrap().charge, Charge::Reported(7));
+    assert_eq!(quota.settle(scope).charge, Charge::Reported(7));
     assert_eq!(used(&quota), 7);
 }
 
@@ -257,8 +255,8 @@ async fn admitted_requests_pass_the_limit_then_admission_refuses() {
     let mut second = admit(&quota).scope();
     first.observe(total(8));
     second.observe(total(3));
-    assert_eq!(quota.settle(&mut first).unwrap().used, 8);
-    assert_eq!(quota.settle(&mut second).unwrap().used, 11);
+    assert_eq!(quota.settle(first).used, 8);
+    assert_eq!(quota.settle(second).used, 11);
     assert_eq!(quota.admit("demo").unwrap_err(), Refusal::Exhausted);
 }
 
@@ -270,12 +268,12 @@ async fn concurrent_settlement_loses_no_update() {
         .collect();
     let threads: Vec<_> = scopes
         .into_iter()
-        .map(|mut scopes| {
+        .map(|scopes| {
             let quota = quota.clone();
             std::thread::spawn(move || {
-                for scope in &mut scopes {
+                for mut scope in scopes {
                     scope.observe(total(1));
-                    quota.settle(scope).unwrap();
+                    quota.settle(scope);
                 }
             })
         })
@@ -292,7 +290,7 @@ async fn a_count_never_wraps() {
     let mut late = admit(&quota).scope();
     settle(&quota, total(u64::MAX));
     late.observe(total(2));
-    assert_eq!(quota.settle(&mut late).unwrap().used, u64::MAX);
+    assert_eq!(quota.settle(late).used, u64::MAX);
 }
 
 #[tokio::test]
@@ -394,11 +392,7 @@ async fn a_failed_save_pauses_admission_until_a_retry_succeeds() {
         "not a reached limit"
     );
     running.observe(total(3));
-    assert_eq!(
-        quota.settle(&mut running).unwrap().used,
-        5,
-        "admitted requests still settle"
-    );
+    assert_eq!(quota.settle(running).used, 5, "admitted requests still settle");
     store.fail(false);
     eventually("recovery", || {
         quota.fault().is_none() && quota.revisions().saved == quota.revisions().live
@@ -491,10 +485,10 @@ async fn admitted_request_mints_attempt_scopes_after_the_limit() {
     let admission = admit(&quota);
     let mut failed = admission.scope();
     failed.observe(total(3));
-    assert_eq!(quota.settle(&mut failed).unwrap().used, 3);
+    assert_eq!(quota.settle(failed).used, 3);
     let mut fallback = admission.scope();
     fallback.observe(total(7));
-    assert_eq!(quota.settle(&mut fallback).unwrap().used, 10);
+    assert_eq!(quota.settle(fallback).used, 10);
     assert_eq!(quota.admit("demo").unwrap_err(), Refusal::Exhausted);
 }
 
@@ -509,20 +503,18 @@ async fn storage_fault_after_admission_still_mints_and_settles() {
     assert_eq!(quota.admit("demo").unwrap_err(), Refusal::StorageUnavailable);
     let mut fallback = admission.scope();
     fallback.observe(total(7));
-    assert_eq!(quota.settle(&mut fallback).unwrap().used, 10);
+    assert_eq!(quota.settle(fallback).used, 10);
 }
 
 #[tokio::test]
-async fn each_attempt_scope_settles_once() {
+async fn the_scopes_of_concurrent_attempts_add_up() {
     let (quota, _writer) = started(&Arc::default(), 100).await;
     let admission = admit(&quota);
     let (mut first, mut second) = (admission.scope(), admission.scope());
     first.observe(total(3));
     second.observe(total(7));
-    assert_eq!(quota.settle(&mut first).unwrap().used, 3);
-    assert_eq!(quota.settle(&mut first), Err(AlreadySettled));
-    assert_eq!(quota.settle(&mut second).unwrap().used, 10);
-    assert_eq!(quota.settle(&mut second), Err(AlreadySettled));
+    assert_eq!(quota.settle(first).used, 3);
+    assert_eq!(quota.settle(second).used, 10);
     assert_eq!(used(&quota), 10);
 }
 

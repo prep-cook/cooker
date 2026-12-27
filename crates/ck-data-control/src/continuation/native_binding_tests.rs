@@ -29,29 +29,23 @@ fn record(key: NativeBindingKey, reference: &Arc<str>) -> NativeBinding {
 fn publish(index: &TestIndex, owner: &HistoryScope, binding: Option<NativeBinding>) -> (ResponseId, Turn) {
     let id = ResponseId::random();
     let turn = Turn::default();
-    assert!(index.reserve(8, id, false));
+    assert!(index.reserve(id, false));
     index.fill(id, owner.clone(), turn.clone(), false, None, binding);
     (id, turn)
 }
 
 fn bind(index: &TestIndex, owner: &HistoryScope, id: ResponseId, binding: NativeBinding) -> bool {
-    index
-        .slots
-        .lock()
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .bind_native(owner, id, binding)
+    index.slots().bind_native(owner, id, binding)
 }
 
 fn contains_entry(index: &TestIndex, id: ResponseId) -> bool {
-    index.slots.lock().unwrap().as_ref().unwrap().entries.contains_key(&id)
+    index.slots().entries.contains_key(&id)
 }
 
 #[test]
 fn two_compatible_targets_on_one_revision_select_only_the_requested_binding() {
     let scope = HistoryScope::Open;
-    let index = TestIndex::default();
+    let index = TestIndex::new(8);
     let x: Arc<str> = "synthetic-ref-x".into();
     let y: Arc<str> = "synthetic-ref-y".into();
     let x_key = key(1, 1);
@@ -81,7 +75,7 @@ fn two_compatible_targets_on_one_revision_select_only_the_requested_binding() {
 #[test]
 fn rejection_removes_only_the_exact_observation_of_the_requested_revision() {
     let scope = HistoryScope::Key([1; 32]);
-    let index = TestIndex::default();
+    let index = TestIndex::new(8);
     let text: Arc<str> = "same-synthetic-reference".into();
     let [x, y, new_y] = [key(1, 1), key(2, 1), key(2, 2)];
     let (id, _) = publish(&index, &scope, Some(record(x, &text)));
@@ -120,7 +114,7 @@ fn rejection_removes_only_the_exact_observation_of_the_requested_revision() {
 #[test]
 fn bindings_are_bounded_and_replacement_at_capacity_does_not_evict_a_sibling() {
     let scope = HistoryScope::Open;
-    let index = TestIndex::default();
+    let index = TestIndex::new(8);
     let text: Arc<str> = "bounded-fixture".into();
     let (id, _) = publish(&index, &scope, None);
     for target in 0..8 {
@@ -141,7 +135,7 @@ fn bindings_are_bounded_and_replacement_at_capacity_does_not_evict_a_sibling() {
 fn native_binding_access_checks_scope_before_expiry_and_never_resurrects_a_revision() {
     let scope = HistoryScope::Key([1; 32]);
     let foreign = HistoryScope::Key([2; 32]);
-    let index = TestIndex::default();
+    let index = TestIndex::new(8);
     let text: Arc<str> = "synthetic-retained-reference".into();
     let [x, y] = [key(1, 1), key(2, 1)];
     for expired in [true, false] {
@@ -178,11 +172,11 @@ fn native_binding_access_checks_scope_before_expiry_and_never_resurrects_a_revis
 fn guarded_native_bindings_reject_invalid_references_unpublished_and_socket_only_turns() {
     let scope = HistoryScope::Key([1; 32]);
     let foreign = HistoryScope::Key([3; 32]);
-    let index = TestIndex::default();
+    let index = TestIndex::new(8);
     let text: Arc<str> = "fixture".into();
     let x = key(1, 1);
     let pending = ResponseId::random();
-    assert!(index.reserve(8, pending, false));
+    assert!(index.reserve(pending, false));
     assert!(!bind(&index, &scope, pending, record(x, &text)));
     let pin = SocketKey::default();
     let turn = Turn::default();
@@ -210,7 +204,6 @@ fn guarded_native_bindings_reject_invalid_references_unpublished_and_socket_only
     }
     let id = ResponseId::random();
     assert!(index.start(
-        8,
         id,
         scope.clone(),
         Pending {
@@ -220,7 +213,7 @@ fn guarded_native_bindings_reject_invalid_references_unpublished_and_socket_only
         },
         ()
     ));
-    assert!(index.reserve(8, id, true));
+    assert!(index.reserve(id, true));
     assert!(!bind(&index, &scope, id, record(x, &text)));
     index.fill(id, foreign.clone(), Turn::default(), true, None, Some(record(x, &text)));
     assert!(index.native_binding(&foreign, id, x).is_none());

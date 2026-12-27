@@ -491,7 +491,8 @@ async fn readers_see_whole_publications_during_managed_import() {
 
 #[tokio::test]
 async fn enabling_persisted_cooldowns_does_not_reject_a_replaced_token() {
-    use ck_utils::cooldown::{Backend, LastError, Record};
+    use crate::store::cooldowns::Backend;
+    use ck_quota::upstream::{LastError, Record};
     let (state, db, root) = state();
     let file = db.auth_dir().join("claude-a.json");
     let doc = |token: &str| {

@@ -3,7 +3,7 @@
 //! A count belongs to a client key's id, never to its value or a person. [`Quota::configure`]
 //! says which keys are limited; a key without a limit is neither counted nor held up by the
 //! store. Admission needs a count below the limit and no storage fault; it estimates nothing
-//! and reserves nothing. Each admitted attempt gets a [`Scope`] that settles at most once with
+//! and reserves nothing. Each admitted attempt gets a [`Scope`], which settling consumes, with
 //! the upstream's last reported usage, so requests under way may pass the limit; no usage
 //! charges zero and is marked unreported. A count starts anew with its [`period`], when it is
 //! read or charged. Settling only touches memory: one owned background writer saves the whole
@@ -164,13 +164,12 @@ pub enum Refusal {
 }
 
 /// One admitted attempt's accounting scope. Observations replace each other (cumulative
-/// snapshots); [`Quota::settle`] charges the last one, once.
+/// snapshots); [`Quota::settle`] consumes the scope and charges the last one.
 #[derive(Debug)]
 pub struct Scope {
     record: String,
     serial: u64,
     usage: Option<Usage>,
-    settled: bool,
 }
 
 impl Scope {
@@ -208,7 +207,6 @@ impl Admission {
             record: self.record.clone(),
             serial: self.serial,
             usage: None,
-            settled: false,
         }
     }
 }
@@ -220,10 +218,6 @@ pub struct Settlement {
     pub charge: Charge,
     pub used: u64,
 }
-
-/// The scope was already settled; nothing changed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AlreadySettled;
 
 /// Changes in memory and in the last save, counted from the start of the process: `saved`
 /// advances only after a whole save succeeds.
@@ -458,22 +452,19 @@ impl Quota {
         }))
     }
 
-    /// Adds the scope's last observed usage to the key's count in the period of now, once, and
+    /// Adds the scope's last observed usage to the key's count in the period of now and
     /// wakes the writer. Does not wait for any save. Admission is never revoked by it. A key
     /// that lost its limit meanwhile is charged nothing, also when its id has a limit again.
-    pub fn settle(&self, scope: &mut Scope) -> Result<Settlement, AlreadySettled> {
-        if std::mem::replace(&mut scope.settled, true) {
-            return Err(AlreadySettled);
-        }
+    pub fn settle(&self, scope: Scope) -> Settlement {
         let charge = Charge::of(scope.usage);
         let today = self.inner.clock.today();
         let mut state = self.inner.lock();
         let same = (state.limits.get(&scope.record)).is_some_and(|counted| counted.serial == scope.serial);
         let Some(record) = state.records.get_mut(&scope.record).filter(|_| same) else {
-            return Ok(Settlement {
+            return Settlement {
                 charge: Charge::Reported(0),
                 used: 0,
-            });
+            };
         };
         record.roll(today);
         record.used = record.used.saturating_add(charge.tokens());
@@ -483,7 +474,7 @@ impl Quota {
             drop(state);
             self.inner.dirty.notify_one();
         }
-        Ok(Settlement { charge, used })
+        Settlement { charge, used }
     }
 
     /// Where the key `id` stands now, from memory; `None` when it has no limit.

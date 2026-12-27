@@ -10,7 +10,7 @@ Current crate responsibilities:
 - `crates/ck-stream`: shared mmap pool, positions, publication, reader leases and cache retention. No workspace dependencies or transport/provider work.
 - `crates/ck-config`: the `config.yaml` layout, decoding and validation.
 - `crates/ck-quota`: the token counts of client keys with a limit, and the quota algorithm.
-- `crates/ck-data-control`: admission, request and attempt numbering and lightweight data references; it decides and drives no provider.
+- `crates/ck-data-control`: admission and the numbering of requests and attempts; it decides and drives no provider.
 - `crates/ck-utils`: SQLite and file storage adapters.
 - `crates/ck-provider`: protocol codecs, upstream adapters, provider normalization and normalized usage.
 - `crates/ck-translate`: client-side protocol conversion, calling `ck-provider`.

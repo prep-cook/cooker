@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use ck_data_control::select::Outcome;
 use ck_provider::credential::MetadataPatch;
 use ck_provider::exec::ExecError;
+use ck_quota::upstream::Record;
 use serde_json::{Map, Value};
 
 use std::{sync::mpsc, time::Duration};

@@ -19,7 +19,13 @@ impl ck_quota::Store for ConfigStore {
             retain_counted(&mut candidate);
             self.accept(candidate, &mut pending)
         };
-        save().map_err(std::io::Error::other)
+        save().map_err(|error| {
+            tracing::error!(
+                error = format!("{error:#}"),
+                "client key usage was not saved; keys with a token limit are refused until it is"
+            );
+            std::io::Error::other(error)
+        })
     }
 }
 

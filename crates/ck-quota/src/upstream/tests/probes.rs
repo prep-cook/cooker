@@ -38,7 +38,7 @@ fn one_probe_per_ended_window() {
         s.reserve_probe(&c, "m", next + secs(1));
         assert_eq!(s.wait(&c, "m", next + secs(1) + PROBE_HOLD), None, "{scope:?}");
     }
-    // Only bounded windows reserve: an ended Go backoff does not.
+    // Only bounded windows reserve: an ended backoff does not.
     let mut s = State::default();
     s.record(&c, "m", &unhinted(FailureScope::Model), &p, start);
     s.reserve_probe(&c, "m", start + secs(2));

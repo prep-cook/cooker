@@ -1,4 +1,4 @@
-//! Session-to-credential bindings with alias groups (Go sdk/cliproxy/auth/session_cache.go).
+//! Session-to-credential bindings with alias groups.
 //!
 //! A group binds several session keys (a session and its parent or conversation alias)
 //! to one credential with one deadline. Refreshing any key refreshes the group; a failed
@@ -27,10 +27,10 @@ pub struct Cache {
     entries: HashMap<Key, u64>,
     /// Groups in creation order: the smallest ID is evicted first.
     groups: BTreeMap<u64, Group>,
-    /// Group ID by its first alias (Go keys groups by primary alias).
+    /// Group ID by its first alias.
     primaries: HashMap<Key, u64>,
     next: u64,
-    /// Next expired-group sweep (Go's cleanup loop runs every ttl/2).
+    /// Next expired-group sweep.
     sweep_at: Option<Instant>,
 }
 
@@ -41,7 +41,7 @@ impl Cache {
         (now < group.deadline).then_some((id, group))
     }
 
-    /// Go `Get`: the bound credential, without refreshing.
+    /// The bound credential, without refreshing.
     pub fn get(&mut self, key: &Key, now: Instant) -> Option<String> {
         let id = *self.entries.get(key)?;
         match self.live(key, now) {
@@ -53,7 +53,7 @@ impl Cache {
         }
     }
 
-    /// Go `GetAndRefresh`: the bound credential, extending its group.
+    /// The bound credential, extending its group.
     pub fn get_and_refresh(&mut self, key: &Key, now: Instant, ttl: Duration) -> Option<String> {
         let id = *self.entries.get(key)?;
         let Some((_, group)) = self.live(key, now) else {
@@ -66,7 +66,7 @@ impl Cache {
         Some(auth)
     }
 
-    /// Go `SetAliases`: binds `keys` (and the live groups they belong to) to `auth`.
+    /// Binds `keys` (and the live groups they belong to) to `auth`.
     pub fn bind(&mut self, auth: &str, keys: &[Key], now: Instant, ttl: Duration) {
         let mut aliases = merge(Vec::new(), keys);
         let mut previous = Vec::new();
@@ -88,7 +88,7 @@ impl Cache {
         }
     }
 
-    /// Go `Touch`: refreshes `key`'s group if it is still bound to `auth`.
+    /// Refreshes `key`'s group if it is still bound to `auth`.
     pub fn touch(&mut self, key: &Key, auth: &str, now: Instant, ttl: Duration) {
         let Some((id, group)) = self.live(key, now) else {
             return;
@@ -100,7 +100,7 @@ impl Cache {
         self.replace(auth, now + ttl, aliases, &[id]);
     }
 
-    /// Go `CompareAndDelete`: drops `key` from its group if bound to `auth`.
+    /// Drops `key` from its group if bound to `auth`.
     pub fn compare_and_delete(&mut self, key: &Key, auth: &str) {
         let Some(&id) = self.entries.get(key) else {
             return;
@@ -117,17 +117,6 @@ impl Cache {
         if !surviving.is_empty() {
             self.replace(auth, deadline, surviving, &[]);
         }
-    }
-
-    /// Go `InvalidateAuth`: removes every group bound to `auth`.
-    pub fn invalidate(&mut self, auth: &str) {
-        let ids: Vec<u64> = self
-            .groups
-            .iter()
-            .filter(|(_, g)| g.auth == auth)
-            .map(|(id, _)| *id)
-            .collect();
-        ids.into_iter().for_each(|id| self.remove(id));
     }
 
     /// Drops expired groups at most every `ttl / 2`.
@@ -178,7 +167,7 @@ impl Cache {
         }
     }
 
-    /// Go `replaceAliasGroupsLocked`.
+    /// Puts one new group with `aliases` in the place of the `previous` ones.
     fn replace(&mut self, auth: &str, deadline: Instant, aliases: Vec<Key>, previous: &[u64]) {
         previous.iter().for_each(|id| self.remove(*id));
         if let Some(&existing) = self.primaries.get(&aliases[0]) {
@@ -207,7 +196,7 @@ impl Cache {
     }
 }
 
-/// Go `mergeSessionAliases`: order-preserving union without empty sessions.
+/// The order-preserving union without empty sessions.
 fn merge(mut out: Vec<Key>, more: &[Key]) -> Vec<Key> {
     let mut deduped: Vec<Key> = Vec::with_capacity(out.len() + more.len());
     for key in out.drain(..).chain(more.iter().cloned()) {
@@ -218,7 +207,7 @@ fn merge(mut out: Vec<Key>, more: &[Key]) -> Vec<Key> {
     deduped
 }
 
-/// Go `compactSessionAliases`: one prompt-cache alias and at most 64 others.
+/// Keeps one prompt-cache alias and at most 64 others.
 fn compact(aliases: Vec<Key>) -> Vec<Key> {
     let mut prompt_cache = false;
     let mut stable = 0;
@@ -307,7 +296,7 @@ mod tests {
         assert_eq!(cache.get(&key("pck:2"), t0).as_deref(), Some("b"));
         assert_eq!(cache.get(&key("conv:1"), t0).as_deref(), Some("b"));
         assert_eq!(cache.get(&key("pck:1"), t0), None);
-        cache.invalidate("b");
+        cache.retain(|auth| auth != "b");
         assert!(cache.is_empty());
     }
 

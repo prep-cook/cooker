@@ -4,11 +4,11 @@ use super::super::Failed;
 use super::*;
 
 impl State {
-    /// Applies one attempt's outcome (Go `MarkResult`). `picked` is the generation its
+    /// Applies one attempt's outcome. `picked` is the generation its
     /// lease was picked at ([`Self::reserve_probe`]): a bounded window or probe
     /// reservation newer than that is not answered by it. `seq` is its dispatch stamp
     /// ([`Self::dispatch`], 0 when unknown): a success leaves alone a live cooldown that
-    /// a failure recorded after the dispatch (Go 35af74f9).
+    /// a failure recorded after the dispatch.
     #[allow(clippy::too_many_arguments)]
     pub fn record_dispatched(
         &mut self,
@@ -22,10 +22,9 @@ impl State {
     ) {
         let model = canonical_model(model);
         self.apply(cid, model, outcome, policy, picked, seq, now);
-        // Go stamps the failing state with the dispatch watermark; a credential-wide 429
-        // also stamps the credential and every sibling state. A credential-level failure
-        // stamps the credential even when it skips the cooldown (Go's auth-level branch
-        // has no skip).
+        // The failing key gets the dispatch watermark; a credential-wide 429 also stamps
+        // the credential and every sibling. A credential-level failure stamps the
+        // credential even when it skips the cooldown.
         if let Observed::Failure(error) = outcome {
             let action = error.action;
             if action.cooldown || model.is_empty() {
@@ -81,8 +80,7 @@ impl State {
             return;
         }
         // A live cooldown recorded after this attempt was dispatched: the success
-        // predates the failure and proves no recovery (Go `retainModelCooldown`,
-        // `retainAuthCooldown`).
+        // predates the failure and proves no recovery.
         if seq > 0
             && self
                 .cooldowns
@@ -101,9 +99,8 @@ impl State {
         {
             self.cooldowns.remove(&global);
             // The credential recovered: model keys that a credential-wide window
-            // escalated forget it too (their Go state is left as Go keeps it). A
-            // model's own ended bounded window still waits for its probe, and one
-            // a newer probe reserved or answered keeps its state.
+            // escalated forget it too. A model's own ended bounded window still waits
+            // for its probe, and one a newer probe reserved or answered keeps its state.
             for ((id, _), s) in &mut self.cooldowns {
                 if *id == cid && s.deadline <= now && (!s.trust.bounded || s.deadline == ended) && !s.newer_than(picked)
                 {
@@ -118,8 +115,7 @@ impl State {
 
     /// Cools the failing model, or the whole credential, for a failure that calls for it.
     fn cool(&mut self, cid: &str, model: &str, error: &Failed, policy: &CoolingRules, picked: u32, now: Instant) {
-        let credential_quota = error.credential_scoped;
-        let key = if credential_quota {
+        let key = if error.credential_scoped {
             (cid.to_owned(), String::new())
         } else {
             (cid.to_owned(), model.to_owned())
@@ -144,9 +140,6 @@ impl State {
         // A live quota block this failure answers, if it is not a quota failure itself.
         let quota_under = prev.and_then(|p| p.quota_block(now));
         let mut level = prev.filter(|s| s.quota).map(|s| s.level).unwrap_or(0);
-        if plain_429(error) && credential_quota && prev.is_none_or(|s| !s.quota) {
-            level = 0;
-        }
         let (duration, trust) = self.failure_window(error, policy, prev_trust.window, &mut level, now);
         let Some(next) = duration.and_then(|d| now.checked_add(d)) else {
             self.cooldowns.remove(&key);
@@ -155,13 +148,13 @@ impl State {
         let deadline = prev_live.map_or(next, |p| p.max(next));
         // An answer from a request already in flight (a 503, a 401) inside a live bounded
         // quota window that outlasts it: the window stands as it is, quota and all, so
-        // its saved record keeps the stated reset and count. Only bounded windows; Go's
-        // own cooldowns merge as Go does.
+        // its saved record keeps the stated reset and count. Only bounded windows: any
+        // other cooldown becomes the failure's, with the later deadline.
         if prev_live == Some(deadline)
             && let Some(slot) = self.cooldowns.get_mut(&key).filter(|s| s.quota && s.trust.bounded)
         {
             slot.error = error.text.clone();
-            // Go's level still counts a Cloudflare challenge (unchanged for other causes).
+            // The level still counts a Cloudflare challenge (unchanged for other causes).
             slot.level = level;
             return;
         }
@@ -221,8 +214,7 @@ impl State {
                 return true;
             }
         } else if let Some(prev) = prev.filter(|s| s.quota && s.deadline > now) {
-            // Go `quotaCooldownAfterFailure`: an active quota deadline is
-            // reused, not extended.
+            // An active quota deadline is reused, not extended.
             let deadline = prev.deadline;
             if let Some(slot) = self.cooldowns.get_mut(key) {
                 slot.error = error.text.clone();
@@ -266,8 +258,8 @@ impl State {
             };
             duration = Some(bound);
         }
-        // Go falls back to the one-minute transient cooldown when a forced cooldown's
-        // policy produced none (for example transient cooldowns disabled).
+        // A forced cooldown lasts a minute when the policy produced none (for example
+        // transient cooldowns disabled).
         let duration = match duration {
             None if error.action.force_cooldown => Some(Duration::from_secs(60)),
             d => d,
@@ -293,7 +285,7 @@ impl State {
         let (level, trust, quota_under) = (entry.level, entry.trust, entry.quota_under);
         self.cooldowns.insert(key, entry);
         self.extend_siblings(&cid, deadline, prev_deadline, now);
-        // Go also records the failing model's own quota state (reason `quota`).
+        // The failing model also gets a quota state of its own (reason `quota`).
         if !model.is_empty() {
             let own = failure_entry(error, deadline, level, trust, quota_under);
             self.insert_own_quota((cid, model.to_owned()), own, own_reason(error), now);
@@ -332,13 +324,12 @@ impl State {
         self.cooldowns.insert(own, own_state);
     }
 
-    /// Go's credential-scoped 429: live sibling model states become quota cooldowns
+    /// A credential-scoped 429: live sibling model states become quota cooldowns
     /// (`credential_quota`) lasting at least as long as the credential. Under a bounded
     /// credential window, and for a model's own bounded window under any, a model's own
     /// deadline is left as it is: the credential's key holds the model until the
     /// credential's probe anyway, and a copied deadline would follow the credential's
-    /// when an earlier reset moves it up, before the model's own deadline (Go never
-    /// shortens one). Only copies take the credential's deadline: the copies of the
+    /// when an earlier reset moves it up, before the model's own deadline. Only copies take the credential's deadline: the copies of the
     /// window this one `renews` (the credential's previous deadline) move onto it even
     /// when they ended, so no copy outlives the account's recovery.
     fn extend_siblings(&mut self, cid: &str, deadline: Instant, renews: Option<Instant>, now: Instant) {
@@ -416,8 +407,8 @@ fn failure_duration(error: &Failed, policy: &CoolingRules, level: &mut u32) -> O
                 if disabled {
                     None
                 } else if let Some(hint) = error.retry_after {
-                    // A present hint, even zero, gets the 10s floor (Go
-                    // minQuotaCooldownFloor); only an absent one backs off.
+                    // A present hint, even zero, gets the 10s floor; only an absent one
+                    // backs off.
                     Some(hint.max(Duration::from_secs(10)))
                 } else {
                     Some(backoff())

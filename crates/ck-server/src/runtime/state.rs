@@ -28,6 +28,7 @@ use super::credential_store::{CodexRefreshes, CredentialStore};
 use super::model_updater::ModelUpdater;
 use super::proactive_refresh::ProactiveRefresh;
 use crate::inference::model_router::BenchmarkUpdater;
+use crate::inference::responses_state::Responses;
 use crate::observability::usage::UsageQueue;
 use crate::store::credential_store::CredentialDb;
 
@@ -74,7 +75,7 @@ pub struct Runtime {
     pub(crate) control: Arc<DataControl>,
     /// The process stream store every request and attempt writes through.
     pub(crate) streams: Arc<Store>,
-    pub(crate) responses: Arc<crate::inference::responses_state::Responses>,
+    pub(crate) responses: Arc<Responses>,
     pub(crate) continuation: ck_data_control::continuation::Learned,
     pub(crate) stream_resumes: crate::flow::resume::Registry,
     /// Ends the committed HTTP responses still running when the shutdown's limit is over, and
@@ -150,8 +151,8 @@ impl Runtime {
             aa_benchmarks: BenchmarkUpdater::new(&config),
             config_changes: Mutex::new(ConfigFanout::new(config)),
             control,
+            responses: Arc::new(Responses::new(streams.limits().header_slots as usize)),
             streams: Arc::new(streams),
-            responses: Arc::default(),
             continuation: Default::default(),
             stream_resumes: Default::default(),
             response_shutdown: response_cut.child_token(),

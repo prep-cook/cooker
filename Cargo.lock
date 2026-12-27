@@ -933,7 +933,6 @@ name = "ck-utils"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "chrono",
  "ck-config",
  "libc",
  "rusqlite",

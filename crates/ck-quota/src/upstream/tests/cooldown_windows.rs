@@ -4,7 +4,7 @@ use super::*;
 
 /// A stated reset six days away is trusted for one hour, then for doubling windows
 /// while the account keeps answering 429, and never past the stated reset. Success
-/// clears the escalation; `0` trusts the stated reset as Go does.
+/// clears the escalation; `0` trusts the stated reset.
 #[test]
 fn quota_resets_are_trusted_up_to_a_doubling_bound() {
     let c = cred("a");
@@ -18,7 +18,7 @@ fn quota_resets_are_trusted_up_to_a_doubling_bound() {
             s.record(&c, "m", &hinted(scope, reset - now), &p, now);
             assert_eq!(s.wait(&c, "m", now), Some(secs(window * H)), "{scope:?}");
             assert_eq!(entry(&s, &c, key).trust.stated, Some(reset), "{scope:?}: stated kept");
-            assert_eq!(entry(&s, &c, key).level, 0, "{scope:?}: Go's level untouched");
+            assert_eq!(entry(&s, &c, key).level, 0, "{scope:?}: backoff level untouched");
             now += secs(window * H);
             assert!(s.retry_eligible(&c, "m", now));
         }
@@ -49,24 +49,24 @@ fn quota_resets_are_trusted_up_to_a_doubling_bound() {
     s.record(&c, "m", &hinted(FailureScope::Model, secs(30 * MIN)), &p, start);
     assert_eq!(s.wait(&c, "m", start), Some(secs(30 * MIN)));
     assert!(!entry(&s, &c, "m").trust.bounded);
-    // `0` is Go: the whole stated reset.
-    let go = Policy {
+    // `0` trusts the whole stated reset.
+    let off = Policy {
         max_trusted_cooldown: Duration::ZERO,
         ..Policy::default()
     };
     let mut s = State::default();
-    s.record(&c, "m", &hinted(FailureScope::Model, reset - start), &go, start);
+    s.record(&c, "m", &hinted(FailureScope::Model, reset - start), &off, start);
     assert_eq!(s.wait(&c, "m", start), Some(reset - start));
 }
 
-/// The trust count is its own: Go's no-hint backoff level neither raises the first
+/// The trust count is its own: the no-hint backoff level neither raises the first
 /// bound nor is changed by a cut window.
 #[test]
-fn trust_count_and_go_backoff_level_are_separate() {
+fn trust_count_and_backoff_level_are_separate() {
     let c = cred("a");
     let p = Policy::default();
     let days = secs(6 * 24 * H);
-    // No-hint 429s first: Go's level climbs (1 s, 2 s, 4 s, ...).
+    // No-hint 429s first: the backoff level climbs (1 s, 2 s, 4 s, ...).
     let mut s = State::default();
     let mut now = Instant::now();
     for _ in 0..9 {
@@ -76,15 +76,15 @@ fn trust_count_and_go_backoff_level_are_separate() {
     assert_eq!(entry(&s, &c, "m").level, 9);
     s.record(&c, "m", &hinted(FailureScope::Model, days), &p, now);
     assert_eq!(s.wait(&c, "m", now), Some(secs(H)), "the first bound, not 2^9 hours");
-    assert_eq!(entry(&s, &c, "m").level, 9, "Go's level keeps its meaning");
-    // Hinted first, then no-hint 429s after the window: Go's backoff runs from its
+    assert_eq!(entry(&s, &c, "m").level, 9, "the backoff level stays");
+    // Hinted first, then no-hint 429s after the window: the backoff runs from its
     // own level, and the next cut window still doubles.
     let mut s = State::default();
     let mut now = Instant::now();
     s.record(&c, "m", &hinted(FailureScope::Model, days), &p, now);
     now += secs(H);
     s.record(&c, "m", &unhinted(FailureScope::Model), &p, now);
-    assert_eq!(s.wait(&c, "m", now), Some(secs(1)), "Go's first backoff step");
+    assert_eq!(s.wait(&c, "m", now), Some(secs(1)), "the first backoff step");
     now += secs(1);
     s.record(&c, "m", &hinted(FailureScope::Model, days), &p, now);
     assert_eq!(s.wait(&c, "m", now), Some(secs(2 * H)), "the trust count survived");
@@ -137,7 +137,7 @@ fn a_reset_inside_another_cooldown_gets_the_bound() {
 }
 
 /// Inside a live bounded window, a concurrent stated reset keeps the probe deadline
-/// unless it is earlier; with the setting off Go's merge applies.
+/// unless it is earlier; with the setting off the later deadline wins.
 #[test]
 fn concurrent_resets_keep_or_shorten_the_window() {
     let c = cred("a");
@@ -159,19 +159,19 @@ fn concurrent_resets_keep_or_shorten_the_window() {
     s.record(&c, "m", &hinted(FailureScope::Model, secs(30 * MIN)), &p, at);
     assert_eq!(s.wait(&c, "m", start), Some(secs(31 * MIN)));
     assert_eq!(entry(&s, &c, "m").trust.window, Some(0), "not a new window");
-    // Setting off: Go keeps the later deadline.
-    let go = Policy {
+    // Setting off: the later deadline stays.
+    let off = Policy {
         max_trusted_cooldown: Duration::ZERO,
         ..Policy::default()
     };
     let mut s = State::default();
-    s.record(&c, "m", &hinted(FailureScope::Model, secs(H)), &go, start);
+    s.record(&c, "m", &hinted(FailureScope::Model, secs(H)), &off, start);
     let at = start + secs(30 * MIN);
-    s.record(&c, "m", &hinted(FailureScope::Model, secs(45 * MIN)), &go, at);
+    s.record(&c, "m", &hinted(FailureScope::Model, secs(45 * MIN)), &off, at);
     assert_eq!(s.wait(&c, "m", start), Some(secs(75 * MIN)));
 }
 
-/// Go 35af74f9 (conductor_issue6643_test.go): a success dispatched before a live
+/// A success dispatched before a live
 /// cooldown was recorded leaves it, model-keyed or credential-level, and across a
 /// restore while serving; one dispatched after it, or one without a stamp, clears it.
 #[test]
@@ -219,18 +219,18 @@ fn a_success_dispatched_before_a_cooldown_keeps_it() {
     s.record_dispatched_t(&c, "", &dropped, &p, g, third, now);
     s.record_dispatched_t(&c, "", &Outcome::Success, &p, g, success, now);
     assert!(s.cooling(&c, "", now), "the skipped failure stamped the credential");
-    // Go `mergeModelState` keeps the live watermark through a restore; a cooldown
+    // A restore keeps the live watermark; a cooldown
     // restored after a restart has none, and any success clears it.
     let mut s = State::default();
     let stale = s.dispatch();
     let failed = s.dispatch();
     s.record_dispatched_t(&c, "m", &quota(), &p, g, failed, now);
     let saved = s.records(&c, "claude", now, wall);
-    assert!(s.restore(&c, &saved[0], true, Duration::ZERO, now, wall));
+    assert!(s.restore(&c, &saved[0], Duration::ZERO, now, wall));
     s.record_dispatched_t(&c, "m", &Outcome::Success, &p, g, stale, now);
     assert!(s.cooling(&c, "m", now), "the restore kept the watermark");
     let mut restarted = State::default();
-    assert!(restarted.restore(&c, &saved[0], true, Duration::ZERO, now, wall));
+    assert!(restarted.restore(&c, &saved[0], Duration::ZERO, now, wall));
     let first = restarted.dispatch();
     restarted.record_dispatched_t(&c, "m", &Outcome::Success, &p, g, first, now);
     assert!(!restarted.cooling(&c, "m", now), "no watermark after a restart");
@@ -265,12 +265,42 @@ fn a_503_inside_a_bounded_window_keeps_it() {
     let saved = &s.records(&c, "claude", at, wall + secs(30 * MIN))[0];
     assert!(saved.quota.exceeded);
     assert_eq!(saved.quota.next_recover_at, Some(wall + days));
-    assert_eq!(saved.quota.trust_windows, Some(1));
+    assert_eq!(saved.quota.trust_windows, 1);
     assert_eq!(saved.reason, "quota");
 }
 
+/// The cause of an unavailable model is what blocks it now, a held probe included; only
+/// when nothing does is it the cooldown that ended last.
+#[test]
+fn the_cause_is_the_cooldown_that_still_blocks() {
+    let c = cred("a");
+    let p = Policy::default();
+    let overloaded = Outcome::Failure(ExecError::local(503, FailureScope::Model, "overloaded"));
+    let cause = |s: &State, at| s.cause(&[&c], at).unwrap().status;
+    let start = Instant::now();
+    let mut s = State::default();
+    s.record(&c, "m", &overloaded, &p, start);
+    let lapsed = start + secs(2 * MIN);
+    assert_eq!(cause(&s, lapsed), 503, "nothing blocks");
+    s.record(
+        &c,
+        "other",
+        &hinted(FailureScope::Credential, secs(6 * 24 * H)),
+        &p,
+        lapsed,
+    );
+    assert_eq!(cause(&s, lapsed), 429, "the credential's quota blocks `m` too");
+    // The model's next 503 ends after the credential's window, which its probe still holds.
+    let end = lapsed + secs(H);
+    s.record(&c, "m", &overloaded, &p, end - secs(50));
+    let probing = end + secs(20);
+    assert_eq!(cause(&s, probing), 503, "both ended, the 503 last");
+    s.reserve_probe(&c, "other", probing);
+    assert_eq!(cause(&s, probing), 429, "the probe blocks");
+}
+
 /// A Cloudflare challenge from a request already in flight inside a live bounded
-/// window leaves the window as it is but still raises Go's level, as Go does.
+/// window leaves the window as it is but still raises the level.
 #[test]
 fn a_cloudflare_challenge_inside_a_bounded_window_raises_the_level() {
     let c = cred("a");
@@ -287,7 +317,7 @@ fn a_cloudflare_challenge_inside_a_bounded_window_raises_the_level() {
     }
 }
 
-/// Go's level climbs under Cloudflare challenges too, even inside a live window; a
+/// The backoff level climbs under Cloudflare challenges too, even inside a live window; a
 /// stated reset there still gets the first bound.
 #[test]
 fn a_reset_inside_a_cloudflare_window_gets_the_first_bound() {

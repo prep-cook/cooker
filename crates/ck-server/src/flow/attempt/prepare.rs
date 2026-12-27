@@ -7,7 +7,6 @@ pub(super) struct Prepared {
     pub(super) identity: Identity,
     pub(super) capability: Option<ck_provider::exec::ResolvedModel>,
     pub(super) response: Writer,
-    pub(super) output: DataRef,
     pub(super) usage_reader: Reader,
     pub(super) readers: ResponseReaders,
     pub(super) fenced: codec::Fenced,
@@ -45,24 +44,17 @@ impl Run<'_> {
         };
         let capability = self.target_capability(candidate, upstream);
         let fenced = self.fence(&candidate.credential, upstream, capability.as_ref(), identity)?;
-        // The attempt's output, resolved here into the stream handles ck-provider takes.
         let store = &*self.rt.streams;
         let mut response = store
             .create_dependent(&self.upload.0)
             .map_err(|error| Unsent::Stop(stored(&error)))?;
-        let output = DataRef {
-            kind: DataKind::Document,
-            purpose: Purpose::AttemptOutput,
-            source: response.id(),
-            after: 0,
-            generation: response.id(),
-        };
+        let id = response.id();
         let readers = (|| {
             Ok::<_, ck_stream::Error>((
-                store.reader(output.source, output.after)?,
-                store.reader(output.source, output.after)?,
-                store.reader(output.source, output.after)?,
-                store.egress_reader(output.source, output.after)?,
+                store.reader(id, 0)?,
+                store.reader(id, 0)?,
+                store.reader(id, 0)?,
+                store.egress_reader(id, 0)?,
             ))
         })();
         let (producer, ingress, usage_reader, client_reader) = match readers {
@@ -77,7 +69,6 @@ impl Run<'_> {
             capability,
             fenced,
             response,
-            output,
             readers: ResponseReaders { producer, ingress },
             usage_reader,
         };

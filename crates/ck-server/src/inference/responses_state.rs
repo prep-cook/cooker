@@ -81,7 +81,6 @@ pub(crate) enum Claim {
 /// publishes. The shared debit gate opens after `ended`, so its terminal sees the publication.
 pub(crate) struct Publication {
     index: Arc<Responses>,
-    capacity: usize,
     claim: Claim,
     owner: HistoryScope,
     stored: StoredTurn,
@@ -104,7 +103,6 @@ impl Publication {
     ) -> Self {
         Self {
             index: rt.responses.clone(),
-            capacity: rt.streams.limits().header_slots as usize,
             claim,
             owner,
             stored,
@@ -122,10 +120,9 @@ impl Publication {
         progress.reserved = match &self.claim {
             Claim::Running { model, cancel } => {
                 let info = running(model, now());
-                self.index
-                    .start(self.capacity, id, self.owner.clone(), info, cancel.clone())
+                self.index.start(id, self.owner.clone(), info, cancel.clone())
             }
-            claim => self.index.reserve(self.capacity, id, matches!(claim, Claim::Queued)),
+            claim => self.index.reserve(id, matches!(claim, Claim::Queued)),
         };
         if progress.reserved && progress.ended == Some(true) {
             self.fill(progress.binding.take());
@@ -302,10 +299,7 @@ pub(crate) fn background(
 ) -> Result<Response, Refused> {
     let created_at = now();
     let info = running(model, created_at);
-    if !rt
-        .responses
-        .start(rt.streams.limits().header_slots as usize, turn.id, scope, info, cancel)
-    {
+    if !rt.responses.start(turn.id, scope, info, cancel) {
         return Err(Refused::Storage);
     }
     Ok(pending(turn.id, model, created_at, "queued"))

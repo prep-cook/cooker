@@ -24,13 +24,12 @@ fn encoded(owned: OwnedRequest, owner: &mut Writer) -> (Vec<u8>, OwnedRequest) {
     (bytes, fenced.into_request())
 }
 
-/// DataRef replay: one client body fed
+/// One client body fed
 /// to the Chat request ingress at different chunk boundaries gives the same canonical request
 /// and the same upstream bytes, both from the in-memory document the ingress returns (the
-/// first attempt) and from the request stream the request's input `DataRef` names (a later
-/// attempt's `rebuild`).
+/// first attempt) and from the request stream (a later attempt's `rebuild`).
 #[test]
-fn data_ref_replay_matches_the_in_memory_request() {
+fn a_stored_request_replays_as_the_in_memory_one() {
     let fixture = Fixture::new();
     let store = &fixture.store;
     let body = r#"{"model":"m","stream":true,"messages":[{"role":"system","content":"be brief"},{"role":"user","content":[{"type":"text","text":"héllo 🚀 \u00e9"}]}],"temperature":0.5,"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"a":{"type":"string"}}}}}]}"#.as_bytes();

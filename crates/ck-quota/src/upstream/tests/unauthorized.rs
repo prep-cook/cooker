@@ -45,7 +45,7 @@ fn a_quota_under_a_401_keeps_its_kind_through_restore_and_recovery() {
         .find(|r| r.model == "restored")
         .unwrap();
     assert!(!restored.quota.exceeded, "the saved record is the 401's");
-    assert!(s.restore(&c, &restored, true, Duration::ZERO, answered, wall));
+    assert!(s.restore(&c, &restored, Duration::ZERO, answered, wall));
     let cases = [
         (&c, "restored", "quota"),
         (&c, "cloudflare", "cloudflare challenge"),
@@ -65,10 +65,10 @@ fn a_quota_under_a_401_keeps_its_kind_through_restore_and_recovery() {
 }
 
 /// Which cooldowns the SIWC recovery clears: model keys match a 401 or
-/// "unauthorized" in the error (Go's status-message check), the credential-wide key
-/// only Go's `isUnauthorizedError`; other causes and other credentials stay.
+/// "unauthorized" in the error, the credential-wide key only the status itself; other
+/// causes and other credentials stay.
 #[test]
-fn clear_unauthorized_matches_go_per_key_kind() {
+fn clear_unauthorized_matches_per_key_kind() {
     let now = Instant::now();
     let cooldown = |status: u16, error: &str| Cooldown {
         deadline: now + Duration::from_secs(600),
@@ -108,7 +108,7 @@ fn clear_unauthorized_matches_go_per_key_kind() {
     assert!(!s.clear_unauthorized("a", now), "nothing left to clear");
 }
 
-/// Go keeps `ModelState.Quota` when a 401 lands on a model under a live quota, and
+/// A 401 on a model under a live quota leaves the quota block under it, and
 /// the SIWC recovery keeps that block (with its quota reason) while it lasts: the
 /// model is not freed early. A quota that ended before the recovery goes with the 401.
 #[test]
@@ -116,7 +116,7 @@ fn a_401_over_a_live_quota_keeps_the_quota_through_recovery() {
     let c = cred("a");
     let start = Instant::now();
     let unauthorized = Outcome::Failure(ExecError::local(401, FailureScope::Credential, "unauthorized"));
-    // Go's own cooldowns (the 401 replaces the entry) and a bounded window (the
+    // An unbounded cooldown (the 401 replaces the entry) and a bounded window (the
     // window stands and takes the 401's error).
     for (cap, replaced) in [(Duration::ZERO, 401), (Policy::default().max_trusted_cooldown, 429)] {
         let p = Policy {

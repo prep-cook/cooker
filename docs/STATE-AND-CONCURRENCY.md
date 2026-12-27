@@ -47,7 +47,7 @@ A crash between a provider issuing a rotated refresh token and the save loses th
 
 ## Cooldowns and selection
 
-Modules: `ck-data-control/src/select.rs` (tiers, session affinity, message matching), `ck-quota/src/upstream.rs` (cooldowns, probes, rotation), `ck-utils/src/cooldown.rs` (saving).
+Modules: `ck-data-control/src/select.rs` (tiers, session affinity, message matching), `ck-quota/src/upstream.rs` (cooldowns, probes, rotation), `ck-server/src/store/cooldowns.rs` (saving).
 
 - `Selector` has one mutex and `Upstream` has another. Take the `Selector` lock first. Neither calls out while locked.
 - Affinity and message matching are memory only. A restart forgets them.

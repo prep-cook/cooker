@@ -6,80 +6,13 @@ use std::time::Instant;
 
 use ck_provider::candidate::{Rules, credentials_changed};
 use ck_provider::credential::Credential;
-use ck_utils::cooldown;
+use ck_quota::upstream::Record;
 
-use super::CredentialStore;
-
-/// A ck-quota upstream record as the ck-utils cooldown store saves it (both are the
-/// baseline `cooldown_store::Record`, field for field).
-fn stored(record: ck_quota::upstream::Record) -> cooldown::Record {
-    let ck_quota::upstream::Record {
-        provider,
-        auth_id,
-        model,
-        status,
-        next_retry_after,
-        reason,
-        quota,
-        last_error,
-        updated_at,
-    } = record;
-    cooldown::Record {
-        provider,
-        auth_id,
-        model,
-        status,
-        next_retry_after,
-        reason,
-        quota: cooldown::Quota {
-            exceeded: quota.exceeded,
-            reason: quota.reason,
-            next_recover_at: quota.next_recover_at,
-            backoff_level: quota.backoff_level,
-            observed_at: quota.observed_at,
-            trust_windows: quota.trust_windows,
-        },
-        last_error: last_error.map(|e| cooldown::LastError {
-            code: e.code,
-            message: e.message,
-            retryable: e.retryable,
-            http_status: e.http_status,
-        }),
-        updated_at,
-    }
-}
-
-/// A saved cooldown record as ck-quota restores it.
-fn restored(record: &cooldown::Record) -> ck_quota::upstream::Record {
-    use ck_quota::upstream as records;
-    records::Record {
-        provider: record.provider.clone(),
-        auth_id: record.auth_id.clone(),
-        model: record.model.clone(),
-        status: record.status.clone(),
-        next_retry_after: record.next_retry_after,
-        reason: record.reason.clone(),
-        quota: records::Quota {
-            exceeded: record.quota.exceeded,
-            reason: record.quota.reason.clone(),
-            next_recover_at: record.quota.next_recover_at,
-            backoff_level: record.quota.backoff_level,
-            observed_at: record.quota.observed_at,
-            trust_windows: record.quota.trust_windows,
-        },
-        last_error: record.last_error.as_ref().map(|e| records::LastError {
-            code: e.code.clone(),
-            message: e.message.clone(),
-            retryable: e.retryable,
-            http_status: e.http_status,
-        }),
-        updated_at: record.updated_at,
-    }
-}
+use super::{Backend, CredentialStore, Writer};
 
 pub(super) struct CooldownSaving {
     save: bool,
-    records: Option<Vec<cooldown::Record>>,
+    records: Option<Vec<Record>>,
 }
 
 impl CredentialStore {
@@ -130,14 +63,13 @@ impl CredentialStore {
     }
 
     /// Restores cooldowns from the backend when persistence is enabled.
-    pub fn set_cooldown_backend(&self, backend: Arc<dyn cooldown::Backend>) {
-        *self.cooldown_write.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(cooldown::Writer::new(backend.clone()));
+    pub fn set_cooldown_backend(&self, backend: Arc<dyn Backend>) {
+        *self.cooldown_write.lock().unwrap_or_else(PoisonError::into_inner) = Some(Writer::new(backend.clone()));
         *self.cooldown_backend.write().unwrap_or_else(PoisonError::into_inner) = Some(backend);
         self.restore_cooldowns();
     }
 
-    fn cooldown_backend(&self) -> Option<Arc<dyn cooldown::Backend>> {
+    fn cooldown_backend(&self) -> Option<Arc<dyn Backend>> {
         self.cooldown_backend
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -156,7 +88,7 @@ impl CredentialStore {
         self.persist_cooldowns();
     }
 
-    fn load_cooldowns(&self) -> Option<Vec<cooldown::Record>> {
+    fn load_cooldowns(&self) -> Option<Vec<Record>> {
         let backend = self.cooldown_backend()?;
         match backend.load() {
             Ok(records) => Some(records),
@@ -167,7 +99,7 @@ impl CredentialStore {
         }
     }
 
-    fn restore_cooldown_records(&self, records: &[cooldown::Record], creds: &[Arc<Credential>], rules: &Rules) {
+    fn restore_cooldown_records(&self, records: &[Record], creds: &[Arc<Credential>], rules: &Rules) {
         if records.is_empty() {
             return;
         }
@@ -180,10 +112,7 @@ impl CredentialStore {
             if c.disabled || rules.cooling_disabled(c) {
                 continue;
             }
-            let has_models = records
-                .iter()
-                .any(|r| r.auth_id.trim() == c.id && !r.model.trim().is_empty());
-            upstream.restore(&c.id, &restored(record), has_models, now, wall);
+            upstream.restore(&c.id, record, now, wall);
         }
     }
 
@@ -207,7 +136,6 @@ impl CredentialStore {
                 .iter()
                 .filter(|c| !c.disabled && !rules.cooling_disabled(c))
                 .flat_map(|c| upstream.records(&c.id, &c.provider, now, wall))
-                .map(stored)
                 .collect::<Vec<_>>()
         };
         records.sort_by(|a, b| (&a.provider, &a.auth_id, &a.model).cmp(&(&b.provider, &b.auth_id, &b.model)));
@@ -275,7 +203,7 @@ impl CredentialStore {
         }
     }
 
-    /// Clears the cooldowns of one credential (Go `Manager.ResetQuota`); returns the
+    /// Clears the cooldowns of one credential, whose session bindings stay; returns the
     /// model keys that were cooling.
     pub fn reset_cooldowns(&self, id: &str) -> Vec<String> {
         let upstream = self.control.selector().upstream();

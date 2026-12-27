@@ -220,8 +220,7 @@ pub(super) async fn assert_charged_once(total: Option<u64>) {
         input: None,
         output: None,
     });
-    assert_eq!(quota.settle(&mut scope).unwrap().charge, ck_quota::Charge::Reported(5));
-    assert_eq!(quota.settle(&mut scope), Err(ck_quota::AlreadySettled));
+    assert_eq!(quota.settle(scope).charge, ck_quota::Charge::Reported(5));
     assert_eq!(quota.standing("demo").unwrap().used, 5);
     writer.shutdown().await.unwrap();
 }

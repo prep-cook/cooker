@@ -61,10 +61,8 @@ fn namespace_and_session_hashes_match_baseline() {
     assert_eq!(last_window(&fps), fps);
 }
 
-/// Old `Request::new` returned `None` for an anonymous caller or unusable turns;
-/// `from_parts` keeps both refusals.
 #[test]
-fn from_parts_refuses_what_the_old_constructor_refused() {
+fn a_request_needs_a_caller_and_usable_turns() {
     assert!(Request::from_parts(String::new(), prepared(&[0xfa], 1)).is_none());
     assert!(Request::from_parts("scope".into(), prepared(&[], 0)).is_none());
     assert!(Request::from_parts("scope".into(), prepared(&[1], 0)).is_none());
@@ -194,17 +192,10 @@ mod matcher {
                 let ok = m.remove(ns, &fingerprints(&r["fps"]), auth, generation, now);
                 assert_eq!(ok, r["ok"].as_bool().unwrap(), "{ctx}");
             }
-            "invalidate" => m.invalidate(auth),
-            "clear" => m.clear(),
-            "lookup" => {
-                let got = m.lookup(r["session"].as_str().unwrap(), now);
-                let want = r["ok"]
-                    .as_bool()
-                    .unwrap()
-                    .then(|| (strings(&r["auths"]), r["ns"].as_str().unwrap().to_owned()));
-                assert_eq!(got, want, "{ctx}");
-            }
-            "prepare" | "prepare_ext" => {}
+            "invalidate" => m.retain(|bound| bound != auth),
+            "clear" => m.reset(m.limits()),
+            // Go's session lookup, which this matcher does not have, and what ck-provider replays.
+            "lookup" | "prepare" | "prepare_ext" => {}
             other => panic!("unknown op {other}"),
         }
     }

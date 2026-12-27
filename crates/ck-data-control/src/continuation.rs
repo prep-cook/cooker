@@ -1,65 +1,10 @@
 //! The local Responses index. An entry owns references to its retained streams, not a body.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// Process-local confirmation facts for the selected upstream target, independent of
-/// each retained turn and of the attempt's wire envelope.
-#[derive(Default)]
-pub struct Learned(Mutex<HashMap<[u8; 32], ConfirmationState>>);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ConfirmationState {
-    InFlight,
-    Ignores,
-}
-
-impl Learned {
-    pub fn may_store(&self, target: [u8; 32]) -> bool {
-        !self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(&target)
-    }
-
-    /// Claim confirmation before sending a reference. A competing turn can still use
-    /// full history without storage, rather than waiting for this attempt.
-    pub fn confirm(&self, target: [u8; 32]) -> Option<Confirmation<'_>> {
-        let mut states = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let std::collections::hash_map::Entry::Vacant(entry) = states.entry(target) else {
-            return None;
-        };
-        entry.insert(ConfirmationState::InFlight);
-        Some(Confirmation { learned: self, target })
-    }
-}
-
-pub struct Confirmation<'a> {
-    learned: &'a Learned,
-    target: [u8; 32],
-}
-
-impl Confirmation<'_> {
-    pub fn ignored(self) {
-        self.learned
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(self.target, ConfirmationState::Ignores);
-    }
-}
-
-impl Drop for Confirmation<'_> {
-    fn drop(&mut self) {
-        let mut states = self.learned.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let std::collections::hash_map::Entry::Occupied(entry) = states.entry(self.target)
-            && *entry.get() == ConfirmationState::InFlight
-        {
-            entry.remove();
-        }
-    }
-}
+mod learned;
+pub use learned::{Confirmation, Learned};
 
 /// The ID of a single published turn, unrelated to a provider's response ID.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -146,14 +91,7 @@ pub trait Retained: Clone {
 }
 
 pub struct Index<H, C> {
-    slots: Mutex<Option<Slots<H, C>>>,
-}
-impl<H, C> Default for Index<H, C> {
-    fn default() -> Self {
-        Self {
-            slots: Mutex::new(None),
-        }
-    }
+    slots: Mutex<Slots<H, C>>,
 }
 struct Slots<H, C> {
     entries: HashMap<ResponseId, Slot<H, C>>,
@@ -202,34 +140,37 @@ pub enum Resource<H, C> {
 }
 
 impl<H: Retained, C> Index<H, C> {
-    fn slots<R>(&self, capacity: usize, f: impl FnOnce(&mut Slots<H, C>) -> R) -> R {
-        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        f(slots.get_or_insert_with(|| Slots {
-            entries: HashMap::with_capacity(capacity),
-            capacity,
-        }))
+    /// An index of at most `capacity` turns, which takes no memory until the first one.
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            slots: Mutex::new(Slots {
+                entries: HashMap::new(),
+                capacity,
+            }),
+        }
     }
 
-    pub fn reserve(&self, capacity: usize, id: ResponseId, pending: bool) -> bool {
-        self.slots(capacity, |slots| {
-            if pending {
-                return matches!(slots.entries.get(&id), Some(Slot::Background(bg)) if bg.info.state == Phase::Running);
-            }
-            slots.insert(id, Slot::Reserved)
-        })
+    fn slots(&self) -> MutexGuard<'_, Slots<H, C>> {
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn start(&self, capacity: usize, id: ResponseId, owner: HistoryScope, info: Pending, cancel: C) -> bool {
-        self.slots(capacity, |slots| {
-            slots.insert(
-                id,
-                Slot::Background(Box::new(Background {
-                    owner,
-                    info,
-                    cancel: Some(cancel),
-                })),
-            )
-        })
+    pub fn reserve(&self, id: ResponseId, pending: bool) -> bool {
+        let mut slots = self.slots();
+        if pending {
+            return matches!(slots.entries.get(&id), Some(Slot::Background(bg)) if bg.info.state == Phase::Running);
+        }
+        slots.insert(id, Slot::Reserved)
+    }
+
+    pub fn start(&self, id: ResponseId, owner: HistoryScope, info: Pending, cancel: C) -> bool {
+        self.slots().insert(
+            id,
+            Slot::Background(Box::new(Background {
+                owner,
+                info,
+                cancel: Some(cancel),
+            })),
+        )
     }
 
     pub fn fill(
@@ -242,8 +183,7 @@ impl<H: Retained, C> Index<H, C> {
         binding: Option<NativeBinding>,
     ) {
         let mut pin = socket.map(|socket| socket.0.lock().unwrap_or_else(PoisonError::into_inner));
-        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(slots) = slots.as_mut() else { return };
+        let mut slots = self.slots();
         match slots.entries.get(&id) {
             Some(Slot::Reserved) => {}
             Some(Slot::Background(bg)) if bg.info.state == Phase::Running && bg.owner == owner => {}
@@ -284,9 +224,7 @@ impl<H: Retained, C> Index<H, C> {
         id: ResponseId,
         key: NativeBindingKey,
     ) -> Option<Arc<NativeBinding>> {
-        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        slots
-            .as_mut()?
+        self.slots()
             .native_entry(owner, id)?
             .bindings
             .iter()
@@ -295,8 +233,7 @@ impl<H: Retained, C> Index<H, C> {
     }
 
     pub fn invalidate_native(&self, owner: &HistoryScope, id: ResponseId, observed: &Arc<NativeBinding>) {
-        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = slots.as_mut().and_then(|slots| slots.native_entry(owner, id)) {
+        if let Some(entry) = self.slots().native_entry(owner, id) {
             entry.bindings.retain(|binding| !Arc::ptr_eq(binding, observed));
         }
     }
@@ -304,17 +241,13 @@ impl<H: Retained, C> Index<H, C> {
     pub fn unpin(&self, socket: &SocketKey) {
         let mut pin = socket.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Pin::Current(id) = std::mem::replace(&mut *pin, Pin::Closed) {
-            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(slots) = slots.as_mut() {
-                slots.entries.remove(&id);
-            }
+            self.slots().entries.remove(&id);
         }
     }
 
     /// Gives up the place of a turn, which is then never published. `false` if it already is.
     pub fn release(&self, id: ResponseId) -> bool {
-        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(slots) = slots.as_mut() else { return true };
+        let mut slots = self.slots();
         match slots.entries.get_mut(&id) {
             Some(Slot::Reserved) => {
                 slots.entries.remove(&id);
@@ -330,8 +263,7 @@ impl<H: Retained, C> Index<H, C> {
     }
 
     pub fn resource(&self, owner: &HistoryScope, id: ResponseId, action: Action) -> Option<Resource<H, C>> {
-        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        let slots = slots.as_mut()?;
+        let mut slots = self.slots();
         let resource = match slots.entries.get_mut(&id)? {
             Slot::Reserved => return None,
             Slot::Background(bg) => {
@@ -375,8 +307,7 @@ impl<H: Retained, C> Index<H, C> {
         if let Some(socket) = socket {
             let pin = socket.0.lock().unwrap_or_else(PoisonError::into_inner);
             if matches!(*pin, Pin::Current(current) if current == id) {
-                let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-                let entries = &mut slots.as_mut()?.entries;
+                let entries = &mut self.slots().entries;
                 if let Some(Slot::Published(entry)) = entries.get(&id)
                     && entry.socket_only
                     && entry.owner == *owner
@@ -478,15 +409,34 @@ mod tests {
     }
 
     #[test]
+    fn a_confirmed_target_is_shared_until_an_answer_lacks_its_reference() {
+        let learned = Learned::default();
+        let target = [1; 32];
+        assert!(learned.may_store(target));
+        let first = learned.confirm(target).unwrap();
+        assert!(!learned.may_store(target) && learned.confirm(target).is_none());
+        // A probe that ends without an answer leaves the question open.
+        drop(first);
+        learned.confirm(target).unwrap().confirmed();
+        let [ignored, late, dropped] = [(); 3].map(|()| learned.confirm(target).expect("turns overlap"));
+        drop(dropped);
+        assert!(learned.may_store(target));
+        ignored.ignored();
+        late.confirmed();
+        assert!(!learned.may_store(target) && learned.confirm(target).is_none());
+        assert!(learned.may_store([2; 32]), "each target answers for itself");
+    }
+
+    #[test]
     fn socket_keeps_only_its_latest_turn_and_drops_late_publication_after_close() {
-        let index: Index<Turn, ()> = Index::default();
+        let index: Index<Turn, ()> = Index::new(4);
         let owner = HistoryScope::Key([1; 32]);
         let other = HistoryScope::Key([2; 32]);
         let pin = SocketKey::default();
         let foreign = SocketKey::default();
         let [first, latest, late] = [(); 3].map(|()| ResponseId::random());
         for id in [first, latest] {
-            assert!(index.reserve(4, id, false));
+            assert!(index.reserve(id, false));
             index.fill(id, owner.clone(), Turn, false, Some(&pin), None);
             assert!(index.lookup(&owner, id, Some(&pin)).is_some());
             assert!(index.lookup(&other, id, Some(&pin)).is_none());
@@ -497,30 +447,30 @@ mod tests {
             }
         }
         assert!(index.lookup(&owner, first, Some(&pin)).is_none());
-        assert!(index.reserve(4, late, false));
+        assert!(index.reserve(late, false));
         index.unpin(&pin);
         index.fill(late, owner.clone(), Turn, false, Some(&pin), None);
         assert!(index.lookup(&owner, latest, Some(&pin)).is_none());
         assert!(index.lookup(&owner, late, Some(&pin)).is_none());
-        assert!(index.slots.lock().unwrap().as_ref().unwrap().entries.is_empty());
+        assert!(index.slots().entries.is_empty());
     }
 
     #[test]
     fn a_released_turn_keeps_the_one_before_it_and_a_published_turn_stays() {
-        let index: Index<Turn, ()> = Index::default();
+        let index: Index<Turn, ()> = Index::new(4);
         let owner = HistoryScope::Open;
         let pin = SocketKey::default();
         let [first, released, published] = [(); 3].map(|()| ResponseId::random());
         let publish = |id| index.fill(id, owner.clone(), Turn, false, Some(&pin), None);
         let kept = |id| index.lookup(&owner, id, Some(&pin)).is_some();
         for id in [first, released] {
-            assert!(index.reserve(4, id, false));
+            assert!(index.reserve(id, false));
         }
         publish(first);
         assert!(index.release(released));
         publish(released);
         assert!(kept(first) && !kept(released));
-        assert!(index.reserve(4, published, false));
+        assert!(index.reserve(published, false));
         publish(published);
         assert!(!index.release(published));
         assert!(kept(published) && !kept(first));
@@ -529,11 +479,10 @@ mod tests {
     #[test]
     fn cancelling_or_deleting_during_publication_never_revives_a_turn() {
         for action in [Action::Cancel, Action::Delete] {
-            let index = Index::default();
+            let index = Index::new(1);
             let owner = HistoryScope::Key([1; 32]);
             let id = ResponseId::random();
             assert!(index.start(
-                1,
                 id,
                 owner.clone(),
                 Pending {
@@ -543,7 +492,7 @@ mod tests {
                 },
                 7
             ));
-            assert!(index.reserve(1, id, true));
+            assert!(index.reserve(id, true));
             let outcome = index.resource(&owner, id, action);
             if action == Action::Cancel {
                 assert!(matches!(

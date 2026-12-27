@@ -173,9 +173,8 @@ fn deeply_nested_turns_skip_the_matcher_without_overflowing() {
         .unwrap();
 }
 
-// `Prepared::new` is the free function `prepare` here; the matcher
-// is ck-data-control's.
-mod matcher_lookup {
+/// ck-data-control's matcher over the turns prepared here.
+mod matcher {
     use std::time::{Duration, Instant};
 
     use ck_data_control::lcp::{Limits, Matcher};
@@ -197,10 +196,9 @@ mod matcher_lookup {
         prepare(&turns)
     }
 
-    /// Go `TestMerklePrefixMatcher_LookupSession_ConflictingTrajectories`: one session bound
-    /// to two credentials reports both, sorted.
+    /// A conversation that fails over to another credential stays one session.
     #[test]
-    fn lookup_reports_every_credential_of_a_session() {
+    fn an_extension_on_another_credential_keeps_the_session() {
         let now = Instant::now();
         let ns = "lcp:v1::openai::gpt-4o::caller";
         let mut m = Matcher::new(Limits {
@@ -208,19 +206,13 @@ mod matcher_lookup {
             ..Limits::default()
         });
         let first = m.bind(ns, &texts(&["turnA"]), "auth-b", now).unwrap();
-        // The extension inherits the session; a failover binds it to another credential.
         let grown = m.bind(ns, &texts(&["turnA", "turnB"]), "auth-a", now).unwrap();
         assert_eq!(grown.session, first.session);
-        assert_eq!(
-            m.lookup(&first.session, now),
-            Some((vec!["auth-a".to_owned(), "auth-b".to_owned()], ns.to_owned()))
-        );
     }
 
-    /// Go `TestMerklePrefixMatcher_LookupSession_PartialExpiration_ControllableClock`:
-    /// lookup drops expired groups, keeps live ones untouched and refreshes nothing.
+    /// A match keeps the matched prefix alive, and nothing outlives its last use by the ttl.
     #[test]
-    fn lookup_drops_expired_groups_without_refreshing() {
+    fn a_match_refreshes_the_prefix_until_its_ttl_passes() {
         let t0 = Instant::now();
         let minutes = |n: u64| t0 + Duration::from_secs(60 * n);
         let ns = "lcp:v1::openai::gpt-4o::caller";
@@ -228,25 +220,15 @@ mod matcher_lookup {
             ttl: Duration::from_secs(600),
             ..Limits::default()
         });
-        let session = m.bind(ns, &texts(&["turn1"]), "auth-a", t0).unwrap().session;
+        m.bind(ns, &texts(&["turn1"]), "auth-a", t0).unwrap();
         // Both groups live until minute 15; matching the longer one keeps only it alive.
         m.bind(ns, &texts(&["turn1", "turn2"]), "auth-a", minutes(5)).unwrap();
         let hit = m.find(ns, &texts(&["turn1", "turn2", "turn3"]), minutes(12)).unwrap();
         assert_eq!((hit.prefix_length, hit.fork), (2, false));
-        assert_eq!(
-            m.lookup(&session, minutes(16)),
-            Some((vec!["auth-a".to_owned()], ns.to_owned()))
-        );
         assert!(
             m.find(ns, &texts(&["turn1"]), minutes(16)).is_some(),
             "the extension keeps the prefix"
         );
-        let generation = m.find(ns, &texts(&["turn1", "turn2"]), minutes(17)).unwrap().access;
-        m.lookup(&session, minutes(18));
-        assert_eq!(
-            m.find(ns, &texts(&["turn1", "turn2"]), minutes(19)).unwrap().access,
-            generation + 1
-        );
-        assert_eq!(m.lookup(&session, minutes(30)), None, "lookup never refreshed it");
+        assert!(m.find(ns, &texts(&["turn1", "turn2"]), minutes(27)).is_none());
     }
 }

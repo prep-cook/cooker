@@ -1,9 +1,8 @@
-//! Upstream credential state and the in-tier distribution strategies. This is the quota half
-//! of the old `Scheduler`: cooldowns, probes, dispatch stamps, rejected tokens and rotation
-//! state behind one lock, and every in-tier strategy. Session bindings, tiers and the
-//! orchestration live in ck-data-control, the candidate data and error classification in
-//! ck-provider, which implements [`Member`]. Nothing here stores to disk or reads
-//! configuration; times are parameters.
+//! Upstream credential state and the in-tier distribution strategies: cooldowns, probes,
+//! dispatch stamps, rejected tokens and rotation state behind one lock, and every in-tier
+//! strategy. Session bindings, tiers and the orchestration live in ck-data-control, the
+//! candidate data and error classification in ck-provider, which implements [`Member`].
+//! Nothing here stores to disk or reads configuration; times are parameters.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -22,30 +21,30 @@ pub use windows::{Rollover, WindowId, Windows};
 
 use state::State;
 
-/// An in-tier distribution strategy (old `Strategy` plus `Random`).
+/// An in-tier distribution strategy.
 /// The configured value lives in ck-config; ck-data-control maps one onto the other.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Strategy {
-    /// New (owner 2026-11-19): uniform over the tier; the default.
+    /// Uniform over the tier; the default.
     #[default]
     Random,
     RoundRobin,
     FillFirst,
     WeightedRoundRobin,
-    /// cooker addition (`soonest-reset`): spend the account whose weekly window resets
-    /// soonest first, until it cools or a usage window runs out, then the next soonest.
+    /// Spend the account whose weekly window resets soonest first, until it cools or a
+    /// usage window runs out, then the next soonest.
     SoonestReset,
 }
 
-/// The cooldown policy of `routing.cooldown` (two fields of the old `Policy`).
+/// The cooldown policy of `routing.cooldown`.
 /// The account-level `disable-cooling` is not here: ck-provider
 /// resolves it per account and it arrives in [`Failed::cooling_disabled`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoolingRules {
     /// routing.cooldown.transient-error-cooldown-seconds: int, 0 = 60s, negative disables.
     pub transient_error_cooldown_seconds: i64,
-    /// routing.cooldown.max-trusted-cooldown (cooker only): the first bound on a quota
-    /// reset an upstream states; zero trusts every reset, as Go does.
+    /// routing.cooldown.max-trusted-cooldown: the first bound on a quota reset an upstream
+    /// states; zero trusts every reset.
     pub max_trusted_cooldown: Duration,
 }
 
@@ -58,7 +57,7 @@ impl Default for CoolingRules {
     }
 }
 
-/// What a classified failure asks of cooldowns (old `ErrorAction`).
+/// What a classified failure asks of cooldowns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Action {
     /// A configured request-scoped rule decided this outcome.
@@ -68,24 +67,22 @@ pub struct Action {
     pub force_cooldown: bool,
 }
 
-/// One attempt's result as the cooldown transition reads it (old `Outcome` with its
-/// `ExecError`, after ck-provider classified the error).
+/// One attempt's result as the cooldown transition reads it, after ck-provider classified
+/// the error.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Observed {
     Success,
-    /// A result that must not change availability: old `Outcome::Neutral` and
-    /// `Outcome::Cancelled`.
+    /// A result that must not change availability, such as a cancelled attempt.
     Neutral,
     Failure(Failed),
 }
 
-/// A classified failure: the values old `apply` computed from the `ExecError` with
-/// `classify` and `Policy`.
+/// A classified failure: what ck-provider's `classify` reads from an `ExecError`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Failed {
     /// The error's own status (`ExecError::status`), kept in the cooldown.
     pub status: u16,
-    /// `classify::go_status`: the status Go's rules see.
+    /// `classify::go_status`: the status the cooldown rules see.
     pub go_status: u16,
     /// The upstream's retry hint (`ExecError::retry_after`).
     pub retry_after: Option<Duration>,
@@ -99,10 +96,10 @@ pub struct Failed {
     pub invalid_grant: bool,
     /// `classify::credential_scoped`: the failure cools the whole credential.
     pub credential_scoped: bool,
-    /// Old `Policy::error_action` for this credential.
+    /// What the request-scoped rules and the classification ask for.
     pub action: Action,
-    /// The account's resolved cooling switch (old `Policy::cooling_disabled`, credential
-    /// metadata, then its compatibility entry, then global).
+    /// The account's resolved cooling switch: its metadata, then its compatibility entry,
+    /// then the global setting.
     pub cooling_disabled: bool,
 }
 
@@ -113,14 +110,14 @@ pub trait Member {
     fn id(&self) -> &str;
     /// The provider key, for cross-provider grouping.
     fn provider(&self) -> &str;
-    /// Old `weight`.
+    /// Its share under weighted round-robin.
     fn weight(&self) -> i64;
-    /// The account's cooldown-key model (old `admission`'s return value, account prefix
-    /// removed). Keys cooldowns, availability and probes; never the rotation key.
+    /// The account's cooldown-key model, account prefix removed. Keys cooldowns,
+    /// availability and probes; never the rotation key.
     fn model(&self) -> &str;
-    /// This pick's usage-window snapshot (replaces the old `Ranks` closure).
+    /// This pick's usage-window snapshot.
     fn windows(&self) -> &Windows;
-    /// The token fingerprint old `credentials_changed` compared (no secret material).
+    /// A fingerprint that changes with the tokens (no secret material).
     fn tokens(&self) -> &str;
 }
 
@@ -130,14 +127,12 @@ pub enum Choice<'a> {
     Fresh {
         tier: &'a [&'a dyn Member],
         strategy: Strategy,
-        /// The request's provider order (old `Selection::provider_keys`).
+        /// The request's provider order.
         providers: &'a [String],
-        /// The rotation key: the public route model, account prefix included (old
-        /// `canonical_model(selection.model)`).
+        /// The rotation key: the public route model, account prefix included.
         route: &'a str,
     },
-    /// Keep a bound member; rotation state is not read or written (old `pick_legacy`
-    /// returns on a binding hit).
+    /// Keep a bound member; rotation state is not read or written.
     Sticky { member: &'a dyn Member },
 }
 
@@ -146,41 +141,34 @@ pub enum Choice<'a> {
 pub struct Acquired {
     /// Index into the tier (`0` for a sticky pick).
     pub index: usize,
-    /// The generation the attempt carries (old `reserve_probe`'s return value).
+    /// The generation the attempt carries: which bounded windows its answer may end.
     pub generation: u32,
-    /// The dispatch stamp (old `dispatch`).
+    /// The dispatch stamp.
     pub seq: u64,
 }
 
-/// Why no eligible member is ready (old `ready`'s failure branch).
+/// Why no eligible member is ready.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unavailable {
     /// Every eligible member is in a quota cooldown: answer like a model cooldown.
     pub cooldown: bool,
     /// The shortest wait among them.
     pub wait: Option<Duration>,
-    /// The latest-ending recorded failure.
+    /// The failure that blocks longest, else the one whose cooldown ended last.
     pub cause: Option<String>,
 }
 
-/// Old `admits`: weighted round-robin skips non-positive weights.
+/// Weighted round-robin skips non-positive weights.
 /// `strategy` is the route's own (a `load-balancers` route is always random).
 pub fn admits(member: &dyn Member, strategy: Strategy) -> bool {
     State::admits(member, strategy)
 }
 
-/// Go `isCredentialRetryRoundStatus` (ck-provider's `classify`
-/// re-exports it).
-pub fn retry_status(status: u16) -> bool {
-    matches!(status, 403 | 408 | 429 | 500 | 502 | 503 | 504)
-}
-
 struct Inner {
     state: State,
     rng: fastrand::Rng,
-    /// The installed configuration's rules, for restoring saved cooldowns (old store
-    /// `policy`, replaced on every publication). A result uses the rules of the request it
-    /// belongs to ([`Upstream::apply`]).
+    /// The installed configuration's rules, for restoring saved cooldowns. A result uses the
+    /// rules of the request it belongs to ([`Upstream::apply`]).
     rules: CoolingRules,
 }
 
@@ -202,8 +190,8 @@ impl Upstream {
         }
     }
 
-    /// Replaces the rules with a published configuration's (old `publish_policy`):
-    /// later restores use them; the state stays.
+    /// Replaces the rules with a published configuration's: later restores use them; the
+    /// state stays.
     pub fn set_rules(&self, rules: CoolingRules) {
         self.lock().rules = rules;
     }
@@ -213,26 +201,20 @@ impl Upstream {
     }
 
     /// Which of `members` are ready now: no cooldown or probe hold on their model key and
-    /// no rejected tokens (old `ready`'s candidate filter).
+    /// no rejected tokens.
     pub fn ready(&self, members: &[&dyn Member], now: Instant) -> Vec<bool> {
         let inner = self.lock();
         members.iter().map(|m| inner.state.is_ready(*m, now)).collect()
     }
 
-    /// Old `ready`'s failure branch over the eligible members.
+    /// Why none of the `eligible` members is ready.
     pub fn unavailable(&self, eligible: &[&dyn Member], now: Instant) -> Unavailable {
         let inner = self.lock();
         let s = &inner.state;
-        let cause = eligible
-            .iter()
-            .filter_map(|m| s.last_error(m.id(), m.model()))
-            .max_by_key(|c| c.deadline)
-            .map(|c| c.error.clone());
-        let wait = eligible.iter().filter_map(|m| s.wait(m.id(), m.model(), now)).min();
         Unavailable {
             cooldown: !eligible.is_empty() && eligible.iter().all(|m| s.quota_cooling(m.id(), m.model(), now)),
-            wait: if eligible.is_empty() { None } else { wait },
-            cause,
+            wait: eligible.iter().filter_map(|m| s.wait(m.id(), m.model(), now)).min(),
+            cause: s.cause(eligible, now).map(|c| c.error.clone()),
         }
     }
 
@@ -269,28 +251,43 @@ impl Upstream {
         Some(Acquired { index, generation, seq })
     }
 
-    /// A further upstream dispatch of an acquired member (old `Lease::redispatch`):
-    /// each send of a pick, and each model of an alias pool,
-    /// is stamped right before it runs (Go `nextExecutionSeq` per dispatch).
+    /// A further upstream dispatch of an acquired member: each send of a pick, and each
+    /// model of an alias pool, is stamped right before it runs.
     pub fn dispatch(&self) -> u64 {
         self.lock().state.dispatch()
     }
 
-    /// Whether `member`'s tokens were rejected (old `tokens_rejected`).
-    pub fn tokens_rejected(&self, member: &dyn Member) -> bool {
-        self.lock().state.tokens_rejected(member)
+    /// Whether a cooldown on `model` or on the whole credential, or rejected tokens, keep
+    /// `member` from executing `model`.
+    pub fn blocked(&self, member: &dyn Member, model: &str, now: Instant) -> bool {
+        let inner = self.lock();
+        inner.state.cooling(member.id(), model, now) || inner.state.tokens_rejected(member)
     }
 
-    /// The upstream accepted the attempt (its first deliverable response); old
-    /// `accept_probe_picked`.
+    /// How long each of `members` still cools, zero for a ready one; `None` for one that no
+    /// retry round waits for: its tokens were rejected, its cooldown has a cause that lasts,
+    /// or a probe will answer for it.
+    pub fn retry_waits(&self, members: &[&dyn Member], now: Instant) -> Vec<Option<Duration>> {
+        let inner = self.lock();
+        let s = &inner.state;
+        members
+            .iter()
+            .map(|m| {
+                (s.retry_eligible(m.id(), m.model(), now) && !s.tokens_rejected(*m))
+                    .then(|| s.wait(m.id(), m.model(), now).unwrap_or_default())
+            })
+            .collect()
+    }
+
+    /// The upstream accepted the attempt picked at `generation` (its first deliverable
+    /// response), which frees the probe it holds.
     pub fn accept_probe_picked(&self, id: &str, model: &str, generation: u32, now: Instant) {
         self.lock().state.accept_probe_picked(id, model, generation, now);
     }
 
-    /// Applies one attempt's result (old `record_dispatched`) under
-    /// `rules`, the cooling rules of the configuration the attempt's request was served from
-    /// (old `Lease::policy`), not a later publication's.
-    #[expect(clippy::too_many_arguments, reason = "old record_dispatched's arguments")]
+    /// Applies one attempt's result under `rules`, the cooling rules of the configuration the
+    /// attempt's request was served from, not a later publication's.
+    #[expect(clippy::too_many_arguments, reason = "the key, the pick's stamps and the result")]
     pub fn apply(
         &self,
         id: &str,
@@ -306,25 +303,17 @@ impl Upstream {
             .record_dispatched(id, model, observed, rules, generation, seq, now);
     }
 
-    /// Why, if credential `id` still holds the rejected token fingerprint `tokens` (old
-    /// `tokens_rejected` for a credential outside a pick, e.g. the store's scan).
+    /// Why, if credential `id` still holds the rejected token fingerprint `tokens`.
     pub fn rejection(&self, id: &str, tokens: &str) -> Option<&'static str> {
         self.lock().state.rejection(id, tokens)
     }
 
-    /// Records rejected tokens (old `reject_tokens`) with the words that say why.
+    /// Records rejected tokens with the words that say why.
     pub fn reject_tokens(&self, id: &str, tokens: &str, why: &'static str) {
         self.lock().state.reject_tokens(id, tokens, why);
     }
 
-    /// Clears one credential's cooldowns and probes, returning the models that were
-    /// cooling (the quota half of old `reset`).
-    pub fn reset(&self, id: &str) -> Vec<String> {
-        self.lock().state.reset(id)
-    }
-
-    /// The rotation half of old `configure`: rotations, cursors and
-    /// `soonest-reset` probes restart; cooldowns stay.
+    /// Restarts rotations, cursors and `soonest-reset` probes; cooldowns stay.
     pub fn reset_rotation(&self) {
         let mut inner = self.lock();
         inner.state.rotations.clear();
@@ -332,83 +321,81 @@ impl Upstream {
         inner.state.probes.clear();
     }
 
-    /// Keeps only the state of `ids` (the quota half of old `reconcile`).
+    /// Keeps only the cooldowns, probes and rejected tokens of `ids`.
     pub fn reconcile(&self, ids: &[&str]) {
         self.lock().state.reconcile(ids);
     }
 
-    /// Old `clear_disabled` with each credential's "disabled or cooling disabled" flag.
+    /// Drops the cooldowns of each credential whose "disabled or cooling disabled" flag is
+    /// set. Returns whether there were any.
     pub fn clear_disabled(&self, credentials: &[(&str, bool)]) -> bool {
         self.lock().state.clear_disabled(credentials)
     }
 
-    /// Unexpired cooldowns of one credential (old `cooldowns_of`; management).
+    /// Unexpired cooldowns of one credential, for management.
     pub fn cooldowns_of(&self, id: &str, now: Instant) -> Vec<CooldownState> {
         self.lock().state.cooldowns_of(id, now)
     }
 
-    /// Old `reset_cooldowns` (management).
+    /// Clears one credential's cooldowns and `soonest-reset` probes. Returns the models that
+    /// had a cooldown of their own: a credential-wide one has no model to name.
     pub fn reset_cooldowns(&self, id: &str) -> Vec<String> {
         self.lock().state.reset_cooldowns(id)
     }
 
-    /// Old `clear_unauthorized`.
+    /// The credential has new tokens: drops its rejection and its 401 cooldowns, but keeps a
+    /// quota block under one. Returns whether a cooldown changed.
     pub fn clear_unauthorized(&self, id: &str, now: Instant) -> bool {
         self.lock().state.clear_unauthorized(id, now)
     }
 
-    /// Old `records` (persistence).
+    /// The credential's live cooldowns as records to save, by model.
     pub fn records(&self, id: &str, provider: &str, now: Instant, wall: SystemTime) -> Vec<Record> {
         self.lock().state.records(id, provider, now, wall)
     }
 
-    /// Old `restore` (persistence).
-    pub fn restore(&self, id: &str, record: &Record, has_model_records: bool, now: Instant, wall: SystemTime) -> bool {
+    /// Restores one saved record under the installed rules, merged with a live cooldown of the
+    /// same key. Returns whether it applied: an expired one does not.
+    pub fn restore(&self, id: &str, record: &Record, now: Instant, wall: SystemTime) -> bool {
         let mut inner = self.lock();
         let cap = inner.rules.max_trusted_cooldown;
-        inner.state.restore(id, record, has_model_records, cap, now, wall)
+        inner.state.restore(id, record, cap, now, wall)
     }
 
-    /// How long the member's model key waits, if it does (old `wait`).
+    /// How long the member's model key waits, if it does.
     pub fn wait(&self, id: &str, model: &str, now: Instant) -> Option<Duration> {
         self.lock().state.wait(id, model, now)
     }
 
-    /// Old `cooling`: a live cooldown on the member's model key or the credential.
+    /// A live cooldown on the member's model key or the credential.
     pub fn cooling(&self, id: &str, model: &str, now: Instant) -> bool {
         self.lock().state.cooling(id, model, now)
     }
 
-    /// The generation of an attempt that no pick produced (old
-    /// `outside_selection_generation`): it answers no bounded window.
+    /// The generation of an attempt that no pick produced: it answers no bounded window.
     pub fn outside_selection_generation(&self) -> u32 {
         self.lock().state.outside_selection_generation()
     }
 
-    /// Old `quota_cooling`: a live quota cooldown on the model key or the credential.
+    /// A live quota cooldown on the model key or the credential.
     pub fn quota_cooling(&self, id: &str, model: &str, now: Instant) -> bool {
         self.lock().state.quota_cooling(id, model, now)
     }
 
-    /// Inspection for the migrated scheduler tests: no rotation state is kept.
+    /// For tests: no rotation state is kept.
     #[doc(hidden)]
     pub fn rotations_is_empty(&self) -> bool {
         let inner = self.lock();
         inner.state.rotations.is_empty() && inner.state.cursors.is_empty()
     }
 
-    /// The current generation (what old test-only `record` passed as the pick's).
+    /// The current generation, as a pick made now would carry it.
     pub fn generation(&self) -> u32 {
         self.lock().state.generation
     }
-
-    /// Old `retry_eligible`.
-    pub fn retry_eligible(&self, id: &str, model: &str, now: Instant) -> bool {
-        self.lock().state.retry_eligible(id, model, now)
-    }
 }
 
-/// Go `canonicalModelKey`: the model without its terminal `(thinking)` suffix.
+/// The model without its terminal `(thinking)` suffix.
 pub fn canonical_model(model: &str) -> &str {
     let model = model.trim();
     if model.ends_with(')') {

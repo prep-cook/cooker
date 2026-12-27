@@ -54,20 +54,13 @@ pub(crate) fn local(request: &str, record: Option<&str>, status: u16, began: Ins
 /// An attempt's finalizer's line once the attempt settled. The route and the target may end
 /// in the client's `(thinking)` suffix, which the usage record keeps and this line drops.
 pub(crate) fn settled(line: &Line, status: u16, outcome: &Outcome) {
-    let charged = match &outcome.settlement {
-        Some(Ok(settlement)) => settlement.charge.tokens(),
-        _ => 0,
-    };
+    let charged = outcome.settlement.map_or(0, |settlement| settlement.charge.tokens());
     let usage = match outcome.charge {
         Charge::Reported(tokens) => tokens.to_string(),
         Charge::Unreported => "unreported".to_owned(),
     };
-    let settlement = match &outcome.settlement {
-        Some(Err(error)) => format!(" settle_error={error:?}"),
-        _ => String::new(),
-    };
     write(format_args!(
-        "request_id={} ref={} route={} attempt={} selection={} target={} status={status} elapsed_ms={} usage={usage} charged={charged} live_revision={} saved_revision={}{settlement}",
+        "request_id={} ref={} route={} attempt={} selection={} target={} status={status} elapsed_ms={} usage={usage} charged={charged} live_revision={} saved_revision={}",
         line.request,
         reference(line.reference.as_deref()),
         canonical_model(&line.route),

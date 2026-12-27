@@ -76,7 +76,7 @@ async fn each_state_is_answered_without_a_request_a_charge_or_a_record() {
             total: Some(tokens),
             ..Default::default()
         });
-        quota.settle(&mut scope).unwrap();
+        quota.settle(scope);
     };
     let limited = |state: &str, used: u64, remaining: u64| {
         let resets_at = quota.standing("key-2").unwrap().resets_at.map(time);

@@ -1,11 +1,11 @@
-//! The pure contract of Go's Merkle longest-common-prefix session matcher
-//! (sdk/cliproxy/session/lcp.go): what a request without an explicit session brings to
-//! selection ([`Request`], [`Prepared`]) and the hash helpers the matcher keys its state with.
+//! The Merkle longest-common-prefix session matcher: what a request without an explicit
+//! session brings to selection ([`Request`], [`Prepared`]), the [`Matcher`], and the hash
+//! helpers it keys its state with. Its tests replay recordings of Go's matcher
+//! (sdk/cliproxy/session/lcp.go), so both hash the same bytes.
 //!
-//! The protocol extraction that builds the contract (canonical turns, fingerprints,
-//! `Prepared::new`, `environment_digest`, `Request::new`) lives in ck-provider's
-//! `session::lcp` and hashes with [`sha_hex`], [`field`] and [`hex_digest`] from here, so the
-//! Go-compatible hash bytes have one implementation.
+//! The extraction of the turns from a request (canonical turns, fingerprints, the
+//! environment digest) lives in ck-provider's `session::lcp` and hashes with [`sha_hex`],
+//! [`field`] and [`hex_digest`] from here.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
@@ -15,10 +15,10 @@ use sha2::{Digest, Sha256};
 use ck_quota::upstream::canonical_model;
 
 pub const DEFAULT_MAX_TURNS: usize = 1024;
-// ponytail: Go's caps, which bound entries, not bytes. Each turn binds a new group that
+// ponytail: these caps bound entries, not bytes. Each turn binds a new group that
 // keeps its own fingerprints and prefix keys, so the stored keys grow with the square of a
 // conversation's length. Sharing them between the groups of one trajectory would cut that
-// without moving the caps; lower caps would be a difference from Go.
+// without moving the caps.
 pub(crate) const DEFAULT_MAX_GROUPS: usize = 4096;
 pub(crate) const DEFAULT_MAX_PREFIXES: usize = 262_144;
 pub const MAX_TURNS: usize = 4096;
@@ -31,7 +31,7 @@ mod groups;
 mod keys;
 pub use keys::*;
 
-/// Go `MerklePrefixMatch` (and `MerklePrefixBindResult`, which has no credential or
+/// What a request matched, or what [`Matcher::bind`] recorded (without the credential and
 /// prefix length).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Match {
@@ -48,8 +48,8 @@ pub struct Match {
 }
 
 impl Match {
-    /// The session hierarchy Go's selector writes into the request metadata after a
-    /// pick (`node_kind`, `is_fork`, `is_compaction`): a plain hit carries none.
+    /// The request's place in the session hierarchy (node kind, fork, compaction): a plain
+    /// hit carries none.
     pub fn node(&self) -> (&'static str, bool, bool) {
         if self.fork {
             ("fork", true, false)
@@ -61,7 +61,7 @@ impl Match {
     }
 }
 
-/// Go `MerklePrefixMatcherConfig`.
+/// The matcher's bounds; zero takes the default.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Limits {
     pub ttl: Duration,
@@ -87,17 +87,6 @@ struct Group {
     expires: Instant,
     last_access: u64,
     lru: u64,
-}
-
-impl Group {
-    /// The tail window indexed for compaction (Go falls back to all fingerprints).
-    fn tail_window(&self) -> &[Fingerprint] {
-        if self.tails.is_empty() {
-            &self.fingerprints
-        } else {
-            &self.tails
-        }
-    }
 }
 
 /// The turns one call matches or binds, with the key of every prefix of them, so the chain
@@ -133,7 +122,7 @@ struct Namespace {
     children: HashMap<String, BTreeSet<u64>>,
 }
 
-/// Go `MerklePrefixMatcher`: bounded (by groups and prefix entries, least recently used
+/// Bounded (by groups and prefix entries, least recently used
 /// first), expiring after the TTL, with no background task. Callers serialize access.
 pub struct Matcher {
     limits: Limits,
@@ -145,7 +134,7 @@ pub struct Matcher {
     next_lru: u64,
     group_count: usize,
     prefix_count: usize,
-    /// Monotonic across `clear`, so a pre-clear generation never evicts a newer binding.
+    /// Monotonic across `reset`, so an earlier generation never evicts a newer binding.
     access: u64,
     operations: u64,
 }
@@ -157,7 +146,6 @@ impl Default for Matcher {
 }
 
 impl Matcher {
-    /// Go `NewMerklePrefixMatcherWithConfig`, defaults included.
     pub fn new(limits: Limits) -> Self {
         let mut limits = limits;
         if limits.ttl.is_zero() {
@@ -199,8 +187,8 @@ impl Matcher {
         self.limits
     }
 
-    /// Go's public-method defaults for missing tails and environment, then
-    /// `sanitizeFingerprints` (at most `max_turns` fingerprints).
+    /// The turns of `prepared`, at most `max_turns`, with their tails and environment, which are
+    /// derived when it has none.
     fn context<'p>(&self, prepared: &'p Prepared) -> Option<(Trajectory<'p>, Vec<Fingerprint>, Option<Fingerprint>)> {
         let tails = if prepared.tails.is_empty() {
             last_window(&prepared.fingerprints)
@@ -221,7 +209,7 @@ impl Matcher {
         Some((Trajectory { fingerprints, keys }, tails, environment))
     }
 
-    /// Go `BindFingerprintsWithContext`: records the sequence for `auth`; the result
+    /// Records the sequence for `auth`; the result
     /// carries its session identity. `None` when nothing could be bound.
     pub fn bind(&mut self, namespace: &str, prepared: &Prepared, auth: &str, now: Instant) -> Option<Match> {
         let auth = auth.trim();
@@ -242,7 +230,7 @@ impl Matcher {
         (!bound.session.is_empty()).then_some(bound)
     }
 
-    /// Go `TouchFingerprintsWithContext`: refreshes the sequence if `auth` still owns it,
+    /// Refreshes the sequence if `auth` still owns it,
     /// or binds a new extension. False when another credential took it over.
     pub fn touch(&mut self, namespace: &str, prepared: &Prepared, auth: &str, now: Instant) -> bool {
         let auth = auth.trim();
@@ -264,7 +252,7 @@ impl Matcher {
         )
     }
 
-    /// Go `RemoveFingerprintsBefore`: drops the exact sequence bound to `auth` unless it
+    /// Drops the exact sequence bound to `auth` unless it
     /// was refreshed after `generation` (0: unconditionally).
     pub fn remove(
         &mut self,
@@ -293,17 +281,6 @@ impl Matcher {
         true
     }
 
-    /// Go `InvalidateAuth`.
-    pub fn invalidate(&mut self, auth: &str) {
-        if auth.is_empty() {
-            return;
-        }
-        let ids: Vec<u64> = self.ordered_ids(|g| g.auth == auth);
-        ids.into_iter().for_each(|id| {
-            self.remove_group(id);
-        });
-    }
-
     /// Drops the bindings of credentials `keep` rejects (removed credentials).
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         let ids = self.ordered_ids(|g| !keep(&g.auth));
@@ -312,43 +289,11 @@ impl Matcher {
         });
     }
 
-    /// Go `Clear`; the access counter keeps counting.
-    pub fn clear(&mut self) {
-        self.namespaces.clear();
-        self.groups.clear();
-        self.lru.clear();
-        self.group_count = 0;
-        self.prefix_count = 0;
-    }
-
-    /// Go `LookupSession`: the credentials bound to an LCP session (sorted) and its
-    /// namespace, without refreshing anything; expired groups are dropped.
-    pub fn lookup(&mut self, session: &str, now: Instant) -> Option<(Vec<String>, String)> {
-        if session.is_empty() {
-            return None;
-        }
-        let expired = self.ordered_ids(|g| g.session == session && now >= g.expires);
-        expired.into_iter().for_each(|id| {
-            self.remove_group(id);
-        });
-        let active = self.ordered_ids(|g| g.session == session);
-        let namespace = self.groups.get(active.first()?)?.namespace.clone();
-        let mut auths: Vec<String> = active
-            .iter()
-            .map(|id| self.groups[id].auth.clone())
-            .filter(|a| !a.is_empty())
-            .collect();
-        auths.sort();
-        auths.dedup();
-        (!auths.is_empty()).then_some((auths, namespace))
-    }
-
     /// The group bound to exactly this sequence.
     fn bound(&self, namespace: &str, key: PrefixKey) -> Option<u64> {
         self.namespaces.get(namespace)?.groups.get(&key).copied()
     }
 
-    /// Go `touchLocked`.
     #[allow(clippy::too_many_arguments)]
     fn touch_locked(
         &mut self,
@@ -369,14 +314,9 @@ impl Matcher {
             self.bind_locked(namespace, trajectory, tails, environment, min_prefix, auth, now);
             return true;
         }
-        let group = self.groups.get_mut(&id).expect("indexed group");
-        if group.auth != auth {
-            if group.auth.is_empty() {
-                group.auth = auth.to_owned();
-            } else {
-                // A delayed success never overwrites a failover's newer binding.
-                return false;
-            }
+        if self.groups[&id].auth != auth {
+            // A delayed success never overwrites a failover's newer binding.
+            return false;
         }
         let access = self.next_access();
         let ttl = self.limits.ttl;
@@ -384,7 +324,7 @@ impl Matcher {
         group.expires = now + ttl;
         group.last_access = access;
         group.environment = environment;
-        if !tails.is_empty() && group.tails != tails {
+        if group.tails != tails {
             let mut group = self.remove_group(id).expect("indexed group");
             group.tails = tails;
             self.add_group(id, group);
@@ -393,23 +333,18 @@ impl Matcher {
         true
     }
 
-    /// Go `bindLocked`.
     #[allow(clippy::too_many_arguments)]
     fn bind_locked(
         &mut self,
         namespace: &str,
         trajectory: Trajectory<'_>,
-        mut tails: Vec<Fingerprint>,
+        tails: Vec<Fingerprint>,
         environment: Option<Fingerprint>,
         min_prefix: usize,
         auth: &str,
         now: Instant,
     ) -> Match {
         let fingerprints = trajectory.fingerprints;
-        if tails.is_empty() {
-            tails = last_window(fingerprints);
-        }
-        let environment = environment.or_else(|| fallback_environment(fingerprints, min_prefix));
         let key = trajectory.sequence();
         if let Some(id) = self.bound(namespace, key) {
             let live = now < self.groups[&id].expires;
@@ -448,19 +383,12 @@ impl Matcher {
                 };
             }
         }
-        let mut auth = auth.to_owned();
         let found = self.match_locked(namespace, &trajectory, &tails, environment, min_prefix, now, true);
-        let mut bound = Match::default();
-        if let Some(found) = found {
-            if found.compaction && !found.auth.is_empty() && auth.is_empty() {
-                auth = found.auth.clone();
-            }
-            bound = Match {
-                auth: String::new(),
-                prefix_length: 0,
-                ..found
-            };
-        }
+        let mut bound = Match {
+            auth: String::new(),
+            prefix_length: 0,
+            ..found.unwrap_or_default()
+        };
         if bound.session.is_empty() {
             // `context` admits only 0 < min_prefix <= fingerprints.len().
             bound.session = session_id(namespace, trajectory.keys[min_prefix - 1]);
@@ -469,7 +397,7 @@ impl Matcher {
         let group = Group {
             key,
             namespace: namespace.to_owned(),
-            auth,
+            auth: auth.to_owned(),
             session: bound.session.clone(),
             parent: bound.parent.clone(),
             min_prefix,

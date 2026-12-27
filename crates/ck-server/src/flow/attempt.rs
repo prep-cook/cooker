@@ -142,7 +142,7 @@ impl Run<'_> {
         };
         let bound = rt
             .control
-            .attempt_under(self.request, self.admitted, self.number, target, prepared.output);
+            .attempt_under(self.request, self.admitted, self.number, target);
         let (started_tx, started_rx) = oneshot::channel();
         let (outcome_tx, outcome_rx) = oneshot::channel();
         let (settled_tx, settled_rx) = watch::channel(false);

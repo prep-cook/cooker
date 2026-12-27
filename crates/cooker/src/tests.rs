@@ -25,14 +25,7 @@ fn stored(db: &Path, text: &str) -> (Arc<ConfigStore>, Arc<Config>) {
 /// Uses `tokens` with the client key `id`.
 fn spend(control: &DataControl, id: &str, tokens: u64) {
     let request = control.admit(KeyRecord::Key(id)).unwrap();
-    let output = ck_data_control::DataRef {
-        kind: ck_data_control::DataKind::Document,
-        purpose: ck_data_control::Purpose::AttemptOutput,
-        source: 1,
-        after: 0,
-        generation: 1,
-    };
-    let attempt = control.attempt(&request, 1, (), output);
+    let attempt = control.attempt(&request, 1, ());
     let usage = ck_quota::Usage {
         total: Some(tokens),
         ..Default::default()

@@ -148,7 +148,7 @@ async fn foreground(
 
 async fn run(
     rt: &Arc<Runtime>,
-    mut request: RequestContext,
+    request: RequestContext,
     call: Arc<Call>,
     snapshot: RoutingSnapshot,
     registry: Arc<Registry>,
@@ -167,7 +167,6 @@ async fn run(
         Ok(include_usage) => include_usage,
         Err(error) => return refuse(refused(error)),
     };
-    request.input = Some(input_ref(&upload));
     // The OAuth alias table of this request's configuration.
     let aliases = registry::global_aliases(&config);
     let session = resolve_session(&call);
@@ -233,17 +232,6 @@ fn asks_for_usage(call: &Call, owned: &OwnedRequest) -> codec::Result<bool> {
         return Ok(false);
     }
     include_usage(owned.view().document)
-}
-
-/// The client's document in the request stream.
-fn input_ref(upload: &Upload) -> DataRef {
-    DataRef {
-        kind: DataKind::Document,
-        purpose: Purpose::Input,
-        source: upload.0.id(),
-        after: 0,
-        generation: upload.0.id(),
-    }
 }
 
 /// The session (old `scheduling::session::resolve`), unrelated to the request ID. The usage

@@ -64,13 +64,12 @@ fn publish(
     usage: Usage,
 ) {
     let mut response = ResponseFacts::default();
-    let stream_id = held.stream().id();
     if !upstream_model.is_empty() {
         response.model = Some(upstream_model.to_owned());
     }
     drop(held);
     // The reader keeps the last report per scope; what was charged as it arrived is not again.
-    let outcome = meter.settle(&facts.request, stream_id, &usage);
+    let outcome = meter.settle(&facts.request, &usage);
     let line = session_line(facts, began);
     usage_record::publish(
         rt.usage_queue(),

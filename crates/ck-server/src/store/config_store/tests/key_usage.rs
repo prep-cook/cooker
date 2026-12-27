@@ -86,7 +86,23 @@ fn charge(quota: &Quota, tokens: u64) {
         total: Some(tokens),
         ..Usage::default()
     });
-    quota.settle(&mut scope).unwrap();
+    quota.settle(scope);
+}
+
+/// What a save of 424242 used tokens logs while `store` cannot write.
+fn failed_save_log(store: &ConfigStore) -> String {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
+        .finish();
+    let image = Image::from([counted("a", 424_242, Reset::Never)]);
+    tracing::subscriber::with_default(subscriber, || {
+        // The background save may have reached the callsite first, without a subscriber.
+        tracing::callsite::rebuild_interest_cache();
+        store.save(&image).unwrap_err()
+    });
+    std::fs::read_to_string(log).unwrap()
 }
 
 async fn until(condition: impl Fn() -> bool) {
@@ -114,6 +130,13 @@ async fn a_failed_save_is_made_good_and_a_stop_keeps_every_count() {
     let blocked = crate::testing::block_publication(&path);
     charge(&quota, 3);
     until(|| quota.fault().is_some()).await;
+    let log = failed_save_log(&store);
+    let fault = quota.fault().unwrap();
+    assert!(
+        log.contains("client key usage was not saved") && log.contains(&fault),
+        "{log}"
+    );
+    assert!(!log.contains("ck-a") && !log.contains("424242"), "{log}");
     drop(blocked);
     until(|| quota.fault().is_none()).await;
     assert_eq!(

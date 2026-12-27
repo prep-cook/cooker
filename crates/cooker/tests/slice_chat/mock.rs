@@ -48,6 +48,8 @@ pub struct Seen {
 pub struct Shared {
     seen: Mutex<Vec<Seen>>,
     script: Mutex<VecDeque<Reply>>,
+    /// Concurrent requests can need different replies even if their handlers run out of order.
+    pub respond: OnceLock<fn(&Seen) -> Reply>,
     released: Mutex<bool>,
     released_cv: Condvar,
     arrived: Mutex<usize>,
@@ -165,11 +167,11 @@ impl Mock {
 }
 
 pub fn serve(mut stream: TcpStream, shared: &Shared) {
-    let Some(streaming) = record_request(&mut stream, shared) else {
+    let Some((streaming, reply)) = record_request(&mut stream, shared) else {
         return;
     };
     await_rendezvous(shared);
-    let reply = shared.script.lock().unwrap().pop_front();
+    let reply = reply.or_else(|| shared.script.lock().unwrap().pop_front());
     let reply = reply.unwrap_or_else(|| if streaming { sse(Some(7)) } else { completion(7) });
     let held = matches!(reply, Reply::HeldJson(..));
     let incomplete = matches!(&reply, Reply::TruncatedJson(..));
@@ -198,9 +200,8 @@ pub fn serve(mut stream: TcpStream, shared: &Shared) {
     }
 }
 
-/// Records one request, returning whether it asked to stream; `None` if none was read or it
-/// was a web search probe, which is answered here.
-fn record_request(stream: &mut TcpStream, shared: &Shared) -> Option<bool> {
+/// Web search probes are answered here and never consume a scripted reply.
+fn record_request(stream: &mut TcpStream, shared: &Shared) -> Option<(bool, Option<Reply>)> {
     let (head, body) = read_message(stream)?;
     let path = head
         .lines()
@@ -217,8 +218,10 @@ fn record_request(stream: &mut TcpStream, shared: &Shared) -> Option<bool> {
         return None;
     }
     let streaming = serde_json::from_str::<Value>(&body).is_ok_and(|v| v["stream"] == json!(true));
-    shared.seen.lock().unwrap().push(Seen { path, auth, body });
-    Some(streaming)
+    let request = Seen { path, auth, body };
+    let reply = shared.respond.get().map(|respond| respond(&request));
+    shared.seen.lock().unwrap().push(request);
+    Some((streaming, reply))
 }
 
 /// Counts this arrival and holds it until the rendezvous count has arrived.
