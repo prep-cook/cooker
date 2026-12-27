@@ -44,12 +44,7 @@ impl Ingress {
                 self.collect(owner)?;
             }
         }
-        let input = self.input.as_mut().ok_or(Error::Closed)?;
-        input.document.rebind_keys(&mut input.scanner)?;
-        let floor = input
-            .document
-            .raw_floor(input.document.root(), input.scanner.raw_floor())?;
-        input.document.release_input_before(floor)
+        Ok(())
     }
 
     /// Publishes `request.start` and the root object field once the first node is scanned.

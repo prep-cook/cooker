@@ -21,16 +21,6 @@ pub fn synthetic(doc: &Document, node: usize, field: &str) -> Result<bool> {
     Ok(false)
 }
 
-/// The upstream account that produced a response: the committed attempt's credential provider
-/// and a digest of its credential id. It is independent of the execution arm and the
-/// destination key, so opaque items a response carries stay bound to the account that can read
-/// them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Producer {
-    pub provider: LocalId,
-    pub credential: [u8; 32],
-}
-
 /// The response id the Chat and Anthropic egress show their client. The Responses egress shows
 /// the exchange's own id instead and never a source id. The rule:
 ///

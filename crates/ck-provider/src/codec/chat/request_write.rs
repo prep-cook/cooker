@@ -19,7 +19,11 @@ pub(super) fn write_request(
     let native = super::super::request_controls::from_chat(doc)?;
     for child in doc.children(root)? {
         let name = doc.node(child)?.name.ok_or(Error::Schema)?;
-        if doc.name_is(name, "x_ck")? || doc.name_is(name, "stream")? || (!native && left_out(doc, name, tools)?) {
+        if doc.name_is(name, "x_ck")?
+            || doc.name_is(name, "stream")?
+            || (!native && left_out(doc, name, tools)?)
+            || (doc.name_is(name, "response_format")? && gemini::plain_text(doc, child)?)
+        {
             continue;
         }
         if !first {
@@ -67,6 +71,13 @@ pub(super) fn write_request(
     }
     e.bytes(b"\"stream\":")?;
     e.bytes(if streaming { b"true" } else { b"false" })?;
+    write_thinking(doc, x, native, e)?;
+    gemini::write_settings(doc, x, e)?;
+    super::super::provenance::request_members(doc, root, None, &[], &["x_ck"], e)?;
+    e.bytes(b"}")
+}
+
+fn write_thinking(doc: &Document, x: usize, native: bool, e: &mut Encoder<'_, '_>) -> Result<()> {
     if let Some(thinking) = doc.member(x, "thinking")? {
         if native {
             for (from, to) in [("effort", "reasoning_effort"), ("native", "reasoning")] {
@@ -82,9 +93,7 @@ pub(super) fn write_request(
             e.string(&effort)?;
         }
     }
-    gemini::write_settings(doc, x, e)?;
-    super::super::provenance::request_members(doc, root, None, &[], &["x_ck"], e)?;
-    e.bytes(b"}")
+    Ok(())
 }
 
 /// Whether another protocol's root member stays behind: Chat's `store` and `metadata` are for

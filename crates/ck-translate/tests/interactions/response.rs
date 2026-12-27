@@ -244,8 +244,8 @@ fn response_goldens_through_the_interactions_ingress() {
 }
 
 /// Every response class per client; `differs` and `refused` cases are each listed below.
-const RESPONSE_SUMMARY: &str = "non_stream claude differs: 8\n\
-non_stream claude equal: 30\n\
+const RESPONSE_SUMMARY: &str = "non_stream claude differs: 2\n\
+non_stream claude equal: 36\n\
 non_stream claude refused: 12\n\
 non_stream gemini differs: 3\n\
 non_stream gemini equal: 7\n\
@@ -320,12 +320,6 @@ const ACCEPTED_RESPONSE_DIFFERENCES: &[(&str, &str)] = &[
         "claude:TestConvertInteractionsResponseToClaudeStreamToolCall:2",
         SIGNATURE,
     ),
-    ("claude:interactions-up/non-stream/1:", UNKNOWN_COUNTS),
-    ("claude:interactions-up/non-stream/2:", UNKNOWN_COUNTS),
-    ("claude:interactions-up/non-stream/4:", UNKNOWN_COUNTS),
-    ("claude:interactions-up/non-stream/5:", UNKNOWN_COUNTS),
-    ("claude:interactions-claude/non-stream/1:", UNKNOWN_COUNTS),
-    ("claude:interactions-claude/non-stream/2:", UNKNOWN_COUNTS),
     ("gemini:interactions-up/non-stream/1:", UNKNOWN_COUNTS),
     ("gemini:interactions-up/sse-shaped:", UNKNOWN_COUNTS),
     ("gemini:interactions-up/non-stream/2:", NO_ID),

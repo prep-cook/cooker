@@ -349,22 +349,40 @@ impl Egress {
             if self.mode == BodyMode::Streaming {
                 e.bytes(b"data: ")?;
             }
-            e.bytes(b"{\"error\":{")?;
-            if kind == Kind::Error {
-                let mut first = true;
-                for key in ["code", "message", "status"] {
-                    if let Some(value) = doc.member(root, key)? {
-                        if !first {
-                            e.bytes(b",")?;
-                        }
-                        first = false;
-                        e.string(key)?;
-                        e.bytes(b":")?;
-                        doc.write(value, e)?;
+            let status = crate::boundary::error_status(kind, doc)?;
+            e.bytes(b"{\"error\":{\"message\":")?;
+            if kind == Kind::Cancelled {
+                e.string("Request cancelled")?;
+            } else if let Some(message) = doc.member(root, "message")? {
+                doc.write(message, e)?;
+            } else {
+                e.string("Response failed")?;
+            }
+            e.bytes(b",\"type\":")?;
+            // Only canonical OpenAI types can override the HTTP classification.
+            let mut category = error_type(status);
+            if let Some(native) = doc.member(root, "type")? {
+                for known in [
+                    "server_error",
+                    "authentication_error",
+                    "permission_error",
+                    "rate_limit_error",
+                    "invalid_request_error",
+                ] {
+                    if doc.string_is(native, known)? {
+                        category = known;
+                        break;
                     }
                 }
+            }
+            e.string(category)?;
+            e.bytes(b",\"param\":null,\"code\":")?;
+            if kind == Kind::Cancelled {
+                e.string("stream.cancelled")?;
+            } else if let Some(code) = doc.member(root, "code")? {
+                doc.write(code, e)?;
             } else {
-                e.bytes(b"\"code\":\"stream.cancelled\",\"message\":\"Request cancelled\"")?;
+                e.bytes(b"null")?;
             }
             e.bytes(b"}}")?;
             if self.mode == BodyMode::Streaming {
@@ -527,4 +545,14 @@ fn assign_roles(roles: &mut Table<u64>, projection: &mut Document) -> Result<()>
         }
     }
     Ok(())
+}
+
+pub fn error_type(status: u16) -> &'static str {
+    match status {
+        401 => "authentication_error",
+        403 => "permission_error",
+        429 => "rate_limit_error",
+        408 | 500.. => "server_error",
+        _ => "invalid_request_error",
+    }
 }

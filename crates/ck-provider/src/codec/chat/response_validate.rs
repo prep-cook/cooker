@@ -44,7 +44,7 @@ pub(super) fn validate_message(owner: &mut Writer, doc: &Document, message: usiz
             for part in doc.children(field)? {
                 if let Some(image) = doc.member(part, "image_url")?
                     && let Some(url) = doc.member(image, "url")?
-                    && let Some((encoding, _)) = super::super::request_content::data_uri_metadata(doc, owner, url)?
+                    && let Some((encoding, _)) = media::data_uri_metadata(doc, owner, url)?
                 {
                     let Value::String(text) = doc.node(url)?.value else {
                         return Err(Error::Schema);

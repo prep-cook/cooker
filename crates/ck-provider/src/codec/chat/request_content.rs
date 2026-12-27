@@ -2,8 +2,8 @@ use super::request::require_string;
 use crate::codec::{
     Error, RequestView, Result,
     document::{Document, Name, Value},
-    encode::{self, Encoder},
-    media::{Encoding, Media, Registry},
+    encode::Encoder,
+    media::{Encoding, Media, Registry, data_uri_metadata},
 };
 use ck_stream::Writer;
 /// Chat wire part types that ingress normalizes; any other type becomes an opaque part.
@@ -426,48 +426,4 @@ pub(super) fn data_uri(
     let mime = doc.set(part, "mime", Value::Null)?;
     doc.transplant(mime, parsed)?;
     Ok(Some((encoding, mime)))
-}
-
-pub(super) fn data_uri_metadata(
-    doc: &Document,
-    owner: &mut Writer,
-    data: usize,
-) -> Result<Option<(Encoding, ck_stream::ScratchLease)>> {
-    let mut chars = doc.chars(data)?;
-    for expected in "data:".chars() {
-        if chars.next_scalar()?.is_none_or(|c| !c.eq_ignore_ascii_case(&expected)) {
-            return Ok(None);
-        }
-    }
-    let mut count = 0u64;
-    let mut suffix = ['\0'; 7];
-    loop {
-        let c = chars.next_scalar()?.ok_or(Error::Schema)?;
-        if c == ',' {
-            break;
-        }
-        if !c.is_ascii() || c.is_ascii_control() {
-            return Err(Error::Schema);
-        }
-        suffix.rotate_left(1);
-        suffix[6] = c;
-        count = count.checked_add(1).ok_or(Error::Limit)?;
-    }
-    if suffix != [';', 'b', 'a', 's', 'e', '6', '4'] {
-        return Err(Error::Unsupported);
-    }
-    let mime_chars = count.checked_sub(7).ok_or(Error::Schema)?;
-    let lease = encode::scratch(owner, |e| {
-        let mut chars = doc.chars(data)?;
-        for _ in 0..5 {
-            chars.next_scalar()?;
-        }
-        e.bytes(b"\"")?;
-        for _ in 0..mime_chars {
-            let c = chars.next_scalar()?.ok_or(Error::Schema)?;
-            e.escaped(c.encode_utf8(&mut [0; 4]))?;
-        }
-        e.bytes(b"\"")
-    })?;
-    Ok(Some((Encoding::DataUri { skip: count + 6 }, lease)))
 }

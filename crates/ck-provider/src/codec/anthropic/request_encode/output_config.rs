@@ -11,7 +11,7 @@ pub(super) fn output_config(doc: &Document, x: usize, thinking: &Thinking, e: &m
         None => None,
     };
     let format = match doc.member(doc.root(), "response_format")? {
-        Some(format) if crate::boundary::is(doc, format, "type", "text")? => None,
+        Some(format) if crate::boundary::is(doc, format, "type", "text")? || gemini::plain_text(doc, format)? => None,
         other => other,
     };
     let effort = matches!(

@@ -344,7 +344,8 @@ impl Run<'_> {
             attempt: 0,
             direction: Direction::Request,
         };
-        let owned = match Protocol::Chat.ingress(&mut upload, store, identity, 16384, &call, (None, None)) {
+        let owned = match Protocol::Chat.ingress(&mut upload, store, identity, 16384, &call, (None, Default::default()))
+        {
             Ok(owned) => owned,
             Err(_) => {
                 upload.finish(Terminal::Gone);

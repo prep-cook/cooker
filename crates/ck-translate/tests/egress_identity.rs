@@ -92,10 +92,6 @@ fn run_in(source: Source, input: &[u8], client: Client, mode: BodyMode, step: us
             responses::egress::Egress::new(
                 &mut m.writer,
                 codec::event::LocalId::new("resp_test").unwrap(),
-                codec::identity::Producer {
-                    provider: codec::event::LocalId::new("test").unwrap(),
-                    credential: [0; 32],
-                },
                 Operation::Generate,
                 mode,
                 |_, _| {},
@@ -558,4 +554,27 @@ fn responses_body_takes_the_model_of_an_anthropic_message_after_a_ping() {
     let responses: Vec<_> = events.iter().filter_map(|event| event.get("response")).collect();
     assert!(responses.len() > 1, "{events:?}");
     assert_eq!(responses.last().unwrap()["model"], "claude");
+}
+
+#[test]
+fn a_function_name_cannot_turn_chat_arguments_into_a_shell_action() {
+    for arguments in [r#"{"commands":["pwd"]}"#, r#"{"commands":[]}"#, r#"{"commands":"pwd"}"#] {
+        let name = "__cpa_local_shell";
+        let call = json!({"index":0,"id":"call_test","type":"function","function":{"name":name,"arguments":arguments}});
+        let opening = json!({"model":"m","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[call]}}]});
+        let finish = json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]});
+        let input = format!("data: {opening}\n\ndata: {finish}\n\ndata: [DONE]\n\n");
+        for mode in [BodyMode::Buffered, BodyMode::Streaming] {
+            let wire = run(Source::Chat, input.as_bytes(), Client::Responses, mode).output;
+            let answer: Value = if mode == BodyMode::Buffered {
+                serde_json::from_slice(&wire).unwrap()
+            } else {
+                data(&wire).last().unwrap()["response"].clone()
+            };
+            let item = &answer["output"][0];
+            assert_eq!(item["type"], "function_call");
+            assert_eq!(item["name"], name);
+            assert_eq!(item["arguments"], arguments);
+        }
+    }
 }

@@ -366,15 +366,36 @@ fn resolve_to(
 /// canonical request fields are published.
 pub fn bindings(doc: &mut Document, owner: &mut Writer) -> Result<()> {
     let x = doc.required(doc.root(), "x_ck")?;
-    for list in bound_lists(doc, x)?.into_iter().flatten() {
+    let lists = bound_lists(doc, x)?;
+    let lease = encode::scratch(owner, |e| {
+        let mut first = true;
+        e.bytes(b"[")?;
+        for list in lists.into_iter().flatten() {
+            for entry in doc.children(list)? {
+                if let Some((parent, _)) = doc.origin(entry)? {
+                    if !first {
+                        e.bytes(b",")?;
+                    }
+                    first = false;
+                    pointer(doc, parent, e)?;
+                }
+            }
+        }
+        e.bytes(b"]")
+    })?;
+    if lease.len() == b"[]".len() {
+        return Ok(());
+    }
+    let pointers = doc.import_json(owner, lease)?;
+    for list in lists.into_iter().flatten() {
         let mut next = doc.node(list)?.first;
         while let Some(entry) = next {
             next = doc.node(entry)?.next;
-            let Some((parent, carrier)) = doc.origin(entry)? else {
+            let Some((_, carrier)) = doc.origin(entry)? else {
                 continue;
             };
-            let lease = encode::scratch(owner, |e| pointer(doc, parent, e))?;
-            let binding = doc.import_json(owner, lease)?;
+            let binding = doc.node(pointers)?.first.ok_or(Error::Schema)?;
+            doc.detach(pointers, binding)?;
             doc.rename(binding, "binding")?;
             doc.append(entry, binding)?;
             if let Some(carrier) = carrier {

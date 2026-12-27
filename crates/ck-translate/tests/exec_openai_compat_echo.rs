@@ -302,3 +302,19 @@ async fn a_flat_allowed_tools_choice_reaches_responses_unchanged() {
     assert_eq!(sent["tool_choice"], flat["tool_choice"], "{sent}");
     assert_eq!(sent["tools"], flat["tools"], "{sent}");
 }
+
+#[tokio::test]
+async fn translated_response_echoes_only_supplied_generation_options() {
+    for text in [
+        json!({"verbosity":"low"}),
+        json!({"verbosity":"high","format":{"type":"json_schema","name":"a","schema":{"type":"object"}}}),
+    ] {
+        let body = json!({"model":"m","input":"q","max_output_tokens":42,"reasoning":{"summary":"auto","effort":"medium"},"text":text});
+        let out = echo_for("responses", body.to_string().as_bytes(), &ResponsesCapability)
+            .await
+            .unwrap();
+        for key in ["max_output_tokens", "reasoning", "text"] {
+            assert_eq!(out[key], body[key]);
+        }
+    }
+}

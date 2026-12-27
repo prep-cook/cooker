@@ -487,6 +487,9 @@ fn tool_result(doc: &Document, media: &Registry, part: usize) -> Result<()> {
 fn response_format(doc: &Document, node: usize) -> Result<()> {
     object(doc, node)?;
     if super::request::json_schema::from_gemini(doc)? {
+        if super::request::gemini::plain_text(doc, node)? {
+            return Ok(());
+        }
         return super::request::gemini::json_mode(doc, node).map(|_| ());
     }
     // Chat ingress keeps only these members.

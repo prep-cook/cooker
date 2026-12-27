@@ -10,7 +10,6 @@ pub mod chat;
 #[path = "gemini/boundary.rs"]
 pub mod gemini;
 pub mod images;
-pub mod multipart;
 pub mod realtime;
 mod request_records;
 pub mod responses;

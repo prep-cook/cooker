@@ -15,7 +15,7 @@ mod response_delivery;
 use base64::Engine;
 use ck_provider::codec::images::{Destination, Ingress, Wire};
 use ck_provider::codec::{
-    BodyMode, Error, Media, ResponseEgress, ResponseIngress,
+    BodyMode, Error, ResponseEgress, ResponseIngress,
     event::{Direction, Identity, LocalId},
 };
 use ck_stream::{Read, ScratchLease};
@@ -61,7 +61,7 @@ fn image_edit_forms_keep_order_bytes_and_unknown_fields_for_every_destination() 
         text("model", "gpt-image-2"),
         file("image[]", "a \\\"1\\\".png", Some("image/png"), &first),
         text("prompt", "put a hat on it\nplease"),
-        file("image[]", "b.jpg", Some("image/jpeg"), &second),
+        file("image", "b.jpg", Some("image/jpeg"), &second),
         text("n", "2"),
         text("stream", "true"),
         text("future", "kept"),
@@ -69,27 +69,19 @@ fn image_edit_forms_keep_order_bytes_and_unknown_fields_for_every_destination() 
     ];
     let boundary = "b".repeat(32);
     let data_url = |mime: &str, data: &[u8]| format!("data:{mime};base64,{}", b64(data));
-    let mut whole = None;
-    for chunk in [1, 7, 1 << 20] {
-        // xAI cannot express a mask, a count above its own or a stream flag.
-        assert_eq!(form(&parts, chunk, Destination::Xai), Err(400));
-        let openai = form(&parts, chunk, Destination::OpenAi).unwrap();
-        let body: Value = serde_json::from_slice(&openai).unwrap();
-        assert_eq!(
-            body,
-            json!({
-                "model":"gpt-image-2","prompt":"put a hat on it\nplease","n":2,"stream":true,
-                "images":[{"image_url":data_url("image/png",&first)},{"image_url":data_url("image/jpeg",&second)}],
-                "mask":{"image_url":data_url("image/png",&mask)},"future":"kept"
-            })
-        );
-        let rebuilt = form(&parts, chunk, Destination::OpenAiForm(&boundary)).unwrap();
-        match &whole {
-            None => whole = Some(rebuilt),
-            Some(whole) => assert_eq!(&rebuilt, whole),
-        }
-    }
-    let rebuilt = whole.unwrap();
+    // xAI cannot express a mask, a count above its own or a stream flag.
+    assert_eq!(form(&parts, Destination::Xai), Err(400));
+    let openai = form(&parts, Destination::OpenAi).unwrap();
+    let body: Value = serde_json::from_slice(&openai).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "model":"gpt-image-2","prompt":"put a hat on it\nplease","n":2,"stream":true,
+            "images":[{"image_url":data_url("image/png",&first)},{"image_url":data_url("image/jpeg",&second)}],
+            "mask":{"image_url":data_url("image/png",&mask)},"future":"kept"
+        })
+    );
+    let rebuilt = form(&parts, Destination::OpenAiForm(&boundary)).unwrap();
     // Re-read the rebuilt form: same parts, bytes and filenames; `image[]` for several inputs.
     let mut expected = Vec::new();
     let head =
@@ -126,17 +118,17 @@ fn image_edit_forms_keep_order_bytes_and_unknown_fields_for_every_destination() 
         file("image", "one.png", Some("image/png"), &first),
         text("response_format", "url"),
     ];
-    let xai: Value = serde_json::from_slice(&form(&plain, 3, Destination::Xai).unwrap()).unwrap();
+    let xai: Value = serde_json::from_slice(&form(&plain, Destination::Xai).unwrap()).unwrap();
     assert_eq!(
         xai,
         json!({"prompt":"p","response_format":"url","image":{"type":"image_url","url":data_url("image/png",&first)}})
     );
-    let codex: Value = serde_json::from_slice(&form(&plain, 3, Destination::Codex("m")).unwrap()).unwrap();
+    let codex: Value = serde_json::from_slice(&form(&plain, Destination::Codex("m")).unwrap()).unwrap();
     assert_eq!(
         codex["input"][0]["content"][1],
         json!({"type":"input_image","image_url":data_url("image/png",&first)})
     );
-    let one = String::from_utf8_lossy(&form(&plain, 1, Destination::OpenAiForm(&boundary)).unwrap()).into_owned();
+    let one = String::from_utf8_lossy(&form(&plain, Destination::OpenAiForm(&boundary)).unwrap()).into_owned();
     assert!(one.contains("name=\"image\"; filename=\"one.png\""));
 }
 

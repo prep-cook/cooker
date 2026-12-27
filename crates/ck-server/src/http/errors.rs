@@ -63,7 +63,7 @@ pub(crate) fn gemini_body(status: u16, text: &str) -> String {
         .and_then(|v| v.get("message"))
         .and_then(Value::as_str)
         .unwrap_or(text);
-    json!({"error": {"code": status, "message": message, "status": gemini_status(status)}}).to_string()
+    json!({"error": {"code": status, "message": message, "status": ck_translate::gemini::egress::gemini_status(status)}}).to_string()
 }
 
 /// The Interactions API error: a `snake_case` string `code` from its own table, and no numeric
@@ -92,21 +92,4 @@ pub(crate) fn interactions(status: u16, text: &str) -> Response {
     };
     let body = json!({"error": {"code": code, "message": text}}).to_string();
     super::respond::json(status, "application/json", body)
-}
-
-/// The Google API status name for an HTTP status.
-fn gemini_status(status: u16) -> &'static str {
-    match status {
-        400 | 422 => "INVALID_ARGUMENT",
-        401 => "UNAUTHENTICATED",
-        402 | 413 | 429 => "RESOURCE_EXHAUSTED",
-        403 => "PERMISSION_DENIED",
-        404 | 410 => "NOT_FOUND",
-        409 => "ABORTED",
-        408 | 504 => "DEADLINE_EXCEEDED",
-        499 => "CANCELLED",
-        501 => "UNIMPLEMENTED",
-        502 | 503 | 529 => "UNAVAILABLE",
-        _ => "INTERNAL",
-    }
 }

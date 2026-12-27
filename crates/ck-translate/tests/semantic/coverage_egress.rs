@@ -193,11 +193,11 @@ fn cancellation_publishes_the_cancelled_error_code() {
     for (mode, expected) in [
         (
             BodyMode::Streaming,
-            "data: {\"error\":{\"code\":\"stream.cancelled\",\"message\":\"Request cancelled\"}}\n\n",
+            "data: {\"error\":{\"message\":\"Request cancelled\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"stream.cancelled\"}}\n\n",
         ),
         (
             BodyMode::Buffered,
-            "{\"error\":{\"code\":\"stream.cancelled\",\"message\":\"Request cancelled\"}}",
+            "{\"error\":{\"message\":\"Request cancelled\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"stream.cancelled\"}}",
         ),
     ] {
         let mapped = Mapped::new();
@@ -272,4 +272,62 @@ fn done_record_sse_fields_are_restored_or_reported() {
         .1
         .unwrap();
     assert_eq!(TERMINAL_LOST.load(Ordering::SeqCst) - before, 0);
+}
+
+#[test]
+fn terminal_errors_use_the_clients_status_vocabulary() {
+    use codec::gemini::response::Framing;
+    for (kind, status, code, google, chat) in [
+        (Kind::Error, Some(429), 429, "RESOURCE_EXHAUSTED", "rate_limit_error"),
+        (Kind::Error, None, 502, "UNAVAILABLE", "server_error"),
+        (Kind::Cancelled, None, 499, "CANCELLED", "invalid_request_error"),
+    ] {
+        let mapped = Mapped::new();
+        let mut target = mapped.store.create().unwrap();
+        let id = identity(Direction::Response);
+        Emitter::new(id).emit(&mut target,kind,Scope::default(),|e| {
+            if let Some(status)=status {
+                e.bytes(b",\"type\":\"overloaded_error\",\"message\":\"Response failed\",\"code\":\"upstream.failure\",\"status\":")?;
+                e.unsigned(status)?;
+            }
+            Ok(())
+        },|_|Ok(())).unwrap();
+        let (out, result) = deliver(&mapped, &mut target, BodyMode::Streaming, |_| {});
+        result.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(out.strip_prefix(b"data: ").unwrap()).unwrap();
+        assert_eq!(body["error"]["type"], chat);
+        assert_eq!(body["error"].as_object().unwrap().len(), 4);
+        for framing in [Framing::Sse, Framing::JsonArray] {
+            let mut reader = mapped.store.reader(target.id(), 0).unwrap();
+            let Poll::Ready(Some(ck_stream::Read::Record(lease))) = reader.try_next() else {
+                panic!()
+            };
+            let mut egress = ck_translate::gemini::egress::Egress::for_response(
+                &mut target,
+                id,
+                Operation::Generate,
+                framing,
+                |_| {},
+            )
+            .unwrap();
+            let mut output = Vec::new();
+            egress
+                .advance(&mut target, lease, |part| {
+                    output.extend(super::bytes(&part));
+                    Ok(())
+                })
+                .unwrap();
+            egress.finish().unwrap();
+            let body: serde_json::Value =
+                serde_json::from_slice(output.strip_prefix(b"data: ").unwrap_or(&output)).unwrap();
+            let error = if framing == Framing::Sse {
+                &body["error"]
+            } else {
+                &body[0]["error"]
+            };
+            assert_eq!(error["code"], code);
+            assert_eq!(error["status"], google);
+            assert_ne!(error["message"], "Response failed");
+        }
+    }
 }

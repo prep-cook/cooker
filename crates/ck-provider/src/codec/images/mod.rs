@@ -1,7 +1,7 @@
 //! OpenAI Images, xAI images and Codex `image_generation` tool events.
 //!
 //! Requests are position-backed documents like the speech and search codecs: [`Decoder`]
-//! validates one JSON body, [`from_form`] reads the multipart document, and [`encode`] writes
+//! validates one JSON body and [`encode`] writes
 //! one upstream body for a [`Destination`]. A control the destination cannot express fails with
 //! [`Error::Unsupported`](crate::codec::Error::Unsupported) before any byte is produced; unknown
 //! members reach only a destination of their own protocol.

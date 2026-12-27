@@ -264,10 +264,6 @@ pub(super) fn egress_of(
     let mut egress = responses::egress::Egress::new(
         &mut m.writer,
         LocalId::new("resp_test").unwrap(),
-        codec::identity::Producer {
-            provider: LocalId::new("test").unwrap(),
-            credential: [0; 32],
-        },
         Operation::Generate,
         mode,
         |name, _| diagnostics.borrow_mut().push(name),

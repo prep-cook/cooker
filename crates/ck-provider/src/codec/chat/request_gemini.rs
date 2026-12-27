@@ -77,6 +77,14 @@ pub(crate) fn write_outcome(doc: &Document, part: usize, key: &str, e: &mut Enco
     Ok(true)
 }
 
+/// Whether Gemini response format `format` asks for the default, plain text.
+pub(crate) fn plain_text(doc: &Document, format: usize) -> Result<bool> {
+    Ok(json_schema::from_gemini(doc)?
+        && crate::boundary::is(doc, format, "responseMimeType", "text/plain")?
+        && doc.member(format, "responseSchema")?.is_none()
+        && doc.member(format, "responseJsonSchema")?.is_none())
+}
+
 /// The schema a Gemini `response_format` asks for, `None` for JSON mode without one. The
 /// format must name `application/json` and at most one of `responseSchema` and
 /// `responseJsonSchema`; another MIME type, such as `text/x.enum`, has no JSON Schema form. A

@@ -25,6 +25,8 @@ pub(in crate::responses) fn write_echo(doc: &Document, e: &mut Encoder<'_, '_>) 
         let name = doc.node(field)?.name.ok_or(Error::Schema)?;
         let mut echoed = false;
         for repeated in [
+            "max_completion_tokens",
+            "response_format",
             "tools",
             "tool_choice",
             "parallel_tool_calls",
@@ -38,6 +40,16 @@ pub(in crate::responses) fn write_echo(doc: &Document, e: &mut Encoder<'_, '_>) 
             e.bytes(b",")?;
             write_member(doc, field, e)?;
         }
+    }
+    if doc.member(doc.root(), "response_format")?.is_none()
+        && let Some(text) = provider_text(doc)?
+    {
+        e.bytes(b",")?;
+        write_member(doc, text, e)?;
+    }
+    let x = doc.required(doc.root(), "x_ck")?;
+    if let Some(thinking) = doc.member(x, "thinking")? {
+        ck_provider::codec::responses::request::write::write_reasoning_options(doc, x, thinking, false, e)?;
     }
     e.bytes(b"}")
 }

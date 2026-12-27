@@ -81,24 +81,18 @@ impl Ingress {
                     return Ok(false);
                 }
             } else {
+                let deferred = self.document.name_is(name, "tool_calls")?
+                    || self.document.name_is(name, "function_call")?
+                    || (self.document.name_is(name, "content")? && value.kind == json::Kind::Array);
                 if value.span.end == 0 || self.trees.get(child).is_some_and(Option::is_some) {
-                    let deferred = self.document.name_is(name, "tool_calls")?
-                        || self.document.name_is(name, "function_call")?
-                        || (self.document.name_is(name, "content")? && value.kind == json::Kind::Array);
                     if !self.consume_tree(owner, child, current.node, path, 3, !deferred)? {
                         return Ok(false);
                     }
                     self.current_message.as_mut().ok_or(Error::Schema)?.last = Some(child);
                     continue;
                 }
-                if value.span.end == 0 {
-                    return Ok(false);
-                }
                 let node = self.document.import_completed(scanner, child)?;
                 self.document.append(current.node, node)?;
-                let deferred = self.document.name_is(name, "tool_calls")?
-                    || self.document.name_is(name, "function_call")?
-                    || (self.document.name_is(name, "content")? && value.kind == json::Kind::Array);
                 if !deferred {
                     fields(
                         &mut self.document,

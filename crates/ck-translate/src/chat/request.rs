@@ -6,7 +6,7 @@ use ck_provider::codec::chat::{
 use ck_provider::codec::{
     self, Capability, Error, Operation, RequestFence, RequestView, Result, ValidatedRequest,
     document::{Document, Name, Value},
-    encode::{self, Encoder},
+    encode,
     event::{Emitter, Identity, Kind, Scope},
     json,
     media::{self, Registry},
@@ -18,7 +18,8 @@ mod string;
 
 #[path = "request_publish.rs"]
 mod publish;
-use publish::{Component, field, fields};
+use crate::request_records::Component;
+use publish::{field, fields};
 #[path = "request_deferred.rs"]
 pub mod deferred;
 

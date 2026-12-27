@@ -513,3 +513,33 @@ pub(super) fn history(out: &Value, to: To) -> Value {
     };
     Value::Array(list.as_array().unwrap()[1..].to_vec())
 }
+
+#[test]
+fn continuation_still_refuses_binary_payloads_in_either_turn() {
+    let rig = Rig::new();
+    let image = json!({"model":"m","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAEC"}]}]});
+    let text = json!({"model":"m","input":"plain"});
+    for (old, new) in [(&image, &text), (&text, &image)] {
+        let mut request = rig.request(old.clone());
+        let mut response = rig.stored(Source::AnthropicText, 1024);
+        let mut client = rig.request(new.clone());
+        let (document, media) = rig.read(&mut client);
+        let mut target = rig.store.create().unwrap();
+        let mut requests = rig.store.reader(request.id(), 0).unwrap();
+        let mut responses = rig.store.reader(response.id(), 0).unwrap();
+        let stored = Stored {
+            request: (&mut request, &mut requests),
+            response: (&mut response, &mut responses),
+            producer: CLAUDE_A,
+        };
+        let view = RequestView {
+            document: &document,
+            media: &media,
+            operation: Operation::Generate,
+        };
+        assert!(matches!(
+            expand(&mut target, identity(Direction::Request), view, stored),
+            Err(ck_provider::codec::Error::Unsupported)
+        ));
+    }
+}

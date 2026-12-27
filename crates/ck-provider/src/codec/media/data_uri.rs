@@ -2,7 +2,9 @@ use ck_stream::Writer;
 
 use super::Encoding;
 use crate::codec::{
-    Error, Result, encode,
+    Error, Result,
+    document::{Characters, Document},
+    encode,
     json::Decoded,
     source::{Source, Span},
 };
@@ -21,10 +23,35 @@ pub enum DataUriPrefix {
 }
 
 pub fn data_uri_prefix(owner: &mut Writer, source: &Source, span: Span) -> Result<DataUriPrefix> {
-    let mut chars = Decoded::fragment(source, span)?;
+    parse(
+        owner,
+        || Ok(Characters::Mapped(Decoded::fragment(source, span)?)),
+        false,
+    )
+}
+
+/// A short partial scheme is plain text at end of input, but a data URI must have a complete header.
+pub fn data_uri_metadata(
+    doc: &Document,
+    owner: &mut Writer,
+    data: usize,
+) -> Result<Option<(Encoding, ck_stream::ScratchLease)>> {
+    match parse(owner, || doc.chars(data), true)? {
+        DataUriPrefix::Plain => Ok(None),
+        DataUriPrefix::Incomplete => Err(Error::Schema),
+        DataUriPrefix::Encoded { encoding, mime } => Ok(Some((encoding, mime))),
+    }
+}
+
+fn parse<'a>(owner: &mut Writer, read: impl Fn() -> Result<Characters<'a>>, complete: bool) -> Result<DataUriPrefix> {
+    let mut chars = read()?;
     for expected in "data:".chars() {
         let Some(c) = chars.next_scalar()? else {
-            return Ok(DataUriPrefix::Incomplete);
+            return Ok(if complete {
+                DataUriPrefix::Plain
+            } else {
+                DataUriPrefix::Incomplete
+            });
         };
         if !c.eq_ignore_ascii_case(&expected) {
             return Ok(DataUriPrefix::Plain);
@@ -54,7 +81,7 @@ pub fn data_uri_prefix(owner: &mut Writer, source: &Source, span: Span) -> Resul
     }
     let mime_chars = count.checked_sub(7).ok_or(Error::Schema)?;
     let mime = encode::scratch(owner, |e| {
-        let mut chars = Decoded::fragment(source, span)?;
+        let mut chars = read()?;
         for _ in 0..5 {
             chars.next_scalar()?;
         }

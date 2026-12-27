@@ -67,12 +67,12 @@ impl Ingress {
                 Ok::<_, Error>(found || input.document.name_is(name, key)?)
             })? {
                 let mut path = [None; 128];
-                path[0] = Some(Component::Name(name));
-                fields(
+                path[0] = Some(crate::request_records::Component::Name(name));
+                crate::request_records::publish_fields(
                     &mut input.document,
-                    &self.media,
                     node,
-                    (&mut path, 1),
+                    &mut path,
+                    (1, &self.media),
                     &mut self.emitter,
                     owner,
                     &mut self.reader,
@@ -80,11 +80,7 @@ impl Ingress {
             }
             self.last_field = Some(wire);
         }
-        input.document.rebind_keys(&mut input.scanner)?;
-        let floor = input
-            .document
-            .raw_floor(input.document.root(), input.scanner.raw_floor())?;
-        input.document.release_input_before(floor)
+        Ok(())
     }
 
     /// Publishes `request.start` and the root object field once the first node is scanned.

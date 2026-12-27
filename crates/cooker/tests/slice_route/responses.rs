@@ -84,7 +84,9 @@ fn responses_history_is_published_and_deleted_under_its_owner() {
     assert_eq!(foreign.status, 400);
     assert!(foreign.body.contains("previous_response_not_found"));
     assert_eq!(mock.seen().len(), 1);
-    assert_eq!(post(&service, &next).status, 200);
+    let second = post(&service, &next);
+    assert_eq!(second.status, 200);
+    assert_eq!(second.json()["previous_response_id"], id);
     let seen = mock.seen();
     assert_eq!(seen.len(), 2);
     let history = upstream_body(&seen[1]);
@@ -539,3 +541,52 @@ fn native_sse() -> Reply {
 mod native_bindings;
 #[path = "responses/native_wire.rs"]
 mod native_wire;
+
+#[test]
+fn continued_stream_and_retrieval_show_local_parent_and_native_options() {
+    let Reply::Sse { mut events, .. } = native_sse() else {
+        unreachable!()
+    };
+    for event in &mut events {
+        let mut value: Value = serde_json::from_str(event).unwrap();
+        if let Some(response) = value.get_mut("response") {
+            response["previous_response_id"] = json!("resp_private");
+            response["max_output_tokens"] = json!(32);
+            response["reasoning"] = json!({"effort":"high"});
+            response["text"] = json!({"verbosity":"low"});
+        }
+        *event = value.to_string();
+    }
+    let mock = Mock::start(vec![
+        Reply::Json(200, NATIVE.into()),
+        Reply::Sse {
+            events,
+            hold_before: None,
+            truncate: false,
+        },
+    ]);
+    let service = start(&mock);
+    let first = post(&service, FIRST).json();
+    let next = json!({"model":"fast","input":"again","stream":true,"previous_response_id":first["id"],"max_output_tokens":64,"reasoning":{"effort":"low"},"text":{"verbosity":"high"}});
+    let answer = post(&service, &next.to_string());
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert!(!answer.body.contains("resp_private"));
+    let check = |response: &Value| {
+        assert_eq!(response["previous_response_id"], first["id"]);
+        assert_eq!(response["max_output_tokens"], 32);
+        assert_eq!(response["reasoning"]["effort"], "high");
+        assert_eq!(response["text"]["verbosity"], "low");
+    };
+    let mut seen = Vec::new();
+    for line in answer.body.lines().filter_map(|line| line.strip_prefix("data: ")) {
+        let event: Value = serde_json::from_str(line).unwrap();
+        if let Some(response) = event.get("response") {
+            check(response);
+            seen.push(event["type"].clone());
+            if event["type"] == "response.completed" {
+                check(&resource(&service, "GET", response["id"].as_str().unwrap(), CLIENT_KEY).json());
+            }
+        }
+    }
+    assert!(seen.contains(&json!("response.created")) && seen.contains(&json!("response.completed")));
+}

@@ -14,7 +14,7 @@ pub(super) async fn serve(
     call: Arc<Call>,
     snapshot: RoutingSnapshot,
     registry: Arc<Registry>,
-    video: (Option<&str>, Option<&[u8]>),
+    media: (Option<&str>, client::MediaInput),
 ) -> Response {
     let id = call.origin.request_id();
     let local = |(status, response): Local| {
@@ -28,7 +28,7 @@ pub(super) async fn serve(
         attempt: 0,
         direction: Direction::Request,
     };
-    let (mut upload, mut owned) = match client_fence(rt, &call, identity, video) {
+    let (mut upload, mut owned) = match client_fence(rt, &call, identity, media) {
         Ok(fenced) => fenced,
         Err(failure) => return local((failure.status(), call.protocol.failure(&failure))),
     };
@@ -92,12 +92,12 @@ fn client_fence(
     rt: &Runtime,
     call: &Call,
     identity: Identity,
-    video: (Option<&str>, Option<&[u8]>),
+    media: (Option<&str>, client::MediaInput),
 ) -> Result<(Writer, OwnedRequest), Failure> {
     let store = &*rt.streams;
     let mut upload = store.create().map_err(|error| Failure::Exec(stored(&error)))?;
     let limit = call.body.len().max(crate::MAX_REQUEST_BYTES) as u64;
-    match call.protocol.ingress(&mut upload, store, identity, limit, call, video) {
+    match call.protocol.ingress(&mut upload, store, identity, limit, call, media) {
         Ok(owned) => Ok((upload, owned)),
         Err(error) => {
             upload.finish(Terminal::Gone);

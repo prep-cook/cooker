@@ -110,10 +110,6 @@ fn decode(upstream: Upstream, input: &[u8], mode: BodyMode, step: usize, client:
             responses::egress::Egress::new(
                 w,
                 codec::event::LocalId::new("resp_test").unwrap(),
-                codec::identity::Producer {
-                    provider: codec::event::LocalId::new("test").unwrap(),
-                    credential: [0; 32],
-                },
                 Operation::Generate,
                 m,
                 |_, _| {},

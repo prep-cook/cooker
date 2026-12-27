@@ -166,8 +166,10 @@ fn signs_previous(doc: &Document, item: usize, next: usize) -> Result<bool> {
 /// Maps the generation options to canonical fields and keeps the rest as provider parameters.
 fn normalize_options(doc: &mut Document, x: usize, original: usize) -> Result<()> {
     let root = doc.root();
-    if let Some(native) = doc.remove(root, "max_completion_tokens")? {
-        preserve(doc, original, root, native)?;
+    for name in ["max_completion_tokens", "response_format"] {
+        if let Some(native) = doc.remove(root, name)? {
+            preserve(doc, original, root, native)?;
+        }
     }
     move_field(doc, root, "max_output_tokens", root, "max_completion_tokens")?;
     if let Some(text) = doc.remove(root, "text")? {

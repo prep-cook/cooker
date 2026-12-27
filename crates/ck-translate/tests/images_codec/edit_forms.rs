@@ -1,25 +1,6 @@
 //! Image edit form construction, encoding and invalid fields.
 
 use super::*;
-use ck_provider::codec::{Capability, Operation, RequestIngress, RequestView};
-use ck_translate::{
-    images::from_form,
-    multipart::{Boundary, Ingress as FormIngress, Limits},
-};
-
-struct Admit;
-impl Capability for Admit {
-    fn destination(&self) -> &'static str {
-        "images-test"
-    }
-    fn admits(&self, operation: Operation) -> bool {
-        operation == Operation::Media(Media::ImageEdit)
-    }
-    fn validate(&self, _: RequestView<'_>) -> ck_provider::codec::Result<()> {
-        Ok(())
-    }
-}
-
 fn part(headers: &str, data: &[u8]) -> Vec<u8> {
     let mut out = format!("--xyz\r\n{headers}\r\n\r\n").into_bytes();
     out.extend_from_slice(data);
@@ -42,32 +23,14 @@ pub(super) fn file(name: &str, filename: &str, mime: Option<&str>, data: &[u8]) 
     part(&headers, data)
 }
 
-/// The multipart body of an edit, read by the ingress and then by `from_form`.
-pub(super) fn form(parts: &[Vec<u8>], chunk: usize, destination: Destination<'_>) -> Result<Vec<u8>, u16> {
+pub(super) fn form(parts: &[Vec<u8>], destination: Destination<'_>) -> Result<Vec<u8>, u16> {
     let mut body = parts.concat();
     body.extend_from_slice(b"--xyz--\r\n");
+    let parts = ck_provider::multipart::parts(&body, "xyz").map_err(|_| 400u16)?;
     let mut mapped = Mapped::new();
-    let limits = Limits {
-        body_bytes: 1 << 20,
-        part_bytes: 1 << 20,
-        parts: 16,
-    };
-    let boundary = Boundary::new(&mut mapped.writer, "multipart/form-data; boundary=xyz").map_err(|_| 400u16)?;
-    let mut ingress = FormIngress::new(
-        &mut mapped.writer,
-        &mapped.store,
-        identity(Direction::Request),
-        Operation::Media(Media::ImageEdit),
-        &boundary,
-        limits,
-    )
-    .map_err(|_| 400u16)?;
-    for piece in body.chunks(chunk) {
-        ingress.advance(&mut mapped.writer, piece).map_err(|_| 400u16)?;
-    }
-    let ready = ingress.finish(&mut mapped.writer, &Admit).map_err(|_| 400u16)?;
-    let view = ready.for_destination("images-test").map_err(|_| 400u16)?;
-    let doc = from_form(&mut mapped.writer, view).map_err(|e| e.status())?;
+    let doc = ck_translate::images::multipart_edit(&mut mapped.writer, identity(Direction::Request), &parts)
+        .map_err(|error| ck_provider::codec::images::RequestFailure::from(error).status())?
+        .document;
     let encoded = ck_provider::codec::images::encode(&mut mapped.writer, &doc, destination).map_err(|e| e.status())?;
     Ok(bytes(&encoded))
 }
@@ -131,6 +94,49 @@ fn image_edit_forms_with_invalid_fields_are_client_errors() {
         ),
     ];
     for (label, parts) in cases {
-        assert_eq!(form(&parts, 5, Destination::OpenAi), Err(400), "{label}");
+        assert_eq!(form(&parts, Destination::OpenAi), Err(400), "{label}");
     }
+}
+
+#[test]
+fn edit_limits_and_duplicate_headers() {
+    let png = file("image", "a.png", Some("image/png"), b"abc");
+    let mut parts = vec![text("prompt", "p"), png];
+    parts.extend((0..63).map(|i| text(&format!("extra{i}"), "x")));
+    assert_eq!(form(&parts, Destination::OpenAi), Err(413));
+    for (extra, status) in [
+        ("Content-Type: image/jpeg".to_string(), 400),
+        ("Content-Disposition: form-data; name=other".to_string(), 400),
+        ("X-Extra: ignored\r\n".repeat(32), 413),
+        (format!("X-Extra: {}", "a".repeat(4096)), 413),
+    ] {
+        let image = part(
+            &format!(
+                "Content-Disposition: form-data; name=image; filename=a.png\r\nContent-Type: image/png\r\n{extra}"
+            ),
+            b"abc",
+        );
+        assert_eq!(form(&[text("prompt", "p"), image], Destination::OpenAi), Err(status));
+    }
+}
+
+#[test]
+fn mixed_image_names_keep_interleaved_order_and_wire_filenames() {
+    let large = image(80_003);
+    let parts = [
+        text("prompt", "p"),
+        file("image[]", "a.png", Some("image/png"), &large),
+        file("image", "資料.png", Some("image/png"), b"second"),
+        file("image[]", "a%22b.png", Some("image/png"), b"third"),
+    ];
+    let boundary = "b".repeat(32);
+    let encoded = form(&parts, Destination::OpenAiForm(&boundary)).unwrap();
+    let parsed = ck_provider::multipart::parts(&encoded, &boundary).unwrap();
+    let images: Vec<_> = parsed.iter().filter(|part| part.name == "image[]").collect();
+    assert_eq!(images.len(), 3);
+    assert_eq!(images[0].body, large);
+    assert_eq!(images[1].body, b"second");
+    assert_eq!(images[1].filename, "資料.png");
+    assert_eq!(images[2].body, b"third");
+    assert_eq!(images[2].filename, "a%22b.png");
 }

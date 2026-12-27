@@ -191,12 +191,8 @@ fn responses_tier_and_fingerprint_are_on_the_first_chat_tool_chunk() {
 
 fn responses_client(m: &mut Mapped, mode: BodyMode) -> responses::egress::Egress<fn(&'static str, u64)> {
     let id = LocalId::new("resp_test").unwrap();
-    let producer = codec::identity::Producer {
-        provider: LocalId::new("test").unwrap(),
-        credential: [0; 32],
-    };
     let ignore: fn(&'static str, u64) = |_, _| {};
-    responses::egress::Egress::new(&mut m.writer, id, producer, Operation::Generate, mode, ignore).unwrap()
+    responses::egress::Egress::new(&mut m.writer, id, Operation::Generate, mode, ignore).unwrap()
 }
 
 fn chat_upstream(m: &mut Mapped, mode: BodyMode) -> codec::chat::response::Ingress {

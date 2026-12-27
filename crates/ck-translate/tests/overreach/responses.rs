@@ -288,3 +288,133 @@ fn gemini_allowed_functions_restrict_the_calls() {
         &body("VALIDATED", json!(["missing"]), false),
     ));
 }
+
+#[test]
+fn explicit_gemini_plain_text_is_only_a_native_option() {
+    use codec::{Operation, RequestEgress, RequestIngress};
+    let input = gm_json(json!({"responseMimeType":"text/plain"}));
+    for to in [P::Chat, P::Anthropic, P::Responses] {
+        let out = translate(P::Gemini, to, &input).unwrap();
+        assert_eq!(out, translate(P::Gemini, to, &gm_json(json!({}))).unwrap());
+        unsupported(translate(
+            P::Gemini,
+            to,
+            &gm_json(json!({"responseMimeType":"text/plain","responseJsonSchema":{}})),
+        ));
+    }
+    let native = translate(P::Gemini, P::Gemini, &input).unwrap();
+    assert_eq!(native["generationConfig"]["responseMimeType"], "text/plain");
+    let mut m = semantic::Mapped::new();
+    let mut ingress =
+        gemini::request::Ingress::new(&mut m.writer, &m.store, identity(), Operation::Generate, "m", 1 << 20).unwrap();
+    ingress.advance(&mut m.writer, input.to_string().as_bytes()).unwrap();
+    let ready = ingress
+        .finish(&mut m.writer, &codec::chat::request::GlmCapability)
+        .unwrap();
+    let body = codec::chat::request::Egress {
+        destination: "glm-chat",
+        upstream_stream: false,
+    }
+    .encode(&ready, &mut m.writer)
+    .unwrap();
+    assert!(
+        serde_json::from_slice::<Value>(&bytes(&body))
+            .unwrap()
+            .get("response_format")
+            .is_none()
+    );
+}
+
+#[test]
+fn responses_data_uri_and_plain_sources_do_not_depend_on_the_split() {
+    for (kind, key, source, expected) in [
+        (
+            "input_file",
+            "file_data",
+            "data:text/plain;charset=utf-8;base64,aGk=",
+            "data:text/plain;charset=utf-8;base64,aGk=",
+        ),
+        (
+            "input_image",
+            "image_url",
+            "DATA:image/png;base64,aGk=",
+            "data:image/png;base64,aGk=",
+        ),
+        (
+            "input_image",
+            "image_url",
+            "https://example.test/image.png",
+            "https://example.test/image.png",
+        ),
+        ("input_file", "file_data", "aGk=", "aGk="),
+    ] {
+        // Send type first so the incremental parser can recognize the open field.
+        let wire = format!(
+            r#"{{"model":"m","input":[{{"role":"user","content":[{{"type":"{kind}","{key}":"{source}"}}]}}]}}"#
+        );
+        for width in [wire.len(), 1, 7] {
+            let out = once(P::Responses, P::Responses, &mut wire.as_bytes().chunks(width)).unwrap();
+            assert_eq!(out["input"][0]["content"][0][key], expected, "{out}");
+        }
+    }
+    for bad in [
+        "DATA:image/png,abc",
+        "data:text/plain;base64",
+        "data:image/png;base64,!",
+    ] {
+        let wire = format!(
+            r#"{{"model":"m","input":[{{"role":"user","content":[{{"type":"input_image","image_url":"{bad}"}}]}}]}}"#
+        );
+        for width in [wire.len(), 1] {
+            assert!(once(P::Responses, P::Responses, &mut wire.as_bytes().chunks(width)).is_err());
+        }
+    }
+}
+
+#[test]
+fn responses_wire_response_format_cannot_mask_text_format() {
+    let body = json!({"model":"m","input":"q","response_format":{"type":"json_object"},"text":{"format":{"type":"json_schema","name":"answer","schema":{"type":"object"}}}});
+    let native = translate(P::Responses, P::Responses, &body).unwrap();
+    assert_eq!(native["text"], body["text"]);
+    assert_eq!(native["response_format"], body["response_format"]);
+    let chat = translate(P::Responses, P::Chat, &body).unwrap();
+    assert_eq!(chat["response_format"]["json_schema"]["name"], "answer");
+}
+
+#[test]
+fn long_text_releases_raw_ranges_across_scanner_chunks() {
+    use codec::{Operation, RequestIngress};
+    fn check(m: &mut semantic::Mapped, mut ingress: impl RequestIngress, raw: &[u8], width: usize) -> Value {
+        for chunk in raw.chunks(width) {
+            ingress.advance(&mut m.writer, chunk).unwrap();
+        }
+        // The published text takes 30 frames. Holding its raw input as well would take 60.
+        assert!(m.store.used_frames() < 45, "{} frames", m.store.used_frames());
+        drive(m, ingress, P::Chat, &mut std::iter::empty()).unwrap()
+    }
+    let text = "x".repeat(480_000);
+    for (protocol, body) in [
+        (P::Gemini, json!({"contents":[{"role":"user","parts":[{"text":text}]}]})),
+        (
+            P::Anthropic,
+            json!({"model":"m","max_tokens":50,"messages":[{"role":"user","content":text}]}),
+        ),
+    ] {
+        let raw = serde_json::to_vec(&body).unwrap();
+        for width in [raw.len(), 32001] {
+            let mut m = semantic::Mapped::new();
+            let args = (&mut m.writer, &m.store, identity(), Operation::Generate);
+            let out = match protocol {
+                P::Gemini => {
+                    let ingress = gemini::request::Ingress::new(args.0, args.1, args.2, args.3, "m", 1 << 20).unwrap();
+                    check(&mut m, ingress, &raw, width)
+                }
+                _ => {
+                    let ingress = anthropic::request::Ingress::new(args.0, args.1, args.2, args.3, 1 << 20).unwrap();
+                    check(&mut m, ingress, &raw, width)
+                }
+            };
+            assert!(out["messages"][0]["content"].to_string().contains(&text));
+        }
+    }
+}

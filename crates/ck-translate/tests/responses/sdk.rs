@@ -241,7 +241,7 @@ fn openai_error_event_reaches_clients_as_a_sanitized_upstream_failure() {
                 let chat: Value = serde_json::from_str(line.strip_prefix("data: ").unwrap_or(line)).unwrap();
                 assert_eq!(
                     chat["error"],
-                    json!({"code":"server_error","message":"Response failed","status":502})
+                    json!({"code":"server_error","message":"Response failed","type":"server_error","param":null})
                 );
             }
         }

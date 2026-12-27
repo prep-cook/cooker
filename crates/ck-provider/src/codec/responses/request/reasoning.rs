@@ -11,7 +11,7 @@ use crate::codec::{
 /// `includeThoughts: true` asks for `auto` summaries unless thinking is off. A Chat `reasoning`
 /// object gives its `effort` and `summary`. Thinking switched off with no effort given is
 /// `effort: "none"`, the Responses form of the disable.
-pub(super) fn write_reasoning_options(
+pub fn write_reasoning_options(
     doc: &Document,
     x: usize,
     thinking: usize,

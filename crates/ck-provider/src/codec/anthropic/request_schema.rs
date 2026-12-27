@@ -152,7 +152,7 @@ fn output(doc: &Document, root: usize) -> Result<()> {
         return Err(Error::Schema);
     }
     if let Some(format) = doc.member(root, "response_format")? {
-        if super::is(doc, format, "type", "text")? {
+        if super::is(doc, format, "type", "text")? || gemini::plain_text(doc, format)? {
             return Ok(());
         }
         if !super::is(doc, format, "type", "json_schema")? {

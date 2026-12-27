@@ -132,8 +132,7 @@ impl State {
         let Value::String(text) = input.node(native_data)?.value else {
             return Err(Error::Schema);
         };
-        let (encoding, mime_lease) = match super::super::request_content::data_uri_metadata(input, owner, native_data)?
-        {
+        let (encoding, mime_lease) = match media::data_uri_metadata(input, owner, native_data)? {
             Some((encoding, mime)) => (encoding, Some(mime)),
             None if kind == "document" => (Encoding::Base64, None),
             None => return Ok(false),

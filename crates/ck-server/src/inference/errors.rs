@@ -29,13 +29,7 @@ pub fn openai_body(status: u16, text: &str) -> String {
     } else {
         text
     };
-    let kind = match status {
-        401 => "authentication_error",
-        403 => "permission_error",
-        429 => "rate_limit_error",
-        408 | 500.. => "server_error",
-        _ => "invalid_request_error",
-    };
+    let kind = ck_translate::chat::egress::error_type(status);
     let mut detail = match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(mut root)) => match root.remove("error") {
             Some(Value::Object(error)) if error.get("message").is_some_and(Value::is_string) => error,

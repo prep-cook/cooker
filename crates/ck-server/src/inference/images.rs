@@ -154,27 +154,35 @@ pub(crate) fn edit_content_type(headers: &HeaderMap) -> Result<Option<Cow<'_, st
     }
 }
 
-/// Baseline `edits_form`: require a prompt and an input file before entering the image codec.
-/// Returns the model as the form names it, and the request.
+/// Keep parts in wire order: image and image[] may alternate.
 pub(crate) fn form_request(
     content_type: &str,
     body: &[u8],
     registry: &Registry,
-) -> Result<(String, ImageRequest), Box<Response>> {
+) -> Result<(String, ImageRequest, Vec<multipart::Part>), Box<Response>> {
     let form = multipart_boundary(content_type)
-        .and_then(|boundary| multipart::read_form(body, &boundary))
+        .and_then(|boundary| multipart::parts(body, &boundary))
         .map_err(|e| bad_request(&format!("Invalid request: {e}")))?;
-    let asked = form.value("model");
+    let value = |key: &str| {
+        form.iter()
+            .find(|p| p.name == key && p.filename.is_empty())
+            .map(|p| String::from_utf8_lossy(&p.body))
+            .unwrap_or_default()
+    };
+    let asked = value("model").into_owned();
     let model = model(&asked, registry)?;
-    if form.value("prompt").trim().is_empty() {
+    if value("prompt").trim().is_empty() {
         return Err(bad_request("Invalid request: prompt is required"));
     }
-    if form.files("image[]").is_empty() && form.files("image").is_empty() {
+    if !form
+        .iter()
+        .any(|p| matches!(p.name.as_str(), "image" | "image[]") && !p.filename.is_empty())
+    {
         return Err(bad_request("Invalid request: image is required"));
     }
-    let stream = matches!(form.value("stream").go_lower().trim(), "1" | "true" | "yes" | "on");
-    let delivery = response_format(&form.value("response_format"));
-    Ok((asked, (model, stream, delivery)))
+    let stream = matches!(value("stream").go_lower().trim(), "1" | "true" | "yes" | "on");
+    let delivery = response_format(&value("response_format"));
+    Ok((asked, (model, stream, delivery), form))
 }
 
 /// An edit takes a few images upstream. A short reference is rewritten into an object several

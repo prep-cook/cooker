@@ -22,6 +22,12 @@ use crate::inference::{
     videos::{self, Route as VideoRoute},
 };
 
+#[derive(Default)]
+pub(super) struct MediaInput {
+    pub(super) echo: Option<Vec<u8>>,
+    pub(super) parts: Option<Vec<ck_provider::multipart::Part>>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Protocol {
     Chat,
@@ -340,7 +346,7 @@ impl Protocol {
         identity: Identity,
         limit: u64,
         call: &super::Call,
-        video: (Option<&str>, Option<&[u8]>),
+        (job, media): (Option<&str>, MediaInput),
     ) -> codec::Result<OwnedRequest> {
         let body = &call.body;
         macro_rules! decode {
@@ -362,21 +368,16 @@ impl Protocol {
                 decode!(ck_translate::responses::request::Ingress::new)
             }
             Self::Search { .. } => ck_translate::search::request(upload, identity, body),
-            Self::ImagePoll => images::retrieve(upload, identity, video.0.unwrap_or_default()),
+            Self::ImagePoll => images::retrieve(upload, identity, job.unwrap_or_default()),
             Self::Image { mode, .. } => {
-                let form = if mode == images::Mode::Edit {
-                    crate::inference::images::edit_content_type(&call.headers).map_err(|_| codec::Error::Schema)?
-                } else {
-                    None
-                };
-                if let Some(content_type) = form {
-                    images::multipart_edit(upload, store, identity, &content_type, body)
+                if let Some(parts) = media.parts {
+                    images::multipart_edit(upload, identity, &parts)
                 } else {
                     images::request(upload, identity, mode, body)
                 }
             }
             Self::Video(route) => {
-                ck_translate::video::request(upload, identity, route.action(), video.0, body, video.1)
+                ck_translate::video::request(upload, identity, route.action(), job, body, media.echo.as_deref())
             }
             Self::Speech { .. } => {
                 ck_translate::audio::request(upload, identity, body, crate::inference::speech::DECODED_LIMIT)
@@ -509,15 +510,8 @@ pub(super) fn responses_egress(
     operation: Operation,
     mode: BodyMode,
 ) -> codec::Result<Box<ResponsesEgress>> {
-    let producer = codec::identity::Producer {
-        // Provenance is recorded in request history, not the public envelope.
-        provider: codec::event::LocalId::new("unknown")?,
-        credential: [0; 32],
-    };
     let ignore: fn(&'static str, u64) = |_, _| {};
-    Ok(Box::new(ResponsesEgress::new(
-        handle, id, producer, operation, mode, ignore,
-    )?))
+    Ok(Box::new(ResponsesEgress::new(handle, id, operation, mode, ignore)?))
 }
 
 #[cfg(test)]
