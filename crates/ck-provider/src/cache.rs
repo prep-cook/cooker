@@ -3,8 +3,9 @@
 //! thinking signature cache (signature_cache.go).
 //!
 //! The replay cache keeps one ledger of Gemini thought signatures and native function
-//! calls per (model, session): 1 h sliding TTL, 10,240 entries including absent-key
-//! tombstones, the oldest 128 evicted at capacity. Reads return a snapshot (revision,
+//! calls per (model, session), keyed by their digest: 1 h sliding TTL, 10,240 entries
+//! including absent-key tombstones, the oldest 128 evicted at capacity, and a bound on
+//! the bytes of all keys and items. Reads return a snapshot (revision,
 //! branch, eviction epoch) so a request publishes its new ledger only when nothing
 //! changed it meanwhile or it extends the same branch (`...IfUnchanged`). Go's 10-minute
 //! background purge runs lazily at the nominal tick times on the next cache access
@@ -31,6 +32,9 @@ const MIN_SIGNATURE_LEN: usize = 16;
 pub const MAX_REPLAY_ITEMS: usize = 4096;
 /// `AntigravityReasoningReplayCacheMaxBytesPerEntry`.
 pub const MAX_REPLAY_BYTES: usize = 16 << 20;
+/// The most bytes the replay ledger's keys and items keep together, as the other replay
+/// caches bound theirs: room for sixteen of the largest entries. The oldest go first.
+const MAX_REPLAY_TOTAL_BYTES: usize = 256 << 20;
 /// CacheCleanupInterval: Go's purge ticker, started by the first write to the signature
 /// cache or the first access to the replay cache (`cacheCleanupOnce`).
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(600);
@@ -59,6 +63,8 @@ pub struct ReplaySnapshot {
 #[derive(Default)]
 struct Caches {
     replay: HashMap<String, Entry>,
+    /// The bytes of the keys and items in `replay`.
+    replay_bytes: usize,
     next_revision: u64,
     eviction_epoch: u64,
     next_branch: u64,
@@ -95,8 +101,14 @@ impl Caches {
             !entries.is_empty()
         });
         let before = self.replay.len();
-        self.replay
-            .retain(|_, e| tick_at.saturating_duration_since(e.at) <= TTL);
+        let bytes = &mut self.replay_bytes;
+        self.replay.retain(|key, e| {
+            let keep = tick_at.saturating_duration_since(e.at) <= TTL;
+            if !keep {
+                *bytes -= size(key, &e.items);
+            }
+            keep
+        });
         self.eviction_epoch += (before - self.replay.len()) as u64;
     }
 
@@ -106,13 +118,47 @@ impl Caches {
         format!("{:032x}", self.next_branch)
     }
 
+    fn insert(&mut self, key: String, entry: Entry) {
+        self.remove(&key);
+        self.replay_bytes += size(&key, &entry.items);
+        self.replay.insert(key, entry);
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some(old) = self.replay.remove(key) {
+            self.replay_bytes -= size(key, &old.items);
+        }
+    }
+
+    fn evict(&mut self, key: &str) {
+        self.eviction_epoch += 1;
+        self.remove(key);
+    }
+
+    /// The keys, the least recently used first.
+    fn by_age(&self) -> Vec<String> {
+        let mut oldest: Vec<(Instant, &String)> = self.replay.iter().map(|(k, e)| (e.at, k)).collect();
+        oldest.sort();
+        oldest.into_iter().map(|(_, k)| k.clone()).collect()
+    }
+
     /// evictOldestAntigravityReasoningReplayEntries.
     fn evict_oldest(&mut self) {
-        let mut oldest: Vec<(Instant, String)> = self.replay.iter().map(|(k, e)| (e.at, k.clone())).collect();
-        oldest.sort();
-        for (_, k) in oldest.into_iter().take(EVICT_BATCH) {
-            self.eviction_epoch += 1;
-            self.replay.remove(&k);
+        for k in self.by_age().into_iter().take(EVICT_BATCH) {
+            self.evict(&k);
+        }
+    }
+
+    /// Drops the oldest entries until the rest fit [`MAX_REPLAY_TOTAL_BYTES`].
+    fn fit_bytes(&mut self) {
+        if self.replay_bytes <= MAX_REPLAY_TOTAL_BYTES {
+            return;
+        }
+        for k in self.by_age() {
+            if self.replay_bytes <= MAX_REPLAY_TOTAL_BYTES {
+                break;
+            }
+            self.evict(&k);
         }
     }
 
@@ -128,10 +174,11 @@ impl Caches {
             branch,
             deleted,
         };
-        self.replay.insert(key, entry);
+        self.insert(key, entry);
         if self.replay.len() > MAX_ENTRIES {
             self.evict_oldest();
         }
+        self.fit_bytes();
     }
 
     /// reserveAntigravityReasoningReplayAbsentLocked: a miss is fenced with a tombstone,
@@ -143,7 +190,7 @@ impl Caches {
         self.next_revision += 1;
         let branch = self.branch();
         let revision = self.next_revision;
-        self.replay.insert(
+        self.insert(
             key,
             Entry {
                 items: Vec::new(),
@@ -153,6 +200,7 @@ impl Caches {
                 deleted: true,
             },
         );
+        self.fit_bytes();
         ReplaySnapshot {
             loaded: true,
             found: true,
@@ -173,8 +221,7 @@ impl Caches {
         match self.replay.get_mut(&key) {
             None => (None, self.reserve_absent(key, now)),
             Some(entry) if now.duration_since(entry.at) > TTL => {
-                self.replay.remove(&key);
-                self.eviction_epoch += 1;
+                self.evict(&key);
                 (None, self.reserve_absent(key, now))
             }
             Some(entry) => {
@@ -267,9 +314,15 @@ fn prefix(prefix: &[Vec<u8>], items: &[Vec<u8>]) -> bool {
     prefix.len() <= items.len() && prefix.iter().zip(items).all(|(a, b)| a == b)
 }
 
+/// What one ledger entry counts toward [`MAX_REPLAY_TOTAL_BYTES`].
+fn size(key: &str, items: &[Vec<u8>]) -> usize {
+    key.len() + items.iter().map(Vec::len).sum::<usize>()
+}
+
 fn key(model: &str, session: &str) -> Option<String> {
     let (model, session) = (model.trim(), session.trim());
-    (!model.is_empty() && !session.is_empty()).then(|| ["antigravity-reasoning-replay", model, session].join("\x00"))
+    (!model.is_empty() && !session.is_empty())
+        .then(|| crate::replay::key_digest(&["antigravity-reasoning-replay", model, session].join("\x00")))
 }
 
 fn trimmed(r: &gj::Res<'_>) -> Vec<u8> {

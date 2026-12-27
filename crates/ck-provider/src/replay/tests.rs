@@ -136,3 +136,36 @@ async fn wrapper_stores_complete_content_and_clears_only_applied_errors() {
     );
     assert_eq!(run(vec![Ok(start), Ok(error)], false).await, (2, vec![]));
 }
+
+#[test]
+fn cached_turns_are_restored_as_one_after_another_would_be() {
+    let turn = |thought: &str| {
+        format!(
+            r#"[{{"type":"thinking","thinking":"{thought}","signature":"s"}},{{"type":"tool_use","id":"t","name":"f","input":{{}}}}]"#
+        )
+    };
+    let bare = r#"[{"type":"tool_use","id":"t","name":"f","input":{}}]"#;
+    let message = |content: &str| format!(r#"{{"role":"assistant","content":{content}}}"#);
+    let body = |first: &str, last: &str| format!(r#"{{"messages":[{},{}]}}"#, message(first), message(last));
+    // Two cached turns with the same non-thinking parts: the first takes the latest
+    // message, the second the one before it.
+    let restored = restore_turns(body(bare, bare).as_bytes(), &[turn("a"), turn("b")]).unwrap();
+    assert_eq!(restored, body(&turn("b"), &turn("a")).into_bytes());
+    // A later message already equal to the cached turn ends its search.
+    assert!(restore_turns(body(bare, &turn("a")).as_bytes(), &[turn("a")]).is_none());
+}
+
+/// A long history against a large cached turn: the cached turn is read once, not once for
+/// each assistant message.
+#[test]
+fn a_long_history_reads_the_cached_turn_once() {
+    let call = r#"{"type":"tool_use","id":"t","name":"f","input":{}}"#;
+    let text = "x".repeat(1 << 20);
+    let cached =
+        format!(r#"[{{"type":"thinking","thinking":"p","signature":"s"}},{{"type":"text","text":"{text}"}},{call}]"#);
+    let bare = format!(r#"[{{"type":"text","text":"{text}"}},{call}]"#);
+    let later = r#",{"role":"assistant","content":"y"}"#.repeat(100_000);
+    let body = format!(r#"{{"messages":[{{"role":"assistant","content":{bare}}}{later}]}}"#);
+    let restored = restore_turn(body.as_bytes(), cached.as_bytes()).unwrap();
+    assert!(restored == body.replacen(&bare, &cached, 1).into_bytes());
+}

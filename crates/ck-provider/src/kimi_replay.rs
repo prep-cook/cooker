@@ -15,11 +15,14 @@ use crate::exec::{ExecError, ExecRequest};
 use crate::json as gj;
 use bytes::Bytes;
 
-use crate::replay::{MAX_BLOCKS_PER_ENTRY, MAX_BYTES_PER_ENTRY, ReplayTarget, replayable, restore_turn, session_key};
+use crate::replay::{
+    MAX_BLOCKS_PER_ENTRY, MAX_BYTES_PER_ENTRY, ReplayTarget, key_digest, replayable, restore_turn, session_key,
+};
 
 const TTL: Duration = Duration::from_secs(3600);
 const MAX_ENTRIES: usize = 10240;
 const EVICT_BATCH: usize = 128;
+/// The most bytes of keys and content all entries keep together.
 const MAX_TOTAL_BYTES: usize = 256 << 20;
 
 #[derive(Clone)]
@@ -27,6 +30,12 @@ struct Entry {
     content: Option<Arc<[u8]>>,
     at: Instant,
     generation: u64,
+}
+
+impl Entry {
+    fn bytes(&self) -> usize {
+        self.content.as_ref().map_or(0, |c| c.len())
+    }
 }
 
 #[derive(Default)]
@@ -58,6 +67,19 @@ impl Inner {
         self.next_generation
     }
 
+    fn put(&mut self, key: &str, entry: Entry) {
+        self.total += key.len() + entry.bytes();
+        if let Some(old) = self.entries.insert(key.to_owned(), entry) {
+            self.total -= key.len() + old.bytes();
+        }
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some(old) = self.entries.remove(key) {
+            self.total -= key.len() + old.bytes();
+        }
+    }
+
     /// Drops expired entries at most once per cleanup interval, like Go's ticker, so a
     /// request whose snapshot outlived the TTL cannot write into a purged key.
     fn purge(&mut self, now: Instant) {
@@ -67,10 +89,10 @@ impl Inner {
         }
         self.last_purge = Some(now);
         let total = &mut self.total;
-        self.entries.retain(|_, e| {
+        self.entries.retain(|key, e| {
             let keep = now.duration_since(e.at) <= TTL;
             if !keep {
-                *total -= e.content.as_ref().map_or(0, |c| c.len());
+                *total -= key.len() + e.bytes();
             }
             keep
         });
@@ -85,9 +107,7 @@ impl Inner {
             let mut oldest: Vec<(Instant, String)> = self.entries.iter().map(|(k, e)| (e.at, k.clone())).collect();
             oldest.sort();
             for (_, key) in oldest.into_iter().take(EVICT_BATCH) {
-                if let Some(entry) = self.entries.remove(&key) {
-                    self.total -= entry.content.map_or(0, |c| c.len());
-                }
+                self.remove(&key);
             }
         }
     }
@@ -104,13 +124,13 @@ impl ReplayCache {
         let mut inner = self.lock();
         inner.purge(now);
         let expired = inner.entries.get(key).is_some_and(|e| now.duration_since(e.at) > TTL);
-        if expired && let Some(old) = inner.entries.remove(key) {
-            inner.total -= old.content.map_or(0, |c| c.len());
+        if expired {
+            inner.remove(key);
         }
         if !inner.entries.contains_key(key) {
             let generation = inner.generation();
-            inner.entries.insert(
-                key.to_owned(),
+            inner.put(
+                key,
                 Entry {
                     content: None,
                     at: now,
@@ -149,16 +169,14 @@ impl ReplayCache {
             return false;
         }
         let generation = inner.generation();
-        let previous = inner.entries.insert(
-            key.to_owned(),
+        inner.put(
+            key,
             Entry {
                 content: Some(Arc::from(content)),
                 at: Instant::now(),
                 generation,
             },
         );
-        inner.total -= previous.and_then(|e| e.content).map_or(0, |c| c.len());
-        inner.total += content.len();
         inner.enforce_limits();
         true
     }
@@ -174,15 +192,14 @@ impl ReplayCache {
             return false;
         }
         let generation = inner.generation();
-        let previous = inner.entries.insert(
-            key.to_owned(),
+        inner.put(
+            key,
             Entry {
                 content: None,
                 at: Instant::now(),
                 generation,
             },
         );
-        inner.total -= previous.and_then(|e| e.content).map_or(0, |c| c.len());
         true
     }
 }
@@ -265,7 +282,7 @@ pub(crate) fn prepare(cache: &Arc<ReplayCache>, req: &mut ExecRequest) -> Scope 
     let key = if family.trim().is_empty() || session.trim().is_empty() {
         String::new()
     } else {
-        format!("kimi-thinking-replay\0{}\0{}", family.trim(), session.trim())
+        key_digest(&format!("kimi-thinking-replay\0{}\0{}", family.trim(), session.trim()))
     };
     let (scope, restored) = restore(cache, key, &req.body);
     if let Some(body) = restored {
@@ -290,10 +307,10 @@ pub(crate) fn prepare_contract(
     } else {
         // Execution-session keys alone are not an account or caller boundary.
         let owner = Sha256::digest(client.caller.principal.as_bytes());
-        format!(
+        key_digest(&format!(
             "kimi-contract-replay\0{}\0{}\0{owner:x}\0{family}\0{session}",
             credential.id, client.caller.provider
-        )
+        ))
     };
     restore(cache, key, body)
 }
@@ -371,5 +388,19 @@ mod tests {
         let (_, stale) = cache.get("k", now);
         let late = now + TTL + PURGE_INTERVAL + Duration::from_secs(1);
         assert!(!cache.replace_at("k", stale, CACHED.as_bytes(), late));
+    }
+
+    /// A multi-megabyte session id is kept as a digest, and the byte total counts the key.
+    #[test]
+    fn a_session_of_any_length_costs_a_fixed_key() {
+        let fx = serde_json::json!({"request": {"body": "{}", "source": "claude", "model": "kimi-k3"}});
+        let mut req = crate::kimi_fixture::request(&fx, "caller");
+        req.body = Bytes::from(format!(r#"{{"prompt_cache_key":"{}"}}"#, "s".repeat(8 << 20)));
+        let cache = Arc::new(ReplayCache::default());
+        let scope = prepare(&cache, &mut req);
+        assert_eq!(scope.key.len(), 64);
+        assert_eq!(cache.lock().total, 64);
+        scope.store(CACHED.as_bytes());
+        assert_eq!(cache.lock().total, 64 + CACHED.len());
     }
 }

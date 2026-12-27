@@ -241,3 +241,32 @@ fn a_replay_hit_copies_its_items_once() {
     let both = allocated(&mut || hit = replay_get_with_snapshot("gemini-3-flash", "alloc-once").0);
     assert!(both >= 2 * size, "with a snapshot: {both} B");
 }
+
+#[test]
+fn a_session_of_any_length_costs_a_fixed_key() {
+    let session = "s".repeat(8 << 20);
+    assert_eq!(key("gemini-3-flash", &session).unwrap().len(), 64);
+    let stored = items(&["long-session-signature-123456"]);
+    assert!(replay_put("gemini-3-flash", &session, &stored));
+    assert_eq!(replay_get("gemini-3-flash", &session), Some(stored));
+    assert!(replay_get("gemini-3-flash", &format!("{session}t")).is_none());
+}
+
+#[test]
+fn the_ledger_stays_within_its_byte_bound_and_drops_the_oldest() {
+    let (mut c, t0) = (Caches::default(), Instant::now());
+    // Seventeen entries of the largest size: the least that passes the bound twice.
+    for i in 0..17 {
+        c.put(format!("k{i}"), vec![vec![0; MAX_REPLAY_BYTES]], t0 + min(i));
+    }
+    // Sixteen such items fill the bound before their keys, so fifteen entries stay.
+    assert_eq!(c.replay.len(), 15);
+    assert!(!c.replay.contains_key("k0") && !c.replay.contains_key("k1"));
+    assert!(c.replay.contains_key("k16"));
+    let held = |c: &Caches| c.replay.iter().map(|(k, e)| size(k, &e.items)).sum::<usize>();
+    assert_eq!(c.replay_bytes, held(&c));
+    assert!(c.replay_bytes <= MAX_REPLAY_TOTAL_BYTES);
+    let (_, snapshot) = read(&mut c, "k16".into(), t0 + min(17));
+    assert!(c.delete_if_unchanged("k16".into(), &snapshot, t0 + min(17)));
+    assert_eq!(c.replay_bytes, held(&c));
+}

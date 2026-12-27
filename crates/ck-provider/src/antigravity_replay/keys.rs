@@ -120,15 +120,19 @@ pub(super) fn fingerprint(part: &Res<'_>) -> (&'static str, String) {
     (kind, text_hash(kind, &text.bytes()))
 }
 
-/// `antigravityReplayPartOccurrence`.
-pub(super) fn part_occurrence(parts: &[Res<'_>], target: usize, kind: &str, hash: &str) -> i64 {
-    parts[..target.min(parts.len())]
+/// Each part's [`fingerprint`] and how many earlier parts share it
+/// (`antigravityReplayPartOccurrence`), in one pass.
+pub(super) fn part_fingerprints(parts: &[Res<'_>]) -> Vec<(&'static str, String, i64)> {
+    let mut seen = HashMap::new();
+    parts
         .iter()
-        .filter(|part| {
-            let (k, f) = fingerprint(part);
-            k == kind && f == hash
+        .map(|part| {
+            let (kind, hash) = fingerprint(part);
+            let count = seen.entry((kind, hash.clone())).or_insert(0_i64);
+            *count += 1;
+            (kind, hash, *count - 1)
         })
-        .count() as i64
+        .collect()
 }
 
 /// `antigravitySetReplayItemContextHashValue`.

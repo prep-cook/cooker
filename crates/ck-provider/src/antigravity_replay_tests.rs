@@ -245,3 +245,137 @@ fn system_lane_handles_the_depth_limit() {
         .join()
         .unwrap();
 }
+
+const SIGNATURE: &str = "sig-aaaaaaaaaaaaaaaa";
+
+fn contents(contents: &str) -> Vec<u8> {
+    format!(r#"{{"request":{{"contents":[{contents}]}}}}"#).into_bytes()
+}
+
+/// `turns` tool rounds, each a call under the ID `id` gives it and its response.
+fn tool_history(turns: usize, id: impl Fn(usize) -> Vec<u8>, signed: bool) -> Vec<u8> {
+    let output = "o".repeat(4096);
+    let rounds: Vec<String> = (0..turns)
+        .map(|i| {
+            let id = String::from_utf8(id(i)).unwrap();
+            let signature = if signed {
+                format!(r#","thoughtSignature":"{SIGNATURE}{i}""#)
+            } else {
+                String::new()
+            };
+            format!(
+                r#"{{"role":"model","parts":[{{"functionCall":{{"name":"f","id":"{id}","args":{{"i":{i}}}}}{signature}}}]}},{{"role":"user","parts":[{{"functionResponse":{{"id":"{id}","name":"f","response":{{"output":"{output}"}}}}}}]}}"#
+            )
+        })
+        .collect();
+    contents(&rounds.join(","))
+}
+
+/// Every item changes the history the next item's context hash covers, so each restore is
+/// only found when the one index is current after all those before it.
+#[test]
+fn a_long_history_is_restored_through_one_index() {
+    let native_id = |i: usize| format!("c{i}").into_bytes();
+    let client_id = |i: usize| tool_use_id(&native_id(i), b"f", format!(r#"{{"i":{i}}}"#).as_bytes());
+    let native = tool_history(2000, native_id, true);
+    let items = Index::new(&native).items_from_request().unwrap();
+    assert_eq!(items.len(), 2000);
+    let restored = apply_items(&tool_history(2000, client_id, false), &items, &Schemas::new()).unwrap();
+    assert!(restored == native);
+}
+
+/// One signature carried by very many parts leaves all of them in one rewrite.
+#[test]
+fn a_signature_on_many_parts_moves_in_one_pass() {
+    let item = signature_item(0, 0, SIGNATURE.as_bytes(), "text", &text_hash("text", b"target"));
+    let history = |first: &str, other: &str| {
+        let others = format!(r#",{{"text":"p"{other}}}"#).repeat(50_000);
+        contents(&format!(
+            r#"{{"role":"model","parts":[{{"text":"target"{first}}}{others}]}}"#
+        ))
+    };
+    let signed = format!(r#","thoughtSignature":"{SIGNATURE}""#);
+    let restored = apply_items(&history("", &signed), &[item], &Schemas::new()).unwrap();
+    assert!(restored == history(&signed, ""));
+}
+
+/// Very many responses under one call ID take the native ID in one rewrite.
+#[test]
+fn many_responses_take_the_native_id_in_one_pass() {
+    let call = br#"{"name":"f","id":"c1","args":{}}"#;
+    let item = call_item(0, 0, 0, &gj::parse(call), SIGNATURE.as_bytes()).unwrap();
+    let history = |id: &[u8], signature: &str| {
+        let id = String::from_utf8_lossy(id);
+        let response = format!(r#"{{"functionResponse":{{"id":"{id}","name":"f","response":{{}}}}}}"#);
+        let responses = vec![response; 20_000].join(",");
+        contents(&format!(
+            r#"{{"role":"model","parts":[{{"functionCall":{{"name":"f","id":"{id}","args":{{}}}}{signature}}}]}},{{"role":"user","parts":[{responses}]}}"#
+        ))
+    };
+    let client = history(&tool_use_id(b"c1", b"f", b"{}"), "");
+    let restored = apply_items(&client, &[item], &Schemas::new()).unwrap();
+    assert!(restored == history(b"c1", &format!(r#","thoughtSignature":"{SIGNATURE}""#)));
+}
+
+/// Parallel calls whose results, each with an image, share one content: every restored ID
+/// touches its own result, so the request stays far within the work bound.
+#[test]
+fn parallel_image_results_are_restored_within_the_work_bound() {
+    const CALLS: usize = 128;
+    let image = "A".repeat(128 << 10);
+    let history = |id: &dyn Fn(usize) -> Vec<u8>, signature: &str| {
+        let id = |i| String::from_utf8(id(i)).unwrap();
+        let calls: Vec<String> = (0..CALLS)
+            .map(|i| {
+                let signature = if i == 0 { signature } else { "" };
+                format!(
+                    r#"{{"functionCall":{{"name":"f","id":"{}","args":{{"i":{i}}}}}{signature}}}"#,
+                    id(i)
+                )
+            })
+            .collect();
+        let results: Vec<String> = (0..CALLS)
+            .map(|i| {
+                format!(
+                    r#"{{"functionResponse":{{"id":"{}","name":"f","response":{{}},"parts":[{{"inlineData":{{"mimeType":"image/png","data":"{image}"}}}}]}}}}"#,
+                    id(i)
+                )
+            })
+            .collect();
+        contents(&format!(
+            r#"{{"role":"model","parts":[{}]}},{{"role":"user","parts":[{}]}}"#,
+            calls.join(","),
+            results.join(",")
+        ))
+    };
+    let native_id = |i: usize| format!("c{i}").into_bytes();
+    let client_id = |i: usize| tool_use_id(&native_id(i), b"f", format!(r#"{{"i":{i}}}"#).as_bytes());
+    let native = history(&native_id, &format!(r#","thoughtSignature":"{SIGNATURE}""#));
+    let items = Index::new(&native).items_from_request().unwrap();
+    assert_eq!(items.len(), CALLS);
+    let restored = apply_items(&history(&client_id, ""), &items, &Schemas::new()).unwrap();
+    assert!(restored == native);
+}
+
+/// Collecting a turn counts each repeated part once and stops just past the ledger's item
+/// bound, which drops the turn.
+#[test]
+fn equal_signed_parts_are_counted_in_one_pass() {
+    let part = format!(r#"{{"text":"{}","thoughtSignature":"{SIGNATURE}"}}"#, "t".repeat(2048));
+    let turn = vec![part; MAX_REPLAY_ITEMS + 1000].join(",");
+    let payload = contents(&format!(r#"{{"role":"model","parts":[{turn}]}}"#));
+    let items = Index::new(&payload).items_from_request().unwrap();
+    assert_eq!(items.len(), MAX_REPLAY_ITEMS + 1);
+    let last = gj::get(&items[MAX_REPLAY_ITEMS], "targetOccurrence").int();
+    assert_eq!(last, MAX_REPLAY_ITEMS as i64);
+}
+
+#[test]
+fn replay_past_its_work_bound_is_refused() {
+    let item = signature_item(0, 0, SIGNATURE.as_bytes(), "text", &text_hash("text", b"target"));
+    let payload = contents(r#"{"role":"model","parts":[{"text":"target"}]}"#);
+    let items = [item];
+    let replay = |limit| replay_items(&payload, &items, &Schemas::new(), limit);
+    assert!(replay(16).is_err());
+    assert!(replay(MAX_REPLAY_WORK).unwrap().is_some());
+}
