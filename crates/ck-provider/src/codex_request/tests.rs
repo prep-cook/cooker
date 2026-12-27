@@ -59,38 +59,27 @@ fn web_search_history_matches_go() {
 /// i, while σ and ς fold together.
 #[test]
 fn config_models_compare_names_with_go_fold() {
-    let request = |model: &str| ExecRequest {
-        operation: crate::exec::Operation::Generate,
-        source_format: Format::Codex,
-        response_format: Format::Codex,
-        requested_model: model.into(),
-        model: model.into(),
-        original_body: Default::default(),
-        body: Default::default(),
-        stream: false,
-        alt: None,
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        request_path: String::new(),
-        headers: Default::default(),
-        caller: crate::exec::Caller {
-            principal: String::new(),
-            source: "",
-            provider: String::new(),
-        },
-        resolved_model: None,
-        usage: Default::default(),
+    let headers = HeaderMap::new();
+    let is_compat = |name: &str, model: &str| {
+        let settings = Settings {
+            key_models: vec![serde_json::json!({"name": name, "is-compat": true})],
+            ..Settings::default()
+        };
+        settings.is_compat(&Inbound {
+            model,
+            requested_model: model,
+            source: Format::Codex,
+            client_body: crate::codex_shape::ClientBody::Whole(b""),
+            headers: &headers,
+            request_path: "",
+            resolved: None,
+            execution_session: None,
+            derived_session: None,
+            principal: "",
+        })
     };
-    let keyed = |name: &str| Settings {
-        key_models: vec![serde_json::json!({"name": name, "is-compat": true})],
-        ..Settings::default()
-    };
-    assert!(
-        !keyed("mİ").is_compat(&Inbound::of(&request("mi"))),
-        "dotted İ is not i"
-    );
-    assert!(keyed("ος").is_compat(&Inbound::of(&request("ΟΣ"))), "final sigma folds");
+    assert!(!is_compat("mİ", "mi"), "dotted İ is not i");
+    assert!(is_compat("ος", "ΟΣ"), "final sigma folds");
 }
 
 #[test]

@@ -5,16 +5,17 @@ use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
 
-mod compaction;
+pub(super) mod client;
 pub(super) mod content;
 mod history;
 mod messages;
 mod observability;
 mod rate_limits;
-mod replay;
 mod scenarios;
 mod tool_search;
 mod wire;
+
+use client::{ClientRequest, answer};
 
 thread_local! {
     /// The clock requests prepared on this test thread read, when set.
@@ -126,31 +127,9 @@ async fn messages_responses_record_the_quota_snapshot() {
         .attributes
         .insert("api_key".into(), "fake-gateway-key".into());
     credential.attributes.insert("base_url".into(), base);
-    let request = |operation| {
-        let body = Bytes::from_static(br#"{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#);
-        ExecRequest {
-            operation,
-            source_format: Format::Claude,
-            response_format: Format::Claude,
-            requested_model: "m".into(),
-            model: "m".into(),
-            original_body: body.clone(),
-            body,
-            stream: false,
-            alt: None,
-            session: None,
-            execution_session: None,
-            derived_session: None,
-            resolved_model: None,
-            usage: Default::default(),
-            request_path: String::new(),
-            headers: Default::default(),
-            caller: Caller {
-                principal: "fake-client".into(),
-                source: "x-api-key",
-                provider: String::new(),
-            },
-        }
+    let request = |count| ClientRequest {
+        count,
+        ..ClientRequest::new(r#"{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#)
     };
     let cfg = Config::parse("").unwrap();
     let signal = |executor: &ClaudeExecutor| {
@@ -159,8 +138,7 @@ async fn messages_responses_record_the_quota_snapshot() {
         snapshot.signals["Anthropic-Ratelimit-Unified-Status"].clone()
     };
     assert!(executor.quota().snapshot(&AccountId::of(&credential)).is_none());
-    executor
-        .execute(&credential, request(Operation::Generate), &cfg)
+    answer(&executor, &credential, &cfg, &request(false), Delegation::default())
         .await
         .unwrap();
     assert_eq!(signal(&executor), "allowed");
@@ -169,51 +147,24 @@ async fn messages_responses_record_the_quota_snapshot() {
         executor.quota().model_snapshots(&AccountId::of(&credential)).get("m"),
         executor.quota().snapshot(&AccountId::of(&credential)).as_ref()
     );
-    let error = executor
-        .execute(&credential, request(Operation::Generate), &cfg)
+    let error = answer(&executor, &credential, &cfg, &request(false), Delegation::default())
         .await
         .err()
         .unwrap();
     assert_eq!(error.status, 429);
     assert_eq!(signal(&executor), "rejected");
-    assert!(
-        executor
-            .execute(&credential, request(Operation::Generate), &cfg)
-            .await
-            .is_err()
-    );
+    let undecodable = answer(&executor, &credential, &cfg, &request(false), Delegation::default()).await;
+    assert!(undecodable.map_or(true, |answer| answer.error.is_some()));
     assert_eq!(signal(&executor), "undecodable");
-    // A custom origin counts locally; Delegation's upstream count still never observes.
+    // A custom origin counts only for a delegation, and a count never observes.
     let count = Delegation {
         count_upstream: true,
         ..Default::default()
     };
-    executor
-        .execute_delegated(&credential, request(Operation::CountTokens), &cfg, count)
+    answer(&executor, &credential, &cfg, &request(true), count)
         .await
         .unwrap();
     assert_eq!(signal(&executor), "undecodable");
-}
-
-/// Go `session.Enrich` + `ExtractSessionID`, as the server applies them before the
-/// executor (on the shared `crate::session`).
-fn enrich(mut req: ExecRequest) -> ExecRequest {
-    use crate::session::{self as shared, Meta};
-    let scope = shared::caller_scope(&req.caller.principal);
-    req.derived_session = shared::derived_id(
-        req.source_format,
-        &req.headers,
-        &req.original_body,
-        req.execution_session.as_deref(),
-        &scope,
-    );
-    let meta = Meta {
-        execution_session: req.execution_session.as_deref(),
-        derived: req.derived_session.as_deref(),
-    };
-    let id = shared::extract_session_id(&req.headers, &req.original_body, &meta);
-    req.session = (!id.is_empty()).then(|| shared::bound_session_identity(&id));
-    req
 }
 
 /// Replaces values Go and Rust generate independently (random device/session IDs in
@@ -225,6 +176,15 @@ fn normalize_random(text: &str) -> String {
     let text = device.replace_all(text, "${1}<device>");
     let text = session.replace_all(&text, "${1}<session>");
     cch.replace_all(&text, "cch=<cch>;").into_owned()
+}
+
+/// Recorded headers, as [name, value] pairs.
+fn recorded_headers(pairs: &Value) -> http::HeaderMap {
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let pairs = pairs.as_array().unwrap().iter();
+    pairs
+        .map(|h| (text(&h[0]).parse().unwrap(), text(&h[1]).parse().unwrap()))
+        .collect()
 }
 
 /// The model capabilities Go bound to the scenario's request (dispatch's job in Rust).
@@ -322,43 +282,18 @@ async fn recording_upstream() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
 
 /// A native Messages request from a coding client, with the session the server
 /// derives for it.
-fn client_request(body: String, headers: http::HeaderMap) -> ExecRequest {
-    let model = rawjson::string(&body, "model");
-    let stream = rawjson::get(&body, "stream").bool();
-    let body = Bytes::from(body);
-    enrich(ExecRequest {
-        operation: Operation::Generate,
-        source_format: Format::Claude,
-        response_format: Format::Claude,
-        requested_model: model.clone(),
-        model,
-        original_body: body.clone(),
-        body,
-        stream,
-        alt: None,
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        resolved_model: None,
-        usage: Default::default(),
-        request_path: String::new(),
-        headers,
-        caller: Caller {
-            principal: "agent-client-key".into(),
-            source: "authorization",
-            provider: String::new(),
-        },
-    })
+fn client_request(body: String) -> ClientRequest {
+    ClientRequest {
+        principal: "agent-client-key".into(),
+        ..ClientRequest::new(body)
+    }
+    .enriched()
 }
 
 /// Sends `req` and reads the whole answer, so the turn is committed.
-async fn drain(executor: &ClaudeExecutor, credential: &Credential, cfg: &Config, req: ExecRequest) {
-    let response = executor.execute(credential, req, cfg).await.unwrap();
-    if let ResponseBody::Stream(mut events) = response.body {
-        while let Some(event) = events.next().await {
-            event.unwrap();
-        }
-    }
+async fn drain(executor: &ClaudeExecutor, credential: &Credential, cfg: &Config, req: ClientRequest) {
+    let answer = answer(executor, credential, cfg, &req, Delegation::default()).await;
+    assert!(answer.unwrap().error.is_none());
 }
 
 /// The date in the currentDate reminder of the first user message.
@@ -397,8 +332,8 @@ async fn cloaked_conversation_prefix_holds_for_warm_changed_and_idle_turns() {
         )
     };
     let turn = |messages: &str| request(system, messages);
-    let send = |body: String| client_request(body, Default::default());
-    let run = |req: ExecRequest| drain(&executor, &credential, &cfg, req);
+    let send = client_request;
+    let run = |req: ClientRequest| drain(&executor, &credential, &cfg, req);
     let turn_two = format!(
         r#"{first},{{"role":"assistant","content":[{{"type":"text","text":"Done with the first half."}}]}},{{"role":"user","content":[{{"type":"text","text":"Now the second half."}}]}}"#
     );
@@ -526,14 +461,6 @@ impl crate::exec::CaptureObserver for Captured {
 pub(super) struct Usage(pub std::sync::Mutex<Vec<(&'static str, Format, String)>>);
 
 impl crate::exec::UsageObserver for Usage {
-    fn response_body(&self, format: Format, body: &[u8]) {
-        let body = String::from_utf8_lossy(body).into_owned();
-        self.0.lock().unwrap().push(("body", format, body));
-    }
-    fn response_line(&self, format: Format, line: &[u8]) {
-        let line = String::from_utf8_lossy(line).into_owned();
-        self.0.lock().unwrap().push(("line", format, line));
-    }
     fn request(&self, format: Format, payload: &[u8]) {
         let payload = String::from_utf8_lossy(payload).into_owned();
         self.0.lock().unwrap().push(("request", format, payload));
@@ -547,17 +474,8 @@ impl crate::exec::UsageObserver for Usage {
     fn first_byte(&self) {
         self.push("first_byte", "");
     }
-    fn publish(&self) {
-        self.push("publish", "");
-    }
-    fn publish_failure(&self, status: u16, body: &str) {
-        self.push("publish_failure", &format!("{status} {body}"));
-    }
     fn usage_required(&self) {
         self.push("usage_required", "");
-    }
-    fn discard(&self) {
-        self.push("discard", "");
     }
 }
 
@@ -571,7 +489,7 @@ impl Usage {
     }
 }
 
-pub(super) fn api_key_identity(ctx: &Ctx<'_>, req: &ExecRequest, count: bool) -> bool {
-    let detection = detect::detect(&req.headers, &utf8(&req.original_body), count, &ctx.settings);
+pub(super) fn api_key_identity(ctx: &Ctx<'_>, req: &ClientRequest) -> bool {
+    let detection = detect::detect(&req.headers, &utf8(&req.body), req.count, &ctx.settings);
     !ctx.bearer && !ctx.cli_profile && !detection.confirmed && !ctx.wire_policy(detection.confirmed).0
 }

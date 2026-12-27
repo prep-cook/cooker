@@ -47,16 +47,6 @@ fn apply_custom(h: &mut GoHeaders, credential: &Credential, client: &HeaderMap, 
     }
 }
 
-/// `applyXAIHeaders`.
-pub(crate) fn plain_headers(c: &Credential, token: &str, stream: bool, session: &str, req: &ExecRequest) -> GoHeaders {
-    request_headers(
-        c,
-        (token, stream, session),
-        (&req.headers, req.session.as_deref()),
-        false,
-    )
-}
-
 /// `applyXAIChatHeaders` when `chat` (the Grok CLI identity when an OAuth credential talks to
 /// the chat proxy), else `applyXAIHeaders`. `client` is the client's headers and session.
 pub(crate) fn request_headers(

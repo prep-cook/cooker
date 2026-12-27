@@ -1,26 +1,22 @@
 //! Claude executor: Anthropic Messages and count_tokens with OAuth tokens or API keys.
 //!
 //! The request pipeline follows claude_executor_execute.go / _stream.go / _tokens.go
-//! in order: client detection, session identity, translation, cloaking, diagnostics,
-//! cache policy, betas, MCP aliases, credential identity, CCH signing, headers, and
-//! the native transport. Responses restore aliases and record billing continuity.
+//! in order: client detection, session identity, cloaking, diagnostics, cache policy,
+//! betas, MCP aliases, credential identity, CCH signing, headers, and the native
+//! transport. Responses restore aliases and record billing continuity.
 //!
 //! First-party Anthropic gets the native Claude Code transport (tls.rs); every other
 //! origin gets Go's standard transport (proxy.rs), exactly as Go's fallback round
 //! tripper does. Delegating executors (Kimi) pass a [`Delegation`].
 //!
-//! Thinking (`crate::thinking`), signature sanitizing (`crate::signature`)
-//! and request translation (`crate::xlate::translate_request`) are the shared modules.
+//! Thinking (`crate::thinking`) and signature sanitizing (`crate::signature`) are the
+//! shared modules.
 //!
 //! Final content cleanup and cache ordering run after payload rules and before
 //! beta extraction, CCH signing and read-only checks.
 //!
-//! Usage reports go through `ExecRequest::usage` with Go's reporter calls: the body
-//! sent, the upstream body and lines, the TTFT marks, `Publish` on native Execute,
-//! required usage on translated Execute and ExecuteStream (no `EnsurePublished`), and
-//! tokenless failures where Go's `TrackFailure` or apply_patch hooks publish them. Go 6fecc6e has no Vertex delegation to
-//! this executor: `claudeCCHUpstreamVertex` has no caller, so CCH signing stays
-//! Anthropic-only.
+//! Go 6fecc6e has no Vertex delegation to this executor: `claudeCCHUpstreamVertex` has no
+//! caller, so CCH signing stays Anthropic-only.
 
 mod alias;
 mod betas;
@@ -44,10 +40,7 @@ use ck_config::gostr::GoStr;
 use std::sync::Arc;
 
 use crate::credential::{AccountId, Credential, MetadataPatch};
-use crate::exec::{
-    CaptureEvent, CaptureSink, ExecError, ExecRequest, ExecResponse, FailureScope, Operation, ResponseBody,
-    UpstreamRequest,
-};
+use crate::exec::{CaptureEvent, CaptureSink, ExecError, FailureScope, ResponseBody, UpstreamRequest};
 use crate::format::Format;
 use bytes::{Bytes, BytesMut};
 use ck_config::Config;
@@ -58,15 +51,14 @@ use crate::proxy::{GoClients, GoHeaders, Proxy, Route};
 use crate::rawjson;
 use crate::tls::Transport;
 use crate::upstream::{Decoded, decode_upstream};
-use crate::{quota, tokens, translate};
+use crate::{quota, tokens};
 #[cfg(test)]
 pub(crate) use settings::ClaudeKey;
 use settings::Settings;
 
 mod exchange;
-mod legacy;
 pub(crate) use exchange::plain_error;
-use exchange::{Completion, RawResponse, capture_error, collect, fast_request_error, header_value};
+use exchange::{Completion, RawResponse, fast_request_error, header_value};
 #[cfg(test)]
 use exchange::{finish, upstream_error};
 mod ctx;
@@ -83,7 +75,6 @@ use body::{
 
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 pub(crate) use execute::capability as contract_capability;
-/// The message of the executor's own 404 for a thread continuation whose state is gone.
 pub use execute::{ClaudeIngress, DESTINATION};
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Advertised in `CLIProxyAPI/<version>` when a caller-owned request has no User-Agent.
@@ -206,32 +197,9 @@ impl ClaudeExecutor {
     }
 }
 
-impl<'a> Input<'a> {
-    /// Kimi's delegated `ExecRequest`.
-    fn of(req: &'a ExecRequest) -> Self {
-        Self {
-            headers: &req.headers,
-            original_body: &req.original_body,
-            body: &req.body,
-            source_format: req.source_format,
-            client_format: req.source_format,
-            transformed: crate::xlate::pair(req.source_format, Format::Claude).is_some(),
-            model: &req.model,
-            requested_model: &req.requested_model,
-            request_path: &req.request_path,
-            principal: &req.caller.principal,
-            session: req.session.as_deref(),
-            derived_session: req.derived_session.as_deref(),
-            execution_session: req.execution_session.as_deref(),
-            stream: req.stream,
-            compaction: false,
-        }
-    }
-}
-
 impl<'a> Ctx<'a> {
-    /// The payload rules on a finished count_tokens body (868e137), against the client's
-    /// original request translated as the working one ([`translate::count_original`]).
+    /// The payload rules on a finished count_tokens body (868e137), against the body the
+    /// preparation started from.
     fn count_rules(&self, req: &Input<'_>, body: String, original: &[u8]) -> Result<String, ExecError> {
         let edited = crate::payload::apply(
             &self.payload_rules,
@@ -256,7 +224,7 @@ impl<'a> Ctx<'a> {
         body = cloak::strip_prompt_cache_options(body);
         if self.first_party || self.cli_profile {
             // count_tokens takes no metadata or diagnostics. It does take context_management
-            // and counts the edited context, so the contract path keeps the caller's.
+            // and counts the edited context, so a caller-preserving request keeps its own.
             let fields: &[&str] = if self.legacy_body() {
                 &["metadata", "context_management", "diagnostics"]
             } else {
@@ -319,7 +287,7 @@ impl<'a> Ctx<'a> {
         } else {
             String::new()
         };
-        // A confirmed count uses the client's bytes even on the legacy preparation path.
+        // A confirmed count uses the client's bytes.
         let (body, cloak) = if confirmed {
             (utf8(translated).into_owned(), false)
         } else {
@@ -402,8 +370,6 @@ fn supports_native_tool_search(settings: &Settings, credential: &Credential, ups
         .key_for(api_key, attr("base_url"))
         .is_some_and(|k| k.native_tool_search)
 }
-
-impl<'a> Ctx<'a> {}
 
 #[cfg(test)]
 pub(crate) mod go_exec;

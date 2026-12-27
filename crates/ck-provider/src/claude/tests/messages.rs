@@ -1,45 +1,13 @@
 use super::*;
 
-fn request(case: &Value) -> ExecRequest {
-    let body = Bytes::from(case["request_body"].as_str().unwrap().to_owned());
-    let headers: http::HeaderMap = case["request_headers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|h| {
-            (
-                h[0].as_str().unwrap().parse().unwrap(),
-                h[1].as_str().unwrap().parse().unwrap(),
-            )
-        })
-        .collect();
-    let count = case["path"].as_str().unwrap().ends_with("count_tokens");
-    ExecRequest {
-        operation: if count {
-            Operation::CountTokens
-        } else {
-            Operation::Generate
-        },
-        source_format: Format::Claude,
-        response_format: Format::Claude,
+fn request(case: &Value) -> ClientRequest {
+    ClientRequest {
+        count: case["path"].as_str().unwrap().ends_with("count_tokens"),
         requested_model: "claude-sonnet-4-6".into(),
         model: "claude-sonnet-4-6".into(),
-        original_body: body.clone(),
-        stream: rawjson::get(&String::from_utf8_lossy(&body), "stream").bool(),
-        body,
-        alt: None,
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        resolved_model: None,
-        usage: Default::default(),
-        request_path: String::new(),
-        headers,
-        caller: Caller {
-            principal: "fixture-client-key".into(),
-            source: "authorization",
-            provider: String::new(),
-        },
+        headers: recorded_headers(&case["request_headers"]),
+        principal: "fixture-client-key".into(),
+        ..ClientRequest::new(case["request_body"].as_str().unwrap().to_owned())
     }
 }
 
@@ -97,15 +65,9 @@ async fn messages_effort_precedence_respects_credential_and_identity() {
         }));
         req.model = "glm-5.3".into();
         let cfg = Config::parse("").unwrap();
-        let ctx = Ctx::new(
-            &executor,
-            &credential,
-            (&req.model, None, None),
-            &cfg,
-            Default::default(),
-        );
+        let ctx = req.ctx(&executor, &credential, &cfg);
         let prepared = ctx
-            .prepare_messages(&Input::of(&req), &req.body, &req.original_body, false)
+            .prepare_messages(&req.input(), &req.body, &req.body, false)
             .await
             .unwrap();
         let body: Value = serde_json::from_str(&prepared.body).unwrap();
@@ -121,45 +83,13 @@ async fn pipeline_reproduces_go_upstream_captures() {
     let cfg = Config::parse("").unwrap();
     for case in captures["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
-        let req = enrich(request(case));
-        let mut ctx = Ctx::new(
-            &executor,
-            &credential,
-            (
-                req.model.as_str(),
-                req.resolved_model.as_ref(),
-                req.execution_session.as_deref(),
-            ),
-            &cfg,
-            Default::default(),
-        );
+        let req = request(case).enriched();
+        let mut ctx = req.ctx(&executor, &credential, &cfg);
         ctx.today = "2026-10-02".into();
-        let translated =
-            translate::request(&req, ctx.codex, &ctx.base_model, ctx.is_compat, ctx.tool_search()).unwrap();
-        let prepared = if req.operation == Operation::CountTokens {
-            let baseline = translate::count_original(
-                &req,
-                &translated,
-                ctx.codex,
-                &ctx.base_model,
-                ctx.is_compat,
-                ctx.tool_search(),
-            )
-            .unwrap();
-            ctx.prepare_count(&Input::of(&req), &translated, &baseline)
-                .await
-                .unwrap()
+        let prepared = if req.count {
+            ctx.prepare_count(&req.input(), &req.body, &req.body).await.unwrap()
         } else {
-            let original = translate::original(
-                &req,
-                &translated,
-                ctx.codex,
-                &ctx.base_model,
-                ctx.is_compat,
-                ctx.tool_search(),
-            )
-            .unwrap();
-            ctx.prepare_messages(&Input::of(&req), &translated, &original, req.stream)
+            ctx.prepare_messages(&req.input(), &req.body, &req.body, req.stream)
                 .await
                 .unwrap()
         };
@@ -209,34 +139,15 @@ async fn custom_origin_count_is_refused_without_sending_credentials() {
     )
     .unwrap();
     credential.attributes.insert("base_url".into(), base);
-    let body = Bytes::from_static(br#"{"model":"claude","messages":[{"role":"user","content":"Hello."}]}"#);
-    let req = ExecRequest {
-        operation: Operation::CountTokens,
-        source_format: Format::Claude,
-        response_format: Format::Claude,
-        requested_model: "claude".into(),
-        model: "claude".into(),
-        original_body: body.clone(),
-        body,
-        stream: false,
-        alt: None,
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        resolved_model: None,
-        usage: Default::default(),
-        request_path: String::new(),
-        headers: Default::default(),
-        caller: Caller {
-            principal: "fake-client".into(),
-            source: "x-api-key",
-            provider: String::new(),
-        },
+    let req = ClientRequest {
+        count: true,
+        ..ClientRequest::new(r#"{"model":"claude","messages":[{"role":"user","content":"Hello."}]}"#)
     };
     // No local tokenizer: the destination without a token-counting endpoint refuses.
+    let cfg = Config::parse("").unwrap();
     let error = tokio::time::timeout(
         Duration::from_secs(2),
-        executor.execute(&credential, req, &Config::parse("").unwrap()),
+        answer(&executor, &credential, &cfg, &req, Delegation::default()),
     )
     .await
     .unwrap()
@@ -281,7 +192,7 @@ async fn api_key_cloak_keeps_the_caller_prompt_in_place_across_turns() {
         let body = format!(
             r#"{{"model":"claude-opus-5-5","max_tokens":64,"system":"You are a coding agent.","messages":[{messages}]}}"#
         );
-        drain(&executor, &credential, &cfg, client_request(body, Default::default())).await;
+        drain(&executor, &credential, &cfg, client_request(body)).await;
     }
     let sent = sent.lock().unwrap();
     let [one, two, three] = &sent[..] else {
@@ -309,8 +220,8 @@ async fn api_key_cloak_keeps_the_caller_prompt_in_place_across_turns() {
     );
 }
 
-/// The old route, which force-mapped aliases still take, invents no `max_tokens` (owner ruling):
-/// only the `model-catalog` default or a registered limit fills a missing one.
+/// The preparation invents no `max_tokens`: only the `model-catalog` default or a registered
+/// limit fills a missing one.
 #[test]
 fn a_missing_max_tokens_takes_only_a_configured_limit() {
     let without = r#"{"model":"m","messages":[]}"#;

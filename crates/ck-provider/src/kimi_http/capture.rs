@@ -118,28 +118,6 @@ pub(crate) fn capture_error(capture: &crate::exec::CaptureSink, error: &ExecErro
     }
 }
 
-/// Go's per-line `AppendAPIResponseChunk(line)` in a scanner loop, and the scan error
-/// it records after the loop.
-// ponytail: the scan error is recorded when the line reader reports it; Go skips the
-// record when an apply_patch end check already failed the stream (both failures in one
-// stream).
-pub(crate) fn capture_lines(
-    lines: crate::exec::ExecStream,
-    capture: &crate::exec::CaptureSink,
-) -> crate::exec::ExecStream {
-    use futures_util::StreamExt;
-    if !capture.enabled() {
-        return lines;
-    }
-    let capture = capture.clone();
-    lines
-        .inspect(move |item| match item {
-            Ok(line) => crate::proxy::capture_line(&capture, line),
-            Err(error) => capture_error(&capture, error),
-        })
-        .boxed()
-}
-
 /// A control-plane failure that must not echo upstream bodies (they may contain tokens).
 pub(crate) fn auth_error(status: u16, message: impl Into<String>) -> ExecError {
     ExecError::local(status, FailureScope::Credential, message)
@@ -148,17 +126,6 @@ pub(crate) fn auth_error(status: u16, message: impl Into<String>) -> ExecError {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Each scanned line reaches the request log with the newline the scanner removed,
-    /// so the log keeps the lines apart.
-    #[tokio::test]
-    async fn captured_lines_keep_their_newline() {
-        use futures_util::StreamExt;
-        let log = std::sync::Arc::new(crate::kimi_fixture::CaptureLog::default());
-        let lines = futures_util::stream::iter(["event: a", "data: {}", ""].map(|l| Ok(bytes::Bytes::from(l)))).boxed();
-        let _: Vec<_> = capture_lines(lines, &log.sink()).collect().await;
-        assert_eq!(log.chunks(), [&b"event: a\n"[..], b"data: {}\n", b"\n"]);
-    }
 
     #[test]
     fn response_headers_take_go_response_header_shape() {

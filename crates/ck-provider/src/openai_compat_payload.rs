@@ -425,52 +425,6 @@ pub(crate) fn retry_after(status: u16, headers: &HeaderMap, body: &[u8], now: Sy
     .then_some(Duration::from_secs(60))
 }
 
-/// `openAICompatErrorEvent`.
-pub(crate) fn error_event(name: &str) -> bool {
-    ["error", "response.error", "response.failed"]
-        .iter()
-        .any(|e| name.go_eq_fold(e))
-}
-
-/// `openAICompatStreamDataError`: the status to report when a data frame is an error.
-pub(crate) fn stream_data_error(payload: &[u8], event: &str) -> Option<u16> {
-    if payload.is_empty() || !crate::json::std_valid(payload) {
-        return None;
-    }
-    // gjson finds no object keys in an array or scalar; skip parsing hostile nesting.
-    if payload[0] != b'{' {
-        return error_event(event).then_some(502);
-    }
-    let kind = gj::get(payload, "type").str().into_owned();
-    let has_error = ["error", "response.error"].iter().any(|p| {
-        let node = gj::get(payload, p);
-        node.exists() && node.raw() != b"null"
-    });
-    let top_level = gj::get(payload, "code").exists() && gj::get(payload, "message").exists();
-    if !has_error && !error_event(&kind) && !error_event(event) && !top_level {
-        return None;
-    }
-    let mut status = 0;
-    for path in [
-        "status",
-        "status_code",
-        "error.status",
-        "error.status_code",
-        "response.error.status",
-        "response.error.status_code",
-    ] {
-        status = gj::get(payload, path).int();
-        if (400..=599).contains(&status) {
-            break;
-        }
-    }
-    Some(if (400..=599).contains(&status) {
-        status as u16
-    } else {
-        502
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

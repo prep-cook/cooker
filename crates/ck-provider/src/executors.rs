@@ -22,7 +22,7 @@
 use crate::*;
 
 use crate::credential::{AccountId, Credential, MetadataPatch};
-use crate::exec::{ExecError, ExecRequest, ExecResponse, FailureScope};
+use crate::exec::{ExecError, FailureScope};
 use ck_config::Config;
 use ck_quota::upstream::Windows;
 
@@ -116,10 +116,9 @@ pub struct DeviceExecutors {
     pub devin: devin::DevinExecutor,
 }
 
-/// The execution contract's selector. Each provider unit
-/// adds its arm to all four methods, calling `pipeline` with its `Execute` implementation,
-/// and deletes its arm from the old methods below. A provider without an arm here is not
-/// converted: `destination` answers `None`, and the server takes the old path before fencing.
+/// The execution contract's selector. Each provider has an arm in `destination`, `refence` and
+/// `start`, calling `pipeline` with its `Execute` implementation; `destination` answers `None`
+/// for a provider that has none.
 impl Executors {
     pub fn destination(&self, attempt: &types::Attempt<'_>) -> Option<&'static str> {
         match attempt.credential.provider.as_str() {
@@ -269,29 +268,6 @@ impl Executors {
                 Ok((started, cancel.map(TurnCancel::Xai)))
             }
             _ => Ok((self.start(attempt, request, upload, response, readers).await?, None)),
-        }
-    }
-
-    pub async fn execute(
-        &self,
-        credential: &Credential,
-        req: ExecRequest,
-        cfg: &Config,
-    ) -> Result<ExecResponse, ExecError> {
-        match credential.provider.as_str() {
-            // The old route.
-            "claude" => self.claude.execute(credential, req, cfg).await,
-            "codex" => self.codex.execute(credential, req, cfg).await,
-            p if kimi::PROVIDERS.contains(&p) => self.devices.kimi.execute(&self.claude, credential, req, cfg).await,
-            meta::PROVIDER => self.devices.meta.execute(credential, req, cfg).await,
-            devin::PROVIDER => self.devices.devin.execute(credential, req, cfg).await,
-            p if openai_compat::handles(p) => self.openai.compat.execute(credential, req, cfg).await,
-            p if gemini::handles(p) => self.google.gemini.execute(credential, req, cfg).await,
-            p if vertex::handles(p) => self.google.vertex.execute(credential, req, cfg).await,
-            p if aistudio::handles(p) => self.google.aistudio.execute(credential, req, cfg).await,
-            antigravity::PROVIDER => self.google.antigravity.execute(credential, req, cfg).await,
-            xai::PROVIDER => self.openai.xai.execute(credential, req, cfg, false).await,
-            other => Err(no_executor(other)),
         }
     }
 

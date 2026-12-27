@@ -7,7 +7,7 @@ use ck_config::gostr::GoStr;
 use std::time::Duration;
 
 use crate::credential::Credential;
-use crate::exec::{ExecError, ExecRequest, FailureScope};
+use crate::exec::ExecError;
 use crate::format::Format;
 use crate::rawjson::{self, Kind};
 use ck_config::Config;
@@ -323,108 +323,17 @@ pub(crate) fn is_lite(body: &str, headers: &HeaderMap) -> bool {
     v.kind() == Kind::True || (v.kind() == Kind::String && v.str().trim().eq_ignore_ascii_case("true"))
 }
 
-/// `helps.IsNativeCodexRequest`: Codex/Responses formats on both sides plus the lite marker.
-pub(crate) fn is_native(req: &ExecRequest) -> bool {
-    Inbound::of(req).native()
-}
-
 pub(crate) use crate::codex_shape::Inbound;
-
-/// `translateCodexRequestPairWithUpdateIntent` + `helps.ApplyRequestThinking`: the
-/// registered pair (Go's model-rewrite fallback for same-format bodies), then the
-/// thinking pipeline for `codex` (`openai-response` for compact). Also returns the
-/// translated original request, which payload default rules consult.
-fn translate_request(req: &ExecRequest, call: Call, is_compat: bool) -> Result<(String, Vec<u8>), ExecError> {
-    let target = call.target();
-    let registered = crate::xlate::pair(req.source_format, target).is_some();
-    if !registered && !matches!(req.source_format, Format::Codex | Format::OpenAIResponse) {
-        // ponytail: Go forwards an untranslatable body as-is; refusing locally is clearer.
-        return Err(ExecError::local(
-            501,
-            FailureScope::Request,
-            format!(
-                "{} -> {} request translation is not registered",
-                req.source_format.as_str(),
-                target.as_str()
-            ),
-        ));
-    }
-    let model = base_model(&req.model);
-    let ctx = crate::xlate::RequestCtx {
-        model: &model,
-        stream: matches!(call, Call::Stream | Call::Websocket),
-        tool_search: false,
-    };
-    // `translateCodexRequestPairWithUpdateIntent`: an is-compat model's Claude requests
-    // use the compat translator, with no client headers or config (Go passes nil).
-    let no_headers = HeaderMap::new();
-    let compat = crate::codex_client::Client {
-        headers: &no_headers,
-        settings: Default::default(),
-        target_executor: "",
-        is_compat: true,
-    };
-    let translate = |raw: &[u8]| -> Result<Vec<u8>, ExecError> {
-        let mut body = if is_compat && req.source_format == Format::Claude && target == Format::Codex {
-            crate::codex_client::translate_request(req.source_format, target, &ctx, raw, &compat)
-        } else {
-            crate::xlate::translate_request(req.source_format, target, &ctx, raw)
-        }
-        .map_err(|e| ExecError::local(400, FailureScope::Request, e.to_string()))?;
-        // The shared legacy Chat translator also serves non-Codex provider policies.
-        if req.source_format == Format::OpenAI
-            && target == Format::Codex
-            && crate::json::get(raw, "parallel_tool_calls").kind == crate::json::Kind::False
-        {
-            crate::json::set_bool(&mut body, "parallel_tool_calls", false);
-        }
-        Ok(body)
-    };
-    // Go translates the original first, and equal payloads once.
-    let (original, body) = if req.original_body.is_empty() || req.original_body == req.body {
-        let body = translate(&req.body)?;
-        (body.clone(), body)
-    } else {
-        (translate(&req.original_body)?, translate(&req.body)?)
-    };
-    let caps = req
-        .resolved_model
-        .as_ref()
-        .map(|r| crate::thinking::ModelCaps::from(&r.info));
-    let thought = crate::thinking::apply_request_thinking(
-        &crate::thinking::RequestThinking {
-            payload: Some(&req.body[..]),
-            original: Some(&req.original_body[..]),
-            model: &req.model,
-            from: req.source_format.as_str(),
-            to: target.as_str(),
-            provider: "codex",
-            resolved: caps.as_ref().map(Some),
-            has_request_transformer: registered,
-            updates_changed: false,
-        },
-        body.to_vec(),
-    )
-    .map_err(|e| ExecError::local(e.status(), FailureScope::Request, e.message))?;
-    let body = String::from_utf8(thought)
-        .map_err(|_| ExecError::local(400, FailureScope::Request, "request body is not valid UTF-8 JSON"))?;
-    Ok((body, original))
-}
 
 /// Go's Codex payload finalizer: the payload rules on the finished body, after the
 /// prompt cache key, the input id sanitizing and the SIWC WebSocket rules (868e137).
 pub(crate) struct Finalizer {
     pub(crate) call: Call,
-    /// The baseline `default` rules check: the translated original request, or its
-    /// `Rules::baseline`.
+    /// The baseline `default` rules check: the upload's `Rules::baseline`.
     pub(crate) original: Vec<u8>,
 }
 
 impl Finalizer {
-    pub(crate) fn apply(&self, req: &ExecRequest, settings: &Settings, body: String) -> Result<String, ExecError> {
-        self.finish(&Inbound::of(req), settings, body)
-    }
-
     pub(crate) fn finish(&self, inbound: &Inbound<'_>, settings: &Settings, body: String) -> Result<String, ExecError> {
         apply_payload(inbound, settings, self.call, body, &self.original)
     }
@@ -474,7 +383,9 @@ fn apply_payload(
     Ok(String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
-/// A request body after the Codex rules ([`shape`]).
+/// A request body after the Codex rules (`codex_shape::shape_body`).
+// ponytail: each rule that rebuilds a changed `input` array still makes body-sized copies.
+// Walking the body once and writing the edits into one output buffer is the way there.
 pub(crate) struct Shaped {
     pub body: String,
     /// The multi-agent v2 optimization renamed the `collaboration` namespace, so upstream
@@ -482,19 +393,6 @@ pub(crate) struct Shaped {
     pub optimized: bool,
     /// The payload rules, which callers run last.
     pub finalize: Finalizer,
-}
-
-/// Applies the Codex body rules for `call` to the old path's translated request.
-// ponytail: the Claude-source reasoning replay cache is not applied here yet.
-// ponytail: translation, and each rule that rebuilds a changed `input` array, still make
-// body-sized copies (alloc.codex.* in bench/budgets.txt, target 3x the body). Walking the
-// body once and writing the edits into one output buffer is the way there.
-pub(crate) fn shape(req: &ExecRequest, view: &View<'_>, settings: &Settings, call: Call) -> Result<Shaped, ExecError> {
-    let inbound = Inbound::of(req);
-    let (body, original) = translate_request(req, call, settings.is_compat(&inbound))?;
-    Ok(crate::codex_shape::shape_body(
-        &inbound, view, settings, call, body, original,
-    ))
 }
 
 /// `uuid.NewString()`: a random v4 UUID.
@@ -514,16 +412,4 @@ pub(crate) fn provider_session_uuid(kind: &str, id: &str) -> Option<String> {
         )
         .to_string()
     })
-}
-
-/// `cacheHelper` / `applyCodexPromptCacheHeadersWithContext`: the prompt cache key from
-/// the client body (Claude Code agent, Responses or Chat) or the session identity,
-/// written into the body.
-pub(crate) fn prompt_cache(
-    req: &ExecRequest,
-    body: String,
-    ws_session: Option<&str>,
-    websocket: bool,
-) -> (String, Option<String>) {
-    crate::codex_shape::prompt_cache_for(&Inbound::of(req), body, ws_session, websocket)
 }

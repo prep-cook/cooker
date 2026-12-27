@@ -169,7 +169,7 @@ fn protocol(source: &str) -> &'static str {
     }
 }
 
-/// One fixture on the contract arm: the upstream requests it sent and its outcome.
+/// One fixture: the upstream requests it sent and its outcome.
 pub(super) async fn run_fixture(fx: &Value) -> (Vec<Captured>, Outcome) {
     let upstream = StreamUpstream::start(replies(fx)).await;
     let cred = credential(fx, &upstream.url());
@@ -194,7 +194,7 @@ pub(super) async fn run_fixture(fx: &Value) -> (Vec<Captured>, Outcome) {
             h[1].as_str().unwrap().parse().unwrap(),
         );
     }
-    // The old test's `bind_session`: the session the server derives from the client.
+    // The session the server derives from the client.
     let session = ck_provider::session::extract_session_id(&headers, body, &Default::default());
     exchange.session = (!session.is_empty()).then(|| ck_provider::session::bound_session_identity(&session));
     exchange.headers = headers;
@@ -287,11 +287,11 @@ fn go_error(fx: &Value) -> Option<(u16, String)> {
     Some((status, body))
 }
 
-/// The Devin fixtures whose expectation the contract arm changes, with the reason.
+/// The Devin fixtures answered differently here, with the reason.
 const CHANGED: &[(&str, &str)] = &[(
     "count-tokens",
-    "the old arm answered a local length estimate; the owner removed the local count, so a \
-     destination without a counting endpoint refuses (`local_count_refused`)",
+    "Go answered a local length estimate; there is no local count here, so a destination \
+     without a counting endpoint refuses (`local_count_refused`)",
 )];
 
 pub(super) async fn check_fixture(name: &str) {
@@ -366,7 +366,7 @@ fn assert_client_meaning(name: &str, fx: &Value, outcome: &Outcome) {
                 json!([{"modality":"TEXT", "tokenCount":usage["promptTokenCount"]}])
             );
             if name == "gemini-stream" {
-                // The legacy translator emitted duplicate empty calls; the Connect frame
+                // Go's translator emitted duplicate empty calls; the Connect frame
                 // actually reports the single argument JSON below (as for all other clients).
                 let old = json!({"id":"call_1","name":"get_weather","arguments":{}});
                 assert_eq!(want["tools"], json!([old, old]));

@@ -411,13 +411,6 @@ pub(crate) fn wrap_input(input: &[u8]) -> Vec<u8> {
     out
 }
 
-/// applypatch.EscapeInputFragment: the JSON string encoding without its quotes.
-pub(crate) fn escape_input_fragment(fragment: &[u8]) -> Vec<u8> {
-    let mut out = vec![];
-    gj::marshal_str(&mut out, fragment, true);
-    out[1..out.len() - 1].to_vec()
-}
-
 #[cfg(test)]
 mod tests {
     //! Cases from Go's translator/common/apply_patch_input_test.go.
@@ -563,6 +556,5 @@ mod tests {
         assert_eq!(unwrap_input(br#"{"input":"x","input":"y"}"#), None);
         assert_eq!(unwrap_input(br#"{"input":5}"#), None);
         assert_eq!(wrap_input(b"<a>&"), br#"{"input":"\u003ca\u003e\u0026"}"#.to_vec());
-        assert_eq!(escape_input_fragment(b"q\"\n"), b"q\\\"\\n".to_vec());
     }
 }

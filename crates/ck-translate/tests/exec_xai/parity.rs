@@ -75,7 +75,7 @@ const LEFT_OUT: &[(&str, &str)] = &[
     ("shapes_responses_request", "codec refusal"),
     ("custom_tool_history_normalized", "codec refusal"),
     ("replay_responses_turn2_tool_output", "codec refusal"),
-    // The contract path replaces Go's synthesized compaction with the upstream generation response.
+    // The upstream's generation response is relayed where Go synthesized a compaction.
     ("compaction_trigger_stream", "remote compaction"),
     // A text delta for an item never announced: the ingress refuses it as invalid upstream
     // data (502) before the body ends; `eof_before_completion_fails_like_go` covers the 408.
@@ -85,7 +85,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
     ("usage_done_ignored_execute", "Go buffered-path quirk"),
     // A folded namespace holding the patch tool, recorded with minimal events (no response
     // id or status, call items without arguments): the ingress refuses the stream (502).
-    // Not isolated further; the bridge-handled dispatcher path is left as the old path has it.
     ("apply_patch_folded_namespace_execute", "minimal events refused"),
     ("apply_patch_folded_namespace_stream", "minimal events refused"),
 ];
@@ -222,7 +221,7 @@ fn response_difference(name: &str, s: &Value, outcome: &Result<Value, ExecError>
     }
 }
 
-/// Whether the new route runs the scenario: a Responses client's generation over HTTP.
+/// Whether the executor runs the scenario: a Responses client's generation over HTTP.
 fn compared(s: &Value) -> bool {
     let name = s["name"].as_str().unwrap();
     let generation = matches!(s["op"].as_str(), Some("execute" | "stream"));
@@ -300,64 +299,6 @@ async fn compaction_trigger_uses_the_contract_path() {
         "the client sees the pinned local response id"
     );
     assert_eq!(delivered["output"][0]["content"][0]["text"], "hello");
-    let captured = upstream.captured();
-    assert_eq!(captured.len(), 1);
-    assert_eq!(captured[0].path, "/v1/responses");
-    assert_eq!(
-        json_body(&captured[0])["input"][0],
-        json!({"type":"compaction_trigger","threshold":123})
-    );
-}
-
-#[tokio::test]
-async fn compaction_trigger_uses_the_upstream_response_on_the_old_path() {
-    use futures_util::StreamExt;
-
-    let payload = r#"{"model":"grok-4.3","input":[{"type":"compaction_trigger","threshold":123}],"stream":true}"#;
-    let executors = executors();
-    let cfg = Config::default();
-
-    let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
-    let credential = credential(&format!("{}/v1", upstream.url()));
-    let model = MODEL.to_owned();
-    let request = ck_provider::exec::ExecRequest {
-        operation: ck_provider::exec::Operation::Generate,
-        source_format: ck_provider::format::Format::OpenAIResponse,
-        response_format: ck_provider::format::Format::OpenAIResponse,
-        requested_model: model.clone(),
-        model,
-        original_body: bytes::Bytes::new(),
-        body: bytes::Bytes::from(payload.to_owned()),
-        stream: true,
-        alt: None,
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        resolved_model: None,
-        usage: Default::default(),
-        request_path: "/v1/responses".into(),
-        headers: http::HeaderMap::new(),
-        caller: ck_provider::exec::Caller {
-            principal: String::new(),
-            source: "authorization",
-            provider: String::new(),
-        },
-    };
-    let response = executors
-        .execute(&credential, request, &cfg)
-        .await
-        .expect("the old arm answers");
-    let ck_provider::exec::ResponseBody::Stream(mut stream) = response.body else {
-        panic!("the old arm answers a stream");
-    };
-    let mut chunks = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        chunks.push(Value::String(String::from_utf8(chunk.unwrap().to_vec()).unwrap()));
-    }
-    let received = chunks.iter().map(|v| v.as_str().unwrap()).collect::<String>();
-    assert!(received.contains("hello"), "{received}");
-    assert!(received.contains("resp_1"), "{received}");
-    assert!(!received.contains("keepalive"), "{received}");
     let captured = upstream.captured();
     assert_eq!(captured.len(), 1);
     assert_eq!(captured[0].path, "/v1/responses");

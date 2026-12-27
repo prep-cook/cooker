@@ -1,4 +1,4 @@
-//! Replays `tests/fixtures/go_helpers.json` against the Rust ports of Go's translator
+//! Replays `src/tests/fixtures/go_helpers.json` against the Rust ports of Go's translator
 //! helpers. Each record is a call one of Go's own tests made to a helper, with the
 //! arguments and results Go saw (recorded by `tests/reference/harvest` in value mode; see
 //! tests/reference/README.md). Arguments arrive tagged: `s` string, `sb`/`b` base64 bytes
@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use crate::json as gj;
+use crate::xlate::antigravity_support::{gemini_gemini, gemini_responses};
 use base64::Engine;
 use serde_json::Value;
 
@@ -71,10 +72,8 @@ fn failed(v: &Value) -> bool {
 fn replay(fun: &str, a: &[Value], r: &[Value]) -> Option<(Vec<u8>, Vec<u8>)> {
     replay_apply_patch(fun, a, r)
         .or_else(|| replay_common(fun, a, r))
-        .or_else(|| replay_tool_names(fun, a, r))
         .or_else(|| replay_gemini_turns(fun, a, r))
         .or_else(|| replay_antigravity(fun, a, r))
-        .or_else(|| replay_tool_schemas(fun, a, r))
 }
 
 /// `apply_patch`.
@@ -92,36 +91,18 @@ fn replay_apply_patch(fun: &str, a: &[Value], r: &[Value]) -> Option<(Vec<u8>, V
             crate::xlate::apply_patch::unwrap_input(&arg(0)).map_or(ERR.to_vec(), String::into_bytes),
             if failed(&r[1]) { ERR.to_vec() } else { want() },
         ),
-        "EscapeInputFragment" => (crate::xlate::apply_patch::escape_input_fragment(&arg(0)), want()),
         "Parameters" => (crate::xlate::apply_patch::PARAMETERS.as_bytes().to_vec(), want()),
         _ => return None,
     })
 }
 
-/// `common` and the Claude tool arguments.
+/// `common`.
 fn replay_common(fun: &str, a: &[Value], r: &[Value]) -> Option<(Vec<u8>, Vec<u8>)> {
     let arg = |i: usize| bytes(&a[i]);
     let want = || bytes(&r[0]);
     Some(match fun {
-        "DeriveClaudeUserID" => (crate::xlate::common::derive_claude_user_id(&arg(0)), want()),
-        "AttachCacheControl" => (
-            crate::xlate::common::attach_cache_control(arg(0), &gj::parse(&arg(1))),
-            want(),
-        ),
-        "AttachMessageCacheControl" => (
-            crate::xlate::common::attach_message_cache_control(arg(0), &gj::parse(&arg(1))),
-            want(),
-        ),
-        "AttachToolMessageCacheControl" => (
-            crate::xlate::common::attach_tool_message_cache_control(arg(0), &gj::parse(&arg(1))),
-            want(),
-        ),
         "SystemReminderText" => (crate::xlate::common::system_reminder_text(&arg(0)), want()),
         "RequestModelName" => (crate::xlate::common::request_model_name(&arg(0), &arg(1)), want()),
-        "BuildClaudeStructuredOutputInstruction" => (
-            crate::xlate::common::claude_structured_output_instruction(&gj::parse(&arg(0))),
-            want(),
-        ),
         "NormalizeOpenAIFileData" => {
             let pair = |mime: Vec<u8>, data: Vec<u8>| [mime, b"\n".to_vec(), data].concat();
             let got = crate::xlate::common::normalize_openai_file_data(&arg(0), &arg(1), &arg(2))
@@ -136,73 +117,13 @@ fn replay_common(fun: &str, a: &[Value], r: &[Value]) -> Option<(Vec<u8>, Vec<u8
                 },
             )
         }
-        "NormalizeClaudeToolInputSchema" => {
-            let schema = arg(0);
-            let nil = a[0]["nil"].as_bool().unwrap_or(false);
-            (
-                crate::xlate::common::normalize_claude_tool_input_schema((!nil).then_some(&schema[..])),
-                want(),
-            )
-        }
         "HasUnsupportedUnicodePropertyEscape" => (
-            bool_out(crate::xlate::common::has_unsupported_unicode_property_escape(&arg(0))),
+            bool_out(crate::schema::has_unsupported_unicode_property_escape(&arg(0))),
             flag(&r[0]),
-        ),
-        "CleanClaudeToolArgumentsWithTranslated" => (
-            crate::xlate::claude_tool_args::clean_claude_tool_arguments_with_translated(
-                &arg(0),
-                &arg(1),
-                &arg(2),
-                &arg(3),
-            ),
-            want(),
         ),
         "IsClaudeCodeAttributionSystemText" => (
             bool_out(crate::xlate::common::is_claude_code_attribution_text(&arg(0))),
             flag(&r[0]),
-        ),
-        "AlignOpenAIToolCallMessages" => (
-            list_out(&crate::xlate::common::align_openai_tool_call_messages_with(
-                list(&a[0]),
-                &list(&a[1]),
-            )),
-            list_out(&list(&r[0])),
-        ),
-        _ => return None,
-    })
-}
-
-/// Interactions tool names and descriptions.
-fn replay_tool_names(fun: &str, a: &[Value], r: &[Value]) -> Option<(Vec<u8>, Vec<u8>)> {
-    let arg = |i: usize| bytes(&a[i]);
-    let want = || bytes(&r[0]);
-    Some(match fun {
-        "AntigravityToolNameToUpstream" => (
-            crate::xlate::openai_interactions::antigravity_name_to_upstream(&arg(0)),
-            want(),
-        ),
-        "AntigravityUpstreamToolNameToClient" => (
-            crate::xlate::openai_interactions::antigravity_name_to_client(&arg(0)),
-            want(),
-        ),
-        "ObfuscateExecCommandDescription" => (
-            crate::xlate::responses_interactions::obfuscate_exec_command_description(&arg(0)),
-            want(),
-        ),
-        "ObfuscateWriteStdinDescription" => (
-            crate::xlate::responses_interactions::obfuscate_write_stdin_description(&arg(0)),
-            want(),
-        ),
-        "IsDevinCodexAppAutomationUpdate" => (
-            bool_out(crate::xlate::responses_interactions::is_devin_automation_update(
-                &arg(0),
-                &arg(1),
-            )),
-            flag(&r[0]),
-        ),
-        "SanitizeDevinToolDescription" => (
-            crate::xlate::responses_interactions::sanitize_devin_description(&arg(0), arg(1)),
-            want(),
         ),
         _ => return None,
     })
@@ -214,7 +135,7 @@ fn replay_gemini_turns(fun: &str, a: &[Value], r: &[Value]) -> Option<(Vec<u8>, 
     let want = || bytes(&r[0]);
     Some(match fun {
         "ContainsJSONRef" => (
-            bool_out(crate::xlate::gemini_gemini::contains_json_ref(&gj::parse(&arg(0)))),
+            bool_out(gemini_gemini::contains_json_ref(&gj::parse(&arg(0)))),
             flag(&r[0]),
         ),
         "GeminiClaudeToolUseID" => (
@@ -222,21 +143,19 @@ fn replay_gemini_turns(fun: &str, a: &[Value], r: &[Value]) -> Option<(Vec<u8>, 
             want(),
         ),
         "MergeAdjacentGeminiContents" => (
-            list_out(&crate::xlate::gemini_gemini::merge_adjacent_contents(list(&a[0]))),
+            list_out(&gemini_gemini::merge_adjacent_contents(list(&a[0]))),
             list_out(&list(&r[0])),
         ),
         "ContentHasGeminiFunctionResponse" => (
-            bool_out(crate::xlate::gemini_gemini::has_function_response(&arg(0))),
+            bool_out(crate::gemini_payload::has_function_response(&arg(0))),
             flag(&r[0]),
         ),
         "ReorderGeminiUserParts" => (
-            list_out(&crate::xlate::gemini_gemini::reorder_user_parts(list(&a[0]))),
+            list_out(&gemini_gemini::reorder_user_parts(list(&a[0]))),
             list_out(&list(&r[0])),
         ),
         "MergeAdjacentGeminiUserContents" => (
-            list_out(&crate::xlate::gemini_responses::merge_adjacent_user_contents(list(
-                &a[0],
-            ))),
+            list_out(&gemini_responses::merge_adjacent_user_contents(list(&a[0]))),
             list_out(&list(&r[0])),
         ),
         "SplitGeminiFunctionResponseTurns" => (
@@ -250,7 +169,7 @@ fn replay_gemini_turns(fun: &str, a: &[Value], r: &[Value]) -> Option<(Vec<u8>, 
             let value = arg(2);
             (
                 edit(arg(0), |part| {
-                    crate::xlate::gemini_gemini::set_function_response_result(part, &path, &gj::parse(&value))
+                    gemini_gemini::set_function_response_result(part, &path, &gj::parse(&value))
                 }),
                 want(),
             )
@@ -293,25 +212,6 @@ fn replay_antigravity(fun: &str, a: &[Value], r: &[Value]) -> Option<(Vec<u8>, V
             want(),
         ),
         "restoreUsageMetadata" => (crate::xlate::antigravity_gemini::restore_usage(arg(0)), want()),
-        _ => return None,
-    })
-}
-
-/// Tool schemas of the Claude and Codex pairs.
-fn replay_tool_schemas(fun: &str, a: &[Value], r: &[Value]) -> Option<(Vec<u8>, Vec<u8>)> {
-    let arg = |i: usize| bytes(&a[i]);
-    let want = || bytes(&r[0]);
-    Some(match fun {
-        "normalizeClaudeToolSchema" => (
-            crate::xlate::claude_gemini::normalize_schema(&gj::parse(&arg(0))),
-            want(),
-        ),
-        "lowercaseClaudeToolSchemaTypes" => (crate::xlate::claude_gemini::lowercase_types(arg(0)), want()),
-        "cleanGeminiCodexToolParameters" => (
-            crate::xlate::codex_gemini::clean_parameters(&gj::parse(&arg(0))),
-            want(),
-        ),
-        "normalizeToolParameters" => (crate::xlate::codex_claude::normalize_tool_parameters(&arg(0)), want()),
         _ => return None,
     })
 }

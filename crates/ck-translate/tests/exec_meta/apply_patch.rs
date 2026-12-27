@@ -37,7 +37,7 @@ fn responses_and_chat_apply_patch_pass_the_fence() {
     );
 }
 
-/// The `apply_patch` fence reads only the carriers the old bridge rewrites: the object a
+/// The `apply_patch` fence reads only the carriers the bridge rewrites: the object a
 /// custom patch tool is made of, held as data anywhere else, routes nowhere.
 #[test]
 fn apply_patch_is_found_only_where_it_is_declared_chosen_or_called() {
@@ -75,8 +75,7 @@ fn apply_patch_is_found_only_where_it_is_declared_chosen_or_called() {
     }
 }
 
-/// Every carrier of the custom tool needs the bridge: a Responses client's request passes the
-/// fence for it, a Chat client's keeps the old route.
+/// Every carrier of the custom tool needs the bridge, and passes the fence for it.
 #[test]
 fn apply_patch_carriers_require_the_bridge() {
     let patch = r#"{"type":"custom","name":"apply_patch"}"#;
@@ -132,25 +131,31 @@ fn apply_patch_carriers_require_the_bridge() {
     }
 }
 
-/// The output items of a Responses answer, buffered or streamed.
-fn answered(text: &[u8]) -> Vec<Value> {
-    let completed = match serde_json::from_slice::<Value>(text) {
-        Ok(response) => response,
-        Err(_) => (text.split(|b| *b == b'\n'))
-            .filter_map(|line| line.strip_prefix(b"data: "))
-            .filter_map(|data| serde_json::from_slice::<Value>(data).ok())
-            .find(|event| event["type"] == "response.completed")
-            .map(|event| event["response"].clone())
-            .unwrap_or_else(|| panic!("no completion: {}", String::from_utf8_lossy(text))),
-    };
-    completed["output"].as_array().cloned().unwrap_or_default()
+/// Asserts `tool` is the JSON function the bridge declares for the custom `apply_patch`.
+fn assert_bridged(tool: &Value, case: &str) {
+    assert_eq!(tool["type"], "function", "{case}: {tool}");
+    assert_eq!(tool["name"], "apply_patch", "{case}: {tool}");
+    let description = tool["description"].as_str().unwrap();
+    assert!(
+        description.contains("whose input field contains the complete patch text"),
+        "{case}: {description}"
+    );
+    assert_eq!(
+        tool["parameters"],
+        serde_json::json!({
+            "type": "object",
+            "properties": {"input": {"type": "string", "description": "The complete apply_patch patch text."}},
+            "required": ["input"],
+            "additionalProperties": false
+        }),
+        "{case}"
+    );
 }
 
-/// A Responses client's custom `apply_patch` reaches Meta as the old path sent it, the JSON
-/// function Meta takes, and the answer comes back with the old path's items, the call as the
-/// custom tool: declared at the top level or in a namespace, in a continuation that replays an
-/// earlier call (as a `previous_response_id` turn is expanded), and with the call's name only
-/// in its later events.
+/// A Responses client's custom `apply_patch` reaches Meta as the JSON function Meta takes, and
+/// the answer comes back with the call as the custom tool: declared at the top level or in a
+/// namespace, in a continuation that replays an earlier call (as a `previous_response_id` turn
+/// is expanded), and with the call's name only in its later events.
 #[tokio::test]
 async fn apply_patch_goes_out_as_a_function_and_comes_back_as_the_custom_tool() {
     let custom = r#"{"type":"custom","name":"apply_patch","description":"Patch","format":{"type":"grammar","syntax":"lark","definition":"start: x"}}"#;
@@ -181,7 +186,7 @@ async fn apply_patch_goes_out_as_a_function_and_comes_back_as_the_custom_tool() 
             let body = format!(
                 r#"{{"model":"client-model","stream":{stream},"input":[{history}{{"role":"user","content":"patch it"}}],"tools":[{tools}]}}"#
             );
-            let upstream = StreamUpstream::start([Reply::sse(sse.clone()), Reply::sse(sse.clone())]).await;
+            let upstream = StreamUpstream::start([Reply::sse(sse.clone())]).await;
             let (streams, exchange) = (Streams::new(), exchange(&upstream));
             let (started, id, _request) = run(
                 &streams,
@@ -194,36 +199,35 @@ async fn apply_patch_goes_out_as_a_function_and_comes_back_as_the_custom_tool() 
             .await;
             let (outcome, _, mut out) = finish(&streams, started.unwrap(), id).await;
             outcome.unwrap_or_else(|e| panic!("{case}: {e:?}"));
-            let new = egress(&streams, "responses", &mut out, id, BodyMode::Buffered).await;
-            let old = old_path(&exchange, body.as_bytes(), stream).await;
-            let captured = upstream.captured();
-            let sent = json_body(&captured[0]);
-            assert_eq!(sent, json_body(&captured[1]), "{case} stream {stream}");
+            let answer = egress(&streams, "responses", &mut out, id, BodyMode::Buffered).await;
+            let sent = json_body(&upstream.captured()[0]);
             let declared = &sent["tools"][0];
-            let declared = declared["tools"].get(0).unwrap_or(declared);
-            assert_eq!(declared["type"], "function", "{case}: {sent}");
-            let (new, old) = (answered(new.as_bytes()), answered(&old));
-            let kinds = |items: &[Value]| items.iter().map(|i| i["type"].clone()).collect::<Vec<_>>();
+            assert_bridged(declared["tools"].get(0).unwrap_or(declared), case);
+            if !history.is_empty() {
+                let call = &sent["input"][0];
+                assert_eq!(call["type"], "function_call", "{sent}");
+                assert_eq!(call["arguments"], r#"{"input":"*** Begin Patch\n*** End Patch"}"#);
+                assert_eq!(sent["input"][1]["type"], "function_call_output", "{sent}");
+            }
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            let items = answer["output"].as_array().unwrap();
+            let kinds: Vec<&Value> = items.iter().map(|item| &item["type"]).collect();
             assert_eq!(
-                kinds(&new),
+                kinds,
                 ["message", "custom_tool_call"],
-                "{case} stream {stream}: {new:?}"
+                "{case} stream {stream}: {items:?}"
             );
-            assert_eq!(kinds(&new), kinds(&old), "{case} stream {stream}: {old:?}");
-            let call = |items: &[Value]| {
-                let call = &items[1];
-                (call["name"].clone(), call["call_id"].clone(), call["input"].clone())
-            };
-            assert_eq!(call(&new), call(&old), "{case} stream {stream}");
-            assert_eq!(call(&new).2, patch, "{case} stream {stream}");
+            assert_eq!(items[1]["name"], "apply_patch", "{case} stream {stream}");
+            assert_eq!(items[1]["call_id"], "call_p", "{case} stream {stream}");
+            assert_eq!(items[1]["input"], patch, "{case} stream {stream}");
         }
     }
 }
 
-/// The Chat pair used to fall back to the old arm for this freeform tool. The bridge
-/// writes the same function request, then restores the tool's original client kind.
+/// The bridge sends a Chat client's freeform tool as the same function, then restores the
+/// tool's original client kind. An ordinary function of that name wins over the freeform one.
 #[tokio::test]
-async fn chat_apply_patch_uses_the_contract_bridge_and_keeps_function_precedence() {
+async fn chat_apply_patch_uses_the_bridge_and_keeps_function_precedence() {
     let patch = "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch";
     let arguments = serde_json::json!({"input": patch}).to_string();
     let events = patch_events(&arguments).concat();
@@ -238,49 +242,38 @@ async fn chat_apply_patch_uses_the_contract_bridge_and_keeps_function_precedence
         vec![ordinary.clone(), custom],
     ] {
         let keeps_function = tools.len() == 2;
-        let mut body =
-            serde_json::json!({"model":"client-model","messages":[{"role":"user","content":"patch it"}],"tools":tools});
-        let chat = body.to_string();
-        // The historical pair vectors spell a custom declaration flat; the Chat
-        // codec takes the native nested `custom` field. Replay the same declaration.
-        for tool in body["tools"].as_array_mut().unwrap() {
-            if let Some(fields) = tool.as_object_mut().unwrap().remove("custom") {
-                tool.as_object_mut()
-                    .unwrap()
-                    .extend(fields.as_object().unwrap().clone());
-            }
-        }
-        let old_chat = body.to_string();
-        let upstream = StreamUpstream::start([Reply::sse(events.clone()), Reply::sse(events.clone())]).await;
+        let chat =
+            serde_json::json!({"model":"client-model","messages":[{"role":"user","content":"patch it"}],"tools":tools})
+                .to_string();
+        let upstream = StreamUpstream::start([Reply::sse(events.clone())]).await;
         let (streams, exchange) = (Streams::new(), exchange(&upstream));
         let (started, id, _request) = run(&streams, &exchange, "chat", Operation::Generate, chat.as_bytes(), 9).await;
         let (outcome, _, mut published) = finish(&streams, started.unwrap(), id).await;
         outcome.unwrap();
-        let new = egress(&streams, "chat", &mut published, id, BodyMode::Buffered).await;
-        let old = old_path_from(&exchange, old_chat.as_bytes(), false, Format::OpenAI).await;
-        let captured = upstream.captured();
-        let sent = json_body(&captured[0]);
-        assert_eq!(sent["tools"], json_body(&captured[1])["tools"]);
-        let new: Value = serde_json::from_str(&new).unwrap();
-        let old: Value = serde_json::from_slice(&old).unwrap();
-        let call = &new["choices"][0]["message"]["tool_calls"][0];
-        let want = &old["choices"][0]["message"]["tool_calls"][0];
-        let kind = if keeps_function { "function" } else { "custom" };
-        assert_eq!(call["type"], kind);
-        assert_eq!(call["id"], want["id"]);
-        assert_eq!(want["type"], "function");
-        assert_eq!(call[kind]["name"], want["function"]["name"]);
+        let answer = egress(&streams, "chat", &mut published, id, BodyMode::Buffered).await;
+        let sent = json_body(&upstream.captured()[0]);
+        assert_eq!(sent["tools"].as_array().unwrap().len(), 1, "{sent}");
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        let call = &answer["choices"][0]["message"]["tool_calls"][0];
+        assert_eq!(call["id"], "call_p");
         if keeps_function {
-            assert_eq!(call[kind], want[kind]);
+            assert_eq!(sent["tools"][0]["description"], "Ordinary function");
+            assert_eq!(call["type"], "function");
+            assert_eq!(
+                call["function"],
+                serde_json::json!({"name": "apply_patch", "arguments": arguments})
+            );
         } else {
-            // The old Chat pair represents freeform calls with wrapped JSON arguments;
-            // the Chat codec preserves the custom kind declared by the client.
-            let arguments: Value = serde_json::from_str(want["function"]["arguments"].as_str().unwrap()).unwrap();
-            assert_eq!(call[kind]["input"], arguments["input"]);
-            assert_eq!(call[kind]["input"], patch);
+            assert_bridged(&sent["tools"][0], "chat");
+            assert_eq!(call["type"], "custom");
+            assert_eq!(
+                call["custom"],
+                serde_json::json!({"name": "apply_patch", "input": patch})
+            );
         }
     }
 }
+
 /// These client protocols have ordinary functions, not Chat's freeform declaration.
 /// Naming a normal function `apply_patch` must not activate the response bridge.
 #[tokio::test]

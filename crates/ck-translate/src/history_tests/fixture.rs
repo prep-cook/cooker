@@ -484,8 +484,6 @@ pub(super) fn attempt(
 fn antigravity_request(out: &[u8]) -> Vec<u8> {
     let ctx = ck_provider::xlate::RequestCtx {
         model: "claude-sonnet-4-6",
-        stream: false,
-        tool_search: false,
     };
     ck_provider::xlate::translate_request_envelope(
         ck_provider::format::Format::OpenAIResponse,

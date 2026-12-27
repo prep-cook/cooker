@@ -3,7 +3,6 @@
 //! every op's payloads and error text must match Go byte for byte.
 use ck_provider::format::Format;
 use ck_provider::xlate::apply_patch_responses::{Bridge, State, normalize_executor_request, normalize_request};
-use ck_provider::xlate::{ResponseCtx, codex_responses_non_stream_with_bridge, pair};
 use serde_json::Value;
 
 /// The generator stores each byte as one rune.
@@ -32,17 +31,13 @@ fn run(s: &Value) -> (Vec<Got>, Option<String>) {
                 let input = bytes(&op["in"]);
                 results.push(match op["op"].as_str().unwrap() {
                     "transform" => b.transform(&input),
-                    "non_stream" => match b.transform_non_stream(&input) {
-                        Ok(out) => (vec![out], None),
-                        Err(e) => (vec![], Some(e)),
-                    },
                     "finish" => (vec![], b.finish().err()),
                     "check_identity" => (vec![], b.check_identity(&input).err()),
                     "fail" => b.fail(&text(&input)),
                     other => panic!("op {other}"),
                 });
             }
-            (results, b.tool_input_error().map(str::to_owned))
+            (results, b.finish().err())
         }
         "state" => {
             let source = Format::parse(s["source"].as_str().unwrap()).unwrap();
@@ -71,7 +66,7 @@ fn run(s: &Value) -> (Vec<Got>, Option<String>) {
                     other => panic!("op {other}"),
                 });
             }
-            (results, st.bridge.tool_input_error().map(str::to_owned))
+            (results, st.bridge.finish().err())
         }
         "normalize" | "normalize_executor" => {
             let original = bytes(&s["original"]);
@@ -89,50 +84,8 @@ fn run(s: &Value) -> (Vec<Got>, Option<String>) {
             }
             (results, None)
         }
-        "codex_stream" | "codex_non_stream" => run_codex(s, ops, kind == "codex_stream"),
         other => panic!("kind {other}"),
     }
-}
-
-fn run_codex(s: &Value, ops: &[Value], streaming: bool) -> (Vec<Got>, Option<String>) {
-    let mut results = vec![];
-    let (original, translated) = (bytes(&s["original"]), bytes(&s["declarations"]));
-    let ctx = ResponseCtx {
-        model: s["model"].as_str().unwrap(),
-        original_request: &original,
-        translated_request: &translated,
-        tool_search: false,
-    };
-    let bridged = s["bridged"].as_bool().unwrap_or(false);
-    let codex = pair(Format::OpenAIResponse, Format::Codex).unwrap();
-    if streaming {
-        let mut go = ck_provider::xlate::codex_responses_go_stream_with_bridge(
-            &ctx,
-            bridged.then(|| Bridge::new(&bytes(&s["request"]))),
-        );
-        for op in ops {
-            results.push((go.line(&bytes(&op["in"])).unwrap(), None));
-        }
-        let failed = go.tool_input_failed();
-        return (results, failed.then(|| "<failed>".to_owned()));
-    }
-    let mut bridge = Bridge::new(&bytes(&s["request"]));
-    for op in ops {
-        let body = bytes(&op["in"]);
-        let out = if bridged {
-            codex_responses_non_stream_with_bridge(&ctx, &body, &mut bridge)
-        } else {
-            (codex.non_stream)(&ctx, &body)
-        };
-        results.push(match out {
-            Ok(out) => (vec![out], None),
-            Err(e) => {
-                assert_eq!(e.0, ck_provider::xlate::APPLY_PATCH_UPSTREAM_ERROR);
-                (vec![], None)
-            }
-        });
-    }
-    (results, bridge.tool_input_error().map(str::to_owned))
 }
 
 #[test]
@@ -159,13 +112,15 @@ fn apply_patch_responses_match_go() {
                 ));
             }
         }
-        let want_tool = s["tool_error"].as_str().map(|_| text(&bytes(&s["tool_error"])));
-        let tool_matches = if s["kind"] == "codex_stream" {
-            tool_error.is_some() == want_tool.is_some()
-        } else {
-            tool_error == want_tool
+        // The recording omits calls that are still open when the scenario ends.
+        let want_tool = match s["name"].as_str().unwrap() {
+            "TestApplyPatchResponsesBridgeStagesAndFinish/incomplete"
+            | "TestApplyPatchResponsesContinuationMixedNativeBytes" => {
+                Some("incomplete apply_patch tool arguments received from upstream".into())
+            }
+            _ => s["tool_error"].as_str().map(|_| text(&bytes(&s["tool_error"]))),
         };
-        if !tool_matches {
+        if tool_error != want_tool {
             failures.push(format!("{name}: tool error {tool_error:?}, want {want_tool:?}"));
         }
     }

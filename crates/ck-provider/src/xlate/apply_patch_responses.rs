@@ -22,8 +22,8 @@ use std::collections::{HashMap, HashSet};
 use crate::format::Format;
 use crate::json::{self as gj, AnyValue, Kind, Res};
 
+use crate::xlate::antigravity_support::claude_responses::qualify_namespace_name;
 use crate::xlate::apply_patch::{self, CallState, InputDecoder};
-use crate::xlate::claude_responses::qualify_namespace_name;
 use crate::xlate::common::trim_space;
 use crate::xlate::responses_tools;
 
@@ -119,11 +119,6 @@ impl Bridge {
             active,
             converted: false,
         }
-    }
-
-    /// ToolInputError: the retained conversion failure, if any.
-    pub fn tool_input_error(&self) -> Option<&str> {
-        self.error.as_deref()
     }
 
     fn next(&mut self) -> i64 {

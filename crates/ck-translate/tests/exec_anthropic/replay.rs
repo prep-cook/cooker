@@ -1,7 +1,7 @@
-//! Claude-compatible thinking replay on the contract path. An Anthropic client's request on an
-//! is-compat Claude API key is prepared as the old route prepared it, with the cached signed
-//! turns restored into the client's body; a response is cached only once the canonical ingress
-//! published `done`; an upstream rejection of restored thinking clears it.
+//! Claude-compatible thinking replay. An Anthropic client's request on an is-compat Claude
+//! API key has the cached signed turns restored into the client's body; a response is
+//! cached only once the canonical ingress published `done`; an upstream rejection of
+//! restored thinking clears it.
 
 use super::*;
 use ck_provider::exec::{ResolvedModel, ResolvedSource};
@@ -264,8 +264,7 @@ async fn a_buffered_turn_is_cached_once_complete_and_restored_next_turn() {
 }
 
 /// A buffered answer the canonical ingress refuses (no stop reason) fails the attempt, and its
-/// replayable content is not cached: the old arm cached a buffered body's `content` before any
-/// verdict.
+/// replayable content is not cached.
 #[tokio::test]
 async fn a_turn_the_canonical_ingress_refuses_is_not_cached() {
     let mut refused: Value = serde_json::from_str(&message(&signed("sig-r1", "toolu_r1"))).unwrap();
@@ -367,7 +366,7 @@ fn history(turns: &[Value]) -> Vec<u8> {
     .unwrap()
 }
 
-/// The upstream rejects the restored history and the old route's recovery resends it without
+/// The upstream rejects the restored history and the recovery resends it without
 /// completed thinking: the cached turns are dropped and the recovered answer is not cached.
 #[tokio::test]
 async fn a_recovered_history_rejection_drops_the_cache_and_caches_nothing() {
@@ -439,7 +438,7 @@ async fn a_history_rejection_is_not_recovered_for_a_departed_client() {
     assert_eq!(upstream.captured().len(), 2);
 }
 
-/// A request carrying a compaction block runs on the contract path without replay: nothing is
+/// A request carrying a compaction block runs without replay: nothing is
 /// restored into it and its answer is not cached.
 #[tokio::test]
 async fn a_compaction_request_neither_restores_nor_caches() {

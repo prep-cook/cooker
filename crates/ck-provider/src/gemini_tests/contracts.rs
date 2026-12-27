@@ -46,37 +46,6 @@ fn boundary_user_turns_match_go() {
     }
 }
 
-/// `TranslateStreamWithClaudeInputTokens` with a transform-less upstream: chunks pass
-/// through; the first `message_start` keeps the upstream's count, else 0 (owner decision E1:
-/// no local estimate, so Go's estimated `out` is not expected).
-#[test]
-fn claude_input_tokens_keep_the_upstream_count() {
-    let cases = fixture()["vectors"]["claude_input_tokens"].as_array().unwrap();
-    assert!(cases.len() >= 7);
-    for case in cases {
-        let original = case["original"].as_str().unwrap();
-        let mut state = ClaudeInputTokens::new(
-            Format::Claude,
-            Format::Gemini,
-            Format::Claude,
-            Bytes::from(original.to_owned()),
-        );
-        let mut got = Vec::new();
-        for chunk in case["chunks"].as_array().unwrap() {
-            let mut out = vec![Bytes::from(chunk.as_str().unwrap().to_owned())];
-            state.apply(&mut out);
-            got.extend(out.into_iter().map(|b| String::from_utf8(b.to_vec()).unwrap()));
-        }
-        let want: Vec<String> = case["chunks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap().to_owned())
-            .collect();
-        assert_eq!(got, want, "original {original}");
-    }
-}
-
 #[test]
 fn white_images_are_go_pngs() {
     use base64::Engine;
@@ -132,6 +101,39 @@ fn stop_memory_follows_go_timers() {
     assert_eq!(filter(&usage("clock-c"), at0(601.0)), usage("clock-c"));
 }
 
+/// The items `translator` makes for a `client` of the lines an upstream sent.
+async fn driven(
+    client: Format,
+    translator: impl StreamTranslator + 'static,
+    data: &[&'static str],
+) -> Vec<Result<Bytes, ExecError>> {
+    let request = ExecRequest {
+        operation: crate::exec::Operation::Generate,
+        source_format: client,
+        response_format: client,
+        requested_model: String::new(),
+        model: String::new(),
+        original_body: Bytes::new(),
+        body: Bytes::from_static(b"{}"),
+        stream: true,
+        alt: None,
+        session: None,
+        execution_session: None,
+        derived_session: None,
+        resolved_model: None,
+        usage: Default::default(),
+        request_path: String::new(),
+        headers: Default::default(),
+    };
+    let mut output = Output::new(&request, b"{}");
+    output.translator = Box::new(translator);
+    let lines: Vec<_> = data
+        .iter()
+        .map(|line| Ok(Bytes::from_static(line.as_bytes())))
+        .collect();
+    gemini_lines(futures_util::stream::iter(lines), output).collect().await
+}
+
 /// Before a terminal error reaches a Responses client, the frame the translator is still
 /// joining is written first (Go's responsesSSEFramer.Flush in WriteTerminalError).
 #[tokio::test]
@@ -155,31 +157,8 @@ async fn pending_responses_frame_is_flushed_before_terminal_error() {
             self.0.take().into_iter().collect()
         }
     }
-    let output = Output {
-        translator: Box::new(Pending(None)),
-        client: Format::OpenAIResponse,
-        raw: false,
-        claude: ClaudeInputTokens::new(
-            Format::OpenAIResponse,
-            Format::Gemini,
-            Format::OpenAIResponse,
-            Bytes::new(),
-        ),
-        usage: Default::default(),
-        capture: Default::default(),
-        claude_errors: false,
-        retained: None,
-        drop_rule: Default::default(),
-        finish_signal: None,
-        replay: None,
-    };
-    let lines = futures_util::stream::iter([
-        Ok(Bytes::from_static(br#"data: {"a":1}"#)),
-        Ok(Bytes::from_static(br#"data: {"fail":1}"#)),
-        Ok(Bytes::from_static(br#"data: {"never":1}"#)),
-    ])
-    .boxed();
-    let items: Vec<Result<Bytes, ExecError>> = gemini_lines(lines, output, Format::Gemini).collect().await;
+    let lines = [r#"data: {"a":1}"#, r#"data: {"fail":1}"#, r#"data: {"never":1}"#];
+    let items = driven(Format::OpenAIResponse, Pending(None), &lines).await;
     assert_eq!(items.len(), 2, "{items:?}");
     assert_eq!(
         items[0].as_ref().unwrap(),
@@ -233,25 +212,7 @@ impl StreamTranslator for PatchHooks {
 }
 
 async fn run_patch_hooks(hooks: PatchHooks) -> Vec<String> {
-    let output = Output {
-        translator: Box::new(hooks),
-        client: Format::OpenAI,
-        raw: false,
-        claude: ClaudeInputTokens::new(Format::OpenAI, Format::Gemini, Format::OpenAI, Bytes::new()),
-        usage: Default::default(),
-        capture: Default::default(),
-        claude_errors: false,
-        retained: None,
-        drop_rule: Default::default(),
-        finish_signal: None,
-        replay: None,
-    };
-    let lines = futures_util::stream::iter([
-        Ok(Bytes::from_static(br#"data: {"a":1}"#)),
-        Ok(Bytes::from_static(br#"data: {"b":2}"#)),
-    ])
-    .boxed();
-    let items: Vec<Result<Bytes, ExecError>> = gemini_lines(lines, output, Format::Gemini).collect().await;
+    let items = driven(Format::OpenAI, hooks, &[r#"data: {"a":1}"#, r#"data: {"b":2}"#]).await;
     items
         .into_iter()
         .map(|i| match i {
@@ -307,122 +268,6 @@ async fn apply_patch_hooks_follow_go_order() {
         ]
     );
     assert_eq!(*seen.lock().unwrap(), [r#"{"a":1}"#, r#"{"b":2}"#, "finalize"]);
-}
-
-/// TestGeminiExecutorAppliesPayloadRulesAfterLeadingUserNormalization (868e137): the
-/// rules see the synthetic leading user turn, not the client's first turn.
-#[tokio::test]
-async fn payload_rules_run_after_the_leading_user_turn() {
-    let reply = serde_json::json!({
-        "status": 200,
-        "headers": [["Content-Type", "application/json"]],
-        "body": r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}"#,
-    });
-    let mock = Mock::start(&reply).await;
-    let cfg = Config::parse(
-        r#"
-requests:
-  payload:
-    override:
-      - models: [{name: gemini-3.7-flash, protocol: gemini}]
-        params: {"contents.0.parts.0.text": payload override}
-"#,
-    )
-    .unwrap();
-    let s = serde_json::json!({
-        "provider": "gemini", "config_auth": -1, "op": "execute", "source": "gemini", "model": "gemini-3.7-flash",
-        "attributes": {"api_key": "test-key", "base_url": "http://UPSTREAM"},
-        "payload": r#"{"contents":[{"role":"model","parts":[{"text":"prior output"}]},{"role":"user","parts":[{"text":"continue"}]}]}"#,
-    });
-    let cred = credential(&s, &cfg, mock.addr());
-    GeminiExecutor::default()
-        .execute(&cred, request(&s), &cfg)
-        .await
-        .unwrap();
-    let wire = mock.request().unwrap();
-    let body = wire.split_once("\r\n\r\n").unwrap().1.as_bytes().to_vec();
-    assert_eq!(gj::get(&body, "contents.#").int(), 3, "{wire}");
-    assert_eq!(gj::get(&body, "contents.0.role").str(), "user", "{wire}");
-    assert_eq!(
-        gj::get(&body, "contents.0.parts.0.text").str(),
-        "payload override",
-        "{wire}"
-    );
-    assert_eq!(
-        gj::get(&body, "contents.1.parts.0.text").str(),
-        "prior output",
-        "{wire}"
-    );
-}
-
-/// A count whose original request fails to translate refuses rather than checking
-/// `default` rules against an empty baseline: Go's partial translation keeps the
-/// client's temperature, so no default would apply.
-#[tokio::test]
-async fn count_refuses_when_the_original_does_not_translate() {
-    let reply = serde_json::json!({
-        "status": 200,
-        "headers": [["Content-Type", "application/json"]],
-        "body": r#"{"totalTokens":3}"#,
-    });
-    let mock = Mock::start(&reply).await;
-    let cfg = Config::parse(
-        r#"
-requests:
-  payload:
-    default:
-      - models: [{name: gemini-3.7-flash, protocol: gemini}]
-        params: {"generationConfig.temperature": 0.9}
-"#,
-    )
-    .unwrap();
-    let s = serde_json::json!({
-        "provider": "gemini", "config_auth": -1, "op": "count", "source": "claude", "model": "gemini-3.7-flash",
-        "attributes": {"api_key": "test-key", "base_url": "http://UPSTREAM"},
-        "payload": r#"{"model":"gemini-3.7-flash","max_tokens":16,"temperature":0.2,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}"#,
-        "original": r#"{"model":"gemini-3.7-flash","max_tokens":16,"temperature":0.2,"messages":[{"role":"user","content":[{"type":"container_upload","source":{"type":"file","file_id":"f1"}}]}]}"#,
-    });
-    let cred = credential(&s, &cfg, mock.addr());
-    let got = GeminiExecutor::default().execute(&cred, request(&s), &cfg).await;
-    assert!(got.is_err(), "{:?}", mock.request());
-    assert_eq!(mock.request(), None);
-}
-
-/// Go ignores a refusal only the original (baseline) body hits: the working body is the
-/// one sent (TranslateRequestPairWithAPIKeyModelCompatibilityAndUpdateIntent).
-#[tokio::test]
-async fn a_refused_baseline_alone_does_not_refuse_the_request() {
-    let reply = serde_json::json!({
-        "status": 200,
-        "headers": [["Content-Type", "application/json"]],
-        "body": r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}"#,
-    });
-    let mock = Mock::start(&reply).await;
-    let cfg = Config::parse("").unwrap();
-    let mut s = serde_json::json!({
-        "provider": "gemini", "config_auth": -1, "op": "execute", "source": "claude", "model": "gemini-2.5-pro",
-        "attributes": {"api_key": "test-key", "base_url": "http://UPSTREAM"},
-        "payload": r#"{"model":"gemini-2.5-pro","max_tokens":16,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}"#,
-        "original": r#"{"model":"gemini-2.5-pro","max_tokens":16,"messages":[{"role":"user","content":[{"type":"container_upload","source":{"type":"file","file_id":"f1"}}]}]}"#,
-    });
-    let cred = credential(&s, &cfg, mock.addr());
-    GeminiExecutor::default()
-        .execute(&cred, request(&s), &cfg)
-        .await
-        .unwrap();
-    let wire = mock.request().unwrap();
-    assert!(wire.contains(r#""text":"hi""#), "{wire}");
-    // The working body's own refusal still answers without calling upstream.
-    s["payload"] = s["original"].clone();
-    let mock = Mock::start(&reply).await;
-    let cred = credential(&s, &cfg, mock.addr());
-    assert!(
-        GeminiExecutor::default()
-            .execute(&cred, request(&s), &cfg)
-            .await
-            .is_err()
-    );
-    assert_eq!(mock.request(), None);
 }
 
 /// Gemini and Vertex keep the delay an answer states, however long.

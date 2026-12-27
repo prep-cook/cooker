@@ -16,7 +16,7 @@ async fn upload(protocol: &str, base: &str, model: &str, body: Value) -> support
     exchange.credential = common::credential(&format!("{}{base}", upstream.url()), &Value::Null);
     if protocol == "anthropic" {
         // The server attaches the model's registry facts to a Claude-format attempt.
-        let resolved = ck_provider::exec::ResolvedModel {
+        exchange.resolved_model = Some(ck_provider::exec::ResolvedModel {
             info: ck_provider::registry::ModelInfo::from_raw(
                 json!({"id":model,"thinking":{"levels":["low","high","max"]}})
                     .as_object()
@@ -25,15 +25,7 @@ async fn upload(protocol: &str, base: &str, model: &str, body: Value) -> support
             )
             .unwrap(),
             source: ck_provider::exec::ResolvedSource::ApiKey,
-        };
-        return old_upload_resolved(
-            &upstream,
-            &exchange,
-            "claude",
-            body.to_string().as_bytes(),
-            Some(resolved),
-        )
-        .await;
+        });
     }
     let streams = Streams::new();
     let (started, id, _request) = run(&streams, &exchange, protocol, body.to_string().as_bytes(), 17).await;

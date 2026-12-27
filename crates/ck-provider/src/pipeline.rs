@@ -122,7 +122,7 @@ pub async fn start<E: Execute>(
     let began = Instant::now();
     let operation = request.validated().view().operation;
     // A deferred Chat request may have created or polled a job before timing out.
-    // The old route never retried it on a different credential.
+    // It is not retried on a different credential, which could create a second one.
     let timeout_scope = match operation {
         Operation::Media(codec::Media::ChatDeferredCreate | codec::Media::ChatDeferredRetrieve) => {
             FailureScope::Request

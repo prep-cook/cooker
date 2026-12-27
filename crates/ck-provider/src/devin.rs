@@ -1,12 +1,10 @@
 //! Devin executor (internal/runtime/executor/devin_executor.go).
 //!
-//! Every client format is translated to Gemini Interactions, parsed into Devin's chat
-//! model (system prompt, history prompts, tools), and sent as one Connect-RPC
-//! `GetChatMessage` protobuf to the Codeium server. The streamed Connect frames
-//! (text, thinking, signatures, tool-call deltas, usage, an EOS trailer) become
-//! Interactions events, which the registered Interactions translator turns into the
-//! client's format; non-streaming clients get one Interactions response built from
-//! all frames.
+//! A request encoded as Gemini Interactions is parsed into Devin's chat model (system
+//! prompt, history prompts, tools), and sent as one Connect-RPC `GetChatMessage` protobuf
+//! to the Codeium server. The streamed Connect frames (text, thinking, signatures,
+//! tool-call deltas, usage, an EOS trailer) become Interactions events; a buffered
+//! request gets one Interactions response built from all frames.
 //!
 //! Credentials are permanent session tokens; "refresh" only re-reads seat, plan and
 //! quota from `GetUserStatus` (and only when `refresh_interval` asks for it, as Go's
@@ -20,11 +18,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::credential::{AccountId, Credential, MetadataPatch};
-use crate::exec::{ExecError, ExecRequest, ExecResponse, ExecStream, FailureScope, Operation, ResponseBody};
-use crate::format::Format;
+use crate::exec::{ExecError, ExecRequest, ExecResponse, ExecStream, FailureScope, ResponseBody};
 use crate::json::{self as gj};
 use crate::thinking::parse_suffix;
-use crate::xlate::{ResponseCtx, StreamTranslator};
 use bytes::Bytes;
 use ck_config::Config;
 use futures_util::StreamExt;
@@ -39,9 +35,7 @@ use crate::devin_wire::{
     ToolCall, ToolCallDelta, Usage, Utf8Split, build_chat_request, parse_dimension_groups, parse_frame,
     parse_trailer_error, response_log_body, sentry_trace, wrap_envelope,
 };
-use crate::gemini_stream::ClaudeInputTokens;
 use crate::kimi_http::{capture_chunk, capture_error, capture_metadata, capture_request};
-use crate::openai_compat_payload::ensure_responses_usage_details;
 use crate::proxy::{GoClients, GoHeaders, Proxy, default_client, read_all, send};
 
 mod execute;

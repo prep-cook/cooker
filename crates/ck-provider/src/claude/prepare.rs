@@ -238,7 +238,7 @@ impl<'a> Ctx<'a> {
             body = disable_thinking_if_tool_choice_forced(body);
         }
         body = cloak::reconcile_context_management(body, eligible, caller_owned_cm, injected_cm);
-        // The contract path keeps the client's values; the API answers an invalid pair itself.
+        // Any other request keeps the client's values; the API answers an invalid pair itself.
         if self.legacy_body() {
             body = normalize_sampling(body, confirmed);
         }
@@ -255,8 +255,8 @@ impl<'a> Ctx<'a> {
         cloaked: bool,
         probe: bool,
     ) -> (String, bool) {
-        // `shouldEnsureCacheControl`. The cache rewrites change only the caller's cost, so the
-        // contract path keeps them (owner question 14).
+        // `shouldEnsureCacheControl`. The cache rewrites change only the caller's cost, so
+        // they apply to every request.
         let cpa_owns_cache = !explicit && !confirmed && (cloaked || cloak::count_cache_controls(&body) == 0);
         if cpa_owns_cache {
             body = cloak::ensure_cache_control(body);
@@ -348,8 +348,8 @@ impl<'a> Ctx<'a> {
             body = signing::placeholder(body, &fallback);
         }
         if self.kimi && !self.cli_profile && self.legacy_body() {
-            // stripDefaultKimiClaudeCodeAttribution: Kimi reads the block as prompt text. The
-            // contract path never deletes caller content.
+            // stripDefaultKimiClaudeCodeAttribution: Kimi reads the block as prompt text. A
+            // request nothing shapes keeps it: no caller content is deleted there.
             body = strip_attribution_system(&body);
         }
         body

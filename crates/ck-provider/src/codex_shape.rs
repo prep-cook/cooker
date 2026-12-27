@@ -1,8 +1,7 @@
-//! The Codex body rules shared by the old execution path and the executor (`codex_exec`),
-//! over an [`Inbound`] view of the request, and the session identities they key on: the
-//! prompt cache key and the reasoning replay's session and owner.
+//! The Codex body rules of the executor (`codex_exec`), over an [`Inbound`] view of the
+//! request, and the session identities they key on: the prompt cache key and the reasoning
+//! replay's session and owner.
 
-use crate::exec::ExecRequest;
 use crate::format::Format;
 use crate::json as gj;
 use crate::rawjson::{self, Kind};
@@ -18,16 +17,15 @@ use crate::codex_request::{
     sanitize_reasoning, siwc_body,
 };
 
-/// What the Codex body rules read besides the body they shape. The old execution path takes
-/// it from an `ExecRequest`; the executor (`codex_exec`) from its attempt and request handle,
-/// with the facts of its own encoded upload, since no executor reads client body bytes.
+/// What the Codex body rules read besides the body they shape. The executor (`codex_exec`)
+/// takes it from its attempt and request handle, with the facts of its own encoded upload,
+/// since no executor reads client body bytes.
 pub(crate) struct Inbound<'a> {
     /// Upstream model, thinking suffix included.
     pub model: &'a str,
     /// The model the client asked for (payload rules' `requested_model`).
     pub requested_model: &'a str,
     pub source: Format,
-    pub response: Format,
     pub client_body: ClientBody<'a>,
     pub headers: &'a HeaderMap,
     pub request_path: &'a str,
@@ -38,26 +36,9 @@ pub(crate) struct Inbound<'a> {
 }
 
 impl<'a> Inbound<'a> {
-    pub(crate) fn of(req: &'a ExecRequest) -> Self {
-        Self {
-            model: &req.model,
-            requested_model: &req.requested_model,
-            source: req.source_format,
-            response: req.response_format,
-            client_body: ClientBody::Whole(&req.body),
-            headers: &req.headers,
-            request_path: &req.request_path,
-            resolved: req.resolved_model.as_ref(),
-            execution_session: req.execution_session.as_deref(),
-            derived_session: req.derived_session.as_deref(),
-            principal: &req.caller.principal,
-        }
-    }
-
-    /// `helps.IsNativeCodexRequest`.
+    /// `helps.IsNativeCodexRequest`: a Codex or Responses client plus the lite marker.
     pub(crate) fn native(&self) -> bool {
-        let codexish = |f: Format| matches!(f, Format::Codex | Format::OpenAIResponse);
-        codexish(self.source) && codexish(self.response) && self.lite()
+        matches!(self.source, Format::Codex | Format::OpenAIResponse) && self.lite()
     }
 
     /// The Responses Lite marker, in the request headers or the client-side body.
@@ -99,8 +80,8 @@ impl<'a> Inbound<'a> {
     }
 }
 
-/// The client-side body the checks read: the body itself on the old path; on the
-/// executor's, the facts taken from its upload, whose buffer the shaping then takes.
+/// The client-side body the checks read: the encoded upload itself, or the facts taken from
+/// it, once the shaping has taken its buffer.
 #[derive(Clone, Copy)]
 pub(crate) enum ClientBody<'a> {
     Whole(&'a [u8]),
@@ -300,13 +281,10 @@ fn claude_code_prompt_cache(model: &str, scope: &str) -> Option<String> {
     })
 }
 
-/// [`prompt_cache`] for `inbound`.
-pub(crate) fn prompt_cache_for(
-    inbound: &Inbound<'_>,
-    body: String,
-    ws_session: Option<&str>,
-    websocket: bool,
-) -> (String, Option<String>) {
+/// `cacheHelper` / `applyCodexPromptCacheHeadersWithContext`: the prompt cache key from
+/// the client body (Claude Code agent, Responses or Chat) or the session identity,
+/// written into the body.
+pub(crate) fn prompt_cache_for(inbound: &Inbound<'_>, body: String) -> (String, Option<String>) {
     let client_key = inbound.prompt_cache_key();
     let mut id = match inbound.source {
         Format::Claude => {
@@ -320,14 +298,14 @@ pub(crate) fn prompt_cache_for(
                 .unwrap_or_default()
         }
         Format::OpenAIResponse => client_key.unwrap_or_default(),
-        Format::OpenAI if !websocket => client_key.unwrap_or_default().trim().to_owned(),
+        Format::OpenAI => client_key.unwrap_or_default().trim().to_owned(),
         _ => String::new(),
     };
     if id.is_empty() {
-        id = sessions_uuid(ws_session.or(inbound.execution_session), inbound.derived_session).unwrap_or_default();
+        id = sessions_uuid(inbound.execution_session, inbound.derived_session).unwrap_or_default();
     }
     let principal = inbound.principal.trim();
-    if id.is_empty() && !websocket && inbound.source == Format::OpenAI && !principal.is_empty() {
+    if id.is_empty() && inbound.source == Format::OpenAI && !principal.is_empty() {
         id = uuid::Uuid::new_v5(
             &uuid::Uuid::NAMESPACE_OID,
             format!("cli-proxy-api:codex:prompt-cache:{principal}").as_bytes(),

@@ -1,9 +1,9 @@
-//! The AI Studio contract arm against the historical Go relay recordings
+//! The AI Studio executor against the Go relay recordings
 //! (`ck-provider/tests/fixtures/aistudio_go.json`, `aistudio_go_v8.0.35.json`), replayed by a
-//! scripted browser session: every client protocol's request reaches the browser as the old
-//! route relayed it (transport fields exact, the body JSON-equal), and the client sees what
-//! the old route answered, compared by meaning (text, stop reason, usage) since its bytes now
-//! come from the client egress. Failures keep their status and message.
+//! scripted browser session: every client protocol's request reaches the browser as Go
+//! relayed it (transport fields exact, the body JSON-equal), and the client sees what Go
+//! answered, compared by meaning (text, stop reason, usage) since its bytes come from
+//! the client egress. Failures keep their status and message.
 
 #[path = "support/attempt_quota.rs"]
 mod attempt_quota;
@@ -207,7 +207,7 @@ async fn run<I: RequestIngress>(
     let settled = (response.allocator(), streams.reader(response.id()));
     let attempt = exchange.attempt();
     if operation(s) == Operation::Compact {
-        // The old executor fixture supplies the model outside the payload. The HTTP
+        // The recording carries the model outside the payload. The HTTP
         // Responses ingress needs both fields to test the same refusal at the executor.
         let mut compact: Value = serde_json::from_slice(body).unwrap();
         compact["model"] = s["model"].clone();
@@ -327,7 +327,7 @@ fn deliver(streams: &Streams, owner: &mut Writer, id: u64, egress: &mut impl Res
 }
 
 #[tokio::test]
-async fn relay_scenarios_run_on_the_contract_arm() {
+async fn relay_scenarios_match_the_recordings() {
     assert!(run_relay_scenarios(|name| name != MULTI_EVENT_CHAT).await >= 40);
 }
 
@@ -343,7 +343,7 @@ async fn run_relay_scenarios(accept: impl Fn(&str) -> bool) -> usize {
     let mut ran = 0;
     for s in &scenarios() {
         let name = s["name"].as_str().unwrap();
-        // The old route's Codex-format callers have no client protocol on the contract arm.
+        // No client protocol is recorded for Codex-format callers.
         if s["source"] == "codex" || !accept(name) {
             continue;
         }

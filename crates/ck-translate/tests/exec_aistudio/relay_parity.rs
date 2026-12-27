@@ -235,7 +235,7 @@ pub(super) async fn assert_outcome(s: &Value, name: &str, outcome: Outcome) {
     });
     if s["source"] == "claude" && name.contains("malformed") {
         // The producer reports the sanitized canonical message. The Anthropic
-        // renderer recreates the legacy protocol error object.
+        // renderer writes the protocol's error object.
         let (_, body) = want_error.as_ref().unwrap();
         let error: Value = serde_json::from_str(body).unwrap();
         assert_eq!(

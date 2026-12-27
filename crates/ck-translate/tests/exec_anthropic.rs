@@ -8,20 +8,15 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use bytes::Bytes;
 use ck_provider::Executors;
 use ck_provider::claude::ClaudeExecutor;
 use ck_provider::codec::event::Direction;
 use ck_provider::codec::{self, BodyMode, Operation, RequestIngress, ResponseEgress};
-use ck_provider::exec::{
-    CaptureEvent, CaptureObserver, CaptureSink, ExecError, ExecRequest, Operation as OldOperation, UsageObserver,
-    UsageSink,
-};
+use ck_provider::exec::{CaptureEvent, CaptureObserver, CaptureSink, ExecError, UsageObserver, UsageSink};
 use ck_provider::format::Format;
 use ck_provider::pipeline::Started;
 use ck_stream::{Read, Terminal, Writer};
 use ck_translate::{anthropic, gemini, responses};
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use support::upstream::{Reply, StreamUpstream};
 use support::{Exchange, Streams, credential, identity};
@@ -73,47 +68,6 @@ impl Fixture {
                 openai: Default::default(),
                 google: Default::default(),
             },
-        }
-    }
-
-    /// `body` through the old route, read to its end: the selector's old arm
-    /// (`Executors::execute`) when `selector`, else `ClaudeExecutor::execute` itself.
-    async fn old_route(&self, body: &[u8], selector: bool) {
-        let req = self.old_request(body, OldOperation::Generate, UsageSink::default());
-        let (credential, cfg) = (&self.exchange.credential, &self.exchange.cfg);
-        let mut answer = if selector {
-            self.executors.execute(credential, req, cfg).await
-        } else {
-            self.executors.claude.execute(credential, req, cfg).await
-        }
-        .unwrap();
-        if let ck_provider::exec::ResponseBody::Stream(events) = &mut answer.body {
-            while events.next().await.is_some() {}
-        }
-    }
-
-    /// The old route's request for an Anthropic client's `body`.
-    fn old_request(&self, body: &[u8], operation: OldOperation, usage: UsageSink) -> ExecRequest {
-        let value: Value = serde_json::from_slice(body).unwrap();
-        let exchange = &self.exchange;
-        ExecRequest {
-            operation,
-            source_format: Format::Claude,
-            response_format: Format::Claude,
-            requested_model: value["model"].as_str().unwrap().into(),
-            model: exchange.model.clone(),
-            original_body: Bytes::copy_from_slice(body),
-            body: Bytes::copy_from_slice(body),
-            stream: value["stream"] == true,
-            alt: None,
-            session: None,
-            execution_session: None,
-            derived_session: None,
-            request_path: MESSAGES.into(),
-            headers: exchange.headers.clone(),
-            caller: exchange.caller.clone(),
-            resolved_model: None,
-            usage,
         }
     }
 
@@ -251,7 +205,8 @@ async fn events(streams: &Streams, id: u64) -> (Vec<(String, Value)>, Option<Ter
 }
 
 #[tokio::test]
-async fn anthropic_requests_reach_the_upstream_as_the_old_route_sent_them() {
+async fn anthropic_requests_reach_the_upstream_with_cache_markers() {
+    let cached = json!({"type": "ephemeral"});
     for stream in [true, false] {
         let client = json!({
             "model": "client-model", "max_tokens": 2048, "stream": stream,
@@ -260,27 +215,22 @@ async fn anthropic_requests_reach_the_upstream_as_the_old_route_sent_them() {
             "metadata": {"user_id": "u-1"},
         });
         let body = serde_json::to_vec(&client).unwrap();
-        let reply = || if stream { Reply::sse(SSE) } else { Reply::json(MESSAGE) };
-        let (new, old) = (
-            StreamUpstream::start([reply()]).await,
-            StreamUpstream::start([reply()]).await,
-        );
-        let fixture = Fixture::new(&new, SONNET);
+        let reply = if stream { Reply::sse(SSE) } else { Reply::json(MESSAGE) };
+        let upstream = StreamUpstream::start([reply]).await;
+        let fixture = Fixture::new(&upstream, SONNET);
         let (started, _, _request) = fixture.anthropic(&body, Operation::Generate).await;
         started.unwrap().producer.await.unwrap().unwrap();
-
-        Fixture::new(&old, SONNET).old_route(&body, false).await;
-        let ((new_body, new), (old_body, old)) = (sent(&new), sent(&old));
-        // The egress writes members in its own order; every member and value is the old
-        // route's, its cache markers included (owner question 14).
-        assert_eq!(new_body, old_body);
-        assert_eq!(new_body["metadata"], client["metadata"]);
-        assert_eq!(new.path, "/v1/messages?beta=true");
+        let (sent, captured) = sent(&upstream);
+        let mut expected = client.clone();
+        expected["model"] = json!(SONNET);
+        expected["system"][0]["cache_control"] = cached.clone();
+        expected["messages"][0]["content"] = json!([{"type": "text", "text": "hi", "cache_control": cached}]);
+        assert_eq!(sent, expected);
+        assert_eq!(captured.path, "/v1/messages?beta=true");
         // A key on an origin other than api.anthropic.com goes as a bearer token.
-        assert_eq!(new.header("authorization"), Some("Bearer sk-ant-api03-test"));
-        assert_eq!(new.header("anthropic-version"), Some("2023-06-01"));
-        assert_eq!(new.header("user-agent"), Some("cooker"));
-        assert_eq!(new.header("user-agent"), old.header("user-agent"));
+        assert_eq!(captured.header("authorization"), Some("Bearer sk-ant-api03-test"));
+        assert_eq!(captured.header("anthropic-version"), Some("2023-06-01"));
+        assert_eq!(captured.header("user-agent"), Some("cooker"));
     }
 }
 
@@ -531,11 +481,8 @@ impl Observed {
 }
 
 impl UsageObserver for Observed {
-    fn response_body(&self, _format: Format, _body: &[u8]) {
-        self.push("response_body".into());
-    }
-    fn response_line(&self, _format: Format, _line: &[u8]) {
-        self.push("response_line".into());
+    fn response_model(&self, _model: &str) {
+        self.push("response_model".into());
     }
     fn request(&self, _format: Format, payload: &[u8]) {
         self.push(format!("request {}", String::from_utf8_lossy(payload)));
@@ -560,7 +507,7 @@ impl CaptureObserver for Observed {
 }
 
 #[tokio::test]
-async fn request_side_facts_reach_the_usage_sink_and_response_usage_does_not() {
+async fn request_side_facts_reach_the_usage_sink_and_the_response_model_does_not() {
     let upstream = StreamUpstream::start([Reply::sse(SSE)]).await;
     let mut fixture = Fixture::new(&upstream, SONNET);
     let observed = Arc::new(Observed::default());
@@ -574,7 +521,7 @@ async fn request_side_facts_reach_the_usage_sink_and_response_usage_does_not() {
     for call in ["round_trip_started", "first_byte", "capture request", "capture chunk"] {
         assert!(calls.iter().any(|c| c == call), "{call} missing from {calls:?}");
     }
-    assert!(!calls.iter().any(|c| c.starts_with("response_")), "{calls:?}");
+    assert!(!calls.iter().any(|c| c == "response_model"), "{calls:?}");
 }
 
 #[path = "exec_anthropic/client_tools.rs"]

@@ -1,15 +1,14 @@
 //! The Meta Muse executor over the internal stream: generation
-//! goes to `{base}/responses` through the Responses request egress, and a token count is
-//! local. Meta has no native compact.
+//! goes to `{base}/responses` through the Responses request egress. Meta has no
+//! token-counting endpoint, so a count is refused, and no native compact.
 //!
 //! Request controls follow Meta policy, not Codex defaults. Upstream events pass through
 //! the Codex event layer with Meta's failure and completion rules. Credential enrichment,
-//! inline mint, headers and transport remain shared with the old path.
+//! inline mint and headers are in `meta`.
 //!
 //! Codex's freeform `apply_patch` tool goes upstream as the JSON function Meta takes, and the
-//! apply_patch bridge in the event layer turns the calls back into the custom tool. Only a
-//! Responses client's request takes this path; any other client's keeps the old route, whose
-//! request translation prefers a Chat client's ordinary `apply_patch` function.
+//! apply_patch bridge in the event layer turns the calls back into the custom tool. A Chat
+//! client's ordinary `apply_patch` function wins over a custom tool of that name.
 
 use crate::codec::document::Document;
 use crate::codec::responses::request::Egress;
@@ -236,7 +235,7 @@ fn shape(
     Ok((body, bridge))
 }
 
-/// The old Chat upload opted out of strict schemas when the client omitted it.
+/// A Chat tool without `strict` is not strict; a Responses tool without it is.
 fn opt_out_of_strict_schemas(body: &mut Vec<u8>) {
     let updated = crate::payload::rewrite_elements(&gj::get(body, "tools"), |tool| {
         if tool.get("type").str() != "function" || tool.get("strict").exists() {
@@ -268,8 +267,7 @@ fn think(model: &str, caps: Option<&ModelCaps>, upload: Vec<u8>) -> Result<Vec<u
     apply_request_thinking(&request, upload).map_err(|e| ExecError::local(e.status(), FailureScope::Request, e.message))
 }
 
-/// The old path's content parts (its request translators): every message item's string content
-/// becomes one text part, `output_text` for the assistant and `input_text` otherwise. The body
+/// Every message item's string content becomes one text part, `output_text` for the assistant and `input_text` otherwise. The body
 /// grows once and its bytes move back to front; only the contents' offsets are collected.
 fn text_parts(body: &mut Vec<u8>) {
     const CLOSE: &[u8] = b"}]";
@@ -319,7 +317,7 @@ fn string_content(item: &[u8]) -> Option<(&[u8], bool)> {
     let (mut kind, mut role, mut content) = (None, None, None);
     gj::object_members(item, |key, escaped, value| {
         let key: std::borrow::Cow<'_, [u8]> = if escaped { gj::unescape(key).into() } else { key.into() };
-        // The first of duplicate members wins, as the old path's reads.
+        // The first of duplicate members wins, as `gj::get` reads them.
         let slot = match &*key {
             b"type" => &mut kind,
             b"role" => &mut role,

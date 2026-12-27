@@ -41,7 +41,7 @@ async fn run(
     s["payload"] = payload.into();
     s["original"] = Value::Null;
     let result = AntigravityExecutor::default()
-        .execute(&credential(&s, ""), request(&s), &Config::default())
+        .execute_reported(&credential(&s, ""), request(&s), &Config::default())
         .await
         .map(drop);
     let seen = seen.lock().unwrap().clone();
@@ -158,7 +158,10 @@ requests:
         let req = request(&serde_json::json!({
             "op": op, "source": "gemini", "model": "gemini-3-flash", "payload": payload,
         }));
-        AntigravityExecutor::default().execute(&cred, req, &cfg).await.unwrap();
+        AntigravityExecutor::default()
+            .execute_reported(&cred, req, &cfg)
+            .await
+            .unwrap();
         let wire = mock.request().unwrap();
         let body = wire.split_once("\r\n\r\n").unwrap().1.as_bytes().to_vec();
         assert_ne!(
@@ -293,7 +296,7 @@ async fn a_rate_limit_keeps_its_retry_after_header() {
         // The second request is stopped by the cooldown the first one started.
         for attempt in ["upstream", "cooldown"] {
             let result = executor
-                .execute(&credential(&s, ""), request(&s), &Config::default())
+                .execute_reported(&credential(&s, ""), request(&s), &Config::default())
                 .await;
             let error = result.err().unwrap_or_else(|| panic!("{op} {attempt}: no error"));
             let hint = error.retry_after.unwrap_or_else(|| panic!("{op} {attempt}: no hint"));

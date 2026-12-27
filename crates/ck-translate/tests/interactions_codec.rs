@@ -1,5 +1,5 @@
 //! The Interactions upstream codec (ck-provider `codec::interactions`) against the recorded Go
-//! pair goldens of the old execution arm (`fixtures/pairs/{openai,claude,gemini}-interactions.json`,
+//! pair goldens (`fixtures/pairs/{openai,claude,gemini}-interactions.json`,
 //! CLIProxyAPI 6fecc6e): each client request runs through its client ingress, the destination
 //! fence and the Interactions request egress; each recorded Interactions response runs through
 //! the Interactions response ingress and the client's egress. Judged by semantic equivalence:
@@ -501,9 +501,7 @@ fn devin_refuses_a_forced_tool_choice_and_structured_output() {
         ingress
             .advance(&mut owner, &serde_json::to_vec(&body).unwrap())
             .unwrap();
-        ingress
-            .finish(&mut owner, &ck_provider::devin_exec::DevinCapability)
-            .is_ok()
+        ingress.finish(&mut owner, &ck_provider::DevinCapability).is_ok()
     };
     assert!(accepted(
         json!({"tool_choice":"auto","response_format":{"type":"text"}})

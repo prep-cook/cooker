@@ -211,11 +211,11 @@ enum Control {
     Interrupt,
 }
 
-/// Steering and interrupt frames reach the turn's socket as the old path sends them: an
-/// interrupt unchanged, a steer through the payload rules and, for a Sign in with ChatGPT
-/// credential, without its `configuration_update` items.
+/// Steering and interrupt frames reach the turn's socket: an interrupt unchanged, a
+/// steer through the payload rules and, for a Sign in with ChatGPT credential,
+/// without its `configuration_update` items.
 #[tokio::test]
-async fn control_frames_reach_the_socket_as_the_old_path_sends_them() {
+async fn control_frames_reach_the_socket() {
     const OVERRIDE: &str = "requests:\n  payload:\n    override:\n      - models: [{name: \"*\", match: [{type: response.steer}]}]\n        params: {input: configured, type: response.create}\n";
     const SIWC_STEER: &str = r#"{"type":"response.steer","previous_response_id":"r1","temperature":1,"input":[{"type":"configuration_update","reasoning":{"effort":"high"}},{"type":"message","role":"user","content":"steer"}]}"#;
     // (credential, config, call, client frame, frame upstream receives)

@@ -157,8 +157,6 @@ async fn lines_follow_go_bufio_scanner() {
 struct Stages(pub(super) Mutex<Vec<UpstreamStage>>);
 
 impl crate::exec::UsageObserver for Stages {
-    fn response_body(&self, _: crate::format::Format, _: &[u8]) {}
-    fn response_line(&self, _: crate::format::Format, _: &[u8]) {}
     fn request(&self, _: crate::format::Format, _: &[u8]) {}
     fn upstream_stage(&self, stage: UpstreamStage) {
         self.0.lock().unwrap().push(stage);

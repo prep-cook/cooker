@@ -1,12 +1,12 @@
-//! A key request on the contract path sends the client's thinking and effort as written, with
-//! only the operator's model-name thinking suffix applied, and keeps the old route's cache
-//! rewrites. Requests the cloak shapes are in `cloak.rs`.
+//! A key request sends the client's thinking and effort as written, with only the operator's
+//! model-name thinking suffix applied, and gets the cache rewrites. Requests the cloak shapes
+//! are in `cloak.rs`.
 
 use super::*;
 
 const OPUS_4_7: &str = "claude-opus-4-7";
 
-/// `body` on a key with `model` through the contract path; returns the upstream body.
+/// Sends `body` on a key with `model`; returns the upstream body.
 async fn contract(model: &str, body: &Value) -> Value {
     let upstream = StreamUpstream::start([Reply::json(MESSAGE)]).await;
     let fixture = Fixture::new(&upstream, model);
@@ -30,27 +30,17 @@ async fn a_key_request_keeps_disabled_thinking_with_effort() {
     assert_eq!(sent["output_config"], json!({"effort": "low"}));
 }
 
-/// `body` on a key with `model` through the old route; returns the upstream body.
-async fn old(model: &str, body: &Value) -> Value {
-    let upstream = StreamUpstream::start([Reply::json(MESSAGE)]).await;
-    Fixture::new(&upstream, model)
-        .old_route(&serde_json::to_vec(body).unwrap(), false)
-        .await;
-    sent(&upstream).0
-}
-
 #[tokio::test]
-async fn a_model_suffix_sets_thinking_as_on_the_old_route() {
+async fn a_model_suffix_sets_thinking() {
     let model = format!("{SONNET}(8192)");
     let body = json!({"model": "m", "max_tokens": 16000, "messages": [{"role": "user", "content": "hi"}]});
     let new = contract(&model, &body).await;
-    assert_eq!(new, old(&model, &body).await);
     assert_eq!(new["thinking"]["budget_tokens"], 8192, "{new}");
     assert_eq!(new["model"], SONNET);
 }
 
 #[tokio::test]
-async fn a_foreign_clients_upstream_streams_as_on_the_old_route() {
+async fn a_foreign_clients_upstream_streams() {
     let chat = json!({"model": "m", "max_completion_tokens": 300, "messages": [{"role": "user", "content": "hi"}]});
     assert_eq!(foreign("chat", chat).await["stream"], true);
 }
@@ -92,15 +82,16 @@ fn marked_block(text: &str, ttl: &str) -> Value {
     json!({"type": "text", "text": text, "cache_control": {"type": "ephemeral", "ttl": ttl}})
 }
 
-/// The cache rewrites change only the caller's cost, so a key request gets the old route's
-/// (owner question 14): markers where the client set none, at most four, with one-hour writes first.
+/// The cache rewrites change only the caller's cost, so a key request gets them: markers where
+/// the client set none, at most four, with one-hour writes first.
 #[tokio::test]
-async fn a_key_request_gets_the_old_routes_cache_rewrites() {
+async fn a_key_request_gets_the_cache_rewrites() {
     let plain = json!({"model": SONNET, "max_tokens": 1024, "system": "Be brief.",
         "messages": [{"role": "user", "content": "hi"}]});
     let new = contract(SONNET, &plain).await;
-    assert!(new.to_string().contains("cache_control"), "{new}");
-    assert_eq!(new, old(SONNET, &plain).await);
+    let text = |text: &str| json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]);
+    assert_eq!(new["system"], text("Be brief."));
+    assert_eq!(new["messages"], json!([{"role": "user", "content": text("hi")}]));
     let marked = marked_block;
     let system = json!([
         marked("a", "5m"),
@@ -113,14 +104,12 @@ async fn a_key_request_gets_the_old_routes_cache_rewrites() {
         "messages": [{"role": "user", "content": "hi"}]});
     let new = contract(SONNET, &marked).await;
     assert!(new.to_string().matches("cache_control").count() <= 4, "{new}");
-    assert_eq!(new, old(SONNET, &marked).await);
     let system = json!([marked_block("a", "5m"), marked_block("b", "1h")]);
     let ordered = json!({"model": SONNET, "max_tokens": 1024, "system": system,
         "messages": [{"role": "user", "content": "hi"}]});
     let new = contract(SONNET, &ordered).await;
     assert_eq!(new["system"][0], ordered["system"][0]);
     assert_eq!(new["system"][1]["cache_control"], json!({"type":"ephemeral"}));
-    assert_eq!(new, old(SONNET, &ordered).await);
 }
 
 /// No signature sanitizing or proxy-owned prefix recovery: the official API judges the
@@ -138,7 +127,7 @@ async fn a_key_request_sends_history_and_signed_thinking_unchanged() {
 }
 
 /// A plain key on a Kimi origin keeps the caller's system text, even one that starts like
-/// Claude Code's billing block; only the old route strips that attribution.
+/// Claude Code's billing block.
 #[tokio::test]
 async fn a_kimi_origin_keeps_the_callers_system_text() {
     let text = "x-anthropic-billing-header: preserve this caller text";

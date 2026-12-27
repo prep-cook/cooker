@@ -77,46 +77,6 @@ async fn x_search_traces_remain_server_tools() {
                 assert!(!out.contains(name) && !out.contains("tool_use"), "{out}");
                 assert!(out.contains("end_turn"), "{out}");
             }
-            assert_legacy_server_tools(name, delta_type, body, item).await;
-        }
-    }
-}
-
-async fn assert_legacy_server_tools(name: &str, delta_type: &str, body: String, item: Value) {
-    for client in [Client::Responses, Client::Chat] {
-        for stream in [false, true] {
-            let upstream = StreamUpstream::start([Reply::sse(body.clone())]).await;
-            let request = match client {
-                Client::Responses => r#"{"model":"grok-4.3","input":"search","tools":[{"type":"x_search"}]}"#,
-                _ => {
-                    r#"{"model":"grok-4.3","messages":[{"role":"user","content":"search"}],"search_parameters":{"mode":"on"}}"#
-                }
-            };
-            let out = String::from_utf8(legacy(&upstream, client, request, stream).await.unwrap()).unwrap();
-            if matches!(client, Client::Responses) {
-                assert!(out.contains(name), "{out}");
-                if stream {
-                    assert!(out.contains(delta_type), "{out}");
-                } else {
-                    let out: Value = serde_json::from_str(&out).unwrap();
-                    assert_eq!(out["output"][0], item);
-                }
-            } else {
-                assert!(!out.contains(name), "server call became a client tool: {out}");
-                assert!(!out.contains("\"finish_reason\":\"tool_calls\""), "{out}");
-                let chunks: Vec<Value> = if stream {
-                    out.lines()
-                        .filter_map(|line| line.strip_prefix("data: "))
-                        .filter_map(|data| serde_json::from_str(data).ok())
-                        .collect()
-                } else {
-                    vec![serde_json::from_str(&out).unwrap()]
-                };
-                for chunk in chunks {
-                    assert!(chunk["choices"][0]["delta"]["tool_calls"].is_null(), "{chunk}");
-                    assert!(chunk["choices"][0]["message"]["tool_calls"].is_null(), "{chunk}");
-                }
-            }
         }
     }
 }
@@ -147,51 +107,29 @@ async fn same_name_client_tools_are_not_hosted_search() {
         if declared {
             request["tools"] = json!([{"type":"custom","custom":{"name":name}}]);
         }
-        for old in [false, true] {
-            let upstream = StreamUpstream::start([Reply::sse(body.clone())]).await;
-            let streams = Streams::new();
-            let mut owner = if old {
-                None
-            } else {
-                let run = run(&streams, &upstream, Client::Chat, &request.to_string(), 7).await;
-                let (result, _, owner) = produce(&streams, run.started.unwrap()).await;
-                result.unwrap();
-                Some(owner)
-            };
-            for mode in [BodyMode::Buffered, BodyMode::Streaming] {
-                let text = if let Some(owner) = &mut owner {
-                    let mut egress = ck_translate::chat::egress::Egress::new(
-                        owner,
-                        identity(Direction::Response),
-                        Operation::Generate,
-                        mode,
-                        true,
-                        |_| {},
-                    )
-                    .unwrap();
-                    deliver(&streams, owner, &mut egress)
-                } else {
-                    let upstream = StreamUpstream::start([Reply::sse(body.clone())]).await;
-                    String::from_utf8(
-                        legacy(
-                            &upstream,
-                            Client::Chat,
-                            &request.to_string(),
-                            mode == BodyMode::Streaming,
-                        )
-                        .await
-                        .unwrap(),
-                    )
-                    .unwrap()
-                };
-                assert_eq!(
-                    text.contains(name),
-                    !hosted,
-                    "{name} {call_id} declared={declared} old={old} {mode:?}: {text}"
-                );
-                assert_eq!(text.contains("query"), !hosted, "{text}");
-                assert_eq!(text.contains("\"finish_reason\":\"tool_calls\""), !hosted, "{text}");
-            }
+        let upstream = StreamUpstream::start([Reply::sse(body)]).await;
+        let streams = Streams::new();
+        let run = run(&streams, &upstream, Client::Chat, &request.to_string(), 7).await;
+        let (result, _, mut owner) = produce(&streams, run.started.unwrap()).await;
+        result.unwrap();
+        for mode in [BodyMode::Buffered, BodyMode::Streaming] {
+            let mut egress = ck_translate::chat::egress::Egress::new(
+                &mut owner,
+                identity(Direction::Response),
+                Operation::Generate,
+                mode,
+                true,
+                |_| {},
+            )
+            .unwrap();
+            let text = deliver(&streams, &mut owner, &mut egress);
+            assert_eq!(
+                text.contains(name),
+                !hosted,
+                "{name} {call_id} declared={declared} {mode:?}: {text}"
+            );
+            assert_eq!(text.contains("query"), !hosted, "{text}");
+            assert_eq!(text.contains("\"finish_reason\":\"tool_calls\""), !hosted, "{text}");
         }
     }
 }
@@ -206,44 +144,32 @@ async fn chat_usage_keeps_cost_and_search_extensions() {
         .extend(extensions.as_object().unwrap().clone());
     let body = message_events() + &event(json!({"type":"response.completed","response":terminal}));
     let streams = Streams::new();
-    let upstream = StreamUpstream::start([Reply::sse(body.clone())]).await;
+    let upstream = StreamUpstream::start([Reply::sse(body)]).await;
     let run = run(&streams, &upstream, Client::Chat, CHAT, 7).await;
     let (result, _, mut owner) = produce(&streams, run.started.unwrap()).await;
     result.unwrap();
     for mode in [BodyMode::Buffered, BodyMode::Streaming] {
-        for old in [false, true] {
-            let text = if old {
-                let upstream = StreamUpstream::start([Reply::sse(body.clone())]).await;
-                String::from_utf8(
-                    legacy(&upstream, Client::Chat, CHAT, mode == BodyMode::Streaming)
-                        .await
-                        .unwrap(),
-                )
+        let mut egress = ck_translate::chat::egress::Egress::new(
+            &mut owner,
+            identity(Direction::Response),
+            Operation::Generate,
+            mode,
+            true,
+            |_| {},
+        )
+        .unwrap();
+        let text = deliver(&streams, &mut owner, &mut egress);
+        let out: Value = if mode == BodyMode::Buffered {
+            serde_json::from_str(&text).unwrap()
+        } else {
+            text.lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+                .find(|event| event["usage"].is_object())
                 .unwrap()
-            } else {
-                let mut egress = ck_translate::chat::egress::Egress::new(
-                    &mut owner,
-                    identity(Direction::Response),
-                    Operation::Generate,
-                    mode,
-                    true,
-                    |_| {},
-                )
-                .unwrap();
-                deliver(&streams, &mut owner, &mut egress)
-            };
-            let out: Value = if mode == BodyMode::Buffered {
-                serde_json::from_str(&text).unwrap()
-            } else {
-                text.lines()
-                    .filter_map(|line| line.strip_prefix("data: "))
-                    .filter_map(|data| serde_json::from_str::<Value>(data).ok())
-                    .find(|event| event["usage"].is_object())
-                    .unwrap()
-            };
-            for (key, value) in extensions.as_object().unwrap() {
-                assert_eq!(&out["usage"][key], value, "{mode:?}: {key}");
-            }
+        };
+        for (key, value) in extensions.as_object().unwrap() {
+            assert_eq!(&out["usage"][key], value, "{mode:?}: {key}");
         }
     }
 }

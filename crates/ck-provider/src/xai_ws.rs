@@ -444,12 +444,12 @@ impl Turns for XaiExecutor {
         let credential = attempt.credential;
         let upload = encode(&request.validated(), true, streams.request)?;
         let call = Call::new(attempt, request)?;
-        let mut prepared = call.shape(&upload, Some(&self.replay), true, Format::Codex)?;
+        let mut prepared = call.shape(&upload, Some(&self.replay), true)?;
         call.report(&prepared.body);
         let frame = request_frame(std::mem::take(&mut prepared.body), |body| {
             call.rules(Format::Codex, &upload, body)
         })?;
-        let (target, headers) = self.handshake_target(credential, &prepared.session_id, call.cfg, &request.client)?;
+        let (target, headers) = Self::handshake_target(credential, &prepared.session_id, call.cfg, &request.client)?;
         let usage = request.client.usage.clone();
         let capture = WsCapture::new(&usage, credential, &target.url, &headers, &frame);
         let warmup = generate_false(&frame);
@@ -513,7 +513,6 @@ impl Turns for XaiExecutor {
 impl XaiExecutor {
     /// The socket a turn dials and its handshake headers.
     fn handshake_target(
-        &self,
         credential: &Credential,
         session_id: &str,
         cfg: &ck_config::Config,
@@ -525,7 +524,7 @@ impl XaiExecutor {
             base = DEFAULT_API_BASE_URL.to_owned();
         }
         let http_url = format!("{}/responses", base.strip_suffix('/').unwrap_or(&base));
-        let target = Target::new(credential, self.url(ws_url(&http_url)?), cfg);
+        let target = Target::new(credential, ws_url(&http_url)?, cfg);
         let headers = handshake_headers(credential, &token, session_id, client);
         Ok((target, headers))
     }

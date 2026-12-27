@@ -2,10 +2,8 @@
 //! encoded as an Interactions request, and Interactions responses and events decoded to the
 //! canonical stream. Devin and `gemini-interactions` use it.
 //!
-//! The behaviour specification is the Interactions pairs `openai_interactions`,
-//! `openai_interactions_response`, `interactions_claude`, `gemini_interactions` and
-//! `gemini_interactions_response` (CLIProxyAPI translators), judged by semantic equivalence
-//! against their recorded goldens (`ck-translate/tests/interactions_codec.rs`).
+//! `ck-translate/tests/interactions_codec.rs` checks the request and response fields
+//! against recordings for Chat, Responses, Claude and Gemini clients.
 //! The client side (`/v1beta/interactions`) stays refused.
 
 pub mod request;

@@ -2,100 +2,9 @@
 
 use super::*;
 
-/// Sign in with ChatGPT (7b0319fb): Go v8.0.35's upstream body and headers for a
-/// `use_siwc` credential on every call, and its missing-token error; see
-/// tests/reference/codex_siwc.
-#[tokio::test]
-async fn siwc_requests_match_go() {
-    let go: Value = serde_json::from_str(include_str!("../tests/fixtures/codex_siwc_go.json")).unwrap();
-    let executor = executor();
-    for case in go["cases"].as_array().unwrap() {
-        let name = case["name"].as_str().unwrap();
-        let call = case["call"].as_str().unwrap();
-        if call == "image" {
-            // The Images routes run on the execution contract; `tests/exec_media.rs` sends a
-            // Sign in with ChatGPT image request through the tool.
-            continue;
-        }
-        let mut metadata = case["metadata"].clone();
-        metadata["type"] = "codex".into();
-        let synthetic = serde_json::json!({
-            "source": "openai-response",
-            "model": case["model"],
-            "payload": case["payload"],
-            "stream": call == "stream" || call == "websocket",
-            "alt": if call == "compact" { Value::from("responses/compact") } else { Value::Null },
-            "headers": case["headers"],
-            "attributes": case["attributes"],
-            "metadata": metadata,
-        });
-        let cfg = Config::parse(case["config"].as_str().unwrap_or("{}")).unwrap();
-        let mock = Mock::start().await;
-        let credential = credential(&synthetic, &mock.url);
-        // The recorder ran on linux/amd64; the User-Agent names the host's Go platform.
-        let mut sent_headers = case["sent_headers"].clone();
-        if let Some(ua) = sent_headers.get_mut("user-agent") {
-            let host = format!("({}; {})", crate::kimi_http::go_os(), crate::kimi_http::go_arch());
-            ua[0] = ua[0].as_str().unwrap().replace("(linux; amd64)", &host).into();
-        }
-        if View::new(&credential).api_key {
-            sent_headers["user-agent"] = serde_json::json!(["cooker"]);
-        }
-        let go_upstream = serde_json::json!({
-            "path": case["path"],
-            "body": case["body"],
-            "headers": sent_headers,
-        });
-        if call == "websocket" {
-            // These Go cases recorded the old turn path's body. Responses WebSocket turns shape
-            // their frame through `codex_exec::Shape` (`tests/exec_codex/socket.rs`).
-            continue;
-        }
-        let (path, content_type, reply) = if call == "compact" {
-            (
-                "/responses/compact",
-                "application/json",
-                r#"{"id":"resp_compact_1","object":"response.compaction","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}"#,
-            )
-        } else {
-            (
-                "/responses",
-                "text/event-stream",
-                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}}\n\n",
-            )
-        };
-        mock.script(
-            path,
-            vec![Reply {
-                status: 200,
-                headers: vec![("content-type".into(), content_type.into())],
-                body: reply.into(),
-            }],
-        );
-        match executor.execute(&credential, request(&synthetic), &cfg).await {
-            Ok(res) => {
-                if let ResponseBody::Stream(mut stream) = res.body {
-                    while stream.next().await.is_some() {}
-                }
-                assert_same_upstream(
-                    name,
-                    &mock.take().pop().unwrap(),
-                    &go_upstream,
-                    View::new(&credential).api_key,
-                );
-            }
-            Err(error) => {
-                assert_eq!(error.status as i64, case["status"].as_i64().unwrap(), "{name}: status");
-                assert_eq!(
-                    String::from_utf8_lossy(&error.body),
-                    case["error"].as_str().unwrap(),
-                    "{name}: error"
-                );
-                assert!(mock.take().is_empty(), "{name}: nothing may reach upstream");
-            }
-        }
-    }
-    // Without a `base_url` (the cases above dial a mock): Go's `defaultOpenAISIWCBaseURL`.
+/// Without a `base_url`, Sign in with ChatGPT goes to the OpenAI API with its own token.
+#[test]
+fn siwc_goes_to_the_openai_api() {
     let production = Credential::from_file(
         Path::new("/fake"),
         Path::new("/fake/c.json"),
@@ -115,7 +24,6 @@ async fn siwc_requests_match_go() {
 /// management refresh both, and one partition failing keeps the other's result.
 #[tokio::test]
 async fn siwc_partition_refreshes_like_go() {
-    use crate::codex_testkit::json;
     const OUTER: &str = "/oauth/token";
     const SIWC: &str = "/api/accounts/oauth/token";
     let mock = Mock::start().await;

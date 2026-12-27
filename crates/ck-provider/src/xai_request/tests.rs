@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 
 use super::*;
+use crate::format::Format;
+use crate::xai_shape::Inbound;
 
 /// Both rewrites of `request`, without what runs around them.
 fn rewritten(request: &Value) -> Value {
@@ -24,20 +26,17 @@ fn a_long_namespace_over_many_tools_is_refused() {
     let headers = http::HeaderMap::new();
     let inbound = Inbound {
         source: Format::OpenAIResponse,
-        payload_format: Format::OpenAIResponse,
         model: "grok-4",
         payload: &body,
-        original: &body,
         headers: &headers,
         resolved: None,
         execution_session: None,
         derived_session: None,
         principal: "",
-        credential: None,
-        downstream_websocket: false,
+        credential: "",
     };
     let cfg = Config::parse("").unwrap();
-    let shaped = crate::xai_shape::shape(&inbound, &cfg, None, false, Format::Codex, body.clone(), &body);
+    let shaped = crate::xai_shape::shape(&inbound, &cfg, None, false, body.clone());
     let refused = shaped.err().expect("refused");
     assert_eq!(refused.status, 400);
     assert!(String::from_utf8_lossy(&refused.body).contains("namespace names"));

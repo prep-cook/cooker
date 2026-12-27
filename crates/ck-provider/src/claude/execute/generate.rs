@@ -69,9 +69,9 @@ pub(super) fn replaying_of(
 }
 
 impl ClaudeExecutor {
-    /// The old route's `generate`: cached turns are restored into the client's body, which is
-    /// then translated; the payload rules' baseline stays the unrestored translation. `kimi`
-    /// serves a delegated Kimi request, else Claude's replay does when `replaying`.
+    /// Restores cached turns into the client's body, which is then translated; the payload
+    /// rules' baseline stays the unrestored translation. `kimi` serves a
+    /// delegated Kimi request, else Claude's replay does when `replaying`.
     pub(super) fn restore(
         &self,
         ctx: &Ctx<'_>,

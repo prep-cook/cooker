@@ -179,7 +179,7 @@ async fn a_count_is_refused() {
 }
 
 /// The model suffix's thinking applies; a relay compatibility entry that happens to share the
-/// provider's name does not, as on the old route.
+/// provider's name does not.
 #[tokio::test]
 async fn the_route_applies_thinking_without_relay_compatibility() {
     let streams = Streams::new();

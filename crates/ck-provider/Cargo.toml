@@ -46,7 +46,6 @@ brotli-decompressor = "6"
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 http-body = "1"
 tower = { version = "0.5", default-features = false }
-rand = "0.9"
 
 [dev-dependencies]
 fastrand = "2"

@@ -9,13 +9,13 @@ use crate::session::{self as identity, Meta};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Session {
-    /// Go `ExtractSessionID`: the affinity session and `ExecRequest::session`.
+    /// Go `ExtractSessionID`: the affinity session and the executors' session.
     pub id: Option<String>,
     /// The parent or prompt-cache conversation alias (Go fallback ID).
     pub parent: Option<String>,
     /// The session forked from `parent`.
     pub fork: bool,
-    /// Go `derived_session_id` (see `ExecRequest::derived_session`).
+    /// Go `derived_session_id` (see [`identity::derive_id`]).
     pub derived: Option<String>,
     /// A client header, body field or execution session named the session (Go
     /// `extractExplicitSessionIDs`). Without one, session affinity asks the LCP matcher

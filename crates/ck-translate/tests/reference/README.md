@@ -9,8 +9,8 @@ that commit instead: the pairs translating to and from Claude
 (`ae3ee3be`) and say so, as do `openai-gemini`, re-recorded for the v8.0.35 schema cleaner,
 `openai-response-gemini`, `openai-response-antigravity` and
 `openai-response-interactions`, re-recorded for the v8.0.35 Gemini Responses translator,
-and `gemini-interactions`, `interactions-interactions`,
-`openai-interactions`, `openai-codex` and `openai-response-openai`, re-recorded for the v8.0.35 refusal of emptied user turns.
+and `gemini-interactions`, `openai-interactions` and `openai-response-openai`,
+re-recorded for the v8.0.35 refusal of emptied user turns.
 `claude-antigravity` and `openai-antigravity` are `6fecc6e` files with fixtures recorded at
 `ae3ee3be` appended: the request fixtures of v8.0.35's new f51624aa tests, plus three
 `TestConvertAntigravityResponseToClaude_StripsExecutorInjectedUnderscore` fixtures (Go
@@ -31,11 +31,15 @@ would rewrite the other reference's files too). The generator builds against v8.
 `...WithCompat` converters return an error; a `6fecc6e` file needs the generator as it was
 before that change (`git log -- tests/reference`).
 
+`tests/golden.rs` replays the four `*-antigravity` files byte for byte through the
+translators the Antigravity executor runs. The codec tests (`anthropic/golden.rs`,
+`gemini/golden.rs`, `responses/golden.rs`, `responses/recordings.rs`,
+`interactions_codec.rs`, `semantic/reasoning.rs`) read the files by meaning, through the
+ingress and egress of each protocol.
+
 A request Go refuses (v8.0.35's `UserTurnDrops`: a user turn left empty because its
-attachments cannot be sent) is recorded as `request_error`, and the Rust error must carry
-the same message. `PENDING` in `golden.rs` names the fixtures of these files that wait
-for a later port, with the Go commits they need; every fixture an entry names must still fail, so a port that
-makes one pass also has to remove it from the list. The generator calls only translator code through
+attachments cannot be sent) is recorded as `request_error`, and `golden.rs` requires the
+same message. The generator calls only translator code through
 `sdk/translator`'s registry, the same entry points executors use, and never contacts a
 provider.
 
@@ -48,28 +52,27 @@ call/result states. Every case runs twice. JSON leaves that differ between the r
 their shape (the two runs' common prefix up to the first digit, cut back to the last `_` or
 `-` when only hex letters follow it, as two random UUIDs can share leading letters;
 timestamp window) and compares them as numbered
-placeholders, so a repeated ID must stay consistent. All other bytes are compared
+placeholders, so a repeated ID must stay consistent. `golden.rs` compares all other bytes
 exactly, chunk by chunk for streams. Fixtures with invalid UTF-8 set `bytes` and store
 each byte as the character with the same value.
+
+Two Antigravity fixtures use the gateway's accounting rules. After regeneration, update
+Claude stream usage from the counts reported through each event. Subtract cached tokens
+from input, include thoughts in output and keep the reported total in `x_ck.total_tokens`.
+For Responses, replace a missing total with the sum of input, tool-use prompt and output tokens.
 
 Paths:
 
 - `request`: `sdk/translator.TranslateRequest` (pair plus summary pipeline), compared
-  with `ck_translate::translate_request`.
+  with `ck_provider::xlate::translate_request`.
 - `request_compat`: the `...WithCompat` request converters (OpenAI -> Claude, Claude ->
-  OpenAI, Gemini, Codex and Interactions), compared with the `*_with_compat` exports.
+  OpenAI, Gemini, Codex and Interactions), which only the codec tests read.
 - `request_envelope`: `TranslateRequestEnvelope` with a `ModelInfo` whose native web
-  search is on, compared with `ck_translate::translate_request_envelope`.
+  search is on, compared with `ck_provider::xlate::translate_request_envelope`.
 - `non_stream`, `token_count`: `TranslateNonStream`, `TranslateTokenCount`. A non-stream
   fixture with `tool_error` and empty output is Go's nil apply_patch result.
 - `stream`: `TranslateStream` per input line, compared with the pair's `go_stream`
-  (`finalize` adds `FinalizeToolInput` at transport end). Event splitting and client
-  framing are covered by unit tests in `src/stream.rs`.
-
-`sdk` (in place of the pair list) writes `../fixtures/sdk_registry.json` from `sdk.go`:
-which of the 49 format pairs Go registers (request, stream, non-stream, TokenCount), and
-`TranslateRequest`/`TranslateTokenCount` results for pairs without a translator (the
-model-rewrite fallback). `tests/sdk_translator.rs` replays it.
+  (`finalize` adds `FinalizeToolInput` at transport end).
 
 `apply_patch_responses` (in place of the pair list) writes
 `../fixtures/apply_patch_responses.json` from `apply_patch.go`: scenarios for
@@ -78,15 +81,6 @@ helps' `NormalizeApplyPatchResponsesRequest` and `ApplyPatchResponsesState`, and
 openai-response:codex pair with an executor-owned bridge. Scenarios ported from Go's tests
 carry the Go test's name; the rest are edge cases. Every op's payloads and error text are
 recorded, and `tests/apply_patch_responses.rs` replays them.
-
-`tool_search` (in place of the pair list) writes `../fixtures/claude_tool_search.json`:
-every `openai-response-claude.json` fixture recorded again with
-`upstream.claude.tool-search` on (`SetClientToolSearchEnabled(true)`, as Go's tool_search
-tests run). It keeps the fixtures whose output then differs from the recorded one
-(compared with both recordings' dynamic values masked), plus every fixture mined from
-`claude_openai-responses_tool_search_test.go`, and prints how many differ.
-`golden.rs` `tool_search_goldens` replays the whole pair file with the switch on, taking
-those fixtures from the new file. Run it after the pair file is regenerated.
 
 Regenerate with a temporary module whose import path sits inside the reference module's
 internal-package boundary. The reference checkout stays unchanged:
@@ -109,15 +103,13 @@ for line in sys.stdin:
     c = next(n for n in names if s.startswith(n + "-"))
     print(c + ":" + s[len(c) + 1:])')
   go run . "$reference" "$crate/tests/fixtures/pairs" $pairs
-  go run . "$reference" "$crate/tests/fixtures/pairs" sdk
   go run . "$reference" "$crate/tests/fixtures/pairs" apply_patch_responses
-  go run . "$reference" "$crate/tests/fixtures/pairs" tool_search
 )
 rm -rf "$tmp"
 ```
 
-The pair list (`client:upstream`, Go format names) is every registered pair; the generator
-panics on a pair Go does not register. The codec tests also read `recorded_anthropic_answers.json`,
+The pair list (`client:upstream`, Go format names) is every recorded pair file; the
+generator panics on a pair Go does not register. The codec tests also read `recorded_anthropic_answers.json`,
 `recorded_gemini_answers.json` and `recorded_responses_answers.json` in `../fixtures/`.
 The Anthropic and Responses fixtures keep upstream response inputs only, including streams.
 No script rewrites these files.
@@ -158,10 +150,10 @@ cp "$crate"/tests/reference/harvest/antigravity_claude_cached_usage_test.go.txt 
 The same run records helper calls with their results (value mode): the helpers listed in
 `values` in `harvest/main.go` (apply-patch tool, translator/common and util helpers, and
 package-private helpers of some pairs) log arguments before the call and results after,
-when a test calls them directly. `go run . "$reference" "$crate/tests/fixtures/pairs"
-helpers` with `HARVEST_JSONL` set writes `../fixtures/go_helpers.json`, one record per
-test and distinct arguments, and `src/go_helper_tests.rs` replays every record against the
-Rust port of that helper. A helper joins value mode only together with a replay arm.
+when a test calls them directly. With `HARVEST_JSONL` set, run
+`go run . "$reference" "$crate/../ck-provider/src/tests/fixtures/pairs" helpers`.
+It writes `ck-provider/src/tests/fixtures/go_helpers.json`, one record per test and set
+of arguments. `ck-provider/src/xlate/go_helper_tests.rs` replays every record.
 
 Two allocation-bound Go tests (`...BoundsLargePayloadCopies`,
 `...ReusesLargeNormalizedPayload`) fail in the instrumented copy because the recorder

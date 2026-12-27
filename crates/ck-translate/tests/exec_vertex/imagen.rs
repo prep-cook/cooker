@@ -1,7 +1,7 @@
-//! Imagen models on the contract arm: a service account's buffered
-//! generation sends Imagen's own `predict` body. A native Gemini client keeps the legacy
-//! reply envelope. Other Imagen generation sends a Gemini upload to `predict`. The
-//! upstream bytes are the old route's (`vertex_go.json` `sa_imagen_*`, `key_imagen_*`).
+//! Imagen models: a service account's buffered generation sends Imagen's own `predict`
+//! body. A native Gemini client gets Go's reply envelope. Other Imagen generation sends a
+//! Gemini upload to `predict`. The upstream bytes are Go's (`vertex_go.json`
+//! `sa_imagen_*`, `key_imagen_*`).
 
 use super::*;
 
@@ -29,7 +29,7 @@ const PREDICT: &str =
     "/v1/projects/proj/locations/us-central1/publishers/google/models/imagen-3.0-generate-002:predict";
 
 #[tokio::test]
-async fn imagen_models_run_on_the_contract_arm() {
+async fn imagen_models_send_what_go_sent() {
     for model in ["imagen-4.0-generate-001", "Imagen-3.0(high)"] {
         let exchange = Exchange::new(credential("vertex", "http://127.0.0.1:1", KEY), model, "/client");
         assert_eq!(executors().destination(&exchange.attempt()), Some("gemini"));
@@ -37,7 +37,7 @@ async fn imagen_models_run_on_the_contract_arm() {
 }
 
 /// Imagen's own body, read from the Gemini upload, at `predict`; the answer reaches the
-/// client as the old route's Gemini response (`sa_imagen_predict`'s output: two images, `STOP`,
+/// client as Go's Gemini response (`sa_imagen_predict`'s output: two images, `STOP`,
 /// zero usage). The Chat client fixture only supplies the prompt; the actual native Gemini
 /// HTTP test supplies the additional Imagen options and checks the exact response envelope.
 #[tokio::test]
@@ -71,7 +71,7 @@ async fn a_service_account_sends_imagen_format_to_predict() {
     let mut native =
         gemini::egress::Egress::new(&mut owner, id, Operation::Generate, BodyMode::Buffered, |_| {}).unwrap();
     let mut native: Value = serde_json::from_str(&deliver(&streams, &mut owner, &mut native)).unwrap();
-    // The Gemini egress numbers every candidate; the old route's converted answer did not.
+    // The Gemini egress numbers every candidate; Go's converted answer did not.
     assert_eq!(native["candidates"][0]["index"].take(), json!(0));
     native["candidates"][0].as_object_mut().unwrap().remove("index");
     let golden = recorded_output("sa_imagen_predict");

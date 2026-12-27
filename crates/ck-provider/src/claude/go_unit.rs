@@ -1,10 +1,11 @@
 //! Go's own Claude unit tests, replayed. tests/reference/claude/unit/record.py runs the
 //! Go test files of CLIProxyAPI 6fecc6e with recording wrappers around the functions
 //! they test; every recorded call (inputs and Go's outputs) is replayed here through
-//! the Rust port. One test per Go file; a failure lists
-//! every diverging call with the Go test that made it. The Claude prompt-cache and
-//! prompt-shaping fixes this executor follows from v8.0.27 are replayed from Go's tests
-//! at v8.0.27 the same way (`v8_0_27_*`).
+//! the Rust port, except the executor calls of another protocol's client and the thinking
+//! replay sequences, which ck-translate runs (exec_anthropic/replay/go_recordings.rs). One
+//! test per Go file; a failure lists every diverging call with the Go test that made it. The
+//! Claude prompt-cache and prompt-shaping fixes this executor follows from v8.0.27 are replayed
+//! from Go's tests at v8.0.27 the same way (`v8_0_27_*`).
 
 use std::sync::OnceLock;
 
@@ -31,13 +32,6 @@ fn fixture_v8_0_27() -> &'static Value {
 fn fixture_v8_0_35() -> &'static Value {
     static FIXTURE: OnceLock<Value> = OnceLock::new();
     FIXTURE.get_or_init(|| serde_json::from_str(include_str!("testdata/go_unit_v8.0.35.json")).unwrap())
-}
-
-/// Go's v8.0.35 `claude_executor_tool_search_test.go`, recorded with the
-/// `upstream.claude.tool-search` value Go pinned for each call in its config.
-fn fixture_tool_search() -> &'static Value {
-    static FIXTURE: OnceLock<Value> = OnceLock::new();
-    FIXTURE.get_or_init(|| serde_json::from_str(include_str!("testdata/go_unit_tool_search.json")).unwrap())
 }
 
 /// 6fecc6e recordings replaced by their v8.0.35 recording: ad9e456d `disableThinking`
@@ -191,6 +185,9 @@ async fn replay_file(fixture: &Value, file: &str) {
             continue;
         }
         for (i, record) in records.as_array().unwrap().iter().enumerate() {
+            if super::go_exec::foreign(record) {
+                continue;
+            }
             count += 1;
             match replay(test, record).await {
                 Ok(Verdict::Matched) => {}
@@ -238,7 +235,6 @@ fn go_assertions_held_while_recording() {
     assert_eq!(fixture()["go_failures"], serde_json::json!([]));
     assert_eq!(fixture_v8_0_27()["go_failures"], serde_json::json!([]));
     assert_eq!(fixture_v8_0_35()["go_failures"], serde_json::json!([]));
-    assert_eq!(fixture_tool_search()["go_failures"], serde_json::json!([]));
 }
 
 macro_rules! go_file {
@@ -326,17 +322,6 @@ go_file!(
     m1_0093_mid_system_model,
     "claude_mid_system_model_test.go"
 );
-go_file!(
-    /// One Go test file.
-    m1_0095_thinking_replay,
-    "claude_thinking_replay_test.go"
-);
-go_file!(
-    /// The Claude executor's calls in Go's shared apply_patch integration suite (API key
-    /// and OAuth; stream, non-stream, EOF, empty and scanner failures).
-    apply_patch_integration_claude,
-    "apply_patch_integration_test.go"
-);
 
 macro_rules! go_file_v8_0_27 {
     ($(#[$doc:meta])* $name:ident, $file:literal) => {
@@ -410,11 +395,3 @@ go_file_v8_0_35!(
     v8_0_35_payload_review,
     "payload_review_test.go"
 );
-
-/// Codex tool_search through the executor (Execute, ExecuteStream and an upstream
-/// CountTokens): native references on Anthropic's origin and OAuth aliases, the
-/// pre-tool_search body on a gateway, with an original request and for a legacy model.
-#[tokio::test]
-async fn v8_0_35_tool_search() {
-    replay_file(fixture_tool_search(), "claude_executor_tool_search_test.go").await;
-}

@@ -89,43 +89,6 @@ fn platform_hostname() -> Option<String> {
     None
 }
 
-/// Go `ApplyPayloadConfigWithRequest` (no target executor) for the device providers:
-/// `requests.payload` rules for `model`, `protocol` the target format, `original` the
-/// client's original request translated to that target.
-// ponytail: the rules are parsed per request (the runtime has no per-snapshot slot), and
-// ExecRequest has no inbound route path, so path-gated image-generation rules see "".
-pub(crate) fn payload_rules(
-    cfg: &ck_config::Config,
-    req: &crate::exec::ExecRequest,
-    model: &str,
-    protocol: &str,
-    body: Vec<u8>,
-    original: &[u8],
-) -> Result<Vec<u8>, crate::exec::ExecError> {
-    use crate::payload;
-    let rules = payload::Rules::from_config(cfg);
-    // PayloadRequestedModel: the client's model, else req.Model.
-    let requested = match req.requested_model.trim() {
-        "" => req.model.trim(),
-        requested => requested,
-    };
-    payload::apply(
-        &rules,
-        &payload::Request {
-            target_executor: "",
-            model,
-            requested_model: requested,
-            protocol,
-            from_protocol: req.source_format.as_str(),
-            root: "",
-            original,
-            request_path: &req.request_path,
-            headers: Some(&req.headers),
-        },
-        body,
-    )
-}
-
 /// `util.ApplyCustomHeadersFromAttrs` through crate::headers, with Go's
 /// `$CPA-SESSION-ID`: the canonical session bound to the request (`req.session`).
 pub(crate) fn credential_headers(
@@ -368,7 +331,5 @@ pub(crate) fn refresh_due(credential: &Credential, lead: Option<chrono::Duration
     last_refresh(credential).is_none_or(|last| now - last >= lead)
 }
 
-mod usage;
-pub(crate) use usage::*;
 mod capture;
 pub(crate) use capture::*;

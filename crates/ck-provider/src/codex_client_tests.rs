@@ -1,7 +1,4 @@
-//! Replays tests/fixtures/codex_client_translate_go.json, written by Go's
-//! `TranslateRequestWithAPIKeyModelCompatibilityForExecutor` and
-//! `OptimizeCodexMultiAgentV2RequestForAuth` at 6fecc6e
-//! (tests/reference/codex_client/README.md).
+//! Replays the recorded Codex request optimization calls.
 
 use super::*;
 use serde_json::Value;
@@ -29,56 +26,17 @@ fn settings(v: &Value) -> Settings {
 }
 
 #[test]
-fn replays_go_translation_and_optimization() {
+fn replays_go_optimization() {
     let vectors: Vec<Value> =
         serde_json::from_str(include_str!("../tests/fixtures/codex_client_translate_go.json")).unwrap();
-    let (mut translated, mut optimized) = (0, 0);
-    for v in &vectors {
+    assert_eq!(vectors.len(), 8);
+    for v in vectors {
+        assert_eq!(v["fn"], "optimize_auth");
         let input = v["in"].as_str().unwrap().as_bytes();
-        let want = v["out"].as_str().unwrap();
-        let h = headers(v);
-        match v["fn"].as_str().unwrap() {
-            "translate" => {
-                translated += 1;
-                let from = Format::parse(v["from"].as_str().unwrap()).unwrap();
-                let to = Format::parse(v["to"].as_str().unwrap()).unwrap();
-                let client = Client {
-                    headers: &h,
-                    settings: settings(v),
-                    target_executor: v["target"].as_str().unwrap_or_default(),
-                    is_compat: flag(v, "compat"),
-                };
-                let ctx = RequestCtx {
-                    model: "test-model",
-                    stream: true,
-                    tool_search: false,
-                };
-                let got = translate_request(from, to, &ctx, input, &client).unwrap();
-                let want = match to {
-                    Format::Claude => crate::claude::go_exec::without_guessed_max_tokens(from, input, want),
-                    _ => want.to_owned(),
-                };
-                assert_eq!(
-                    String::from_utf8(got).unwrap(),
-                    want,
-                    "{} -> {} compat={} target={:?} ua={}",
-                    from.as_str(),
-                    to.as_str(),
-                    client.is_compat,
-                    client.target_executor,
-                    v["headers"]["User-Agent"]
-                );
-            }
-            "optimize_auth" => {
-                optimized += 1;
-                let (got, renamed) = optimize_for_auth(&h, input.to_vec(), &settings(v), flag(v, "compat"), false);
-                assert_eq!(String::from_utf8(got).unwrap(), want, "{v}");
-                assert_eq!(renamed, flag(v, "bool"), "{v}");
-            }
-            other => panic!("unknown vector fn {other}"),
-        }
+        let (got, renamed) = optimize_for_auth(&headers(&v), input.to_vec(), &settings(&v), flag(&v, "compat"), false);
+        assert_eq!(String::from_utf8(got).unwrap(), v["out"].as_str().unwrap(), "{v}");
+        assert_eq!(renamed, flag(&v, "bool"), "{v}");
     }
-    assert_eq!((translated, optimized), (80, 8));
 }
 
 /// Orphan delegation is a shared `upstream.codex` setting (Go 52d5507d): API keys read it.
@@ -93,28 +51,21 @@ fn orphan_delegation_is_shared_with_api_keys() {
     assert!(api_key.orphan_delegation && api_key.optimize_multi_agent_v2);
 }
 
-/// The is-compat Claude translator skips the registered pair, so the summary intent read
-/// from the client body is applied here: `thinking.display` decides `reasoning.summary`
-/// exactly as on the ordinary path.
+/// Antigravity gets a Codex client's agent message as a user turn, and only a Codex client's.
 #[test]
-fn compat_translation_applies_the_claude_summary_intent() {
-    let cfg = Config::default();
-    let headers = HeaderMap::new();
-    let ctx = RequestCtx {
-        model: "gpt-5.4",
-        stream: false,
-        tool_search: false,
-    };
-    for (display, want) in [("summarized", Value::from("auto")), ("omitted", Value::Null)] {
-        let body = format!(
-            r#"{{"model":"gpt-5.4","max_tokens":64,"thinking":{{"type":"adaptive","display":"{display}"}},"messages":[{{"role":"user","content":"hi"}}]}}"#
-        );
-        let summary = |compat| {
-            let client = Client::new(&headers, &cfg, "codex", compat);
-            let out = translate_request(Format::Claude, Format::Codex, &ctx, body.as_bytes(), &client).unwrap();
-            serde_json::from_slice::<Value>(&out).unwrap()["reasoning"]["summary"].clone()
-        };
-        assert_eq!(summary(true), want, "compat, display {display}");
-        assert_eq!(summary(false), want, "ordinary, display {display}");
+fn an_agent_message_reaches_antigravity_as_a_user_turn() {
+    let cfg = Config::parse("client:\n  codex:\n    optimize-multi-agent-v2: true\n").unwrap();
+    let ctx = RequestCtx { model: "gemini-3-pro" };
+    let body = br#"{"input":[{"type":"agent_message","content":[{"type":"input_text","text":"from an agent"}]},{"role":"user","content":"hi"}]}"#;
+    for (user_agent, kept) in [("codex_cli_rs/1.0", true), ("curl/8", false)] {
+        let mut headers = HeaderMap::new();
+        headers.insert("user-agent", user_agent.parse().unwrap());
+        let client = Client::new(&headers, &cfg);
+        let out =
+            translate_request_envelope(Format::OpenAIResponse, Format::Antigravity, &ctx, body, &client, None).unwrap();
+        let out: Value = serde_json::from_slice(&out).unwrap();
+        let text = out["request"]["contents"].to_string();
+        assert!(text.contains(r#""text":"hi""#), "{user_agent}: {text}");
+        assert_eq!(text.contains(r#""text":"from an agent""#), kept, "{user_agent}: {text}");
     }
 }

@@ -46,7 +46,7 @@ pub(super) fn finalize(mut info: SessionInfo) -> Option<SessionInfo> {
 /// executor context (`ensureCanonicalSessionMetadata` then `syncMetadataSessionToContext`):
 /// `BoundSessionIdentity(CanonicalSessionID)`, which falls through the whole
 /// `ExtractSessionID` chain, including the `derived:` and first-messages `msg:` fallbacks.
-/// `session` is `ExecRequest::session`, which carries the LCP session when session
+/// `session` is [`crate::types::Attempt::session`], which carries the LCP session when session
 /// affinity bound the attempt by conversation prefix. Empty when Go's chain finds nothing.
 pub fn cpa_session_id(session: Option<&str>) -> Option<String> {
     session

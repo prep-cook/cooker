@@ -1,10 +1,9 @@
 use super::*;
 
-/// Go's non-stream native path: a reply whose OAuth tool alias cannot be restored
-/// returns before ParseClaudeUsage, so the deferred TrackFailure publishes no tokens
-/// even though the upstream body (and its model) was observed.
+/// A buffered reply whose OAuth tool alias cannot be restored ends the body with an error
+/// before the response ingress reads any of it, so its usage is not counted.
 #[tokio::test]
-async fn unrestorable_tool_alias_publishes_no_tokens() {
+async fn an_unrestorable_tool_alias_fails_the_body() {
     use axum::response::IntoResponse;
     let router = axum::Router::new().fallback(|body: String| async move {
         // The client tool `other` went upstream as mcp__<virtual server>__<word>_other;
@@ -32,59 +31,30 @@ async fn unrestorable_tool_alias_publishes_no_tokens() {
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
     let mut credential = harness_credential();
     credential.attributes.insert("base_url".into(), base);
-    let body = Bytes::from_static(
-        br#"{"model":"claude-sonnet-4-6","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"mcp__srv1__query","input_schema":{"type":"object"}},{"name":"mcp__srv2__query","input_schema":{"type":"object"}},{"name":"other","input_schema":{"type":"object"}}]}"#,
-    );
     let usage = Arc::new(Usage::default());
-    let req = enrich(ExecRequest {
-        operation: Operation::Generate,
-        source_format: Format::Claude,
-        response_format: Format::Claude,
-        requested_model: "claude-sonnet-4-6".into(),
-        model: "claude-sonnet-4-6".into(),
-        original_body: body.clone(),
-        body,
-        stream: false,
-        alt: None,
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        resolved_model: None,
+    let req = ClientRequest {
+        principal: "fake-client".into(),
         usage: crate::exec::UsageSink::new(usage.clone()),
-        request_path: String::new(),
-        headers: Default::default(),
-        caller: Caller {
-            principal: "fake-client".into(),
-            source: "authorization",
-            provider: String::new(),
-        },
-    });
+        ..ClientRequest::new(r#"{"model":"claude-sonnet-4-6","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"mcp__srv1__query","input_schema":{"type":"object"}},{"name":"mcp__srv2__query","input_schema":{"type":"object"}},{"name":"other","input_schema":{"type":"object"}}]}"#)
+    }
+    .enriched();
     let cfg = Config::parse("").unwrap();
-    let error = executor.execute(&credential, req, &cfg).await.err().unwrap();
-    let message = String::from_utf8_lossy(&error.body).into_owned();
+    let answer = answer(&executor, &credential, &cfg, &req, Delegation::default())
+        .await
+        .unwrap();
+    assert!(answer.body.is_empty());
+    let message = String::from_utf8_lossy(&answer.error.unwrap().body).into_owned();
     assert!(
         message.starts_with("restore Claude OAuth tool name from response: "),
         "{message}"
     );
-    assert_eq!(
-        usage.kinds(),
-        ["request", "round_trip_started", "first_byte", "body", "publish_failure"]
-    );
-    let reports = usage.0.lock().unwrap();
-    assert_eq!(
-        reports.last().unwrap().2,
-        format!("0 {message}"),
-        "Go's plain error has no status"
-    );
+    assert_eq!(usage.kinds(), ["request", "round_trip_started", "first_byte"]);
 }
 
-/// Go's reporter calls on each Claude path (claude_executor_execute.go and
-/// claude_executor_stream.go): native Execute publishes, translated Execute and
-/// ExecuteStream require usage (no EnsurePublished), the TTFT marks bracket the round
-/// trip, a renamed upstream model is reported, and a refused `responses/compact` reports
-/// nothing (owner question 7).
+/// What the executor reports besides the canonical stream: the TTFT marks bracket the round
+/// trip, a stream requires usage, and a renamed upstream model is named first.
 #[tokio::test]
-async fn usage_reports_follow_go_reporter_calls() {
+async fn usage_reports_bracket_the_round_trip() {
     let base = usage_upstream().await;
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
     let mut credential = Credential::from_file(
@@ -98,62 +68,35 @@ async fn usage_reports_follow_go_reporter_calls() {
         .insert("api_key".into(), "fake-gateway-key".into());
     credential.attributes.insert("base_url".into(), base);
     let cfg = Config::parse("").unwrap();
-    let run = |source: Format, stream: bool, alt: Option<&str>, delegation: Delegation| {
+    let run = |stream: bool, delegation: Delegation| {
         let usage = Arc::new(Usage::default());
-        let req = usage_case_request(source, stream, alt, &usage);
+        let req = ClientRequest {
+            stream,
+            usage: crate::exec::UsageSink::new(usage.clone()),
+            ..ClientRequest::new(
+                r#"{"model":"claude-sonnet-4-6","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#,
+            )
+        };
         let (executor, credential, cfg) = (&executor, &credential, &cfg);
         async move {
-            let response = executor.execute_delegated(credential, req, cfg, delegation).await;
-            if let Ok(ExecResponse {
-                body: ResponseBody::Stream(events),
-                ..
-            }) = response
-            {
-                let _: Vec<_> = events.collect().await;
-            }
+            answer(executor, credential, cfg, &req, delegation).await.unwrap();
             usage
         }
     };
-    let without_lines = |usage: &Usage| usage.kinds().into_iter().filter(|k| *k != "line").collect::<Vec<_>>();
-    // Native Execute: reporter.Publish(ParseClaudeUsage(data)).
-    let usage = run(Format::Claude, false, None, Delegation::default()).await;
+    let usage = run(false, Delegation::default()).await;
+    assert_eq!(usage.kinds(), ["request", "round_trip_started", "first_byte"]);
+    let usage = run(true, Delegation::default()).await;
     assert_eq!(
         usage.kinds(),
-        ["request", "round_trip_started", "first_byte", "body", "publish"]
-    );
-    // Translated Execute: streamUsage.Publish only, so usage is required.
-    let usage = run(Format::OpenAI, false, None, Delegation::default()).await;
-    assert_eq!(
-        without_lines(&usage),
         ["request", "round_trip_started", "first_byte", "usage_required"]
     );
-    assert!(usage.kinds().contains(&"line"));
-    // ExecuteStream, native and translated: deferred streamUsage.Publish only.
-    for source in [Format::Claude, Format::OpenAI] {
-        let usage = run(source, true, None, Delegation::default()).await;
-        assert_eq!(
-            without_lines(&usage),
-            ["request", "round_trip_started", "first_byte", "usage_required"],
-            "{source:?}"
-        );
-    }
-    // A delegation renaming the model: reporter.SetUpstreamModel.
     let renamed = Delegation {
         upstream_model: Some(|base| format!("{base}-upstream")),
         ..Default::default()
     };
-    let usage = run(Format::Claude, false, None, renamed).await;
+    let usage = run(false, renamed).await;
     assert_eq!(usage.kinds()[0], "upstream_model");
     assert_eq!(usage.0.lock().unwrap()[0].2, "claude-sonnet-4-6-upstream");
-    // responses/compact is refused before the reporter exists.
-    let usage = run(
-        Format::OpenAIResponse,
-        false,
-        Some("responses/compact"),
-        Delegation::default(),
-    )
-    .await;
-    assert_eq!(usage.kinds(), ["discard"]);
 }
 
 async fn usage_upstream() -> String {
@@ -180,44 +123,10 @@ async fn usage_upstream() -> String {
     base
 }
 
-fn usage_case_request(source: Format, stream: bool, alt: Option<&str>, usage: &Arc<Usage>) -> ExecRequest {
-    let body = if source == Format::Claude {
-        Bytes::from_static(
-            br#"{"model":"claude-sonnet-4-6","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#,
-        )
-    } else {
-        Bytes::from_static(br#"{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"hi"}]}"#)
-    };
-    ExecRequest {
-        operation: Operation::Generate,
-        source_format: source,
-        response_format: source,
-        requested_model: "claude-sonnet-4-6".into(),
-        model: "claude-sonnet-4-6".into(),
-        original_body: body.clone(),
-        body,
-        stream,
-        alt: alt.map(str::to_owned),
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        resolved_model: None,
-        usage: crate::exec::UsageSink::new(usage.clone()),
-        request_path: String::new(),
-        headers: Default::default(),
-        caller: Caller {
-            principal: "fake-client".into(),
-            source: "x-api-key",
-            provider: String::new(),
-        },
-    }
-}
-
-/// Go's request-log sites in claude_executor_execute.go, _stream.go and _tokens.go:
-/// RecordAPIRequest before each send (executor-built headers, provider and
-/// AccountInfo), RecordAPIResponseMetadata with Go's canonical header names, the whole
-/// body (Execute, count_tokens, error bodies) or each scanner line (ExecuteStream) as
-/// chunks, and RecordAPIResponseError on transport failures.
+/// What the request log records, as Go's executor did: each request before it is sent
+/// (executor-built headers, provider and account), the answer's status and headers under Go's
+/// canonical names, a buffered or error body as read or each line of a stream, and a
+/// transport failure's error.
 #[tokio::test]
 async fn request_logs_follow_go_capture_sites() {
     let (base, wire) = capture_upstream().await;
@@ -227,23 +136,27 @@ async fn request_logs_follow_go_capture_sites() {
     };
     let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
     let cfg = Config::parse("").unwrap();
-    let run = |base_url: String, text: &'static str, operation: Operation, stream: bool, delegation: Delegation| {
-        run_capture_case(&executor, &cfg, base_url, text, operation, stream, delegation)
+    let run = |base_url: String, text: &'static str, count: bool, stream: bool, delegation: Delegation| {
+        run_capture_case(&executor, &cfg, base_url, text, (count, stream), delegation)
     };
     let logged_match_wire = |event: &str| assert_logged_headers_match_wire(&wire, event);
     let metadata = "metadata 200 Content-Type,X-Dup,X-Dup,Content-Length,Date";
-    // Execute: the whole decoded body as one chunk.
-    let events = run(base.clone(), "hi", Operation::Generate, false, Delegation::default()).await;
-    assert_eq!(events.len(), 3, "{events:?}");
+    // Execute: the whole decoded body, in the chunks it was read in.
+    let events = run(base.clone(), "hi", false, false, Delegation::default()).await;
+    assert!(events[2..].iter().all(|e| e.starts_with("chunk ")), "{events:?}");
     assert!(
         events[0].starts_with(&capture_request_line("v1/messages", "claude")),
         "{events:?}"
     );
     logged_match_wire(&events[0]);
     assert_eq!(events[1], metadata);
-    assert!(events[2].starts_with(r#"chunk {"id":"m""#), "{events:?}");
+    let body = events[2..].concat().replace("chunk ", "");
+    assert!(
+        body.starts_with(r#"{"id":"m","#) && body.ends_with(r#""output_tokens":1}}"#),
+        "{events:?}"
+    );
     // ExecuteStream: every scanner line, blank lines included, up to message_stop.
-    let events = run(base.clone(), "hi", Operation::Generate, true, Delegation::default()).await;
+    let events = run(base.clone(), "hi", false, true, Delegation::default()).await;
     assert!(
         events[0].starts_with(&capture_request_line("v1/messages", "claude")),
         "{events:?}"
@@ -262,14 +175,7 @@ async fn request_logs_follow_go_capture_sites() {
         ]
     );
     // An upstream error: its metadata, then the error body.
-    let events = run(
-        base.clone(),
-        "rate me",
-        Operation::Generate,
-        false,
-        Delegation::default(),
-    )
-    .await;
+    let events = run(base.clone(), "rate me", false, false, Delegation::default()).await;
     assert_eq!(events[1], metadata.replace("200", "429"));
     assert!(events[2].starts_with(r#"chunk {"type":"error""#), "{events:?}");
     // Kimi's embedded executor counts upstream and logs provider kimi.
@@ -278,19 +184,16 @@ async fn request_logs_follow_go_capture_sites() {
         request_log_provider: Some("kimi"),
         ..Default::default()
     };
-    let events = run(base.clone(), "hi", Operation::CountTokens, false, kimi).await;
-    assert_eq!(events.len(), 3, "{events:?}");
+    let events = run(base.clone(), "hi", true, false, kimi).await;
     assert!(
         events[0].starts_with(&capture_request_line("v1/messages/count_tokens", "kimi")),
         "{events:?}"
     );
     logged_match_wire(&events[0]);
-    assert_eq!(
-        events[1..],
-        [metadata.to_owned(), r#"chunk {"input_tokens":4}"#.to_owned()]
-    );
+    assert_eq!(events[1], metadata);
+    assert_eq!(events[2..].concat().replace("chunk ", ""), r#"{"input_tokens":4}"#);
     // A transport failure: the request, then the error.
-    let events = run(closed, "hi", Operation::Generate, false, Delegation::default()).await;
+    let events = run(closed, "hi", false, false, Delegation::default()).await;
     assert_eq!(events.len(), 2, "{events:?}");
     assert!(events[1].starts_with("error "), "{events:?}");
 }
@@ -346,45 +249,19 @@ async fn run_capture_case(
     cfg: &Config,
     base_url: String,
     text: &'static str,
-    operation: Operation,
-    stream: bool,
+    (count, stream): (bool, bool),
     delegation: Delegation,
 ) -> Vec<String> {
     let captured = Arc::new(Captured::default());
-    let body = Bytes::from(format!(
-        r#"{{"model":"claude-sonnet-4-6","max_tokens":8,"stream":{stream},"messages":[{{"role":"user","content":"{text}"}}]}}"#
-    ));
-    let req = ExecRequest {
-        operation,
-        source_format: Format::Claude,
-        response_format: Format::Claude,
-        requested_model: "claude-sonnet-4-6".into(),
-        model: "claude-sonnet-4-6".into(),
-        original_body: body.clone(),
-        body,
-        stream,
-        alt: None,
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        resolved_model: None,
+    let req = ClientRequest {
+        count,
         usage: crate::exec::UsageSink::default().with_capture(crate::exec::CaptureSink::new(captured.clone())),
-        request_path: String::new(),
-        headers: Default::default(),
-        caller: Caller {
-            principal: "fake-client".into(),
-            source: "x-api-key",
-            provider: String::new(),
-        },
+        ..ClientRequest::new(format!(
+            r#"{{"model":"claude-sonnet-4-6","max_tokens":8,"stream":{stream},"messages":[{{"role":"user","content":"{text}"}}]}}"#
+        ))
     };
     let credential = capture_credential(&base_url);
-    if let Ok(ExecResponse {
-        body: ResponseBody::Stream(events),
-        ..
-    }) = executor.execute_delegated(&credential, req, cfg, delegation).await
-    {
-        let _: Vec<_> = events.collect().await;
-    }
+    let _ = answer(executor, &credential, cfg, &req, delegation).await;
     std::mem::take(&mut *captured.0.lock().unwrap())
 }
 
@@ -442,41 +319,19 @@ async fn refused_versions_log_only_when_the_identity_is_replaced() {
         c.attributes.insert("base_url".into(), base.clone());
         c
     };
-    let request = || {
-        let body = Bytes::from_static(br#"{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#);
-        let mut headers = http::HeaderMap::new();
-        headers.insert("user-agent", "claude-cli/2.1.220 (external, cli)".parse().unwrap());
-        ExecRequest {
-            operation: Operation::Generate,
-            source_format: Format::Claude,
-            response_format: Format::Claude,
-            requested_model: "m".into(),
-            model: "m".into(),
-            original_body: body.clone(),
-            body,
-            stream: false,
-            alt: None,
-            session: None,
-            execution_session: None,
-            derived_session: None,
-            resolved_model: None,
-            usage: Default::default(),
-            request_path: String::new(),
-            headers,
-            caller: Caller {
-                principal: "fake-client".into(),
-                source: "x-api-key",
-                provider: String::new(),
-            },
-        }
-    };
+    let mut request = ClientRequest::new(r#"{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#);
+    request
+        .headers
+        .insert("user-agent", "claude-cli/2.1.220 (external, cli)".parse().unwrap());
     let cfg = Config::parse("").unwrap();
     let api_key = credential(
         "refused-api-key.json",
         serde_json::json!({"type":"claude"}),
         Some("fake-gateway-key"),
     );
-    executor.execute(&api_key, request(), &cfg).await.unwrap();
+    answer(&executor, &api_key, &cfg, &request, Delegation::default())
+        .await
+        .unwrap();
     assert!(
         !profile::refused_logged(&api_key.id),
         "API-key requests do not use the Claude client identity"
@@ -484,7 +339,9 @@ async fn refused_versions_log_only_when_the_identity_is_replaced() {
     let mut meta = Value::Object(harness_credential().metadata.clone());
     meta["access_token"] = "sk-ant-oat01-FAKE".into();
     let oauth = credential("refused-oauth.json", meta, None);
-    executor.execute(&oauth, request(), &cfg).await.unwrap();
+    answer(&executor, &oauth, &cfg, &request, Delegation::default())
+        .await
+        .unwrap();
     assert!(
         profile::refused_logged(&oauth.id),
         "the baseline identity went upstream"

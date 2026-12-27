@@ -2,54 +2,6 @@
 
 use super::*;
 
-/// `normalizeVertexOpenAPIRequest`: the `<publisher>/<model>` upstream model; the client
-/// payload stays the payload-rule baseline.
-pub(super) fn openapi_request(mut req: ExecRequest) -> ExecRequest {
-    let normalized = vertex_openapi::normalize_model(&req.model);
-    if normalized.is_empty() || normalized == req.model {
-        return req;
-    }
-    if req.original_body.is_empty() && !req.body.is_empty() {
-        req.original_body = req.body.clone();
-    }
-    req.model = normalized;
-    req
-}
-
-/// Go 2d5351b3 `shouldExecuteVertexInteractions`: an Interactions client on a credential
-/// that opted into the native API (`interactions` attribute true or 1, or a file's
-/// `interactions` / `native_interactions`).
-pub(super) fn native_interactions(credential: &Credential, source: Format) -> bool {
-    if source != Format::Interactions {
-        return false;
-    }
-    let attr = credential.attributes.get("interactions").map(|v| v.trim());
-    // strings.EqualFold with "true": no letter of it has a non-ASCII fold partner but
-    // the Kelvin sign, which "true" lacks.
-    if attr.is_some_and(|v| v.go_eq_fold("true") || v == "1") {
-        return true;
-    }
-    ["interactions", "native_interactions"]
-        .iter()
-        .any(|k| credential.metadata.get(*k) == Some(&Value::Bool(true)))
-}
-
-/// `vertexInteractionsURL`.
-pub(super) fn interactions_url(base: &str, project: &str, stream: bool) -> String {
-    let base = base.trim();
-    let base = if base.is_empty() { DEFAULT_API_KEY_BASE } else { base }.trim_end_matches('/');
-    let project = project.trim();
-    let mut url = if project.is_empty() {
-        format!("{base}/v1beta1/interactions")
-    } else {
-        format!("{base}/v1beta1/projects/{project}/locations/global/interactions")
-    };
-    if stream {
-        url.push_str("?alt=sse");
-    }
-    url
-}
-
 /// `vertexBaseURL`.
 fn regional_base(location: &str) -> String {
     match location.trim() {
@@ -58,10 +10,6 @@ fn regional_base(location: &str) -> String {
         loc @ ("us" | "eu") => format!("https://aiplatform.{loc}.rep.googleapis.com"),
         loc => format!("https://{loc}-aiplatform.googleapis.com"),
     }
-}
-
-pub(super) fn endpoint(auth: &Auth, model: &str, action: &str) -> String {
-    format!("{}/{model}:{action}", models_url(auth))
 }
 
 /// The Google publisher's model collection URL, without a trailing slash.
@@ -105,8 +53,8 @@ fn ends_in_version(base: &str) -> bool {
 
 /// `http.NewRequestWithContext`'s URL parse. Go builds the request before the token
 /// exchange, so a URL it rejects fails without contacting the token endpoint. A URL
-/// its transport refuses (no host, or a scheme other than http and https) passes here
-/// and fails at the send ([`g::send_captured`]).
+/// its transport refuses (no host, or a scheme other than http and https) passes here;
+/// the caller refuses it before the exchange too.
 pub(crate) fn check_url(url: &str) -> Result<(), ExecError> {
     crate::xai_url::new_request(url)?;
     if crate::xai_url::transport_refusal(url).is_some() {

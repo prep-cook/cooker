@@ -74,9 +74,6 @@ pub(super) struct CompletedMessage {
 #[derive(Default)]
 pub(super) struct Usage {
     pub(super) present: bool,
-    /// Under [`GoStream::report_usage_only`]: a total the upstream left out is the sum of its
-    /// counts, not a reported 0.
-    pub(super) reported: bool,
     pub(super) prompt: i64,
     pub(super) candidates: i64,
     pub(super) thoughts: i64,
@@ -115,7 +112,8 @@ impl Usage {
         let mut out = br#"{"input_tokens":0,"input_tokens_details":{"cached_tokens":0},"output_tokens":0,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":0}"#.to_vec();
         let output = self.candidates.wrapping_add(self.thoughts);
         let total = match self.total {
-            0 if self.reported => self.prompt.wrapping_add(self.tool_use).wrapping_add(output),
+            // A total the upstream left out is the sum of its counts, not a reported 0.
+            0 => self.prompt.wrapping_add(self.tool_use).wrapping_add(output),
             total => total,
         };
         gj::set_int(&mut out, "input_tokens", self.prompt);

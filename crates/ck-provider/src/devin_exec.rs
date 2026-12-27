@@ -1,27 +1,21 @@
 //! The Devin executor over the internal stream.
 //!
 //! The request goes through the Interactions request egress
-//! (`codec::interactions`) and the pair registry's thinking-summary step, which is what the old
-//! arm's `translate_request` to Interactions did. The Devin steps then run on that Interactions
-//! body as they do for an Interactions client (after request conversion): the chat-model
-//! parse, the user-turn check, the protobuf build, the sensitive-word matcher, the payload
-//! rules on the protobuf's JSON view, the Connect headers and the request log. The Connect frames come back as
-//! Interactions events (a stream) or one Interactions response (buffered), which the
-//! Interactions response ingress decodes into the canonical stream.
+//! (`codec::interactions`) and the thinking-summary step. The Devin steps then run on that
+//! Interactions body: the chat-model parse, the user-turn check, the protobuf build, the
+//! sensitive-word matcher, the payload rules on the protobuf's JSON view, the Connect headers
+//! and the request log. The Connect frames come back as Interactions events (a stream) or one
+//! Interactions response (buffered), which the Interactions response ingress decodes into the
+//! canonical stream.
 //!
-//! Devin has no token-counting endpoint (the old arm answered a length estimate, the local count
-//! the owner removed): a count is refused. Interactions has no compact.
-
-use std::sync::Arc;
+//! Devin has no token-counting endpoint: a count is refused. Interactions has no compact.
 
 use crate::codec::interactions::request::{Egress, InteractionsCapability};
 use crate::codec::interactions::response::Ingress;
 use crate::codec::{self, BodyMode, Capability, Operation, RequestView, document::Value};
 use crate::codex_exec::{copy, encoding, source, streaming};
 use crate::devin::DevinExecutor;
-use crate::exec::{
-    ExecError, ExecRequest, Operation as ExecOperation, ResponseBody, UpstreamStage, UsageObserver, UsageSink,
-};
+use crate::exec::{ExecError, ExecRequest, Operation as ExecOperation, ResponseBody};
 use crate::format::Format;
 use crate::gemini::MAX_LINE;
 use crate::gemini_interactions_exec::summarized;
@@ -96,8 +90,7 @@ impl Execute for DevinExecutor {
         };
         let protocol = source(doc).map_err(encoding)?;
         let requested_model = crate::gemini_exec::requested_model(doc).map_err(encoding)?;
-        // The old arm's `translate_request(client, Interactions)`: the pair with `ctx.model` the
-        // attempt's model, then the summary step on the client's original body.
+        // The body names the attempt's model; the summary step reads the client's original body.
         let egress = Egress {
             model: attempt.model,
             upstream_stream: stream,
@@ -127,10 +120,8 @@ impl Execute for DevinExecutor {
             derived_session: client.derived_session.map(str::to_owned),
             request_path: client.route.to_owned(),
             headers: client.headers.clone(),
-            caller: client.caller.clone(),
             resolved_model: attempt.resolved_model.cloned(),
-            usage: UsageSink::new(Arc::new(RequestSide(client.usage.clone())))
-                .with_capture(client.usage.capture().clone()),
+            usage: client.usage.clone(),
         };
         let answer = self.execute_interactions(attempt.credential, exec, attempt.cfg).await?;
         let (mode, body): (BodyMode, Body) = match answer.body {
@@ -176,35 +167,5 @@ impl Execute for DevinExecutor {
         _streams: Streams<'_>,
     ) -> Result<Upstream<Ingress>, ExecError> {
         Err(encoding(codec::Error::Unsupported))
-    }
-}
-
-/// The request-side half of the attempt's usage sink, plus the served model:
-/// the Devin steps also report the upstream's response usage, which the canonical stream
-/// carries instead, so it stops here. Go's Devin reporter takes the response model only from the
-/// upstream's usage frames, which the canonical stream does not carry (its model is the one the
-/// client asked for), so that one passes through.
-struct RequestSide(UsageSink);
-
-impl UsageObserver for RequestSide {
-    fn response_body(&self, _: Format, _: &[u8]) {}
-    fn response_line(&self, _: Format, _: &[u8]) {}
-    fn request(&self, format: Format, payload: &[u8]) {
-        self.0.request(format, payload);
-    }
-    fn upstream_model(&self, model: &str) {
-        self.0.upstream_model(model);
-    }
-    fn response_model(&self, model: &str) {
-        self.0.response_model(model);
-    }
-    fn round_trip_started(&self) {
-        self.0.round_trip_started();
-    }
-    fn first_byte(&self) {
-        self.0.first_byte();
-    }
-    fn upstream_stage(&self, stage: UpstreamStage) {
-        self.0.upstream_stage(stage);
     }
 }

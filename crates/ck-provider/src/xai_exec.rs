@@ -108,14 +108,14 @@ impl Execute for XaiExecutor {
         }
         let (upload, mark) = encode_generation(request, streams.request)?;
         let call = Call::new(attempt, request)?;
-        let mut prepared = call.shape(&upload, Some(&self.replay), true, Format::Codex)?;
+        let mut prepared = call.shape(&upload, Some(&self.replay), true)?;
         call.report(&prepared.body);
         let headers = call.headers(&prepared.session_id, true, true);
         let shaped = std::mem::take(&mut prepared.body);
         let input_hash = mark.map(|_| Sha256::digest(gj::get(&shaped, "input").raw()));
         let shaped_key = mark.map(|_| native_responses::native_key(Sha256::new(), &prepared.base_model, &shaped));
         let mut body = call.rules(Format::Codex, &upload, shaped)?;
-        let url = self.url(xai::endpoint(&xai::chat_base_url(attempt.credential), "/responses"));
+        let url = xai::endpoint(&xai::chat_base_url(attempt.credential), "/responses");
         let model = gj::get(&body, "model").str().into_owned();
         let (alternate_headers, alternate_body) = mark
             .and_then(|_| call.history_session(&upload, &prepared, &headers, &body))
@@ -196,15 +196,12 @@ impl Execute for XaiExecutor {
         let upload = encode(&request.validated(), false, streams.request)?;
         let previous = text(&gj::get(&upload, "previous_response_id"));
         let call = Call::new(attempt, request)?;
-        let mut prepared = call.shape(&upload, Some(&self.replay), false, Format::OpenAIResponse)?;
+        let mut prepared = call.shape(&upload, Some(&self.replay), false)?;
         let body = shape::compact_body(std::mem::take(&mut prepared.body), &previous);
         call.report(&body);
         let body = call.rules(Format::OpenAIResponse, &upload, body)?;
         let headers = call.headers(&prepared.session_id, false, false);
-        let url = self.url(xai::endpoint(
-            &xai::compact_base_url(attempt.credential),
-            "/responses/compact",
-        ));
+        let url = xai::endpoint(&xai::compact_base_url(attempt.credential), "/responses/compact");
         let ingress = Ingress::new(
             streams.response,
             attempt.identity,
@@ -299,31 +296,26 @@ impl<'r> Call<'r> {
         })
     }
 
-    /// The upload shaped for xAI. The upload is already Responses, so it is also the payload,
-    /// the original and the apply_patch declarations.
+    /// The upload shaped for xAI.
     pub(crate) fn shape(
         &self,
         upload: &[u8],
         store: Option<&crate::xai_replay::Store>,
         stream: bool,
-        to: Format,
     ) -> Result<Prepared, ExecError> {
         let client = &self.request.client;
         let inbound = Inbound {
             source: self.source,
-            payload_format: Format::OpenAIResponse,
             model: self.attempt.model,
             payload: upload,
-            original: upload,
             headers: client.headers,
             resolved: self.attempt.resolved_model,
             execution_session: client.execution_session,
             derived_session: client.derived_session,
             principal: &client.caller.principal,
-            credential: Some(&self.attempt.credential.id),
-            downstream_websocket: false,
+            credential: &self.attempt.credential.id,
         };
-        shape::shape(&inbound, self.cfg, store, stream, to, required_members(upload), upload)
+        shape::shape(&inbound, self.cfg, store, stream, required_members(upload))
     }
 
     /// The current request's implicit id was derived before local history expansion.
@@ -366,7 +358,7 @@ impl<'r> Call<'r> {
     }
 
     /// The request-side usage facts: the shaped body before the payload rules,
-    /// for the reasoning effort, as the old path reports it, and the model xAI should serve.
+    /// for the reasoning effort, and the model xAI should serve.
     pub(crate) fn report(&self, body: &[u8]) {
         let usage = self.request.client.usage;
         usage.request_for(xai::PROVIDER, body);
@@ -393,8 +385,7 @@ impl<'r> Call<'r> {
         )
     }
 
-    /// The old path's headers: `applyXAIChatHeaders` for generation, `applyXAIHeaders` for a
-    /// compact.
+    /// `applyXAIChatHeaders` for generation, `applyXAIHeaders` for a compact.
     fn headers(&self, session: &str, stream: bool, chat: bool) -> GoHeaders {
         let (token, _) = xai::creds(self.attempt.credential);
         let client = &self.request.client;
@@ -440,7 +431,7 @@ fn required_members(upload: &[u8]) -> Vec<u8> {
 fn xai_delta(call: &Call<'_>, upload: &[u8], mark: usize, shaped_key: [u8; 32], model: &str) -> Option<Vec<u8>> {
     let tail = native_responses::native_delta(gj::get(upload, "input").raw(), mark)?;
     let delta = gj::try_set_raw(upload, "input", tail).ok()?;
-    let shaped = call.shape(&delta, None, true, Format::Codex).ok()?.body;
+    let shaped = call.shape(&delta, None, true).ok()?.body;
     if native_responses::native_key(Sha256::new(), model, &shaped) != shaped_key {
         return None;
     }

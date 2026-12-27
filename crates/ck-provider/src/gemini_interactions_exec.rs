@@ -2,10 +2,9 @@
 //! stream, and the Interactions upload steps it shares with
 //! the Devin executor.
 //!
-//! The request goes through the Interactions request egress
-//! (`codec::interactions`), then the steps the old body builder applied after its pair:
-//! the pair registry's thinking-summary step, the upstream model, the thinking suffix, the
-//! input-id repair and the payload rules.
+//! The request goes through the Interactions request egress (`codec::interactions`), then
+//! the thinking-summary step, the upstream model, the thinking suffix, the input-id repair
+//! and the payload rules.
 
 use crate::codec::gemini::request::GeminiCapability;
 use crate::codec::gemini::response::Ingress as GeminiIngress;
@@ -204,9 +203,8 @@ impl GeminiInteractions<'_> {
 }
 
 /// The Interactions upload of a generation: the
-/// request egress, the pair registry's summary step, the model suffix's thinking (the Gemini
-/// applier family), the input-id repair, then the payload rules. The egress writes `stream`
-/// already, so the old arm's `stream` step has nothing to change.
+/// request egress, the thinking-summary step, the model suffix's thinking (the Gemini
+/// applier family), the input-id repair, then the payload rules.
 fn upload(
     call: &Call<'_>,
     request: &Request<'_>,

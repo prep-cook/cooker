@@ -291,19 +291,6 @@ pub fn has_level(levels: &[String], target: &str) -> bool {
     levels.iter().any(|l| l.trim().go_eq_fold(target))
 }
 
-/// `MapToClaudeEffort`.
-pub fn map_to_claude_effort(level: &str, supports_max: bool) -> Option<&'static str> {
-    match level.trim().go_lower().as_str() {
-        "minimal" => Some("low"),
-        "low" => Some("low"),
-        "medium" => Some("medium"),
-        "high" => Some("high"),
-        "xhigh" | "max" => Some(if supports_max { "max" } else { "high" }),
-        "auto" => Some("high"),
-        _ => None,
-    }
-}
-
 /// `ModelCapability`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Capability {

@@ -1,17 +1,23 @@
-//! Checks translation fixtures for every pair in tests/fixtures/pairs.
+//! Replays Go-generated goldens (tests/reference) for the four Antigravity pairs.
 #[path = "golden/dynamic.rs"]
 mod dynamic;
 #[path = "golden/translation_cases.rs"]
 mod translation_cases;
 
 use ck_provider::format::Format;
-use ck_provider::json as gj;
 use ck_provider::xlate::{
     RequestCtx, ResponseCtx, go_stream, pair, sse::Framer, token_count, translate_request, translate_token_count,
 };
 use dynamic::{Dyn, normalize};
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const FILES: &[&str] = &[
+    include_str!("fixtures/pairs/claude-antigravity.json"),
+    include_str!("fixtures/pairs/gemini-antigravity.json"),
+    include_str!("fixtures/pairs/openai-antigravity.json"),
+    include_str!("fixtures/pairs/openai-response-antigravity.json"),
+];
 
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
@@ -32,7 +38,7 @@ fn request_output(result: Result<Vec<u8>, ck_provider::xlate::Error>) -> Vec<u8>
     result.unwrap_or_else(|e| format!("REFUSED:{}", e.0).into_bytes())
 }
 
-fn run(client: Format, upstream: Format, f: &Value, bytes: bool, tool_search: bool) -> Vec<Vec<u8>> {
+fn run(client: Format, upstream: Format, f: &Value, bytes: bool) -> Vec<Vec<u8>> {
     let model = f["model"].as_str().unwrap();
     let pair = pair(client, upstream).unwrap();
     let original = field(&f["original"], bytes);
@@ -41,29 +47,11 @@ fn run(client: Format, upstream: Format, f: &Value, bytes: bool, tool_search: bo
         model,
         original_request: &original,
         translated_request: &translated,
-        tool_search,
     };
     let input = field(&f["input"], bytes);
-    let ctx = RequestCtx {
-        model,
-        stream: f["stream"].as_bool().unwrap_or(false),
-        tool_search,
-    };
+    let ctx = RequestCtx { model };
     match f["path"].as_str().unwrap() {
         "request" => vec![request_output(translate_request(client, upstream, &ctx, &input))],
-        "request_compat" => vec![request_output(match (client, upstream) {
-            (Format::OpenAI, Format::Claude) => ck_provider::xlate::openai_to_claude_with_compat(&ctx, &input),
-            (Format::OpenAIResponse, Format::Claude) => {
-                ck_provider::xlate::responses_to_claude_with_compat(&ctx, &input)
-            }
-            (Format::Claude, Format::OpenAI) => ck_provider::xlate::claude_to_openai_with_compat(&ctx, &input),
-            (Format::Claude, Format::Gemini) => ck_provider::xlate::claude_to_gemini_with_compat(&ctx, &input),
-            (Format::Claude, Format::Codex) => ck_provider::xlate::claude_to_codex_with_compat(&ctx, &input),
-            (Format::Claude, Format::Interactions) => {
-                ck_provider::xlate::claude_to_interactions_with_compat(&ctx, &input)
-            }
-            other => panic!("no compat request for {other:?}"),
-        })],
         "request_envelope" => {
             // The executor's ResolvedModelInfo with native web search on.
             let info = ck_provider::registry::ModelInfo::from_raw(
@@ -93,14 +81,6 @@ fn run(client: Format, upstream: Format, f: &Value, bytes: bool, tool_search: bo
             f["count"].as_i64().unwrap_or(0),
             &input,
         )],
-        "stream" => {
-            let mut s = go_stream(client, upstream).unwrap()(&rctx);
-            let mut out = vec![];
-            for line in f["lines"].as_array().unwrap() {
-                out.extend(s.line(&field(line, bytes)).unwrap());
-            }
-            out
-        }
         other => panic!("unknown fixture path {other}"),
     }
 }
@@ -125,7 +105,7 @@ fn canonical(raw: &[u8]) -> Vec<u8> {
 }
 
 /// Replays one fixture; returns its mismatches.
-fn check(client: Format, upstream: Format, f: &Value, bytes: bool, tool_search: bool) -> Vec<String> {
+fn check(client: Format, upstream: Format, f: &Value, bytes: bool) -> Vec<String> {
     let mut expected: Vec<Vec<u8>> = f["outputs"]
         .as_array()
         .unwrap()
@@ -161,7 +141,6 @@ fn check(client: Format, upstream: Format, f: &Value, bytes: bool, tool_search: 
             model,
             original_request: &original,
             translated_request: &translated,
-            tool_search,
         };
         let mut s = go_stream(client, upstream).unwrap()(&rctx);
         let mut out = vec![];
@@ -187,7 +166,7 @@ fn check(client: Format, upstream: Format, f: &Value, bytes: bool, tool_search: 
         }
         out
     } else {
-        let out = run(client, upstream, f, bytes, tool_search);
+        let out = run(client, upstream, f, bytes);
         if f["path"] == "non_stream"
             && out[0].is_empty() != f["tool_error"].as_bool().unwrap_or(false)
             && f["tool_error"].as_bool().unwrap_or(false)
@@ -223,11 +202,6 @@ fn check(client: Format, upstream: Format, f: &Value, bytes: bool, tool_search: 
             actual = expected.clone();
         }
     }
-    if invents_max_tokens(client, upstream, f, bytes) {
-        for out in &mut expected {
-            gj::delete(out, "max_tokens");
-        }
-    }
     let mut errors = early;
     errors.extend(normalize(&mut actual, &dynamics, Some((start, end))));
     normalize(&mut expected, &dynamics, None);
@@ -242,67 +216,32 @@ fn check(client: Format, upstream: Format, f: &Value, bytes: bool, tool_search: 
     errors
 }
 
-/// Owner ruling: Go's Chat and Gemini to Claude request translators send a guessed
-/// `max_tokens` (32000, 64000 or the registry's) when the client set no limit. Rust sends
-/// none; the Claude executor fills the `model-catalog` default or the registered limit.
-fn invents_max_tokens(client: Format, upstream: Format, f: &Value, bytes: bool) -> bool {
-    let request = matches!(f["path"].as_str(), Some("request" | "request_compat"));
-    if !request || upstream != Format::Claude {
-        return false;
-    }
-    let input = field(&f["input"], bytes);
-    let set = |path: &str| {
-        let value = gj::get(&input, path);
-        value.exists() && value.kind != gj::Kind::Null
-    };
-    match client {
-        Format::OpenAI => !set("max_tokens") && !set("max_completion_tokens"),
-        Format::Gemini => !gj::get(&input, "generationConfig.maxOutputTokens").exists(),
-        _ => false,
-    }
-}
-
 #[test]
 fn reference_goldens() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pairs");
-    let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
-    files.sort();
-    assert!(!files.is_empty());
     let mut failures = vec![];
     let mut total = 0;
-    for file in files {
-        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    for file in FILES {
+        let doc: Value = serde_json::from_str(file).unwrap();
         let client = Format::parse(doc["client"].as_str().unwrap()).unwrap();
         let upstream = Format::parse(doc["upstream"].as_str().unwrap()).unwrap();
-        if pair(client, upstream).is_none() {
-            failures.push(format!("{}: pair not registered", file.display()));
-            continue;
-        }
+        let pair_name = format!("{}->{}", client.as_str(), upstream.as_str());
+        assert!(pair(client, upstream).is_some(), "{pair_name}: pair not registered");
         assert_eq!(
             token_count(client, upstream).is_some(),
             doc["token_count"].as_bool().unwrap(),
-            "{client:?}->{upstream:?}"
+            "{pair_name}"
         );
         let fixtures = doc["fixtures"].as_array().unwrap();
-        assert!(
-            fixtures.len() > 20,
-            "fixture generation lost cases for {}",
-            file.display()
-        );
+        assert!(fixtures.len() > 20, "fixture generation lost cases for {pair_name}");
         let mut names = std::collections::HashSet::new();
         for f in fixtures {
             total += 1;
-            if !names.insert(f["name"].as_str().unwrap()) {
-                failures.push(format!("{}: duplicate fixture name {}", file.display(), f["name"]));
+            let fixture = f["name"].as_str().unwrap();
+            let name = format!("{pair_name} {fixture}");
+            if !names.insert(fixture) {
+                failures.push(format!("{name}: duplicate fixture name"));
             }
-            let bytes = f["bytes"].as_bool().unwrap_or(false);
-            let name = format!(
-                "{}->{} {}",
-                client.as_str(),
-                upstream.as_str(),
-                f["name"].as_str().unwrap()
-            );
-            let errors = check(client, upstream, f, bytes, false);
+            let errors = check(client, upstream, f, f["bytes"].as_bool().unwrap_or(false));
             if !errors.is_empty() {
                 failures.push(format!("{name}: {}", errors.join("; ")));
             }

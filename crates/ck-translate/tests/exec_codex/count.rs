@@ -60,17 +60,27 @@ async fn compact_goes_to_the_native_compact() {
     assert!(out.contains("secret"), "{out}");
 }
 
-/// A compact refusal follows Go's compact policy: a missing endpoint stops the request
-/// rather than cooling the model.
+/// A compact refusal never cools the model: a missing endpoint stops the request, another
+/// failure moves on, and authentication and quota are the credential's.
 #[tokio::test]
-async fn a_compact_refusal_is_the_request_s_fault() {
-    let upstream =
-        StreamUpstream::start([Reply::status(404, "application/json", r#"{"error":{"message":"no"}}"#)]).await;
-    let (streams, exchange) = (Streams::new(), exchange(&upstream));
-    let body = br#"{"model":"client-model","input":[{"role":"user","content":"hi"}]}"#;
-    let (started, _, _request) = run(&streams, &exchange, "responses", Operation::Compact, body, 64).await;
-    let error = started.err().expect("the attempt fails");
-    assert_eq!((error.status, error.scope), (404, FailureScope::Request));
+async fn a_compact_refusal_leaves_the_model_alone() {
+    let limit = r#"{"error":{"type":"usage_limit_reached"}}"#;
+    for (status, answer, scope) in [
+        (404, r#"{"error":{"message":"no"}}"#, FailureScope::Request),
+        (405, "{}", FailureScope::Request),
+        (501, "{}", FailureScope::Request),
+        (500, "boom", FailureScope::Transport),
+        (503, "busy", FailureScope::Transport),
+        (401, "{}", FailureScope::Credential),
+        (429, limit, FailureScope::Credential),
+    ] {
+        let upstream = StreamUpstream::start([Reply::status(status, "application/json", answer)]).await;
+        let (streams, exchange) = (Streams::new(), exchange(&upstream));
+        let body = br#"{"model":"client-model","input":[{"role":"user","content":"hi"}]}"#;
+        let (started, _, _request) = run(&streams, &exchange, "responses", Operation::Compact, body, 64).await;
+        let error = started.err().expect("the attempt fails");
+        assert_eq!((error.status, error.scope), (status, scope));
+    }
 }
 
 /// A streamed compact is refused at the fence: the backend's compact is buffered only.

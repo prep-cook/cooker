@@ -6,7 +6,8 @@ use super::*;
 use crate::devin_auth::{DevinAuth, parse_manual_paste, parse_user_status, save_record, user_status_request};
 use crate::devin_request::{Parsed, parse_signature};
 use crate::devin_wire::{Prompt, device_fingerprint, pb, sanitize_system_prompt, sanitize_tool_description};
-use crate::kimi_fixture::{Captured, Mock, downstream, fixture, request};
+use crate::format::Format;
+use crate::kimi_fixture::{Captured, Mock, fixture};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
@@ -278,16 +279,7 @@ async fn stream_summary_buffers_only_while_responses_are_logged() {
         (logged.sink(), true),
     ] {
         let reader = FrameReader::new(futures_util::stream::iter([Ok(Bytes::from(body.clone()))]).boxed());
-        let claude = ClaudeInputTokens::new(Format::OpenAI, Format::Interactions, Format::Interactions, Bytes::new());
-        let mut stream = DevinStream::new(
-            "swe-2".into(),
-            Format::Interactions,
-            None,
-            claude,
-            reader,
-            Default::default(),
-            sink,
-        );
+        let mut stream = DevinStream::new("swe-2".into(), reader, Default::default(), sink);
         let (mut frames, mut held) = (0, 0);
         while stream.reader.is_some() {
             stream.step().await;

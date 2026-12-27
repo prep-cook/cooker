@@ -1,4 +1,4 @@
-//! Dropped user turns and attachment kinds.
+//! User turns whose parts a translation drops.
 
 use super::*;
 
@@ -78,13 +78,4 @@ pub fn gemini_part_is_sendable(part: &[u8]) -> bool {
         ]
         .iter()
         .any(|key| part.get(key).exists())
-}
-
-/// `IsHTTPURL`: Go's `url.Parse` succeeds, the host is non-empty and the scheme is http(s).
-pub fn is_http_url(value: &[u8]) -> bool {
-    // Go keeps invalid UTF-8 bytes; url.Parse accepts any byte >= 0x80 where it accepts
-    // U+FFFD, and only the host's emptiness is read.
-    let value = String::from_utf8_lossy(trim_space(value));
-    ck_config::go_url::parse(&value)
-        .is_some_and(|u| !u.host().is_empty() && matches!(u.scheme.as_str(), "http" | "https"))
 }

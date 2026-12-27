@@ -23,17 +23,19 @@ fn restore_replaces_only_the_matching_unsigned_assistant_turn() {
 fn execution_session_follows_claude_code_session_and_skips_caller_isolation() {
     // codexReasoningReplaySessionKey: Claude Code session, then the execution session
     // (not isolated per caller key), then payload and header keys.
-    let fx = serde_json::json!({"request": {"body": "{}", "source": "claude", "model": "kimi-k3"}});
-    let mut req = crate::kimi_fixture::request(&fx, "");
-    req.headers.insert("session_id", "s1".parse().unwrap());
-    assert_eq!(session_key(&req, b"{}"), "", "header sessions need a caller key");
-    req.execution_session = Some(" e1 ".into());
-    assert_eq!(session_key(&req, b"{}"), "execution:e1");
+    let mut headers = HeaderMap::new();
+    headers.insert("session_id", "s1".parse().unwrap());
+    assert_eq!(
+        session_key_of(&headers, None, "", b"{}"),
+        "",
+        "header sessions need a caller key"
+    );
+    let execution = Some(" e1 ");
+    assert_eq!(session_key_of(&headers, execution, "", b"{}"), "execution:e1");
     // A Claude Code session wins over the execution session and is caller-isolated.
-    req.headers.insert("X-Claude-Code-Session-Id", "cc".parse().unwrap());
-    assert_eq!(session_key(&req, b"{}"), "");
-    req.caller.principal = "k".into();
-    let key = session_key(&req, b"{}");
+    headers.insert("X-Claude-Code-Session-Id", "cc".parse().unwrap());
+    assert_eq!(session_key_of(&headers, execution, "", b"{}"), "");
+    let key = session_key_of(&headers, execution, "k", b"{}");
     assert!(
         key.starts_with("caller:") && key.ends_with(":claude:cc:agent:main"),
         "{key}"
@@ -72,69 +74,6 @@ fn accumulator_rebuilds_blocks_and_rejects_unknown_deltas() {
         acc.observe(event.as_bytes());
     }
     assert!(acc.content().is_none(), "unknown delta abandons the stream");
-}
-
-/// A target that records what the wrapper asked of it.
-#[derive(Clone)]
-struct Recorder {
-    log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    applied: bool,
-}
-
-impl ReplayTarget for Recorder {
-    fn store(&self, content: &[u8]) {
-        self.log
-            .lock()
-            .unwrap()
-            .push(format!("store {}", String::from_utf8_lossy(content)));
-    }
-    fn clear(&self) {
-        self.log.lock().unwrap().push("clear".into());
-    }
-    fn applied(&self) -> bool {
-        self.applied
-    }
-}
-
-async fn run(events: Vec<Result<&'static str, ()>>, applied: bool) -> (usize, Vec<String>) {
-    let target = Recorder {
-        log: Default::default(),
-        applied,
-    };
-    let items = events.into_iter().map(|e| match e {
-        Ok(text) => Ok(bytes::Bytes::from_static(text.as_bytes())),
-        Err(()) => Err(crate::exec::ExecError::local(
-            502,
-            crate::exec::FailureScope::Transport,
-            "x",
-        )),
-    });
-    let out: Vec<_> = wrap_stream(futures_util::stream::iter(items).boxed(), target.clone())
-        .collect()
-        .await;
-    let log = target.log.lock().unwrap().clone();
-    (out.len(), log)
-}
-
-#[tokio::test]
-async fn wrapper_stores_complete_content_and_clears_only_applied_errors() {
-    // wrapThinkingReplayStream: every item is forwarded; an error item stops caching;
-    // a clean end caches complete content, else clears applied replay after an
-    // upstream `error` event.
-    let start = "data: {\"type\":\"message_start\",\"message\":{}}\n\n";
-    let block = "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"hi\"}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
-    let stop = "data: {\"type\":\"message_stop\"}\n\n";
-    let error = "data: {\"type\":\"error\",\"error\":{}}\n\n";
-    assert_eq!(
-        run(vec![Ok(start), Ok(block), Ok(stop)], false).await,
-        (3, vec![r#"store [{"type":"text","text":"hi"}]"#.to_owned()])
-    );
-    assert_eq!(run(vec![Ok(start), Ok(block), Err(())], true).await, (3, vec![]));
-    assert_eq!(
-        run(vec![Ok(start), Ok(error)], true).await,
-        (2, vec!["clear".to_owned()])
-    );
-    assert_eq!(run(vec![Ok(start), Ok(error)], false).await, (2, vec![]));
 }
 
 #[test]

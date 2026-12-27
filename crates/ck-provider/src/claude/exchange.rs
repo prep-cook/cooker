@@ -303,14 +303,6 @@ pub(super) fn header_value(headers: &http::HeaderMap, name: &str) -> String {
     detect::header(headers, name).to_owned()
 }
 
-pub(super) async fn collect(mut raw: crate::exec::ExecStream) -> Result<Bytes, ExecError> {
-    let mut out = BytesMut::new();
-    while let Some(chunk) = raw.next().await {
-        out.extend_from_slice(&chunk?);
-    }
-    Ok(out.freeze())
-}
-
 /// A non-2xx upstream answer. `headers` are already decoded (no Content-Encoding or
 /// Content-Length). Fast requests to Anthropic answer the client as sent
 /// (`newClaudeFastDirectResponseError`); everything else is classified

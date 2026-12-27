@@ -9,8 +9,6 @@
 //! (`antigravity.rs`) run on that body. Their output is in the client's protocol, and that
 //! protocol's response ingress decodes it into the canonical stream.
 
-use std::sync::Arc;
-
 use crate::codec::anthropic;
 use crate::codec::anthropic::request::{AnthropicCapability, Budget};
 use crate::codec::chat::request::ChatCapability;
@@ -20,10 +18,7 @@ use crate::codec::responses;
 use crate::codec::responses::request::AntigravityCapability as AntigravityResponses;
 use crate::codec::{self, BodyMode, Capability, Operation, RequestEgress, RequestFence, RequestView, ResponseIngress};
 use crate::codec::{chat, gemini as gemini_codec};
-use crate::exec::{
-    ClaudeCacheTelemetry, ExecError, ExecRequest, Operation as ExecOperation, ResponseBody, UpstreamStage,
-    UsageObserver, UsageSink,
-};
+use crate::exec::{ExecError, ExecRequest, Operation as ExecOperation, ResponseBody};
 use crate::format::Format;
 use bytes::Bytes;
 use ck_stream::Writer;
@@ -272,9 +267,8 @@ impl AntigravityExecutor {
             derived_session: client.derived_session.map(str::to_owned),
             request_path: client.route.to_owned(),
             headers: client.headers.clone(),
-            caller: client.caller.clone(),
             resolved_model: attempt.resolved_model.cloned(),
-            usage: client.usage.observed_by(Arc::new(RequestSide(client.usage.clone()))),
+            usage: client.usage.clone(),
         };
         let answer = self.execute_reported(attempt.credential, exec, attempt.cfg).await?;
         let (mode, body): (BodyMode, Body) = match answer.body {
@@ -303,36 +297,5 @@ impl AntigravityExecutor {
             body,
             ingress,
         })
-    }
-}
-
-/// The request-side half of the attempt's usage sink. The Antigravity steps
-/// also report the upstream's response usage; the canonical stream carries that instead, so it
-/// stops here.
-struct RequestSide(UsageSink);
-
-impl UsageObserver for RequestSide {
-    fn wants_claude_cache(&self) -> bool {
-        self.0.wants_claude_cache()
-    }
-    fn claude_cache(&self, telemetry: ClaudeCacheTelemetry) {
-        self.0.claude_cache(telemetry);
-    }
-    fn response_body(&self, _: Format, _: &[u8]) {}
-    fn response_line(&self, _: Format, _: &[u8]) {}
-    fn request(&self, format: Format, payload: &[u8]) {
-        self.0.request(format, payload);
-    }
-    fn upstream_model(&self, model: &str) {
-        self.0.upstream_model(model);
-    }
-    fn round_trip_started(&self) {
-        self.0.round_trip_started();
-    }
-    fn first_byte(&self) {
-        self.0.first_byte();
-    }
-    fn upstream_stage(&self, stage: UpstreamStage) {
-        self.0.upstream_stage(stage);
     }
 }

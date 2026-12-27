@@ -407,15 +407,3 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> 
     }
     Ok(resp)
 }
-
-/// Gives the buffered `answer` to `upstream` the usage its stream reports
-/// ([`GoStream::report_usage_only`]).
-pub(crate) fn report_usage(answer: &mut Vec<u8>, upstream: &[u8]) {
-    let mut usage = Usage {
-        reported: true,
-        ..Usage::default()
-    };
-    if usage.merge(&unwrap_response_root(gj::parse(upstream))) {
-        gj::set_raw(answer, "usage", usage.json());
-    }
-}

@@ -19,7 +19,6 @@ use crate::xlate::{Error, Registered, RequestCtx, ResponseCtx};
 pub(crate) use crate::xlate::antigravity_gemini_contents::{fix_cli_tool_response, sanitize_claude_signatures};
 
 pub static PAIR: Registered = registered!(
-    Gemini -> Antigravity,
     request: |ctx, body| Ok(convert(ctx.model, body)),
     non_stream: |ctx, body| Ok(non_stream(ctx.original_request, body)),
     go_stream: go_stream,

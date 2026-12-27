@@ -23,15 +23,6 @@ pub(crate) fn set_str_if_different(body: Vec<u8>, path: &str, value: &str) -> Ve
     gj::try_set_str(&body, path, value).unwrap_or(body)
 }
 
-/// `helps.SetBoolIfDifferent`.
-pub(crate) fn set_bool_if_different(body: Vec<u8>, path: &str, value: bool) -> Vec<u8> {
-    let current = gj::get(&body, path).kind;
-    if (value && current == Kind::True) || (!value && current == Kind::False) {
-        return body;
-    }
-    gj::try_set_raw(&body, path, if value { "true" } else { "false" }).unwrap_or(body)
-}
-
 /// `sjson.DeleteBytes` whose error Go discards. A failed delete leaves the body as is.
 pub(crate) fn delete(mut body: Vec<u8>, path: &str) -> Vec<u8> {
     gj::delete(&mut body, path);
@@ -123,28 +114,6 @@ pub(crate) fn drop_trailing_thought_only_content(body: Vec<u8>, path: &str) -> V
     let raw: Vec<&[u8]> = items[..keep].iter().map(|c| c.raw()).collect();
     let joined = gj::join(&raw);
     gj::try_set_raw(&body, path, joined).unwrap_or(body)
-}
-
-/// `capGeminiMaxOutputTokens`: a numeric `maxOutputTokens` above the registry's output
-/// limit (or, without one, its completion limit) is lowered to that limit.
-pub(crate) fn cap_max_output_tokens(mut body: Vec<u8>, model: &str) -> Vec<u8> {
-    let current = gj::get(&body, "generationConfig.maxOutputTokens");
-    if current.kind != Kind::Number {
-        return body;
-    }
-    let Some(info) = crate::registry::lookup_model(model, Some("gemini")) else {
-        return body;
-    };
-    let field = |k: &str| info.raw.get(k).and_then(serde_json::Value::as_i64).unwrap_or(0);
-    let mut limit = field("outputTokenLimit");
-    if limit <= 0 {
-        limit = field("max_completion_tokens");
-    }
-    if limit <= 0 || current.int() <= limit {
-        return body;
-    }
-    gj::set_int(&mut body, "generationConfig.maxOutputTokens", limit);
-    body
 }
 
 const IMAGE_PREVIEW_MODEL: &str = "gemini-2.5-flash-image-preview";

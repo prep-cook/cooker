@@ -240,6 +240,8 @@ pub struct Exchange {
     pub streaming: Option<bool>,
     pub session: Option<String>,
     pub derived_session: Option<String>,
+    /// The model's registry facts the server attaches.
+    pub resolved_model: Option<ck_provider::exec::ResolvedModel>,
 }
 
 impl Exchange {
@@ -262,6 +264,7 @@ impl Exchange {
             streaming: None,
             session: None,
             derived_session: None,
+            resolved_model: None,
         }
     }
 
@@ -272,7 +275,7 @@ impl Exchange {
             cfg: &self.cfg,
             model: &self.model,
             headers: &self.headers,
-            resolved_model: None,
+            resolved_model: self.resolved_model.as_ref(),
             identity: identity(Direction::Response),
         }
     }

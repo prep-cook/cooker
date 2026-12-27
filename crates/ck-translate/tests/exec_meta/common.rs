@@ -121,7 +121,8 @@ pub async fn attempt<I: RequestIngress>(
     request: &mut Writer,
     (body, step): (&[u8], usize),
 ) -> (Result<Started, ExecError>, u64) {
-    let executor = MetaExecutor::with_client(wreq::Client::new());
+    let mint = format!("{}/muse-code/key", exchange.credential.attributes["base_url"]);
+    let executor = MetaExecutor::with_client(wreq::Client::new()).with_mint_url(&mint);
     let response = streams.response(request);
     let id = response.id();
     let attempt = exchange.attempt();

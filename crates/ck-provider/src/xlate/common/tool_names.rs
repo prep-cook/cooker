@@ -2,49 +2,6 @@
 
 use super::*;
 
-/// util.CanonicalToolName: trimmed, leading underscores dropped, lowercased.
-pub(crate) fn canonical_tool_name(name: &[u8]) -> Vec<u8> {
-    let trimmed = trim_space(name);
-    let start = trimmed.iter().position(|&c| c != b'_').unwrap_or(trimmed.len());
-    go_lower(&trimmed[start..])
-}
-
-/// util.ToolNameMapFromClaudeRequest: canonical name -> declared name for the request's
-/// tools, first declaration winning. `None` when the request is invalid or names none.
-pub fn tool_name_map_from_claude_request(raw: &[u8]) -> Option<HashMap<Vec<u8>, Vec<u8>>> {
-    if raw.is_empty() || !gj::valid(raw) {
-        return None;
-    }
-    let tools = gj::get(raw, "tools");
-    if !tools.exists() || !tools.is_array() {
-        return None;
-    }
-    let mut out = HashMap::new();
-    tools.each(|_, tool| {
-        let mut name = trim_space(&tool.get("name").bytes()).to_vec();
-        if name.is_empty() {
-            name = trim_space(&tool.get("function.name").bytes()).to_vec();
-        }
-        let key = canonical_tool_name(&name);
-        if !name.is_empty() && !key.is_empty() {
-            out.entry(key).or_insert(name);
-        }
-        true
-    });
-    (!out.is_empty()).then_some(out)
-}
-
-/// util.MapToolName: the declared spelling of `name`, or `name` unchanged.
-pub fn map_tool_name(map: Option<&HashMap<Vec<u8>, Vec<u8>>>, name: &[u8]) -> Vec<u8> {
-    if let (false, Some(map)) = (name.is_empty(), map)
-        && let Some(mapped) = map.get(&canonical_tool_name(name))
-        && !mapped.is_empty()
-    {
-        return mapped.clone();
-    }
-    name.to_vec()
-}
-
 // ---------------------------------------------------------------------------------------
 // Function names and file data (util/util.go, common/file_data.go)
 

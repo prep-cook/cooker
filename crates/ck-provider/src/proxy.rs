@@ -15,8 +15,8 @@
 //! Claude's first-party Node/OpenSSL profile lives in tls.rs; it uses [`Proxy`] and
 //! [`Hooks`] from here so both kinds of client share proxy and test routing.
 //!
-//! ponytail: no request-scoped proxy override (Go `RequestProxyURL` / `opts.ProxyURL`);
-//! ExecRequest carries none. Add a field to the execution envelope when a route needs it.
+//! ponytail: no request-scoped proxy override (Go `RequestProxyURL` / `opts.ProxyURL`).
+//! Add a field to `types::Attempt` when a route needs it.
 
 use ck_config::gostr::GoStr;
 use std::net::SocketAddr;

@@ -1,6 +1,6 @@
 //! Request-side usage facts and upstream capture: the body sent, the model the
 //! upstream is expected to serve, the round trip, its stages and first byte, and the
-//! captured exchange. Response usage is the canonical stream's, never a `response_*` call.
+//! captured exchange. Response usage is the canonical stream's, never a `response_model` call.
 
 use std::sync::{Arc, Mutex};
 
@@ -27,15 +27,6 @@ impl Observed {
 }
 
 impl UsageObserver for Observed {
-    fn response_body(&self, _format: Format, _body: &[u8]) {
-        self.push("response_body".into());
-    }
-    fn response_line(&self, _format: Format, _line: &[u8]) {
-        self.push("response_line".into());
-    }
-    fn response_usage_line(&self, _format: Format, _line: &[u8]) {
-        self.push("response_usage_line".into());
-    }
     fn response_model(&self, _model: &str) {
         self.push("response_model".into());
     }
@@ -67,8 +58,8 @@ impl CaptureObserver for Observed {
     }
 }
 
-/// Generation and compact report the body each sent upstream, in the format the old path
-/// names (Codex for generation, Responses for compact), and capture their exchange.
+/// Generation reports the body it sent upstream as Codex and compact as Responses, and both
+/// capture their exchange.
 #[tokio::test]
 async fn request_side_facts_reach_the_usage_sink_and_response_usage_does_not() {
     let compaction = r#"{"id":"cmp_1","object":"response.compaction","created_at":4,"model":"gpt-5","output":[{"id":"i","type":"compaction","encrypted_content":"secret"}],"usage":{"input_tokens":3,"output_tokens":1,"total_tokens":4}}"#;

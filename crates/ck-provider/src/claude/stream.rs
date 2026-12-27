@@ -80,13 +80,7 @@ struct Relay {
     message_id: String,
     completed: bool,
     finished: bool,
-    /// Translated clients: end on the `message_stop` data line itself, as Go's
-    /// translated loop does, instead of waiting for the event's blank line.
-    eager_terminal: bool,
     done: Option<OnComplete>,
-    /// Go's usage reporter: every upstream line, before alias restore. Kimi's old path only;
-    /// the contract accounts from the canonical stream.
-    usage: Option<crate::exec::UsageSink>,
     /// Request logs: every scanner line before restore (`AppendAPIResponseChunk`) and
     /// the error that ends the stream (`RecordAPIResponseError`).
     capture: crate::exec::CaptureSink,
@@ -99,10 +93,6 @@ impl Relay {
             return false;
         }
         observe(line, &mut self.message_id, &mut self.completed);
-        // reporter.ObserveResponseModel and StreamUsageBuffer.ObserveClaudeStream.
-        if let Some(usage) = &self.usage {
-            usage.response_line(crate::format::Format::Claude, line);
-        }
         crate::proxy::capture_line(&self.capture, line);
         let restored = match restore_line(line, &self.reverse) {
             Ok(restored) => restored,
@@ -115,11 +105,6 @@ impl Relay {
         };
         self.event.extend_from_slice(&restored);
         self.event.extend_from_slice(b"\n");
-        if self.eager_terminal && self.completed {
-            self.flush();
-            self.finish();
-            return false;
-        }
         if restored.trim_ascii().is_empty() {
             self.flush();
             if self.completed {
@@ -233,38 +218,14 @@ impl Relay {
 
 /// Relays decoded upstream bytes as whole native SSE events. `done` runs once with
 /// the message ID when the upstream completed with `message_stop`.
-/// Every upstream line is reported to `usage` and `capture` before alias restore.
+/// Every upstream line is recorded in `capture` before alias restore.
 pub(crate) fn relay(
     body: ExecStream,
     reverse: Arc<Reverse>,
     done: OnComplete,
-    usage: Option<crate::exec::UsageSink>,
-    capture: crate::exec::CaptureSink,
-) -> ExecStream {
-    relay_with(body, reverse, done, false, usage, capture)
-}
-
-/// [`relay`] for a translated client: the stream ends on the `message_stop` data line.
-pub(crate) fn relay_translated(
-    body: ExecStream,
-    reverse: Arc<Reverse>,
-    done: OnComplete,
-    usage: Option<crate::exec::UsageSink>,
-    capture: crate::exec::CaptureSink,
-) -> ExecStream {
-    relay_with(body, reverse, done, true, usage, capture)
-}
-
-fn relay_with(
-    body: ExecStream,
-    reverse: Arc<Reverse>,
-    done: OnComplete,
-    eager_terminal: bool,
-    usage: Option<crate::exec::UsageSink>,
     capture: crate::exec::CaptureSink,
 ) -> ExecStream {
     let relay = Relay {
-        usage,
         capture,
         body,
         reverse,
@@ -274,7 +235,6 @@ fn relay_with(
         message_id: String::new(),
         completed: false,
         finished: false,
-        eager_terminal,
         done: Some(done),
     };
     futures_util::stream::unfold(relay, |mut st| async move {
@@ -295,8 +255,8 @@ fn relay_with(
     .boxed()
 }
 
-/// A buffered cloaked body, the one body the Claude relay collects (owner ruling): the
-/// old route restores its tool aliases and reads its message ID from the whole JSON. Its heap
+/// A buffered cloaked body, the one body the Claude relay collects (owner ruling): its
+/// tool aliases and message ID are read from the whole JSON. Its heap
 /// bytes charge the exchange's stream quota like codec bookkeeping, so past the limit
 /// ck-stream ends the response stream with `StorageExhausted` and the attempt fails, with no
 /// fallback.
@@ -323,84 +283,13 @@ pub(super) fn collected(
             data.extend_from_slice(&chunk);
         }
         let text = String::from_utf8_lossy(&data);
-        // The old route completes with the top-level `id`; the ingress commits it at `done`.
+        // The ingress commits the top-level `id` at `done`.
         *seen.lock().expect("message id") = Some(rawjson::string(&text, "id").trim().to_owned());
         let restored = alias::restore_response(&text, &reverse)
             .map_err(|m| super::plain_error(format!("restore Claude OAuth tool name from response: {m}")))?;
         Ok(Bytes::from(restored))
     };
     futures_util::stream::once(collect).boxed()
-}
-
-/// `validateClaudeStreamingResponse` for buffered SSE behind a non-stream client.
-pub(crate) fn validate_buffered(data: &[u8]) -> Result<(), ExecError> {
-    // statusErr{502}: classified by status like any upstream 502.
-    let bad = |m: &str| ExecError::local(502, crate::upstream::scope_for(502), m.to_owned());
-    let (mut has_data, mut start, mut delta) = (false, false, false);
-    for line in data.split(|b| *b == b'\n') {
-        let line = line.trim_ascii();
-        let Some(payload) = line.strip_prefix(b"data:") else {
-            continue;
-        };
-        let payload = payload.trim_ascii();
-        if payload.is_empty() || payload == b"[DONE]" {
-            continue;
-        }
-        has_data = true;
-        let payload = std::str::from_utf8(payload).unwrap_or("");
-        if !rawjson::valid(payload) {
-            return Err(bad("claude executor: upstream returned malformed stream data"));
-        }
-        match rawjson::get(payload, "type").str() {
-            "error" => {
-                let mut message = rawjson::string(payload, "error.message").trim().to_owned();
-                if message.is_empty() {
-                    message = rawjson::string(payload, "error.type").trim().to_owned();
-                }
-                if message.is_empty() {
-                    message = "unknown upstream error".into();
-                }
-                return Err(bad(&format!(
-                    "claude executor: upstream returned error event: {message}"
-                )));
-            }
-            "message_start" => {
-                if rawjson::string(payload, "message.id").trim().is_empty()
-                    || rawjson::string(payload, "message.model").trim().is_empty()
-                {
-                    return Err(bad(
-                        "claude executor: upstream stream message_start is missing id or model",
-                    ));
-                }
-                start = true;
-            }
-            "message_delta" => delta = true,
-            _ => {}
-        }
-    }
-    if !has_data {
-        return Err(bad("claude executor: upstream returned empty stream response"));
-    }
-    if !start {
-        return Err(bad(
-            "claude executor: upstream stream response is missing message_start",
-        ));
-    }
-    if !delta {
-        return Err(bad(
-            "claude executor: upstream stream response ended before message completion",
-        ));
-    }
-    Ok(())
-}
-
-/// `claudeMessageIDFromSSE`: the message ID only when the buffered stream completed.
-pub(crate) fn buffered_message_id(data: &[u8]) -> String {
-    let (mut id, mut completed) = (String::new(), false);
-    for line in data.split(|b| *b == b'\n') {
-        observe(line, &mut id, &mut completed);
-    }
-    if completed { id } else { String::new() }
 }
 
 #[cfg(test)]

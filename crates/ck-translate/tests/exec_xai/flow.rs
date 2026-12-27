@@ -12,60 +12,6 @@ const ANTHROPIC: &str =
     r#"{"model":"grok-4.3","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
 const GEMINI: &str = r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#;
 
-async fn legacy(upstream: &StreamUpstream, client: Client, body: &str, stream: bool) -> Result<Vec<u8>, ExecError> {
-    use ck_provider::{
-        exec::{ExecRequest, ResponseBody},
-        format::Format,
-    };
-    use futures_util::StreamExt;
-    let format = match client {
-        Client::Chat => Format::OpenAI,
-        Client::Responses => Format::OpenAIResponse,
-        Client::Anthropic => Format::Claude,
-        Client::Gemini => Format::Gemini,
-    };
-    let request = ExecRequest {
-        operation: ck_provider::exec::Operation::Generate,
-        source_format: format,
-        response_format: format,
-        requested_model: MODEL.into(),
-        model: MODEL.into(),
-        original_body: bytes::Bytes::new(),
-        body: bytes::Bytes::from(body.to_owned()),
-        stream,
-        alt: None,
-        session: None,
-        execution_session: None,
-        derived_session: None,
-        resolved_model: None,
-        usage: Default::default(),
-        request_path: "/v1/responses".into(),
-        headers: http::HeaderMap::new(),
-        caller: ck_provider::exec::Caller {
-            principal: String::new(),
-            source: "authorization",
-            provider: String::new(),
-        },
-    };
-    let response = executors()
-        .execute(
-            &credential(&format!("{}/v1", upstream.url())),
-            request,
-            &Config::default(),
-        )
-        .await?;
-    match response.body {
-        ResponseBody::Buffered(body) => Ok(body.to_vec()),
-        ResponseBody::Stream(mut chunks) => {
-            let mut body = Vec::new();
-            while let Some(chunk) = chunks.next().await {
-                body.extend_from_slice(&chunk?);
-            }
-            Ok(body)
-        }
-    }
-}
-
 #[tokio::test]
 async fn request_controls_are_preserved_or_refused_before_send() {
     for client in [Client::Chat, Client::Responses, Client::Anthropic, Client::Gemini] {
@@ -120,27 +66,21 @@ async fn request_controls_are_preserved_or_refused_before_send() {
             body.as_object_mut()
                 .unwrap()
                 .extend(control.as_object().unwrap().clone());
-            for old in [false, true] {
-                let streams = Streams::new();
-                let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
-                let result = if old {
-                    legacy(&upstream, client, &body.to_string(), true).await.map(|_| ())
-                } else {
-                    match run(&streams, &upstream, client, &body.to_string(), 7).await.started {
-                        Ok(started) => produce(&streams, started).await.0,
-                        Err(error) => Err(error),
-                    }
-                };
-                if *accepted {
-                    result.unwrap();
-                    let sent = json_body(&upstream.captured()[0]);
-                    for (key, value) in control.as_object().unwrap() {
-                        assert_eq!(&sent[key], value, "{client:?}: {key}");
-                    }
-                } else {
-                    assert!(result.is_err(), "{client:?}: {control}");
-                    assert!(upstream.captured().is_empty(), "{client:?}: {control}");
+            let streams = Streams::new();
+            let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
+            let result = match run(&streams, &upstream, client, &body.to_string(), 7).await.started {
+                Ok(started) => produce(&streams, started).await.0,
+                Err(error) => Err(error),
+            };
+            if *accepted {
+                result.unwrap();
+                let sent = json_body(&upstream.captured()[0]);
+                for (key, value) in control.as_object().unwrap() {
+                    assert_eq!(&sent[key], value, "{client:?}: {key}");
                 }
+            } else {
+                assert!(result.is_err(), "{client:?}: {control}");
+                assert!(upstream.captured().is_empty(), "{client:?}: {control}");
             }
         }
     }
@@ -165,32 +105,26 @@ async fn function_tools_are_never_truncated() {
                 })
                 .collect();
             body["tools"] = json!(tools);
-            for old in [false, true] {
-                let streams = Streams::with_limits(4096, 64 * 1024 * 1024);
-                let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
-                let result = if old {
-                    legacy(&upstream, client, &body.to_string(), true).await.map(|_| ())
-                } else {
-                    match run(&streams, &upstream, client, &body.to_string(), 8192).await.started {
-                        Ok(started) => produce(&streams, started).await.0,
-                        Err(error) => Err(error),
-                    }
-                };
-                if count > 1000 {
-                    assert!(result.is_err(), "{client:?}: {count}");
-                    assert!(upstream.captured().is_empty());
-                } else {
-                    result.unwrap();
-                    let sent = json_body(&upstream.captured()[0]);
-                    let names: Vec<_> = sent["tools"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|t| t["name"].as_str().unwrap())
-                        .collect();
-                    let expected: Vec<_> = (0..count).map(|i| format!("f{i}")).collect();
-                    assert_eq!(names, expected, "{client:?}: {count}");
-                }
+            let streams = Streams::with_limits(4096, 64 * 1024 * 1024);
+            let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
+            let result = match run(&streams, &upstream, client, &body.to_string(), 8192).await.started {
+                Ok(started) => produce(&streams, started).await.0,
+                Err(error) => Err(error),
+            };
+            if count > 1000 {
+                assert!(result.is_err(), "{client:?}: {count}");
+                assert!(upstream.captured().is_empty());
+            } else {
+                result.unwrap();
+                let sent = json_body(&upstream.captured()[0]);
+                let names: Vec<_> = sent["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t["name"].as_str().unwrap())
+                    .collect();
+                let expected: Vec<_> = (0..count).map(|i| format!("f{i}")).collect();
+                assert_eq!(names, expected, "{client:?}: {count}");
             }
         }
     }
@@ -348,16 +282,59 @@ async fn reasoning_text_keeps_native_content() {
         assert_eq!(event["content_index"], 0);
         assert!(event.get("summary_index").is_none());
     }
-    for kind in ["reasoning_text", "reasoning_summary_text"] {
-        let body = body.replace("response.reasoning_text", &format!("response.{kind}"));
-        let upstream = StreamUpstream::start([Reply::sse(body)]).await;
-        let out = legacy(&upstream, Client::Gemini, GEMINI, true).await.unwrap();
-        let out = String::from_utf8(out).unwrap();
-        assert!(
-            out.contains("think") && out.contains("\"thought\":true"),
-            "{kind}: {out}"
-        );
-    }
+    let streams = Streams::new();
+    let upstream = StreamUpstream::start([Reply::sse(body)]).await;
+    let run = super::run(&streams, &upstream, Client::Gemini, GEMINI, 64).await;
+    let (outcome, _, mut owner) = produce(&streams, run.started.unwrap()).await;
+    outcome.unwrap();
+    let (id, mode) = (identity(Direction::Response), BodyMode::Streaming);
+    let mut egress = gemini::egress::Egress::new(&mut owner, id, Operation::Generate, mode, |_| {}).unwrap();
+    let out = deliver(&streams, &mut owner, &mut egress);
+    assert!(out.contains("think") && out.contains("\"thought\":true"), "{out}");
+}
+
+#[tokio::test]
+async fn reasoning_summary_text_reaches_a_gemini_client() {
+    let deltas = ["reasoning ", "for Gemini"];
+    let summary = deltas.concat();
+    let part = json!({"type":"summary_text","text":summary});
+    let reasoning = json!({"type":"reasoning","id":"rs_1","summary":[part]});
+    let body = [
+        event(json!({"type":"response.created","response":response("in_progress", json!([]))})),
+        event(json!({"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}})),
+        event(json!({"type":"response.reasoning_summary_part.added","item_id":"rs_1","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}})),
+        event(json!({"type":"response.reasoning_summary_text.delta","item_id":"rs_1","output_index":0,"summary_index":0,"delta":deltas[0]})),
+        event(json!({"type":"response.reasoning_summary_text.delta","item_id":"rs_1","output_index":0,"summary_index":0,"delta":deltas[1]})),
+        event(json!({"type":"response.reasoning_summary_text.done","item_id":"rs_1","output_index":0,"summary_index":0,"text":summary})),
+        event(json!({"type":"response.reasoning_summary_part.done","item_id":"rs_1","output_index":0,"summary_index":0,"part":part})),
+        event(json!({"type":"response.output_item.done","output_index":0,"item":reasoning})),
+        event(json!({"type":"response.completed","response":response("completed", json!([reasoning]))})),
+    ].concat();
+    let streams = Streams::new();
+    let upstream = StreamUpstream::start([Reply::sse(body)]).await;
+    let run = super::run(&streams, &upstream, Client::Gemini, GEMINI, 64).await;
+    let (outcome, _, mut owner) = produce(&streams, run.started.unwrap()).await;
+    outcome.unwrap();
+    let (id, mode) = (identity(Direction::Response), BodyMode::Streaming);
+    let mut egress = gemini::egress::Egress::new(&mut owner, id, Operation::Generate, mode, |_| {}).unwrap();
+    let out = deliver(&streams, &mut owner, &mut egress);
+    let chunks = out.lines().filter_map(|line| line.strip_prefix("data: "));
+    let parts: Vec<Value> = chunks
+        .map(|data| serde_json::from_str::<Value>(data).unwrap())
+        .flat_map(|chunk| {
+            chunk["candidates"][0]["content"]["parts"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    let thoughts: Vec<_> = parts
+        .iter()
+        .filter(|part| part["thought"] == true)
+        .filter_map(|part| part["text"].as_str())
+        .filter(|text| !text.is_empty())
+        .collect();
+    assert_eq!(thoughts, deltas, "{out}");
 }
 
 /// A count is refused as a destination without a token-counting endpoint: nothing goes
@@ -382,7 +359,8 @@ async fn a_count_is_refused() {
     assert_eq!(upstream.requests(), 0);
 }
 
-/// Compact is xAI's native `/responses/compact`, buffered, without stream flag or tools.
+/// Compact is xAI's native `/responses/compact`, buffered, without stream flag or tools. The
+/// payload rules run after the fields it drops, so a configured `top_k` is sent.
 #[tokio::test]
 async fn compact_goes_to_the_native_compact() {
     let compaction = r#"{"id":"cmp_1","object":"response.compaction","created_at":4,"model":"grok-4.3","output":[{"id":"c","type":"compaction","encrypted_content":"secret"}],"usage":{"input_tokens":3,"output_tokens":1,"total_tokens":4}}"#;
@@ -390,10 +368,15 @@ async fn compact_goes_to_the_native_compact() {
     let upstream = StreamUpstream::start([Reply::json(compaction)]).await;
     let body = r#"{"model":"grok-4.3","input":[{"role":"user","content":"hi"}],"previous_response_id":"resp_0"}"#;
     let input = (body, 64, Sessions::default());
+    let mut exchange = exchange(&upstream);
+    exchange.cfg = ck_config::Config::parse(
+        "requests:\n  payload:\n    override:\n      - models: [{name: \"*\"}]\n        params: {top_k: 10}\n",
+    )
+    .unwrap();
     let run = run_on(
         &streams,
         &executors(),
-        &exchange(&upstream),
+        &exchange,
         Client::Responses,
         Operation::Compact,
         input,
@@ -407,6 +390,7 @@ async fn compact_goes_to_the_native_compact() {
     assert_eq!(captured.header("accept"), Some("application/json"));
     let sent = json_body(captured);
     assert!(sent.get("stream").is_none() && sent.get("tools").is_none(), "{sent}");
+    assert_eq!(sent["top_k"], 10, "{sent}");
     assert_eq!(sent["previous_response_id"], "resp_0", "{sent}");
     assert!(records(&published).iter().any(|r| r.contains("secret")));
 }
@@ -422,12 +406,6 @@ impl Observed {
 }
 
 impl ck_provider::exec::UsageObserver for Observed {
-    fn response_body(&self, _format: ck_provider::format::Format, _body: &[u8]) {
-        self.push("response_body".into());
-    }
-    fn response_line(&self, _format: ck_provider::format::Format, _line: &[u8]) {
-        self.push("response_line".into());
-    }
     fn request(&self, _format: ck_provider::format::Format, _payload: &[u8]) {
         self.push("request".into());
     }
@@ -458,7 +436,7 @@ impl ck_provider::exec::CaptureObserver for Observed {
 }
 
 /// The executor reports the request-side facts and captures the exchange; the
-/// response's usage comes from the canonical stream, never `response_*`.
+/// response's usage comes from the canonical stream.
 #[tokio::test]
 async fn request_side_facts_reach_the_usage_sink() {
     let streams = Streams::new();
@@ -493,7 +471,6 @@ async fn request_side_facts_reach_the_usage_sink() {
     ] {
         assert!(calls.contains(&call), "{call} missing from {calls:?}");
     }
-    assert!(!calls.iter().any(|c| c.starts_with("response_")), "{calls:?}");
 }
 
 /// The selector sends xAI credentials through this executor.
@@ -501,39 +478,4 @@ async fn request_side_facts_reach_the_usage_sink() {
 fn the_selector_has_an_xai_arm() {
     let exchange = Exchange::new(credential("http://127.0.0.1:1/v1"), MODEL, "/v1/responses");
     assert_eq!(executors().destination(&exchange.attempt()), Some("xai"));
-}
-
-/// Grep gate: the executor files call neither the old pair registry nor the usage sink, and
-/// the legacy modules over the size cap do not grow (size ratchet).
-#[test]
-fn the_executor_uses_no_old_translation() {
-    for source in [
-        include_str!("../../../ck-provider/src/xai_exec.rs"),
-        include_str!("../../../ck-provider/src/xai_events.rs"),
-        include_str!("../../../ck-provider/src/xai_shape.rs"),
-    ] {
-        for old in [
-            "ck_translate::pair",
-            "translate_",
-            "StreamTranslator",
-            "ck_translate::stream::",
-            ".response_",
-        ] {
-            assert!(!source.contains(old), "{old}");
-        }
-    }
-    for (lines, cap) in [
-        (include_str!("../../../ck-provider/src/xai.rs").lines().count(), 1196),
-        (
-            include_str!("../../../ck-provider/src/xai_request.rs").lines().count(),
-            1446,
-        ),
-        (
-            include_str!("../../../ck-provider/src/xai_response.rs").lines().count(),
-            910,
-        ),
-        (include_str!("../../../ck-provider/src/xai_url.rs").lines().count(), 627),
-    ] {
-        assert!(lines <= cap, "{lines} > {cap}");
-    }
 }

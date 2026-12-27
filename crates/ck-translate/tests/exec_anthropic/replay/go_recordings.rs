@@ -1,11 +1,11 @@
-//! Recorded Go replay sequences and old-route wire parity.
+//! Recorded Go replay sequences.
 
 use super::*;
 
-/// The old route's normalizers still shape a replayed request (sampling, thinking history): the
-/// contract path sends it upstream exactly as the old arm did.
+/// The normalizers still shape a request replay serves: the sampling controls go, and the last
+/// user turn is marked for the cache.
 #[tokio::test]
-async fn a_replayed_request_reaches_the_upstream_as_the_old_route_sent_it() {
+async fn a_replayed_request_is_still_normalized() {
     let body = json!({"model": "m", "max_tokens": 64, "temperature": 0.5, "top_p": 0.9, "messages": [
         {"role": "user", "content": "hi"},
         {"role": "assistant", "content": [
@@ -13,21 +13,15 @@ async fn a_replayed_request_reaches_the_upstream_as_the_old_route_sent_it() {
         {"role": "user", "content": "more"},
     ]});
     let bytes = serde_json::to_vec(&body).unwrap();
-    let upstream = StreamUpstream::start([Reply::json(MESSAGE), Reply::json(MESSAGE)]).await;
+    let upstream = StreamUpstream::start([Reply::json(MESSAGE)]).await;
     let fixture = session_fixture(&upstream, SONNET, "5a1f3c2e-0009-4222-8333-444455556666");
     let key = ReplayKey::new(&fixture);
-    let mut old = fixture.old_request(&bytes, OldOperation::Generate, UsageSink::default());
-    old.resolved_model = Some(key.compat.clone());
-    let cfg = &fixture.exchange.cfg;
-    fixture.executors.claude.execute(&key.key, old, cfg).await.unwrap();
     turn(&fixture, &key.attempt(&fixture), &bytes).await.unwrap();
-    let captured = upstream.captured();
-    let (old, new) = (&captured[0], &captured[1]);
-    assert_eq!(String::from_utf8_lossy(&new.body), String::from_utf8_lossy(&old.body));
-    let sent: Value = serde_json::from_slice(&new.body).unwrap();
-    assert_ne!(
-        sent["messages"], body["messages"],
-        "the old route sanitized the history: {sent}"
+    let mut messages = body["messages"].clone();
+    messages[2]["content"] = json!([{"type": "text", "text": "more", "cache_control": {"type": "ephemeral"}}]);
+    assert_eq!(
+        sent(&upstream).0,
+        json!({"model": SONNET, "max_tokens": 64, "messages": messages, "stream": false})
     );
 }
 
@@ -48,7 +42,7 @@ fn normalize_replay(text: &str) -> String {
 
 /// Go's in-process compat replay across six requests (store, restore, store cloaked, a local
 /// refusal that keeps the cache, an upstream refusal that clears it, then nothing restored),
-/// through the contract path against a local upstream that answers like Go's capture: each
+/// against a local upstream that answers like Go's capture: each
 /// request reaches the upstream exactly as Go sent it.
 #[tokio::test]
 async fn the_go_replay_sequence_reaches_the_upstream_as_go_sent_it() {
@@ -264,7 +258,7 @@ fn folded_content(body: &str) -> Value {
 }
 
 /// Every replay execution Go recorded (`claude_thinking_replay_test.go`: seven buffered calls,
-/// two streamed ones that end with `message_stop` and no `message_delta`) on the contract arm:
+/// two streamed ones that end with `message_stop` and no `message_delta`):
 /// each reaches the upstream with the history Go restored, ends as Go's ended, renders to the
 /// Anthropic client the message Go relayed (every other client egress reads it too), and
 /// reports no usage, as the recordings carry none.

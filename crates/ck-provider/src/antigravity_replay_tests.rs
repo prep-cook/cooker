@@ -3,7 +3,7 @@
 //! replay entry points, recorded with Go's results (tests/reference/antigravity_replay).
 //! Expected values come only from Go.
 
-use crate::exec::{Caller, Operation};
+use crate::exec::Operation;
 use bytes::Bytes;
 use serde_json::Value;
 
@@ -58,11 +58,6 @@ fn request(r: &Value) -> ExecRequest {
         usage: Default::default(),
         request_path: String::new(),
         headers,
-        caller: Caller {
-            principal: String::new(),
-            source: "authorization",
-            provider: String::new(),
-        },
     }
 }
 

@@ -236,8 +236,8 @@ impl Events {
         if !self.completed() {
             self.sse.finish(&mut scanned);
         }
-        for item in scanned {
-            self.delivered(&item.line)?;
+        for line in scanned {
+            self.delivered(&line)?;
         }
         if self.completed() {
             Ok(())
@@ -251,11 +251,11 @@ impl Events {
         self.spend(raw);
         let mut scanned = Vec::new();
         self.sse.push(raw, &mut scanned);
-        for item in scanned {
+        for line in scanned {
             if self.completed() {
                 break;
             }
-            self.delivered(&item.line)?;
+            self.delivered(&line)?;
         }
         Ok(())
     }

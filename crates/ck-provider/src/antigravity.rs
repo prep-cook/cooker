@@ -243,13 +243,14 @@ struct Prepared {
     replay: replay::Scope,
 }
 
-/// The buffered answer `data` in the client's format; `reported_usage` as in `execute_with`.
-fn buffered(req: &ExecRequest, translated: &[u8], data: &[u8], reported_usage: bool) -> Result<Bytes, ExecError> {
-    let out = gemini::translate_non_stream(req, Format::Antigravity, translated, data)?;
-    if !reported_usage {
-        return Ok(out);
-    }
-    let mut out = Vec::from(out);
+/// The buffered answer `data` in the client's format.
+fn buffered(req: &ExecRequest, translated: &[u8], data: &[u8]) -> Result<Bytes, ExecError> {
+    let mut out = Vec::from(gemini::translate_non_stream(
+        req,
+        Format::Antigravity,
+        translated,
+        data,
+    )?);
     report_buffered_usage(req.response_format, &mut out, data);
     Ok(Bytes::from(out))
 }

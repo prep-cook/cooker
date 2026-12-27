@@ -1,5 +1,5 @@
 //! Whether a Claude base URL is Anthropic's own origin, which alone serves `count_tokens`
-//! (the local O200kBase estimate for other origins is not migrated: no local tokenizer).
+//! (there is no local estimate for other origins: no local tokenizer).
 
 pub(crate) fn first_party(base: &str) -> bool {
     let authority = base

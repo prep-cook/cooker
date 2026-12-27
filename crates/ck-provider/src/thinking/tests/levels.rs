@@ -185,8 +185,8 @@ fn suffix_and_conversion_edges() {
     assert_eq!(convert_budget_to_level(512), Some(LEVEL_MINIMAL));
     assert_eq!(convert_budget_to_level(513), Some(LEVEL_LOW));
     assert_eq!(convert_budget_to_level(24577), Some(LEVEL_XHIGH));
-    assert_eq!(map_to_claude_effort("xhigh", false), Some("high"));
-    assert_eq!(map_to_claude_effort("", true), None);
+    assert_eq!(convert_level_to_budget("MAX"), Some(128000));
+    assert_eq!(convert_level_to_budget(" high"), None);
 }
 
 /// Thinking off on Claude models that refuse `disabled` (Go ad9e456d,

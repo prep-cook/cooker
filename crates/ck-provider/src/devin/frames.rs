@@ -37,7 +37,6 @@ pub(super) async fn consume_frames(
     mut reader: FrameReader,
     model: &str,
     original: &[u8],
-    contract: bool,
 ) -> (Result<(Vec<u8>, Vec<u8>), ExecError>, Option<ResponseLog>) {
     let mut seen = Collected::default();
     let saw_eos = match seen.read(&mut reader).await {
@@ -60,7 +59,7 @@ pub(super) async fn consume_frames(
         );
     }
     let response_log = seen.response_log("completed".into());
-    let out = seen.response(model, contract);
+    let out = seen.response(model);
     (
         Ok((out, seen.usage.map(|u| u.model_name).unwrap_or_default())),
         response_log,
@@ -211,7 +210,7 @@ impl Collected {
     }
 
     /// The completed Interactions response.
-    fn response(&self, model: &str, contract: bool) -> Vec<u8> {
+    fn response(&self, model: &str) -> Vec<u8> {
         let (status, finish_reason) = completion_status(self.stop_reason);
         let mut out =
             br#"{"id":"","model":"","status":"completed","steps":[],"usage":{"total_input_tokens":0,"total_output_tokens":0,"total_cached_tokens":0}}"#.to_vec();
@@ -221,23 +220,19 @@ impl Collected {
         if !finish_reason.is_empty() {
             gj::set_str(&mut out, "finish_reason", finish_reason);
         }
-        let steps = self.steps(contract);
+        let steps = self.steps();
         if !steps.is_empty() {
             gj::set_raw(&mut out, "steps", gj::join(&steps));
         }
         if let Some(u) = &self.usage {
             set_usage(&mut out, "usage", u);
-            if contract {
-                // Connect reports input and output, not a total. The codec derives the total.
-                gj::delete(&mut out, "usage.total_tokens");
-            }
-        } else if contract {
+        } else {
             gj::delete(&mut out, "usage");
         }
         out
     }
 
-    fn steps(&self, contract: bool) -> Vec<Vec<u8>> {
+    fn steps(&self) -> Vec<Vec<u8>> {
         let mut steps: Vec<Vec<u8>> = Vec::new();
         if self.has_thinking || !self.signature.is_empty() {
             steps.push(self.thought_step());
@@ -246,7 +241,7 @@ impl Collected {
             steps.push(text_step(&self.pre_tool));
         }
         for b in self.calls() {
-            steps.push(call_step(b, contract));
+            steps.push(call_step(b));
         }
         if self.has_post {
             steps.push(text_step(&self.post_tool));
@@ -275,12 +270,12 @@ fn text_step(text: &[u8]) -> Vec<u8> {
     step
 }
 
-fn call_step(b: &ToolBuilder, contract: bool) -> Vec<u8> {
+fn call_step(b: &ToolBuilder) -> Vec<u8> {
     let mut step = br#"{"type":"function_call","name":"","id":"","call_id":"","arguments":{}}"#.to_vec();
     gj::set_str(&mut step, "name", &b.name);
     gj::set_str(&mut step, "id", &b.id);
     gj::set_str(&mut step, "call_id", &b.id);
-    if contract && b.legacy {
+    if b.legacy {
         gj::set_bool(&mut step, "invalid_json_str", true);
     }
     if !b.args.is_empty() {

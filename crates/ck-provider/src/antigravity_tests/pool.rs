@@ -142,7 +142,10 @@ async fn short_mode_never_reuses_or_announces_close() {
     let cfg = Config::parse("").unwrap();
     let s = pooled_scenario(&base, "ag-short");
     for _ in 0..3 {
-        executor.execute(&credential(&s, ""), request(&s), &cfg).await.unwrap();
+        executor
+            .execute_reported(&credential(&s, ""), request(&s), &cfg)
+            .await
+            .unwrap();
     }
     assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 3);
     for head in heads.lock().unwrap().iter() {
@@ -166,12 +169,21 @@ async fn pooled_mode_scopes_connections_by_credential() {
     let count = || connections.load(std::sync::atomic::Ordering::SeqCst);
     let a = pooled_scenario(&base, "ag-pool-a");
     let b = pooled_scenario(&base, "ag-pool-b");
-    executor.execute(&credential(&a, ""), request(&a), &cfg).await.unwrap();
-    executor.execute(&credential(&a, ""), request(&a), &cfg).await.unwrap();
+    executor
+        .execute_reported(&credential(&a, ""), request(&a), &cfg)
+        .await
+        .unwrap();
+    executor
+        .execute_reported(&credential(&a, ""), request(&a), &cfg)
+        .await
+        .unwrap();
     assert_eq!(count(), 1, "credential A reuses its connection");
-    executor.execute(&credential(&b, ""), request(&b), &cfg).await.unwrap();
+    executor
+        .execute_reported(&credential(&b, ""), request(&b), &cfg)
+        .await
+        .unwrap();
     assert_eq!(count(), 2, "credential B has its own pool");
-    let Err(error) = executor.execute(&credential(&a, ""), request(&a), &cfg).await else {
+    let Err(error) = executor.execute_reported(&credential(&a, ""), request(&a), &cfg).await else {
         panic!("expected the scripted 429");
     };
     assert_eq!(error.status, 429);
@@ -179,6 +191,9 @@ async fn pooled_mode_scopes_connections_by_credential() {
     // The short cooldown is per model; another model on A needs a new connection.
     let mut other = request(&a);
     other.model = "gemini-3.1-flash-lite".into();
-    executor.execute(&credential(&a, ""), other, &cfg).await.unwrap();
+    executor
+        .execute_reported(&credential(&a, ""), other, &cfg)
+        .await
+        .unwrap();
     assert_eq!(count(), 3, "the 429 evicted A's idle connections");
 }
