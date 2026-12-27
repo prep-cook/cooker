@@ -39,8 +39,8 @@ pub(super) fn admit_record(
     };
     admitted.map(Arc::new).map_err(|refused| {
         Box::new(match refused {
-            Refused::Busy(_) => crate::inference::errors::busy(),
-            Refused::Quota { reason, .. } => crate::inference::errors::quota(reason),
+            Refused::Busy(_) => crate::inference::errors::BUSY.openai(),
+            Refused::Quota { reason, .. } => crate::inference::errors::Refusal::quota(reason).openai(),
             Refused::Full(full) => no_place(req.uri().path().starts_with("/v1/realtime"), full),
         })
     })

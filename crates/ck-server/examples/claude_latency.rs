@@ -133,7 +133,6 @@ async fn start_proxy(upstream: SocketAddr, telemetry: Option<&str>, dir: &Path) 
     // After the management routes, which switch the queue off without a management key.
     rt.usage_queue().configure(true, &rt.config());
     let app = ck_server::app(rt.clone(), api::router(management.clone()));
-    let app = ck_server::net::safe_mode::router(&rt, app);
     let app = app.layer(axum::middleware::from_fn(api::cors));
     let app = ck_server::observability::error_log::router(&management, app);
     let app = ck_server::http::body_limit::layer(&rt, app);

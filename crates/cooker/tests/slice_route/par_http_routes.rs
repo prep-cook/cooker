@@ -34,38 +34,53 @@ fn request(method: &str, path: &str, headers: &str) -> String {
     format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{headers}\r\n")
 }
 
-/// Unrouted methods and paths are Gin's bare 404, with or without a key; routed ones ask for it.
+/// A wrong method is a 405 that names the right ones, and an unknown path a 404, both without
+/// asking for a key; a client API's answer says why.
 #[test]
-fn wrong_methods_are_a_bare_404_and_public_pages_stay_open() {
+fn wrong_methods_and_paths_say_so_and_public_pages_stay_open() {
     let mock = Mock::start(vec![]);
     let service = start(&mock, "");
     let key = format!("Authorization: Bearer {CLIENT_KEY}\r\n");
-    for (method, path) in [
-        ("GET", "/v1/chat/completions"),
-        ("PUT", "/v1/models"),
-        ("DELETE", "/v1/messages"),
-        ("HEAD", "/v1/models"),
-        ("HEAD", "/"),
-        ("POST", "/healthz"),
-        ("GET", "/v2/nothing"),
+    // The members of the error that tell its API, by JSON pointer.
+    let openai = ("/error/type", "invalid_request_error");
+    for (method, path, want, allow, (member, value)) in [
+        ("GET", "/v1/chat/completions", 405, Some("POST"), openai),
+        ("PUT", "/v1/models", 405, Some("GET,HEAD"), openai),
+        ("DELETE", "/v1/messages", 405, Some("POST"), ("/type", "error")),
+        ("GET", "/v1/videos", 405, Some("POST"), openai),
+        ("PUT", "/v1/videos/vid_1", 405, Some("GET"), openai),
+        ("PUT", "/v1/responses", 405, Some("GET,POST"), openai),
+        ("PUT", "/v1/responses/resp_1", 405, Some("GET,DELETE"), openai),
+        ("PUT", "/callback", 405, Some("GET"), openai),
+        ("GET", "/v1/responses/resp_1/input_items", 404, None, openai),
+        ("POST", "/openai/v1/videos", 404, None, ("", "")),
+        ("GET", "/devin/callback", 404, None, ("", "")),
+        ("GET", "/v2/nothing", 404, None, ("", "")),
     ] {
         for headers in [key.as_str(), ""] {
             let length = format!("{headers}Content-Length: 0\r\n");
             let (status, head, body) = raw(service.port, &request(method, path, &length));
-            assert_eq!((status, body.as_str()), (404, ""), "{method} {path} {head}");
-            let head = head.to_ascii_lowercase();
-            assert!(
-                !head.contains("\nallow:") && !head.contains("\ncontent-type:"),
-                "{method} {path} {head}"
-            );
+            assert_eq!(status, want, "{method} {path} {head}");
+            assert_eq!(http::header(&head, "allow").as_deref(), allow, "{method} {path}");
+            if member.is_empty() {
+                assert_eq!(body, "", "{method} {path}");
+                continue;
+            }
+            let error: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(error.pointer(member).unwrap(), value, "{method} {path}");
+            assert!(error["error"]["message"].as_str().is_some_and(|m| !m.is_empty()));
         }
     }
     for (method, path, headers, want) in [
         ("GET", "/v1/models", "", 401),
         ("GET", "/v1/models", key.as_str(), 200),
         ("HEAD", "/healthz", "", 200),
+        ("HEAD", "/", "", 200),
+        ("HEAD", "/v1/models", "", 401),
+        ("HEAD", "/v1/models", key.as_str(), 200),
+        ("HEAD", "/callback?code=c&state=s", "", 405),
         ("GET", "/anthropic/callback?code=c&state=s", "", 200),
-        ("GET", "/devin/callback", "", 400),
+        ("GET", "/callback", "", 400),
     ] {
         let (status, _, body) = raw(service.port, &request(method, path, headers));
         assert_eq!(status, want, "{method} {path}: {body}");

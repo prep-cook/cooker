@@ -14,7 +14,7 @@ use crate::http::body_limit::Limit;
 use crate::http::respond;
 use crate::management::api::multipart::{self, Failed};
 
-const OPENAI_VIDEOS_PATH: &str = "/openai/v1/videos";
+const OPENAI_VIDEOS_PATH: &str = "/v1/videos";
 const XAI_GENERATIONS_API: &str = "/v1/videos/generations";
 const XAI_EDITS_API: &str = "/v1/videos/edits";
 const XAI_EXTENSIONS_API: &str = "/v1/videos/extensions";
@@ -370,30 +370,6 @@ fn create_request_from_form(
     Ok(out)
 }
 
-/// `buildVideosFailedAPIResponse`.
-fn failed_response(model: &str, code: &str, message: &str) -> Vec<u8> {
-    let model = if model.trim().is_empty() {
-        XAI_MODEL
-    } else {
-        model.trim()
-    };
-    let mut out = br#"{"object":"video","status":"failed","progress":0}"#.to_vec();
-    gj::set_str(&mut out, "id", format!("video_{}", uuid::Uuid::new_v4().simple()));
-    gj::set_str(&mut out, "model", model);
-    gj::set_str(&mut out, "error.code", code.trim());
-    gj::set_str(&mut out, "error.message", message.trim());
-    out
-}
-
-/// `writeVideosFailedError` (`c.Data` with `application/json`).
-pub(crate) fn failed(status: u16, model: &str, message: &str) -> Response {
-    respond::json(
-        status,
-        "application/json",
-        failed_response(model, "invalid_request_error", message),
-    )
-}
-
 fn text(body: &[u8], key: &str) -> String {
     gj::get(body, key).str().into_owned()
 }
@@ -405,12 +381,9 @@ pub(crate) struct OpenAiUpload {
 }
 
 pub(crate) fn openai_create(body: &[u8]) -> Result<OpenAiUpload, Box<Response>> {
+    let invalid = |message: &str| Box::new(respond::error_detail(400, message, "invalid_request_error"));
     if !gj::std_valid(body) {
-        return Err(Box::new(failed(
-            400,
-            XAI_MODEL,
-            "Invalid request: body must be valid JSON",
-        )));
+        return Err(invalid("Invalid request: body must be valid JSON"));
     }
     let name = text(body, "model");
     let model = match name.trim() {
@@ -418,24 +391,16 @@ pub(crate) fn openai_create(body: &[u8]) -> Result<OpenAiUpload, Box<Response>> 
         model => model,
     };
     if !is_xai(model) && !is_sora(model) {
-        return Err(Box::new(failed(
-            400,
-            model,
-            &format!("Model {model} is not supported on {OPENAI_VIDEOS_PATH}. Use {SORA_MODEL}."),
+        return Err(invalid(&format!(
+            "Model {model} is not supported on {OPENAI_VIDEOS_PATH}. Use {SORA_MODEL}."
         )));
     }
-    match create_request(body, model) {
-        Ok((body, meta)) => Ok(OpenAiUpload {
-            body,
-            model: meta.routing,
-            echo: meta.echo(),
-        }),
-        Err(error) => Err(Box::new(failed(
-            400,
-            canonical(model),
-            &format!("Invalid request: {error}"),
-        ))),
-    }
+    let (body, meta) = create_request(body, model).map_err(|error| invalid(&format!("Invalid request: {error}")))?;
+    Ok(OpenAiUpload {
+        body,
+        model: meta.routing,
+        echo: meta.echo(),
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -444,9 +409,9 @@ pub(crate) enum Route {
     OpenAiPoll,
     Content,
     NativeCreate,
-    NativeGeneration,
     NativeEdit,
     NativeExtend,
+    /// Any poll until its job is found: one created through OpenAI's API makes it an `OpenAiPoll`.
     NativePoll,
 }
 
@@ -454,19 +419,17 @@ impl Route {
     pub(crate) fn path(self) -> &'static str {
         match self {
             Self::OpenAiCreate => OPENAI_VIDEOS_PATH,
-            Self::OpenAiPoll => "/openai/v1/videos/{video_id}",
-            Self::Content => "/openai/v1/videos/{video_id}/content",
-            Self::NativeCreate => "/v1/videos",
-            Self::NativeGeneration => XAI_GENERATIONS_API,
+            Self::OpenAiPoll | Self::NativePoll => "/v1/videos/{video_id}",
+            Self::Content => "/v1/videos/{video_id}/content",
+            Self::NativeCreate => XAI_GENERATIONS_API,
             Self::NativeEdit => XAI_EDITS_API,
             Self::NativeExtend => XAI_EXTENSIONS_API,
-            Self::NativePoll => "/v1/videos/{request_id}",
         }
     }
 
     pub(crate) fn action(self) -> Action {
         match self {
-            Self::OpenAiCreate | Self::NativeCreate | Self::NativeGeneration => Action::Create,
+            Self::OpenAiCreate | Self::NativeCreate => Action::Create,
             Self::OpenAiPoll | Self::NativePoll => Action::Retrieve,
             Self::Content => Action::Content,
             Self::NativeEdit => Action::Edit,

@@ -395,6 +395,17 @@ fn write_operation(
     e.bytes(b"]}}")
 }
 
+/// Whether a route kept fields for an OpenAI client in `request` ([`with_originals`]).
+pub(crate) fn for_openai(request: &Document) -> Result<bool> {
+    let original = request.required(request.required(request.root(), "x_ck")?, "original")?;
+    for entry in request.children(original)? {
+        if boundary::is(request, entry, "protocol", Dialect::OpenAi.name())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `operation` with each member of the JSON object `members` added to `x_ck.original` as a native
 /// field of `dialect`: what a route answers in `dialect` that the request it sends cannot carry.
 /// The xAI executor returns such fields with the job ([`Ingress::echo`]), and only a `dialect`

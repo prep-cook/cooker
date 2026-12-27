@@ -297,7 +297,10 @@ fn deferred_image_poll_distinguishes_unknown_model_and_disabled_images() {
     let mut disabled = deferred_service(&a, &b, Some(XAI), "multimedia: {disable-image-generation: true}\n");
     let reply = poll_get(&disabled, POLL, CLIENT_KEY);
     assert_eq!(reply.status, 404);
-    assert!(reply.body.is_empty());
+    assert_eq!(
+        reply.body,
+        r#"{"error":{"message":"Image generation is turned off on this server.","type":"invalid_request_error","param":null,"code":null}}"#
+    );
     assert!(disabled.terminate().success());
     assert_eq!((a.seen().len(), b.seen().len()), (0, 0));
 }

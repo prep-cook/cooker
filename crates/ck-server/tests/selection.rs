@@ -17,7 +17,7 @@ use ck_quota::upstream::{CoolingRules, Upstream, Windows};
 struct World {
     creds: Vec<Arc<Credential>>,
     registry: Registry,
-    aliases: HashMap<String, Vec<OAuthAlias>>,
+    aliases: Arc<HashMap<String, Vec<OAuthAlias>>>,
     rules: Rules,
     lbs: Vec<LoadBalancer>,
     /// The routing every selection here is made under (one configuration version).

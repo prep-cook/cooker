@@ -155,7 +155,7 @@ fn codex_builtins_match_go_models_list() {
 }
 
 /// `GET /v1/models/*model`: the entry from the catalog this client would list,
-/// and Go's JSON 404 for an unknown or empty ID.
+/// and an OpenAI error for an unknown or empty ID.
 #[test]
 fn model_detail_comes_from_the_clients_catalog() {
     let (_, _, codex) = get("/v1/models?client_version=0.150.0", CONFIG);
@@ -191,7 +191,9 @@ fn model_detail_comes_from_the_clients_catalog() {
     assert!((between..=after).contains(&got), "{between} {got} {after}");
     assert_eq!(body, listed);
     assert!(body.get("slug").is_none(), "the OpenAI entry, not the Codex one");
-    let missing = serde_json::json!({"error": {"code": "model_not_found", "message": "Model not found", "type": "invalid_request_error"}});
+    let missing = serde_json::json!({"error": {
+        "code": "model_not_found", "message": "Model not found", "type": "invalid_request_error"
+    }});
     for path in ["/v1/models/nope", "/v1/models/", "/v1/models/sonnet-long/extra"] {
         let (status, content_type, body) = get(path, CONFIG);
         assert_eq!(

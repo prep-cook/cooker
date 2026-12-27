@@ -208,6 +208,7 @@ fn run_row(name: &str, capacity: usize, steps: Vec<Step>) {
     let binding = || JobBinding {
         credential: "xai-1".into(),
         model: "grok-imagine-video".into(),
+        openai: false,
     };
     for (i, step) in steps.into_iter().enumerate() {
         match step {

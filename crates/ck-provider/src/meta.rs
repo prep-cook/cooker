@@ -350,6 +350,7 @@ fn classified(status: u16, body: &[u8], error: &str) -> ExecError {
         direct: false,
         addon: None,
         upstream: true,
+        stream_failure: None,
     }
 }
 

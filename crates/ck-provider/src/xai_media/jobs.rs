@@ -36,11 +36,15 @@ impl JobKind {
     }
 }
 
-/// The credential and the model a job was created on, which every poll of it is pinned to.
+/// The credential and the model a job was created on, which every poll of it is pinned to, and
+/// the API it was created through.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobBinding {
     pub credential: String,
     pub model: String,
+    /// A video created through OpenAI's API, whose polls answer in that API's form. xAI's API has
+    /// the same poll path.
+    pub openai: bool,
 }
 
 /// Whether `record` was created or polled within [`JOB_TTL`] of `now`.

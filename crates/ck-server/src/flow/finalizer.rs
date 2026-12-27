@@ -10,7 +10,7 @@ mod settle;
 pub(super) use send::Wire;
 
 /// Why an upstream did not answer an attempt, with what it proves of the upstream's rejection.
-pub(super) type StartRefusal = (ExecError, Option<Rejection>, Option<ChatRejection>);
+pub(super) type StartRefusal = (ExecError, Option<Rejection>);
 type StartedAttempt = Result<(Arc<Streams>, HeaderMap, u16, Option<Exchange>), StartRefusal>;
 
 pub(super) enum Start {
@@ -22,7 +22,6 @@ pub(super) enum Start {
 /// The service-owned finalizer of one attempt: what stays the same until its end.
 pub(super) struct Finalizer {
     pub(super) native_pick: Option<(u64, Option<usize>)>,
-    pub(super) native_stream_eligible: bool,
     pub(super) selected: Option<(u64, u32, u32, Option<u32>)>,
     pub(super) native: Option<NativeAttempt>,
     pub(super) gemini_wire: GeminiWire,
@@ -33,7 +32,7 @@ pub(super) struct Finalizer {
     pub(super) private: bool,
     pub(super) http_only: bool,
     pub(super) identity: Identity,
-    /// The request's context for the executor (old `Call`, `ExecRequest` sessions).
+    /// The request's context for the executor.
     pub(super) call: Arc<Call>,
     pub(super) config: Arc<Config>,
     pub(super) rules: Arc<Rules>,
@@ -62,9 +61,6 @@ pub(super) struct Parts {
     pub(super) lease: oneshot::Receiver<Lease>,
 }
 
-/// A gateway dispatch and its ordinal.
-type Invocation<'a> = (&'a GatewayDispatch, u32);
-
 /// What the finalizer learned of its attempt so far.
 struct Progress<'a> {
     picked: Picked,
@@ -75,7 +71,6 @@ struct Progress<'a> {
     confirmation: std::sync::Mutex<Option<ck_data_control::continuation::Confirmation<'a>>>,
     /// The attempt's ordinal in the observation.
     logical: Option<std::num::NonZeroU32>,
-    invocation: Option<Invocation<'a>>,
     /// When the wait for the usage of a departed client's attempt ends.
     drain_until: Option<tokio::time::Instant>,
     /// The attempt was cut once that wait ran out, or at once where there is none: its answer never
@@ -85,10 +80,7 @@ struct Progress<'a> {
     answered: Option<u16>,
     reported_headers: Option<Vec<(String, Vec<String>)>>,
     native_exchange: Option<Exchange>,
-    /// The invocation, if the upstream accepted it as a native stream.
-    accepted: Option<Invocation<'a>>,
     failure: Option<AttemptFailure>,
-    native_protocol: Option<(Invocation<'a>, codec::ExplicitProtocolError)>,
 }
 
 impl Progress<'_> {
@@ -102,15 +94,12 @@ impl Progress<'_> {
             telemetry,
             confirmation: std::sync::Mutex::new(None),
             logical: None,
-            invocation: None,
             drain_until: None,
             cut: false,
             answered: None,
             reported_headers: None,
             native_exchange: None,
-            accepted: None,
             failure: None,
-            native_protocol: None,
         }
     }
 }
@@ -228,7 +217,15 @@ impl Finalizer {
         // A committed attempt's selection result is the producer's outcome. One cut off because
         // its client left, or by a shutdown, has none: its lease is dropped.
         if let Some(lease) = lease.await.ok().filter(|_| !unfinished) {
-            lease.complete(this.lease_result(target, &result, &seen));
+            lease.complete(this.selected(target, &result));
+        }
+    }
+
+    /// What the scheduler learns of the attempt.
+    fn selected(&self, target: &Target, result: &Result<(), ExecError>) -> Selected {
+        match result {
+            Ok(()) => Selected::Success,
+            Err(error) => Selected::Failure(candidate::classify(error, &target.candidate.credential, &self.rules)),
         }
     }
 

@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use axum::Extension;
-use axum::extract::{OriginalUri, Path, State};
-use axum::http::HeaderMap;
+use axum::extract::{OriginalUri, Path, State, rejection::PathRejection};
+use axum::http::{HeaderMap, Uri};
 use axum::response::Response;
 use ck_config::gostr::GoStr;
 use serde_json::{Map, Value, json};
@@ -13,8 +13,8 @@ use serde_json::{Map, Value, json};
 use super::model_router::Settings;
 use crate::{
     Runtime,
-    http::{gojson, respond},
-    inference::errors,
+    http::{errors, gojson, respond},
+    observability::api::AnthropicAnswer,
     runtime::config_publication::RoutingSnapshot,
 };
 use ck_config::Config;
@@ -67,10 +67,30 @@ impl Catalog {
 const CLAUDE_MAX_INPUT: i64 = 200_000;
 const CLAUDE_MAX_OUTPUT: i64 = 64_000;
 
-/// `GET /v1/models`: Grok Shell (a `grok-shell` User-Agent) gets its own catalog, Codex
-/// clients (any `client_version` query key) the Codex client catalog, Anthropic clients
-/// (an `Anthropic-Version` header or a `claude-cli` User-Agent) the Anthropic catalog, and
-/// everyone else the OpenAI one.
+pub(crate) enum Api {
+    Grok,
+    Codex(String),
+    Anthropic,
+    OpenAi,
+}
+
+/// Early refusals must use the same precedence as the catalog they would have served.
+pub(crate) fn negotiate(uri: &Uri, headers: &HeaderMap) -> Api {
+    let agent = headers
+        .get("user-agent")
+        .map(|v| String::from_utf8_lossy(v.as_bytes()))
+        .unwrap_or_default();
+    if agent.go_lower().contains("grok-shell") {
+        Api::Grok
+    } else if let Some(version) = query_value(uri, "client_version") {
+        Api::Codex(version)
+    } else if headers.get("anthropic-version").is_some_and(|v| !v.is_empty()) || agent.starts_with("claude-cli") {
+        Api::Anthropic
+    } else {
+        Api::OpenAi
+    }
+}
+
 pub(crate) async fn unified(
     State(rt): State<Arc<Runtime>>,
     Extension(snapshot): Extension<RoutingSnapshot>,
@@ -90,13 +110,7 @@ fn list(
     headers: HeaderMap,
     detail: Option<&str>,
 ) -> Response {
-    let header = |name: &str| {
-        headers
-            .get(name)
-            .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
-    };
-    let anthropic = header("anthropic-version").is_some_and(|v| !v.is_empty())
-        || header("user-agent").is_some_and(|ua| ua.starts_with("claude-cli"));
+    let api = negotiate(&uri, &headers);
     let catalog = Catalog::from_snapshot(&rt, snapshot, caller);
     let disable_cloaking = || {
         catalog
@@ -108,24 +122,24 @@ fn list(
             .and_then(serde_yaml_ng::Value::as_bool)
             .unwrap_or(false)
     };
-    if header("user-agent").is_some_and(|ua| ua.go_lower().contains("grok-shell")) {
+    if matches!(api, Api::Grok) {
         let mut models = catalog.available(&rt);
         return found(match detail {
             None => Some(grok_list(models)),
             Some(id) => models.find(|m| m.id == id).map(grok_entry),
         });
     }
-    if let Some(version) = query_value(&uri, "client_version") {
+    if let Api::Codex(version) = api {
         rt.wake_codex_catalog();
         return found(crate::inference::codex_models::body(&rt, &catalog, &version, detail));
     }
     let routers = super::model_router::settings(&catalog.config);
     let models = catalog.listed(&rt, &routers);
-    if anthropic {
+    if matches!(api, Api::Anthropic) {
         // Detail lookups see the full catalog; a cursor would hide the requested model.
         let page = match detail.is_none().then(|| ClaudePage::parse(&uri)).transpose() {
             Ok(page) => page,
-            Err(message) => return respond::gin_json(400, errors::claude_body(400, &message)),
+            Err(message) => return errors::anthropic(400, &message),
         };
         let shown = ClaudeShown {
             config: &catalog.config,
@@ -133,9 +147,13 @@ fn list(
             detail,
         };
         match claude_list(models, &shown, page.as_ref()) {
-            Ok(Some(body)) => respond::gin_json(200, body),
-            Ok(None) => crate::http::errors::anthropic(404, "Model not found"),
-            Err(message) => respond::gin_json(400, errors::claude_body(400, &message)),
+            Ok(Some(body)) => {
+                let mut response = respond::gin_json(200, body);
+                response.extensions_mut().insert(AnthropicAnswer);
+                response
+            }
+            Ok(None) => errors::anthropic(404, "Model not found"),
+            Err(message) => errors::anthropic(400, &message),
         }
     } else {
         let list = openai_list(models, Some(&catalog.config));
@@ -206,11 +224,15 @@ pub(crate) async fn detail(
     State(rt): State<Arc<Runtime>>,
     Extension(snapshot): Extension<RoutingSnapshot>,
     Extension(caller): Extension<Caller>,
-    model: Option<Path<String>>,
+    model: Result<Option<Path<String>>, PathRejection>,
     uri: OriginalUri,
     headers: HeaderMap,
 ) -> Response {
-    let id = model.map(|Path(model)| model).unwrap_or_default();
+    let id = match model {
+        Ok(Some(Path(id))) => id,
+        Ok(None) => String::new(),
+        Err(error) => return errors::renderer(&uri.0, &headers)(error.status().as_u16(), &error.body_text()),
+    };
     list(rt, snapshot, &caller, uri, headers, Some(&id))
 }
 

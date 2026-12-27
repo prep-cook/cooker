@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value as Json;
 
 use super::{Fault, Kind, Resource};
+use crate::client_keys::placeholder;
 use crate::{parse_duration, stream_bootstrap_timeout, usable_proxy};
 
 /// The code of a fault for a value the server cannot use.
@@ -102,7 +103,8 @@ fn unusable(r: &Resource) -> Vec<(String, &'static str, String)> {
         }
         Kind::ClientKey | Kind::Router => {}
     }
-    if let Some(key) = client_key(r).filter(|key| key.chars().any(|c| c.is_whitespace() || c.is_control())) {
+    let unusable = |key: &&str| key.chars().any(|c| c.is_whitespace() || c.is_control()) || placeholder(key);
+    if let Some(key) = client_key(r).filter(unusable) {
         out.push(("/key".to_owned(), "key", key.to_owned()));
     }
     out

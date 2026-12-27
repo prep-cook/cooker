@@ -1,9 +1,9 @@
-//! The served HTTP surface: the route table and gin's routing and framing rules.
+//! The served HTTP surface: the route table and the answers to a method a path does not take.
 
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, MatchedPath, OriginalUri, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderValue, Method, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Router, middleware};
@@ -15,45 +15,8 @@ use crate::net::access;
 use crate::{MAX_REQUEST_BYTES, Runtime, flow, runtime};
 use ck_config::go_trim_space;
 
-/// The API routes alone; unregistered paths get gin's bare NoRoute 404.
+/// The API routes alone.
 pub fn router(rt: Arc<Runtime>) -> Router {
-    gin(api(rt))
-}
-
-/// The management router owns the NoRoute fallback, not the inference API.
-pub fn app(rt: Arc<Runtime>, management: Router) -> Router {
-    gin(served(rt, management))
-}
-
-/// Everything [`app`] serves, before [`gin`] hides the route table from `authz_tests`: add
-/// routes here or below, not in `app`.
-fn served(rt: Arc<Runtime>, management: Router) -> Router {
-    api(rt).fallback_service(management)
-}
-
-/// Marks a route that answers without an authorization check, with the reason. A route has
-/// either this or a guard; `authz_tests` fails on one with neither and on one with both. The
-/// mark exists in tests only: here the layer changes nothing.
-#[cfg(not(test))]
-pub(crate) fn public(_reason: &'static str) -> tower::layer::util::Identity {
-    tower::layer::util::Identity::new()
-}
-
-#[cfg(test)]
-pub(crate) use authz_tests::public;
-
-/// Why a provider's sign-in redirect is [`public`].
-pub(crate) const REDIRECT: &str =
-    "a browser returning from the provider has no key; the code reaches only the pending sign-in its state names";
-
-/// Around the whole router: axum sets `Allow` outside per-route layers.
-fn gin(api: Router) -> Router {
-    Router::new()
-        .fallback_service(api)
-        .layer(middleware::from_fn(no_route_allow))
-}
-
-fn api(rt: Arc<Runtime>) -> Router {
     let auth = || middleware::from_fn_with_state(rt.clone(), access::require_client_key);
     let v1 = Router::new()
         .route("/v1/models", get(models::unified))
@@ -63,14 +26,13 @@ fn api(rt: Arc<Runtime>) -> Router {
         .route("/v1/images/generations", post(flow::images))
         .route("/v1/images/edits", post(flow::images))
         .route("/v1/images/{request_id}", get(crate::inference::images::retrieve))
-        .route("/openai/v1/videos", post(flow::video_create))
-        .route("/openai/v1/videos/{video_id}", get(flow::video_poll))
-        .route("/openai/v1/videos/{video_id}/content", get(flow::video_poll))
         .route("/v1/videos", post(flow::video_create))
         .route("/v1/videos/generations", post(flow::video_create))
         .route("/v1/videos/edits", post(flow::video_create))
         .route("/v1/videos/extensions", post(flow::video_create))
-        .route("/v1/videos/{request_id}", get(flow::video_poll))
+        // The polls of both video APIs: a job answers in the form of the one that created it.
+        .route("/v1/videos/{video_id}", get(flow::video_poll))
+        .route("/v1/videos/{video_id}/content", get(flow::video_poll))
         .route("/v1/audio/speech", post(flow::speech))
         .route("/v1/tts", post(flow::speech))
         .route("/v1/chat/completions", post(flow::chat_completions))
@@ -114,7 +76,6 @@ fn api(rt: Arc<Runtime>) -> Router {
         )
         .route("/v1/completions", post(crate::inference::openai::completions))
         .merge(crate::inference::codex_alpha::routes())
-        // Only matched routes: gin's NoRoute runs no group middleware.
         .route_layer(auth());
     Router::new()
         .merge(unguarded())
@@ -123,18 +84,37 @@ fn api(rt: Arc<Runtime>) -> Router {
         .merge(crate::net::key_usage::routes())
         .merge(v1)
         // Matched API routes only: management answers its own HEADs.
-        .route_layer(middleware::from_fn(head_only_healthz))
-        .method_not_allowed_fallback(|| async { StatusCode::NOT_FOUND })
+        .route_layer(middleware::from_fn(matched))
+        .method_not_allowed_fallback(wrong_method)
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
-        .layer(middleware::from_fn(go_framing))
         .with_state(rt)
 }
+
+/// The API routes and `management`, which also answers the paths that have no route.
+pub fn app(rt: Arc<Runtime>, management: Router) -> Router {
+    router(rt).fallback_service(management)
+}
+
+/// Marks a route that answers without an authorization check, with the reason. A route has
+/// either this or a guard; `authz_tests` fails on one with neither and on one with both. The
+/// mark exists in tests only: here the layer changes nothing.
+#[cfg(not(test))]
+pub(crate) fn public(_reason: &'static str) -> tower::layer::util::Identity {
+    tower::layer::util::Identity::new()
+}
+
+#[cfg(test)]
+pub(crate) use authz_tests::public;
+
+/// Why a provider's sign-in redirect is [`public`].
+pub(crate) const REDIRECT: &str =
+    "a browser returning from the provider has no key; the code reaches only the pending sign-in its state names";
 
 /// The API routes outside every guard.
 fn unguarded() -> Router<Arc<Runtime>> {
     let health = public("liveness probe; tells only that the process serves");
     Router::new()
-        .route("/healthz", get(healthz).head(healthz).route_layer(health))
+        .route("/healthz", get(healthz).route_layer(health))
         .route(
             "/",
             get(root).route_layer(public("fixed text naming the API; holds no data")),
@@ -144,15 +124,37 @@ fn unguarded() -> Router<Arc<Runtime>> {
         .route("/antigravity/callback", get(callback).route_layer(public(REDIRECT)))
         // Devin returns only to `/callback` (management `start_devin`).
         .route("/callback", get(devin_callback).route_layer(public(REDIRECT)))
-        .route("/devin/callback", get(devin_callback).route_layer(public(REDIRECT)))
 }
 
-/// gin registers HEAD for `/healthz` only, so a HEAD never falls back to a GET handler;
-/// it is NoRoute's bare 404. The response carries the route's template to
-/// `observability::error_log`, whose layer runs before routing.
-async fn head_only_healthz(route: MatchedPath, req: axum::extract::Request, next: middleware::Next) -> Response {
-    let mut res = if req.method() == Method::HEAD && req.uri().path() != "/healthz" {
-        StatusCode::NOT_FOUND.into_response()
+/// These GETs can deliver a sign-in code, poll an upstream or open a socket. Axum would
+/// dispatch HEAD to the GET handler and advertise it in every 405 for that path.
+fn without_head(route: &str) -> Option<&'static str> {
+    match route {
+        "/v1/responses"
+        | crate::inference::responses_state::CODEX_PATH
+        | "/v1/realtime"
+        | "/v1/realtime/translations" => Some("GET,POST"),
+        "/v1/responses/{id}" => Some("GET,DELETE"),
+        "/anthropic/callback"
+        | "/codex/callback"
+        | "/antigravity/callback"
+        | "/callback"
+        | "/v1/images/{request_id}"
+        | "/v1/videos/{video_id}"
+        | "/v1/videos/{video_id}/content"
+        | "/v1/chat/deferred-completion/{request_id}"
+        | "/v1/streams"
+        | "/v1/live/{call_id}"
+        | "/v1/realtime/calls/{call_id}"
+        | ck_provider::wsrelay::PATH => Some("GET"),
+        _ => None,
+    }
+}
+
+/// The response carries the route's template to the error log, whose layer runs before routing.
+async fn matched(route: MatchedPath, req: axum::extract::Request, next: middleware::Next) -> Response {
+    let mut res = if req.method() == Method::HEAD && without_head(route.as_str()).is_some() {
+        wrong_method(route.clone(), req).await
     } else {
         next.run(req).await
     };
@@ -160,45 +162,20 @@ async fn head_only_healthz(route: MatchedPath, req: axum::extract::Request, next
     res
 }
 
-/// gin runs without `HandleMethodNotAllowed`: an unregistered method on a known path
-/// is NoRoute, whose handler aborts with a bare 404 (no 405, no `Allow`).
-async fn no_route_allow(req: axum::extract::Request, next: middleware::Next) -> Response {
-    let mut res = next.run(req).await;
-    if res.status() == StatusCode::NOT_FOUND {
-        res.headers_mut().remove(header::ALLOW);
+const WRONG_METHOD: &str = "This endpoint does not support the request's method.";
+
+/// Axum supplies `Allow` unless the route opts out of implicit HEAD.
+async fn wrong_method(route: MatchedPath, req: axum::extract::Request) -> Response {
+    let mut response = crate::http::errors::local(&req, 405, WRONG_METHOD);
+    if let Some(methods) = without_head(route.as_str()) {
+        response
+            .headers_mut()
+            .insert(header::ALLOW, HeaderValue::from_static(methods));
     }
-    res
+    response
 }
 
-/// Go net/http framing for handlers that set no Content-Length (gin's `c.JSON` and
-/// `c.Data`): a body over 2048 bytes (`bufferBeforeChunkingSize`) goes out chunked, and
-/// a HEAD response with no body carries neither Content-Length nor Transfer-Encoding.
-async fn go_framing(req: axum::extract::Request, next: middleware::Next) -> Response {
-    use axum::body::{Body, HttpBody};
-    let head = req.method() == Method::HEAD;
-    let res = next.run(req).await;
-    if res.headers().contains_key(header::CONTENT_LENGTH) || res.headers().contains_key(header::TRANSFER_ENCODING) {
-        return res;
-    }
-    // Streams have no exact size and are already chunked.
-    let Some(len) = res.body().size_hint().exact() else {
-        return res;
-    };
-    if len <= 2048 && !(head && len == 0) {
-        return res;
-    }
-    let (parts, body) = res.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
-        return Response::from_parts(parts, Body::empty());
-    };
-    let chunks = futures_util::stream::iter((!bytes.is_empty()).then_some(Ok::<_, std::convert::Infallible>(bytes)));
-    Response::from_parts(parts, Body::from_stream(chunks))
-}
-
-async fn healthz(method: Method) -> Response {
-    if method == Method::HEAD {
-        return StatusCode::OK.into_response();
-    }
+async fn healthz() -> Response {
     respond::gin_json(200, r#"{"status":"ok"}"#.into())
 }
 

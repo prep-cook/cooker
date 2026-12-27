@@ -15,7 +15,8 @@ use crate::codec::event::Identity;
 use crate::codec::responses::request::{Egress, validate_xai};
 use crate::codec::responses::response::Ingress;
 use crate::codec::{self, BodyMode, Capability, Operation, RequestEgress, RequestView};
-use crate::exec::{ExecError, FailureScope};
+use crate::exec::ExecError;
+pub(crate) use crate::exec::encoding;
 use crate::format::Format;
 use crate::json::{self as gj, Kind};
 use crate::thinking::parse_suffix;
@@ -515,16 +516,4 @@ fn copy(lease: &ScratchLease) -> Result<Vec<u8>, ExecError> {
         body.extend_from_slice(chunk);
     }
     Ok(body)
-}
-
-/// A failure before anything was sent: a storage failure maps by its inner error;
-/// anything else is a gateway defect, since the request passed this destination's fence.
-pub(crate) fn encoding(error: codec::Error) -> ExecError {
-    match error {
-        codec::Error::Storage(ck_stream::Error::StorageExhausted | ck_stream::Error::Io(_)) => {
-            ExecError::local(503, FailureScope::Request, "stream.storage_exhausted")
-        }
-        codec::Error::Storage(ck_stream::Error::Gone) => ExecError::local(410, FailureScope::Request, "stream.gone"),
-        error => ExecError::local(500, FailureScope::Request, format!("request encoding failed: {error}")),
-    }
 }

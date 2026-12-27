@@ -170,6 +170,16 @@ fn a_setting_of_a_key_with_a_bad_value_is_refused_at_its_field() {
         ("{disabled: true}", "access.api-keys[1].key must not be empty", "/key"),
         ("{key: ' '}", "access.api-keys[1].key must not be empty", "/key"),
         (
+            "{key: 'your-api-key-2 ', disabled: true}",
+            "access.api-keys[1].key is a placeholder; set a random key of your own",
+            "/key",
+        ),
+        (
+            "your-api-key-1",
+            "access.api-keys[1] is a placeholder; set a random key of your own",
+            "",
+        ),
+        (
             "{key: 'first '}",
             "access.api-keys[1].key repeats access.api-keys[0]; list each key once",
             "/key",

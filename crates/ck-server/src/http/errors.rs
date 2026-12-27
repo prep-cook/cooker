@@ -1,8 +1,13 @@
 //! HTTP-only error envelopes. Streaming errors keep their protocol's event shape.
-use axum::{extract::Request, http::HeaderMap, response::Response};
+use axum::{
+    extract::Request,
+    http::{HeaderMap, Uri},
+    response::Response,
+};
 use serde_json::{Value, json};
 
-use crate::inference::errors;
+use crate::http::gojson::Obj;
+use crate::inference::{errors, models};
 
 pub(crate) const ANTHROPIC_MAX_REQUEST_BYTES: usize = 128_000_000;
 
@@ -11,11 +16,15 @@ pub(crate) fn anthropic_body_path(path: &str) -> bool {
 }
 
 pub(crate) fn local(request: &Request, status: u16, message: &str) -> Response {
-    renderer(request.uri().path(), request.headers())(status, message)
+    renderer(request.uri(), request.headers())(status, message)
 }
 
-pub(crate) fn renderer(path: &str, headers: &HeaderMap) -> fn(u16, &str) -> Response {
-    if anthropic_body_path(path) || (path.starts_with("/v1/models") && headers.contains_key("anthropic-version")) {
+pub(crate) fn renderer(uri: &Uri, headers: &HeaderMap) -> fn(u16, &str) -> Response {
+    let path = uri.path();
+    if anthropic_body_path(path)
+        || ((path == "/v1/models" || path.starts_with("/v1/models/"))
+            && matches!(models::negotiate(uri, headers), models::Api::Anthropic))
+    {
         anthropic
     } else if path.starts_with("/v1beta/models") {
         gemini
@@ -24,6 +33,18 @@ pub(crate) fn renderer(path: &str, headers: &HeaderMap) -> fn(u16, &str) -> Resp
     } else {
         |status, message| super::respond::gin_json(status, errors::openai_body(status, message))
     }
+}
+
+/// An OpenAI error in this server's own words. A reason a client may act on is its `code`;
+/// `kind`, its `type`, is only the class of the error.
+pub(crate) fn openai(status: u16, message: &str, kind: &str, param: Option<&str>, code: Option<&str>) -> Response {
+    let member = |detail: Obj, name: &str, value: Option<&str>| match value {
+        Some(value) => detail.str(name, value),
+        None => detail.raw(name, "null"),
+    };
+    let detail = Obj::new().str("message", message).str("type", kind);
+    let detail = member(member(detail, "param", param), "code", code).finish();
+    super::respond::gin_json(status, Obj::new().raw("error", &detail).finish())
 }
 
 pub(crate) fn anthropic(status: u16, text: &str) -> Response {

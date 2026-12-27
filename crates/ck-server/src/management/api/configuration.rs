@@ -218,8 +218,4 @@ fn settings_read_only_at_startup_need_a_restart() {
         "access: {api-keys: [one]}\n",
     );
     assert!(!startup_changed(&base, &config(written)));
-    // The guard against example keys reads the current ones.
-    let example = config("access: {api-keys: [one, your-api-key-1]}\n");
-    assert!(!startup_changed(&base, &example));
-    assert!(!startup_changed(&example, &base));
 }

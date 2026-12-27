@@ -271,7 +271,7 @@ async fn standalone_local_password_works_without_a_secret() {
 }
 
 #[test]
-fn go_duration_rounds_half_up_to_seconds() {
+fn a_ban_rounds_half_up_to_seconds() {
     let cases = [
         (Duration::from_millis(1_799_400), "29m59s"),
         (Duration::from_millis(1_799_500), "30m0s"),
@@ -282,7 +282,7 @@ fn go_duration_rounds_half_up_to_seconds() {
         (Duration::from_secs(3661), "1h1m1s"),
     ];
     for (d, want) in cases {
-        assert_eq!(go_duration_seconds(d), want, "{d:?}");
+        assert_eq!(whole_seconds(d), want, "{d:?}");
     }
 }
 

@@ -361,12 +361,14 @@ fn methods() -> MethodRouter<Arc<Management>> {
     any(no_route).head(no_route)
 }
 
-/// The 404 of a path or method without a route: `/admin` in its own error format, any other
-/// with an empty body.
-async fn no_route(uri: Uri) -> Response {
+/// The 404 of a path or method without a route: `/admin` in its own error format, a path of a
+/// client API in that API's, any other with an empty body.
+async fn no_route(uri: Uri, headers: HeaderMap) -> Response {
     // The path as sent, as the router matched it.
     if crate::observability::api::is_admin_path(uri.path()) {
         admin::unknown_route()
+    } else if crate::observability::api::is_ai_path(uri.path()) {
+        crate::http::errors::renderer(&uri, &headers)(404, "This server has no endpoint at this URL.")
     } else {
         StatusCode::NOT_FOUND.into_response()
     }

@@ -25,7 +25,7 @@ use crate::codec::anthropic::request::{AnthropicCapability, Budget, Egress};
 use crate::codec::anthropic::response::Ingress;
 use crate::codec::document::{Document, Value};
 use crate::codec::{self, BodyMode, Operation, RequestEgress, ResponseIngress, ValidatedRequest};
-use crate::exec::{CaptureEvent, ExecError, FailureScope, ResponseBody, UsageSink};
+use crate::exec::{CaptureEvent, ExecError, ResponseBody, UsageSink};
 use crate::format::Format;
 use ck_config::Config;
 use ck_stream::{ScratchLease, Writer};

@@ -141,7 +141,7 @@ fn every_unusable_identity_gets_the_same_410() {
     let missing = "00".repeat(16);
     let gone = get(&service, "?after=v1.e.0", Some(CLIENT_KEY), &[(STREAM, &missing)]);
     assert_eq!(gone.status, 410);
-    assert_eq!(gone.json()["error"]["type"], "stream.gone");
+    assert_error(&gone, 410, "stream.gone");
     for query in ["?after=bad", "?after=v1.e.0", "?after=v1.b.0", ""] {
         for (key, id) in [
             (OTHER_KEY, id.as_str()),

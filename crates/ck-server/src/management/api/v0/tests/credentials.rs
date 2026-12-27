@@ -236,6 +236,7 @@ async fn only_the_download_holds_a_secret() {
             400,
         ),
         ("PATCH", one(""), &matching, r#"{"weight":"fake-refused"}"#, 400),
+        ("PATCH", one(""), &matching, r#"{"note":"x"} {}"#, 400),
         ("PATCH", one(""), &matching, r#"{"access_token":"fake-edited"}"#, 200),
         ("POST", one("/refresh"), &[], "", 200),
         ("POST", "/admin/v0/credentials/b.json/refresh".to_owned(), &[], "", 502),

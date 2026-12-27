@@ -20,7 +20,6 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use super::Errors;
-use crate::http::body_limit::FirstJson;
 use crate::management::api::admin::AdminError;
 use crate::management::api::api_call::{bind_struct, client_for, token_for};
 use crate::management::api::{Management, json_ordered, read_status};
@@ -78,11 +77,10 @@ fn failed(detail: &'static str) -> Refusal {
     (502, "request_failed", detail)
 }
 
-/// gin `ShouldBindJSON` into Go's `apiCallRequest`: the first JSON value only (trailing data
-/// is ignored); every member applied in order with field names matched exactly first
-/// and then under Unicode case folding in struct order; null leaves a string as it was, clears
-/// a pointer and nils the header map; a later header object merges into the map; any
-/// type mismatch fails the bind.
+/// A probe request, one JSON object and nothing after it: every member applied in order with
+/// field names matched exactly first and then under Unicode case folding in struct order; null
+/// leaves a string as it was, clears a pointer and nils the header map; a later header object
+/// merges into the map; any type mismatch fails the bind.
 fn decode(body: &[u8]) -> Option<ProbeRequest> {
     const FIELDS: [&str; 6] = ["auth_index", "method", "url", "proxy_url", "header", "data"];
     let members = bind_struct(body, &FIELDS)?;
@@ -316,10 +314,10 @@ async fn answered(upstream: Upstream) -> Result<Probe, Refusal> {
 )]
 pub(crate) async fn create_probe(
     State(state): State<Arc<Management>>,
-    body: Result<FirstJson, BytesRejection>,
+    body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, AdminError> {
     let refuse = |(status, code, detail): Refusal| AdminError::new(&state, status, code, detail);
-    let FirstJson(body) = body.map_err(|rejection| {
+    let body = body.map_err(|rejection| {
         refuse(match read_status(&rejection) {
             StatusCode::PAYLOAD_TOO_LARGE => (413, "body_too_large", "invalid body"),
             _ => invalid("invalid body"),
@@ -337,13 +335,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decodes_like_gin_should_bind_json() {
+    fn decodes_one_object_with_folded_names() {
         assert!(decode(b"").is_none());
         assert!(decode(b"  ").is_none());
         assert!(decode(b"[]").is_none());
         assert!(decode(br#"{"method":1}"#).is_none());
+        assert!(decode(br#"{"method":"GET"} {}"#).is_none(), "one value only");
         assert!(decode(br#"{"header":{"a":1}}"#).is_none());
-        let r = decode(br#"{"METHOD":"get","AUTH_INDEX":"c","authIndex":"p","header":{"x":null}} trailing"#).unwrap();
+        let r = decode(br#"{"METHOD":"get","AUTH_INDEX":"c","authIndex":"p","header":{"x":null}} "#).unwrap();
         assert_eq!(r.method, "get");
         assert_eq!(r.auth_index.as_deref(), Some("c"));
         assert_eq!(r.header.unwrap(), [("x".to_owned(), String::new())]);

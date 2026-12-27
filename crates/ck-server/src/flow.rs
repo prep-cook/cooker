@@ -24,11 +24,10 @@
 //! The client's completion waits for the in-memory debit of the attempt that committed:
 //! its finalizer opens that attempt's settlement gate once data control
 //! settled it, and delivery passes that gate before it encodes the response's `done` record
-//! (the `[DONE]` frame, or the whole buffered body), as the old `Replay` passed the index
-//! publication's gate. Ordinary content never waits, the gate never waits for the quota file,
-//! and the usage reader never waits for the client, so there is no cycle. An attempt that
-//! failed before commitment reports its outcome only after its settlement (old
-//! `settle_spawn`), and its result goes back to selection before the next pick.
+//! (the `[DONE]` frame, or the whole buffered body). Ordinary content never waits, the gate
+//! never waits for the quota file, and the usage reader never waits for the client, so there is
+//! no cycle. An attempt that failed before commitment reports its outcome only after its
+//! settlement, and its result goes back to selection before the next pick.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -50,7 +49,7 @@ use ck_provider::codec::{self, Operation, OwnedRequest};
 #[cfg(test)]
 use ck_provider::codec::{BodyMode, ClientCapability, RequestIngress};
 use ck_provider::exec::Caller;
-use ck_provider::exec::{ExecError, FailureScope};
+use ck_provider::exec::{ExecError, FailureScope, StreamFailure};
 use ck_provider::format::Format;
 use ck_provider::registry::dynamic::{self as registry, Registry};
 use ck_provider::types::{Attempt, Client, GeminiWire, NativeAttempt, NativeObservation, Request, ResponseReaders};
@@ -104,8 +103,8 @@ use ck_data_control::continuation::HistoryScope;
 use ck_provider::codec::provenance;
 use client::Egress;
 pub(crate) use client::Protocol;
+use lease::Held;
 pub(crate) use lease::Lease;
-use lease::{Held, LeaseResult};
 use tokio_util::sync::CancellationToken;
 
 use crate::inference::videos::{self, Route as VideoRoute};
@@ -114,13 +113,11 @@ use attempt::Ask;
 use attempts::{AttemptOutcome, Ran, Run, Tried, UpstreamModels};
 #[cfg(test)]
 use call::Uncatalogued;
-use call::{Call, ChatRejection, Exchange, GatewayDispatch, NativeTerminal};
+use call::{Call, Exchange};
 use candidates::{build_candidates, refs};
 pub(crate) use delivery::retrieve_response;
 use delivery::{Delivery, Uncommitted, response_egress};
-use failures::{
-    codec_stop, defective, ended, failed, owner_stopped, producer_lost, refused, skip, stored, uncommitted_error,
-};
+use failures::{codec_stop, defective, ended, failed, owner_stopped, producer_lost, refused, skip, uncommitted_error};
 use finalizer::{Finalizer, Parts, Start, Wire};
 pub(crate) use handlers::{
     chat_completions, deferred_chat_poll, images, responses_compact, responses_input_tokens, speech, video_create,
@@ -134,8 +131,6 @@ use serve::serve;
 pub(crate) use streams::Streams;
 use streams::{Upload, rebuild};
 
-/// The old handler's `stream` and `model` peek: only `"stream": true` streams, and a model
-/// that is not a string routes as the empty name.
 fn local_id() -> LocalId {
     LocalId::new(&uuid::Uuid::new_v4().simple().to_string()).expect("32 ASCII digits")
 }

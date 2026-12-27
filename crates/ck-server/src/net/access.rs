@@ -171,24 +171,30 @@ fn bearer(header: &[u8]) -> &[u8] {
 /// `url.ParseQuery(q).Get(name)`: the first value whose decoded name matches. Pairs with
 /// a `;` or a malformed escape in the name or value are skipped, as Go does.
 pub(crate) fn query_get(query: &str, name: &str) -> Option<Vec<u8>> {
+    query_pairs(query).find_map(|(k, v)| (k == name.as_bytes()).then_some(v))
+}
+
+fn query_pairs(query: &str) -> impl Iterator<Item = (Vec<u8>, Vec<u8>)> {
     query
         .split('&')
         .filter(|p| !p.is_empty() && !p.contains(';'))
-        .find_map(|pair| {
+        .filter_map(|pair| {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            let (k, v) = (unescape(k)?, unescape(v)?);
-            (k == name.as_bytes()).then_some(v)
+            Some((unescape(k)?, unescape(v)?))
         })
 }
 
-/// Check alt key presence even for explicit empty and SSE values, and reject
-/// malformed queries even if `query_get` skips their invalid pairs.
-pub(crate) fn query_without_alt(query: Option<&str>) -> bool {
-    query.is_none_or(|query| {
-        query_error(query.as_bytes()).is_none()
-            && query_get(query, "alt").is_none()
-            && query_get(query, "$alt").is_none()
-    })
+/// The first `alt` wins even when empty. Only use the first `$alt` if no `alt` follows.
+pub(crate) fn query_alt(query: &str) -> Option<Vec<u8>> {
+    let mut fallback = None;
+    for (key, value) in query_pairs(query) {
+        match key.as_slice() {
+            b"alt" => return Some(value),
+            b"$alt" if fallback.is_none() => fallback = Some(value),
+            _ => {}
+        }
+    }
+    fallback
 }
 
 /// The error `url.ParseQuery(query)` returns, if any: a `;` in any pair outranks the

@@ -208,11 +208,8 @@ pub(in crate::management::api) async fn patch(
     expected: String,
     body: &[u8],
 ) -> Result<Committed, Refusal> {
-    // `json.Decoder.Decode` with `UseNumber` into `map[string]json.RawMessage`: the
-    // first JSON value, a later duplicate key replacing an earlier one. Each value is then
-    // decoded into `any`, numbers kept as written.
-    let req = crate::http::body_limit::whole_first_value(body)
-        .and_then(GoValue::parse)
+    // A later duplicate key replaces an earlier one; numbers are kept as written.
+    let req = GoValue::parse(body)
         .and_then(|doc| doc.into_object().ok())
         .ok_or_else(|| Refusal::new(400, "invalid_body", "the body must be a JSON object"))?;
     if req.contains_key("name") {

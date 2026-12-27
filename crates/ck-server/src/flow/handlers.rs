@@ -69,11 +69,10 @@ pub(crate) async fn video_create(
     req: axum::extract::Request,
 ) -> Response {
     let route = match req.uri().path() {
-        "/openai/v1/videos" => VideoRoute::OpenAiCreate,
-        "/v1/videos/generations" => VideoRoute::NativeGeneration,
+        "/v1/videos/generations" => VideoRoute::NativeCreate,
         "/v1/videos/edits" => VideoRoute::NativeEdit,
         "/v1/videos/extensions" => VideoRoute::NativeExtend,
-        _ => VideoRoute::NativeCreate,
+        _ => VideoRoute::OpenAiCreate,
     };
     handle(Protocol::Video(route), None, rt, caller, headers, limit, req).await
 }
@@ -87,10 +86,10 @@ pub(crate) async fn video_poll(
     limit: Limit,
     req: axum::extract::Request,
 ) -> Response {
-    let route = match matched.as_str() {
-        "/openai/v1/videos/{video_id}/content" => VideoRoute::Content,
-        "/openai/v1/videos/{video_id}" => VideoRoute::OpenAiPoll,
-        _ => VideoRoute::NativePoll,
+    let route = if matched.as_str() == VideoRoute::Content.path() {
+        VideoRoute::Content
+    } else {
+        VideoRoute::NativePoll
     };
     handle(Protocol::Video(route), Some(id), rt, caller, headers, limit, req).await
 }

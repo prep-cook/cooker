@@ -274,6 +274,7 @@ pub(crate) fn status_error_raw(code: u16, message: &str, headers: HeaderMap, mod
         direct: false,
         addon: None,
         upstream: true,
+        stream_failure: None,
     }
 }
 

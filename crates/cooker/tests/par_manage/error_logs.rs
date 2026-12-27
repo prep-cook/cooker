@@ -242,7 +242,7 @@ async fn a_request_refused_before_an_account_leaves_a_file_without_attempts() {
             "error-v1beta-models-action-2",
         ),
         (Method::POST, &unknown, &[CLIENT], 404, "unmatched", "error-unmatched-2"),
-        (made_up, CHAT, &[CLIENT], 404, "unmatched", "error-unmatched-2"),
+        (made_up, CHAT, &[CLIENT], 405, "unmatched", "error-unmatched-2"),
         (
             Method::GET,
             "/v1/responses",

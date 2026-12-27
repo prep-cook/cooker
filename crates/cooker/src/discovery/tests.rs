@@ -465,20 +465,6 @@ fn terminal_sanitizing_and_filters_match_go() {
 }
 
 #[test]
-fn go_durations() {
-    for (ms, want) in [
-        (3000, "3s"),
-        (60_000, "1m0s"),
-        (1500, "1.5s"),
-        (59_000, "59s"),
-        (250, "250ms"),
-        (3_723_000, "1h2m3s"),
-    ] {
-        assert_eq!(cli::go_duration(Duration::from_millis(ms)), want);
-    }
-}
-
-#[test]
 #[cfg(target_os = "linux")]
 fn state_dir_lives_under_the_cooker_config_directory() {
     let vars = |pairs: &'static [(&str, &str)]| {

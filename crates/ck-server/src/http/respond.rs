@@ -21,15 +21,9 @@ pub fn gin_json(status: u16, body: String) -> Response {
     json(status, "application/json; charset=utf-8", body)
 }
 
-/// gin `c.JSON(status, ErrorResponse{Error: ErrorDetail{Message, Type}})`.
+/// An OpenAI error that names no parameter and no code.
 pub fn error_detail(status: u16, message: &str, kind: &str) -> Response {
-    let detail = crate::http::gojson::Obj::new()
-        .str("message", message)
-        .str("type", kind)
-        .raw("param", "null")
-        .raw("code", "null")
-        .finish();
-    gin_json(status, crate::http::gojson::Obj::new().raw("error", &detail).finish())
+    super::errors::openai(status, message, kind, None, None)
 }
 
 /// `requests.passthrough-headers` (Go `PassthroughHeadersEnabled`): upstream response

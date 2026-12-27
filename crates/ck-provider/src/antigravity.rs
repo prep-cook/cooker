@@ -93,7 +93,7 @@ pub(crate) fn pool_settings(cfg: &Config) -> PoolSettings {
         match ck_config::parse_duration(&raw) {
             None => tracing::warn!(
                 "antigravity executor: invalid idle-conn-timeout {raw:?}, using default {}",
-                go_duration(DEFAULT_IDLE_TIMEOUT)
+                ck_config::format_duration(DEFAULT_IDLE_TIMEOUT)
             ),
             Some(nanos) if nanos <= 0 => return PoolSettings::Short,
             Some(nanos) => idle_timeout = Duration::from_nanos(nanos as u64).min(MAX_IDLE_TIMEOUT),
@@ -140,35 +140,6 @@ pub struct AntigravityExecutor {
 impl Default for AntigravityExecutor {
     fn default() -> Self {
         Self::with_hooks(Hooks::default())
-    }
-}
-
-/// Go `time.Duration.String`.
-fn go_duration(d: Duration) -> String {
-    let nanos = d.as_nanos();
-    let trim = |whole: u128, frac: u128, width: usize| {
-        let frac = format!("{frac:0width$}");
-        let frac = frac.trim_end_matches('0');
-        if frac.is_empty() {
-            whole.to_string()
-        } else {
-            format!("{whole}.{frac}")
-        }
-    };
-    match nanos {
-        0 => "0s".into(),
-        n if n < 1_000 => format!("{n}ns"),
-        n if n < 1_000_000 => format!("{}µs", trim(n / 1_000, n % 1_000, 3)),
-        n if n < 1_000_000_000 => format!("{}ms", trim(n / 1_000_000, n % 1_000_000, 6)),
-        n => {
-            let secs = n / 1_000_000_000;
-            let seconds = trim(secs % 60, n % 1_000_000_000, 9);
-            match (secs / 3600, secs / 60 % 60) {
-                (0, 0) => format!("{seconds}s"),
-                (0, m) => format!("{m}m{seconds}s"),
-                (h, m) => format!("{h}h{m}m{seconds}s"),
-            }
-        }
     }
 }
 
@@ -491,7 +462,10 @@ impl AntigravityExecutor {
             Some(remaining) => {
                 let mut error = gemini::status_err(
                     429,
-                    format!("auth in short cooldown, {} remaining", go_duration(remaining)),
+                    format!(
+                        "auth in short cooldown, {} remaining",
+                        ck_config::format_duration(remaining)
+                    ),
                 );
                 error.retry_after = Some(remaining);
                 Err(error)

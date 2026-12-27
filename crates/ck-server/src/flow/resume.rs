@@ -18,7 +18,7 @@ use ck_stream::{Read, Terminal};
 use tokio::sync::watch;
 
 use super::{Delivery, Protocol, Runtime, Streams, Turn, rebuild, response_egress, responses_state};
-use crate::http::respond::error_detail;
+use crate::http::errors::openai;
 
 pub(super) use ck_provider::codec::gemini::response::Framing;
 pub(super) use cursor::{Cursor, Units};
@@ -189,12 +189,23 @@ pub(super) enum Failure {
 
 impl Failure {
     fn response(self) -> Response {
-        match self {
-            Self::Request(message) => error_detail(400, message, "invalid_request_error"),
-            Self::Gone => error_detail(410, "The stream expired or does not exist.", "stream.gone"),
-            Self::Storage => error_detail(503, "Stream storage is exhausted.", "stream.storage_exhausted"),
-            Self::Defect => error_detail(500, "The stream could not be read.", "server_error"),
-        }
+        let (status, message, kind, code) = match self {
+            Self::Request(message) => (400, message, "invalid_request_error", None),
+            Self::Gone => (
+                410,
+                "The stream expired or does not exist.",
+                "invalid_request_error",
+                Some("stream.gone"),
+            ),
+            Self::Storage => (
+                503,
+                "Stream storage is exhausted.",
+                "server_error",
+                Some("stream.storage_exhausted"),
+            ),
+            Self::Defect => (500, "The stream could not be read.", "server_error", None),
+        };
+        openai(status, message, kind, None, code)
     }
 }
 

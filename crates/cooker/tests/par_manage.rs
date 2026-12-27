@@ -339,7 +339,7 @@ async fn unknown_routes_are_not_found_and_the_open_callback_is_bounded() {
         (Method::GET, "/nothing", &[], 404),
         (Method::HEAD, "/admin/v0/nothing", &[], 404),
         (Method::GET, "/v1/models", &[], 401),
-        (Method::HEAD, "/v1/models", &client, 404),
+        (Method::HEAD, "/v1/models", &client, 200),
         (Method::HEAD, "/healthz", &[], 200),
     ];
     for (method, path, headers, want) in cases {

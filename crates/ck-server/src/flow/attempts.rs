@@ -16,9 +16,9 @@ pub(super) struct Run<'a> {
     pub(super) router_tokens: Option<usize>,
     pub(super) upload: &'a Arc<Upload>,
     pub(super) call: &'a Arc<Call>,
-    /// The configuration this request runs with (old `run`'s `cfg`).
+    /// The configuration this request runs with.
     pub(super) config: Arc<Config>,
-    /// The provider rules of the same publication (old `run`'s `policy`).
+    /// The provider rules of the same publication.
     pub(super) rules: Arc<Rules>,
     /// The model registry of that configuration and the credential set.
     pub(super) registry: Arc<Registry>,
@@ -28,23 +28,23 @@ pub(super) struct Run<'a> {
     pub(super) candidates: Arc<[Arc<ProviderCandidate>]>,
     pub(super) credentials: Option<Arc<Vec<Arc<ck_provider::credential::Credential>>>>,
     pub(super) epoch: u64,
-    /// The derived session of the request (old `ExecRequest::derived_session`).
+    /// The derived session of the request.
     pub(super) derived_session: Option<String>,
-    /// The OAuth alias table of the request's configuration (old `aliases`).
+    /// The OAuth alias table of the request's configuration.
     pub(super) aliases: &'a HashMap<String, Vec<registry::OAuthAlias>>,
     /// The codec request ID of every stream of the request.
     pub(super) request_id: LocalId,
     pub(super) include_usage: bool,
     /// The client's document until an attempt takes it; later attempts rebuild it from the
-    /// request stream (old `rebuild`).
+    /// request stream (`rebuild`).
     pub(super) owned: Option<OwnedRequest>,
     pub(super) turn: Option<Turn>,
     pub(super) cancel: Option<CancellationToken>,
     /// The last attempt's number.
     pub(super) number: u32,
-    /// The entry of the last selected candidate (old `Trace::routed_provider`).
+    /// The entry of the last selected candidate.
     pub(super) selected: Option<String>,
-    /// The trace ID of the last selected credential (old `Trace::header`).
+    /// The trace ID of the last selected credential.
     pub(super) trace: Option<HeaderValue>,
 }
 
@@ -70,7 +70,7 @@ pub(super) enum Ran {
     Committed(Response),
     Judged(Option<u32>),
     Unavailable,
-    Failed(ExecError, Lease, Option<CountRejection>, Option<ChatRejection>),
+    Failed(ExecError, Lease, Option<CountRejection>),
     Stop(ExecError, Lease),
     Skip(ExecError, Lease),
 }
@@ -96,8 +96,7 @@ pub(super) struct UpstreamModels {
 struct Rounds {
     route: RouteMatch,
     exclude: Vec<String>,
-    /// Go `preferredExecutionAttemptError`: the latest failure that reached upstream wins
-    /// over later selection failures.
+    /// The latest failure that reached an upstream, which wins over later selection failures.
     upstream: Option<(Paired<ExecError>, String)>,
     /// This round's last failure.
     last: Option<Paired<ExecError>>,
@@ -164,8 +163,7 @@ fn pick_failure(error: AcquireError, route: &RouteMatch) -> Failure {
     }
 }
 
-/// The status of a round's error, if it allows another round (Go
-/// `shouldRetryAfterErrorWithAttempted` / `isRequestRetryRoundError`).
+/// The status of a round's error, if it allows another round.
 fn retry_status(error: &Failure) -> Option<u16> {
     match error {
         Failure::Exec(e) => {
@@ -340,8 +338,7 @@ impl Run<'_> {
         Some(tried)
     }
 
-    /// An alias pool rotates once per selection (Go `nextModelPoolOffset`), and a
-    /// model cooling on this account is skipped.
+    /// An alias pool rotates once per selection, and a model cooling on this account is skipped.
     fn open_models(&self, candidate: &ProviderCandidate, target: &mut UpstreamModels, pooled: bool) {
         let control = &self.rt.control;
         let route_model = target.route_model.as_str();
@@ -410,7 +407,6 @@ impl Run<'_> {
         let mut skip = None;
         let mut refreshed = false;
         for (i, (upstream, row)) in models.iter().enumerate() {
-            // Go `stateModelForExecution`.
             let state = registry::state_model(selection_model, &route_model, upstream, pooled);
             lease.execution_model = state.clone();
             let ask = Ask {
@@ -419,7 +415,7 @@ impl Run<'_> {
                 shown,
                 repair: false,
             };
-            let (error, rejection, chat_rejection) = match self.attempt_model(lease, ask, &mut refreshed, sent).await {
+            let (error, rejection) = match self.attempt_model(lease, ask, &mut refreshed, sent).await {
                 Ran::Repair(_) => return Tried::Stop(defective().into()),
                 Ran::Committed(response) => return Tried::Done(response),
                 Ran::Judged(grade) => return Tried::Judged(grade),
@@ -441,9 +437,9 @@ impl Run<'_> {
                     }
                     return last.map_or(Tried::Skip(error), Tried::Next);
                 }
-                Ran::Failed(error, failed, rejection, chat_rejection) => {
+                Ran::Failed(error, failed, rejection) => {
                     lease = failed;
-                    (error, rejection, chat_rejection)
+                    (error, rejection)
                 }
             };
             let (outcome, stop) = self.verdict(&lease.candidate.credential, upstream, &error);
@@ -453,16 +449,11 @@ impl Run<'_> {
                 error,
                 neutral: rejection.filter(|_| matches!(&outcome, Selected::Neutral(_))),
             };
-            let result = LeaseResult {
-                outcome,
-                chat_rejection,
-                native_terminal: None,
-            };
             if last_here {
-                lease.complete(result);
+                lease.complete(outcome);
                 return if stop { Tried::Stop(error) } else { Tried::Next(error) };
             }
-            lease.note(&state, &result);
+            lease.note(&state, &outcome);
             last = Some(error);
         }
         Tried::Next(last.expect("at least one model was attempted"))
@@ -484,12 +475,10 @@ impl Run<'_> {
                     ask.repair = true;
                 }
                 // Once per credential, after the refused attempt was settled.
-                Ran::Failed(error, mut held, rejection, chat_rejection)
-                    if !*refreshed && classify::is_unauthorized(&error) =>
-                {
+                Ran::Failed(error, mut held, rejection) if !*refreshed && classify::is_unauthorized(&error) => {
                     *refreshed = true;
                     if !self.refresh_refused(&mut held).await {
-                        return Ran::Failed(error, held, rejection, chat_rejection);
+                        return Ran::Failed(error, held, rejection);
                     }
                     lease = held;
                 }

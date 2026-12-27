@@ -6,6 +6,8 @@ use axum::Extension;
 use axum::extract::{Request, State, rejection::BytesRejection};
 use axum::http::HeaderMap;
 use ck_provider::exec::Caller;
+use serde::Deserializer as _;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
 
 use crate::Runtime;
@@ -84,32 +86,56 @@ pub fn resolve_dd(id: &str) -> String {
     }
 }
 
-/// Go `GetAlt`: `alt` when present (even empty), else `$alt`; `sse` and the empty
-/// string both mean none, as Go's `""`.
-pub fn alt(query: &str) -> Option<String> {
-    let value = crate::net::access::query_get(query, "alt").or_else(|| crate::net::access::query_get(query, "$alt"))?;
-    let value = String::from_utf8_lossy(&value).into_owned();
-    (!value.is_empty() && value != "sse").then_some(value)
+/// An explicit empty value and `sse` both omit the upstream parameter. Only `sse` asks
+/// for events, and only a valid query without either key allows the alias to choose.
+#[derive(Default)]
+pub(crate) struct Alt {
+    pub upstream: Option<String>,
+    pub sse: bool,
+    pub absent: bool,
 }
 
-/// Reads the top-level fields a route needs without materializing the rest.
+pub(crate) fn alt(query: &str) -> Alt {
+    let value = crate::net::access::query_alt(query);
+    let sse = value.as_deref() == Some(b"sse");
+    let absent = value.is_none() && crate::net::access::query_error(query.as_bytes()).is_none();
+    let upstream = value
+        .filter(|v| !v.is_empty() && !sse)
+        .map(|v| String::from_utf8_lossy(&v).into_owned());
+    Alt { upstream, sse, absent }
+}
+
+/// Reads the top-level `model` and `stream` without materializing the rest. The last of a
+/// repeated name counts, `null` is none, and a body that is not one JSON object has neither.
 pub(crate) fn peek(body: &[u8]) -> serde_json::Map<String, Value> {
-    #[derive(serde::Deserialize, Default)]
-    struct Peek {
-        #[serde(default)]
-        model: Option<Value>,
-        #[serde(default)]
-        stream: Option<Value>,
+    struct Fields;
+    impl<'de> Visitor<'de> for Fields {
+        type Value = serde_json::Map<String, Value>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut fields = Self::Value::new();
+            while let Some(name) = map.next_key::<String>()? {
+                if !matches!(&*name, "model" | "stream") {
+                    map.next_value::<IgnoredAny>()?;
+                    continue;
+                }
+                match map.next_value()? {
+                    Value::Null => fields.remove(&name),
+                    value => fields.insert(name, value),
+                };
+            }
+            Ok(fields)
+        }
     }
-    let peek: Peek = serde_json::from_slice(body).unwrap_or_default();
-    let mut out = serde_json::Map::new();
-    if let Some(m) = peek.model {
-        out.insert("model".into(), m);
-    }
-    if let Some(s) = peek.stream {
-        out.insert("stream".into(), s);
-    }
-    out
+    let mut body = serde_json::Deserializer::from_slice(body);
+    let fields = body.deserialize_map(Fields);
+    fields
+        .and_then(|fields| body.end().map(|()| fields))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -125,7 +151,7 @@ mod tests {
         assert_eq!(cases.len(), 13);
         for case in cases {
             let want = case["out"].as_str().unwrap();
-            let got = alt(case["in"].as_str().unwrap());
+            let got = alt(case["in"].as_str().unwrap()).upstream;
             assert_eq!(got.as_deref().unwrap_or(""), want, "query {}", case["in"]);
             assert_eq!(got.is_some(), !want.is_empty());
         }
@@ -147,5 +173,41 @@ mod tests {
         );
         assert_eq!(fields.get("stream"), Some(&Value::String("yes".into())));
         assert!(peek(b"not json").is_empty());
+    }
+
+    #[test]
+    fn peek_reads_the_last_of_a_repeated_field_and_leaves_the_rest_to_ingress() {
+        let read = |body: &str| Value::Object(peek(body.as_bytes()));
+        let deep = format!(r#"{{"x":{}1{},"model":"m"}}"#, "[".repeat(1000), "]".repeat(1000));
+        for (body, want) in [
+            (
+                r#"{"model":"a","stream":false,"model":"b","stream":true}"#,
+                serde_json::json!({"model":"b","stream":true}),
+            ),
+            (r#"{"model":"a","model":null}"#, serde_json::json!({})),
+            (r#"{"x":{"model":"a"},"stream":1}"#, serde_json::json!({"stream":1})),
+            (deep.as_str(), serde_json::json!({"model":"m"})),
+            (r#"{"model":"a"} trailing"#, serde_json::json!({})),
+            (r#"["model"]"#, serde_json::json!({})),
+        ] {
+            assert_eq!(read(body), want, "{body}");
+        }
+    }
+
+    #[test]
+    fn only_an_explicit_alt_sse_asks_for_events() {
+        for (query, want) in [
+            ("alt=sse", true),
+            ("$alt=sse", true),
+            ("key=k&alt=sse", true),
+            ("", false),
+            ("alt=", false),
+            ("alt=json", false),
+            ("alt=json&$alt=sse", false),
+            ("$alt=sse&alt=", false),
+            ("$alt=json&alt=sse", true),
+        ] {
+            assert_eq!(alt(query).sse, want, "{query}");
+        }
     }
 }

@@ -58,7 +58,7 @@ impl Finalizer {
             .with_reply_limit(self.private.then_some(router::REPLY_LIMIT))
             .with_resend_fence(&live)
             .with_native(self.native.as_ref(), self.previous.map(|_| &lookup as &_), &storage);
-        let (logical, invocation) = (&mut seen.logical, &mut seen.invocation);
+        let logical = &mut seen.logical;
         let start = async {
             *logical = self.observed_dispatch(target);
             if call.socket.is_some() && !self.http_only {
@@ -66,13 +66,6 @@ impl Finalizer {
                     .start_turn(&provider, &mut request, &mut upload, response, readers)
                     .await
             } else {
-                if !self.private
-                    && !self.http_only
-                    && !self.owner_ended()
-                    && let Some(dispatch) = &call.gateway_dispatch
-                {
-                    *invocation = dispatch.invoke(provider.credential).map(|ordinal| (dispatch, ordinal));
-                }
                 rt.executors
                     .start(&provider, &mut request, &mut upload, response, readers)
                     .await

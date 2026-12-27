@@ -13,11 +13,12 @@ impl Run<'_> {
         self.router_tokens.is_some() && self.call.protocol == Protocol::Chat && self.call.stream
     }
 
-    /// The upstream refused before answering: settled first (old `settle_spawn`).
+    /// The upstream refused before answering. The attempt settles before its result reaches
+    /// selection.
     pub(super) async fn refused_start(
         &mut self,
         mut flight: Flight,
-        (error, rejection, chat_rejection): StartRefusal,
+        (error, rejection): StartRefusal,
         ask: Ask<'_>,
         sent: &mut bool,
     ) -> Ran {
@@ -37,10 +38,10 @@ impl Run<'_> {
             return Ran::Repair(flight.lease.take());
         }
         match failed(error, flight.lease.take()) {
-            Ran::Failed(error, lease, _, _) if !ask.repair && !self.private && !self.owner_ended() => {
+            Ran::Failed(error, lease, _) if !ask.repair && !self.private && !self.owner_ended() => {
                 let pick = rejection
                     .and_then(|r| CountRejection::at(self, self.number, &lease.candidate.credential, ask.row, r));
-                Ran::Failed(error, lease, pick, chat_rejection)
+                Ran::Failed(error, lease, pick)
             }
             other => other,
         }
@@ -71,8 +72,8 @@ impl Run<'_> {
             }
         };
         delivery.committed();
-        // A good first response answers a bounded window's probe now (old
-        // `Committed::spawn`); the finalizer reports the producer's outcome.
+        // A good first response answers a bounded window's probe now; the finalizer reports the
+        // producer's outcome.
         flight.lease.accepted();
         flight.lease.hand_over();
         let id = self

@@ -131,7 +131,7 @@ fn a_video_job_and_its_content_use_the_creating_credentials_proxy() {
     ));
     let create = http::post_to(
         service.port,
-        "/openai/v1/videos",
+        "/v1/videos",
         Some(CLIENT_KEY),
         &[],
         r#"{"model":"sora-2","prompt":"waves"}"#,
@@ -149,7 +149,7 @@ fn a_video_job_and_its_content_use_the_creating_credentials_proxy() {
         let (head, body) = http::read_message(&mut socket).unwrap();
         http::parse(head, body)
     };
-    let file = get("/openai/v1/videos/vid_1/content");
+    let file = get("/v1/videos/vid_1/content");
     assert_eq!(file.status, 200, "{}", file.body);
     assert_eq!(file.body, "video-bytes");
     let paths: Vec<_> = proxy.seen().into_iter().map(|seen| seen.path).collect();

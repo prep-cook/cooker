@@ -1,35 +1,14 @@
-use std::cell::RefCell;
-
-use axum::extract::{Extension, Request};
-use axum::middleware::Next;
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::mpsc;
 use tokio_util::io::StreamReader;
 
 use super::chat_rejection::{assert_seven_tokens_are_saved, configured_quota_runtime};
-use super::{Arc, AttemptFailure, Duration, Selected};
-use crate::observability::api::RequestId;
+use super::{Duration, OWNER_RESULTS, Selected};
 use crate::testing::mock;
 
 const WAIT: Duration = Duration::from_secs(10);
 const PATH: &str = "/v1/responses";
-type Fact = (String, u32, Value);
-type OwnerResult = (bool, Selected, Option<Fact>);
-
-thread_local! {
-    static OWNER: RefCell<Option<mpsc::UnboundedSender<OwnerResult>>> = const { RefCell::new(None) };
-}
-
-pub(in crate::flow) fn observe(reported: bool, outcome: &Selected, fact: Option<(&str, u32, AttemptFailure)>) {
-    OWNER.with_borrow(|owner| {
-        if let Some(owner) = owner {
-            let fact = fact.map(|(id, ordinal, proof)| (id.to_owned(), ordinal, serde_json::to_value(proof).unwrap()));
-            owner.send((reported, outcome.clone(), fact)).unwrap();
-        }
-    });
-}
 
 // The accepted native fixture from slice_route/responses.rs, with usage before the held explicit error.
 fn protocol_error() -> mock::Reply {
@@ -97,7 +76,7 @@ async fn inspect_client(reply: wreq::Response, upstream: &mock::Mock) {
 }
 
 #[tokio::test]
-async fn accepted_native_protocol_error_reaches_committed_lease() {
+async fn an_accepted_native_streams_protocol_error_fails_its_lease_once() {
     let upstream = mock::Mock::start(vec![protocol_error()]);
     let entries = format!(
         "responses: {{native-continuation-exclude: ['*']}}\napi-keys:\n  openai-compatibility:\n    - {{name: up-a, base-url: '{}', keys: [{{api-key: sk-mock-a}}], models: [{{name: model-a, alias: fast}}]}}\n",
@@ -107,23 +86,11 @@ async fn accepted_native_protocol_error_reaches_committed_lease() {
     let (counts, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
     assert!(rt.observation.get().is_none());
 
-    let correlation = Arc::new(std::sync::OnceLock::new());
-    let request_id = correlation.clone();
-    let app = crate::routes::router(rt.clone()).layer(axum::middleware::from_fn(
-        move |Extension(id): Extension<RequestId>, request: Request, next: Next| {
-            let request_id = request_id.clone();
-            async move {
-                request_id.set(id.0).unwrap();
-                next.run(request).await
-            }
-        },
-    ));
-    let app = crate::observability::api::router(&rt, app);
+    let app = crate::observability::api::router(&rt, crate::routes::router(rt.clone()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(axum::serve(listener, app).into_future());
-    let (owner, mut results) = mpsc::unbounded_channel();
-    OWNER.with_borrow_mut(|probe| *probe = Some(owner));
+    OWNER_RESULTS.with_borrow_mut(|probe| *probe = Some(Vec::new()));
     let reply = wreq::Client::new()
         .post(format!("http://{addr}{PATH}"))
         .bearer_auth("demo-key")
@@ -137,23 +104,19 @@ async fn accepted_native_protocol_error_reaches_committed_lease() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].path, PATH);
     assert_seven_tokens_are_saved(&counts, writer).await;
+    // The attempt reports its lease after the settlement the client waited for.
+    tokio::time::timeout(WAIT, async {
+        while !rt.tasks.is_empty() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("the attempt ends");
     server.abort();
 
-    let (reported, outcome, fact) = tokio::time::timeout(WAIT, results.recv()).await.unwrap().unwrap();
-    OWNER.with_borrow_mut(|probe| *probe = None);
+    let results = OWNER_RESULTS.with_borrow_mut(|probe| probe.take().unwrap());
     assert!(
-        reported && matches!(outcome, Selected::Failure(ref failure) if failure.status == 502),
-        "{outcome:?}"
-    );
-    assert!(results.try_recv().is_err(), "duplicate Lease result");
-    let (id, ordinal, proof) = fact.expect(
-        "missing accepted native protocol fact at Lease::note (wire, single upstream and durable debit passed)",
-    );
-    assert_eq!(&id, correlation.get().unwrap());
-    assert_eq!(uuid::Uuid::parse_str(&id).unwrap().get_version_num(), 7);
-    assert_eq!(ordinal, 1);
-    assert_eq!(
-        proof,
-        json!({"origin":"provider","phase":"after_acceptance","terminal":"protocol-error"})
+        matches!(&results[..], [(true, Selected::Failure(failure))] if failure.status == 502),
+        "{results:?}"
     );
 }

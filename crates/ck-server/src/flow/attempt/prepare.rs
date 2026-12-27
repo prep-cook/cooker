@@ -47,7 +47,7 @@ impl Run<'_> {
         let store = &*self.rt.streams;
         let mut response = store
             .create_dependent(&self.upload.0)
-            .map_err(|error| Unsent::Stop(stored(&error)))?;
+            .map_err(|error| Unsent::Stop(ExecError::stored(&error)))?;
         let id = response.id();
         let readers = (|| {
             Ok::<_, ck_stream::Error>((
@@ -61,7 +61,7 @@ impl Run<'_> {
             Ok(readers) => readers,
             Err(error) => {
                 response.finish(Terminal::Gone);
-                return Err(Unsent::Stop(stored(&error)));
+                return Err(Unsent::Stop(ExecError::stored(&error)));
             }
         };
         let prepared = Prepared {

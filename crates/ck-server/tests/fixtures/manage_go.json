@@ -21301,7 +21301,7 @@
         {
           "method": "POST",
           "path": "/requests/api-call",
-          "body": "{\"method\":\"GET\",\"url\":\"$ECHO/echo\",\"proxy_url\":\"direct\"} trailing",
+          "body": "{\"method\":\"GET\",\"url\":\"$ECHO/echo\",\"proxy_url\":\"direct\"}",
           "status": 200,
           "response": {
             "body": "{\"body\":\"\",\"content_length\":0,\"headers\":{\"Accept-Encoding\":[\"gzip\"],\"User-Agent\":[\"Go-http-client/1.1\"]},\"host\":\"<listener>\",\"method\":\"GET\",\"path\":\"/echo\",\"query\":\"\"}\n",
