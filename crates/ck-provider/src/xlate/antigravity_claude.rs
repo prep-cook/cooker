@@ -262,7 +262,7 @@ fn thinking_block(model: &str, blocks: &[Res<'_>], j: usize, parts: &mut Parts, 
         return;
     }
     if carrier.marked && direction == NEXT.as_bytes() {
-        if carrier_matches_adjacent(blocks, j, direction, target) {
+        if parts.matches_adjacent(blocks, j, direction, target) {
             parts.set_pending(&signature, target);
         }
         return;
@@ -272,41 +272,14 @@ fn thinking_block(model: &str, blocks: &[Res<'_>], j: usize, parts: &mut Parts, 
         return;
     }
     let backward = carrier.marked && direction == PREVIOUS.as_bytes();
-    if backward && !carrier_matches_adjacent(blocks, j, direction, target) {
+    if backward && !parts.matches_adjacent(blocks, j, direction, target) {
         return;
     }
     if !backward && next_accepts {
         parts.set_pending(&signature, next_kind.as_bytes());
         return;
     }
-    let mut attached = false;
-    let mut found_semantic = false;
-    for index in (0..parts.items.len()).rev() {
-        let part = gj::parse(&parts.items[index]);
-        let kind = if part.get("functionCall").exists() {
-            FUNCTION
-        } else if !part.get("text").bytes().is_empty() {
-            TEXT
-        } else {
-            continue;
-        };
-        found_semantic = true;
-        if carrier.marked && target != ANY.as_bytes() && target != kind.as_bytes() {
-            break;
-        }
-        let part_signature = trim_space(&part.get("thoughtSignature").bytes()).to_vec();
-        let replace_fallback = backward && kind == FUNCTION && part_signature == SKIP.as_bytes();
-        if part_signature.is_empty() || replace_fallback {
-            gj::set_str(&mut parts.items[index], "thoughtSignature", &signature);
-            attached = true;
-        }
-        break;
-    }
-    if !attached && (found_semantic || backward) {
-        parts.carrier(&signature);
-    } else if !attached {
-        parts.set_pending(&signature, target);
-    }
+    parts.attach_trailing(&signature, target, backward);
 }
 
 #[cfg(test)]
@@ -340,5 +313,45 @@ mod tests {
         // Without a registered Antigravity model the normal request is built. The model is one
         // no test registry lists: this crate's tests share one registry overlay.
         assert!(!should_build_web_search("gemini-0-unlisted", cases[0].0.as_bytes()));
+    }
+
+    /// The parts of one assistant message, translated for a Gemini model.
+    fn assistant_parts(blocks: &[String]) -> Vec<Vec<u8>> {
+        let raw = format!(
+            r#"{{"messages":[{{"role":"assistant","content":[{}]}}]}}"#,
+            blocks.join(",")
+        );
+        let out = convert("gemini-3-flash", raw.as_bytes()).unwrap();
+        let parts = gj::get(&out, "request.contents.0.parts").array();
+        parts.iter().map(|part| part.raw.to_vec()).collect()
+    }
+
+    /// Long runs of empty thinking blocks: carriers that all look ahead to one text, and
+    /// signatures that all trail one long text.
+    #[test]
+    fn long_runs_of_signature_carriers_are_placed() {
+        const BLOCKS: usize = 20_000;
+        const SIGNATURE: &str = "EjQKMgEMOdbHO0Gd+c9Mxk4ELwPGbpCEcp2mFfYYLix2UVtBH3fL8GECc4+JITVnHF4qZDsA";
+        let thinking = |signature: &[u8]| {
+            let mut block = br#"{"type":"thinking","thinking":""}"#.to_vec();
+            gj::set_str(&mut block, "signature", signature);
+            String::from_utf8(block).unwrap()
+        };
+        let text = format!(r#"{{"type":"text","text":"{}"}}"#, "x".repeat(1 << 20));
+
+        let next = thinking(&encode_carrier(SIGNATURE.as_bytes(), NEXT, TEXT));
+        let mut blocks = vec![next; BLOCKS];
+        blocks.push(text.clone());
+        let parts = assistant_parts(&blocks);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(gj::get(&parts[0], "thoughtSignature").str(), SIGNATURE);
+
+        let mut blocks = vec![text];
+        blocks.extend(vec![thinking(SIGNATURE.as_bytes()); BLOCKS]);
+        let parts = assistant_parts(&blocks);
+        assert_eq!(parts.len(), BLOCKS);
+        assert_eq!(gj::get(&parts[0], "thoughtSignature").str(), SIGNATURE);
+        assert_eq!(gj::get(&parts[BLOCKS - 1], "text").str(), "");
+        assert_eq!(gj::get(&parts[BLOCKS - 1], "thoughtSignature").str(), SIGNATURE);
     }
 }

@@ -36,34 +36,60 @@ fn inline_data_part(part: &Res<'_>) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Appends `images` to `functionResponse.parts` as `sjson.SetRawBytes` of `parts.-1` for
+/// each would, rebuilding the array once instead of once per image.
 fn attach_images(response: &mut Vec<u8>, images: &[Vec<u8>]) {
-    for image in images {
-        gj::set_raw(response, "functionResponse.parts.-1", image);
+    const APPEND: &str = "functionResponse.parts.-1";
+    let Some((first, rest)) = images.split_first() else {
+        return;
+    };
+    // The first append creates the array where there is none.
+    gj::set_raw(response, APPEND, first);
+    let Some(last) = rest.last() else {
+        return;
+    };
+    let parts = gj::get(response, "functionResponse.parts");
+    if !parts.is_array() {
+        // Every later append would replace the one `-1` member the first one wrote.
+        gj::set_raw(response, APPEND, last);
+        return;
     }
+    let mut joined = parts.raw[..parts.raw.len() - 1].to_vec();
+    for image in rest {
+        joined.push(b',');
+        joined.extend_from_slice(image);
+    }
+    joined.push(b']');
+    gj::set_raw(response, "functionResponse.parts", joined);
 }
 
 /// collectFunctionResponsesWithSiblingInlineData: the function-response parts, with each
 /// sibling inline image attached to the nearest preceding response (leading images go to
 /// the first one).
 fn collect_function_responses(parts: &Res<'_>) -> Vec<Vec<u8>> {
-    let mut responses: Vec<Vec<u8>> = vec![];
+    // Each response with its images.
+    let mut responses: Vec<(Vec<u8>, Vec<Vec<u8>>)> = vec![];
     let mut leading: Vec<Vec<u8>> = vec![];
     parts.each(|_, part| {
         if part.get("functionResponse").exists() {
-            let mut response = part.raw.to_vec();
-            attach_images(&mut response, &std::mem::take(&mut leading));
-            responses.push(response);
+            responses.push((part.raw.to_vec(), std::mem::take(&mut leading)));
             return true;
         }
         if let Some(image) = inline_data_part(&part) {
             match responses.last_mut() {
-                Some(current) => attach_images(current, &[image]),
+                Some((_, images)) => images.push(image),
                 None => leading.push(image),
             }
         }
         true
     });
     responses
+        .into_iter()
+        .map(|(mut response, images)| {
+            attach_images(&mut response, &images);
+            response
+        })
+        .collect()
 }
 
 /// parseFunctionResponseRaw: a valid response object (with `fallback` for an empty
@@ -352,4 +378,48 @@ pub(crate) fn sanitize_claude_signatures(raw: Vec<u8>) -> Vec<u8> {
     let mut out = raw.clone();
     gj::set_raw(&mut out, "request.contents", gj::join(&items));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_join_the_response_as_one_append_each_would() {
+        for response in [
+            r#"{"functionResponse":{"name":"f"}}"#,
+            r#"{"functionResponse":{"name":"f","parts":[ {"n":0} ]}}"#,
+            r#"{"functionResponse":{"name":"f","parts":[]}}"#,
+            r#"{"functionResponse":{"name":"f","parts":{"n":0}}}"#,
+            r#"{"functionResponse":"f"}"#,
+            r#"{"functionResponse":[1]}"#,
+        ] {
+            let images = [1, 2, 3].map(|n| format!(r#"{{"n":{n}}}"#).into_bytes());
+            let mut want = response.as_bytes().to_vec();
+            for image in &images {
+                gj::set_raw(&mut want, "functionResponse.parts.-1", image);
+            }
+            let mut got = response.as_bytes().to_vec();
+            attach_images(&mut got, &images);
+            assert_eq!(
+                String::from_utf8_lossy(&got),
+                String::from_utf8_lossy(&want),
+                "{response}"
+            );
+        }
+    }
+
+    #[test]
+    fn many_sibling_images_reach_one_response() {
+        const IMAGES: usize = 60_000;
+        let image = r#"{"inlineData":{"mimeType":"image/png","data":"AAAA"}}"#;
+        let body = format!(
+            r#"{{"request":{{"contents":[{{"role":"model","parts":[{{"functionCall":{{"name":"f"}}}}]}},{{"role":"user","parts":[{{"functionResponse":{{"name":"f","response":{{}}}}}},{}]}}]}}}}"#,
+            vec![image; IMAGES].join(",")
+        );
+        let out = fix_cli_tool_response(body.as_bytes(), false).unwrap();
+        let images = gj::get(&out, "request.contents.1.parts.0.functionResponse.parts").array();
+        assert_eq!(images.len(), IMAGES);
+        assert_eq!(images[IMAGES - 1].raw(), image.as_bytes());
+    }
 }

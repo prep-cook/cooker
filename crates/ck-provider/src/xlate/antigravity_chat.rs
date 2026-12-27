@@ -30,6 +30,10 @@ pub static PAIR: Registered = registered!(
 const SKIP_SIGNATURE: &str = "skip_thought_signature_validator";
 const CONFIG: &str = "request.generationConfig";
 const THINKING: &str = "request.generationConfig.thinkingConfig";
+/// The bytes one request may add by giving a tool response to further calls that repeat its
+/// ID. Clients repeat an ID a few times at most; unbounded, calls times response bytes
+/// would exhaust memory.
+const MAX_REPEATED_RESPONSE_BYTES: usize = 32 << 20;
 
 // ---------------------------------------------------------------------------------------
 // Request
@@ -169,7 +173,7 @@ fn convert(model: &str, raw: &[u8]) -> Result<Vec<u8>, Error> {
 
     let messages = gj::get(raw, "messages");
     if messages.is_array() {
-        let (system, contents) = convert_messages(&messages.array(), &names, &mut drops);
+        let (system, contents) = convert_messages(&messages.array(), &names, &mut drops)?;
         if !system.is_empty() {
             gj::set_raw(&mut out, "request.systemInstruction", content_node("user", &system));
         }
@@ -247,14 +251,18 @@ fn set_bool_if_valid(out: &mut Vec<u8>, path: &str, value: &Res<'_>) {
     }
 }
 
+/// JSON values as bytes.
+type Nodes = Vec<Vec<u8>>;
+
 /// The system instruction parts and the contents for `messages`.
 fn convert_messages(
     arr: &[Res<'_>],
     names: &HashMap<Vec<u8>, Vec<u8>>,
     drops: &mut UserTurnDrops,
-) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+) -> Result<(Nodes, Nodes), Error> {
     let mut system = vec![];
     let mut contents = vec![];
+    let mut room = MAX_REPEATED_RESPONSE_BYTES;
     let mut in_conversation = false;
     for (i, m) in arr.iter().enumerate() {
         let role = m.get("role").bytes().into_owned();
@@ -280,10 +288,10 @@ fn convert_messages(
             }
         } else if role == b"assistant" {
             in_conversation = true;
-            assistant(arr, i, m, &content, names, &mut contents);
+            assistant(arr, i, m, &content, names, &mut contents, &mut room)?;
         }
     }
-    (system, contents)
+    Ok((system, contents))
 }
 
 fn user_parts(content: &Res<'_>, demoted: bool, drops: &mut UserTurnDrops) -> Vec<Vec<u8>> {
@@ -347,7 +355,8 @@ fn assistant(
     content: &Res<'_>,
     names: &HashMap<Vec<u8>, Vec<u8>>,
     contents: &mut Vec<Vec<u8>>,
-) {
+    room: &mut usize,
+) -> Result<(), Error> {
     let mut parts = vec![];
     let reasoning = m.get("reasoning_content");
     if reasoning.kind == Kind::String && !reasoning.s.is_empty() {
@@ -376,11 +385,29 @@ fn assistant(
         if !parts.is_empty() {
             contents.push(content_node("model", &parts));
         }
-        return;
+        return Ok(());
     }
-    // (client ID, function ID, function name) per emitted call.
-    let mut called: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> = vec![];
+    let called = call_parts(&calls, names, &mut parts);
+    if !parts.is_empty() {
+        contents.push(content_node("model", &parts));
+    }
+    let response_parts = response_parts(&arr[i + 1..], &called, room)?;
+    if !response_parts.is_empty() {
+        contents.push(content_node("user", &response_parts));
+    }
+    Ok(())
+}
+
+/// A call sent upstream: its client ID, function ID and function name.
+type Called = (Vec<u8>, Vec<u8>, Vec<u8>);
+
+/// Adds the `functionCall` parts of `tool_calls`; a repeated ID takes the first free
+/// `_<n>` suffix.
+fn call_parts(calls: &Res<'_>, names: &HashMap<Vec<u8>, Vec<u8>>, parts: &mut Vec<Vec<u8>>) -> Vec<Called> {
+    let mut called = vec![];
     let mut used: HashSet<Vec<u8>> = HashSet::new();
+    // Per base ID, the next suffix to try: every lower one is taken.
+    let mut suffixes: HashMap<Vec<u8>, usize> = HashMap::new();
     for call in calls.array() {
         if call.get("type").bytes().as_ref() != b"function" {
             continue;
@@ -388,10 +415,10 @@ fn assistant(
         let raw_id = call.get("id").bytes().into_owned();
         let base = sanitize_claude_tool_id(&raw_id);
         let mut id = base.clone();
-        let mut suffix = 1;
         while !used.insert(id.clone()) {
+            let suffix = suffixes.entry(base.clone()).or_insert(1);
             id = [&base[..], format!("_{suffix}").as_bytes()].concat();
-            suffix += 1;
+            *suffix += 1;
         }
         let name = map_sanitized_function_name(names, &call.get("function.name").bytes());
         if name.is_empty() {
@@ -411,11 +438,14 @@ fn assistant(
         parts.push(part);
         called.push((raw_id, id, name));
     }
-    if !parts.is_empty() {
-        contents.push(content_node("model", &parts));
-    }
+    called
+}
+
+/// One response part per call, from the tool messages before the next assistant turn. Copies
+/// for calls that repeat an ID take their bytes from `room`.
+fn response_parts(rest: &[Res<'_>], called: &[Called], room: &mut usize) -> Result<Nodes, Error> {
     let mut responses: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
-    for next in &arr[i + 1..] {
+    for next in rest {
         let role = next.get("role").bytes();
         if role.as_ref() == b"assistant" {
             break;
@@ -427,21 +457,23 @@ fn assistant(
             }
         }
     }
+    let mut answered = HashSet::new();
     let mut response_parts = vec![];
-    for (raw_id, id, name) in &called {
+    for (raw_id, id, name) in called {
         let mut part = br#"{"functionResponse":{"id":"","name":""}}"#.to_vec();
         gj::set_str(&mut part, "functionResponse.id", id);
         gj::set_str(&mut part, "functionResponse.name", name);
-        let response = responses
-            .get(raw_id)
-            .filter(|r| !r.is_empty())
-            .map_or(&b"{}"[..], Vec::as_slice);
-        gj::set_str(&mut part, "functionResponse.response.result", response);
+        let response = responses.get(raw_id).filter(|r| !r.is_empty());
+        let result = response.map_or(&b"{}"[..], Vec::as_slice);
+        gj::set_str(&mut part, "functionResponse.response.result", result);
+        if response.is_some() && !answered.insert(raw_id) {
+            *room = room
+                .checked_sub(part.len())
+                .ok_or_else(|| Error("repeated tool call ids copy too many tool response bytes".into()))?;
+        }
         response_parts.push(part);
     }
-    if !response_parts.is_empty() {
-        contents.push(content_node("user", &response_parts));
-    }
+    Ok(response_parts)
 }
 
 /// Function declarations (renamed, deduplicated, without `strict`) and passed-through
@@ -563,3 +595,6 @@ fn apply_tool_choice(out: &mut Vec<u8>, raw: &[u8], names: &HashMap<Vec<u8>, Vec
         );
     }
 }
+
+#[cfg(test)]
+mod tests;

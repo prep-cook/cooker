@@ -8,10 +8,25 @@ use super::*;
 pub(super) const SKIP: &str = "skip_thought_signature_validator";
 
 /// The parts of one message, with the detached signature waiting for its target part.
+#[derive(Default)]
 pub(super) struct Parts {
     pub(super) items: Vec<Vec<u8>>,
     pub(super) pending: Vec<u8>,
     pub(super) pending_kind: Vec<u8>,
+    /// [`neighbour_kinds`] of the message's blocks, read at the first carrier that asks.
+    neighbours: Option<(Vec<&'static str>, Vec<&'static str>)>,
+    /// The last part with a call or text among the first `read` items. Each part is read
+    /// once, however many carriers follow it.
+    last: Option<Semantic>,
+    read: usize,
+}
+
+/// A part a trailing signature can go to.
+struct Semantic {
+    at: usize,
+    kind: &'static str,
+    /// Its trimmed `thoughtSignature`; `None` without the key.
+    signature: Option<Vec<u8>>,
 }
 
 impl Parts {
@@ -38,6 +53,62 @@ impl Parts {
 
     pub(super) fn pending_targets(&self, kind: &str) -> bool {
         matches!(self.pending_kind.as_slice(), b"" | b"any") || self.pending_kind == kind.as_bytes()
+    }
+
+    /// geminiClaudeCarrierMatchesAdjacent: the nearest semantic block of block `j` in
+    /// `direction`, skipping empty thinking blocks, has the carrier's target kind.
+    pub(super) fn matches_adjacent(&mut self, blocks: &[Res<'_>], j: usize, direction: &[u8], target: &[u8]) -> bool {
+        let (before, after) = self.neighbours.get_or_insert_with(|| neighbour_kinds(blocks));
+        let kind = if direction == PREVIOUS.as_bytes() {
+            before[j]
+        } else {
+            after[j]
+        };
+        !kind.is_empty() && (target == ANY.as_bytes() || target == kind.as_bytes())
+    }
+
+    /// Places a signature that follows its part: on the last call or text when that has
+    /// none (or the skip sentinel on a call, for a `backward` one), else in a carrier, or
+    /// waiting for the next part when there is no call or text yet. `target`: the kind a
+    /// marked carrier asks for, empty for an unmarked one.
+    pub(super) fn attach_trailing(&mut self, signature: &[u8], target: &[u8], backward: bool) {
+        for (at, item) in self.items.iter().enumerate().skip(self.read) {
+            let part = gj::parse(item);
+            let kind = if part.get("functionCall").exists() {
+                FUNCTION
+            } else if !part.get("text").bytes().is_empty() {
+                TEXT
+            } else {
+                continue;
+            };
+            let held = part.get("thoughtSignature");
+            let held = held.exists().then(|| trim_space(&held.bytes()).to_vec());
+            self.last = Some(Semantic {
+                at,
+                kind,
+                signature: held,
+            });
+        }
+        self.read = self.items.len();
+        let found_semantic = self.last.is_some();
+        if let Some(last) = &mut self.last
+            && (target.is_empty() || target == ANY.as_bytes() || target == last.kind.as_bytes())
+        {
+            let held = last.signature.as_deref().unwrap_or_default();
+            if held.is_empty() || (backward && last.kind == FUNCTION && held == SKIP.as_bytes()) {
+                // An empty value already there is not written again.
+                if !(signature.is_empty() && last.signature.is_some()) {
+                    gj::set_str(&mut self.items[last.at], "thoughtSignature", signature);
+                    last.signature = Some(trim_space(signature).to_vec());
+                }
+                return;
+            }
+        }
+        if found_semantic || backward {
+            self.carrier(signature);
+        } else {
+            self.set_pending(signature, target);
+        }
     }
 }
 
@@ -191,6 +262,41 @@ pub(super) fn reorder_model_parts(content: &mut Vec<u8>, parts: &[Vec<u8>]) {
     }
 }
 
+/// `object` with only the members named in `keep`, byte for byte as `sjson.DeleteBytes` of
+/// each other one leaves it, in one pass instead of one rewrite per deleted member.
+fn keep_members(object: &[u8], keep: &[&[u8]]) -> Vec<u8> {
+    let mut out = vec![b'{'];
+    let mut kept = false;
+    // Where the current member starts, past the `{` or `,` before it.
+    let mut open = 1;
+    // The space between the last value and its `,` or `}`.
+    let mut space: &[u8] = b"";
+    gj::parse(object).each(|key, value| {
+        let end = value.index + value.raw.len();
+        let close = object[end..]
+            .iter()
+            .position(|&c| c == b',' || c == b'}')
+            .map_or(object.len(), |n| end + n);
+        space = &object[end..close];
+        if keep.contains(&key.bytes().as_ref()) {
+            if kept {
+                out.push(b',');
+            }
+            out.extend_from_slice(object.get(open..close).unwrap_or_default());
+            kept = true;
+        } else if kept {
+            out.extend_from_slice(space);
+        }
+        open = close + 1;
+        true
+    });
+    if !kept {
+        out.extend_from_slice(space);
+    }
+    out.push(b'}');
+    out
+}
+
 /// The `tools` value for the request: one tool holding the deduplicated declarations made
 /// from tools with an object `input_schema` (typed web search tools are skipped).
 pub(super) fn function_tools(raw: &[u8], names: &HashMap<Vec<u8>, Vec<u8>>) -> Option<Vec<u8>> {
@@ -225,13 +331,7 @@ pub(super) fn function_tools(raw: &[u8], names: &HashMap<Vec<u8>, Vec<u8>>) -> O
         if name.kind != Kind::String || mapped != *name.bytes() {
             gj::set_str(&mut decl, "name", &mapped);
         }
-        let keys: Vec<Vec<u8>> = gj::parse(&decl).map().into_iter().map(|(k, _)| k).collect();
-        for key in keys {
-            if !ALLOWED.contains(&key.as_slice()) {
-                gj::delete(&mut decl, String::from_utf8_lossy(&key).as_ref());
-            }
-        }
-        declarations.push(decl);
+        declarations.push(keep_members(&decl, &ALLOWED));
     }
     if declarations.is_empty() {
         return None;
@@ -325,4 +425,44 @@ pub(crate) fn split_function_response_turns(contents: Vec<Vec<u8>>) -> Vec<Vec<u
         i = j;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keep_members_leaves_what_one_delete_each_leaves() {
+        const KEEP: [&[u8]; 2] = [b"name", b"description"];
+        for object in [
+            r#"{"type":"x","name":"f","cache_control":{"a":[1,2]},"description":"d","strict":true}"#,
+            r#"{ "type" : "x" , "name" : "f" , "strict" : 1 }"#,
+            r#"{ "type" : "x" , "strict" : 1 }"#,
+            r#"{"name":"f" ,"type":null , "more":"m" }"#,
+            r#"{"name":"f","description":"d"}"#,
+        ] {
+            let mut want = object.as_bytes().to_vec();
+            for (key, _) in gj::parse(object.as_bytes()).map() {
+                if !KEEP.contains(&key.as_slice()) {
+                    gj::delete(&mut want, &key);
+                }
+            }
+            let got = keep_members(object.as_bytes(), &KEEP);
+            assert_eq!(
+                String::from_utf8_lossy(&got),
+                String::from_utf8_lossy(&want),
+                "{object}"
+            );
+        }
+    }
+
+    #[test]
+    fn many_extra_tool_members_are_dropped() {
+        let extra: String = (0..200_000).map(|i| format!(r#","x{i}":0"#)).collect();
+        let raw = format!(r#"{{"tools":[{{"name":"f","input_schema":{{"type":"object"}}{extra}}}]}}"#);
+        let tools = function_tools(raw.as_bytes(), &HashMap::new()).unwrap();
+        let declaration = gj::get(&tools, "0.functionDeclarations.0");
+        let keys: Vec<Vec<u8>> = declaration.map().into_iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, [&b"name"[..], b"parametersJsonSchema"]);
+    }
 }

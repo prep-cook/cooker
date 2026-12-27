@@ -33,6 +33,26 @@ pub(crate) fn reorder_user_parts(parts: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     text
 }
 
+/// The raw parts of a content.
+pub(crate) fn raw_parts(content: &[u8]) -> Vec<Vec<u8>> {
+    let mut parts = vec![];
+    gj::get(content, "parts").each(|_, part| {
+        parts.push(part.raw.to_vec());
+        true
+    });
+    parts
+}
+
+/// Writes the parts collected for a run of turns into its first turn, the last of `turns`.
+/// Collecting them and writing once keeps a run linear.
+pub(crate) fn set_run_parts(turns: &mut [Vec<u8>], parts: Vec<Vec<u8>>) {
+    if let Some(turn) = turns.last_mut()
+        && !parts.is_empty()
+    {
+        gj::set_raw(turn, "parts", gj::join(&parts));
+    }
+}
+
 /// common.MergeAdjacentGeminiContents: drops contents without parts and merges
 /// consecutive user turns (reordering the merged parts).
 pub(crate) fn merge_adjacent_contents(contents: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
@@ -40,29 +60,30 @@ pub(crate) fn merge_adjacent_contents(contents: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
         return contents;
     }
     let mut merged: Vec<Vec<u8>> = vec![];
+    // The parts of the user turn at the end of `merged`, once another one joins it.
+    let mut run: Vec<Vec<u8>> = vec![];
+    let mut user_open = false;
     for content in contents {
         if content.is_empty() {
             continue;
         }
-        let role = gj::get(&content, "role").bytes().into_owned();
+        let user = gj::get(&content, "role").bytes().as_ref() == b"user";
         let parts = gj::get(&content, "parts");
         if !parts.is_array() || parts.array().is_empty() {
             continue;
         }
-        if let Some(last) = merged.last_mut()
-            && role == b"user"
-            && gj::get(last, "role").bytes().as_ref() == b"user"
-        {
-            let mut combined: Vec<Vec<u8>> = gj::get(last, "parts").array().iter().map(|p| p.raw.to_vec()).collect();
-            combined.extend(parts.array().iter().map(|p| p.raw.to_vec()));
-            let combined = reorder_user_parts(combined);
-            if let Ok(updated) = gj::try_set_raw(last, "parts", gj::join(&combined)) {
-                *last = updated;
-                continue;
+        if user && user_open {
+            if run.is_empty() {
+                run = merged.last().map(|turn| raw_parts(turn)).unwrap_or_default();
             }
+            run.extend(raw_parts(&content));
+            continue;
         }
+        set_run_parts(&mut merged, reorder_user_parts(std::mem::take(&mut run)));
+        user_open = user;
         merged.push(content);
     }
+    set_run_parts(&mut merged, reorder_user_parts(run));
     merged
 }
 
@@ -106,4 +127,22 @@ pub(crate) fn set_function_response_raw(part: &mut Vec<u8>, path: &str, raw: &[u
         return;
     }
     set_function_response_result(part, path, &gj::parse(trimmed));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_user_run_is_merged_and_reordered() {
+        const TURNS: usize = 30_000;
+        let mut contents = vec![br#"{"role":"user","parts":[{"functionResponse":{"name":"f"}}]}"#.to_vec()];
+        contents.extend((0..TURNS).map(|i| format!(r#"{{"role":"user","parts":[{{"text":"{i}"}}]}}"#).into_bytes()));
+        let merged = merge_adjacent_contents(contents);
+        assert_eq!(merged.len(), 1);
+        let parts = raw_parts(&merged[0]);
+        assert_eq!(parts.len(), TURNS + 1);
+        assert_eq!(parts[0], br#"{"text":"0"}"#);
+        assert!(gj::get(&parts[TURNS], "functionResponse").exists());
+    }
 }

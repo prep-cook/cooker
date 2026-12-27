@@ -114,23 +114,29 @@ fn semantic_kind(block: &Res<'_>) -> &'static str {
     }
 }
 
-/// geminiClaudeCarrierMatchesAdjacent: the nearest semantic block in `direction`, skipping
-/// empty thinking blocks, has the carrier's target kind.
-pub(super) fn carrier_matches_adjacent(blocks: &[Res<'_>], index: usize, direction: &[u8], target: &[u8]) -> bool {
-    let step: isize = if direction == PREVIOUS.as_bytes() { -1 } else { 1 };
-    let mut adjacent = index as isize + step;
-    while adjacent >= 0 && (adjacent as usize) < blocks.len() {
-        let block = &blocks[adjacent as usize];
-        let kind = semantic_kind(block);
-        if !kind.is_empty() {
-            return target == ANY.as_bytes() || target == kind.as_bytes();
-        }
-        if block.get("type").bytes().as_ref() != b"thinking" || !trim_space(&block.get("thinking").bytes()).is_empty() {
-            return false;
-        }
-        adjacent += step;
-    }
-    false
+/// Per block, the kind of the nearest semantic block before and after it, skipping empty
+/// thinking blocks; `""` when there is none.
+pub(super) fn neighbour_kinds(blocks: &[Res<'_>]) -> (Vec<&'static str>, Vec<&'static str>) {
+    // `Some` for the blocks that end a walk over empty thinking.
+    let stops: Vec<Option<&'static str>> = blocks
+        .iter()
+        .map(|block| {
+            let kind = semantic_kind(block);
+            let skipped = kind.is_empty()
+                && block.get("type").bytes().as_ref() == b"thinking"
+                && trim_space(&block.get("thinking").bytes()).is_empty();
+            (!skipped).then_some(kind)
+        })
+        .collect();
+    let nearest = |last: &mut &'static str, stop: &Option<&'static str>| {
+        let found = *last;
+        *last = stop.unwrap_or(found);
+        Some(found)
+    };
+    let before = stops.iter().scan("", nearest).collect();
+    let mut after: Vec<_> = stops.iter().rev().scan("", nearest).collect();
+    after.reverse();
+    (before, after)
 }
 
 /// geminiClaudeIsValidNonEmptyThinking: a thinking signature valid in place, given the

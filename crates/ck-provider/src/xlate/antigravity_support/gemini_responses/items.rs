@@ -14,7 +14,7 @@ pub(super) fn convert_items(
     let mut contents: Vec<Vec<u8>> = vec![];
     let names_by_call = tool_names_by_call(items, forward);
     let normalized = walk_order(items, native);
-    let mut pending: Vec<Vec<u8>> = vec![];
+    let mut pending = Pending::new(&normalized);
     let mut in_conversation = false;
     let mut pending_developer: Vec<Vec<u8>> = vec![];
     let mut i = 0;
@@ -26,7 +26,7 @@ pub(super) fn convert_items(
                 system_or_developer_message(
                     &item.get("content"),
                     in_conversation,
-                    &mut pending,
+                    &pending,
                     &mut pending_developer,
                     system_parts,
                     &mut contents,
@@ -35,13 +35,7 @@ pub(super) fn convert_items(
             b"message" => {
                 in_conversation = true;
                 if assistant_visible_text(item).is_none() {
-                    close_turn(
-                        &normalized[i..],
-                        &names_by_call,
-                        &mut pending,
-                        &mut pending_developer,
-                        &mut contents,
-                    );
+                    close_turn(i, &names_by_call, &mut pending, &mut pending_developer, &mut contents);
                 }
 
                 push_message(&role, &normalized, &mut i, &mut contents, drops);
@@ -57,13 +51,7 @@ pub(super) fn convert_items(
             b"function_call_output" | b"custom_tool_call_output" => {
                 in_conversation = true;
                 let end = output_run_end(&normalized, i);
-                answer_outputs(
-                    &normalized[i..end],
-                    &normalized[end..],
-                    &names_by_call,
-                    &mut pending,
-                    &mut contents,
-                );
+                answer_outputs(&normalized[i..end], end, &names_by_call, &mut pending, &mut contents);
                 place_reminders(&pending, &mut pending_developer, &mut contents);
                 // The whole run is answered; go on after it.
                 i = end - 1;
@@ -102,7 +90,7 @@ fn output_run_end(items: &[Res<'_>], i: usize) -> usize {
 }
 
 /// Places the held developer reminders once no call waits for its output.
-fn place_reminders(pending: &[Vec<u8>], pending_developer: &mut Vec<Vec<u8>>, contents: &mut Vec<Vec<u8>>) {
+fn place_reminders(pending: &Pending, pending_developer: &mut Vec<Vec<u8>>, contents: &mut Vec<Vec<u8>>) {
     if pending.is_empty() && !pending_developer.is_empty() {
         contents.push(content("user", pending_developer));
         pending_developer.clear();
@@ -144,13 +132,12 @@ fn kind_and_role(item: &Res<'_>) -> (Vec<u8>, Vec<u8>) {
 fn system_or_developer_message(
     content_value: &Res<'_>,
     in_conversation: bool,
-    pending: &mut Vec<Vec<u8>>,
+    pending: &Pending,
     pending_developer: &mut Vec<Vec<u8>>,
     system_parts: &mut Vec<Vec<u8>>,
     contents: &mut Vec<Vec<u8>>,
 ) {
     if !in_conversation {
-        pending.clear();
         if content_value.is_array() {
             content_value.each(|_, c| {
                 system_parts.push(text_part(&c.get("text").bytes()));
@@ -195,22 +182,22 @@ fn developer_reminder_parts(content_value: &Res<'_>) -> Vec<Vec<u8>> {
     developer_parts
 }
 
-/// Before a message that is not visible assistant text: answers the calls that no item of
-/// `rest` answers and places the held developer reminders.
+/// Before the message at `at`, unless it is visible assistant text: answers the calls that
+/// no later item answers and places the held developer reminders.
 fn close_turn(
-    rest: &[Res<'_>],
+    at: usize,
     names_by_call: &HashMap<Vec<u8>, Vec<u8>>,
-    pending: &mut Vec<Vec<u8>>,
+    pending: &mut Pending,
     pending_developer: &mut Vec<Vec<u8>>,
     contents: &mut Vec<Vec<u8>>,
 ) {
-    if !pending.is_empty() && !pending.iter().any(|id| has_matching_output(rest, id)) {
-        let parts: Vec<Vec<u8>> = pending
-            .iter()
-            .map(|id| synthesized_function_response(id, names_by_call))
+    if !pending.is_empty() && !pending.answered_from(at) {
+        let calls = pending.take_all();
+        let parts: Vec<Vec<u8>> = calls
+            .into_iter()
+            .map(|call| synthesized_function_response(pending.id(call), names_by_call))
             .collect();
         contents.push(content("user", &parts));
-        pending.clear();
     }
     if !pending_developer.is_empty() {
         contents.push(content("user", pending_developer));
@@ -345,59 +332,57 @@ fn replayed_call_content(
 }
 
 /// A run of tool outputs: the responses of the waiting calls in one user turn, then the
-/// standalone texts. `rest` is what follows the run.
+/// standalone texts. `end` is the position after the run.
 fn answer_outputs(
     outputs: &[Res<'_>],
-    rest: &[Res<'_>],
+    end: usize,
     names_by_call: &HashMap<Vec<u8>, Vec<u8>>,
-    pending: &mut Vec<Vec<u8>>,
+    pending: &mut Pending,
     contents: &mut Vec<Vec<u8>>,
 ) {
-    let ordered = order_outputs(outputs, pending);
-    let has_subsequent = has_subsequent_turn(rest);
-    let mut by_call: HashMap<Vec<u8>, Res<'_>> = HashMap::new();
-    let mut extra: Vec<Res<'_>> = vec![];
-    for output in &ordered {
+    // The IDs of the run with their first outputs, and the output that answers each: its last.
+    let mut firsts: Vec<(Vec<u8>, &Res<'_>)> = vec![];
+    let mut lasts: HashMap<Vec<u8>, &Res<'_>> = HashMap::new();
+    let mut without_id: Vec<&Res<'_>> = vec![];
+    for output in outputs {
         let id = extract_call_id(output);
         if id.is_empty() {
-            extra.push(output.clone());
-        } else {
-            by_call.insert(id, output.clone());
+            without_id.push(output);
+        } else if lasts.insert(id.clone(), output).is_none() {
+            firsts.push((id, output));
         }
     }
-    let any_matched = pending.iter().any(|id| by_call.contains_key(id));
-    let mut response_parts = vec![];
-    let mut still_pending = vec![];
-    for id in pending.iter() {
-        if let Some(output) = by_call.remove(id) {
-            response_parts.push(function_response_part(&output, names_by_call));
-        } else if (has_subsequent || any_matched) && !has_matching_output(rest, id) {
-            response_parts.push(synthesized_function_response(id, names_by_call));
-        } else {
-            still_pending.push(id.clone());
+    // Each answered call with its output; `None` for an interrupted call.
+    let mut answers: Vec<(usize, Option<&Res<'_>>)> = vec![];
+    // The outputs of IDs no call waits for, then those without an ID.
+    let mut orphans: Vec<&Res<'_>> = vec![];
+    for (id, first) in firsts {
+        match pending.take(&id) {
+            Some(call) => answers.push((call, lasts.get(&id).copied())),
+            None => orphans.push(first),
         }
     }
-    let mut standalone = vec![];
-    let mut append_standalone = |output: &Res<'_>| {
-        let parts = standalone_output_text_parts(output);
-        if !parts.is_empty() {
-            standalone.push(content("user", &parts));
-        }
-    };
-    for output in &ordered {
-        let id = extract_call_id(output);
-        if by_call.remove(&id).is_some() {
-            append_standalone(output);
-        }
+    orphans.extend(without_id);
+    if pending.has_turn_from(end) || !answers.is_empty() {
+        answers.extend(pending.take_unanswered(end).into_iter().map(|call| (call, None)));
     }
-    for output in &extra {
-        append_standalone(output);
-    }
-    *pending = still_pending;
+    answers.sort_unstable_by_key(|answer| answer.0);
+    let response_parts: Vec<Vec<u8>> = answers
+        .into_iter()
+        .map(|(call, output)| match output {
+            Some(output) => function_response_part(output, names_by_call),
+            None => synthesized_function_response(pending.id(call), names_by_call),
+        })
+        .collect();
     if !response_parts.is_empty() {
         contents.push(content("user", &response_parts));
     }
-    contents.extend(standalone);
+    for output in orphans {
+        let parts = standalone_output_text_parts(output);
+        if !parts.is_empty() {
+            contents.push(content("user", &parts));
+        }
+    }
 }
 
 /// A reasoning item, with the visible text or the call it binds to. Returns the index of
@@ -407,7 +392,7 @@ fn reasoning_item(
     mut i: usize,
     native: bool,
     forward: &HashMap<Vec<u8>, Vec<u8>>,
-    pending: &mut Vec<Vec<u8>>,
+    pending: &mut Pending,
     contents: &mut Vec<Vec<u8>>,
 ) -> usize {
     let item = &items[i];
@@ -473,14 +458,73 @@ fn reasoning_signature(items: &[Res<'_>], i: &mut usize) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn held_reminder_follows_the_call_output() {
         let raw = br#"{"input":[{"type":"function_call","call_id":"c1","name":"f","arguments":"{}"},{"type":"message","role":"developer","content":"held-reminder"},{"type":"function_call_output","call_id":"c1","output":"ok"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"assistant-done"}]},{"type":"message","role":"user","content":"next"}]}"#;
-        let (out, _) =
-            crate::xlate::antigravity_support::gemini_responses::convert_with_sources("gemini-3-flash", raw).unwrap();
+        let (out, _) = convert_with_sources("gemini-3-flash", raw).unwrap();
         let out = String::from_utf8(out).unwrap();
         let at = |needle: &str| out.find(needle).unwrap();
         assert!(at("functionResponse") < at("held-reminder"), "{out}");
         assert!(at("held-reminder") < at("assistant-done"), "{out}");
+    }
+
+    fn translate(items: &[String]) -> Vec<u8> {
+        let raw = format!(r#"{{"input":[{}]}}"#, items.join(","));
+        let (out, _) = convert_with_sources("gemini-3-flash", raw.as_bytes()).unwrap();
+        out
+    }
+
+    fn call(id: &str) -> String {
+        format!(r#"{{"type":"function_call","call_id":"{id}","name":"f","arguments":"{{}}"}}"#)
+    }
+
+    fn output(id: &str, output: &str) -> String {
+        format!(r#"{{"type":"function_call_output","call_id":"{id}","output":"{output}"}}"#)
+    }
+
+    /// The function response results of the content at `at`.
+    fn results(out: &[u8], at: usize) -> Vec<String> {
+        let parts = gj::get(out, &format!("contents.{at}.parts")).array();
+        parts
+            .iter()
+            .map(|part| part.get("functionResponse.response.result").str().into_owned())
+            .collect()
+    }
+
+    const INTERRUPTED: &str = "call interrupted, no output";
+
+    #[test]
+    fn a_run_answers_in_call_order_and_keeps_orphans_as_text() {
+        let message = r#"{"type":"message","role":"user","content":"m"}"#.to_owned();
+        let out = translate(&[
+            call("a"),
+            call("b"),
+            call("c"),
+            output("b", "1"),
+            output("z", "orphan"),
+            output("b", "2"),
+            message,
+        ]);
+        assert_eq!(results(&out, 1), [INTERRUPTED, "2", INTERRUPTED]);
+        assert_eq!(gj::get(&out, "contents.2.parts.0.text").str(), "orphan");
+        assert_eq!(gj::get(&out, "contents.2.parts.1.text").str(), "m");
+    }
+
+    /// Calls answered only by one late output, behind as many messages.
+    #[test]
+    fn many_calls_before_many_messages_are_answered_once() {
+        const CALLS: usize = 3_000;
+        let mut items: Vec<String> = (0..CALLS).map(|i| call(&format!("c{i}"))).collect();
+        let message = r#"{"type":"message","role":"user","content":"m"}"#.to_owned();
+        items.extend(vec![message; CALLS]);
+        items.push(output(&format!("c{}", CALLS - 1), "ok"));
+        let out = translate(&items);
+        assert_eq!(gj::get(&out, "contents.#").int(), 3);
+        let results = results(&out, 2);
+        assert_eq!(results.len(), CALLS);
+        assert_eq!(results[0], INTERRUPTED);
+        assert_eq!(results[CALLS - 1], "ok");
     }
 }

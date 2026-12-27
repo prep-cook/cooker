@@ -151,13 +151,20 @@ fn with_source(mut call: Vec<u8>, reasoning: &Res<'_>) -> Vec<u8> {
     call
 }
 
-/// pairOpenAIResponsesReasoningWithFunctionCalls: moves reasoning signatures onto the
-/// function calls they belong to (`_cpa_reasoning_signature`, `_cpa_reasoning_summary`).
-pub(super) fn pair_reasoning_with_function_calls<'a>(items: &[Res<'a>]) -> Vec<Res<'a>> {
-    // A call's index, to the index of the carrier after it whose signature it takes.
-    let mut post_call_signature: HashMap<usize, usize> = HashMap::new();
-    let mut post_call_carrier: HashSet<usize> = HashSet::new();
-    let mut consumed_post_call_carrier: HashSet<usize> = HashSet::new();
+/// The signatures that follow their calls, in a group of calls and carriers that outputs
+/// answer.
+struct PostCall {
+    /// A call's index, to the index of the carrier after it whose signature it takes.
+    signature: HashMap<usize, usize>,
+    /// Every carrier after such a call, taken or not.
+    carriers: HashSet<usize>,
+}
+
+fn post_call_signatures(items: &[Res<'_>]) -> PostCall {
+    let mut found = PostCall {
+        signature: HashMap::new(),
+        carriers: HashSet::new(),
+    };
     let mut group_start = 0;
     while group_start < items.len() {
         if !is_tool_call(&items[group_start]) && !is_detached_carrier(&items[group_start]) {
@@ -179,6 +186,7 @@ pub(super) fn pair_reasoning_with_function_calls<'a>(items: &[Res<'a>]) -> Vec<R
             output_end += 1;
         }
         if is_tool_call(&items[group_start]) {
+            let answered: HashSet<Vec<u8>> = items[group_end..output_end].iter().map(extract_call_id).collect();
             for call_index in group_start..group_end {
                 let item = &items[call_index];
                 if !is_tool_call(item)
@@ -194,27 +202,31 @@ pub(super) fn pair_reasoning_with_function_calls<'a>(items: &[Res<'a>]) -> Vec<R
                 }
                 let mut carrier_end = call_index + 1;
                 while carrier_end < group_end && is_detached_carrier(&items[carrier_end]) {
-                    post_call_carrier.insert(carrier_end);
+                    found.carriers.insert(carrier_end);
                     carrier_end += 1;
                 }
                 let call_id = extract_call_id(item);
-                if call_id.is_empty() {
-                    continue;
-                }
-                if (group_end..output_end).any(|o| extract_call_id(&items[o]) == call_id) {
-                    post_call_signature.insert(call_index, call_index + 1);
-                    consumed_post_call_carrier.insert(call_index + 1);
+                if !call_id.is_empty() && answered.contains(&call_id) {
+                    found.signature.insert(call_index, call_index + 1);
                 }
             }
         }
         group_start = output_end;
     }
+    found
+}
+
+/// pairOpenAIResponsesReasoningWithFunctionCalls: moves reasoning signatures onto the
+/// function calls they belong to (`_cpa_reasoning_signature`, `_cpa_reasoning_summary`).
+pub(super) fn pair_reasoning_with_function_calls<'a>(items: &[Res<'a>]) -> Vec<Res<'a>> {
+    let post_call = post_call_signatures(items);
+    let consumed: HashSet<usize> = post_call.signature.values().copied().collect();
 
     let mut paired = Vec::with_capacity(items.len());
     let mut index = 0;
     while index < items.len() {
         let item = &items[index];
-        if let Some(carrier) = post_call_signature.get(&index).map(|&c| &items[c]) {
+        if let Some(carrier) = post_call.signature.get(&index).map(|&c| &items[c]) {
             let signature = trimmed(carrier, "encrypted_content");
             if !signature.is_empty() {
                 let mut call = item.raw.to_vec();
@@ -224,14 +236,14 @@ pub(super) fn pair_reasoning_with_function_calls<'a>(items: &[Res<'a>]) -> Vec<R
                 continue;
             }
         }
-        if consumed_post_call_carrier.contains(&index) {
+        if consumed.contains(&index) {
             index += 1;
             continue;
         }
         let (dir, tgt) = (direction(item), target(item));
         let can_bind_following = dir.is_empty() || (is(&dir, NEXT) && (is(&tgt, FUNCTION) || is(&tgt, ANY)));
         if item_type(item) == b"reasoning"
-            && !post_call_carrier.contains(&index)
+            && !post_call.carriers.contains(&index)
             && can_bind_following
             && !contains(&field(item, "id"), b"_detached_after_")
             && index + 1 < items.len()
@@ -269,59 +281,75 @@ fn message_kind(item: &Res<'_>) -> Vec<u8> {
     }
 }
 
+/// What a carrier asks of the item before it.
+struct Previous {
+    assistant_message: bool,
+    unsigned_call: bool,
+}
+
+impl Previous {
+    fn read(item: &Res<'_>) -> Self {
+        let kind = message_kind(item);
+        let call = matches!(kind.as_slice(), b"function_call" | b"custom_tool_call");
+        Self {
+            assistant_message: kind == b"message" && assistant_visible_text(item).is_some(),
+            unsigned_call: call && trimmed(item, SIGNATURE_FIELD).is_empty(),
+        }
+    }
+}
+
 /// reorderOpenAIResponsesDetachedReasoning: in the native Gemini layout a carrier goes
 /// before the text or call it signs.
 pub(super) fn reorder_detached_reasoning<'a>(items: &[Res<'a>]) -> Vec<Res<'a>> {
     let mut reordered: Vec<Res<'a>> = Vec::with_capacity(items.len());
+    // The last item, read once: any number of carriers may move in before it.
+    let mut last: Option<Previous> = None;
     for (item_index, item) in items.iter().enumerate() {
         let is_carrier = is_detached_carrier(item);
         let marked_detached = contains(&field(item, "id"), b"_detached_after_");
-        if is_carrier && let Some(previous) = reordered.last().cloned() {
-            let previous_type = message_kind(&previous);
-            let mut is_assistant_message = previous_type == b"message" && assistant_visible_text(&previous).is_some();
+        if is_carrier && let Some(end) = reordered.len().checked_sub(1) {
+            let previous = last.take().unwrap_or_else(|| Previous::read(&reordered[end]));
             let (dir, tgt) = (direction(item), target(item));
-            let previous_is_call = matches!(previous_type.as_slice(), b"function_call" | b"custom_tool_call");
             if !dir.is_empty() {
                 let (mut paired_text, mut paired_function) = (false, false);
-                if reordered.len() > 1 {
-                    let prior = &reordered[reordered.len() - 2];
+                if end > 0 {
+                    let prior = &reordered[end - 1];
                     let (pd, pt) = (direction(prior), target(prior));
                     let binds = is_detached_carrier(prior) && (is(&pd, NEXT) || is(&pd, PREVIOUS));
                     paired_text = binds && (is(&pt, TEXT) || is(&pt, ANY));
                     paired_function = binds && (is(&pt, FUNCTION) || is(&pt, ANY));
                 }
-                let bind_message =
-                    is(&dir, PREVIOUS) && (is(&tgt, TEXT) || is(&tgt, ANY)) && is_assistant_message && !paired_text;
+                let bind_message = is(&dir, PREVIOUS)
+                    && (is(&tgt, TEXT) || is(&tgt, ANY))
+                    && previous.assistant_message
+                    && !paired_text;
                 let bind_function = is(&dir, PREVIOUS)
                     && (is(&tgt, FUNCTION) || is(&tgt, ANY))
-                    && previous_is_call
-                    && trimmed(&previous, SIGNATURE_FIELD).is_empty()
+                    && previous.unsigned_call
                     && !paired_function;
                 if bind_message || bind_function {
-                    let moved = with_field(item, DIRECTION_FIELD, NEXT.as_bytes());
-                    *reordered.last_mut().unwrap() = moved;
-                    reordered.push(previous);
+                    reordered.insert(end, with_field(item, DIRECTION_FIELD, NEXT.as_bytes()));
+                    last = Some(previous);
                     continue;
                 }
                 reordered.push(item.clone());
                 continue;
             }
+            let mut is_assistant_message = previous.assistant_message;
             if is_assistant_message && !marked_detached && item_index + 1 < items.len() {
                 is_assistant_message = assistant_visible_text(&items[item_index + 1]).is_none();
             }
-            let already_paired = reordered.len() > 1 && {
-                let prior = &reordered[reordered.len() - 2];
+            let already_paired = end > 0 && {
+                let prior = &reordered[end - 1];
                 is_detached_carrier(prior) && contains(&field(prior, "id"), b"_detached_after_")
             };
-            if !already_paired
-                && (is_assistant_message
-                    || (marked_detached && previous_is_call && trimmed(&previous, SIGNATURE_FIELD).is_empty()))
-            {
-                *reordered.last_mut().unwrap() = item.clone();
-                reordered.push(previous);
+            if !already_paired && (is_assistant_message || (marked_detached && previous.unsigned_call)) {
+                reordered.insert(end, item.clone());
+                last = Some(previous);
                 continue;
             }
         }
+        last = None;
         reordered.push(item.clone());
     }
     reordered
@@ -360,4 +388,41 @@ pub(super) fn function_call_part(item: &Res<'_>, signature: &[u8], forward: &Has
         }
     }
     part
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_carriers_move_in_before_one_long_message() {
+        const CARRIERS: usize = 20_000;
+        let message = format!(
+            r#"{{"type":"message","role":"assistant","content":"{}"}}"#,
+            "x".repeat(1 << 20)
+        );
+        let carrier = r#"{"type":"reasoning","summary":[],"encrypted_content":"s"}"#;
+        let mut raws = vec![message.as_str()];
+        raws.extend(vec![carrier; CARRIERS]);
+        let items: Vec<Res<'_>> = raws.iter().map(|raw| gj::parse(raw.as_bytes())).collect();
+        let reordered = reorder_detached_reasoning(&items);
+        assert_eq!(reordered.len(), CARRIERS + 1);
+        assert_eq!(item_type(&reordered[CARRIERS]), b"message");
+    }
+
+    #[test]
+    fn many_calls_take_their_trailing_signatures() {
+        const CALLS: usize = 20_000;
+        let mut raws: Vec<String> = vec![];
+        for i in 0..CALLS {
+            raws.push(format!(r#"{{"type":"function_call","call_id":"c{i}","name":"f"}}"#));
+            raws.push(r#"{"type":"reasoning","summary":[],"encrypted_content":"s"}"#.to_owned());
+        }
+        raws.extend((0..CALLS).map(|i| format!(r#"{{"type":"function_call_output","call_id":"c{i}"}}"#)));
+        let items: Vec<Res<'_>> = raws.iter().map(|raw| gj::parse(raw.as_bytes())).collect();
+        let paired = pair_reasoning_with_function_calls(&items);
+        assert_eq!(paired.len(), 2 * CALLS);
+        assert_eq!(trimmed(&paired[CALLS - 1], SIGNATURE_FIELD), b"s");
+        assert!(is_tool_output(&paired[CALLS]));
+    }
 }

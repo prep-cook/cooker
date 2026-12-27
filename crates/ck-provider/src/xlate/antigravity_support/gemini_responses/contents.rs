@@ -1,6 +1,7 @@
 //! Content blocks, tool outputs and the shaping of Gemini contents.
 
 use super::*;
+use crate::xlate::antigravity_support::gemini_gemini::{has_function_response, raw_parts, set_run_parts};
 
 /// openAIResponsesPartFromBlock: a `file_data` part for remote URLs, else an
 /// `inline_data` part.
@@ -154,17 +155,6 @@ pub(super) fn synthesized_function_response(call_id: &[u8], names: &HashMap<Vec<
     part
 }
 
-pub(super) fn has_matching_output(items: &[Res<'_>], call_id: &[u8]) -> bool {
-    !call_id.is_empty() && items.iter().any(|i| is_tool_output(i) && extract_call_id(i) == call_id)
-}
-
-pub(super) fn has_subsequent_turn(items: &[Res<'_>]) -> bool {
-    items.iter().any(|item| {
-        let kind = item_type(item);
-        kind == b"message" || (kind.is_empty() && !field(item, "role").is_empty()) || is_tool_call(item)
-    })
-}
-
 /// buildOpenAIResponsesStandaloneToolOutputTextParts: an orphan tool output as user text.
 pub(super) fn standalone_output_text_parts(item: &Res<'_>) -> Vec<Vec<u8>> {
     let output = item.get("output");
@@ -230,6 +220,7 @@ pub(super) fn function_response_part(item: &Res<'_>, names: &HashMap<Vec<u8>, Ve
     } else if !output.raw.is_empty() && output.raw.as_ref() != b"null" {
         gj::set_str(&mut part, "functionResponse.response.result", output.bytes());
     }
+    let mut media = vec![];
     for image in images {
         let inline = gj::get(&image, "inline_data");
         let file = gj::get(&image, "file_data");
@@ -237,29 +228,19 @@ pub(super) fn function_response_part(item: &Res<'_>, names: &HashMap<Vec<u8>, Ve
             let mut data = br#"{"inlineData":{"mimeType":"","data":""}}"#.to_vec();
             gj::set_str(&mut data, "inlineData.mimeType", field(&inline, "mime_type"));
             gj::set_str(&mut data, "inlineData.data", field(&inline, "data"));
-            gj::set_raw(&mut part, "functionResponse.parts.-1", data);
+            media.push(data);
         } else if file.exists() {
             let mut data = br#"{"fileData":{"mimeType":"","fileUri":""}}"#.to_vec();
             gj::set_str(&mut data, "fileData.mimeType", field(&file, "mime_type"));
             gj::set_str(&mut data, "fileData.fileUri", field(&file, "file_uri"));
-            gj::set_raw(&mut part, "functionResponse.parts.-1", data);
+            media.push(data);
         }
+    }
+    // Set once: appending one by one rebuilds the part for every image.
+    if !media.is_empty() {
+        gj::set_raw(&mut part, "functionResponse.parts", gj::join(&media));
     }
     part
-}
-
-/// orderOpenAIResponsesFunctionCallOutputs: outputs in pending-call order, then the rest.
-pub(super) fn order_outputs<'a>(outputs: &[Res<'a>], pending: &[Vec<u8>]) -> Vec<Res<'a>> {
-    let mut ordered = Vec::with_capacity(outputs.len());
-    let mut used = vec![false; outputs.len()];
-    for id in pending {
-        if let Some(m) = (0..outputs.len()).find(|&i| !used[i] && extract_call_id(&outputs[i]) == *id) {
-            used[m] = true;
-            ordered.push(outputs[m].clone());
-        }
-    }
-    ordered.extend(outputs.iter().zip(&used).filter(|(_, u)| !**u).map(|(o, _)| o.clone()));
-    ordered
 }
 
 pub(super) fn model_content(parts: &[Vec<u8>]) -> Vec<u8> {
@@ -354,24 +335,26 @@ pub(super) fn gemini_thought_signature(raw: &[u8]) -> Vec<u8> {
 pub(super) fn coalesce_model_contents(contents: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     let is_model = |c: &[u8]| eq_fold(trim_space(&gj::get(c, "role").bytes()), "model");
     let mut coalesced: Vec<Vec<u8>> = Vec::with_capacity(contents.len());
+    // The parts of the model turn at the end of `coalesced`, once another one joins it.
+    let mut run: Vec<Vec<u8>> = vec![];
+    let mut model_open = false;
     for content in contents {
-        let parts = gj::get(&content, "parts");
-        match coalesced.last_mut() {
-            Some(last) if is_model(&content) && is_model(last) && parts.is_array() => {
-                let extra: Vec<Vec<u8>> = parts.array().iter().map(|p| p.raw.to_vec()).collect();
-                if !extra.is_empty() {
-                    let mut existing: Vec<Vec<u8>> = vec![];
-                    gj::get(last, "parts").each(|_, p| {
-                        existing.push(p.raw.to_vec());
-                        true
-                    });
-                    existing.extend(extra);
-                    gj::set_items(last, "parts", &existing);
+        let model = is_model(&content);
+        if model && model_open && gj::get(&content, "parts").is_array() {
+            let extra = raw_parts(&content);
+            if !extra.is_empty() {
+                if run.is_empty() {
+                    run = coalesced.last().map(|turn| raw_parts(turn)).unwrap_or_default();
                 }
+                run.extend(extra);
             }
-            _ => coalesced.push(content),
+            continue;
         }
+        set_run_parts(&mut coalesced, std::mem::take(&mut run));
+        model_open = model;
+        coalesced.push(content);
     }
+    set_run_parts(&mut coalesced, run);
     coalesced
 }
 
@@ -382,6 +365,9 @@ pub(crate) fn merge_adjacent_user_contents(contents: Vec<Vec<u8>>) -> Vec<Vec<u8
         return contents;
     }
     let mut merged: Vec<Vec<u8>> = vec![];
+    // The parts of the user turn at the end of `merged`, once another one joins it.
+    let mut run: Vec<Vec<u8>> = vec![];
+    let mut user_open = false;
     for content in contents {
         if content.is_empty() {
             continue;
@@ -390,21 +376,19 @@ pub(crate) fn merge_adjacent_user_contents(contents: Vec<Vec<u8>>) -> Vec<Vec<u8
         if !parts.is_array() || parts.raw.as_ref() == b"[]" || !parts.get("0").exists() {
             continue;
         }
-        if let Some(last) = merged.last_mut()
-            && gj::get(last, "role").bytes().as_ref() == b"user"
-            && gj::get(&content, "role").bytes().as_ref() == b"user"
-            && !crate::xlate::antigravity_support::gemini_gemini::has_function_response(last)
-            && !crate::xlate::antigravity_support::gemini_gemini::has_function_response(&content)
-        {
-            let mut combined: Vec<Vec<u8>> = gj::get(last, "parts").array().iter().map(|p| p.raw.to_vec()).collect();
-            combined.extend(parts.array().iter().map(|p| p.raw.to_vec()));
-            if let Ok(updated) = gj::try_set_raw(last, "parts", gj::join(&combined)) {
-                *last = updated;
-                continue;
+        let user = gj::get(&content, "role").bytes().as_ref() == b"user" && !has_function_response(&content);
+        if user && user_open {
+            if run.is_empty() {
+                run = merged.last().map(|turn| raw_parts(turn)).unwrap_or_default();
             }
+            run.extend(raw_parts(&content));
+            continue;
         }
+        set_run_parts(&mut merged, std::mem::take(&mut run));
+        user_open = user;
         merged.push(content);
     }
+    set_run_parts(&mut merged, run);
     merged
 }
 
@@ -493,5 +477,44 @@ pub(super) fn effective_role(role: &[u8]) -> Vec<u8> {
     match go_lower(role).as_slice() {
         b"assistant" | b"model" => b"model".to_vec(),
         other => other.to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_runs_of_one_role_share_one_turn() {
+        const TURNS: usize = 30_000;
+        let turns = |role: &str| -> Vec<Vec<u8>> {
+            (0..TURNS)
+                .map(|i| content(role, &[text_part(i.to_string().as_bytes())]))
+                .collect()
+        };
+        let last = text_part((TURNS - 1).to_string().as_bytes());
+        for merged in [
+            coalesce_model_contents(turns("model")),
+            merge_adjacent_user_contents(turns("user")),
+        ] {
+            assert_eq!(merged.len(), 1);
+            let parts = raw_parts(&merged[0]);
+            assert_eq!(parts.len(), TURNS);
+            assert_eq!(parts[TURNS - 1], last);
+        }
+    }
+
+    #[test]
+    fn many_images_of_one_output_are_kept() {
+        const IMAGES: usize = 20_000;
+        let image = r#"{"type":"input_image","image_url":"data:image/png;base64,AAAA"}"#;
+        let raw = format!(
+            r#"{{"type":"function_call_output","call_id":"c","output":[{}]}}"#,
+            vec![image; IMAGES].join(",")
+        );
+        let part = function_response_part(&gj::parse(raw.as_bytes()), &HashMap::new());
+        let images = gj::get(&part, "functionResponse.parts").array();
+        assert_eq!(images.len(), IMAGES);
+        assert_eq!(images[IMAGES - 1].get("inlineData.data").str(), "AAAA");
     }
 }

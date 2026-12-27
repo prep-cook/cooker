@@ -181,23 +181,26 @@ fn semantic_target(item: &Res<'_>) -> &'static str {
     }
 }
 
-/// geminiResponsesCarrierMatchesAdjacent: the nearest non-carrier item in the carrier's
-/// direction has the carrier's target kind.
-fn matches_adjacent(items: &[Res<'_>], index: usize, direction: &[u8], target: &[u8]) -> bool {
-    let step: isize = if is(direction, PREVIOUS) { -1 } else { 1 };
-    let mut adjacent = index as isize + step;
-    while adjacent >= 0 && (adjacent as usize) < items.len() {
-        let item = &items[adjacent as usize];
-        let kind = semantic_target(item);
-        if !kind.is_empty() {
-            return is(target, ANY) || is(target, kind);
-        }
-        if !is_detached_carrier(item) {
-            return false;
-        }
-        adjacent += step;
-    }
-    false
+/// Per item, the target kind a carrier finds before and after it: that of the nearest item
+/// which is not a detached carrier, `""` when there is none.
+fn neighbour_kinds(items: &[Res<'_>]) -> (Vec<&'static str>, Vec<&'static str>) {
+    // `Some` for the items that end a walk over carriers.
+    let stops: Vec<Option<&'static str>> = items
+        .iter()
+        .map(|item| {
+            let kind = semantic_target(item);
+            (!kind.is_empty() || !is_detached_carrier(item)).then_some(kind)
+        })
+        .collect();
+    let nearest = |last: &mut &'static str, stop: &Option<&'static str>| {
+        let found = *last;
+        *last = stop.unwrap_or(found);
+        Some(found)
+    };
+    let before = stops.iter().scan("", nearest).collect();
+    let mut after: Vec<_> = stops.iter().rev().scan("", nearest).collect();
+    after.reverse();
+    (before, after)
 }
 
 fn has_internal_carrier_fields(item: &Res<'_>) -> bool {
@@ -249,6 +252,8 @@ pub(super) fn owned(raw: &[u8]) -> Res<'static> {
 pub(super) fn normalize_carriers<'a>(items: &[Res<'a>]) -> (Vec<Res<'a>>, bool) {
     let mut normalized = Vec::with_capacity(items.len());
     let mut has_valid = false;
+    // Read once, at the first carrier that looks for a neighbour.
+    let mut neighbours = None;
     for (index, original) in items.iter().enumerate() {
         let mut item = original.clone();
         let mut item_json: Option<Vec<u8>> = None;
@@ -278,8 +283,15 @@ pub(super) fn normalize_carriers<'a>(items: &[Res<'a>]) -> (Vec<Res<'a>>, bool) 
             signature = compatible_carrier_signature(&decoded.signature, &target);
         }
         let mut ok = signature.is_some();
+        // geminiResponsesCarrierMatchesAdjacent: the neighbour has the carrier's target kind.
         if ok && !is(&direction, STANDALONE) {
-            ok = matches_adjacent(items, index, &direction, &target);
+            let (before, after) = neighbours.get_or_insert_with(|| neighbour_kinds(items));
+            let kind = if is(&direction, PREVIOUS) {
+                before[index]
+            } else {
+                after[index]
+            };
+            ok = !kind.is_empty() && (is(&target, ANY) || is(&target, kind));
         }
         let has_summary = !trimmed(&item, "summary.0.text").is_empty();
         let valid_summary_carrier = has_summary
@@ -299,4 +311,34 @@ pub(super) fn normalize_carriers<'a>(items: &[Res<'a>]) -> (Vec<Res<'a>>, bool) 
         normalized.push(owned(&item_json));
     }
     (normalized, has_valid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Carriers look past each other to the call they sign, in both directions.
+    #[test]
+    fn long_runs_of_carriers_find_their_neighbour() {
+        const CARRIERS: usize = 30_000;
+        const SIGNATURE: &[u8] = b"EjQKMgEMOdbHO0Gd+c9Mxk4ELwPGbpCEcp2mFfYYLix2UVtBH3fL8GECc4+JITVnHF4qZDsA";
+        let carrier = |direction: &str| {
+            let mut item = br#"{"type":"reasoning","summary":[]}"#.to_vec();
+            let encoded = encode_carrier(SIGNATURE, direction, FUNCTION);
+            gj::set_str(&mut item, "encrypted_content", encoded);
+            item
+        };
+        let mut raws = vec![carrier(NEXT); CARRIERS];
+        raws.push(br#"{"type":"function_call","call_id":"c","name":"f"}"#.to_vec());
+        raws.extend(vec![carrier(PREVIOUS); CARRIERS]);
+        raws.push(br#"{"type":"message","role":"user","content":"m"}"#.to_vec());
+        // No call follows this one, so it is dropped.
+        raws.push(carrier(NEXT));
+        let items: Vec<Res<'_>> = raws.iter().map(|raw| gj::parse(raw)).collect();
+        let (kept, valid) = normalize_carriers(&items);
+        assert!(valid);
+        assert_eq!(kept.len(), 2 * CARRIERS + 2);
+        assert_eq!(trimmed(&kept[0], "encrypted_content"), SIGNATURE);
+        assert_eq!(item_type(&kept[2 * CARRIERS + 1]), b"message");
+    }
 }

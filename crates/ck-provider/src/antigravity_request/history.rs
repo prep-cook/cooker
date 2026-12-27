@@ -2,6 +2,7 @@
 
 use super::*;
 use bytes::Bytes;
+use std::collections::VecDeque;
 
 /// One call or response of a turn: its ID and name.
 struct FunctionRef {
@@ -66,24 +67,7 @@ pub(crate) fn normalize_function_response_roles(body: Vec<u8>) -> Vec<u8> {
         }
         let mut replacement: Option<Vec<u8>> = None;
         if !pending.is_empty() {
-            let mut used = vec![false; responses.len()];
-            let mut ordered: Vec<&[u8]> = Vec::with_capacity(items.len());
-            for call in &pending {
-                let matched = responses.iter().enumerate().position(|(i, response)| {
-                    !used[i]
-                        && ((!call.id.is_empty() && response.id == call.id)
-                            || (call.id.is_empty() && !call.name.is_empty() && response.name == call.name))
-                });
-                if let Some(i) = matched {
-                    used[i] = true;
-                    ordered.push(&response_parts[i]);
-                }
-            }
-            for (i, part) in response_parts.iter().enumerate() {
-                if !used[i] {
-                    ordered.push(part);
-                }
-            }
+            let mut ordered = in_call_order(&pending, &responses, &response_parts);
             ordered.extend(other_parts.iter().map(Vec::as_slice));
             // json.Marshal of []json.RawMessage: each part compacted, HTML escaped.
             let compacted: Vec<Vec<u8>> = ordered.iter().map(|p| gj::compact(p, true)).collect();
@@ -107,6 +91,40 @@ pub(crate) fn normalize_function_response_roles(body: Vec<u8>) -> Vec<u8> {
     }
     drop(contents);
     replace_values(body, edits)
+}
+
+/// The response parts in the order of their calls, the rest after them. A call takes the
+/// first free response with its ID, or with its name when it has no ID. Both are indexed,
+/// so a turn costs its calls plus its responses.
+fn in_call_order<'a>(calls: &[FunctionRef], responses: &[FunctionRef], parts: &'a [Vec<u8>]) -> Vec<&'a [u8]> {
+    let mut by_id: HashMap<&[u8], VecDeque<usize>> = HashMap::new();
+    let mut by_name: HashMap<&[u8], VecDeque<usize>> = HashMap::new();
+    for (i, response) in responses.iter().enumerate() {
+        by_id.entry(&response.id).or_default().push_back(i);
+        by_name.entry(&response.name).or_default().push_back(i);
+    }
+    let mut used = vec![false; responses.len()];
+    let mut ordered: Vec<&[u8]> = Vec::with_capacity(parts.len());
+    for call in calls {
+        let queue = if !call.id.is_empty() {
+            by_id.get_mut(call.id.as_slice())
+        } else if !call.name.is_empty() {
+            by_name.get_mut(call.name.as_slice())
+        } else {
+            None
+        };
+        let Some(queue) = queue else { continue };
+        // A response the other index gave away is skipped, once.
+        while let Some(i) = queue.pop_front() {
+            if !std::mem::replace(&mut used[i], true) {
+                ordered.push(&parts[i]);
+                break;
+            }
+        }
+    }
+    let unused = parts.iter().zip(&used).filter(|(_, used)| !**used);
+    ordered.extend(unused.map(|(part, _)| part.as_slice()));
+    ordered
 }
 
 /// A value to replace in a body: where the walk found it (when it borrows the body),
@@ -481,4 +499,31 @@ pub(crate) fn ensure_boundary_user_content(model: &str, body: Vec<u8>) -> Vec<u8
     let body = payload::drop_trailing_thought_only_content(body, "request.contents");
     let body = payload::ensure_leading_user_content(body, "request.contents");
     payload::ensure_trailing_user_content(body, "request.contents")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_responses_follow_their_calls() {
+        const CALLS: usize = 100_000;
+        let calls: Vec<String> = (0..CALLS)
+            .map(|i| format!(r#"{{"functionCall":{{"id":"c{i}","name":"f"}}}}"#))
+            .collect();
+        let responses: Vec<String> = (0..CALLS)
+            .rev()
+            .map(|i| format!(r#"{{"functionResponse":{{"id":"c{i}","name":"f"}}}}"#))
+            .collect();
+        let body = format!(
+            r#"{{"request":{{"contents":[{{"role":"model","parts":[{}]}},{{"role":"user","parts":[{}]}}]}}}}"#,
+            calls.join(","),
+            responses.join(",")
+        );
+        let out = normalize_function_response_roles(body.into_bytes());
+        let parts = gj::get(&out, "request.contents.1.parts").array();
+        assert_eq!(parts.len(), CALLS);
+        let in_order = |(i, part): (usize, &Res<'_>)| part.get("functionResponse.id").str() == format!("c{i}");
+        assert!(parts.iter().enumerate().all(in_order));
+    }
 }
