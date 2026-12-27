@@ -4,13 +4,13 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use ck_data_control::select::Outcome;
-use ck_provider::candidate::token_fingerprint;
+use ck_provider::candidate::{credentials_changed, token_fingerprint};
 use ck_provider::credential::Credential;
 use ck_provider::exec::ExecError;
 
 use super::{
     AttemptStats, CredentialActivity, CredentialStore, RECENT_BUCKET_SECONDS, RECENT_BUCKETS,
-    registration::credentials_changed, registration::effective_access_token,
+    registration::effective_access_token,
 };
 
 /// The status message of a credential that needs a new sign-in.
@@ -108,19 +108,6 @@ impl CredentialStore {
             .rejection(&c.id, &token_fingerprint(c))
     }
 
-    /// The IDs in `snapshot` whose tokens were refused for good.
-    #[expect(
-        dead_code,
-        reason = "called by the credential refresh and management code still to be migrated (L5, L10)"
-    )]
-    fn rejected_ids(&self, snapshot: &[Arc<Credential>]) -> std::collections::HashSet<String> {
-        snapshot
-            .iter()
-            .filter(|c| self.tokens_refused(c) || self.grant_blocks(c))
-            .map(|c| c.id.clone())
-            .collect()
-    }
-
     /// Attempts finished so far, by outcome.
     pub fn stats(&self) -> AttemptStats {
         let get = |i: usize| self.stats[i].load(Ordering::Relaxed);
@@ -171,11 +158,7 @@ impl CredentialStore {
             return None;
         }
         let (now, wall) = (self.now(), self.wall());
-        let persist = self
-            .cooldown_dir
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some();
+        let persist = self.saves_cooldowns();
         let upstream = self.control.selector().upstream();
         let before = persist.then(|| upstream.records(&credential.id, &credential.provider, now, wall));
         select();

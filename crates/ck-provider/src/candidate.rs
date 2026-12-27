@@ -13,10 +13,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::codex_siwc;
 use crate::credential::Credential;
 use crate::exec::ExecError;
 use crate::gostr::GoStr;
-use crate::registry::dynamic::{OAuthAlias, Registry, credential_prefix, provider_key, selection_model};
+use crate::registry::dynamic::{OAuthAlias, Registry, credential_prefix, provider_key, selection_model, uses_siwc};
 
 mod oauth_rules;
 use oauth_rules::oauth_error_rules;
@@ -124,77 +125,57 @@ pub fn classify(error: &ExecError, credential: &Credential, rules: &Rules) -> Fa
     }
 }
 
-/// The token fingerprint: every value old `credentials_changed`
-/// compares, normalized the same way, each length-prefixed with ck-data-control's `field`
-/// into one SHA-256. Two credentials have equal fingerprints exactly when the old function
-/// called them unchanged (barring hash collisions). No secret appears in the result.
-pub fn token_fingerprint(c: &Credential) -> String {
-    let text = |c: &Credential, keys: &[&str]| {
-        keys.iter()
-            .find_map(|k| {
-                c.metadata
-                    .get(*k)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-            })
-            .unwrap_or_default()
-            .to_owned()
+/// The values that make `c`'s tokens, trimmed, a missing one empty: the access token its
+/// requests send, both token partitions with the one not in use, the API key and the switch
+/// between the partitions, unset apart from off.
+fn token_values(c: &Credential) -> [&str; 10] {
+    let text = |keys: &[&str]| {
+        let mut values = keys.iter().filter_map(|k| c.str(k)).map(str::trim);
+        values.find(|v| !v.is_empty()).unwrap_or_default()
     };
-    let siwc = |c: &Credential, key: &str| {
-        c.metadata
-            .get("siwc")
-            .and_then(|s| s.get(key))
-            .and_then(Value::as_str)
-            .map_or("", str::trim)
-            .to_owned()
+    let siwc = |key: &str| {
+        let value = c.metadata.get("siwc").and_then(|siwc| siwc.get(key));
+        value.and_then(Value::as_str).map_or("", str::trim)
     };
-    let api_key = |c: &Credential| {
-        c.attributes
-            .get("api_key")
-            .filter(|k| !k.is_empty())
-            .cloned()
-            .unwrap_or_else(|| text(c, &["api_key"]))
-    };
-    let parse_bool = |s: &str| match s.trim() {
-        "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
-        "0" | "f" | "F" | "FALSE" | "false" | "False" => Some(false),
-        _ => None,
-    };
-    let use_siwc = |c: &Credential| {
-        let value = c.metadata.get("use_siwc")?;
+    let access = text(&["access_token", "accessToken"]);
+    let siwc_access = codex_siwc::access_token(c);
+    let api_key = c.attributes.get("api_key").filter(|k| !k.is_empty());
+    let use_siwc = c.metadata.get("use_siwc").and_then(|value| {
         value
             .as_bool()
-            .or_else(|| parse_bool(value.as_str()?))
+            .or_else(|| codex_siwc::parse_bool(value.as_str()?.trim()))
             .or_else(|| value.as_f64().map(|n| n != 0.0))
-    };
-    let effective_access_token = |c: &Credential| {
-        let attribute = c.attributes.get("use_siwc").and_then(|v| parse_bool(v)) == Some(true);
-        if attribute || use_siwc(c) == Some(true) {
-            siwc(c, "access_token")
-        } else {
-            text(c, &["access_token", "accessToken"])
-        }
-    };
-    let mut hash = Sha256::new();
-    let mut put = |v: &str| ck_data_control::lcp::field(&mut hash, v.as_bytes());
-    put(&effective_access_token(c));
-    for keys in [
-        &["access_token", "accessToken"][..],
-        &["refresh_token", "refreshToken"],
-        &["id_token", "idToken"],
-    ] {
-        put(&text(c, keys));
-    }
-    put(&api_key(c));
-    for k in ["access_token", "refresh_token", "id_token", "client_id"] {
-        put(&siwc(c, k));
-    }
-    put(match use_siwc(c) {
-        None => "unset",
-        Some(false) => "false",
-        Some(true) => "true",
     });
+    [
+        if uses_siwc(c) { siwc_access } else { access },
+        access,
+        text(&["refresh_token", "refreshToken"]),
+        text(&["id_token", "idToken"]),
+        api_key.map_or_else(|| text(&["api_key"]), String::as_str),
+        siwc_access,
+        siwc("refresh_token"),
+        siwc("id_token"),
+        siwc("client_id"),
+        match use_siwc {
+            None => "unset",
+            Some(false) => "false",
+            Some(true) => "true",
+        },
+    ]
+}
+
+/// Whether `a` and `b` hold other tokens or another API key (Go `CredentialsChanged`).
+pub fn credentials_changed(a: &Credential, b: &Credential) -> bool {
+    token_values(a) != token_values(b)
+}
+
+/// The token fingerprint: what [`credentials_changed`] compares, each value length-prefixed
+/// with ck-data-control's `field` into one SHA-256. No secret appears in the result.
+pub fn token_fingerprint(c: &Credential) -> String {
+    let mut hash = Sha256::new();
+    for value in token_values(c) {
+        ck_data_control::lcp::field(&mut hash, value.as_bytes());
+    }
     format!("{:x}", hash.finalize())
 }
 

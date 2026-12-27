@@ -122,7 +122,7 @@ fn cooldowns_persist_restore_and_reset_through_sqlite() {
         wait > Duration::from_secs(100) && wait <= Duration::from_secs(120),
         "{wait:?}"
     );
-    assert_eq!(rt.store.reset_cooldown("a.json"), ["m1"]);
+    assert_eq!(rt.store.reset_cooldowns("a.json"), ["m1"]);
     rt.store.flush_cooldowns();
     assert!(ck_utils::cooldown::Backend::load(&*backend).unwrap().is_empty());
 
@@ -136,7 +136,7 @@ fn cooldowns_persist_restore_and_reset_through_sqlite() {
     let mut disabled = Config::parse("").unwrap();
     disabled.auth_dir = dir.clone();
     rt.publish_config(disabled);
-    rt.store.reset_cooldown("b.json");
+    rt.store.reset_cooldowns("b.json");
     rt.store.flush_cooldowns();
     assert!(
         !ck_utils::cooldown::Backend::load(&*backend).unwrap().is_empty(),
@@ -429,13 +429,44 @@ impl cooldown::Backend for CountingBackend {
     }
 }
 
-/// A publication that leaves the cooldown directory persists the state under it first.
+/// Restore before replacing tokens so a saved refusal does not block the new token.
 #[test]
-fn a_publication_leaving_the_cooldown_directory_persists_its_state() {
+fn enabling_saving_during_publication_restores_quota_but_not_the_replaced_tokens_refusal() {
+    let credential = cred("b.json", "claude", false);
+    let backend = private_backend(std::slice::from_ref(&credential));
+    let mut records = go_cooldown_records();
+    records.retain(|r| matches!(r.model.as_str(), "m2" | "m4"));
+    cooldown::Backend::save(&*backend, records, std::time::SystemTime::now()).unwrap();
+    let store = store_over(vec![credential.clone()], backend.clone());
+    store.set_cooldown_backend(backend.clone());
+    assert!(select_model(&store, "claude", "m4", &[]).is_some());
+
+    let mut replaced = credential;
+    replaced.metadata.insert("access_token".into(), "new-test-token".into());
+    let config = Config::parse("routing: {cooldown: {save-cooldown-status: true}}").unwrap();
+    let rules = Arc::new(Rules::new(config.routing(), &config));
+    store.reconcile_publication(vec![replaced], &Default::default(), Some((Arc::new(config), rules)));
+    assert!(
+        select_model(&store, "claude", "m2", &[]).is_some(),
+        "the old refusal is gone"
+    );
+    assert!(
+        select_model(&store, "claude", "m4", &[]).is_none(),
+        "the quota still applies"
+    );
+    store.flush_cooldowns();
+    let saved = cooldown::Backend::load(&*backend).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].model, "m4");
+}
+
+/// A publication that turns the saving of cooldowns off saves them a last time.
+#[test]
+fn a_publication_that_stops_saving_cooldowns_saves_them_a_last_time() {
     let store = test_store(vec![cred("a.json", "claude", false)]);
     let backend = Arc::new(CountingBackend::default());
     store.set_cooldown_backend(backend.clone());
-    store.configure_cooldown_store(Some(std::env::temp_dir()));
+    store.set_save_cooldowns(true);
     store.flush_cooldowns();
     let saved = backend.saves.load(Ordering::SeqCst);
     let config = Config::parse("").unwrap();
@@ -452,7 +483,7 @@ fn only_a_result_that_changes_cooldowns_persists_them() {
     let store = test_store(vec![cred("a.json", "claude", false), cred("b.json", "claude", false)]);
     let backend = Arc::new(CountingBackend::default());
     store.set_cooldown_backend(backend.clone());
-    store.configure_cooldown_store(Some(std::env::temp_dir()));
+    store.set_save_cooldowns(true);
     store.flush_cooldowns();
     let before = backend.saves.load(Ordering::SeqCst);
     select_model(&store, "claude", "m1", &["b.json"])
@@ -506,4 +537,22 @@ fn publishing_disable_cooling_clears_existing_cooldowns() {
     assert!(select(&rt.store, "claude").is_none(), "the credential cools");
     assert!(rt.publish_config(Config::parse("routing:\n  cooldown:\n    disable-cooling: true\n").unwrap()));
     assert!(select(&rt.store, "claude").is_some());
+}
+
+/// Listings resolve an OAuth alias to its model and read live cooldowns: a cooldown
+/// hides only that model's alias, and a reset shows it again without a reload.
+#[test]
+fn a_listing_hides_an_alias_whose_model_cools() {
+    let text = "oauth:\n  model-alias:\n    claude:\n      - {name: claude-sonnet-5, alias: mid}\n";
+    let credentials = vec![cred("alias.json", "claude", false)];
+    let backend = private_backend(&credentials);
+    let rt = runtime_over(Config::parse(text).unwrap(), credentials, backend);
+    let listed = |id: &str| rt.available_by_provider("claude").iter().any(|spec| spec.id == id);
+    assert!(listed("mid") && listed("claude-opus-5"));
+    select_model(&rt.store, "claude", "claude-sonnet-5", &[])
+        .unwrap()
+        .fail(ExecError::local(403, FailureScope::Model, "forbidden"));
+    assert!(!listed("mid") && listed("claude-opus-5"));
+    rt.store.reset_cooldowns("alias.json");
+    assert!(listed("mid"));
 }

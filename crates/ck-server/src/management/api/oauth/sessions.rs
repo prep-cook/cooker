@@ -9,6 +9,7 @@ use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::{COMPLETED_TTL, Delivery, SESSION_TTL};
+use crate::store::held_login::oauth_provider_key;
 
 #[derive(Clone)]
 pub(super) struct Session {
@@ -175,7 +176,7 @@ impl Sessions {
     /// Go `WriteOAuthCallbackFileForPendingSession`: keeps the callback for the waiter.
     /// A binding's state is refused: its code may only reach the API's callback.
     pub(super) fn deliver(&self, provider: &str, state: &str, code: &str, error: &str) -> Delivery {
-        let Some(provider) = normalize_callback_provider(provider) else {
+        let Some(provider) = oauth_provider_key(provider) else {
             return Delivery::NotPending;
         };
         if !valid_state(state) {
@@ -319,16 +320,6 @@ pub(super) fn valid_state(state: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// A provider's name as sign-ins hold it: lowercased, where it has only letters, digits and
-/// hyphens.
-pub(crate) fn normalize_callback_provider(provider: &str) -> Option<String> {
-    let p = provider.trim().go_lower();
-    (!p.is_empty()
-        && p.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
-    .then_some(p)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,14 +330,14 @@ mod tests {
         for bad in ["", "a/b", "a\\b", "a..b", "sp ace", &"x".repeat(129)] {
             assert!(!valid_state(bad), "{bad}");
         }
-        assert_eq!(normalize_callback_provider(" Claude ").as_deref(), Some("claude"));
+        assert_eq!(oauth_provider_key(" Claude ").as_deref(), Some("claude"));
         // Another word for a provider names no sign-in of it.
-        assert_eq!(normalize_callback_provider("anthropic").as_deref(), Some("anthropic"));
-        assert_eq!(normalize_callback_provider("grok").as_deref(), Some("grok"));
-        assert_eq!(normalize_callback_provider("openai").as_deref(), Some("openai"));
-        assert_eq!(normalize_callback_provider("x.ai"), None);
-        assert_eq!(normalize_callback_provider("kimi").as_deref(), Some("kimi"));
-        assert_eq!(normalize_callback_provider("kimi_ai"), None);
+        assert_eq!(oauth_provider_key("anthropic").as_deref(), Some("anthropic"));
+        assert_eq!(oauth_provider_key("grok").as_deref(), Some("grok"));
+        assert_eq!(oauth_provider_key("openai").as_deref(), Some("openai"));
+        assert_eq!(oauth_provider_key("x.ai"), None);
+        assert_eq!(oauth_provider_key("kimi").as_deref(), Some("kimi"));
+        assert_eq!(oauth_provider_key("kimi_ai"), None);
     }
 
     #[test]

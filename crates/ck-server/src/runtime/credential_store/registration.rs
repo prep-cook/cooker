@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 
+use ck_provider::candidate::credentials_changed;
 use ck_provider::credential::Credential;
-use serde_json::Value;
 
 use super::{CredentialStore, PatchError, Registered};
 
@@ -61,72 +61,6 @@ fn login(c: &Credential) -> (&str, &str) {
     (&c.provider, token)
 }
 
-pub(crate) fn credentials_changed(a: &Credential, b: &Credential) -> bool {
-    let text = |c: &Credential, keys: &[&str]| {
-        keys.iter()
-            .find_map(|k| {
-                c.metadata
-                    .get(*k)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-            })
-            .unwrap_or_default()
-            .to_owned()
-    };
-    let siwc = |c: &Credential, key: &str| {
-        c.metadata
-            .get("siwc")
-            .and_then(|s| s.get(key))
-            .and_then(Value::as_str)
-            .map_or("", str::trim)
-            .to_owned()
-    };
-    let api_key = |c: &Credential| {
-        c.attributes
-            .get("api_key")
-            .filter(|k| !k.is_empty())
-            .cloned()
-            .unwrap_or_else(|| text(c, &["api_key"]))
-    };
-    // Go `parseBoolAny`.
-    let parse_bool = |s: &str| match s.trim() {
-        "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
-        "0" | "f" | "F" | "FALSE" | "false" | "False" => Some(false),
-        _ => None,
-    };
-    let use_siwc = |c: &Credential| {
-        let value = c.metadata.get("use_siwc")?;
-        value
-            .as_bool()
-            .or_else(|| parse_bool(value.as_str()?))
-            .or_else(|| value.as_f64().map(|n| n != 0.0))
-    };
-    // Go `authAccessToken`: the token requests use, which follows `IsCodexUseSIWC` (a
-    // true attribute, else the file's flag).
-    let effective_access_token = |c: &Credential| {
-        let attribute = c.attributes.get("use_siwc").and_then(|v| parse_bool(v)) == Some(true);
-        if attribute || use_siwc(c) == Some(true) {
-            siwc(c, "access_token")
-        } else {
-            text(c, &["access_token", "accessToken"])
-        }
-    };
-    effective_access_token(a) != effective_access_token(b)
-        || [
-            &["access_token", "accessToken"][..],
-            &["refresh_token", "refreshToken"],
-            &["id_token", "idToken"],
-        ]
-        .iter()
-        .any(|keys| text(a, keys) != text(b, keys))
-        || api_key(a) != api_key(b)
-        || ["access_token", "refresh_token", "id_token", "client_id"]
-            .iter()
-            .any(|k| siwc(a, k) != siwc(b, k))
-        || use_siwc(a) != use_siwc(b)
-}
-
 /// Whether `next` would change nothing about the stored `current` (reconcile keeps
 /// such a credential and its revision).
 pub(super) fn unchanged(current: &Credential, next: &Credential) -> bool {
@@ -139,7 +73,6 @@ pub(super) fn unchanged(current: &Credential, next: &Credential) -> bool {
         && current.label == next.label
 }
 
-/// kinds (Go `nextRefreshCheckAt` skips `AuthKind() == apikey` for every provider).
 /// The access token requests send (Go `authAccessToken`): a Sign in with ChatGPT
 /// credential's own, else `access_token`, trimmed.
 pub(super) fn effective_access_token(c: &Credential) -> &str {
@@ -179,15 +112,13 @@ impl CredentialStore {
         }
     }
 
-    /// Checks a refresh outcome of credential `id` (Go reads `m.auths[id]` under
-    /// `m.mu`): the current credential while it is under `registration` (`NotFound`
-    /// otherwise) and, given `at`, still at that revision and credential version
-    /// (`Stale` otherwise).
-    pub(crate) fn record_refresh(
+    /// The current credential `id` while it is under `registration` (`NotFound` otherwise)
+    /// and still at `at`, a revision and credential version (`Stale` otherwise).
+    pub(super) fn check_refresh_fence(
         &self,
         id: &str,
         registration: u64,
-        at: Option<(u64, u64)>,
+        at: (u64, u64),
     ) -> Result<Arc<Credential>, PatchError> {
         let inner = self.read();
         let current = inner.creds.iter().find(|c| c.id == id).ok_or(PatchError::NotFound)?;
@@ -195,7 +126,7 @@ impl CredentialStore {
         if registered.registration != registration {
             return Err(PatchError::NotFound);
         }
-        if at.is_some_and(|at| at != (current.revision, registered.credential_version)) {
+        if at != (current.revision, registered.credential_version) {
             return Err(PatchError::Stale {
                 current: current.revision,
             });

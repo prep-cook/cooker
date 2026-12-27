@@ -63,9 +63,9 @@ fn existing(db: &Path) -> anyhow::Result<ConfigStore> {
     }
 }
 
-fn export(store: &ConfigStore, secrets: bool) -> anyhow::Result<String> {
-    let (revision, all) = store.snapshot()?;
-    Ok(format!("{:#}\n", resources::export_json(revision, &all, secrets)))
+fn export(store: &ConfigStore, secrets: bool) -> String {
+    let (revision, all) = store.snapshot();
+    format!("{:#}\n", resources::export_json(revision, &all, secrets))
 }
 
 fn import(db: &Path, file: &Path, management_base_url: Option<&str>, password: &str) -> anyhow::Result<()> {
@@ -100,7 +100,7 @@ fn import(db: &Path, file: &Path, management_base_url: Option<&str>, password: &
         ConfigStore::memory().replace(resources.clone(), "cli", &message, true)?;
     }
     let store = ConfigStore::open(db)?;
-    let (resources, _) = import_config(&text, &store.snapshot()?.1)?;
+    let (resources, _) = import_config(&text, &store.snapshot().1)?;
     let done = store.replace(resources, "cli", &message, false)?;
     println!("Imported revision {} into {}", done.rev, db.display());
     Ok(())
@@ -108,7 +108,7 @@ fn import(db: &Path, file: &Path, management_base_url: Option<&str>, password: &
 
 /// Writes the export to a new private file, or to standard output without `output`.
 fn write_export(db: &Path, output: Option<PathBuf>, secrets: bool) -> anyhow::Result<()> {
-    let text = export(&existing(db)?, secrets)?;
+    let text = export(&existing(db)?, secrets);
     match output {
         Some(file) => {
             anyhow::ensure!(file != db, "export must not overwrite the config database");
@@ -151,7 +151,7 @@ pub(crate) fn run(
                     } else {
                         ConfigStore::memory()
                     };
-                    let (parsed, _) = import_config(&text, &store.snapshot()?.1)?;
+                    let (parsed, _) = import_config(&text, &store.snapshot().1)?;
                     store.replace(parsed, "cli", "validate", true)?;
                 }
                 None => {
@@ -213,8 +213,8 @@ mod tests {
     #[test]
     fn exports_hide_secrets_unless_requested_and_invalid_import_does_not_create_a_database() {
         let store = ConfigStore::memory_with("access:\n  api-keys: [fake-client-secret]\nserver:\n  port: 8317\n");
-        assert!(!export(&store, false).unwrap().contains("fake-client-secret"));
-        assert!(export(&store, true).unwrap().contains("fake-client-secret"));
+        assert!(!export(&store, false).contains("fake-client-secret"));
+        assert!(export(&store, true).contains("fake-client-secret"));
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let db = dir.join("invalid.db");
@@ -314,7 +314,7 @@ mod tests {
         let source = "upstream:\n  codex:\n    disable-codex-cloaking: true\noauth:\n  providers:\n    codex:\n      chatgpt-keep-alive: true\n";
         let original = ConfigStore::memory_with(source);
         let expected = original.load().unwrap().config;
-        let text = export(&original, true).unwrap();
+        let text = export(&original, true);
         let document: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(document["format"], "cooker-config");
         let restored = ConfigStore::memory();
@@ -324,7 +324,7 @@ mod tests {
         let actual = restored.load().unwrap().config;
         assert_eq!(actual.oauth_only, expected.oauth_only);
         assert_eq!(actual.for_api_key().document, expected.for_api_key().document);
-        let masked = export(&restored, false).unwrap();
+        let masked = export(&restored, false);
         restored
             .replace(import_config(&masked, &[]).unwrap().0, "cli", "masked roundtrip", false)
             .unwrap();

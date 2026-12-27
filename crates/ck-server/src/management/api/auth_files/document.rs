@@ -44,7 +44,7 @@ pub(in crate::management::api) fn document_hash(
         Source::File(_) => published.map(hex),
         Source::Runtime => Some(memory_hash(c)),
         Source::Config { .. } => {
-            let (_, resources) = state.config.snapshot().ok()?;
+            let (_, resources) = state.config.snapshot();
             let json = config_store::resources::document(&resources, true);
             let document = ConfigDocument::from_value(serde_yaml_ng::to_value(&json).ok()?);
             Some(key_group(&document, &c.id).ok()??.hash)

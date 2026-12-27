@@ -12,6 +12,7 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 use super::Management;
 use crate::store::config_store;
 use crate::store::credential_store::CredentialDb;
+use crate::store::held_login::{Destinations, Documents, HeldLogin, LoginRejected, LoginRenderer, login_render_error};
 
 /// How a login ended, for the session (Go's `SetOAuthSessionError` texts).
 pub(super) enum Outcome {
@@ -41,77 +42,8 @@ impl Drop for PrivateLoginRender {
     }
 }
 
-/// A deterministic refusal cannot be repaired by retrying local I/O.
-#[derive(Debug)]
-pub(crate) struct LoginRejected;
-impl std::fmt::Display for LoginRejected {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("login result is no longer admissible")
-    }
-}
-impl std::error::Error for LoginRejected {}
-
-// ponytail: legacy writers expose strings, not typed effects. Keep opaque
-// failures retryable; migrate this boundary when adding another validation code.
-pub(crate) fn login_render_error(error: String) -> anyhow::Error {
-    if error.starts_with("auth filestore: invalid metadata weight:")
-        || matches!(
-            error.as_str(),
-            "invalid credential email filename"
-                | "claude token storage missing account information"
-                | "codex token storage missing account information"
-                | "meta token storage missing access token"
-        )
-    {
-        anyhow::Error::new(LoginRejected)
-    } else {
-        anyhow::Error::msg(error)
-    }
-}
-
-/// The complete bytes of one render, by destination; `None` removes the file.
-type Documents = Vec<(PathBuf, Option<Vec<u8>>)>;
 /// The hashes of the sources a held login was first rendered from.
 type Sources = Arc<Mutex<Option<BTreeMap<PathBuf, Option<[u8; 32]>>>>>;
-/// The stored names a render wrote over, with the hash each had.
-type Destinations = Arc<Mutex<BTreeMap<String, [u8; 32]>>>;
-
-type LoginRenderer = dyn Fn(&crate::store::config_store::State) -> anyhow::Result<Documents> + Send + Sync;
-
-/// The returned provider value stays captured here until complete bytes reach the
-/// pending candidate. Cache repair and legacy merge failures can then be retried
-/// without exchanging another grant.
-pub(crate) struct HeldLogin {
-    backend: std::sync::Weak<crate::store::credential_store::CredentialDb>,
-    // Issued while pending; UI expiry/cancellation cannot un-consume the result.
-    _session: Arc<()>,
-    pub(crate) provider: String,
-    render: Box<LoginRenderer>,
-    destinations: Destinations,
-    rejected: Box<dyn Fn() + Send + Sync>,
-}
-impl HeldLogin {
-    pub(crate) fn finish(
-        &self,
-        current: &crate::store::config_store::State,
-        pending: &mut Option<crate::store::config_store::Pending>,
-    ) -> anyhow::Result<()> {
-        let backend = self
-            .backend
-            .upgrade()
-            .ok_or_else(|| anyhow::Error::new(LoginRejected))?;
-        let documents = (self.render)(current)?;
-        backend.retain_login(documents, pending)
-    }
-
-    pub(crate) fn reject(&self, current: &config_store::State, store: &config_store::ConfigStore) {
-        store.reject_login_sources(
-            current,
-            &self.destinations.lock().unwrap_or_else(PoisonError::into_inner),
-        );
-        (self.rejected)();
-    }
-}
 
 /// Saves through `write` only while the session is still pending (Go
 /// `guardOAuthSessionPendingForSave`), then resyncs credentials.

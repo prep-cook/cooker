@@ -8,20 +8,22 @@
 //! Axum-independent runtime: the module handles, the credentials and route registry a
 //! request is served from, and the service-owned tasks with their shutdown order.
 
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use ck_config::Config;
 use ck_data_control::DataControl;
 use ck_provider::candidate::Rules;
 use ck_provider::claude::{ClaudeExecutor, DEFAULT_BASE_URL};
 use ck_provider::codex::CodexExecutor;
+use ck_provider::credential::Credential;
 use ck_provider::executors::Executors;
+use ck_provider::registry::dynamic::{self, Spec, Suspension};
 use ck_stream::Store;
 use tokio_util::task::TaskTracker;
 
-use super::config_publication::{
-    ConfigFanout, RegistryCache, apply_signature_cache_config, cooldown_dir, warn_problems,
-};
+use super::config_publication::{ConfigFanout, RegistryCache, apply_signature_cache_config, warn_problems};
 use super::credential_store::{CodexRefreshes, CredentialStore};
 use super::model_updater::ModelUpdater;
 use super::proactive_refresh::ProactiveRefresh;
@@ -118,7 +120,7 @@ impl Runtime {
     pub fn new(
         control: Arc<DataControl>,
         streams: Store,
-        credentials: Vec<ck_provider::credential::Credential>,
+        credentials: Vec<Credential>,
         db: Arc<CredentialDb>,
     ) -> anyhow::Result<Arc<Self>> {
         // One shared executor set.
@@ -135,7 +137,7 @@ impl Runtime {
         warn_problems(&config, &store.snapshot());
         apply_signature_cache_config(&config);
         store.set_cooldown_backend(db);
-        store.configure_cooldown_store(cooldown_dir(&config));
+        store.set_save_cooldowns(config.routing().save_cooldown_status);
         // Failed attempts publish Go's error events on the RESP `errors` channel.
         let usage_queue = Arc::new(UsageQueue::default());
         let _ = store.error_events.set(usage_queue.clone());
@@ -206,18 +208,32 @@ impl Runtime {
             .cooldowns_of(id, std::time::Instant::now())
     }
 
-    /// The registry projection reads the selector's single upstream cooldown state.
-    pub(crate) fn suspension(&self, id: &str, model: &str) -> ck_provider::registry::dynamic::Suspension {
-        use ck_provider::registry::dynamic::{self, Suspension};
-        let Some(credential) = self.store.get(id) else {
-            return Suspension::None;
-        };
-        let aliases = dynamic::global_aliases(&self.config());
-        let key = dynamic::selection_model(&aliases, &credential, model);
-        self.model_suspension(id, &key)
+    /// The models `provider`'s credentials registered that a listing may show now.
+    pub(crate) fn available_by_provider(&self, provider: &str) -> Vec<Arc<Spec>> {
+        let snapshot = self.routing_snapshot();
+        let config = snapshot.view.config();
+        self.registry_for(config, snapshot.epoch, &snapshot.credentials)
+            .available_by_provider(provider, self.suspensions(config, &snapshot.credentials))
     }
-    pub(crate) fn model_suspension(&self, id: &str, key: &str) -> ck_provider::registry::dynamic::Suspension {
-        use ck_provider::registry::dynamic::Suspension;
+
+    /// Each credential's state per model, for one listing of the registry of `config` and
+    /// `credentials`: both are read once, the selector's cooldowns on every call.
+    pub(crate) fn suspensions<'a>(
+        &'a self,
+        config: &'a Config,
+        credentials: &'a [Arc<Credential>],
+    ) -> impl Fn(&str, &str) -> Suspension + 'a {
+        let aliases = dynamic::global_aliases(config);
+        let credentials: HashMap<_, _> = credentials.iter().map(|c| (c.id.as_str(), c)).collect();
+        move |id, model| {
+            let Some(credential) = credentials.get(id) else {
+                return Suspension::None;
+            };
+            self.model_suspension(id, &dynamic::selection_model(&aliases, credential, model))
+        }
+    }
+
+    fn model_suspension(&self, id: &str, key: &str) -> Suspension {
         let cooldowns = self.cooldowns(id);
         if let Some(state) = cooldowns.iter().find(|c| c.model == key && !c.remaining.is_zero()) {
             return match (state.quota, state.status) {

@@ -7,7 +7,6 @@ use ck_config::Config;
 use ck_provider::candidate::Rules;
 use ck_provider::credential::{Credential, Source};
 use ck_provider::json::GoValue;
-use ck_utils::cooldown;
 
 use super::{CredentialStore, Inner, Provenance, registration::unchanged};
 
@@ -107,20 +106,17 @@ impl CredentialStore {
             })
             .collect();
         let rejected = self.keep_superseded(&mut credentials, read);
-        let cooldown = config
+        let cooldown_saving = config
             .as_ref()
-            .and_then(|(config, rules)| self.moved_cooldown_dir(config, rules));
+            .and_then(|(config, rules)| self.prepare_cooldown_saving(config.routing().save_cooldown_status, rules));
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         let inner = &mut *guard;
         // Install under the epoch fence. Restore against the old registrations, so
         // credential replacement can still clear an old token's restored 401 below.
         if let Some((config, rules)) = config {
             self.install_config(config, rules.clone());
-            if let Some((dir, records)) = cooldown {
-                *self.cooldown_dir.write().unwrap_or_else(PoisonError::into_inner) = dir;
-                if let Some(records) = records {
-                    self.restore_cooldown_records(&records, &inner.creds, &rules);
-                }
+            if let Some(change) = cooldown_saving {
+                self.apply_cooldown_saving(change, &inner.creds, &rules);
             }
         }
         let next = reconciled_set(inner, credentials);
@@ -181,24 +177,6 @@ impl CredentialStore {
             }
         }
         rejected
-    }
-
-    /// When `config` moves the cooldown directory: the new one with its records, once the
-    /// state under the old one is persisted.
-    fn moved_cooldown_dir(
-        &self,
-        config: &Config,
-        rules: &Rules,
-    ) -> Option<(Option<std::path::PathBuf>, Option<Vec<cooldown::Record>>)> {
-        let dir = super::config_publication::cooldown_dir(config);
-        let previous = self.cooldown_dir.read().unwrap_or_else(PoisonError::into_inner).clone();
-        (previous != dir).then(|| {
-            if previous.is_some() {
-                self.persist_cooldowns_using(rules);
-            }
-            let records = dir.as_ref().and_then(|_| self.load_cooldowns());
-            (dir, records)
-        })
     }
 
     /// Adds a runtime-only credential (Go's auth add for a `/v1/ws` relay session)

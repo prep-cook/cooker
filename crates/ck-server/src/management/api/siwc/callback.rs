@@ -8,6 +8,7 @@ use ck_provider::codex_siwc::REDIRECT_URI;
 use super::auth_files::Query;
 use super::commit::{commit, fail_session};
 use super::{CallbackRequest, Flow, Management, Refused};
+use crate::store::held_login::oauth_provider_key;
 
 /// The scheme, host and path of an already-parsed callback URL, as Go compares them,
 /// or `None` when it carries user info.
@@ -110,7 +111,7 @@ fn grant_answer(
         return Err(conflicting);
     }
     let provider = req.provider.trim();
-    if !provider.is_empty() && super::oauth::normalize_callback_provider(provider).as_deref() != Some("codex") {
+    if !provider.is_empty() && oauth_provider_key(provider).as_deref() != Some("codex") {
         return Err(Refused::Invalid("provider does not match state"));
     }
     if let Some(q) = redirect {

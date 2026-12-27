@@ -80,7 +80,7 @@ fn keyed_one(server: Served) -> Served {
 /// `server` with `If-Match` naming its global revision less `behind`. The key of
 /// [`seeded`] has that revision too.
 fn matching(mut server: Served, behind: u64) -> Served {
-    let (rev, _) = server.state.config.snapshot().unwrap();
+    let (rev, _) = server.state.config.snapshot();
     server.headers.push((header::IF_MATCH, format!("\"{}\"", rev - behind)));
     server
 }

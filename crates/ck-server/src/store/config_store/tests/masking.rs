@@ -83,7 +83,7 @@ fn importing_masked_keys_cannot_redirect_them_to_another_destination() {
     store
         .commit(&[put("provider", "main", provider("sk-live"))], "t", "", false)
         .unwrap();
-    let (rev, rows) = store.snapshot().unwrap();
+    let (rev, rows) = store.snapshot();
     let mut export = resources::export_json(rev, &rows, false);
     let spec = &mut export["resources"][0]["spec"];
     spec["base-url"] = "https://attacker.example.invalid".into();

@@ -20,11 +20,11 @@ impl ConfigStore {
     }
 
     fn head(&self) -> anyhow::Result<u64> {
-        Ok(self.snapshot()?.0)
+        Ok(self.snapshot().0)
     }
 
     fn resources(&self) -> anyhow::Result<Vec<Resource>> {
-        Ok(self.snapshot()?.1)
+        Ok(self.snapshot().1)
     }
 
     fn get(&self, kind: Kind, id: &str) -> anyhow::Result<Option<Resource>> {
@@ -249,10 +249,10 @@ fn owner_mutations_publish_current_memory_without_reloading() {
 #[test]
 fn an_empty_first_import_is_durable_initialization() {
     let store = ConfigStore::memory();
-    assert!(store.is_empty().unwrap());
+    assert!(store.is_empty());
     let first = store.import_yaml("", "test", "empty import").unwrap();
     assert_eq!((first.rev, first.written), (1, true));
-    assert!(!store.is_empty().unwrap());
+    assert!(!store.is_empty());
     assert_eq!(store.import_yaml("", "test", "").unwrap().rev, 1);
     assert!(!store.import_yaml("", "test", "").unwrap().written);
 }
@@ -354,7 +354,7 @@ fn snapshot_revision_and_rows_never_cross_owner_commits() {
         }
     });
     for _ in 0..100 {
-        let (rev, resources) = store.snapshot().unwrap();
+        let (rev, resources) = store.snapshot();
         assert_eq!(resources.len(), 1);
         assert_eq!(resources[0].rev, rev);
         let loaded = store.load().unwrap();
@@ -500,6 +500,25 @@ fn schema_failures_carry_resource_relative_pointers() {
         assert_eq!(error.fault.pointer.as_deref(), Some(pointer));
         assert!(!error.fault.message.contains("submitted-private-value"));
     }
+}
+
+/// The provider is stored, so the fault is the model's; the setting alone would miss both.
+#[test]
+fn a_load_balancer_target_without_its_model_says_so() {
+    let store = ConfigStore::memory();
+    let up = json!({"type": "openai-compatibility", "name": "up", "base-url": "https://up.example.invalid/v1",
+        "keys": [{"api-key": "sk-up"}], "models": [{"name": "real"}]});
+    store.commit(&[put("provider", "up", up)], "test", "", false).unwrap();
+    let balancer = |target: &str| {
+        let spec = json!([{"name": "fast", "targets": [target]}]);
+        store.commit(&[put("setting", "load-balancers", spec)], "test", "", true)
+    };
+    balancer("up/real").unwrap();
+    let error = balancer("up/nope").unwrap_err();
+    assert_eq!(error.status, 422);
+    assert!(error.fault.message.contains("\"up\" has no model \"nope\""), "{error}");
+    assert_eq!(error.fault.resource.as_deref(), Some("setting/load-balancers"));
+    assert_eq!(error.fault.pointer.as_deref(), Some("/0/targets/0"));
 }
 
 #[test]

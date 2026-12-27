@@ -33,7 +33,7 @@ Module: `config_store/commit.rs`; installation in `ck-server/src/runtime/config_
 
 ## Accounts and refresh locks
 
-Modules: `ck-server/src/runtime/credential_store.rs` and `credential_store/` (the live set), `ck-server/src/store/credential_store.rs` (documents).
+Modules: `ck-server/src/runtime/credential_store.rs` and `credential_store/` (the live set), `ck-server/src/store/credential_store.rs` (documents), `ck-server/src/store/held_login.rs` (a finished sign-in until the store accepts it).
 
 - Documents are database rows. The directory `<db>.credentials` is a cache that provider file code reads and writes; it is rebuilt at start.
 - The live set is an `RwLock` of immutable credentials with a revision per credential and an epoch for the set.

@@ -164,10 +164,7 @@ fn recovery_keeps_an_initialized_empty_checkpoint() {
     assert!(live.exists());
     let resumed = crate::testing::config_store(&path).unwrap();
     assert_eq!(resumed.head().unwrap(), 2);
-    assert!(
-        !resumed.is_empty().unwrap(),
-        "empty imported state is still initialized"
-    );
+    assert!(!resumed.is_empty(), "empty imported state is still initialized");
     assert_eq!(
         resumed.load().unwrap().config.port,
         ck_config::DEFAULT_PORT,

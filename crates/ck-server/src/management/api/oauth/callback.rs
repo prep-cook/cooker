@@ -4,7 +4,8 @@ use ck_config::gostr::GoStr;
 use std::sync::Arc;
 
 use super::auth_files::Query;
-use super::{Delivery, Management, normalize_callback_provider, valid_state};
+use super::{Delivery, Management, valid_state};
+use crate::store::held_login::oauth_provider_key;
 
 /// Installs the main listener's provider-callback hook (Go's `/anthropic/callback`
 /// etc. call `WriteOAuthCallbackFileForPendingSession`).
@@ -123,7 +124,7 @@ fn accept_login(state: &Management, req: &CallbackRequest) -> Result<(), Refused
         "" => session_provider.clone(),
         p => p.to_owned(),
     };
-    let Some(canonical) = normalize_callback_provider(&provider) else {
+    let Some(canonical) = oauth_provider_key(&provider) else {
         return Err(Refused::Invalid("unsupported provider"));
     };
     if !session_provider.go_eq_fold(&canonical) {

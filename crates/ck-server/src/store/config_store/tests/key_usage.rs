@@ -71,9 +71,9 @@ fn the_counts_outlive_the_process_and_make_no_revision() {
     let image = Image::from([counted("a", 7, Reset::Day)]);
     let store = crate::testing::config_store(&path).unwrap();
     write(&store, limited("ck-a", 10, "day"));
-    let revision = store.snapshot().unwrap().0;
+    let revision = store.snapshot().0;
     ck_quota::Store::save(&store, &image).unwrap();
-    assert_eq!(store.snapshot().unwrap().0, revision, "a count is no configuration");
+    assert_eq!(store.snapshot().0, revision, "a count is no configuration");
     drop(store);
     let store = ConfigStore::open_existing(&path).unwrap();
     assert_eq!(ck_quota::Store::load(&store).unwrap(), image);

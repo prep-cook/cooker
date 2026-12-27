@@ -1,4 +1,4 @@
-//! A database stored before a value was refused still opens and can be edited.
+//! Refused values in stored configuration and in new writes.
 
 use super::*;
 
@@ -98,5 +98,46 @@ fn a_stored_bad_proxy_or_repeated_key_is_refused_at_load() {
 
         let fault = ConfigStore::open(&path).unwrap().load().err().expect(id);
         assert!(fault.message.contains(said), "{}", fault.message);
+    }
+}
+
+#[test]
+fn a_multi_resource_write_reports_the_whole_config_error() {
+    let store = ConfigStore::memory();
+    let up = json!({"type": "openai-compatibility", "name": "up", "base-url": "https://up.example.invalid/v1",
+        "keys": [{"api-key": "sk-up"}], "models": [{"name": "real"}]});
+    let router = json!({"name": "smart", "judge": "up/real"});
+    store
+        .commit(
+            &[put("provider", "up", up), put("router", "smart", router)],
+            "test",
+            "",
+            false,
+        )
+        .unwrap();
+    let balancer = |name| json!({"name": name, "targets": ["up/real"]});
+    for (spec, message, resource, pointer) in [
+        (
+            json!([balancer("fast"), balancer("Fast")]),
+            "load-balancers[1].name \"Fast\" is used by another load-balancer",
+            Some("setting/load-balancers"),
+            Some("/1/name"),
+        ),
+        (
+            json!([balancer("smart")]),
+            "load-balancers[0].name \"smart\" conflicts with model-routers[0].name",
+            None,
+            None,
+        ),
+    ] {
+        let ops = [
+            put("setting", "server", json!({"port": 9001})),
+            put("setting", "load-balancers", spec),
+        ];
+        let error = store.commit(&ops, "test", "", false).unwrap_err();
+        assert_eq!(error.status, 422);
+        assert_eq!(error.fault.message, message);
+        assert_eq!(error.fault.resource.as_deref(), resource);
+        assert_eq!(error.fault.pointer.as_deref(), pointer);
     }
 }

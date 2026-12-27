@@ -4,14 +4,12 @@ use std::path::Path;
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
+use ck_provider::candidate::credentials_changed;
 use ck_provider::credential::{Credential, MetadataPatch, Source};
 use ck_provider::json::GoValue;
 use serde_json::Value;
 
-use super::{
-    CredentialStore, PatchError, RefreshAdmission, RefreshFence, Registered, Saved, registration::credentials_changed,
-    sha256,
-};
+use super::{CredentialStore, PatchError, RefreshAdmission, RefreshFence, Registered, Saved, sha256};
 
 /// `json.Marshal` of the decoded map; `None` when it is not a JSON object. For
 /// `refresh_write`, Go `refreshLocked`'s write after a grant: the document must be a

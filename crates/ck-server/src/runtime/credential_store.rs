@@ -15,15 +15,13 @@ mod refresh_view;
 mod registration;
 mod suspension;
 mod writes;
-use super::config_publication;
 use admission::{codex_patched, publish_metadata_proxy};
 pub(crate) use refresh::CodexRefreshes;
-pub(crate) use registration::credentials_changed;
 use registration::{register_change, unchanged};
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
@@ -108,8 +106,8 @@ pub struct CredentialStore {
     /// write and its publication.
     write_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     reload: RwLock<()>,
-    /// `auth-dir` while `save-cooldown-status` is on (Go `cooldownStore`).
-    cooldown_dir: RwLock<Option<std::path::PathBuf>>,
+    /// Whether `save-cooldown-status` is on.
+    save_cooldowns: AtomicBool,
     /// Cooldowns persist through SQLite or an explicit test backend.
     cooldown_backend: RwLock<Option<Arc<dyn cooldown::Backend>>>,
     /// The SQLite authority for file credentials.
@@ -255,7 +253,7 @@ impl CredentialStore {
             prepare_locks: Mutex::default(),
             write_locks: Mutex::default(),
             reload: RwLock::default(),
-            cooldown_dir: RwLock::default(),
+            save_cooldowns: AtomicBool::default(),
             cooldown_backend: RwLock::default(),
             backend,
             cooldown_write: Mutex::default(),

@@ -229,7 +229,7 @@ fn every_other_403_keeps_its_thirty_minutes() {
         let f = Fixture::new();
         let kept = Arc::new(Kept::default());
         f.store.set_cooldown_backend(kept.clone());
-        f.store.configure_cooldown_store(Some(f.dir.clone()));
+        f.store.set_save_cooldowns(true);
         select_model(&f.store, "antigravity", "m1", &[])
             .unwrap()
             .fail(ExecError::local(403, FailureScope::Credential, SUSPENDED.replace(from, to)).from_upstream());

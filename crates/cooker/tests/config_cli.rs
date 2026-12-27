@@ -158,11 +158,11 @@ fn offline_roundtrip_keeps_secret_exports_private_and_never_changes_the_counts()
     let actual = restored.load().unwrap().config;
     assert_eq!(actual.oauth_only, expected.oauth_only);
     assert_eq!(actual.for_api_key().document, expected.for_api_key().document);
-    let old_rev = owner.snapshot().unwrap().0;
+    let old_rev = owner.snapshot().0;
     owner
         .import_yaml(&source.replace("8317", "8318"), "test", "test config backup")
         .unwrap();
-    let newer_rev = owner.snapshot().unwrap().0;
+    let newer_rev = owner.snapshot().0;
     assert!(newer_rev > old_rev);
     assert_eq!(success(config(root, &["listener"])), b"127.0.0.1\n8318\nfalse\n");
     success(config(root, &["validate"]));
@@ -178,14 +178,14 @@ fn offline_roundtrip_keeps_secret_exports_private_and_never_changes_the_counts()
     refuses(config(root, &["backup", "backup.db"]), "exists");
     assert_eq!(std::fs::read(root.join("backup.db")).unwrap(), backup);
     let backup_store = ConfigStore::open_existing(&root.join("backup.db")).unwrap();
-    assert_eq!(backup_store.snapshot().unwrap().0, newer_rev);
+    assert_eq!(backup_store.snapshot().0, newer_rev);
     for revision in [old_rev, newer_rev] {
         assert!(backup_store.revision(revision).unwrap().is_some());
     }
     let backup_export = success(config(root, &["export", "--secrets", "--db", "backup.db"]));
     assert_eq!(serde_json::from_slice::<Value>(&backup_export).unwrap(), after_publish);
     refuses(config(root, &["import", "source.yaml"]), "already owned");
-    assert_eq!(owner.snapshot().unwrap().0, newer_rev);
+    assert_eq!(owner.snapshot().0, newer_rev);
     for file in ["masked.json", "explicit.json", "backup.db"] {
         assert_eq!(
             std::fs::metadata(root.join(file)).unwrap().permissions().mode() & 0o777,

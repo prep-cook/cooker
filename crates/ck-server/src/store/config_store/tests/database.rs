@@ -26,7 +26,7 @@ fn committed_queries_need_neither_working_nor_published_storage() {
     let live = live_path(&store);
     let displaced = live.with_extension("displaced");
     std::fs::rename(&live, &displaced).unwrap();
-    assert_eq!(store.snapshot().unwrap().1, committed.resources);
+    assert_eq!(store.snapshot().1, committed.resources);
     assert_eq!(store.load().unwrap().rev, committed.rev);
     assert_eq!(store.load().unwrap().resources, committed.resources);
     assert!(!live.exists(), "a read must not create an empty working database");

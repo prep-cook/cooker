@@ -24,10 +24,9 @@ pub(in crate::management::api) fn definitions(state: &Management, channel: &str)
 
 /// The models `channel`'s credentials registered, each as `registry.ModelInfo` encodes.
 fn dynamic_definitions(state: &Management, channel: &str) -> Vec<ModelDefinition> {
-    let rt = &state.rt;
-    let mut models: Vec<_> = rt
-        .registry()
-        .available_by_provider(channel, |client, model| rt.suspension(client, model))
+    let mut models: Vec<_> = state
+        .rt
+        .available_by_provider(channel)
         .iter()
         .map(|spec| spec.to_info().raw)
         .collect();

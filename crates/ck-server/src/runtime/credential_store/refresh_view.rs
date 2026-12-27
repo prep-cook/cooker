@@ -1,5 +1,7 @@
 //! Canonical document recovery and the scanner's registered view.
 
+use ck_provider::candidate::credentials_changed;
+
 use super::*;
 
 impl CredentialStore {

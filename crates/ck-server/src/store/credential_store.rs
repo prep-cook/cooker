@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use anyhow::{Context as _, bail};
 
 use crate::store::config_store::{ConfigStore, State};
+use crate::store::held_login::{LoginRejected, login_render_error};
 use ck_utils::cooldown::{Backend, Record};
 
 mod command;
@@ -162,11 +163,7 @@ impl CredentialDb {
     ) -> anyhow::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
         let destinations = paths
             .iter()
-            .map(|path| {
-                Ok(self
-                    .dir
-                    .join(path.file_name().context(crate::management::api::LoginRejected)?))
-            })
+            .map(|path| Ok(self.dir.join(path.file_name().context(LoginRejected)?)))
             .collect::<anyhow::Result<Vec<_>>>()?;
         let sources = destinations
             .iter()
@@ -188,7 +185,7 @@ impl CredentialDb {
                 sources
                     .iter()
                     .all(|(path, hash)| expected.get(path).copied().flatten() == *hash),
-                crate::management::api::LoginRejected
+                LoginRejected
             );
         } else {
             *expected = Some(sources);
@@ -199,7 +196,7 @@ impl CredentialDb {
                 materialize(path, &document.bytes)?;
             }
         }
-        write().map_err(crate::management::api::login_render_error)?;
+        write().map_err(login_render_error)?;
         paths
             .iter()
             .zip(destinations)
