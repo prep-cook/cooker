@@ -4,6 +4,10 @@
 //! The same table names the calls in the history and turns an answer's calls back into the
 //! client's.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::Arc;
+
 use crate::codec::document::{Document, Value};
 use crate::codec::encode::Encoder;
 use crate::codec::{Error, Result};
@@ -19,8 +23,9 @@ const INPUT_PARAMETERS: &str = r#"{"type":"object","properties":{"input":{"type"
 pub(crate) struct ClientTool {
     pub wire: String,
     pub name: String,
-    /// Empty for a tool outside a namespace.
-    pub namespace: String,
+    /// Empty for a tool outside a namespace. Held once for all the namespace's tools, as a
+    /// request may declare thousands under one long name.
+    pub namespace: Arc<str>,
     pub custom: bool,
     /// The object holding `name`, `description` and `parameters`.
     declaration: usize,
@@ -30,6 +35,15 @@ pub(crate) struct ClientTool {
 #[derive(Default)]
 pub(crate) struct ClientTools {
     tools: Vec<ClientTool>,
+    /// Each namespace's place in `names`, so a long name is hashed once per declaration.
+    namespaces: HashMap<Arc<str>, usize>,
+    /// Per namespace, each tool's place in `tools` by its name.
+    names: Vec<HashMap<String, usize>>,
+    /// Each tool's place in `tools` by its function name.
+    wires: HashMap<String, usize>,
+    /// Per numbered name without its number, and per count of digits: the lowest number of
+    /// that length not in `wires`, so no taken number is tried twice.
+    free: HashMap<(String, u32), u64>,
 }
 
 impl ClientTools {
@@ -38,8 +52,9 @@ impl ClientTools {
         if !from_responses(doc)? {
             return Ok(this);
         }
+        let outside = this.namespace("");
         for tool in declared(doc)? {
-            this.collect(doc, tool, "")?;
+            this.collect(doc, tool, &outside)?;
         }
         for message in doc.children(doc.required(doc.root(), "messages")?)? {
             let Some(item) = opaque_item(doc, message)? else {
@@ -49,7 +64,7 @@ impl ClientTools {
                 && let Some(tools) = doc.member(item, "tools")?
             {
                 for tool in doc.children(tools)? {
-                    this.collect(doc, tool, "")?;
+                    this.collect(doc, tool, &outside)?;
                 }
             }
         }
@@ -67,13 +82,12 @@ impl ClientTools {
 
     /// The tool a call of the function `wire` stands for.
     pub(crate) fn by_wire(&self, wire: &str) -> Option<&ClientTool> {
-        self.tools.iter().find(|tool| tool.wire == wire)
+        self.wires.get(wire).map(|&place| &self.tools[place])
     }
 
     pub(crate) fn declared(&self, namespace: &str, name: &str) -> Option<&ClientTool> {
-        self.tools
-            .iter()
-            .find(|tool| tool.namespace == namespace && tool.name == name)
+        let names = &self.names[*self.namespaces.get(namespace)?];
+        names.get(name).map(|&place| &self.tools[place])
     }
 
     /// The function name of a call in the history, whose tool may no longer be declared.
@@ -87,10 +101,10 @@ impl ClientTools {
 
     /// Adds a declaration, or a namespace's; hosted tools have no function form. A repeated
     /// declaration counts once.
-    fn collect(&mut self, doc: &Document, tool: usize, namespace: &str) -> Result<()> {
+    fn collect(&mut self, doc: &Document, tool: usize, namespace: &(Arc<str>, usize)) -> Result<()> {
         let custom = kind_is(doc, tool, "custom")?;
         if kind_is(doc, tool, "namespace")? {
-            let own = text(doc, doc.required(tool, "name")?)?;
+            let own = self.namespace(&text(doc, doc.required(tool, "name")?)?);
             let tools = match doc.member(tool, "tools")? {
                 None => doc.member(tool, "children")?,
                 tools => tools,
@@ -107,41 +121,102 @@ impl ClientTools {
         }
         let declaration = doc.member(tool, "function")?.unwrap_or(tool);
         let name = text(doc, doc.required(declaration, "name")?)?;
-        if self.declared(namespace, &name).is_none() {
-            self.tools.push(ClientTool {
-                wire: String::new(),
-                name,
-                namespace: namespace.to_owned(),
-                custom,
-                declaration,
-            });
-        }
+        self.add(namespace, name, custom, declaration);
         Ok(())
+    }
+
+    /// The one copy of the namespace `name` and its place in `names`.
+    fn namespace(&mut self, name: &str) -> (Arc<str>, usize) {
+        if let Some((held, &place)) = self.namespaces.get_key_value(name) {
+            return (held.clone(), place);
+        }
+        let held: Arc<str> = name.into();
+        self.namespaces.insert(held.clone(), self.names.len());
+        self.names.push(HashMap::new());
+        (held, self.names.len() - 1)
+    }
+
+    fn add(&mut self, namespace: &(Arc<str>, usize), name: String, custom: bool, declaration: usize) {
+        let Entry::Vacant(place) = self.names[namespace.1].entry(name) else {
+            return;
+        };
+        self.tools.push(ClientTool {
+            wire: String::new(),
+            name: place.key().clone(),
+            namespace: namespace.0.clone(),
+            custom,
+            declaration,
+        });
+        place.insert(self.tools.len() - 1);
     }
 
     /// Tools outside a namespace keep their names; the others get unused ones.
     fn name(&mut self) {
-        for tool in self.tools.iter_mut().filter(|tool| tool.namespace.is_empty()) {
-            tool.wire.clone_from(&tool.name);
+        for place in 0..self.tools.len() {
+            if self.tools[place].namespace.is_empty() {
+                let wire = self.tools[place].name.clone();
+                self.take(place, wire);
+            }
         }
-        for index in 0..self.tools.len() {
-            if !self.tools[index].namespace.is_empty() {
-                let wanted = qualified(&self.tools[index].namespace, &self.tools[index].name);
-                self.tools[index].wire = self.unused(&wanted);
+        for place in 0..self.tools.len() {
+            if !self.tools[place].namespace.is_empty() {
+                let wanted = qualified(&self.tools[place].namespace, &self.tools[place].name);
+                let wire = self.unused(&wanted);
+                self.take(place, wire);
             }
         }
     }
 
-    /// `wanted`, with a number behind it when another tool has the name.
-    fn unused(&self, wanted: &str) -> String {
-        let mut name = valid(wanted, "");
-        let mut number = 1;
-        while self.by_wire(&name).is_some() {
-            number += 1;
-            name = valid(wanted, &format!("_{number}"));
+    /// Gives the tool at `place` the function name `wire`, which no other tool has.
+    fn take(&mut self, place: usize, wire: String) {
+        self.tools[place].wire.clone_from(&wire);
+        let numbered = wire.rsplit_once('_').and_then(|(stem, digits)| {
+            let number: u64 = digits.parse().ok()?;
+            // Only the spelling `unused` writes counts: from 2, without a leading zero.
+            (number >= 2 && !digits.starts_with(['0', '+'])).then(|| (stem.to_owned(), digits.len() as u32, number))
+        });
+        self.wires.insert(wire, place);
+        let Some((stem, digits, number)) = numbered else {
+            return;
+        };
+        let mut free = self
+            .free
+            .get(&(stem.clone(), digits))
+            .copied()
+            .unwrap_or(first_number(digits));
+        if free != number {
+            return;
         }
-        name
+        while self.wires.contains_key(&format!("{stem}_{free}")) {
+            free += 1;
+        }
+        self.free.insert((stem, digits), free);
     }
+
+    /// `wanted`, with the lowest number from 2 behind it when another tool has the name.
+    fn unused(&self, wanted: &str) -> String {
+        let name = valid(wanted, "");
+        if !self.wires.contains_key(&name) {
+            return name;
+        }
+        let mut digits = 1;
+        loop {
+            // The name without its number depends only on how long the number is.
+            let mut numbered = valid(&name, &format!("_{}", first_number(digits)));
+            numbered.truncate(numbered.rfind('_').unwrap_or_default());
+            let key = (numbered, digits);
+            let free = self.free.get(&key).copied().unwrap_or(first_number(digits));
+            if free < 10_u64.pow(digits) {
+                return format!("{}_{free}", key.0);
+            }
+            digits += 1;
+        }
+    }
+}
+
+/// The lowest number of `digits` digits that goes behind a name.
+fn first_number(digits: u32) -> u64 {
+    10_u64.pow(digits - 1).max(2)
 }
 
 impl ClientTool {
@@ -288,24 +363,33 @@ fn declared(doc: &Document) -> Result<Vec<usize>> {
     Ok(out)
 }
 
-/// `namespace__name`, or `name` alone when it says as much already.
+/// `namespace__name`, or `name` alone when it says as much already. Of a long namespace
+/// only the end that `valid` can keep is copied.
 fn qualified(namespace: &str, name: &str) -> String {
-    let prefix = if namespace.ends_with("__") {
-        namespace.to_owned()
-    } else {
-        format!("{namespace}__")
-    };
-    if name.starts_with("mcp__") || name.starts_with(&prefix) {
+    let separator = if namespace.ends_with("__") { "" } else { "__" };
+    let prefixed = name
+        .strip_prefix(namespace)
+        .is_some_and(|rest| rest.starts_with(separator));
+    if name.starts_with("mcp__") || prefixed {
         name.to_owned()
     } else {
-        prefix + name
+        format!("{}{separator}{name}", end(namespace))
     }
+}
+
+/// The last characters of `text`: as many as a name keeps and one more, so that a cut name
+/// is still seen as too long.
+fn end(text: &str) -> &str {
+    text.char_indices()
+        .rev()
+        .nth(NAME_LIMIT)
+        .map_or(text, |(at, _)| &text[at..])
 }
 
 /// `name` and `suffix` in the characters and length every destination takes. A long name keeps
 /// its end, where the tool's own name is.
 fn valid(name: &str, suffix: &str) -> String {
-    let mut out: String = name
+    let mut out: String = end(name)
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
         .collect();

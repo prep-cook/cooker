@@ -40,6 +40,12 @@ pub(crate) fn is_client_tool_search_item(item: &Res<'_>) -> bool {
     matches!(trim_space(&item.get("execution").bytes()), b"" | b"client")
 }
 
+/// Whether `tool` declares a namespace. [`descriptors`] copies its name for each nested tool,
+/// so whatever bounds those copies must recognise it the same way.
+pub(crate) fn is_namespace(tool: &Res<'_>) -> bool {
+    trim_space(&tool.get("type").bytes()) == b"namespace"
+}
+
 /// util.ResponsesToolDescriptor.
 pub(crate) struct Descriptor<'a> {
     pub name: Vec<u8>,
@@ -156,7 +162,7 @@ fn descriptors_with<'a>(root: &Res<'a>, client_search: bool) -> Vec<Descriptor<'
                         false,
                     );
                 }
-                b"namespace" => {
+                _ if is_namespace(&tool) => {
                     let namespace = trim_space(&tool.get("name").bytes()).to_vec();
                     let mut children = tool.get("tools");
                     if !children.is_array() {

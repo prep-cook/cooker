@@ -135,7 +135,8 @@ fn interactions_payloads_parse_like_go() {
         let parsed = crate::devin_request::parse_interactions(
             case["payload"].as_str().unwrap().as_bytes(),
             case["original"].as_str().unwrap().as_bytes(),
-        );
+        )
+        .unwrap();
         let mut want = case.clone();
         let obj = want.as_object_mut().unwrap();
         obj.remove("payload");
@@ -151,7 +152,7 @@ fn user_turns_check_like_go() {
     let cases = fixture("devin", "user_turns");
     for case in cases.as_array().unwrap() {
         let payload = case["payload"].as_str().unwrap();
-        let parsed = crate::devin_request::parse_interactions(payload.as_bytes(), b"");
+        let parsed = crate::devin_request::parse_interactions(payload.as_bytes(), b"").unwrap();
         let got = match crate::devin_request::check_user_turns(parsed.prompts) {
             Err(err) => json!({"payload": payload, "error": err.to_string()}),
             Ok(kept) => json!({"payload": payload, "prompts": kept.iter().map(|p| json!({
@@ -160,5 +161,51 @@ fn user_turns_check_like_go() {
             })).collect::<Vec<_>>()}),
         };
         assert_eq!(&got, case, "{payload}");
+    }
+}
+
+/// A request of `results` empty tool results of one call ID, after one with `image` bytes.
+fn repeated_results(results: usize, image: usize) -> (String, String) {
+    let data = "A".repeat(image);
+    let original = format!(
+        r#"{{"messages":[{{"role":"tool","tool_call_id":"a","content":[{{"type":"image","data":"{data}"}}]}}]}}"#
+    );
+    let steps = vec![r#"{"type":"function_result","call_id":"a","result":""}"#; results];
+    (format!(r#"{{"input":[{}]}}"#, steps.join(",")), original)
+}
+
+#[test]
+fn a_repeated_call_id_attaches_its_images_up_to_the_limit() {
+    let (payload, original) = repeated_results(3, 1 << 20);
+    let parsed = crate::devin_request::parse_interactions(payload.as_bytes(), original.as_bytes()).unwrap();
+    assert_eq!(parsed.prompts.len(), 3);
+    assert!(
+        parsed
+            .prompts
+            .iter()
+            .all(|p| p.images.len() == 1 && p.images[0].base64.len() == 1 << 20)
+    );
+    let (payload, original) = repeated_results(10_000, 1 << 20);
+    let refused = crate::devin_request::parse_interactions(payload.as_bytes(), original.as_bytes());
+    assert!(refused.unwrap_err().0.contains("repeated tool call ID"));
+}
+
+#[test]
+fn many_call_ids_each_take_their_own_images() {
+    let original: Vec<String> = (0..50_000)
+        .map(|i| format!(r#"{{"role":"tool","tool_call_id":"c{i}","content":[{{"type":"image","data":"d{i}"}}]}}"#))
+        .collect();
+    let steps: Vec<String> = (0..50_000)
+        .rev()
+        .map(|i| format!(r#"{{"type":"function_result","call_id":"c{i}","result":""}}"#))
+        .collect();
+    let parsed = crate::devin_request::parse_interactions(
+        format!(r#"{{"input":[{}]}}"#, steps.join(",")).as_bytes(),
+        format!(r#"{{"messages":[{}]}}"#, original.join(",")).as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(parsed.prompts.len(), 50_000);
+    for (p, i) in parsed.prompts.iter().zip((0..50_000).rev()) {
+        assert_eq!(p.images[0].base64, format!("d{i}").into_bytes());
     }
 }

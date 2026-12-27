@@ -192,36 +192,34 @@ pub(super) fn normalize_tools(body: Vec<u8>, fold: bool) -> Vec<u8> {
     let keep_image = supports_native_image_generation(&gj::get(&body, "model").str());
     let original = body.clone();
     let mut body = body;
-    let at = |body: &mut Vec<u8>, path: &str| -> bool {
-        let tools = gj::get(body, path);
-        if !tools.is_array() {
-            return true;
-        }
+    let tools = gj::get(&body, "tools");
+    if tools.is_array() {
         match normalize_tool_array(&tools, keep_image, fold) {
-            None => false,
-            Some(None) => true,
-            Some(Some(filtered)) => gj::set_raw(body, path, filtered),
-        }
-    };
-    if !at(&mut body, "tools") {
-        return original;
-    }
-    let paths: Vec<String> = gj::get(&body, "input")
-        .array()
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| &*item.get("type").bytes() == b"additional_tools")
-        .map(|(i, _)| format!("input.{i}.tools"))
-        .collect();
-    if !gj::get(&body, "input").is_array() {
-        return body;
-    }
-    for path in paths {
-        if !at(&mut body, &path) {
-            return original;
+            None => return original,
+            Some(None) => {}
+            Some(Some(filtered)) => {
+                drop(tools);
+                if !gj::set_raw(&mut body, "tools", filtered) {
+                    return original;
+                }
+            }
         }
     }
-    body
+    let mut failed = false;
+    response::edit_elements(&mut body, "input", |item| {
+        let tools = item.get("tools");
+        if &*item.get("type").bytes() != b"additional_tools" || !tools.is_array() {
+            return None;
+        }
+        let Some(filtered) = normalize_tool_array(&tools, keep_image, fold) else {
+            failed = true;
+            return None;
+        };
+        let mut updated = item.raw().to_vec();
+        failed |= !gj::set_raw(&mut updated, "tools", filtered?);
+        Some(updated)
+    });
+    if failed { original } else { body }
 }
 
 /// `normalizeXAIToolArray`: `None` on failure, `Some(None)` when unchanged.
@@ -309,29 +307,27 @@ fn parameters_need_simplification(tool: &Res<'_>, namespace: &str) -> bool {
 }
 
 /// `normalizeXAIObjectRootUnionBranchTypes`: untyped branches of an object root union get
-/// `"type":"object"`. `None` on failure, else the tool and whether it changed.
-fn object_root_union_branch_types(tool: Vec<u8>) -> Option<(Vec<u8>, bool)> {
-    let parameters = gj::get(&tool, "parameters").into_owned();
-    let root_type = parameters.get("type");
-    if root_type.kind != Kind::String || &*root_type.bytes() != b"object" {
-        return Some((tool, false));
+/// `"type":"object"`. The tool and whether it changed.
+fn object_root_union_branch_types(mut tool: Vec<u8>) -> (Vec<u8>, bool) {
+    let object_root = {
+        let root_type = gj::get(&tool, "parameters.type");
+        root_type.kind == Kind::String && &*root_type.bytes() == b"object"
+    };
+    if !object_root {
+        return (tool, false);
     }
-    let mut tool = tool;
     let mut changed = false;
-    for union in ["anyOf", "oneOf"] {
-        let branches = parameters.get(union);
-        if !branches.is_array() {
-            continue;
-        }
-        for (i, branch) in branches.array().iter().enumerate() {
+    for union in ["parameters.anyOf", "parameters.oneOf"] {
+        response::edit_elements(&mut tool, union, |branch| {
             if !branch.is_object() || branch.get("type").exists() || branch.get("$ref").exists() {
-                continue;
+                return None;
             }
-            tool = gj::try_set_str(&tool, &format!("parameters.{union}.{i}.type"), "object").ok()?;
-            changed = true;
-        }
+            let mut updated = branch.raw().to_vec();
+            changed |= gj::set_str(&mut updated, "type", "object");
+            Some(updated)
+        });
     }
-    Some((tool, changed))
+    (tool, changed)
 }
 
 /// `normalizeXAITool`: `None` on failure; an empty raw drops the tool.
@@ -361,7 +357,7 @@ fn normalize_tool(tool: &Res<'_>, namespace: &str, keep_image: bool) -> Option<(
                 changed = true;
             }
         }
-        let (updated, schema_changed) = object_root_union_branch_types(raw)?;
+        let (updated, schema_changed) = object_root_union_branch_types(raw);
         raw = updated;
         if schema_changed {
             schema = raw.clone();
@@ -407,22 +403,31 @@ fn normalize_tool(tool: &Res<'_>, namespace: &str, keep_image: bool) -> Option<(
     Some((raw, changed))
 }
 
-/// `xaiHasFunctionToolNamed`.
-pub(super) fn has_function_tool_named(body: &[u8], name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    let is = |t: &Res<'_>| &*t.get("type").bytes() == FUNCTION.as_bytes() && &*t.get("name").bytes() == name.as_bytes();
+/// The names of the function tools declared at the top level or in `additional_tools` items,
+/// collected once: each call in the history looks its name up (Go `xaiHasFunctionToolNamed`).
+pub(super) fn function_tool_names(body: &[u8]) -> HashSet<Vec<u8>> {
+    let mut names = HashSet::new();
+    let mut collect = |tools: Res<'_>| {
+        for tool in tools.array() {
+            let name = tool.get("name").bytes();
+            if &*tool.get("type").bytes() == FUNCTION.as_bytes() && !name.is_empty() {
+                names.insert(name.into_owned());
+            }
+        }
+    };
     let tools = gj::get(body, "tools");
-    if tools.is_array() && tools.array().iter().any(is) {
-        return true;
+    if tools.is_array() {
+        collect(tools);
     }
     let input = gj::get(body, "input");
-    input.is_array()
-        && input
-            .array()
-            .iter()
-            .any(|item| &*item.get("type").bytes() == b"additional_tools" && item.get("tools").array().iter().any(is))
+    if input.is_array() {
+        for item in input.array() {
+            if &*item.get("type").bytes() == b"additional_tools" {
+                collect(item.get("tools"));
+            }
+        }
+    }
+    names
 }
 
 /// `promoteXAIAdditionalTools`: Responses Lite `additional_tools` input items move into

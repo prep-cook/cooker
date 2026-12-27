@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::exec::ExecError;
 use crate::gostr::GoStr;
 use crate::json::{self as gj, Kind, Res};
+use crate::kimi_edit;
 
 use crate::openai_compat_payload::ensure_responses_usage_details;
 
@@ -34,6 +35,23 @@ pub(crate) fn text(r: &Res<'_>) -> String {
 pub(crate) fn marshal_raw(items: &[Vec<u8>]) -> Vec<u8> {
     let compacted: Vec<Vec<u8>> = items.iter().map(|i| gj::compact(i, true)).collect();
     gj::join(&compacted)
+}
+
+/// Rewrites elements of the array at `path` on their own bytes and puts them all back in one
+/// pass; an element `edit` answers `None` for and the bytes between the elements stay. An
+/// edit by path on the whole body instead reads it from the start once per element.
+pub(crate) fn edit_elements(body: &mut Vec<u8>, path: &str, mut edit: impl FnMut(&Res<'_>) -> Option<Vec<u8>>) {
+    let array = gj::get(body, path);
+    if !array.is_array() {
+        return;
+    }
+    let edits = array
+        .array()
+        .iter()
+        .filter_map(|item| edit(item).map(|raw| (kimi_edit::span(item), raw)))
+        .collect();
+    drop(array);
+    kimi_edit::splice(body, edits);
 }
 
 pub(crate) fn request_has_native_x_search(body: &[u8]) -> bool {
@@ -312,36 +330,25 @@ pub(crate) fn sanitize_input_encrypted_content(body: Vec<u8>) -> Vec<u8> {
 
 /// `normalizeXAIInputReasoningItems`: null `content` and `encrypted_content` removed from
 /// reasoning input items, then adjacent summaries merged.
-pub(crate) fn normalize_input_reasoning_items(body: Vec<u8>) -> Vec<u8> {
-    let input = gj::get(&body, "input");
-    if !input.is_array() {
-        return body;
-    }
-    let reasoning: Vec<usize> = input
-        .array()
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| &*item.get("type").bytes() == b"reasoning")
-        .map(|(i, _)| i)
-        .collect();
-    let mut updated = body.clone();
-    for i in reasoning {
+pub(crate) fn normalize_input_reasoning_items(mut body: Vec<u8>) -> Vec<u8> {
+    edit_elements(&mut body, "input", |item| {
+        if &*item.get("type").bytes() != b"reasoning" {
+            return None;
+        }
+        let mut updated = item.raw().to_vec();
         for field in ["content", "encrypted_content"] {
-            let path = format!("input.{i}.{field}");
-            let value = gj::get(&updated, &path);
+            let value = gj::get(&updated, field);
             if value.exists() && value.kind == Kind::Null {
-                match gj::try_delete(&updated, &path) {
-                    Ok(next) => updated = next,
-                    Err(_) => return body,
-                }
+                updated = gj::try_delete(&updated, field).ok()?;
             }
         }
-    }
-    merge_adjacent_reasoning_summaries(updated)
+        (updated != item.raw()).then_some(updated)
+    });
+    merge_adjacent_reasoning_summaries(body)
 }
 
-/// `mergeAdjacentXAIInputReasoningSummaries`: a reasoning item carrying only a summary
-/// joins the previous reasoning item's summary.
+/// `mergeAdjacentXAIInputReasoningSummaries`: reasoning items carrying only a summary join
+/// the summary of the reasoning item before them.
 fn merge_adjacent_reasoning_summaries(body: Vec<u8>) -> Vec<u8> {
     let input = gj::get(&body, "input");
     if !input.is_array() {
@@ -349,16 +356,20 @@ fn merge_adjacent_reasoning_summaries(body: Vec<u8>) -> Vec<u8> {
     }
     let mut changed = false;
     let mut items: Vec<Vec<u8>> = Vec::new();
-    for item in input.array() {
-        if let Some(previous) = items.last()
-            && can_merge_summary(previous, &item)
-            && let Some(merged) = append_summary(previous, &item.get("summary").array())
-        {
-            *items.last_mut().expect("present") = merged;
-            changed = true;
-            continue;
+    let mut rest = input.array().into_iter().peekable();
+    while let Some(first) = rest.next() {
+        let mut added = Vec::new();
+        if &*first.get("type").bytes() == b"reasoning" && first.get("summary").is_array() {
+            while let Some(next) = rest.next_if(is_summary_only) {
+                added.extend(next.get("summary").array());
+            }
         }
-        items.push(item.raw().to_vec());
+        if added.is_empty() {
+            items.push(first.raw().to_vec());
+        } else {
+            items.push(append_summary(&first, &added));
+            changed = true;
+        }
     }
     if !changed {
         return body;
@@ -366,34 +377,24 @@ fn merge_adjacent_reasoning_summaries(body: Vec<u8>) -> Vec<u8> {
     gj::try_set_raw(&body, "input", marshal_raw(&items)).unwrap_or(body)
 }
 
-fn can_merge_summary(previous: &[u8], current: &Res<'_>) -> bool {
-    let previous = gj::parse(previous);
-    if &*previous.get("type").bytes() != b"reasoning" || &*current.get("type").bytes() != b"reasoning" {
-        return false;
-    }
-    if !previous.get("summary").is_array() || !current.get("summary").is_array() {
-        return false;
-    }
-    if current.get("summary").array().is_empty() {
-        return false;
-    }
-    current
-        .map()
-        .iter()
-        .all(|(name, _)| name.as_slice() == b"type" || name.as_slice() == b"summary")
+fn is_summary_only(item: &Res<'_>) -> bool {
+    let summary = item.get("summary");
+    &*item.get("type").bytes() == b"reasoning"
+        && summary.is_array()
+        && !summary.array().is_empty()
+        && item
+            .map()
+            .iter()
+            .all(|(name, _)| name.as_slice() == b"type" || name.as_slice() == b"summary")
 }
 
-fn append_summary(previous: &[u8], summary: &[Res<'_>]) -> Option<Vec<u8>> {
-    let existing = gj::get(previous, "summary");
-    if !existing.is_array() {
-        return None;
-    }
-    let next = existing.array().len();
-    let mut updated = previous.to_vec();
-    for (i, item) in summary.iter().enumerate() {
-        updated = gj::try_set_raw(&updated, &format!("summary.{}", next + i), item.raw()).ok()?;
-    }
-    Some(updated)
+/// `item` with `added` behind the entries of its summary, written once.
+fn append_summary(item: &Res<'_>, added: &[Res<'_>]) -> Vec<u8> {
+    let existing = item.get("summary").array();
+    let all: Vec<&[u8]> = existing.iter().chain(added).map(|entry| entry.raw()).collect();
+    let mut updated = item.raw().to_vec();
+    gj::set_raw(&mut updated, "summary", gj::join(&all));
+    updated
 }
 
 /// `xaiCollectOutputItemDone` and `xaiPatchCompletedOutput`: completed responses get
@@ -539,3 +540,7 @@ pub(crate) fn usage_line<'a>(event: &'a [u8], observed: &[&str]) -> std::borrow:
     }
     std::borrow::Cow::Owned(out)
 }
+
+#[cfg(test)]
+#[path = "xai_response_tests.rs"]
+mod tests;
