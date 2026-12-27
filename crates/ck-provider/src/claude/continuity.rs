@@ -113,7 +113,7 @@ impl<'a> Ctx<'a> {
             ),
             message: &message,
             entrypoint: &detection.entrypoint,
-            workload: detect::header(headers, "x-ck-claude-workload"),
+            workload: "",
             subagent: signals::subagent(headers, body),
             prev_req: &prev,
             prompt_id: &prompt,

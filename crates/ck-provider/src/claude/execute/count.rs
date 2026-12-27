@@ -12,8 +12,7 @@ impl ClaudeExecutor {
         streams: Streams<'_>,
         delegation: Delegation,
     ) -> Result<Counted<ClaudeIngress>, ExecError> {
-        let cfg = scoped(attempt);
-        let mut ctx = context(self, attempt, request, cfg, delegation);
+        let mut ctx = context(self, attempt, request, delegation);
         let facts = Facts::of(request.validated().view().document).map_err(encoding)?;
         if !delegation.count_upstream && (ctx.api_key.trim().is_empty() || !ctx.first_party) {
             return Err(crate::pipeline::local_count_refused());

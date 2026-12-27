@@ -122,3 +122,56 @@ X-Stainless-Runtime-Version: v26.3.0
 X-Stainless-Timeout: 600
 
 {"model":"claude-opus-5-5","system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.280.e52; cc_entrypoint=cli;"},{"type":"text","text":"You are Claude Code, Anthropic's official CLI for Claude.","cache_control":{"type":"ephemeral"}}],"stream":false,"tools":[{"name":"read_file","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":[{"type":"text","text":"<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# currentDate\nToday's date is 2026-10-02.\n\n      IMPORTANT: this context may or may not be relevant to your tasks. You should not respond to this context unless it is highly relevant to your task.\n</system-reminder>\n\n"},{"type":"text","text":"Port the cache fixes.","cache_control":{"type":"ephemeral"}}]},{"role":"system","content":[{"type":"text","text":"You are a coding agent.","cache_control":{"type":"ephemeral"}}]}],"fallbacks":[{"model":"claude-opus-4-8"}],"metadata":{"user_id":"{\"device_id\":\"<hex>\",\"account_uuid\":\"\",\"session_id\":\"<uuid>\"}"}}"##;
+
+#[test]
+fn reminder_uses_credential_then_configured_zone_across_midnight() {
+    let _pins = pin_today(None);
+    set_clock(Some("2026-10-13T20:00:00Z"));
+    let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
+    let cfg = Config::parse("upstream: {claude: {header-defaults: {timezone: Asia/Tokyo}}}").unwrap();
+    let req = client_request(BODY.into());
+    let mut credential = api_key_credential(&[]);
+    assert_eq!(req.ctx(&executor, &credential, &cfg).today, "2026-10-14");
+    let local = clock().unwrap().with_timezone(&chrono::Local).date_naive().to_string();
+    assert_eq!(req.ctx(&executor, &credential, &Config::default()).today, local);
+    credential.metadata.insert("timezone".into(), "America/New_York".into());
+    assert_eq!(req.ctx(&executor, &credential, &cfg).today, "2026-10-13");
+    credential.attributes.insert("timezone".into(), "Asia/Shanghai".into());
+    assert_eq!(req.ctx(&executor, &credential, &cfg).today, "2026-10-14");
+}
+
+#[tokio::test]
+async fn private_headers_cannot_set_billing_or_cache_labels() {
+    let executor = ClaudeExecutor::with_client(wreq::Client::new(), DEFAULT_BASE_URL);
+    let mut credential = api_key_credential(&[("cloak_mode", "always")]);
+    // Do not pin the wire fixture's session to the current date.
+    credential.id = "header-labels.json".into();
+    let cfg = Config::parse("").unwrap();
+    let mut req = client_request(BODY.into());
+    req.headers.insert("x-ck-claude-workload", "test".parse().unwrap());
+    let ctx = req.ctx(&executor, &credential, &cfg);
+    let prepared = ctx
+        .prepare_messages(&req.input(), &req.body, &req.body, false)
+        .await
+        .unwrap();
+    assert!(prepared.body.contains("x-anthropic-billing-header:"));
+    assert!(!prepared.body.contains("cc_workload"));
+    let fallback = ctx.fallback_billing(
+        &req.headers,
+        BODY,
+        &detect::Detection::default(),
+        &session::Continuity::default(),
+        None,
+    );
+    assert!(!fallback.contains("cc_workload"));
+    for label in ["compaction", "retry", "helper", "subagent"] {
+        req.headers.insert("x-cliproxy-request-type", label.parse().unwrap());
+        let telemetry = telemetry::collect(&ctx, &req.input(), &prepared).unwrap();
+        assert_eq!(telemetry.request_type, "main");
+    }
+    req.headers.insert("x-claude-code-agent-id", "agent".parse().unwrap());
+    req.headers.insert("x-stainless-retry-count", "1".parse().unwrap());
+    let telemetry = telemetry::collect(&ctx, &req.input(), &prepared).unwrap();
+    assert_eq!(telemetry.request_type, "retry");
+    assert_eq!(telemetry.base_request_type, "subagent");
+}

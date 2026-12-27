@@ -372,3 +372,17 @@ fn the_shared_test_configurations_import() {
         resources::import_yaml(text, &[]).unwrap();
     }
 }
+
+#[test]
+fn claude_timezone_rejects_unknown_names_without_echoing_them() {
+    let cfg = |name: &str| {
+        Config::parse(&format!(
+            "upstream: {{claude: {{header-defaults: {{timezone: '{name}'}}}}}}"
+        ))
+    };
+    for name in ["", "UTC", "Etc/UTC", "Asia/Tokyo"] {
+        cfg(name).unwrap();
+    }
+    let error = cfg("Invalid/Place").unwrap_err().to_string();
+    assert!(error.contains("timezone") && !error.contains("Invalid/Place"));
+}

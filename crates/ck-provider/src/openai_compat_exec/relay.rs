@@ -12,7 +12,7 @@ pub(super) struct Relay<'r> {
     /// The upstream model without its thinking suffix.
     pub(super) base_model: String,
     /// The client's protocol, named as payload rules and cache keys name it.
-    source: &'static str,
+    source: Format,
 }
 
 impl<'r> Relay<'r> {
@@ -21,7 +21,7 @@ impl<'r> Relay<'r> {
             attempt,
             request,
             base_model: parse_suffix(attempt.model).model_name.trim().to_owned(),
-            source: source(request.validated().view().document).map_err(encoding)?.as_str(),
+            source: source(request.validated().view().document).map_err(encoding)?,
         })
     }
 
@@ -114,12 +114,17 @@ impl<'r> Relay<'r> {
         let model = gj::get(body, "model").str().trim().to_owned();
         let client = &self.request.client;
         let key = if explicit.is_empty() {
-            (self.source == Format::Claude.as_str())
+            (self.source == Format::Claude)
                 .then(|| payload::claude_code_prompt_cache(&model, body, client.headers))
                 .flatten()
                 .or_else(|| {
                     let sessions = (client.execution_session, client.derived_session);
-                    session_cache_key(&self.attempt.credential.provider, &model, self.source, sessions)
+                    session_cache_key(
+                        &self.attempt.credential.provider,
+                        &model,
+                        self.source.as_str(),
+                        sessions,
+                    )
                 })
         } else {
             Some(explicit)
@@ -145,7 +150,7 @@ impl<'r> Relay<'r> {
                 model: &self.base_model,
                 requested_model: requested,
                 protocol: target.as_str(),
-                from_protocol: self.source,
+                from_protocol: self.source.as_str(),
                 root: "",
                 original: original.as_deref().unwrap_or_default(),
                 request_path: self.request.client.route,

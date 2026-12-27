@@ -19,7 +19,7 @@ use crate::codec::client_tools::ClientTools;
 use crate::codec::gemini::request::{Egress, GeminiCapability};
 use crate::codec::gemini::response::{Framing, Ingress};
 use crate::codec::{self, BodyMode, Capability, Operation, RequestEgress, RequestView, ResponseIngress};
-use crate::exec::{CaptureEvent, CaptureSink, ExecError, FailureScope, copy, encoding, streaming};
+use crate::exec::{CaptureEvent, CaptureSink, ExecError, FailureScope, copy, encoding, source, streaming};
 use crate::format::Format;
 use crate::gemini::{self as g, MAX_LINE};
 use crate::gemini_exec::Call;
@@ -85,7 +85,7 @@ impl Execute for AiStudioExecutor {
         let custom = crate::headers::custom_headers(&attempt.credential.attributes, client.headers, session.as_deref());
         let relayed = http_request(url, Bytes::from(body), custom);
         let capture = client.usage.capture().clone();
-        let anthropic = client_format(request)? == Format::Claude;
+        let anthropic = source(request.validated().view().document).map_err(encoding)? == Format::Claude;
         let tools = ClientTools::of(request.validated().view().document).map_err(encoding)?;
         client.usage.mark_sent();
         let mut upstream = if stream {
@@ -179,7 +179,7 @@ fn shape(
     upload: Vec<u8>,
     count: bool,
 ) -> Result<Vec<u8>, ExecError> {
-    let source = client_format(request)?;
+    let source = source(request.validated().view().document).map_err(encoding)?;
     let mut upload = upload;
     let original = request.client.original;
     // The Chat and Claude pairs named the model in the upload; Gemini and Responses did not.
@@ -222,26 +222,6 @@ fn shape(
         }
     }
     call.rules("", baseline.as_deref().unwrap_or_default(), body)
-}
-
-/// The client's protocol, as `Format` names it.
-fn client_format(request: &Request<'_>) -> Result<Format, ExecError> {
-    let doc = request.validated().view().document;
-    let protocol = doc
-        .required(doc.root(), "x_ck")
-        .and_then(|x| doc.required(x, "original_protocol"))
-        .map_err(encoding)?;
-    for (name, format) in [
-        ("chat", Format::OpenAI),
-        ("responses", Format::OpenAIResponse),
-        ("anthropic", Format::Claude),
-        ("gemini", Format::Gemini),
-    ] {
-        if doc.string_is(protocol, name).map_err(encoding)? {
-            return Ok(format);
-        }
-    }
-    Err(encoding(crate::codec::Error::Schema))
 }
 
 impl AiStudioExecutor {

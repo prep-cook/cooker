@@ -556,45 +556,20 @@ async fn login_claude(args: &Args, config: &Config, save: ck_provider::login_sto
             port => port,
         },
     };
-    let error = match ck_provider::claude_login::login(config, &options, Some(save)).await {
-        Ok(path) => return Ok(Ran::Login(path, "Claude")),
-        Err(error) => error,
-    };
-    let message = String::from_utf8_lossy(&error.body).into_owned();
-    // DoClaudeLogin: a busy callback port exits with ErrPortInUse's code 13.
-    if message.starts_with(ck_provider::claude_login::PORT_IN_USE) {
-        return Err(CallbackPortInUse(options.callback_port).into());
+    ck_provider::claude_login::login(config, &options, Some(save))
+        .await
+        .map(|path| Ran::Login(path, "Claude"))
+        .map_err(claude_login_error)
+}
+
+fn claude_login_error(error: ck_provider::claude_login::LoginError) -> anyhow::Error {
+    use ck_provider::claude_login::LoginError;
+    match error {
+        LoginError::Bind { port, error } if error.kind() == io::ErrorKind::AddrInUse => CallbackPortInUse(port).into(),
+        LoginError::Bind { port, error } => anyhow::anyhow!("Cannot bind OAuth callback port {port}: {error}"),
+        LoginError::Authentication(status) => anyhow::anyhow!("Claude authentication failed (status {status})"),
     }
-    anyhow::bail!("Claude authentication failed (status {})", error.status)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn claude_login_loads_the_proxy_without_reading_oauth() {
-        let proxy = "http://127.0.0.1:9";
-        let app = axum::Router::new()
-            .route(
-                "/admin/v0/config/resources/setting/requests",
-                axum::routing::get(move |uri: axum::http::Uri| async move {
-                    assert_eq!(uri.query(), Some("include_secrets=true"));
-                    axum::Json(serde_json::json!({"spec": {"proxy-url": proxy}}))
-                }),
-            )
-            .fallback(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let args = crate::cli::parse_args(["cooker", "--claude-login"]).unwrap();
-        let config = selected_command(&args)
-            .unwrap()
-            .online_config(&tui::Client::new(&base, "fake-management-key"))
-            .await
-            .unwrap();
-        assert_eq!(config.document["requests"]["proxy-url"].as_str(), Some(proxy));
-        server.abort();
-        let _ = server.await;
-    }
-}
+mod tests;
