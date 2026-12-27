@@ -7,6 +7,7 @@ use tokio::sync::{Notify, mpsc};
 
 use super::chat_rejection::configured_quota_runtime;
 use super::*;
+use crate::observability::usage_costs::Group;
 use crate::testing::Counts;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -226,7 +227,12 @@ impl Service {
         assert_eq!(self.rt.store.stats().failure, 0, "{label}");
         let records = self.rt.usage_queue().pop_oldest(10);
         assert_eq!(records.len(), 1, "{label}");
-        let record = serde_json::from_slice(&records[0]).unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&records[0]).unwrap();
+        let days = chrono::NaiveDate::MIN..=chrono::NaiveDate::MAX;
+        let costs = self.rt.costs.report(days, Group::ClientKey);
+        let counted: u64 = costs.values().map(|row| row.input_tokens + row.output_tokens).sum();
+        let reported = record["tokens"]["total_tokens"].as_u64();
+        assert_eq!(reported.unwrap_or(0), counted, "{label}: with or without a limit");
         let outcomes = OWNER_RESULTS.with_borrow(|probe| {
             let results = probe.as_ref().unwrap();
             results.iter().map(|(_, outcome)| outcome.clone()).collect()

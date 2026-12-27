@@ -11,6 +11,7 @@ use tokio::sync::Notify;
 use super::chat_rejection::{assert_seven_tokens_are_saved, configured_quota_runtime};
 use super::stream_upstream::{Reply, StreamUpstream};
 use super::{Runtime, head, response_text, two_entries};
+use crate::observability::usage_costs::Group;
 
 const WAIT: Duration = Duration::from_secs(10);
 const BODY: &str = r#"{"model":"up-model","stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
@@ -18,6 +19,9 @@ const BODY: &str = r#"{"model":"up-model","stream":true,"messages":[{"role":"use
 const FIRST: &str = "data: {\"id\":\"a\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4,\"total_tokens\":7}}\n\n";
 /// A whole answer without usage.
 const WHOLE: &str = "data: {\"id\":\"b\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"whole\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+
+/// A whole answer that reports 11 tokens.
+const COUNTED: &str = "data: {\"id\":\"b\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"whole\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":6,\"total_tokens\":11}}\n\ndata: [DONE]\n\n";
 
 /// `FIRST`, then the connection closes without the last chunk.
 fn cut() -> Reply {
@@ -96,4 +100,28 @@ async fn a_stream_that_failed_before_commitment_is_not_a_200() {
         assert_eq!((a.requests(), b.requests()), (1, usize::from(failover)));
         assert_seven_tokens_are_saved(&counts, writer).await;
     }
+}
+
+/// The failed attempt and the one that answers each count once, with their own provider.
+#[tokio::test]
+async fn a_request_that_is_tried_again_counts_each_attempt_that_reported_usage() {
+    let release = Arc::new(Notify::new());
+    let a = Arc::new(StreamUpstream::start([cut().pause_reply(release.clone())]).await);
+    let b = StreamUpstream::start([Reply::sse(COUNTED)]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let entries = two_entries(&a.url(), &b.url());
+    let (_counts, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a, up-b").await;
+    let response = ask(&rt, &a, release).await;
+    assert!(response.contains("whole"), "{response}");
+    let report = |group| {
+        let days = chrono::NaiveDate::MIN..=chrono::NaiveDate::MAX;
+        let rows = rt.costs.report(days, group).into_iter();
+        rows.map(|(value, row)| (value, (row.requests, row.input_tokens, row.output_tokens)))
+            .collect::<Vec<_>>()
+    };
+    let attempts: Vec<_> = report(Group::Provider).into_iter().map(|(_, row)| row).collect();
+    assert_eq!(attempts, [(1, 3, 4), (1, 5, 6)]);
+    assert_eq!(report(Group::Model), [("up-model".to_owned(), (2, 8, 10))]);
+    assert_eq!(report(Group::ClientKey), [("key-2".to_owned(), (2, 8, 10))]);
+    writer.shutdown().await.unwrap();
 }

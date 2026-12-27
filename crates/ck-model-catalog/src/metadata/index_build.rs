@@ -40,6 +40,7 @@ pub(crate) struct IndexData {
     canonical: Vec<[u32; 2]>,
     modelparams: Vec<[u32; 3]>,
     modelparams_providers: Vec<u32>,
+    prices: Vec<[u32; 6]>,
 }
 
 /// `SegmentIndex` while building: segments in insertion order, holding hit ids.
@@ -132,6 +133,36 @@ fn fields_from_models_dev(raw: &Map<String, Value>) -> Fields {
         }
     }
     fields.into_fields()
+}
+
+/// The `cost` of a models.dev record, in US dollars per million tokens, as rows of
+/// `prices::Prices`: nothing without a price of both input and output.
+fn price_rows(record: u32, raw: &Map<String, Value>) -> Vec<[u32; 6]> {
+    let row = |above: u32, cost: &Value| {
+        let nanos = |key: &str| Some((cost.get(key)?.as_f64()? * 1000.0).round() as u32);
+        let input = nanos("input")?;
+        let cached = |key| nanos(key).unwrap_or(input);
+        Some([
+            record,
+            above,
+            input,
+            cached("cache_read"),
+            cached("cache_write"),
+            nanos("output")?,
+        ])
+    };
+    let Some(cost) = raw.get("cost") else { return Vec::new() };
+    let Some(base) = row(0, cost) else { return Vec::new() };
+    let mut rows = vec![base];
+    match cost.get("tiers").and_then(Value::as_array) {
+        Some(tiers) => rows.extend(tiers.iter().filter_map(|tier| {
+            let size = tier.pointer("/tier/size")?.as_u64()?;
+            row(u32::try_from(size).ok()?, tier)
+        })),
+        None => rows.extend(cost.get("context_over_200k").and_then(|cost| row(200_000, cost))),
+    }
+    rows.sort_by_key(|row| row[1]);
+    rows
 }
 
 /// `fieldsFromModelparams` (the `params` walk of `indexModelparams`).
@@ -286,6 +317,7 @@ impl IndexData {
             canonical: &self.canonical,
             modelparams: &self.modelparams,
             modelparams_providers: &self.modelparams_providers,
+            prices: &self.prices,
         }
     }
 
@@ -347,6 +379,7 @@ impl IndexData {
         rows(&mut out, "CANONICAL", &self.canonical);
         rows(&mut out, "MODELPARAMS", &self.modelparams);
         list(&mut out, "MODELPARAMS_PROVIDERS", &self.modelparams_providers);
+        rows(&mut out, "PRICES", &self.prices);
         out
     }
 }
@@ -371,12 +404,14 @@ impl Build {
                 let canonical = first_string(raw.get("canonical_model_id"));
                 let fields = fields_from_models_dev(raw);
                 let record = self.data.record(key, canonical.as_deref(), &fields);
+                self.data.prices.extend(price_rows(record, raw));
                 set_entry(table(&mut self.models_dev, &provider), key, record, true);
                 self.models_dev_hit(&provider, record, canonical.as_deref(), key, key);
                 if let Some(alias) = first_string(raw.get("id")).filter(|a| a != key) {
                     // Alias hits always exist so a colliding physical key cannot hide the
                     // underlying record; only the literal lookup slot is guarded.
                     let alias_record = self.data.record(&alias, canonical.as_deref(), &fields);
+                    self.data.prices.extend(price_rows(alias_record, raw));
                     set_entry(table(&mut self.models_dev, &provider), &alias, alias_record, false);
                     self.models_dev_hit(&provider, alias_record, canonical.as_deref(), key, &alias);
                 }

@@ -17,6 +17,7 @@ fn artifact_rows(path: &Path) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
         "SELECT name,value FROM credential_meta ORDER BY name",
         "SELECT id,record FROM credential_cooldown ORDER BY id",
         "SELECT id,record FROM client_key_usage ORDER BY id",
+        "SELECT day,record FROM usage_day ORDER BY day",
     ]
     .into_iter()
     .map(|sql| {
@@ -59,7 +60,7 @@ fn assert_standalone_private(path: &Path) {
 }
 
 /// What is saved outside the configuration revisions.
-fn save_cooldown_and_count(store: &ConfigStore, db: &CredentialDb) {
+fn save_cooldown_and_counts(store: &ConfigStore, db: &CredentialDb) {
     Backend::save(
         db,
         vec![Record {
@@ -77,6 +78,8 @@ fn save_cooldown_and_count(store: &ConfigStore, db: &CredentialDb) {
         since: None,
     };
     ck_quota::Store::save(store, &[("key-1".to_owned(), used)].into()).unwrap();
+    let day = [("2026-01-02".to_owned(), Arc::from("{}"))].into();
+    store.save_usage_days(day, "2026-01-01").unwrap();
 }
 
 #[test]
@@ -121,7 +124,7 @@ fn complete_state_exports_without_any_previous_database_or_credential_cache() {
     db.save(&local, raw).unwrap();
     db.save(&external, b"{ \"type\": \"private\", \"external\": true }\n")
         .unwrap();
-    save_cooldown_and_count(&store, &db);
+    save_cooldown_and_counts(&store, &db);
     crate::testing::database_execute(
         &store,
         "INSERT INTO credential_meta(name,value) VALUES ('opaque-fixture-metadata','  exact metadata  ');",

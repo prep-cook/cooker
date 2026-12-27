@@ -202,6 +202,8 @@ mod departed_upstreams;
 mod early_failure;
 #[path = "flow_tests/error_events.rs"]
 mod error_events;
+#[path = "flow_tests/image_prices.rs"]
+mod image_prices;
 #[path = "flow_tests/key_policy.rs"]
 mod key_policy;
 #[path = "flow_tests/native_terminal.rs"]

@@ -4,7 +4,7 @@ For someone who changes the server: who owns each piece of state, where it lives
 
 ## Where state lives
 
-- **Database** (`--db`): the only durable authority. It holds the configuration and its revisions, credential documents, cooldowns, client key counts and passkeys.
+- **Database** (`--db`): the only durable authority. It holds the configuration and its revisions, credential documents, cooldowns, client key counts, usage per day and passkeys.
 - **Memory**: everything a request reads. Disk is opened only to save.
 - **Files**: caches and lock files built from the database, the stream pool, logs and request observations.
 
@@ -14,7 +14,7 @@ For someone who changes the server: who owns each piece of state, where it lives
 
 - One process owns a database. It holds a file lock in `.cooker-owners/` beside the database (`config_db/disk.rs`).
 - Readers clone an `Arc<State>` from an `RwLock`. A `State` never changes.
-- Writers take one mutex, the **owner gate** (`ConfigStore::writer`). Configuration commits, credential writes, cooldowns, key counts and passkeys all pass through it.
+- Writers take one mutex, the **owner gate** (`ConfigStore::writer`). Configuration commits, credential writes, cooldowns, key counts, usage per day and passkeys all pass through it.
 - A save writes a new image to the private checkpoint `<db-parent>/.cooker-work/<hash>/live.db`, then to `--db`. Each file is built beside its target, synced and renamed over it (`config_store/published.rs`).
 - Then the new `State` replaces the old one in memory and subscribers are told (`config_store/state.rs`, `notifications.rs`). A subscriber cannot submit a command from its callback.
 - A save that replaced the checkpoint and then failed is kept as pending. The next writer finishes it first; until it succeeds, ordinary writes fail.
@@ -66,6 +66,18 @@ Modules: `ck-quota/src/lib.rs`, `ck-server/src/store/config_store/key_usage.rs`.
 A crash loses what was counted since the last save. A normal stop saves it.
 
 `GET /v1/key/usage` reads the counts and changes none. Its refused lookups are counted by address in memory, behind a mutex of their own and for at most 4096 addresses (`ck-server/src/net/key_usage.rs`).
+
+## Usage and costs per day
+
+Modules: `ck-server/src/observability/usage_costs.rs`, `ck-server/src/store/config_store/usage_days.rs`.
+
+- `Costs` keeps the counts of the last 90 days in memory behind two mutexes: `counted` for what was counted since a save or a report last moved it, `kept` for the days themselves. `kept` is taken first.
+- The end of an attempt takes only `counted`. It waits at most for the counts of other attempts and for the move, which swaps one map. Reports are added up, and days copied for a save, under `kept`.
+- The first count after a save starts one task, which saves the changed days a minute later, one save at a time, through the owner gate. Neither mutex is held while the database is written.
+- Older days are dropped when they are loaded and whenever the days are read, and deleted from the database by the next save.
+- A failed save is tried again a minute later. It does not affect requests.
+
+A crash loses what was counted since the last save. A normal stop saves it.
 
 ## Dashboard sessions and passkeys
 
@@ -119,7 +131,7 @@ Modules: `cooker/src/lib.rs` (order), `ck-server/src/runtime/state.rs`, `net/lis
 1. On the signal, a 30 second limit starts, management and credential preparation stop taking new work, and background jobs are told to stop.
 2. The listener stops accepting and lets exchanges in progress finish. At the limit they are cut and their reported usage is charged.
 3. Management work is joined. Work still running shortly after the limit is left behind.
-4. The runtime waits for finalizers, observations and refresh tasks, then for the last cooldown save, then closes the stream pool.
+4. The runtime waits for finalizers, observations and refresh tasks, saves the usage per day, waits for the last cooldown save, then closes the stream pool.
 5. The quota writer saves the counts last (`cooker/src/main.rs`).
 
 When the store is dropped it removes the checkpoint directory, unless a publication is unresolved, and releases the owner lock.

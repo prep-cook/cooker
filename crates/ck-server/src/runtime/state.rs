@@ -30,6 +30,7 @@ use super::proactive_refresh::ProactiveRefresh;
 use crate::inference::model_router::BenchmarkUpdater;
 use crate::inference::responses_state::Responses;
 use crate::observability::usage::UsageQueue;
+use crate::observability::usage_costs::Costs;
 use crate::store::credential_store::CredentialDb;
 
 /// An OAuth provider redirect received on the main listener.
@@ -90,6 +91,8 @@ pub struct Runtime {
     pub(super) proactive_refresh: ProactiveRefresh,
     oauth_sink: RwLock<Option<OAuthCallbackSink>>,
     usage_queue: Arc<UsageQueue>,
+    /// What the requests used and what it costs at list prices.
+    pub(crate) costs: Arc<Costs>,
     /// The upstream credentials, their persistence and the installed provider rules.
     pub(crate) store: Arc<CredentialStore>,
     /// The registry derived from the current config and credential generation.
@@ -137,6 +140,7 @@ impl Runtime {
         let store = CredentialStore::new(credentials, db.clone(), control.clone(), rules);
         warn_problems(&config, None, &store.snapshot());
         apply_signature_cache_config(&config);
+        let costs = Costs::load(db.config_store())?;
         store.set_cooldown_backend(db);
         store.set_save_cooldowns(config.routing().save_cooldown_status);
         // Failed attempts publish Go's error events on the RESP `errors` channel.
@@ -163,6 +167,7 @@ impl Runtime {
             proactive_refresh: ProactiveRefresh::default(),
             oauth_sink: RwLock::default(),
             usage_queue,
+            costs,
             store,
             registry: Mutex::default(),
             tasks: TaskTracker::new(),
@@ -293,8 +298,9 @@ impl Runtime {
     }
 
     /// Shutdown after the listener stopped: no new finalizer starts, every running one
-    /// settles and releases its guards, the credential store settles its persistence, then the
-    /// stream store shuts down. The quota writer drains after this (the assembly layer's `Assembly::shutdown`).
+    /// settles and releases its guards, what the requests cost is saved, the credential store
+    /// settles its persistence, then the stream store shuts down. The quota writer drains after
+    /// this (the assembly layer's `Assembly::shutdown`).
     pub async fn finish_shutdown(self: Arc<Self>) -> anyhow::Result<()> {
         self.begin_shutdown();
         self.model_updater.settled().await;
@@ -306,6 +312,7 @@ impl Runtime {
         }
         self.codex_refreshes.tasks.close();
         self.codex_refreshes.tasks.wait().await;
+        let saved = self.costs.finish().await;
         let settled = self.store.finish_shutdown().await;
         let streams = match Arc::try_unwrap(self) {
             Ok(runtime) => match Arc::try_unwrap(runtime.streams) {
@@ -317,6 +324,7 @@ impl Runtime {
             Err(_) => Ok(()),
         };
         settled?;
+        saved?;
         streams.map_err(|error| anyhow::anyhow!("stream storage shutdown failed: {error}"))
     }
 }

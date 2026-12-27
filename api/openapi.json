@@ -3,7 +3,7 @@
   "info": {
     "title": "Cooker management API",
     "description": "The `/admin/v0` operations. EXPERIMENTAL.",
-    "version": "0.12"
+    "version": "0.13"
   },
   "paths": {
     "/admin": {
@@ -4369,6 +4369,89 @@
         }
       }
     },
+    "/admin/v0/usage/costs": {
+      "get": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "Usage and list prices",
+        "description": "The tokens of the requests per day, client key, provider or model, and what the same tokens\ncost at the maker's own API. The amount is a list price, not a bill. Answered from memory.",
+        "operationId": "getUsageCosts",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "First day, `YYYY-MM-DD` in the server's local time; 29 days before `to` when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Last day, at most 89 days after `from`; today when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "What a row stands for: `day`, `client_key`, `provider` or `model`; `day` when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sums.",
+            "headers": {
+              "Ck-API-Version": {
+                "$ref": "#/components/headers/ApiVersion"
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageCosts"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "401": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "403": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "413": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "503": {
+            "$ref": "#/components/responses/Errors"
+          }
+        }
+      }
+    },
     "/admin/v0/usage/queue/drain": {
       "post": {
         "tags": [
@@ -4645,7 +4728,7 @@
         "type": "string",
         "description": "The version of `/admin/v0`: `0.N`.",
         "enum": [
-          "0.12"
+          "0.13"
         ]
       },
       "BatchResult": {
@@ -7269,6 +7352,126 @@
             "description": "The ten minutes in the server's local time, such as `10:20-10:30`."
           }
         }
+      },
+      "UsageCost": {
+        "type": "object",
+        "description": "Tokens, and what they cost at the list price of the maker's own API.",
+        "required": [
+          "requests",
+          "input_tokens",
+          "cached_input_tokens",
+          "cache_write_tokens",
+          "output_tokens",
+          "cost_usd",
+          "unpriced_tokens"
+        ],
+        "properties": {
+          "cache_write_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Input tokens written to a cache.",
+            "minimum": 0
+          },
+          "cached_input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Input tokens read from a cache.",
+            "minimum": 0
+          },
+          "cost_usd": {
+            "type": "string",
+            "description": "US dollars as a decimal number with nine places. Not a bill: an account may pay less or\nnothing."
+          },
+          "input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Input tokens, those read from and written to a cache included.",
+            "minimum": 0
+          },
+          "output_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Output tokens, reasoning and what the upstream counts only in its total included.",
+            "minimum": 0
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Attempts whose upstream reported usage. A request that was tried again can count more\nthan once.",
+            "minimum": 0
+          },
+          "unpriced_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Input and output tokens of models without a known price, which `cost_usd` leaves out.",
+            "minimum": 0
+          }
+        }
+      },
+      "UsageCostRow": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/UsageCost",
+            "description": "Its sums."
+          },
+          {
+            "type": "object",
+            "required": [
+              "value"
+            ],
+            "properties": {
+              "value": {
+                "type": "string",
+                "description": "The day, the id of the `client-key` resource (empty for requests without a key), the\nprovider, or the model that clients asked for (`other` past 500 models in a day)."
+              }
+            }
+          }
+        ],
+        "description": "The usage of one group."
+      },
+      "UsageCosts": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/UsageCost",
+            "description": "The sums of all rows."
+          },
+          {
+            "type": "object",
+            "required": [
+              "from",
+              "to",
+              "group",
+              "prices_as_of",
+              "rows"
+            ],
+            "properties": {
+              "from": {
+                "type": "string",
+                "description": "First day."
+              },
+              "group": {
+                "type": "string",
+                "description": "What a row stands for."
+              },
+              "prices_as_of": {
+                "type": "string",
+                "description": "Date of the list prices. They come with the server and apply to a request when it ends."
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/UsageCostRow"
+                },
+                "description": "One entry per value with usage, in the order of the values."
+              },
+              "to": {
+                "type": "string",
+                "description": "Last day."
+              }
+            }
+          }
+        ],
+        "description": "What the requests of some days used."
       }
     },
     "responses": {

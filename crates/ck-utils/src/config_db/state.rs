@@ -35,6 +35,8 @@ pub struct State {
     pub cooldowns: BTreeMap<String, String>,
     /// What each client key with a limit has used, by its id.
     pub key_usage: BTreeMap<String, String>,
+    /// What all requests of a day used and would have cost, by its date (`YYYY-MM-DD`).
+    pub usage_days: BTreeMap<String, Arc<str>>,
     pub passkeys: BTreeMap<String, Passkey>,
 }
 
@@ -98,6 +100,10 @@ impl State {
         let key_usage = query
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
+        let mut query = conn.prepare("SELECT day, record FROM usage_day ORDER BY day")?;
+        let usage_days = query
+            .query_map([], |r| Ok((r.get(0)?, Arc::from(r.get::<_, String>(1)?))))?
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             resources,
             revisions,
@@ -106,6 +112,7 @@ impl State {
             metadata,
             cooldowns,
             key_usage,
+            usage_days,
             passkeys: passkeys::read(conn)?,
         })
     }
@@ -229,6 +236,12 @@ impl State {
             let mut insert = tx.prepare("INSERT INTO client_key_usage(id,record) VALUES (?1,?2)")?;
             for (id, record) in &self.key_usage {
                 insert.execute(params![id, record])?;
+            }
+        }
+        {
+            let mut insert = tx.prepare("INSERT INTO usage_day(day,record) VALUES (?1,?2)")?;
+            for (day, record) in &self.usage_days {
+                insert.execute(params![day, &**record])?;
             }
         }
         passkeys::write(&tx, &self.passkeys)?;

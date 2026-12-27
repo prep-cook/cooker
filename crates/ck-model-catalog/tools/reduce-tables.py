@@ -8,10 +8,11 @@ Input: the SourceTables JSON written by AI-gateway's
 Output: `data/source-tables.json.gz`. The `bundled_index_is_generated_from_the_bundled_tables`
 test turns it into the static index `data/source-index.rs` (`CK_REGENERATE_SOURCE_INDEX=1`).
 
-The reduction keeps every member that `indexModelsDev`, `indexCanonicalModels` and
-`indexModelparams` read (pi extension `src/model-metadata.ts:598-824@efd65ed`), in the original
-key order, which fixes index order. It drops everything else, so the index built from the reduced
-tables equals the one built from the full tables.
+The reduction keeps the prices (`cost`) and every member that `indexModelsDev`,
+`indexCanonicalModels` and `indexModelparams` read (pi extension
+`src/model-metadata.ts:598-824@efd65ed`), in the original key order, which fixes index order.
+It drops everything else, so the index built from the reduced tables equals the one built from
+the full tables.
 
 Usage: reduce-tables.py <source-tables.json> <output.json.gz>
 """
@@ -20,9 +21,11 @@ import gzip
 import json
 import sys
 
-MODEL_KEYS = ("id", "name", "canonical_model_id", "limit", "modalities", "reasoning_options")
+MODEL_KEYS = ("id", "name", "canonical_model_id", "limit", "modalities", "reasoning_options", "cost")
 LIMIT_KEYS = ("context", "input", "output")
 MODALITY_KEYS = ("input", "output")
+# US dollars per million tokens.
+COST_KEYS = ("input", "output", "cache_read", "cache_write")
 PARAM_PATHS = {
     "max_completion_tokens",
     "max_tokens",
@@ -39,12 +42,28 @@ def pick(obj, keys):
     return {k: obj[k] for k in keys if k in obj}
 
 
+def reduce_cost(cost):
+    out = pick(cost, COST_KEYS)
+    # The prices above a context size: a list with a size each, or the older single one.
+    if isinstance(cost.get("tiers"), list):
+        out["tiers"] = [
+            {**pick(t, COST_KEYS), "tier": pick(t["tier"], ("size",))}
+            for t in cost["tiers"]
+            if isinstance(t, dict) and isinstance(t.get("tier"), dict) and t["tier"].get("type", "context") == "context"
+        ]
+    elif isinstance(cost.get("context_over_200k"), dict):
+        out["context_over_200k"] = pick(cost["context_over_200k"], COST_KEYS)
+    return out
+
+
 def reduce_model(raw):
     if not isinstance(raw, dict):
         return raw
     out = pick(raw, MODEL_KEYS)
     if isinstance(out.get("limit"), dict):
         out["limit"] = pick(out["limit"], LIMIT_KEYS)
+    if isinstance(out.get("cost"), dict):
+        out["cost"] = reduce_cost(out["cost"])
     if isinstance(out.get("modalities"), dict):
         out["modalities"] = pick(out["modalities"], MODALITY_KEYS)
     if isinstance(out.get("reasoning_options"), list):

@@ -156,9 +156,20 @@ curl -H "Authorization: Bearer $CK_MANAGEMENT_KEY" 'http://127.0.0.1:8317/admin/
 
 ## Usage
 
-These routes report what upstream API keys served and hand out usage records. They take the key or a dashboard session.
+These routes report what client keys and upstream API keys used and what it costs at list prices, and hand out usage records. They take the key or a dashboard session.
 
 `GET /admin/v0/usage/client-keys` shows where each client key stands, from memory. It takes `limit` and `marker` as below. The answer has `client_keys`, each with the `id` of its `client-key` resource (not the key itself), `used` and `limit` in tokens (both null for a key without a [limit](CONFIGURATION.md#limits-of-a-client-key), which is not counted), `resets_at` (null for never) and `state`: `ready`, `limit_reached`, `expired` or `disabled`; and `links`. It refuses `400 invalid_query`.
+
+`GET /admin/v0/usage/costs?from=YYYY-MM-DD&to=YYYY-MM-DD&group=day|client_key|provider|model` adds up the tokens of the requests and what the same tokens cost at the list price of the model maker's own API. The amount is not a bill: a subscription, a discount or another seller costs something else.
+
+- `from` and `to` are days in the server's local time, both included, at most 90 days. Without `to` the last day is today, without `from` the first is 29 days before the last. `group` is `day` when absent.
+- The answer has `from`, `to`, `group`, `prices_as_of` (the date of the price list built into the server), the sums of all rows, and `rows`, each with its `value` and the same sums. The rows are not paged.
+- The sums are `requests`, `input_tokens` (cached parts included), `cached_input_tokens`, `cache_write_tokens`, `output_tokens` (reasoning included, and tokens that the upstream counts only in its total), `cost_usd` (a decimal string) and `unpriced_tokens`: the tokens of models without a known price, which `cost_usd` leaves out.
+- Every attempt that reports usage counts as one request when it ends, with or without a limit on its key, so a request that was tried again can count more than once. With `group=client_key`, `value` is empty for requests without a client key. The model is the one the client asked for; past 500 models in a day, further ones are counted as `other`.
+- An attempt is priced when it ends, by the model sent upstream: an image that a Codex account draws with the image tool costs the tokens of the main model and of the tool's, each at its own price. Uncached input, cache reads, cache writes and output have their own prices, and a long input the dearer ones that some models have. The price list has one price for cache writes and none for priority or batch service.
+- `observability.usage.usage-statistics-enabled` does not affect these counts. They are kept for 90 days and saved within about a minute; a crash loses what was counted since the last save.
+
+It refuses `400 invalid_query`.
 
 `GET /admin/v0/usage/upstream-keys` counts the requests of each upstream API key since the server started. It takes `limit` (at least 1) and `marker`. The answer has `upstream_keys`, each with `provider`, `auth_index` (not the key itself), `success`, `failed` and `recent_requests` (twenty spans of ten minutes, oldest first), and `links`. `cooldowns` lists why the server does not choose the key now and until when, in the form of a credential's `cooldowns`; it is empty when nothing holds the key back. It refuses `400 invalid_query`.
 

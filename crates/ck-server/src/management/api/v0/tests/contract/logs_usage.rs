@@ -5,11 +5,13 @@ use std::time::{Duration, SystemTime};
 
 use super::*;
 use crate::observability::capture::dispatcher::Dispatcher;
+use crate::observability::usage_costs::Counts;
 
 const LOGS: &str = "/admin/v0/logs";
 const ERRORS: &str = "/admin/v0/logs/errors";
 const KEYS: &str = "/admin/v0/usage/upstream-keys";
 const CLIENT_KEYS: &str = "/admin/v0/usage/client-keys";
+const COSTS: &str = "/admin/v0/usage/costs?group=model";
 const DRAIN: &str = "/admin/v0/usage/queue/drain";
 /// The key of `acme` in [`CONFIG`], by its `auth_index`.
 const RESET: &str = "/admin/v0/usage/upstream-keys/acme/afaf0abdc85ec85c/cooldown/reset";
@@ -117,6 +119,41 @@ fn client_keys() -> BoxFuture<'static, Served> {
     async move { served_with(LIMITED, options, charge) }.boxed()
 }
 
+/// The days of [`costs`], recent ones as older than ninety days are not shown.
+fn cost_days() -> [chrono::NaiveDate; 2] {
+    let today = chrono::Local::now().date_naive();
+    [2, 1].map(|days| today - chrono::Days::new(days))
+}
+
+/// Two days of counts: 3 requests of 2 client keys, and one without a key whose model has no price.
+fn costs() -> BoxFuture<'static, Served> {
+    let count = |rt: &crate::Runtime| {
+        let [first, second] = cost_days();
+        for (day, model, key, provider, cost_nano_usd) in [
+            (first, "claude-sonnet", "key-1", "claude", 1_500_000_000),
+            (first, "gpt", "key-2", "codex", 20),
+            (second, "gpt", "key-1", "codex", 3),
+            (second, "local", "", "acme", 0),
+        ] {
+            let counts = Counts {
+                requests: 1,
+                input_tokens: 100,
+                cached_input_tokens: 40,
+                cache_write_tokens: 10,
+                output_tokens: 7,
+                cost_nano_usd,
+                unpriced_tokens: if cost_nano_usd == 0 { 107 } else { 0 },
+            };
+            rt.costs.count(day, model, key, provider, &counts);
+        }
+    };
+    let options = Options {
+        management_password: Some(KEY.to_owned()),
+        ..Options::default()
+    };
+    async move { served_with("config-version: 8\n", options, count) }.boxed()
+}
+
 fn kept() -> BoxFuture<'static, Served> {
     async { server(CONFIG, Logs::Kept).0 }.boxed()
 }
@@ -201,6 +238,8 @@ pub(super) const LOGS_USAGE: &[Case] = &[
         "/admin/v0/usage/client-keys?state=ready",
         client_keys,
     ),
+    case("getUsageCosts", 200, COSTS, costs),
+    case("getUsageCosts", 400, "/admin/v0/usage/costs?group=week", costs),
     case("getUpstreamKeyUsage", 200, KEYS, one_key),
     case(
         "getUpstreamKeyUsage",
@@ -295,6 +334,63 @@ async fn each_client_key_shows_its_count_and_state() {
     let last = json_of(&server, Method::GET, &format!("/admin/v0/usage/{next}"), 200).await;
     assert_eq!(names(&last, "client_keys", "id"), ["key-5"]);
     assert_eq!(last["links"], json!([]));
+}
+
+#[tokio::test]
+async fn costs_are_added_up_by_the_group_asked_for() {
+    let server = costs().await;
+    let [first, second] = cost_days().map(|day| day.to_string());
+    for (group, values) in [
+        ("day", json!([[first, 2, "1.500000020"], [second, 2, "0.000000003"]])),
+        (
+            "client_key",
+            json!([
+                ["", 1, "0.000000000"],
+                ["key-1", 2, "1.500000003"],
+                ["key-2", 1, "0.000000020"]
+            ]),
+        ),
+        (
+            "provider",
+            json!([
+                ["acme", 1, "0.000000000"],
+                ["claude", 1, "1.500000000"],
+                ["codex", 2, "0.000000023"]
+            ]),
+        ),
+        (
+            "model",
+            json!([
+                ["claude-sonnet", 1, "1.500000000"],
+                ["gpt", 2, "0.000000023"],
+                ["local", 1, "0.000000000"]
+            ]),
+        ),
+    ] {
+        let answer = json_of(
+            &server,
+            Method::GET,
+            &format!("/admin/v0/usage/costs?group={group}"),
+            200,
+        )
+        .await;
+        let rows: Vec<_> = items(&answer["rows"])
+            .map(|(_, row)| json!([row["value"], row["requests"], row["cost_usd"]]))
+            .collect();
+        assert_eq!(json!(rows), values, "{group}");
+        assert_eq!(answer["group"], group);
+        assert_eq!(answer["requests"], 4, "{group}");
+        assert_eq!(answer["input_tokens"], 400, "{group}");
+        assert_eq!(answer["cost_usd"], "1.500000023", "{group}");
+        assert_eq!(answer["unpriced_tokens"], 107, "{group}");
+    }
+    let empty = json_of(&server, Method::GET, "/admin/v0/usage/costs?to=2025-12-31", 200).await;
+    assert_eq!((&empty["from"], &empty["rows"]), (&json!("2025-12-02"), &json!([])));
+    for query in ["from=2026-01-02&to=2026-01-01", "from=1&to=2026-01-01", "limit=1"] {
+        let path = format!("/admin/v0/usage/costs?{query}");
+        let refused = json_of(&server, Method::GET, &path, 400).await;
+        assert_eq!(refused["errors"][0]["code"], "invalid_query", "{query}");
+    }
 }
 
 #[tokio::test]

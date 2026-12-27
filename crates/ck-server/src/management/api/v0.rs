@@ -35,10 +35,11 @@ mod quota;
 mod quota_probes;
 mod session;
 mod usage;
+mod usage_costs;
 
 /// N of `Ck-API-Version: 0.N`, which is also the document's `info.version`. Every change to
 /// `api/openapi.json` raises it; tools/changelog.py checks that.
-pub const API_VERSION: &str = "0.12";
+pub const API_VERSION: &str = "0.13";
 /// The header that names [`API_VERSION`], in answers and in requests.
 pub const API_VERSION_HEADER: &str = "ck-api-version";
 
@@ -242,6 +243,7 @@ fn operations(
         .routes(routes!(usage::upstream_key_usage).map(&guard))
         .routes(routes!(usage::reset_upstream_key_cooldown).map(&guard))
         .routes(routes!(usage::drain_usage_queue).map(&guard))
+        .routes(routes!(usage_costs::usage_costs).map(&guard))
         .routes(routes!(quota::fetch_credential_quota).map(&guard))
         .routes(routes!(quota_probes::create_probe).map(&guard))
         .merge(config::operations(&guard))

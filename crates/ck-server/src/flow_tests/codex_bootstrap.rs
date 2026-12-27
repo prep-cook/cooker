@@ -40,7 +40,7 @@ fn entries(a: &str, b: &str, buffering: bool) -> String {
     )
 }
 
-async fn ask(rt: &Arc<Runtime>, (path, body): (&str, &str)) -> String {
+pub(super) async fn ask(rt: &Arc<Runtime>, (path, body): (&str, &str)) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
         .await

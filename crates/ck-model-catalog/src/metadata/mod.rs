@@ -23,6 +23,7 @@ mod fallback;
 mod index;
 #[cfg(test)]
 mod index_build;
+pub mod prices;
 #[cfg(test)]
 mod tables;
 

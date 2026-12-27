@@ -70,6 +70,11 @@ impl CredentialDb {
         Ok(db)
     }
 
+    /// The database the documents are in.
+    pub(crate) fn config_store(&self) -> Arc<ConfigStore> {
+        self.store.clone()
+    }
+
     pub fn auth_dir(&self) -> PathBuf {
         self.dir.clone()
     }

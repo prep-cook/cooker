@@ -11,6 +11,7 @@ use crate::usage_snapshot::CanonicalUsage;
 struct Shared {
     sent: AtomicBool,
     reported: Mutex<Option<CanonicalUsage>>,
+    model: Mutex<Option<String>>,
 }
 
 /// A handle executors report usage through; cloning shares the observer.
@@ -188,6 +189,17 @@ impl UsageSink {
     /// The usage the upstream itself last reported, if the attempt's executor notes it.
     pub fn reported(&self) -> Option<CanonicalUsage> {
         self.2.reported.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Notes that the request names `model`, for an executor that can send another model than
+    /// the attempt's. Another name of the same model is not noted: the prices do not know it.
+    pub(crate) fn note_model(&self, model: &str) {
+        *self.2.model.lock().unwrap_or_else(PoisonError::into_inner) = Some(model.to_owned());
+    }
+
+    /// The model the request named upstream, if the attempt's executor notes it.
+    pub fn noted_model(&self) -> Option<String> {
+        self.2.model.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub fn first_byte(&self) {
