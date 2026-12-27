@@ -102,6 +102,18 @@ The answer to the options is due within 5 minutes, is at most 32 KiB, and counts
 | `POST /admin/v0/credentials/{id}/refresh` | Refresh the credential's tokens now. | Nothing: the refresh takes the stored document |
 | `POST /admin/v0/credentials/{id}/cooldown/reset` | End the credential's cooldowns. | Nothing: no document changes |
 
+The body of a `PATCH` is a JSON object of document fields; a name with dots, such as `meta.inner`, reaches into an object. Values are stored as written, `null` included: this is not the merge patch of configuration resources, so `{"note": null}` leaves `"note": null` in the document. Numbers that an edit does not change keep their text. These fields differ:
+
+| Field | What it takes |
+|---|---|
+| `disabled` | A boolean, or a string such as `"true"`, switches the credential. Any other value changes nothing. |
+| `weight` | An integer; `null` removes it. No dotted names. |
+| `request_retry` | An integer; `null` or a negative number removes it. No dotted names. |
+| `headers` | An object of strings is merged into the stored headers, an empty value removing one. Anything else, `null` included, replaces them. |
+| `excluded_models` | An array of strings, or `null`. No dotted names. |
+| `use_siwc` | A boolean, a string such as `"true"`, or `null`. No dotted names. |
+| Fields a Codex sign-in owns | A signed-in Codex credential keeps its stored tokens, `account_id`, `last_refresh`, `email`, `expired`, `plan_type` and `siwc`; sign in again to change them. |
+
 ## Credential sources
 
 These routes read and write the original credential documents, for a client that merges a document itself. They take the key or a dashboard session.
@@ -128,7 +140,7 @@ These routes read the server's log files and request records. They take the key 
 
 | Route | Purpose and request | Answer | Refusals to handle |
 |---|---|---|---|
-| `GET /admin/v0/logs` | Read `main.log` and its rotations. `limit` (at least 1), `marker` from the `next` link, `after` (Unix seconds; ignored with `marker`). | `lines` (oldest first), `links`, `line_count`, `latest_timestamp`, `marker_reset` | `400 logging_disabled`, `400 invalid_query`, `500 log_failed` |
+| `GET /admin/v0/logs` | Read `main.log` and its rotations. `limit` (at least 1), `marker` from the `next` link, `after` (Unix seconds, 0 or more; ignored with `marker`). | `lines` (oldest first), `links`, `line_count`, `latest_timestamp`, `marker_reset` | `400 logging_disabled`, `400 invalid_query`, `500 log_failed` |
 | `DELETE /admin/v0/logs` | Empty `main.log` and remove its rotations. | `success`, `message`, `removed` | `400 logging_disabled`, `404 not_found` (no log directory), `500 log_failed` |
 | `GET /admin/v0/logs/errors` | List the `error-*.log` files, newest first, whatever `request-log` is set to. `limit`, `marker`. | `files` (`name`, `size`, `modified`), `links` | `400 invalid_query`, `500 log_failed` |
 | `GET /admin/v0/logs/errors/{name}` | Download one of those files. | The file, as an attachment. | `400 invalid_path`, `404 not_found`, `500 log_failed` |

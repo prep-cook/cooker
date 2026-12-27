@@ -77,7 +77,7 @@ pub fn save_login(
         {
             disabled = flag;
         }
-        normalize_metadata(&mut metadata);
+        crate::credentials::normalize_document(&mut metadata);
         if let Some(weight) = metadata.get("weight") {
             let json: Value = serde_json::from_slice(&weight.marshal()).unwrap_or(Value::Null);
             crate::credentials::parse_weight(&json)

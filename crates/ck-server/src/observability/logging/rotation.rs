@@ -103,12 +103,20 @@ impl RotatingFile {
     }
 }
 
-pub(super) fn is_process_rotation(name: &str, base: &str) -> bool {
+const ROTATION_TIME: &str = "%Y-%m-%dT%H-%M-%S%.3f";
+
+/// When the writer rotated `name` out of `base`: the UTC time that [`backup_name`] put in
+/// the name. `None` for any other file.
+pub(crate) fn rotated_at(name: &str, base: &str) -> Option<chrono::NaiveDateTime> {
     let (stem, ext) = base.rfind('.').map_or((base, ""), |i| (&base[..i], &base[i..]));
-    name.strip_prefix(stem)
-        .and_then(|v| v.strip_prefix('-'))
-        .and_then(|v| v.strip_suffix(ext))
-        .is_some_and(|timestamp| chrono::NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%dT%H-%M-%S%.3f").is_ok())
+    let timestamp = name.strip_prefix(stem)?.strip_prefix('-')?.strip_suffix(ext)?;
+    let at = chrono::NaiveDateTime::parse_from_str(timestamp, ROTATION_TIME).ok()?;
+    // Parsing alone accepts missing milliseconds and unpadded fields.
+    (at.format(ROTATION_TIME).to_string() == timestamp).then_some(at)
+}
+
+pub(super) fn is_process_rotation(name: &str, base: &str) -> bool {
+    rotated_at(name, base).is_some()
 }
 
 /// Runs only at startup/reconfiguration and rotation, under the writer's lock.
@@ -161,7 +169,7 @@ pub(super) fn backup_name(path: &Path, now: chrono::DateTime<chrono::Utc>) -> Pa
         Some(i) => (&name[..i], &name[i..]),
         None => (&name[..], ""),
     };
-    path.with_file_name(format!("{stem}-{}{ext}", now.format("%Y-%m-%dT%H-%M-%S%.3f")))
+    path.with_file_name(format!("{stem}-{}{ext}", now.format(ROTATION_TIME)))
 }
 
 #[cfg(test)]

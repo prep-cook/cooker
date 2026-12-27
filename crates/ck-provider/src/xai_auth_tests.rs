@@ -394,6 +394,13 @@ async fn slow_down_adds_the_poll_step() {
 }
 
 #[test]
+fn saving_keeps_existing_integers() {
+    let existing = br#"{"opaque":9007199254740993}"#;
+    let saved = saved_document(Default::default(), Some(existing)).unwrap();
+    assert_eq!(saved["opaque"].marshal(), b"9007199254740993");
+}
+
+#[test]
 fn metadata_strings_follow_go_fmt_sprint() {
     for case in fixture()["sprint"].as_array().unwrap() {
         let (raw, want) = (case[0].as_str().unwrap(), case[1].as_str().unwrap());

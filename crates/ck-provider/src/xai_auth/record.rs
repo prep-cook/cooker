@@ -115,25 +115,6 @@ fn is_token_key(key: &str) -> bool {
     )
 }
 
-/// `CanonicalCredentialMetadataKey`.
-fn canonical_key(key: &str) -> &str {
-    match key {
-        "api-key" => "api_key",
-        "base-url" => "base_url",
-        "disable-cooling" => "disable_cooling",
-        "excluded-models" => "excluded_models",
-        "fingerprint-profile" => "fingerprint_profile",
-        "model-aliases" => "model_aliases",
-        "openapi-location" => "openapi_location",
-        "openapi-models" => "openapi_models",
-        "proxy-url" => "proxy_url",
-        "request-retry" => "request_retry",
-        "request-scoped-errors" => "request_scoped_errors",
-        "tool-prefix-disabled" => "tool_prefix_disabled",
-        other => other,
-    }
-}
-
 /// The file `Manager.Login` + `FileTokenStore.Save` write: non-token fields of an
 /// existing file are kept (`MergeExistingAuthMetadata`), hyphenated keys are renamed
 /// (`NormalizeCredentialMetadata`), `disabled` is the existing boolean or false, and a
@@ -143,7 +124,7 @@ pub fn saved_document(
     existing: Option<&[u8]>,
 ) -> Result<BTreeMap<String, GoValue>, String> {
     let existing = existing
-        .and_then(GoValue::parse_f64)
+        .and_then(crate::credentials::parse_document)
         .and_then(|v| v.into_object().ok())
         .filter(|map| !map.is_empty());
     let mut disabled = false;
@@ -157,15 +138,7 @@ pub fn saved_document(
             }
         }
     }
-    let hyphenated: Vec<String> = record
-        .keys()
-        .filter(|k| canonical_key(k) != k.as_str())
-        .cloned()
-        .collect();
-    for key in hyphenated {
-        let value = record.remove(&key).expect("present");
-        record.entry(canonical_key(&key).to_owned()).or_insert(value);
-    }
+    crate::credentials::normalize_document(&mut record);
     if let Some(weight) = record.get("weight") {
         let json = match weight {
             GoValue::Number(n) => serde_json::from_str(n).unwrap_or(Value::Null),

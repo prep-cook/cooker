@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::{Arc, PoisonError};
 
 use ck_provider::credential::{Credential, Source};
-use ck_provider::json::GoValue;
+use ck_provider::credentials::parse_document;
 use serde_json::{Map, Value};
 
 #[cfg(test)]
@@ -169,9 +169,8 @@ impl CredentialStore {
     ) -> Result<Vec<u8>, PatchError> {
         let mut metadata = current.metadata.clone();
         metadata.insert("disabled".into(), Value::Bool(current.disabled));
-        let go = |bytes: &[u8]| GoValue::parse_f64(bytes);
         // An unreadable file or metadata is skipped (`NotFound`), not reported.
-        let Some(target) = serde_json::to_vec(&metadata).ok().and_then(|b| go(&b)) else {
+        let Some(target) = serde_json::to_vec(&metadata).ok().and_then(|b| parse_document(&b)) else {
             return Err(PatchError::NotFound);
         };
         let existing = backend
@@ -184,7 +183,7 @@ impl CredentialStore {
         {
             return Err(PatchError::NotFound);
         }
-        if go(&existing).as_ref() == Some(&target) {
+        if parse_document(&existing).as_ref() == Some(&target) {
             return Ok(existing);
         }
         Ok(target.marshal())
@@ -193,15 +192,14 @@ impl CredentialStore {
     /// Takes the written `bytes` of a normalization into the credential at `index`.
     fn publish_normalized(&self, inner: &mut Inner, index: usize, bytes: &[u8]) {
         // Same revision: the file now says what memory already meant (absent
-        // `disabled` is false, numbers are float64), so memory takes the written
+        // `disabled` is false), so memory takes the written
         // form and the watcher's reload finds nothing changed.
         if let Ok(written) = serde_json::from_slice::<Map<String, Value>>(bytes) {
             let mut next = Credential::clone(&inner.creds[index]);
             next.metadata = written;
             Arc::make_mut(&mut inner.creds)[index] = Arc::new(next);
         }
-        // The source digest still proves adoption after normalization, even
-        // when no exact Go document is available for later metadata edits.
+        // The source digest still proves adoption after normalization.
         let id = &inner.creds[index].id;
         if let Some(provenance) = self
             .provenance

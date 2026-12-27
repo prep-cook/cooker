@@ -26,7 +26,7 @@ use crate::proxy::{GoHeaders, MAX_ERROR_BODY, read_all, send};
 mod token_file;
 #[cfg(test)]
 pub(crate) use token_file::encode_token_file;
-pub(crate) use token_file::{GoMap, go_map_from_json, merge_existing, normalize_metadata, save_token_file};
+pub(crate) use token_file::{GoMap, go_map_from_json, merge_existing, save_token_file};
 pub use token_file::{TokenStorage, create_token_storage, credential_file_name};
 mod login;
 #[cfg(test)]

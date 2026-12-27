@@ -1,132 +1,27 @@
-//! The credential document as Go values.
+//! The credential document as Go values, whose numbers keep their text.
 use ck_provider::json::GoValue;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
-pub(super) const ALIASES: &[(&str, &str)] = &[
-    ("api-key", "api_key"),
-    ("base-url", "base_url"),
-    ("disable-cooling", "disable_cooling"),
-    ("excluded-models", "excluded_models"),
-    ("fingerprint-profile", "fingerprint_profile"),
-    ("model-aliases", "model_aliases"),
-    ("openapi-location", "openapi_location"),
-    ("openapi-models", "openapi_models"),
-    ("proxy-url", "proxy_url"),
-    ("request-retry", "request_retry"),
-    ("request-scoped-errors", "request_scoped_errors"),
-    ("tool-prefix-disabled", "tool_prefix_disabled"),
-];
-
-pub(super) fn canonical(key: &str) -> &str {
-    ALIASES.iter().find(|(a, _)| *a == key).map_or(key, |(_, c)| *c)
-}
-
-/// Go's in-memory metadata for `meta`, the record the auth loader read with serde. A
-/// number keeps its form in `prior` (the document the record's revision was saved as)
-/// or becomes Go's float64 reading of its text in `loaded` (the bytes it was loaded
-/// from; `strconv.ParseFloat`, correctly rounded where serde's default parse is not).
-/// Without either, an integer is exact and becomes its float64; any other number's
-/// path goes to `unproven`.
-pub(super) fn go_map(
-    meta: &Map<String, Value>,
-    prior: Option<&GoValue>,
-    loaded: Option<&GoValue>,
-    at: &mut Vec<String>,
-    unproven: &mut Vec<Vec<String>>,
-) -> BTreeMap<String, GoValue> {
-    fn get<'a>(v: Option<&'a GoValue>, key: &str) -> Option<&'a GoValue> {
-        match v {
-            Some(GoValue::Object(m)) => m.get(key),
-            _ => None,
+/// Writes into `doc` what an edit changed from the metadata `before` to `after`. The rest
+/// keeps the text that `doc` has: serde's copy of a number may be rounded.
+pub(super) fn apply_changes(
+    doc: &mut BTreeMap<String, GoValue>,
+    before: &Map<String, Value>,
+    after: &Map<String, Value>,
+) {
+    doc.retain(|key, _| after.contains_key(key) || !before.contains_key(key));
+    for (key, value) in after {
+        let old = before.get(key);
+        if old == Some(value) {
+            continue;
         }
-    }
-    meta.iter()
-        .map(|(k, v)| {
-            at.push(k.clone());
-            let v = go_value(v, get(prior, k), get(loaded, k), at, unproven);
-            at.pop();
-            (k.clone(), v)
-        })
-        .collect()
-}
-
-fn go_value(
-    v: &Value,
-    prior: Option<&GoValue>,
-    loaded: Option<&GoValue>,
-    at: &mut Vec<String>,
-    unproven: &mut Vec<Vec<String>>,
-) -> GoValue {
-    let float = |text: &str| {
-        ck_provider::json::json_float(ck_provider::json::parse_float(text.as_bytes()))
-            .unwrap_or_else(|| text.to_owned())
-    };
-    match v {
-        Value::Null => GoValue::Null,
-        Value::Bool(b) => GoValue::Bool(*b),
-        Value::String(s) => GoValue::String(s.clone()),
-        Value::Number(n) => {
-            // The loader read the same text with the same parser, so a source number at
-            // this path agrees with `n` unless the patch changed it.
-            let same = |text: &str| serde_json::from_str::<Value>(text).ok().and_then(|t| t.as_f64()) == n.as_f64();
-            GoValue::Number(match (prior, loaded) {
-                (Some(GoValue::Number(form)), _) if same(form) => form.clone(),
-                (_, Some(GoValue::Number(text))) if same(text) => float(text),
-                _ => {
-                    if !(n.is_i64() || n.is_u64()) {
-                        unproven.push(at.clone());
-                    }
-                    float(&n.to_string())
-                }
-            })
-        }
-        Value::Array(items) => {
-            fn get(v: Option<&GoValue>, i: usize) -> Option<&GoValue> {
-                match v {
-                    Some(GoValue::Array(items)) => items.get(i),
-                    _ => None,
-                }
-            }
-            GoValue::Array(
-                items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| {
-                        at.push(i.to_string());
-                        let v = go_value(v, get(prior, i), get(loaded, i), at, unproven);
-                        at.pop();
-                        v
-                    })
-                    .collect(),
-            )
-        }
-        Value::Object(map) => GoValue::Object(go_map(map, prior, loaded, at, unproven)),
-    }
-}
-
-/// Go `jsonEqual` (sdk/auth/filestore.go): documents compared as `json.Unmarshal`
-/// decodes them, numbers as float64, so `0` equals `-0`.
-pub(super) fn go_json_equal(a: &GoValue, b: &GoValue) -> bool {
-    let num = |n: &str| ck_provider::json::parse_float(n.as_bytes());
-    match (a, b) {
-        (GoValue::Number(x), GoValue::Number(y)) => num(x) == num(y),
-        (GoValue::Object(x), GoValue::Object(y)) => {
-            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| go_json_equal(v, w)))
-        }
-        (GoValue::Array(x), GoValue::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(v, w)| go_json_equal(v, w))
-        }
-        _ => a == b,
-    }
-}
-
-/// Go `NormalizeCredentialMetadata`: aliases move to their canonical key unless it is
-/// already set.
-pub(super) fn normalize_go(doc: &mut BTreeMap<String, GoValue>) {
-    for (alias, canon) in ALIASES {
-        if let Some(v) = doc.remove(*alias) {
-            doc.entry((*canon).to_owned()).or_insert(v);
+        if let (Some(Value::Object(old)), Value::Object(new), Some(GoValue::Object(stored))) =
+            (old, value, doc.get_mut(key))
+        {
+            apply_changes(stored, old, new);
+        } else {
+            doc.insert(key.clone(), GoValue::from_json(value));
         }
     }
 }

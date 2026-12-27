@@ -253,7 +253,9 @@ pub struct KeyLocation {
 /// Credentials with where their key lives, in Go's synthesis order.
 type Synthesized = Vec<(Credential, Option<KeyLocation>)>;
 
-pub(super) fn synthesize(cfg: &Config) -> Synthesized {
+/// [`from_config`] with where each credential's key lives, `None` as
+/// [`config_key_location`] says.
+pub fn synthesize(cfg: &Config) -> Vec<(Credential, Option<KeyLocation>)> {
     let mut ids = Ids::default();
     let mut out = Synthesized::new();
     gemini_keys(cfg, &mut ids, &mut out);

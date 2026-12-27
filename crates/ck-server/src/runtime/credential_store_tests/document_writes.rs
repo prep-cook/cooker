@@ -36,7 +36,6 @@ fn failed_sqlite_saves_never_publish_patches_equal_file_commits_or_normalization
         disk: Some(Some(sha256(before))),
         bytes,
         write: false,
-        doc: None,
     };
     assert!(matches!(
         store.commit_file_backed(&original.id, original.revision, commit, Some(next)),
@@ -75,7 +74,6 @@ fn sqlite_file_commit_checks_sql_cas_after_working_file_removal() {
         disk: Some(Some(sha256(before))),
         bytes: bytes.clone(),
         write: true,
-        doc: None,
     };
     store
         .commit_file_backed(&original.id, original.revision, commit, Some(next))
@@ -91,7 +89,6 @@ fn sqlite_file_commit_checks_sql_cas_after_working_file_removal() {
         disk: Some(Some(sha256(&bytes))),
         bytes,
         write: true,
-        doc: None,
     };
     assert!(matches!(
         store.commit_file_backed(
@@ -132,7 +129,6 @@ fn sqlite_equal_file_commit_preserves_raw_sql_bytes_after_working_file_removal()
         disk: Some(Some(sha256(before))),
         bytes: compact,
         write: false,
-        doc: None,
     };
     store
         .commit_file_backed(

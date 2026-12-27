@@ -16,4 +16,6 @@ pub(crate) use delete::clear;
 pub(crate) use errors::{error_file, error_files};
 pub(crate) use get::{Listing, read_logs};
 pub(crate) use request::request_file;
-pub(crate) use shared::{Refusal, Zone};
+pub(crate) use shared::Refusal;
+#[cfg(test)]
+pub(crate) use shared::Zone;

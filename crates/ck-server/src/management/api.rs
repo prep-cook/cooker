@@ -85,13 +85,16 @@ pub struct Management {
     /// Callback forwarders by port (Go `callbackForwarders`).
     pub(crate) forwarders: Mutex<std::collections::HashMap<u16, oauth::Forwarder>>,
     pub(crate) login_base: Option<String>,
-    /// Told the state of every management login that has finished (tests only).
-    pub(crate) login_settled: Option<tokio::sync::mpsc::UnboundedSender<String>>,
-    /// Every login worker panics on its blocking save task (tests only).
+    /// Told the state of every management login that has finished.
+    #[cfg(test)]
+    login_settled: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    /// Every login worker panics on its blocking save task.
+    #[cfg(test)]
     pub(crate) login_panic: bool,
     /// Go `Handler.logDir`: resolved once at startup.
     pub(crate) log_dir: PathBuf,
-    /// The zone log line timestamps are parsed in (Go `time.Local` when `None`).
+    /// Parses log line timestamps in this zone instead of the local one.
+    #[cfg(test)]
     pub(crate) log_zone: logs::Zone,
     access: access::Access,
     configuration_subscription: Mutex<Vec<crate::store::config_store::ConfigurationSubscription>>,
@@ -118,13 +121,16 @@ pub struct Options {
     /// One local base URL for every provider's login endpoints (tests only).
     pub login_base: Option<String>,
     /// Receives the state of every management login once its worker has finished,
-    /// saved, failed or cancelled (tests only).
+    /// saved, failed or cancelled.
+    #[cfg(test)]
     pub login_settled: Option<tokio::sync::mpsc::UnboundedSender<String>>,
-    /// Every management login worker panics on its blocking save task (tests only).
+    /// Every management login worker panics on its blocking save task.
+    #[cfg(test)]
     pub login_panic: bool,
     /// Overrides the log directory Go resolves at startup (tests only).
     pub log_dir: Option<PathBuf>,
-    /// Parses log line timestamps in this zone instead of the local one (tests only).
+    /// Parses log line timestamps in this zone instead of the local one.
+    #[cfg(test)]
     pub log_zone: Option<chrono::FixedOffset>,
 }
 
@@ -155,6 +161,16 @@ impl Management {
             tracing::warn!("shutdown: leaving the management work that did not finish");
             self.oauth.end_pending().await;
         }
+    }
+
+    /// Tells a test that the worker of login `sid` has finished.
+    pub(crate) fn login_finished(&self, sid: &str) {
+        #[cfg(test)]
+        if let Some(settled) = &self.login_settled {
+            let _ = settled.send(sid.to_owned());
+        }
+        #[cfg(not(test))]
+        let _ = sid;
     }
 
     pub(crate) fn routes_enabled(&self) -> bool {
@@ -201,10 +217,9 @@ impl Management {
             .unwrap_or_else(|| crate::observability::logging::resolve_log_dir(&cfg));
         rt.observation
             .get_or_init(|| crate::observability::capture::dispatcher::Dispatcher::new(&cfg));
-        let mut options = options;
-        let login_settled = options.login_settled.take();
-        let login_panic = options.login_panic;
-        let log_zone = options.log_zone;
+        #[cfg(test)]
+        let (login_settled, login_panic, log_zone) =
+            (options.login_settled.clone(), options.login_panic, options.log_zone);
         let access = access::Access::new(&cfg, options);
         rt.usage_queue().configure(access.available(), &cfg);
         let published = config
@@ -238,9 +253,12 @@ impl Management {
             passkeys: Default::default(),
             forwarders: Mutex::default(),
             login_base,
+            #[cfg(test)]
             login_settled,
+            #[cfg(test)]
             login_panic,
             log_dir,
+            #[cfg(test)]
             log_zone,
         });
         state.subscribe_configuration();

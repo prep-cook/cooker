@@ -49,14 +49,16 @@ pub(super) fn unusable_proxy(value: &Value) -> bool {
 
 /// [`sensitive_note`] for a proxy address the server cannot use.
 pub(in crate::management::api) fn added_unusable_proxy(state: &Management, file: &str, data: &[u8]) -> bool {
-    ["proxy_url", "proxy-url"]
-        .iter()
-        .any(|field| added(state, file, data, field, unusable_proxy))
+    added(state, file, data, "proxy_url", unusable_proxy)
 }
 
 /// Whether `data` has a `bad` value in `field` that the document stored as `file` does not.
 fn added(state: &Management, file: &str, data: &[u8], field: &str, bad: impl Fn(&Value) -> bool) -> bool {
-    let value = |bytes: &[u8]| serde_json::from_slice::<Map<String, Value>>(bytes).ok()?.remove(field);
+    let value = |bytes: &[u8]| {
+        let mut meta = serde_json::from_slice::<Map<String, Value>>(bytes).ok()?;
+        ck_provider::credentials::normalize_metadata(&mut meta);
+        meta.remove(field)
+    };
     let Some(new) = value(data).filter(|new| bad(new)) else {
         return false;
     };

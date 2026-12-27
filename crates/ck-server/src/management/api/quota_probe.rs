@@ -64,10 +64,7 @@ fn probe_request(auth: &Credential, probe: &Map<String, Value>) -> Option<Result
         m => m,
     };
     let mut data = text("data").to_owned();
-    let headers = match probe.get("header").and_then(Value::as_object) {
-        Some(h) => Some(h),
-        None => probe.get("headers").and_then(Value::as_object),
-    };
+    let headers = probe.get("header").and_then(Value::as_object);
     let needs_token = url.contains("$TOKEN$")
         || data.contains("$TOKEN$")
         || headers
@@ -403,30 +400,24 @@ fn map_response(raw: &[u8], mapping: &Map<String, Value>) -> Result<QuotaFetchRe
     };
     let mut subscription =
         |f: &mut dyn FnMut(&mut QuotaSubscription)| f(out.subscription.get_or_insert_with(Default::default));
-    if let Some(v) = text(mapping, "plan").filter(|p| !p.is_empty()).and_then(|p| found(&p)) {
+    let mapped = |key: &str| {
+        let path = text(mapping, key).filter(|p| !p.is_empty())?;
+        found(&path)
+    };
+    if let Some(v) = mapped("plan") {
         subscription(&mut |s| s.plan = v.clone());
     }
-    // Go reads `tier_name` when it is a non-empty string, else `tierName` (likewise ids).
-    for (snake, camel, is_name) in [("tier_name", "tierName", true), ("tier_id", "tierId", false)] {
-        let path = text(mapping, snake)
-            .filter(|p| !p.is_empty())
-            .or_else(|| text(mapping, camel).filter(|p| !p.is_empty()));
-        if let Some(v) = path.and_then(|p| found(&p)) {
-            subscription(&mut |s| {
-                if is_name {
-                    s.tier_name = v.clone();
-                } else {
-                    s.tier_id = v.clone();
-                }
-            });
-        }
+    if let Some(v) = mapped("tier_name") {
+        subscription(&mut |s| s.tier_name = v.clone());
+    }
+    if let Some(v) = mapped("tier_id") {
+        subscription(&mut |s| s.tier_id = v.clone());
     }
     if let Some(Value::Array(groups)) = mapping.get("groups") {
         for g in groups {
             let Some(gm) = g.as_object() else { continue };
             let mut group = QuotaGroup::default();
-            let name = text(gm, "display_name").or_else(|| text(gm, "displayName"));
-            if let Some(name) = name {
+            if let Some(name) = text(gm, "display_name") {
                 group.display_name = found(&name).unwrap_or(name);
             }
             if let Some(path) = text(gm, "buckets_path").filter(|p| !p.is_empty()) {

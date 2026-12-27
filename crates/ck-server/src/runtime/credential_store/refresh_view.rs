@@ -81,7 +81,7 @@ impl CredentialStore {
                         self.changed.send_replace(());
                     }
                     let next = inner.creds[index].clone();
-                    self.note_provenance(&next.id, next.revision, hash, None);
+                    self.note_provenance(&next.id, next.revision, hash);
                     let registered = self.registered(&next.id);
                     (next, registered)
                 },

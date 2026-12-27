@@ -177,19 +177,19 @@ impl GoValue {
     /// `Decoder.UseNumber()` then decode: numbers keep their literal text. `None` when
     /// encoding/json rejects the text, including nesting deeper than 10000.
     pub fn parse(text: &[u8]) -> Option<Self> {
-        Self::decode(text, false)
+        Self::decode(text, |raw| Some(String::from_utf8_lossy(raw).into_owned()))
     }
 
     /// `json.Unmarshal(text, &any)`: numbers become float64, so `1e3` marshals as `1000`.
     /// `None` when the text is invalid or a number overflows float64.
     pub fn parse_f64(text: &[u8]) -> Option<Self> {
-        Self::decode(text, true)
+        Self::decode(text, |raw| json_float(parse_float(raw)))
     }
 
     /// One pass over a document [`std_valid`] accepted, containers on an explicit stack:
     /// independent of the native stack, and O(n log n) at worst, from the `BTreeMap`
     /// insert per object member.
-    pub(super) fn decode(d: &[u8], float: bool) -> Option<Self> {
+    pub(crate) fn decode(d: &[u8], number: fn(&[u8]) -> Option<String>) -> Option<Self> {
         use std::collections::BTreeMap;
         enum Open {
             Array(Vec<GoValue>),
@@ -269,12 +269,7 @@ impl GoValue {
                     while i < d.len() && matches!(d[i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
                         i += 1;
                     }
-                    let raw = &d[start..i];
-                    Self::Number(if float {
-                        json_float(parse_float(raw))?
-                    } else {
-                        String::from_utf8_lossy(raw).into_owned()
-                    })
+                    Self::Number(number(&d[start..i])?)
                 }
             };
             // Hand the finished value to its container, closing every container it ends.

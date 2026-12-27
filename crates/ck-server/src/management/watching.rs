@@ -60,19 +60,19 @@ pub fn start(state: &Arc<Management>) -> Notifications {
             let Some(state) = state.upgrade() else { return };
             let reloaded = tokio::task::spawn_blocking(move || {
                 if let Err(error) = reload(&state) {
-                    tracing::error!("failed to reload config: {error}");
+                    tracing::error!("credential reconciliation: the stored config was not accepted: {error}");
                 }
             })
             .await;
             if let Err(error) = reloaded {
-                tracing::error!("config watcher: reload failed unexpectedly: {error}");
+                tracing::error!("credential reconciliation failed unexpectedly: {error}");
             }
         }
     });
     Notifications { stop, task: Some(task) }
 }
 
-/// Why [`reload`] kept the last good config: the stored one does not compile.
+/// Why [`reload`] did not accept the stored config.
 #[derive(Debug)]
 pub struct ReloadError(pub crate::store::config_store::Fault);
 
@@ -84,11 +84,12 @@ impl std::fmt::Display for ReloadError {
 
 impl std::error::Error for ReloadError {}
 
-/// Blocking reload of stored config and credential documents, shared with deterministic
-/// tests. An invalid config keeps the last good config while credentials reconcile.
+/// Blocking reconciliation of the credential documents under the running config, shared
+/// with deterministic tests. A stored config that is not accepted is reported after the
+/// credentials have reconciled.
 pub fn reload(state: &Management) -> Result<(), ReloadError> {
     let _guard = state.disk.lock().unwrap_or_else(PoisonError::into_inner);
-    let (mut config, error) = match state.stored_config() {
+    let (mut config, error) = match state.checked_runtime_config() {
         Ok(config) => (config, None),
         Err(fault) => ((*state.rt.config()).clone(), Some(ReloadError(fault))),
     };

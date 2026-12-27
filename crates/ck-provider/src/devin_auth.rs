@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::credential::{DISABLED_REASON, TERMS_VIOLATION};
 use crate::devin_wire::{device_fingerprint, pb};
-use crate::meta_auth::{GoMap, go_map_from_json, merge_existing, normalize_metadata};
+use crate::meta_auth::{GoMap, go_map_from_json, merge_existing};
 use crate::proxy::{GoHeaders, read_all, request};
 
 mod status;
@@ -455,7 +455,7 @@ pub(crate) fn save_metadata_file(
     {
         disabled = flag;
     }
-    normalize_metadata(&mut metadata);
+    crate::credentials::normalize_document(&mut metadata);
     if let Some(weight) = metadata.get("weight") {
         let json: Value = serde_json::from_slice(&weight.marshal()).unwrap_or(Value::Null);
         crate::credentials::parse_weight(&json).map_err(|e| format!("auth filestore: invalid metadata weight: {e}"))?;
