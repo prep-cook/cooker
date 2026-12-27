@@ -268,23 +268,15 @@ fn worker_threads_come_from_the_config() {
     assert_eq!(worker_threads(None), default);
 }
 
-// Expected values: Go resolveManagementBaseURL (tests/fixtures/discovery_main_go.json).
 #[test]
-fn management_base_url_follows_go() {
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../../tests/fixtures/discovery_main_go.json")).unwrap();
-    let cases = fixture["management_base_url"].as_array().unwrap();
-    assert!(cases.len() >= 6);
-    for case in cases {
-        let got = management_base_url(
-            case["flag"].as_str().unwrap(),
-            case["remote"].as_str().unwrap(),
-            case["port"].as_i64().unwrap(),
-        );
-        assert_eq!(got, case["out"].as_str().unwrap(), "{case}");
-    }
-    let config = Config::parse("config-version: 8\nmanagement:\n  base-url: ' http://y '\n").unwrap();
-    assert_eq!(resolve_management_base_url("", &config), "http://y");
+fn management_base_url_is_the_setting_else_the_local_port() {
+    let url = |yaml: &str| management_base_url(&Config::parse(yaml).unwrap());
+    assert_eq!(url("management: {base-url: ' http://y '}\n"), "http://y");
+    assert_eq!(url("server: {port: 9}\n"), "http://127.0.0.1:9");
+    assert_eq!(
+        url("server: {port: 0}\nmanagement: {base-url: '  '}\n"),
+        "http://127.0.0.1:8317"
+    );
 }
 
 #[test]
@@ -383,7 +375,7 @@ async fn siwc_bind_route_follows_management_availability() {
         if authorized {
             request = request.header("authorization", "Bearer fake-management-only");
         }
-        let response = cooker::app(&rt, management.clone())
+        let response = ck_server::http_service(&rt, management.clone())
             .oneshot(request.body(axum::body::Body::from("{}")).unwrap())
             .await
             .unwrap();
@@ -415,14 +407,18 @@ fn optional_first_import_only_tolerates_a_missing_file() {
     let db = dir.join("cooker.db");
     let missing = dir.join("missing.yaml");
     let (store, cfg) = load_config(&db, &missing, FirstImport::Cloud).unwrap();
-    assert_eq!(cfg.port, ck_config::DEFAULT_PORT);
-    assert!(!store.is_empty(), "even an empty initial import is durable");
-    assert!(!cloud_config_present(&store, &cfg));
+    assert!(store.is_empty(), "nothing is committed while cloud waits");
+    assert!(cloud_standby(&store, &cfg).is_some());
     std::fs::write(&missing, "server:\n  port: 9000\n").unwrap();
     drop(store);
+    let (store, cfg) = load_config(&db, &missing, FirstImport::Cloud).unwrap();
+    assert_eq!(cfg.port, 9000, "the restart imports the file that was added");
+    assert_eq!(cloud_standby(&store, &cfg), None);
+    drop(store);
+    std::fs::write(&missing, "server:\n  port: 9001\n").unwrap();
     assert_eq!(
-        load_config(&db, &missing, FirstImport::Required).unwrap().1.port,
-        ck_config::DEFAULT_PORT,
+        load_config(&db, &missing, FirstImport::Cloud).unwrap().1.port,
+        9000,
         "later starts do not read the file"
     );
     for (i, text) in ["server:\n  port: [\n", "server:\n  port: wrong\n", "- a\n- b\n"]
@@ -502,7 +498,7 @@ fn cloud_mode_serves_a_config_without_a_port() {
     for (i, (text, present)) in cases.into_iter().enumerate() {
         std::fs::write(&file, text).unwrap();
         let (store, cfg) = load_config(&dir.join(format!("cloud-{i}.db")), &file, FirstImport::Cloud).unwrap();
-        assert_eq!(cloud_config_present(&store, &cfg), present, "{text:?}");
+        assert_eq!(cloud_standby(&store, &cfg).is_none(), present, "{text:?}");
     }
 }
 

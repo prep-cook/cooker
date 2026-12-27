@@ -11,6 +11,7 @@ use axum::{Router, middleware};
 use crate::http::errors::ANTHROPIC_MAX_REQUEST_BYTES;
 use crate::http::respond;
 use crate::inference::models;
+use crate::management::api::{self as admin, Management};
 use crate::net::access;
 use crate::{MAX_REQUEST_BYTES, Runtime, flow, runtime};
 use ck_config::go_trim_space;
@@ -91,8 +92,22 @@ pub fn router(rt: Arc<Runtime>) -> Router {
 }
 
 /// The API routes and `management`, which also answers the paths that have no route.
-pub fn app(rt: Arc<Runtime>, management: Router) -> Router {
+pub(crate) fn app(rt: Arc<Runtime>, management: Router) -> Router {
     router(rt).fallback_service(management)
+}
+
+/// The whole HTTP service: the API, the dashboard and management routes as its fallback,
+/// and the layers around both. The binary, the benchmark and whole-service tests serve it.
+pub fn http_service(rt: &Arc<Runtime>, management: Arc<Management>) -> Router {
+    let service = app(rt.clone(), admin::router(management.clone()));
+    let service = service.layer(middleware::from_fn(admin::cors));
+    let service = admin::keyless_guard(rt, service);
+    let service = crate::observability::error_log::router(&management, service);
+    let service = crate::http::body_limit::layer(rt, service);
+    let service = crate::observability::api::router(rt, service);
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    let service = crate::net::heap_trim::layer(service);
+    service
 }
 
 /// Marks a route that answers without an authorization check, with the reason. A route has

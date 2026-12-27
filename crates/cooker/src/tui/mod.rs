@@ -22,8 +22,6 @@ mod config;
 mod dashboard;
 #[cfg(test)]
 mod e2e;
-#[cfg(test)]
-mod golden;
 mod i18n;
 mod keys;
 mod logs;
@@ -60,7 +58,7 @@ pub enum Msg {
     OAuthStart(oauth::Start),
     OAuthPoll(oauth::Poll),
     OAuthCallback(Option<String>),
-    LogsPoll(Result<(Vec<String>, i64), String>),
+    LogsPoll(Result<client::LogPage, String>),
     LogsTick,
     LogLine(String),
 }

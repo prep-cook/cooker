@@ -84,7 +84,7 @@ fn fingerprint(path: &Path, boundary: i64) -> IoResult<String> {
 }
 
 /// Go `newLogCursor`.
-fn new_cursor(path: &Path, offset: i64, latest: i64) -> IoResult<String> {
+pub(super) fn new_cursor(path: &Path, offset: i64, latest: i64) -> IoResult<String> {
     let meta = std::fs::metadata(path)?;
     let size = meta.len() as i64;
     if meta.is_dir() || offset < 0 || offset > size {

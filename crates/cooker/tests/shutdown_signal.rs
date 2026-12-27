@@ -59,8 +59,6 @@ fn sigterm_logs_the_received_signal_and_exits_cleanly() {
         }
     }
     assert!(seen.last().is_some_and(|line| line.contains("standing by")), "{seen:?}");
-    // The handler installs right after the standby line is logged.
-    std::thread::sleep(Duration::from_millis(300));
     let kill = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
         .status()

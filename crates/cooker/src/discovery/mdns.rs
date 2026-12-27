@@ -195,7 +195,7 @@ impl Collector {
 /// Go `BrowseWithFallbackServiceType` over zeroconf `Browse`: queries at once, again
 /// after 1 s, after another 4 s and then with zeroconf's jittered backoff, until `timeout`.
 /// The second query reaches a responder that answered someone else just before the first and
-/// so sends the group nothing for a second (RFC 6762 section 6). CPA instances
+/// so sends the group nothing for a second (RFC 6762 section 6). Cooker instances
 /// come first. Errors carry Go's `discovery: browse query failed:` prefix.
 pub async fn browse(service_type: &str, ifaces: &[Iface], timeout: Duration) -> Result<Vec<DiscoveredService>, String> {
     let fail = |e: String| format!("discovery: browse query failed: {e}");
@@ -278,8 +278,8 @@ async fn listen(
             break;
         }
     }
-    let (cpa, other): (Vec<_>, Vec<_>) = collector.discovered.into_iter().partition(|g| g.product == PRODUCT);
-    cpa.into_iter().chain(other).collect()
+    let (ours, other): (Vec<_>, Vec<_>) = collector.discovered.into_iter().partition(|g| g.product == PRODUCT);
+    ours.into_iter().chain(other).collect()
 }
 
 /// A running advertisement; [`Responder::shutdown`] sends the goodbye.
@@ -291,13 +291,8 @@ pub struct Responder {
 impl Responder {
     /// zeroconf `RegisterProxy` for `spec`, host name `host` (`.local.` is appended).
     pub fn register(spec: &ServiceSpec, host: &str) -> Result<Responder, String> {
-        let domain = if spec.domain.is_empty() { "local" } else { &spec.domain };
-        let service_type = if spec.service_type.is_empty() {
-            super::DEFAULT_SERVICE_TYPE
-        } else {
-            &spec.service_type
-        };
-        let service_name = format!("{}.{}.", trim_dot(service_type), trim_dot(domain));
+        let domain = &spec.domain;
+        let service_name = format!("{}.{}.", trim_dot(&spec.service_type), trim_dot(domain));
         let host = if trim_dot(host).ends_with(domain) {
             host.to_owned()
         } else {

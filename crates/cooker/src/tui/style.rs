@@ -172,77 +172,9 @@ pub fn get_string(m: &Map<String, Value>, key: &str) -> String {
     m.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
-/// Go `getFloat`: a number member, else 0.
-pub fn get_float(m: &Map<String, Value>, key: &str) -> f64 {
-    m.get(key).and_then(Value::as_f64).unwrap_or(0.0)
-}
-
 /// Go `getBool`: a bool member, else false.
 pub fn get_bool(m: &Map<String, Value>, key: &str) -> bool {
     m.get(key).and_then(Value::as_bool).unwrap_or(false)
-}
-
-/// Go `fmt.Sprintf("%.0f", f)` (ties round to even, as Rust's formatting does).
-pub fn int_text(f: f64) -> String {
-    let text = format!("{f:.0}");
-    if text == "-0" { "0".into() } else { text }
-}
-
-/// Go `fmt.Sprintf("%v", v)` of a value `encoding/json` decoded into `any`.
-pub fn go_v(v: &Value) -> String {
-    match v {
-        Value::Null => "<nil>".into(),
-        Value::Bool(b) => b.to_string(),
-        Value::String(s) => s.clone(),
-        Value::Number(n) => go_g(n.as_f64().unwrap_or(0.0)),
-        Value::Array(a) => format!("[{}]", a.iter().map(go_v).collect::<Vec<_>>().join(" ")),
-        Value::Object(o) => {
-            let mut entries: Vec<_> = o.iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(b.0));
-            let inner: Vec<String> = entries.iter().map(|(k, v)| format!("{k}:{}", go_v(v))).collect();
-            format!("map[{}]", inner.join(" "))
-        }
-    }
-}
-
-/// Go `%v` of a float64: shortest digits, exponent form when the exponent is below -4
-/// or at least 6 (`strconv.FormatFloat(f, 'g', -1, 64)`).
-fn go_g(f: f64) -> String {
-    if f == 0.0 {
-        return if f.is_sign_negative() { "-0".into() } else { "0".into() };
-    }
-    let sci = format!("{f:e}");
-    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
-    let exp: i32 = exp.parse().unwrap_or(0);
-    if (-4..6).contains(&exp) {
-        return format!("{f}");
-    }
-    let sign = if exp < 0 { '-' } else { '+' };
-    format!("{mantissa}e{sign}{:02}", exp.abs())
-}
-
-/// Historical fixture masking, never used for live resource rendering.
-#[cfg(test)]
-pub fn mask_key(key: &str) -> String {
-    let b = key.as_bytes();
-    if b.len() <= 8 {
-        return "*".repeat(b.len());
-    }
-    format!(
-        "{}{}{}",
-        String::from_utf8_lossy(&b[..4]),
-        "*".repeat(b.len() - 8),
-        String::from_utf8_lossy(&b[b.len() - 4..])
-    )
-}
-
-/// Go's byte-length truncation with `...` (auth file names and emails), which may cut a
-/// multi-byte character; the replacement character stands in for the cut bytes.
-pub fn truncate_bytes(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_owned();
-    }
-    format!("{}...", String::from_utf8_lossy(&s.as_bytes()[..max - 3]))
 }
 
 /// Go `wrapText`: byte-wise slices of at most `max` bytes.
@@ -259,36 +191,11 @@ pub fn wrap_text(s: &str, max: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
-    // Expected values: Go 1.26 fmt and the internal/tui helpers.
     #[test]
-    fn formats_like_go() {
-        let cases = [
-            (json!(1), "1"),
-            (json!(123456), "123456"),
-            (json!(1000000), "1e+06"),
-            (json!(1234567), "1.234567e+06"),
-            (json!(1e21), "1e+21"),
-            (json!(1.5), "1.5"),
-            (json!(0.0001), "0.0001"),
-            (json!(0.00001), "1e-05"),
-            (json!(-3), "-3"),
-            (json!(true), "true"),
-            (json!({"b": 1, "a": [1, "x"]}), "map[a:[1 x] b:1]"),
-            (json!(["a", 2]), "[a 2]"),
-            (Value::Null, "<nil>"),
-        ];
-        for (v, want) in cases {
-            assert_eq!(go_v(&v), want, "{v}");
-        }
-        assert_eq!(int_text(2.5), "2");
-        assert_eq!(int_text(3.5), "4");
-        assert_eq!(mask_key("12345678"), "********");
-        assert_eq!(mask_key("sk-abcdefghij"), "sk-a*****ghij");
+    fn cuts_and_wraps_text_by_width() {
         assert_eq!(wrap_text("abcdefg", 3), ["abc", "def", "g"]);
         assert_eq!(fit_width("日本語", 5), "日本");
-        assert_eq!(truncate_bytes("abcdefghij", 8), "abcde...");
         assert_eq!(wrap_words("Auth Files (1 active)", 16), ["Auth Files (1", "active)"]);
         assert_eq!(wrap_words("abcdefgh ij", 3), ["abc", "def", "gh", "ij"]);
         // Two-column characters on a one-column line: one per line, no endless loop.

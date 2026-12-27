@@ -63,21 +63,48 @@ fn local_model_is_a_documented_flag_but_go_spellings_and_values_are_rejected() {
         assert_eq!(output.status.code(), Some(2), "{args:?} was accepted");
         assert!(!dir.join("cooker.db").exists(), "{args:?} opened a database");
     }
-    // An interface that does not exist: the scan finds nothing and sends nothing.
-    let output = run(
+}
+
+#[test]
+fn discover_is_a_listed_command_that_reads_no_env_file_and_opens_no_database() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::create_dir(dir.join("work")).unwrap();
+    std::fs::write(dir.join("work/.env"), "not an assignment\n").unwrap();
+    let help = run(dir, &["--help"], &[]);
+    assert!(help.status.success());
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        help.lines().any(|line| {
+            line.trim_start().strip_prefix("discover ").is_some_and(|summary| {
+                summary.trim_start() == "Find cooker instances and other AI gateways on the local network"
+            })
+        }),
+        "{help}"
+    );
+    for flag in ["--discover", "--discover-json"] {
+        let output = run(dir, &[flag, "--vertex-import", "missing-key.json"], &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{flag}: {stderr}");
+        assert!(stderr.contains(&format!("unexpected argument '{flag}'")), "{stderr}");
+    }
+    let tui = run(
         dir,
-        &[
-            "--discover-json",
-            "--discover-timeout",
-            "0",
-            "--discover-include",
-            "cooker-none0",
-        ],
+        &["--tui", "discover", "--include", "cooker-none0", "--timeout", "0"],
         &[],
     );
+    let stderr = String::from_utf8_lossy(&tui.stderr);
+    assert_eq!(tui.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("--tui cannot be used with discover"), "{stderr}");
+    // An interface that does not exist: the scan finds nothing and sends nothing.
+    let scan = ["--working-dir", "work", "discover", "--json", "--timeout", "0"];
+    let output = run(dir, &[&scan[..], &["--include", "cooker-none0"]].concat(), &[]);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    serde_json::from_str::<serde_json::Value>(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout:?}"));
-    assert!(!dir.join("cooker.db").exists());
+    let answer: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout:?}"));
+    assert_eq!(answer["gateways"], serde_json::json!([]));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains(".env"), "{stderr}");
+    assert!(!dir.join("work/cooker.db").exists());
 }
 
 #[test]
@@ -91,20 +118,20 @@ fn config_rejects_the_local_model_flag() {
 }
 
 #[test]
-fn a_possible_plugin_flag_before_discover_json_opens_no_database() {
+fn a_possible_plugin_flag_before_discover_opens_no_database() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     std::fs::write(dir.join("config.yaml"), "port: 0\n").unwrap();
-    // Discovery loads no plugin, so the unknown flag is refused, as when it follows
-    // --discover-json, and nothing is imported or logged first.
+    // Discovery loads no plugin, so the unknown flag is refused, and nothing is imported
+    // or logged first.
     let output = run(
         dir,
         &[
             "--config",
             "config.yaml",
             "--mine",
-            "--discover-json",
-            "--discover-include",
+            "discover",
+            "--include",
             "cooker-none0",
         ],
         &[],

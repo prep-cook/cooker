@@ -60,8 +60,8 @@ pub enum FirstImport {
     Required,
     /// The default `./config.yaml`: a fresh volume, or a blank file, starts with defaults.
     Defaults,
-    /// `CK_DEPLOY=cloud`: an absent or blank file initializes an empty config, and the
-    /// server waits for one.
+    /// `CK_DEPLOY=cloud`: an absent or blank file commits nothing, so that a restart with
+    /// the file still imports it; the server waits meanwhile.
     Cloud,
 }
 
@@ -83,14 +83,16 @@ pub fn load_config(db: &Path, config_file: &Path, first: FirstImport) -> anyhow:
             Some(text) => text,
             None => read_import()?,
         };
-        let done = store
-            .import_yaml(&text, "import", &format!("import {}", config_file.display()))
-            .with_context(|| format!("import config {} into {}", config_file.display(), db.display()))?;
-        tracing::info!(
-            revision = done.rev,
-            "initialized config database {}; later starts do not read YAML",
-            db.display()
-        );
+        if !(matches!(first, FirstImport::Cloud) && text.is_empty()) {
+            let done = store
+                .import_yaml(&text, "import", &format!("import {}", config_file.display()))
+                .with_context(|| format!("import config {} into {}", config_file.display(), db.display()))?;
+            tracing::info!(
+                revision = done.rev,
+                "initialized config database {}; later starts do not read YAML",
+                db.display()
+            );
+        }
     }
     let loaded = store
         .load()
@@ -209,9 +211,7 @@ pub async fn serve(
     let stop_notifications = notifications.cancellation_token();
     let close_management = management.clone();
     let close_runtime = runtime.clone();
-    let app = app(&runtime, management.clone());
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    let app = ck_server::net::heap_trim::layer(app);
+    let app = ck_server::http_service(&runtime, management.clone());
     let address = socket.local_addr()?;
     runtime.start_model_updater(options.local_model);
     runtime.start_aa_benchmarks();
@@ -249,17 +249,6 @@ pub async fn serve(
     drop(management);
     let finished = runtime.finish_shutdown().await.context("shut the runtime down");
     served.and(notified).and(finished)
-}
-
-/// The real HTTP API, with the dashboard and management as the inference router's fallback.
-pub fn app(rt: &Arc<ck_server::Runtime>, management: Arc<ck_server::management::api::Management>) -> axum::Router {
-    use ck_server::management::api;
-    let app = ck_server::app(rt.clone(), api::router(management.clone()));
-    let app = app.layer(axum::middleware::from_fn(api::cors));
-    let app = api::keyless_guard(rt, app);
-    let app = ck_server::observability::error_log::router(&management, app);
-    let app = ck_server::http::body_limit::layer(rt, app);
-    ck_server::observability::api::router(rt, app)
 }
 
 #[cfg(test)]

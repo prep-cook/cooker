@@ -98,24 +98,6 @@ struct Args {
     /// Login to Meta using OAuth
     #[arg(long)]
     meta_login: bool,
-    /// Discover local AI gateways and cooker instances on the LAN
-    #[arg(long)]
-    discover: bool,
-    /// Timeout in seconds for LAN discovery (default 3s)
-    #[arg(long, default_value_t = 3)]
-    discover_timeout: i64,
-    /// Output discovered gateways in JSON format
-    #[arg(long)]
-    discover_json: bool,
-    /// DNS-SD service type for LAN discovery (default _ai-gateway._tcp)
-    #[arg(long, default_value = "")]
-    discover_service_type: String,
-    /// Comma-separated interface names to scan during LAN discovery
-    #[arg(long, action = ArgAction::Append)]
-    discover_include: Vec<String>,
-    /// Comma-separated interface names to skip during LAN discovery
-    #[arg(long, action = ArgAction::Append)]
-    discover_exclude: Vec<String>,
     /// Import Vertex service account key JSON file
     #[arg(long, value_parser = NonEmptyStringValueParser::new())]
     vertex_import: Option<String>,
@@ -152,25 +134,22 @@ enum Command {
         #[command(subcommand)]
         command: config_cli::Command,
     },
+    /// Find cooker instances and other AI gateways on the local network.
+    Discover(DiscoverArgs),
 }
 
-/// Go's `discover` subcommand flag set.
-#[derive(Parser)]
-#[command(name = "discover")]
+#[derive(Clone, clap::Args)]
 struct DiscoverArgs {
-    /// Discovery timeout in seconds
+    /// Seconds to scan, at most 60
     #[arg(long, default_value_t = 3)]
     timeout: i64,
-    /// Output in JSON format
+    /// Print the result as JSON
     #[arg(long)]
     json: bool,
     /// DNS-SD service type (default _ai-gateway._tcp)
     #[arg(long, default_value = "")]
     service_type: String,
-    /// Configure File Path
-    #[arg(long, default_value = "")]
-    config: String,
-    /// Comma-separated interface names to scan (overrides default physical LAN filter)
+    /// Comma-separated interface names to scan, in place of the physical LAN ones
     #[arg(long, action = ArgAction::Append)]
     include: Vec<String>,
     /// Comma-separated interface names to skip
@@ -222,30 +201,23 @@ fn shutdown_signal() -> impl std::future::Future<Output = ()> {
     }
 }
 
-fn cloud_config_present(store: &ConfigStore, config: &Config) -> bool {
-    let (present, message) = if store.is_empty() {
-        (
-            false,
-            "Cloud deploy mode: No configuration detected; standing by for configuration",
-        )
+/// What a cloud deploy still needs before it can serve, if anything.
+fn cloud_standby(store: &ConfigStore, config: &Config) -> Option<&'static str> {
+    if store.is_empty() {
+        Some("add the config file and restart")
     } else if config.port == 0 || store.snapshot().1.is_empty() {
-        // A blank or absent file imports no resource, and its omitted port reads as the default.
-        (
-            false,
-            "Cloud deploy mode: Configuration is empty or invalid; standing by for valid configuration",
-        )
+        // The database is initialized, so a restart does not read the file again.
+        Some("the stored config serves nothing: stop, run config import and start again")
     } else {
-        (true, "Cloud deploy mode: Configuration detected; starting service")
-    };
-    tracing::info!("{message}");
-    present
+        None
+    }
 }
 
 /// Go `cmd.WaitForCloudDeploy`.
-async fn wait_for_cloud_deploy() {
+async fn wait_for_cloud_deploy(needed: &str) {
     let shutdown = shutdown_signal();
     tracing::info!(
-        "Cloud deploy mode: No config found; standing by for configuration. API server is not started. Press Ctrl+C to exit."
+        "Cloud deploy mode: standing by for configuration ({needed}). API server is not started. Press Ctrl+C to exit."
     );
     shutdown.await;
     tracing::info!("Cloud deploy mode: Shutdown signal received; exiting");
@@ -269,7 +241,10 @@ fn main() -> std::process::ExitCode {
 
 async fn run(args: Args, config_store: Arc<ConfigStore>, mut config: Config) -> anyhow::Result<()> {
     let cloud = std::env::var("CK_DEPLOY").is_ok_and(|v| v == "cloud");
-    let config_present = !cloud || cloud_config_present(&config_store, &config);
+    let standby = cloud.then(|| cloud_standby(&config_store, &config)).flatten();
+    if cloud && standby.is_none() {
+        tracing::info!("Cloud deploy mode: Configuration detected; starting service");
+    }
     let backend = initialize_credentials(config_store.clone(), &mut config)?;
     // Go ConfigureLogOutput and SetLogLevel, before any login command.
     ck_server::observability::logging::configure(&config);
@@ -277,8 +252,8 @@ async fn run(args: Args, config_store: Arc<ConfigStore>, mut config: Config) -> 
     if login::command_mode(&args) {
         return login::command(&args, &config, backend).await.map(|_| ());
     }
-    if !config_present {
-        wait_for_cloud_deploy().await;
+    if let Some(needed) = standby {
+        wait_for_cloud_deploy(needed).await;
         return Ok(());
     }
     if args.local_model {
@@ -313,7 +288,7 @@ fn tui_client_base_url(db: &Path, config_file: &Path, first: FirstImport) -> any
         let loaded = store
             .load()
             .map_err(|error| anyhow::anyhow!("load published TUI configuration: {error}"))?;
-        return Ok(resolve_management_base_url("", &loaded.config));
+        return Ok(management_base_url(&loaded.config));
     }
     // With no published database, the YAML is only a source for the client address.
     match std::fs::read_to_string(config_file) {
@@ -321,34 +296,29 @@ fn tui_client_base_url(db: &Path, config_file: &Path, first: FirstImport) -> any
             use ck_config::resources;
             let (config, _) = resources::config(&resources::import_file(&text, &[])?)
                 .map_err(|error| anyhow::anyhow!("invalid TUI configuration: {error}"))?;
-            Ok(resolve_management_base_url("", &config))
+            Ok(management_base_url(&config))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound && !matches!(first, FirstImport::Required) => {
-            Ok(management_base_url("", "", 0))
+            Ok(management_base_url(&Config::parse("")?))
         }
         Err(error) => Err(error).with_context(|| format!("read TUI configuration {}", config_file.display())),
     }
 }
 
-/// Go `resolveManagementBaseURL`: the flag, then `remote-management.base-url`, then
-/// the local server's port (8317 when it is 0).
-fn resolve_management_base_url(flag: &str, config: &Config) -> String {
+/// `management.base-url`, else the local server on its port (the default when it is 0).
+fn management_base_url(config: &Config) -> String {
     let configured = config
         .document
         .get("management")
         .and_then(|m| m.get("base-url"))
         .and_then(serde_yaml_ng::Value::as_str)
-        .unwrap_or_default();
-    management_base_url(flag, configured, i64::from(config.port))
-}
-
-fn management_base_url(flag: &str, configured: &str, port: i64) -> String {
-    for url in [flag, configured] {
-        if !url.trim().is_empty() {
-            return url.trim().to_owned();
-        }
+        .map(str::trim)
+        .filter(|url| !url.is_empty());
+    match configured {
+        Some(url) => url.to_owned(),
+        None if config.port > 0 => format!("http://127.0.0.1:{}", config.port),
+        None => format!("http://127.0.0.1:{}", ck_config::DEFAULT_PORT),
     }
-    format!("http://127.0.0.1:{}", if port > 0 { port } else { 8317 })
 }
 
 /// Go's standalone TUI points stdout and stderr at /dev/null while it runs and draws on

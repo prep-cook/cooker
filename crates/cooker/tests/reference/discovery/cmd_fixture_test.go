@@ -10,7 +10,6 @@ import (
 	"errors"
 	"net"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -110,37 +109,6 @@ func TestZZCmdFixture(t *testing.T) {
 		interfaceLists = append(interfaceLists, map[string]any{"in": in, "out": ParseInterfaceList(in...)})
 	}
 	out["interface_lists"] = interfaceLists
-
-	dir := t.TempDir()
-	var filters []map[string]any
-	for _, text := range []string{
-		"server:\n  discovery:\n    interfaces:\n      include: [\"eth0,en0\", \" wl* \"]\n      exclude: [docker0]\n",
-		"server:\n  discovery:\n    interfaces:\n      include: [eth0]\n",
-		"server:\n  discovery: [broken\n",
-		"server:\n  discovery:\n    interfaces:\n      include: eth0\n",
-		"",
-		// !!binary names, through aliases too.
-		"server:\n  discovery:\n    interfaces:\n      include: [&i !!binary ZXRoMA==, wl*]\n      exclude: [!!binary ZG9ja2VyMA==, *i]\n",
-		// Merge keys: plain, binary, explicit keys over merged ones, earlier maps first.
-		"server:\n  discovery:\n    interfaces:\n      <<: {exclude: [eth0]}\n",
-		"server:\n  discovery:\n    interfaces:\n      <<: {exclude: [!!binary ZXRoMA==]}\n      include: [wl*]\n",
-		"server:\n  discovery:\n    interfaces:\n      <<: [{exclude: [a], include: [x]}, {exclude: [b]}]\n      include: [c]\n",
-		// Invalid base64 on the path, then elsewhere: cooker refuses both.
-		"server:\n  discovery:\n    interfaces:\n      include: [!!binary '!!!']\n",
-		"requests:\n  proxy-url: !!binary '!!!'\nserver:\n  discovery:\n    interfaces:\n      exclude: [eth0]\n",
-		// A quoted merge key (a plain key to yaml.v3) and an aliased sequence as a merge
-		// operand (a decode error): cooker refuses both.
-		"server:\n  discovery:\n    interfaces:\n      '<<': {exclude: [eth0]}\n      include: [wl*]\n",
-		"seq: &s [{exclude: [eth0]}]\nserver:\n  discovery:\n    interfaces:\n      <<: *s\n      include: [wl*]\n",
-	} {
-		path := filepath.Join(dir, "config.yaml")
-		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		include, exclude := LoadDiscoveryScanFilters(path)
-		filters = append(filters, map[string]any{"yaml": text, "include": include, "exclude": exclude})
-	}
-	out["config_filters"] = filters
 
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {

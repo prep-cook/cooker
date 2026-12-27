@@ -28,6 +28,18 @@ pub(super) enum BuiltinCommand {
     Meta,
 }
 
+impl BuiltinCommand {
+    async fn online_config(self, client: &tui::Client) -> anyhow::Result<Config> {
+        if self == Self::Vertex {
+            return Config::parse("");
+        }
+        client
+            .login_config(self == Self::Siwc)
+            .await
+            .map_err(anyhow::Error::msg)
+    }
+}
+
 /// Go's command priority also controls online eligibility, even with mixed flags.
 pub(super) fn selected_command(args: &Args) -> Option<BuiltinCommand> {
     [
@@ -306,14 +318,8 @@ pub(super) async fn online_command(args: &Args) -> anyhow::Result<()> {
         .context("online login requires a management URL")?;
     let client = Arc::new(tui::Client::new(base, &password));
     client.credential_admission().await.map_err(anyhow::Error::msg)?;
-    let mut config = if matches!(
-        selected_command(args),
-        Some(BuiltinCommand::Vertex | BuiltinCommand::Codex | BuiltinCommand::Claude)
-    ) {
-        Config::parse("")?
-    } else {
-        client.login_config().await.map_err(anyhow::Error::msg)?
-    };
+    let command = selected_command(args).expect("online command was selected");
+    let mut config = command.online_config(&client).await?;
     let sources = client.credential_sources().await.map_err(anyhow::Error::msg)?;
     let scratch = Arc::new(
         tempfile::Builder::new()
@@ -322,12 +328,12 @@ pub(super) async fn online_command(args: &Args) -> anyhow::Result<()> {
             .tempdir()?,
     );
     let mut args = args.clone();
-    let siwc_report = if selected_command(&args) == Some(BuiltinCommand::Siwc) {
+    let siwc_report = if command == BuiltinCommand::Siwc {
         Some(prepare_siwc_input(&mut args, &sources, &scratch).await?)
     } else {
         None
     };
-    let sources = if selected_command(&args) == Some(BuiltinCommand::Claude) {
+    let sources = if command == BuiltinCommand::Claude {
         let owner = scratch.clone();
         tokio::task::spawn_blocking(move || {
             hydrate_claude_sources(owner.path(), &sources.documents)?;
@@ -524,12 +530,12 @@ async fn login_codex(args: &Args, config: &Config, save: ck_provider::login_stor
     let path = if args.codex_login {
         provider_login_result(
             "Codex",
-            ck_provider::codex_oauth::login(&config.auth_dir, &options, Some(save)).await,
+            ck_provider::codex_oauth::login(config, &options, Some(save)).await,
         )?
     } else {
         provider_login_result(
             "Codex",
-            ck_provider::codex_oauth::device_login(&config.auth_dir, &options, Some(save)).await,
+            ck_provider::codex_oauth::device_login(config, &options, Some(save)).await,
         )?
     };
     Ok(Ran::Login(path, "Codex"))
@@ -543,7 +549,7 @@ async fn login_claude(args: &Args, config: &Config, save: ck_provider::login_sto
             port => port,
         },
     };
-    let error = match ck_provider::claude_login::login(&config.auth_dir, &options, Some(save)).await {
+    let error = match ck_provider::claude_login::login(config, &options, Some(save)).await {
         Ok(path) => return Ok(Ran::Login(path, "Claude")),
         Err(error) => error,
     };
@@ -553,4 +559,35 @@ async fn login_claude(args: &Args, config: &Config, save: ck_provider::login_sto
         return Err(CallbackPortInUse(options.callback_port).into());
     }
     anyhow::bail!("Claude authentication failed (status {})", error.status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn claude_login_loads_the_proxy_without_reading_oauth() {
+        let proxy = "http://127.0.0.1:9";
+        let app = axum::Router::new()
+            .route(
+                "/admin/v0/config/resources/setting/requests",
+                axum::routing::get(move |uri: axum::http::Uri| async move {
+                    assert_eq!(uri.query(), Some("include_secrets=true"));
+                    axum::Json(serde_json::json!({"spec": {"proxy-url": proxy}}))
+                }),
+            )
+            .fallback(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let args = crate::cli::parse_args(["cooker", "--claude-login"]).unwrap();
+        let config = selected_command(&args)
+            .unwrap()
+            .online_config(&tui::Client::new(&base, "fake-management-key"))
+            .await
+            .unwrap();
+        assert_eq!(config.document["requests"]["proxy-url"].as_str(), Some(proxy));
+        server.abort();
+        let _ = server.await;
+    }
 }

@@ -19,21 +19,36 @@ impl Viewport {
     /// `SetContent`: an offset past the new last line moves to the bottom.
     pub fn set_content(&mut self, doc: Doc) {
         self.lines = doc.0;
-        if self.offset > self.lines.len().saturating_sub(1) {
-            self.goto_bottom();
+        self.fit(self.lines.len(), false);
+    }
+
+    pub fn fit(&mut self, lines: usize, follow: bool) {
+        if follow || self.offset > lines.saturating_sub(1) {
+            self.offset = lines.saturating_sub(self.height);
         }
     }
 
+    /// Replaces one line of the content, when there is one.
+    pub fn set_line(&mut self, index: usize, line: Line<'static>) {
+        if let Some(old) = self.lines.get_mut(index) {
+            *old = line;
+        }
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
     fn max_offset(&self) -> usize {
-        self.lines.len().saturating_sub(self.height)
+        self.line_count().saturating_sub(self.height)
     }
 
     pub fn goto_bottom(&mut self) {
         self.offset = self.max_offset();
     }
 
-    pub fn at_bottom(&self) -> bool {
-        self.offset >= self.max_offset()
+    pub fn at_bottom(&self, lines: usize) -> bool {
+        self.offset >= lines.saturating_sub(self.height)
     }
 
     /// `SetYOffset`, clamped.
@@ -41,32 +56,27 @@ impl Viewport {
         self.offset = offset.min(self.max_offset());
     }
 
-    fn down(&mut self, n: usize) {
-        if self.at_bottom() || n == 0 || self.lines.is_empty() {
-            return;
-        }
-        self.set_offset(self.offset + n);
-    }
-
-    fn up(&mut self, n: usize) {
-        if self.offset == 0 || n == 0 {
-            return;
-        }
-        self.set_offset(self.offset.saturating_sub(n));
-    }
-
-    /// The viewport `DefaultKeyMap`. ponytail: no horizontal scrolling (`h`/`l`); lines
-    /// wider than the terminal are cut.
+    /// The viewport key map. Lines wider than the terminal are cut.
     pub fn key(&mut self, key: &str) {
-        let page = self.height;
-        match key {
-            "pgdown" | " " | "f" => self.down(page),
-            "pgup" | "b" => self.up(page),
-            "d" | "ctrl+d" => self.down(page / 2),
-            "u" | "ctrl+u" => self.up(page / 2),
-            "down" | "j" => self.down(1),
-            "up" | "k" => self.up(1),
-            _ => {}
+        self.key_with_lines(key, self.lines.len());
+    }
+
+    pub fn key_with_lines(&mut self, key: &str, lines: usize) {
+        let page = self.height as isize;
+        let delta = match key {
+            "pgdown" | " " | "f" => page,
+            "pgup" | "b" => -page,
+            "d" | "ctrl+d" => page / 2,
+            "u" | "ctrl+u" => -page / 2,
+            "down" | "j" => 1,
+            "up" | "k" => -1,
+            _ => return,
+        };
+        let bottom = lines.saturating_sub(self.height);
+        if delta < 0 {
+            self.offset = self.offset.min(bottom).saturating_add_signed(delta);
+        } else if delta > 0 && self.offset < bottom {
+            self.offset = (self.offset + delta as usize).min(bottom);
         }
     }
 
@@ -295,9 +305,13 @@ mod tests {
         vp.key("pgdown");
         vp.key("pgdown");
         assert_eq!(vp.offset, 7);
-        assert!(vp.at_bottom());
+        assert!(vp.at_bottom(vp.lines.len()));
         vp.key("k");
         assert_eq!(vp.offset, 6);
+        // A taller window: up moves from the new bottom, not from the offset past it.
+        vp.height = 6;
+        vp.key("k");
+        assert_eq!(vp.offset, 3);
         // New content shorter than the offset moves to the bottom.
         let mut short = Doc::default();
         short.text("a", Style::new());

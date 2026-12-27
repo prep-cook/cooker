@@ -11,8 +11,7 @@ trap 'mv "$tmp" /tmp/cooker-fixture-trash.$$' EXIT
 cat > "$tmp/overlay.json" <<EOF
 {"Replace": {
   "$reference/internal/discovery/zz_fixture_test.go": "$here/discovery_fixture_test.go",
-  "$reference/internal/cmd/zz_fixture_test.go": "$here/cmd_fixture_test.go",
-  "$reference/cmd/server/zz_fixture_test.go": "$here/main_fixture_test.go"
+  "$reference/internal/cmd/zz_fixture_test.go": "$here/cmd_fixture_test.go"
 }}
 EOF
 cd "$reference"
@@ -20,5 +19,3 @@ WRITABLE_PATH="$tmp/state" CK_FIXTURE_OUT="$fixtures/discovery_go.json" \
   go test -count=1 -overlay "$tmp/overlay.json" -run '^TestZZDiscoveryFixture$' ./internal/discovery
 CK_FIXTURE_OUT="$fixtures/discovery_cmd_go.json" \
   go test -count=1 -overlay "$tmp/overlay.json" -run '^TestZZCmdFixture$' ./internal/cmd
-CK_FIXTURE_OUT="$fixtures/discovery_main_go.json" \
-  go test -count=1 -overlay "$tmp/overlay.json" -run '^TestZZMainFixture$' ./cmd/server

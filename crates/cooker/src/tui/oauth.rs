@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
+use serde_json::Value;
 
 use super::client::Client;
 use super::i18n::{t, tf};
@@ -320,7 +321,7 @@ impl OAuthTab {
             Msg::OAuthStart(Start {
                 device: device_provider || flow == "device" || !user_code.is_empty(),
                 id: s::get_string(&data, "id"),
-                expires_in: s::get_float(&data, "expires_in") as i64,
+                expires_in: data.get("expires_in").and_then(Value::as_i64).unwrap_or(0),
                 provider: name.to_owned(),
                 url,
                 user_code,

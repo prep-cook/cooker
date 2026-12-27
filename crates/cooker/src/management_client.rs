@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use ck_provider::proxy::MAX_ERROR_BODY;
+use ck_server::management::api::{API_VERSION, API_VERSION_HEADER};
 use futures_util::StreamExt as _;
 use serde_json::Value;
 use url::{Host, Url};
@@ -52,6 +53,50 @@ async fn answer(response: wreq::Response) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// The path that answers with the newest configuration revision.
+pub(crate) const REVISIONS: &str = "/admin/v0/config/revisions?limit=1";
+
+/// The number of the newest revision in that answer, 0 when there is none; `None` for an
+/// answer of another shape.
+pub(crate) fn newest_revision(head: &Value) -> Option<u64> {
+    match head.get("revisions")?.as_array()?.first() {
+        Some(latest) => latest.get("rev")?.as_u64(),
+        None => Some(0),
+    }
+}
+
+/// A request to the management server. A key replaces any userinfo of the address, and a
+/// redirect is never followed, so neither the key nor the body reaches another server.
+pub(crate) fn request_builder(
+    http: &wreq::Client,
+    method: Method,
+    mut target: Url,
+    secret: &str,
+    if_match: Option<&str>,
+    body: Option<(&str, String)>,
+) -> RequestBuilder {
+    if !secret.is_empty() {
+        // wreq turns URL userinfo into Basic auth.
+        let _ = target.set_username("");
+        let _ = target.set_password(None);
+    }
+    let mut request = http
+        .request(method, target.as_str())
+        .redirect(wreq::redirect::Policy::none())
+        .header(API_VERSION_HEADER, API_VERSION);
+    if !secret.is_empty() {
+        // Not `bearer_auth`: its string conversion refuses a non-ASCII key.
+        request = request.auth(format!("Bearer {secret}").into_bytes());
+    }
+    if let Some(tag) = if_match {
+        request = request.header("If-Match", format!("\"{tag}\""));
+    }
+    if let Some((content_type, body)) = body {
+        request = request.header("Content-Type", content_type).body(body);
+    }
+    request
+}
+
 pub(crate) struct Client {
     base_url: String,
     secret: String,
@@ -71,18 +116,8 @@ impl Client {
     /// `export` says that `document` is a JSON export; else it is a config file.
     /// Returns the new revision and whether the server needs a restart to apply it.
     pub(crate) async fn import_config(&self, document: String, export: bool) -> Result<(u64, bool)> {
-        let head = self.request("/admin/v0/config/revisions?limit=1", None).await?;
-        let revisions = head
-            .get("revisions")
-            .and_then(Value::as_array)
-            .context("invalid configuration revision response")?;
-        let revision = match revisions.first() {
-            Some(latest) => latest
-                .get("rev")
-                .and_then(Value::as_u64)
-                .context("invalid configuration revision response")?,
-            None => 0,
-        };
+        let head = self.request(REVISIONS, None).await?;
+        let revision = newest_revision(&head).context("invalid configuration revision response")?;
         let receipt = self
             .request("/admin/v0/config/import", Some((revision, document, export)))
             .await?;
@@ -91,24 +126,6 @@ impl Client {
             .and_then(Value::as_u64)
             .context("configuration import response has no revision")?;
         Ok((revision, receipt["restart_required"] == true))
-    }
-
-    fn request_builder(&self, method: Method, mut target: Url, with_auth: bool) -> RequestBuilder {
-        if with_auth {
-            // wreq turns URL userinfo into Basic auth. A Bearer key replaces it.
-            let _ = target.set_username("");
-            let _ = target.set_password(None);
-        }
-        let request = self
-            .http
-            .request(method, target.as_str())
-            .redirect(wreq::redirect::Policy::none());
-        if with_auth {
-            // Not `bearer_auth`: its string conversion refuses a non-ASCII key.
-            request.auth(format!("Bearer {}", self.secret).into_bytes())
-        } else {
-            request
-        }
     }
 
     /// The `detail` of an `/admin` error and the places it names. The rest of the answer and
@@ -138,19 +155,17 @@ impl Client {
 
     async fn request(&self, path: &str, import: Option<(u64, String, bool)>) -> Result<Value> {
         let stage = if import.is_some() { "import" } else { "revisions" };
-        let initial =
+        let target =
             Url::parse(&format!("{}{path}", self.base_url)).map_err(|_| anyhow::anyhow!("invalid management URL"))?;
-        let exchange = async {
-            let with_auth = !self.secret.is_empty();
-            let request = if let Some((revision, document, export)) = import {
+        let (method, revision, body) = match import {
+            Some((revision, document, export)) => {
                 let content = if export { "application/json" } else { "application/yaml" };
-                self.request_builder(Method::POST, initial, with_auth)
-                    .header("If-Match", format!("\"{revision}\""))
-                    .header("Content-Type", content)
-                    .body(document)
-            } else {
-                self.request_builder(Method::GET, initial, with_auth)
-            };
+                (Method::POST, Some(revision.to_string()), Some((content, document)))
+            }
+            None => (Method::GET, None, None),
+        };
+        let request = request_builder(&self.http, method, target, &self.secret, revision.as_deref(), body);
+        let exchange = async {
             let response = request
                 .send()
                 .await
@@ -182,9 +197,11 @@ mod tests {
 
     #[test]
     fn a_non_ascii_management_key_is_sent() {
-        let client = Client::new("", "密钥");
-        let url = Url::parse(&client.base_url).unwrap();
-        let request = client.request_builder(Method::GET, url, true).build().unwrap();
+        let url = Url::parse("http://127.0.0.1:8317").unwrap();
+        let http = ck_provider::proxy::default_client();
+        let request = request_builder(&http, Method::GET, url, "密钥", None, None)
+            .build()
+            .unwrap();
         let sent = &request.headers()["authorization"];
         assert_eq!(sent.as_bytes(), "Bearer 密钥".as_bytes());
         assert!(sent.is_sensitive(), "the key would show in debug output");

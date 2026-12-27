@@ -70,6 +70,7 @@ pub struct App {
     pub tabs: Vec<&'static str>,
     standalone: bool,
     pub logs_enabled: bool,
+    logs_poll_stale: bool,
     pub authenticated: bool,
     pub auth_input: TextInput,
     pub auth_error: String,
@@ -99,6 +100,7 @@ impl App {
             tabs: Vec::new(),
             standalone,
             logs_enabled: true,
+            logs_poll_stale: false,
             authenticated: standalone,
             auth_input,
             auth_error: String::new(),
@@ -293,6 +295,20 @@ impl App {
         Step::default()
     }
 
+    fn set_logs_enabled(&mut self, enabled: bool) -> Option<Cmd> {
+        if self.logs_enabled == enabled {
+            return None;
+        }
+        self.logs_enabled = enabled;
+        self.initialized[LOGS] = enabled;
+        self.refresh_tabs();
+        if !enabled {
+            // Retire the pending tick or read before starting another chain.
+            self.logs_poll_stale = true;
+        }
+        (enabled && !self.logs_poll_stale).then(|| self.logs.init())
+    }
+
     pub fn message(&mut self, msg: Msg) -> Step {
         if let Msg::AuthConnect(result) = msg {
             self.auth_connecting = false;
@@ -324,22 +340,11 @@ impl App {
         let cmds = match msg {
             Msg::ConfigUpdate { path, value, err } => {
                 let mut cmds = Vec::new();
-                // Go: switching logging-to-file shows or hides the logs tab.
                 if let (false, None, "observability/logs/logging-to-file", Some(enabled)) =
                     (self.standalone, &err, path.as_str(), value.as_bool())
+                    && let Some(logs) = self.set_logs_enabled(enabled)
                 {
-                    let before = self.logs_enabled;
-                    self.logs_enabled = enabled;
-                    if before != enabled {
-                        self.refresh_tabs();
-                    }
-                    if !enabled {
-                        self.initialized[LOGS] = false;
-                    }
-                    if !before && enabled {
-                        self.initialized[LOGS] = true;
-                        cmds.push(self.logs.init());
-                    }
+                    cmds.push(logs);
                 }
                 cmds.extend(self.config.updated(err));
                 cmds
@@ -371,14 +376,17 @@ impl App {
                 self.oauth.callback_submitted(err);
                 Vec::new()
             }
-            // Go drops the poll chain while the logs tab is hidden.
+            Msg::LogsPoll(_) | Msg::LogsTick if self.logs_poll_stale => {
+                self.logs_poll_stale = false;
+                self.logs_enabled.then(|| self.logs.init()).into_iter().collect()
+            }
             msg @ (Msg::LogsPoll(_) | Msg::LogsTick | Msg::LogLine(_)) if self.logs_enabled => self.logs.message(msg),
             _ => Vec::new(),
         };
         cmds.into()
     }
 
-    pub fn draw(&self, frame: &mut Frame) {
+    pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
         let buf = frame.buffer_mut();
         if !self.authenticated {
@@ -497,5 +505,44 @@ mod tests {
         assert!(shown(
             serde_json::json!({"observability": {"logs": {"logging-to-file": true}}})
         ));
+    }
+
+    #[test]
+    fn reenabled_logging_retires_the_previous_read_or_tick() {
+        let set_logging = |enabled| Msg::ConfigUpdate {
+            path: "observability/logs/logging-to-file".into(),
+            value: Value::Bool(enabled),
+            err: None,
+        };
+        for stale in [
+            Msg::LogsTick,
+            Msg::LogsPoll(Ok(super::super::client::LogPage {
+                lines: vec!["stale".into()],
+                marker: Some("stale".into()),
+                reset: false,
+            })),
+        ] {
+            let mut app = App::new("", "", None);
+            let cfg = serde_json::json!({"observability": {"logs": {"logging-to-file": true}}});
+            assert_eq!(
+                app.message(Msg::AuthConnect(Ok(cfg.as_object().unwrap().clone())))
+                    .cmds
+                    .len(),
+                2
+            );
+            app.message(set_logging(false));
+            let reenabled = app.message(set_logging(true));
+            assert_eq!(reenabled.cmds.len(), 1, "only the config reload runs");
+            assert!(
+                app.key("shift+tab").cmds.is_empty(),
+                "opening the tab cannot start a second chain"
+            );
+            assert_eq!(
+                app.message(stale).cmds.len(),
+                1,
+                "the retired message starts a fresh read"
+            );
+            assert!(app.logs.lines.is_empty(), "the retired page is not displayed");
+        }
     }
 }

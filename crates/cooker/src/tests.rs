@@ -176,13 +176,13 @@ fn optional_first_import_only_tolerates_a_missing_file() {
     let missing = dir.join("missing.yaml");
     let (store, cfg) = load_config(&db, &missing, FirstImport::Cloud).unwrap();
     assert_eq!(cfg.port, ck_config::DEFAULT_PORT);
-    assert!(!store.is_empty(), "even an empty initial import is durable");
+    assert!(store.is_empty(), "nothing is committed while cloud waits");
     std::fs::write(&missing, "server:\n  port: 9000\n").unwrap();
     drop(store);
     assert_eq!(
-        load_config(&db, &missing, FirstImport::Required).unwrap().1.port,
-        ck_config::DEFAULT_PORT,
-        "later starts do not read the file"
+        load_config(&db, &missing, FirstImport::Cloud).unwrap().1.port,
+        9000,
+        "the restart imports the file that was added"
     );
     for (i, text) in ["server:\n  port: [\n", "server:\n  port: wrong\n", "- a\n- b\n"]
         .iter()

@@ -33,41 +33,14 @@ fn clean_host() -> String {
     if h.is_empty() { "localhost".into() } else { h.to_owned() }
 }
 
-/// Go `ZeroconfAdvertiser.Start` checks before `RegisterProxy`.
+/// Registers a spec from [`build_service_spec`], which has checked and filled it.
 fn start(spec: &ServiceSpec) -> Result<Responder, String> {
-    if spec.interfaces.is_empty() {
-        return Err(
-            "discovery: cannot start advertiser with empty interface list (refusing fallback to all interfaces)".into(),
-        );
-    }
-    if spec.port == 0 {
-        return Err(format!(
-            "discovery: invalid service port {} (must be between 1 and 65535)",
-            spec.port
-        ));
-    }
-    let mut spec = spec.clone();
-    if spec.advertised_ips.is_empty() {
-        spec.advertised_ips = super::iface::usable_ips(&spec.interfaces);
-    }
-    if spec.advertised_ips.is_empty() {
-        return Err("discovery: no usable IP addresses found on specified interfaces".into());
-    }
-    spec.instance_name = super::sanitize_instance_name(&spec.instance_name);
-    if spec.instance_name.is_empty() {
-        spec.instance_name = "Cooker-0001".into();
-    }
-    let primary = std::iter::once(spec.service_type.clone())
-        .chain(
-            spec.subtypes
-                .iter()
-                .map(|s| super::sanitize_subtype(s))
-                .filter(|s| !s.is_empty()),
-        )
-        .collect::<Vec<_>>()
-        .join(",");
-    Responder::register(&spec, &clean_host())
-        .map_err(|e| format!("discovery: failed to register primary service {primary}: {e}"))
+    Responder::register(spec, &clean_host()).map_err(|e| {
+        let primary = [std::slice::from_ref(&spec.service_type), &spec.subtypes]
+            .concat()
+            .join(",");
+        format!("discovery: failed to register primary service {primary}: {e}")
+    })
 }
 
 #[derive(Default)]
