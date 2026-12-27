@@ -340,6 +340,8 @@ fn query_expansion_shapes() {
     let p = QueryPattern::new("a--b").unwrap();
     assert!(p.matches("ab") && p.matches("A_b") && p.matches("a_.b"));
     assert!(!p.matches("a---b"));
+    let long = QueryPattern::new(&format!("-a{}b-", "-".repeat(1 << 20))).unwrap();
+    assert!(long.matches("_A__b.") && !long.matches("a-c"));
     let p = QueryPattern::new("a+b(c)").unwrap();
     assert!(p.matches("A+B(C)") && !p.matches("axbxc"));
     assert!(QueryPattern::new("-._ ").is_none());

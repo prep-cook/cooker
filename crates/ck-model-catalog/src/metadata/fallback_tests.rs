@@ -198,3 +198,28 @@ fn plans_are_cached_per_config_snapshot() {
     assert_eq!(b.fill("claude-haiku-4-5-20251001", &info), first);
     assert_eq!(a.plans.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn a_large_listing_compiles_each_id_once_in_order() {
+    let fb = fallback_for("metadata: {chain: [], models: [{match: '*', overrides: {context_window: 7}}]}\n");
+    let row = model("openai", json!({"id": "m"}));
+    let ids: Vec<String> = (0..200_000).map(|i| format!("m{}", i % 100_000)).collect();
+    let rows: Vec<(&str, &ModelInfo)> = ids.iter().map(|id| (id.as_str(), &row)).collect();
+    let filled = fb.fill_many(&rows);
+    assert_eq!(filled.len(), 200_000);
+    assert!(filled.iter().all(|r| r["context_length"] == json!(7)));
+    assert_eq!(fb.plans.lock().unwrap().len(), 100_000);
+}
+
+#[test]
+fn ids_a_refresh_replaced_leave_the_plan_cache_at_its_limit() {
+    let fb = fallback_for("");
+    let row = model("openai", json!({"id": "m"}));
+    let long = |tag: &str| tag.repeat(MAX_CACHED_ID_BYTES / 2);
+    let (old, kept, new) = (long("o"), "kept".to_owned(), long("n"));
+    fb.fill_many(&[(&old, &row), (&kept, &row)]);
+    fb.fill_many(&[(&new, &row), (&kept, &row)]);
+    let plans = fb.plans.lock().unwrap();
+    assert_eq!(plans.len(), 2);
+    assert!(plans.contains_key(&new) && plans.contains_key(&kept));
+}

@@ -485,7 +485,7 @@ A model router is a model name, such as `smart`, that picks the model and effort
 artificial-analysis:
   api-key: aa-...            # without one, nothing is fetched
   url: https://...           # optional: another address for the benchmark data
-  cache-file: /var/lib/cooker/artificial-analysis.json   # optional: survives restarts
+  cache-file: /var/lib/cooker/artificial-analysis.json   # optional: survives restarts; a new .json file or an earlier cache
 
 api-keys:
   openai-compatibility:

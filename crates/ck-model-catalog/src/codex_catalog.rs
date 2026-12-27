@@ -66,6 +66,32 @@ fn templates() -> Option<Arc<Templates>> {
     parsed
 }
 
+/// Largest template a listing may repeat, about twice the largest real one.
+const MAX_TEMPLATE: usize = 256 << 10;
+/// Largest template without its instructions, which is what a synthesized entry copies
+/// for every model outside the catalog. Real ones take about 3 KiB.
+const MAX_COPIED_FIELDS: usize = 16 << 10;
+
+/// Refuses a catalog whose templates would turn a listing of many models into a huge
+/// response.
+pub(crate) fn check_template_sizes(data: &[u8]) -> Result<(), String> {
+    let models = GoValue::parse_f64(data)
+        .and_then(|root| root.into_object().ok()?.remove("models")?.into_array().ok())
+        .unwrap_or_default();
+    for model in models {
+        let Ok(mut model) = model.into_object() else {
+            continue;
+        };
+        let size = |model: &Map| GoValue::Object(model.clone()).marshal_no_html().len();
+        let whole = size(&model);
+        compact_instructions(&mut model);
+        if whole > MAX_TEMPLATE || size(&model) > MAX_COPIED_FIELDS {
+            return Err("Codex client model catalog template is too large".into());
+        }
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------------ the builder
 
 /// What the model registry knows about one model (Go `*registry.ModelInfo`).

@@ -15,7 +15,7 @@
 //! A model's plan is compiled on its first listing and cached for the config snapshot. The
 //! bundled snapshot is static data, so nothing is parsed or held at startup.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ck_config::Config;
@@ -24,6 +24,11 @@ use ck_provider::registry::ModelInfo;
 use serde_json::{Map, Value};
 
 use super::{CompiledModel, Fields, PlanNode, Rule, bundled, compile};
+
+/// Model id bytes the plan cache holds before it drops the ids the current listing does
+/// not ask for. Catalog refreshes replace ids, and real ones total a few hundred KiB at
+/// most.
+const MAX_CACHED_ID_BYTES: usize = 1 << 20;
 
 /// One listing field, in the registry row's names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,13 +316,18 @@ impl Fallback {
 
     fn plans(&self, ids: &[&str]) -> Vec<Arc<Plan>> {
         let mut plans = self.plans.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut missing: Vec<&str> = Vec::new();
-        for id in ids {
-            if !plans.contains_key(*id) && !missing.contains(id) {
-                missing.push(id);
-            }
-        }
+        let mut seen = HashSet::new();
+        let missing: Vec<&str> = ids
+            .iter()
+            .copied()
+            .filter(|id| !plans.contains_key(*id) && seen.insert(*id))
+            .collect();
         if !missing.is_empty() {
+            let cached: usize = plans.keys().map(String::len).sum();
+            if cached + missing.iter().map(|id| id.len()).sum::<usize>() > MAX_CACHED_ID_BYTES {
+                let wanted: HashSet<&str> = ids.iter().copied().collect();
+                plans.retain(|id, _| wanted.contains(id.as_str()));
+            }
             let matches: Vec<Vec<usize>> = missing.iter().map(|id| self.metadata.matching(id)).collect();
             match compile(
                 &self.metadata.chain,

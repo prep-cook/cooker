@@ -364,3 +364,27 @@ async fn aa_refresh_rejects_an_incomplete_catalog_at_the_page_limit() {
     assert_eq!(pages.load(Ordering::Relaxed), 50);
     server.abort();
 }
+
+#[tokio::test]
+async fn aa_refresh_replaces_only_a_benchmark_cache() {
+    let cache = CacheDir::new();
+    let other = br#"{"name":"not a cache"}"#;
+    for name in ["other.json", "profile"] {
+        let path = cache.0.join(name);
+        std::fs::write(&path, other).unwrap();
+        assert!(!may_replace(&path), "{name}");
+    }
+    assert!(!may_replace(&cache.0.join(".profile")));
+    assert!(may_replace(&cache.path()), "a new cache file");
+
+    std::fs::write(cache.path(), other).unwrap();
+    let rt = crate::testing::runtime(&config("http://127.0.0.1:1", "", &cache)).await;
+    let source = rt.aa_benchmarks.source.borrow().clone();
+    assert_eq!(
+        finish_round(&Arc::downgrade(&rt), &source, Ok(vec![rated(70.0)])).await,
+        Some(TTL)
+    );
+    assert_eq!(std::fs::read(cache.path()).unwrap(), other);
+    assert_eq!(rt.aa_benchmarks.snapshot().unwrap().variants("Ranked")[0].index, 70.0);
+    rt.finish_shutdown().await.unwrap();
+}

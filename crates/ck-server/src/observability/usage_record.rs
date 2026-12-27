@@ -32,6 +32,18 @@ pub(crate) use observe::{Telemetry, observe};
 pub(crate) use session::SessionFacts;
 use wire::{Client, Record, go_headers, queued};
 
+/// Longest client-written text a record copies. Real values are far shorter, and the
+/// queue keeps every record for its retention window.
+const MAX_CLIENT_TEXT: usize = 1024;
+
+fn bounded(mut text: String) -> String {
+    if text.len() > MAX_CLIENT_TEXT {
+        let end = (0..=MAX_CLIENT_TEXT).rev().find(|&i| text.is_char_boundary(i));
+        text.truncate(end.unwrap_or(0));
+    }
+    text
+}
+
 pub(crate) struct AttemptReport<'a> {
     pub line: &'a Line,
     pub caller: &'a Caller,
@@ -139,13 +151,17 @@ impl AttemptReport<'_> {
             provider,
             executor_type: executor_type.to_owned(),
             model: thinking::parse_suffix(self.upstream_model).model_name,
-            alias: self.line.route.clone(),
+            alias: bounded(self.line.route.clone()),
             source: source(self.credential, &client.api_key),
             auth_index: credentials::auth_index(self.credential),
             access_token_sha256: credentials::access_token_sha256(self.credential),
             auth_type: dynamic::auth_kind(self.credential).unwrap_or_default().to_owned(),
             reasoning_effort: effort,
-            service_tier: if tier.is_empty() { "auto".to_owned() } else { tier },
+            service_tier: if tier.is_empty() {
+                "auto".to_owned()
+            } else {
+                bounded(tier)
+            },
             prompt_prefix_hash: observe::prompt_prefix(self.format, self.request_body),
             generate: self.operation != Some(Operation::CountTokens)
                 && gjson::get(&body, "generate").kind() != gjson::Kind::False,
@@ -185,6 +201,7 @@ impl AttemptReport<'_> {
             // A live session's executor reports no stages; the client's side is timed.
             record.timings = Exchange::default().timings(self.clock);
         }
+        record.reasoning_effort = bounded(record.reasoning_effort);
         (record, client)
     }
 
@@ -197,8 +214,8 @@ impl AttemptReport<'_> {
         Client {
             client_ip: self.clock.client_ip().to_owned(),
             resolved_client_ip: self.clock.resolved_client_ip().to_owned(),
-            x_forwarded_for: forwarded.join(", ").trim().to_owned(),
-            user_agent: agent.trim().to_owned(),
+            x_forwarded_for: bounded(forwarded.join(", ").trim().to_owned()),
+            user_agent: bounded(agent.trim().to_owned()),
             session_id: self.session.id.clone(),
             parent_session_id: self.session.parent.clone(),
             is_fork: self.session.fork,
@@ -215,4 +232,16 @@ impl AttemptReport<'_> {
 
 fn text(value: &axum::http::HeaderValue) -> String {
     String::from_utf8_lossy(value.as_bytes()).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_text_is_cut_at_a_character() {
+        assert_eq!(bounded("priority".into()), "priority");
+        let long = format!("a{}", "\u{e9}".repeat(MAX_CLIENT_TEXT));
+        assert_eq!(bounded(long).len(), MAX_CLIENT_TEXT - 1);
+    }
 }

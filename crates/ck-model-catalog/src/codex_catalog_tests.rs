@@ -166,3 +166,16 @@ fn video_models_stay_hidden_from_codex() {
         assert!(image_or_video(id), "{id}");
     }
 }
+
+#[test]
+fn oversized_templates_are_refused() {
+    assert_eq!(check_template_sizes(CLIENT_MODELS_JSON.as_bytes()), Ok(()));
+    let catalog = |key: &str, len: usize| format!(r#"{{"models":[{{"slug":"a","{key}":"{}"}}]}}"#, "x".repeat(len));
+    // Instructions are not copied into synthesized entries, so they may be longer.
+    assert_eq!(
+        check_template_sizes(catalog("base_instructions", MAX_COPIED_FIELDS * 4).as_bytes()),
+        Ok(())
+    );
+    assert!(check_template_sizes(catalog("base_instructions", MAX_TEMPLATE).as_bytes()).is_err());
+    assert!(check_template_sizes(catalog("extra", MAX_COPIED_FIELDS).as_bytes()).is_err());
+}

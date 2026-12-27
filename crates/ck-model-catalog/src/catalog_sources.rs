@@ -1,9 +1,12 @@
 //! Read and apply the three model catalogs using the existing provider stores.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use ck_provider::proxy::{self, GoHeaders};
+use ck_config::go_url::Escaped;
+use ck_provider::proxy::{self, GoHeaders, Upstream};
 use ck_provider::registry::{self, codex_client_models, devin};
+
+use crate::codex_catalog::check_template_sizes;
 
 const MODELS_URLS: [&str; 2] = [
     "https://raw.githubusercontent.com/router-for-me/models/refs/heads/main/models.json",
@@ -21,6 +24,8 @@ const DEVIN_URLS: [&str; 2] = [
 /// Go `maxCodexClientModelsSize`, also used for the other catalog reads.
 const MAX_SIZE: usize = 8 << 20;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// Requests one catalog read may make, redirects included, as Go's client allows.
+const MAX_HOPS: usize = 10;
 
 /// The updater's internal embedded-catalog source. Configuration validation does not
 /// accept this spelling; `--local-model` maps only empty configured sources to it.
@@ -48,7 +53,7 @@ impl Catalog {
     fn validate(self, data: &[u8]) -> Result<(), String> {
         match self {
             Self::Models => registry::validate_catalog_json(&String::from_utf8_lossy(data)),
-            Self::Codex => codex_client_models::validate(data),
+            Self::Codex => codex_client_models::validate(data).and_then(|()| check_template_sizes(data)),
             Self::Devin => devin::validate(data).map(drop),
         }
     }
@@ -111,6 +116,7 @@ enum ReadError {
     File,
     Request,
     Rewritten,
+    Redirect,
     Status(u16),
     Body,
     TooLarge,
@@ -154,17 +160,7 @@ fn read_file(source: &str) -> Result<Vec<u8>, ReadError> {
 }
 
 async fn read_remote(source: &str) -> Result<Vec<u8>, ReadError> {
-    let mut url = ck_config::go_url::Escaped::parse(source).ok_or(ReadError::Rewritten)?;
-    // http.NewRequest drops an empty port on the first hop.
-    url.remove_empty_port();
-    proxy::go_target(&url).ok_or(ReadError::Rewritten)?;
-    let client = proxy::default_client();
-    let mut headers = GoHeaders::new();
-    headers.exact_target();
-    // The deadline covers redirects, headers and body, not just opening the request.
-    let response = proxy::request(&client, wreq::Method::GET, source, headers, None, Some(FETCH_TIMEOUT))
-        .await
-        .map_err(|_| ReadError::Request)?;
+    let response = get(source).await?;
     if response.status != 200 {
         return Err(ReadError::Status(response.status));
     }
@@ -173,3 +169,58 @@ async fn read_remote(source: &str) -> Result<Vec<u8>, ReadError> {
         .map(|data| data.to_vec())
         .map_err(|_| ReadError::Body)
 }
+
+/// GETs `source`, following redirects only to an approved origin: the source's own or a
+/// built-in catalog's. A catalog host could otherwise send the server anywhere it reaches.
+async fn get(source: &str) -> Result<Upstream, ReadError> {
+    let mut url = Escaped::parse(source).ok_or(ReadError::Rewritten)?;
+    // http.NewRequest drops an empty port on the first hop.
+    url.remove_empty_port();
+    let approved: Vec<_> = std::iter::once(source)
+        .chain(MODELS_URLS)
+        .filter_map(|approved| origin(&Escaped::parse(approved)?))
+        .collect();
+    let client = proxy::default_client();
+    // One deadline for every hop.
+    let deadline = Instant::now() + FETCH_TIMEOUT;
+    let mut next = source.to_owned();
+    for _ in 0..MAX_HOPS {
+        proxy::go_target(&url).ok_or(ReadError::Rewritten)?;
+        let mut headers = GoHeaders::new();
+        headers.exact_target();
+        let left = deadline.saturating_duration_since(Instant::now());
+        let response = proxy::request_once(&client, wreq::Method::GET, &next, headers, None, Some(left))
+            .await
+            .map_err(|_| ReadError::Request)?;
+        if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+            return Ok(response);
+        }
+        let location = response
+            .headers
+            .get("location")
+            .and_then(|value| std::str::from_utf8(value.as_bytes()).ok())
+            .filter(|location| !location.is_empty());
+        let Some(location) = location else {
+            return Ok(response);
+        };
+        url = url.join(location).ok_or(ReadError::Request)?;
+        let target = proxy::go_target(&url).ok_or(ReadError::Rewritten)?;
+        if !origin(&url).is_some_and(|origin| approved.contains(&origin)) {
+            return Err(ReadError::Redirect);
+        }
+        next = target.to_string();
+    }
+    Err(ReadError::Request)
+}
+
+/// Scheme, host and port of a URL the client sends as written.
+fn origin(url: &Escaped) -> Option<(String, String, u16)> {
+    let target = proxy::go_target(url)?;
+    let scheme = target.scheme_str()?.to_ascii_lowercase();
+    let port = target.port_u16().unwrap_or(if scheme == "https" { 443 } else { 80 });
+    Some((scheme, target.host()?.to_ascii_lowercase(), port))
+}
+
+#[cfg(test)]
+#[path = "catalog_sources_tests.rs"]
+mod tests;

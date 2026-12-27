@@ -106,34 +106,29 @@ impl QueryPattern {
         Some(Self(segment.chars().map(|c| (!is_separator(c)).then_some(c)).collect()))
     }
 
+    /// One pass over both: a separator of the pattern takes one separator of `key` or
+    /// nothing, and any other character only its own case variants, so the separators
+    /// allowed before a character are those the pattern has before it.
     pub(crate) fn matches(&self, key: &str) -> bool {
-        let key: Vec<char> = key.chars().collect();
-        // reach[j]: the pattern prefix processed so far can end at key position j.
-        let mut reach = vec![false; key.len() + 1];
-        reach[0] = true;
+        let mut key = key.chars().peekable();
+        let mut spare = 0usize;
         for token in &self.0 {
-            let mut next = vec![false; key.len() + 1];
-            for (j, ok) in reach.iter().enumerate() {
-                if !ok {
-                    continue;
-                }
-                match token {
-                    None => {
-                        next[j] = true;
-                        if j < key.len() && is_separator(key[j]) {
-                            next[j + 1] = true;
-                        }
-                    }
-                    Some(c) => {
-                        if j < key.len() && canon_char(*c) == canon_char(key[j]) {
-                            next[j + 1] = true;
-                        }
-                    }
-                }
+            let Some(c) = token else {
+                spare += 1;
+                continue;
+            };
+            while spare > 0 && key.next_if(|&k| is_separator(k)).is_some() {
+                spare -= 1;
             }
-            reach = next;
+            if key.next().is_none_or(|k| canon_char(*c) != canon_char(k)) {
+                return false;
+            }
+            spare = 0;
         }
-        reach[key.len()]
+        while spare > 0 && key.next_if(|&k| is_separator(k)).is_some() {
+            spare -= 1;
+        }
+        key.next().is_none()
     }
 }
 

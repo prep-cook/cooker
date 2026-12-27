@@ -1,7 +1,7 @@
 //! Go `internal/redisqueue`: the in-memory usage queue that management's
 //! `POST /admin/v0/usage/queue/drain` drains. The request path enqueues one JSON record
 //! per upstream request (Go `queuedUsageDetail`); records older than the retention
-//! window are pruned on every access.
+//! window are pruned on every access, and the oldest beyond [`MAX_QUEUED_BYTES`].
 //!
 //! RESP clients on the main listener (crate::net::resp) subscribe to the `usage` and
 //! `errors` channels; while any usage subscriber is connected, records go to them
@@ -16,6 +16,29 @@ use ck_config::Config;
 
 const DEFAULT_RETENTION_SECONDS: i64 = 60;
 const MAX_RETENTION_SECONDS: i64 = 3600;
+/// Record bytes the queue holds. A record takes a few KiB, so an undrained minute of
+/// hundreds of requests a second fits, while records of any size cannot exhaust memory.
+const MAX_QUEUED_BYTES: usize = 128 << 20;
+
+/// The queued records, oldest first, and their total size.
+#[derive(Default)]
+struct Records {
+    items: VecDeque<(Instant, Vec<u8>)>,
+    bytes: usize,
+}
+
+impl Records {
+    fn push(&mut self, at: Instant, payload: Vec<u8>) {
+        self.bytes += payload.len();
+        self.items.push_back((at, payload));
+    }
+
+    fn pop(&mut self) -> Option<Vec<u8>> {
+        let (_, payload) = self.items.pop_front()?;
+        self.bytes -= payload.len();
+        Some(payload)
+    }
+}
 
 pub struct UsageQueue {
     /// Go `redisqueue.Enabled`: management routes are enabled.
@@ -25,7 +48,7 @@ pub struct UsageQueue {
     /// Separate, default-off final-wire observations; not a Go usage setting.
     claude_cache: AtomicBool,
     retention_seconds: AtomicI64,
-    items: Mutex<VecDeque<(Instant, Vec<u8>)>>,
+    records: Mutex<Records>,
     usage_subscribers: std::sync::Arc<Subscribers>,
     error_subscribers: std::sync::Arc<Subscribers>,
 }
@@ -105,7 +128,7 @@ impl Default for UsageQueue {
             statistics: AtomicBool::new(true),
             claude_cache: AtomicBool::new(false),
             retention_seconds: AtomicI64::new(DEFAULT_RETENTION_SECONDS),
-            items: Mutex::default(),
+            records: Mutex::default(),
             usage_subscribers: std::sync::Arc::default(),
             error_subscribers: std::sync::Arc::default(),
         }
@@ -135,8 +158,8 @@ impl UsageQueue {
         self.statistics.store(statistics, Ordering::SeqCst);
         {
             // What the old window has expired must not come back under a longer one.
-            let mut items = self.lock();
-            self.prune(&mut items, Instant::now());
+            let mut records = self.lock();
+            self.prune(&mut records, Instant::now());
             self.retention_seconds.store(
                 if retention <= 0 {
                     DEFAULT_RETENTION_SECONDS
@@ -148,7 +171,7 @@ impl UsageQueue {
         }
         self.enabled.store(management_enabled, Ordering::SeqCst);
         if !management_enabled {
-            self.lock().clear();
+            *self.lock() = Records::default();
             self.usage_subscribers.clear();
             self.error_subscribers.clear();
         }
@@ -173,11 +196,14 @@ impl UsageQueue {
         if self.usage_subscribers.publish(&payload) {
             return;
         }
-        let mut items = self.lock();
+        let mut records = self.lock();
         // Read under the lock, so the queue is in time order and pruning its front is enough.
         let now = Instant::now();
-        self.prune(&mut items, now);
-        items.push_back((now, payload));
+        self.prune(&mut records, now);
+        records.push(now, payload);
+        while records.bytes > MAX_QUEUED_BYTES {
+            records.pop();
+        }
     }
 
     /// Go `SubscribeUsage`: usage records as they are produced, after a first
@@ -213,24 +239,25 @@ impl UsageQueue {
         if !self.enabled.load(Ordering::SeqCst) || count == 0 {
             return Vec::new();
         }
-        let mut items = self.lock();
-        self.prune(&mut items, Instant::now());
-        let n = count.min(items.len());
-        items.drain(..n).map(|(_, payload)| payload).collect()
+        let mut records = self.lock();
+        self.prune(&mut records, Instant::now());
+        let n = count.min(records.items.len());
+        (0..n).filter_map(|_| records.pop()).collect()
     }
 
-    fn prune(&self, items: &mut VecDeque<(Instant, Vec<u8>)>, now: Instant) {
+    fn prune(&self, records: &mut Records, now: Instant) {
         let window = Duration::from_secs(self.retention_seconds.load(Ordering::SeqCst).max(1) as u64);
-        while items
+        while records
+            .items
             .front()
             .is_some_and(|(at, _)| now.saturating_duration_since(*at) > window)
         {
-            items.pop_front();
+            records.pop();
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(Instant, Vec<u8>)>> {
-        self.items.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> std::sync::MutexGuard<'_, Records> {
+        self.records.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -277,8 +304,7 @@ mod tests {
             true,
             &cfg("observability: {usage: {usage-statistics-enabled: true, redis-usage-queue-retention-seconds: 1}}\n"),
         );
-        q.lock()
-            .push_back((Instant::now() - Duration::from_secs(5), b"old".to_vec()));
+        q.lock().push(Instant::now() - Duration::from_secs(5), b"old".to_vec());
         q.enqueue(b"new".to_vec());
         assert_eq!(q.pop_oldest(5), [b"new".to_vec()]);
         q.configure(true, &cfg("observability: {usage: {usage-statistics-enabled: true, redis-usage-queue-retention-seconds: 99999}}\n"));
@@ -295,9 +321,21 @@ mod tests {
         };
         q.configure(true, &retention(60));
         q.lock()
-            .push_back((Instant::now() - Duration::from_secs(120), b"old".to_vec()));
+            .push(Instant::now() - Duration::from_secs(120), b"old".to_vec());
         q.configure(true, &retention(3600));
         assert!(q.pop_oldest(5).is_empty());
+    }
+
+    #[test]
+    fn the_oldest_records_give_way_at_the_byte_limit() {
+        let q = UsageQueue::default();
+        q.configure(true, &cfg("observability: {usage: {usage-statistics-enabled: true}}\n"));
+        for n in 0..6 {
+            q.enqueue(vec![n; MAX_QUEUED_BYTES / 4]);
+        }
+        let kept: Vec<u8> = q.pop_oldest(10).iter().map(|record| record[0]).collect();
+        assert_eq!(kept, [2, 3, 4, 5]);
+        assert_eq!(q.lock().bytes, 0);
     }
 
     /// A producer that waited for the queue is stamped when it gets in, never earlier.
@@ -313,7 +351,7 @@ mod tests {
             let freed = Instant::now();
             drop(held);
             producer.join().unwrap();
-            assert!(q.lock()[0].0 >= freed);
+            assert!(q.lock().items[0].0 >= freed);
         });
     }
 
