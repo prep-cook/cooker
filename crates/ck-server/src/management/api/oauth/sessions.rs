@@ -79,7 +79,12 @@ impl Sessions {
 
     /// Keeps a new pending sign-in under its state and returns its id.
     pub(super) fn register(&self, state: &str, provider: &str) -> String {
-        let session = Session::pending(provider, SESSION_TTL, None);
+        self.register_for(state, provider, SESSION_TTL)
+    }
+
+    /// [`Self::register`] for a sign-in that stays pending for `ttl`.
+    pub(super) fn register_for(&self, state: &str, provider: &str, ttl: Duration) -> String {
+        let session = Session::pending(provider, ttl, None);
         let id = session.id.clone();
         self.lock().insert(state.to_owned(), session);
         id

@@ -213,6 +213,14 @@ fn meta_login() {
     fails(&["--meta-login", "--no-browser"], "Meta authentication failed");
 }
 
+#[test]
+fn copilot_login() {
+    fails(
+        &["--copilot-login", "--no-browser"],
+        "GitHub Copilot authentication failed",
+    );
+}
+
 /// An unset shell variable must not start the server in place of the command.
 #[test]
 fn an_empty_path_is_refused() {

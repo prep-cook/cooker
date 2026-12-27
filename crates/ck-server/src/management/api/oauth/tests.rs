@@ -356,3 +356,29 @@ async fn pending_provider_save_waits_for_document_before_taking_disk() {
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn a_copilot_sign_in_stays_pending_as_long_as_its_code() {
+    let device = || async {
+        axum::Json(
+            serde_json::json!({"device_code": "fake-device-code", "user_code": "FAKE-CODE",
+            "verification_uri": "https://github.com/login/device", "expires_in": 3600, "interval": 600}),
+        )
+    };
+    let app = axum::Router::new().route("/login/device/code", axum::routing::post(device));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let options = super::super::Options {
+        login_base: Some(format!("http://{}", listener.local_addr().unwrap())),
+        ..Default::default()
+    };
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (root, state, db) = sqlite_state_with("copilot-lifetime", options);
+    assert!(start(state.clone(), "copilot", None, false).await.is_ok());
+    let sid = state.oauth.lock().keys().next().unwrap().clone();
+    let polled_until = Instant::now() + Duration::from_secs(3600);
+    assert!(state.oauth.lock()[&sid].expires > polled_until);
+    assert!(state.oauth.cancel(&sid));
+    drop(state);
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}

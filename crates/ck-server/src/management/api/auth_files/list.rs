@@ -175,10 +175,15 @@ fn switched_off(c: &Credential) -> bool {
     c.disabled || matches!(c.source, Source::Config { .. }) && excludes_all()
 }
 
+/// The status message of an account whose provider serves no model yet.
+const NO_MODEL_YET: &str = "signed in; no model is served for this provider yet";
+
 /// The status, its message and whether the credential cannot be chosen.
 fn condition(state: &Management, c: &Credential, cooling: bool) -> (&'static str, &'static str, bool) {
+    // Copilot accounts sign in and renew, but no model is served for them yet.
+    let no_model_yet = c.provider == ck_provider::copilot::PROVIDER;
     // A document of a type no executor serves stays stored but is never selected.
-    if !c.disabled && !state.rt.executors.supports(&c.provider) {
+    if !c.disabled && !no_model_yet && !state.rt.executors.supports(&c.provider) {
         return ("error", UNSUPPORTED_TYPE, true);
     }
     // Go's terminal unauthorized state: no retry time, a fixed message.
@@ -192,6 +197,8 @@ fn condition(state: &Management, c: &Credential, cooling: bool) -> (&'static str
     let expired = access_token_expiry(c).is_some_and(|t| t <= SystemTime::now());
     if expired || cooling {
         ("error", message, true)
+    } else if no_model_yet {
+        ("active", NO_MODEL_YET, true)
     } else {
         ("active", message, false)
     }

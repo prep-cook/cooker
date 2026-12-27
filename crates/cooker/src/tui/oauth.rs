@@ -17,7 +17,7 @@ use super::widgets::{TextInput, Viewport};
 use super::{Cmd, Msg, cmd};
 
 /// Go's `oauthProviders`: name, provider of the sign-in, emoji, device flow.
-pub const PROVIDERS: [(&str, &str, &str, bool); 7] = [
+pub const PROVIDERS: [(&str, &str, &str, bool); 8] = [
     ("Claude (Anthropic)", "claude", "🟧", false),
     ("Codex (OpenAI)", "codex", "🟩", false),
     ("Antigravity", "antigravity", "🟪", false),
@@ -25,6 +25,7 @@ pub const PROVIDERS: [(&str, &str, &str, bool); 7] = [
     ("Kimi (kimi.ai)", "kimi-ai", "🟫", true),
     ("xAI", "xai", "⬛", true),
     ("Meta", "meta", "🔵", true),
+    ("GitHub Copilot", "copilot", "⚪", true),
 ];
 
 const DEFAULT_POLL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
