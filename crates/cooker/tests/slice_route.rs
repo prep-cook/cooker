@@ -344,13 +344,11 @@ mod obs1_chat;
 
 #[test]
 fn slice_one_config_still_serves() {
-    // docs/examples/slice-1.yaml as written; only the two host-specific values (listen
-    // port, mock address) are replaced so the test runs beside others.
-    let text =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/examples/slice-1.yaml")).unwrap();
+    // Replace the listen port and mock address so the test runs beside others.
+    let text = include_str!("../../ck-config/tests/fixtures/slice-1.yaml");
     let mock = Mock::start(vec![sse(Some(7))]);
     let mut service = Service::with_config(|port| {
-        let mut out = text.clone();
+        let mut out = text.to_owned();
         for (from, to) in [
             ("port: 9100", format!("port: {port}")),
             ("http://127.0.0.1:18081/v1", mock.base_url()),

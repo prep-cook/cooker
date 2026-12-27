@@ -1,4 +1,5 @@
 use super::*;
+use crate::rawjson;
 
 #[test]
 fn a_turn_rate_limit_reads_the_retry_after_of_the_http_answer() {
@@ -51,7 +52,7 @@ fn an_events_error_headers_stay_out_of_the_body() {
         r#"{"type":"error","error":{"code":"x","message":"m","headers":{"Authorization":"Bearer fixture"}}}"#,
         r#"{"type":"response.failed","response":{"error":{"code":"x","message":"m","headers":{"Authorization":"Bearer fixture"}}}}"#,
     ] {
-        let kind = gjson::get(event, "type");
+        let kind = rawjson::get(event, "type");
         let (error, _) = terminal_failure(kind.str(), event, false).expect("a failure");
         let body = String::from_utf8_lossy(&error.body);
         assert_eq!(body, r#"{"error":{"code":"x","message":"m"}}"#, "{event}");

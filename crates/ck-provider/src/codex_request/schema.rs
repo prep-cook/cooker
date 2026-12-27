@@ -1,5 +1,6 @@
 //! Codex tool schema normalization.
 use super::*;
+use crate::rawjson;
 use std::borrow::Cow;
 use std::collections::HashSet;
 
@@ -7,14 +8,14 @@ use std::collections::HashSet;
 /// validators reject, then collapse large pure-`const` unions into `enum`. Only the Codex
 /// executors call it, so it lives here rather than in `crate::payload`.
 pub(crate) fn normalize_tool_schemas(body: String) -> String {
-    let tools = gjson::get(&body, "tools");
+    let tools = rawjson::get(&body, "tools");
     match normalize_tool_list(&tools) {
         Some(updated) => set_raw(body, "tools", &updated),
         None => body,
     }
 }
 
-fn normalize_tool_list(tools: &gjson::Value<'_>) -> Option<String> {
+fn normalize_tool_list(tools: &rawjson::Value<'_>) -> Option<String> {
     if tools.kind() != Kind::Array {
         return None;
     }
@@ -23,7 +24,10 @@ fn normalize_tool_list(tools: &gjson::Value<'_>) -> Option<String> {
 
 /// `container` with each value `edit` returns text for replaced, in one pass: setting each by
 /// its path would copy the whole container once per value.
-fn rewrite_values(container: &gjson::Value<'_>, edit: impl Fn(&gjson::Value<'_>) -> Option<String>) -> Option<String> {
+fn rewrite_values(
+    container: &rawjson::Value<'_>,
+    edit: impl Fn(&rawjson::Value<'_>) -> Option<String>,
+) -> Option<String> {
     let raw = container.json();
     let mut out = String::new();
     let mut offset = 0;
@@ -44,7 +48,7 @@ fn rewrite_values(container: &gjson::Value<'_>, edit: impl Fn(&gjson::Value<'_>)
     })
 }
 
-fn normalize_tool(tool: &gjson::Value<'_>) -> Option<String> {
+fn normalize_tool(tool: &rawjson::Value<'_>) -> Option<String> {
     let kind = tool.get("type");
     match kind.str() {
         "namespace" => {
@@ -73,7 +77,7 @@ fn normalize_tool(tool: &gjson::Value<'_>) -> Option<String> {
 /// `*`, `?` and the like in its name as path syntax, so such a name may edit another
 /// property; a schema with one is edited by path too, in Go's order.
 fn normalize_properties(params: &str) -> Option<String> {
-    let properties = gjson::get(params, "properties");
+    let properties = rawjson::get(params, "properties");
     if properties.kind() != Kind::Object {
         return None;
     }
@@ -259,7 +263,7 @@ fn bound_out_of_int64(number: &str) -> bool {
     overflows(&format!("{sign}{trimmed}{}", "0".repeat(effective as usize)))
 }
 
-fn normalize_property(prop: &gjson::Value<'_>) -> Option<String> {
+fn normalize_property(prop: &rawjson::Value<'_>) -> Option<String> {
     if prop.kind() != Kind::Object {
         return None;
     }
@@ -312,7 +316,7 @@ fn normalize_property(prop: &gjson::Value<'_>) -> Option<String> {
 }
 
 /// `canonicalJSONValueKey`: numbers compare as exact rationals (`1` == `1.0` == `1e0`).
-fn canonical_key(value: &gjson::Value<'_>) -> Option<String> {
+fn canonical_key(value: &rawjson::Value<'_>) -> Option<String> {
     Some(match value.kind() {
         Kind::String => format!("s:{}", value.str()),
         Kind::Number => format!("n:{}", rational(value.json().trim())),

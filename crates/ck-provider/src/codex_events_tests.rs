@@ -1,4 +1,5 @@
 use super::*;
+use crate::rawjson;
 
 /// A store whose streams hold at most `max_frames` frames, and its directory.
 fn store(max_frames: u32) -> (ck_stream::Store, std::path::PathBuf) {
@@ -69,7 +70,7 @@ fn an_empty_completed_output_gets_the_announced_items() {
     assert!(events.completed());
     let out = String::from_utf8(drain(&mut events)).unwrap();
     let completed = out.lines().rfind(|line| line.starts_with("data: ")).unwrap();
-    let output = gjson::get(&completed["data: ".len()..], "response.output");
+    let output = rawjson::get(&completed["data: ".len()..], "response.output");
     assert_eq!(output.json(), format!("[{first},{second}]"));
     drop((events, writer, store));
     std::fs::remove_dir_all(&directory).ok();
@@ -95,7 +96,7 @@ fn a_listed_output_gets_missing_ids() {
     let out = String::from_utf8(drain(&mut events)).unwrap();
     let completed = out.lines().rfind(|line| line.starts_with("data: ")).unwrap();
     assert_eq!(
-        gjson::get(&completed["data: ".len()..], "response.output.0.id").str(),
+        rawjson::get(&completed["data: ".len()..], "response.output.0.id").str(),
         "msg_1"
     );
     drop((events, writer, store));

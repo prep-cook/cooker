@@ -213,13 +213,46 @@ fn rules_match_the_structured_body_of_a_missing_thread() {
 }
 
 #[test]
+fn match_regex_imports_and_matches_for_api_keys_and_oauth() {
+    let yaml = r#"
+api-keys:
+  openai-compatibility:
+    - name: local
+      base-url: http://127.0.0.1:18081/v1
+      keys: [{api-key: test-key}]
+      request-scoped-errors: [{status: 429, match-regex: ['limit [0-9]+'], action: stop}]
+oauth:
+  request-scoped-errors:
+    codex: [{status: 429, match-regex: ['limit [0-9]+'], action: stop}]
+"#;
+    let cfg = ck_config::Config::parse(yaml).unwrap();
+    ck_config::resources::import_yaml(yaml, &[]).unwrap();
+    let old = yaml.replace("match-regex", "match-regexr");
+    assert!(
+        ck_config::resources::import_yaml(&old, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("unknown setting")
+    );
+    let rules = Rules::new(&ck_config::routing::Routing::default(), &cfg);
+    let api_key = &crate::credentials::from_config(&cfg)[0];
+    let mut oauth = cred("oauth", serde_json::json!({}));
+    oauth.provider = "codex".into();
+    let error = ExecError::local(429, FailureScope::Request, "limit 12");
+    for credential in [api_key, &oauth] {
+        let action = rules.error_action(credential, &error);
+        assert!(action.matched && action.stop);
+    }
+}
+
+#[test]
 fn rules_are_ordered_status_and_body_matches_with_canonical_precedence() {
     let c = cred(
         "a",
         serde_json::json!({"disable_cooling":true, "request_scoped_errors":[
             {"status":429,"match":[],"action":"stop"},
             {"status":500,"match":["quota"],"action":"stop"},
-            {"status":429,"match-regexr":["[", "quota [0-9]+"],"action":" CONTINUE-AND-COOLDOWN "},
+            {"status":429,"match-regex":["[", "quota [0-9]+"],"action":" CONTINUE-AND-COOLDOWN "},
             {"status":429,"match":["quota"],"action":"stop"}]}),
     );
     let p = Policy::default();

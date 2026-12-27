@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::exec::{ExecError, ExecStream, FailureScope};
+use crate::rawjson::{self, Kind};
 use bytes::Bytes;
 use futures_util::StreamExt;
-use gjson::Kind;
 use http::HeaderMap;
 
 use crate::codex_json::{delete, set_raw, set_str};
@@ -28,18 +28,18 @@ pub(crate) const INCOMPLETE_MESSAGE: &str =
 pub(crate) const BOOTSTRAP_MAX_FRAMES: usize = 48;
 pub(crate) const BOOTSTRAP_MAX_BYTES: usize = 1 << 20;
 
-fn lower(v: &gjson::Value<'_>) -> String {
+fn lower(v: &rawjson::Value<'_>) -> String {
     v.str().trim().to_ascii_lowercase()
 }
 
 fn text(body: &str, path: &str) -> String {
-    gjson::get(body, path).str().to_owned()
+    rawjson::get(body, path).str().to_owned()
 }
 
 /// `isCodexUsageLimitError`.
 pub(crate) fn is_usage_limit(body: &str) -> bool {
     ["error.type", "type"].iter().any(|p| {
-        gjson::get(body, p)
+        rawjson::get(body, p)
             .str()
             .trim()
             .eq_ignore_ascii_case("usage_limit_reached")
@@ -66,13 +66,13 @@ pub(crate) fn is_capacity(body: &str) -> bool {
 
 /// `codexStatusErrorClassification`.
 pub(crate) fn classification(status: u16, body: &str) -> Option<(&'static str, &'static str)> {
-    let mut message = lower(&gjson::get(body, "error.message"));
+    let mut message = lower(&rawjson::get(body, "error.message"));
     if message.is_empty() {
-        message = lower(&gjson::get(body, "message"));
+        message = lower(&rawjson::get(body, "message"));
     }
     let all = body.trim().to_ascii_lowercase();
-    let code = lower(&gjson::get(body, "error.code"));
-    let kind = lower(&gjson::get(body, "error.type"));
+    let code = lower(&rawjson::get(body, "error.code"));
+    let kind = lower(&rawjson::get(body, "error.type"));
     let invalid = kind.is_empty() || kind == "invalid_request_error";
     if status == 413
         || code == "context_length_exceeded"
@@ -137,8 +137,8 @@ fn usage_retry_after(status: u16, body: &str, now: SystemTime) -> Option<Duratio
     if status != 429 || body.is_empty() {
         return None;
     }
-    let root = gjson::parse(body);
-    for quota in [root.get("error"), gjson::parse(body), root.get("body.error")] {
+    let root = rawjson::parse(body);
+    for quota in [root.get("error"), rawjson::parse(body), root.get("body.error")] {
         if !is_account_quota(quota.json()) && !has(quota.json(), &["type"], &["usage_limit_reached"]) {
             continue;
         }
@@ -167,10 +167,10 @@ pub(crate) fn request_fault(status: u16, body: &str) -> bool {
     let field = |paths: &[&str]| {
         paths
             .iter()
-            .map(|p| gjson::get(body, p).str().trim().to_ascii_lowercase())
+            .map(|p| rawjson::get(body, p).str().trim().to_ascii_lowercase())
             .collect::<Vec<_>>()
     };
-    let valid = gjson::valid(body.trim());
+    let valid = crate::json::valid_nested(body.trim().as_bytes());
     let types = if valid {
         field(&["error.type", "type", "response.error.type", "body.error.type"])
     } else {
@@ -283,7 +283,7 @@ pub(crate) fn request_scoped(status: u16, message: &str) -> ExecError {
 }
 
 fn error_body(event: &str, path: &str) -> Option<String> {
-    let found = gjson::get(event, path);
+    let found = rawjson::get(event, path);
     if !found.exists() {
         return None;
     }
@@ -295,7 +295,7 @@ fn error_body(event: &str, path: &str) -> Option<String> {
     } else if !found.str().trim().is_empty() {
         body = set_str(&body, "error.message", found.str().trim());
     }
-    let missing = |b: &str| gjson::get(b, "error.message").str().trim().is_empty();
+    let missing = |b: &str| rawjson::get(b, "error.message").str().trim().is_empty();
     if missing(&body) {
         let m = text(event, "response.error.message");
         if !m.trim().is_empty() {
@@ -334,7 +334,7 @@ pub(crate) fn top_level_error_body(event: &str) -> Option<String> {
         ("error.resets_at", "resets_at"),
         ("error.resets_in_seconds", "resets_in_seconds"),
     ] {
-        let reset = gjson::get(event, name);
+        let reset = rawjson::get(event, name);
         if reset.exists() {
             body = set_raw(&body, key, reset.json());
         }
@@ -362,7 +362,7 @@ pub(crate) fn terminal_failure_body(kind: &str, event: &str) -> Option<String> {
     let mut body = body
         .filter(|b| !b.is_empty())
         .unwrap_or_else(|| r#"{"error":{"message":"upstream stream failed without error details"}}"#.into());
-    let seq = gjson::get(event, "sequence_number");
+    let seq = rawjson::get(event, "sequence_number");
     if seq.exists() {
         body = set_raw(&body, "sequence_number", &seq.i64().to_string());
     }
@@ -370,8 +370,8 @@ pub(crate) fn terminal_failure_body(kind: &str, event: &str) -> Option<String> {
 }
 
 fn context_length(body: &str) -> bool {
-    let code = lower(&gjson::get(body, "error.code"));
-    let message = lower(&gjson::get(body, "error.message"));
+    let code = lower(&rawjson::get(body, "error.code"));
+    let message = lower(&rawjson::get(body, "error.message"));
     code == "context_length_exceeded"
         || code == "context_too_large"
         || ["context window", "context length", "too many tokens"]
@@ -382,13 +382,13 @@ fn context_length(body: &str) -> bool {
 /// `codexTerminalFailureStatus`.
 fn terminal_status(body: &str) -> u16 {
     for path in ["error.status_code", "error.status"] {
-        let status = gjson::get(body, path).i64();
+        let status = rawjson::get(body, path).i64();
         if (400..=599).contains(&status) {
             return status as u16;
         }
     }
-    let kind = lower(&gjson::get(body, "error.type"));
-    let code = lower(&gjson::get(body, "error.code"));
+    let kind = lower(&rawjson::get(body, "error.type"));
+    let code = lower(&rawjson::get(body, "error.code"));
     match () {
         _ if code == "invalid_prompt" => 400,
         _ if kind == "not_found_error" || code == "not_found" || code == "model_not_found" => 404,
@@ -419,11 +419,11 @@ pub(crate) fn is_overload(body: &str) -> bool {
     if is_capacity(body) {
         return true;
     }
-    let kind = lower(&gjson::get(body, "error.type"));
-    let code = lower(&gjson::get(body, "error.code"));
-    let mut message = lower(&gjson::get(body, "error.message"));
+    let kind = lower(&rawjson::get(body, "error.type"));
+    let code = lower(&rawjson::get(body, "error.code"));
+    let mut message = lower(&rawjson::get(body, "error.message"));
     if message.is_empty() {
-        message = lower(&gjson::get(body, "message"));
+        message = lower(&rawjson::get(body, "message"));
     }
     kind == "service_unavailable_error"
         || code == "server_is_overloaded"
@@ -443,15 +443,15 @@ pub(crate) fn bufferable(kind: &str, payload: &str) -> bool {
     if payload.trim().is_empty() {
         return true;
     }
-    let empty_list = |list: gjson::Value<'_>| {
-        list.array().iter().all(|entry| match entry.get("type").str() {
+    let empty_list = |list: rawjson::Value<'_>| {
+        list.items().iter().all(|entry| match entry.get("type").str() {
             "output_text" | "summary_text" | "text" | "reasoning_text" => entry.get("text").str().is_empty(),
             "refusal" => entry.get("refusal").str().is_empty(),
             _ => false,
         })
     };
     let empty_part = |payload: &str| {
-        let part = gjson::get(payload, "part");
+        let part = rawjson::get(payload, "part");
         match part.get("type").str() {
             "output_text" | "summary_text" | "text" | "reasoning_text" => part.get("text").str().is_empty(),
             "refusal" => part.get("refusal").str().is_empty(),
@@ -463,7 +463,7 @@ pub(crate) fn bufferable(kind: &str, payload: &str) -> bool {
             true
         }
         "response.output_item.added" => {
-            let item = gjson::get(payload, "item");
+            let item = rawjson::get(payload, "item");
             match item.get("type").str() {
                 "message" => empty_list(item.get("content")),
                 "reasoning" => {
@@ -484,12 +484,12 @@ pub(crate) fn bufferable(kind: &str, payload: &str) -> bool {
 /// `EnsureResponsesUsageDetails` for one JSON object payload.
 pub(crate) fn ensure_usage_details(payload: String) -> String {
     let trimmed = payload.trim();
-    if !trimmed.starts_with('{') || gjson::get(trimmed, "object").str() == "response.compaction" {
+    if !trimmed.starts_with('{') || rawjson::get(trimmed, "object").str() == "response.compaction" {
         return payload;
     }
     let mut out = trimmed.to_owned();
     for path in ["response.usage", "usage"] {
-        let usage = gjson::get(&out, path);
+        let usage = rawjson::get(&out, path);
         if usage.kind() != Kind::Object {
             continue;
         }

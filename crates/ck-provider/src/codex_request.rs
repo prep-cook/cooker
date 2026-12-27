@@ -9,8 +9,8 @@ use std::time::Duration;
 use crate::credential::Credential;
 use crate::exec::{ExecError, ExecRequest, FailureScope};
 use crate::format::Format;
+use crate::rawjson::{self, Kind};
 use ck_config::Config;
-use gjson::Kind;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use sha2::{Digest, Sha256};
 
@@ -318,7 +318,7 @@ pub(crate) fn is_lite(body: &str, headers: &HeaderMap) -> bool {
     if lite.trim().go_eq_fold("true") {
         return true;
     }
-    let v = gjson::get(
+    let v = rawjson::get(
         body,
         "client_metadata.ws_request_header_x_openai_internal_codex_responses_lite",
     );

@@ -12,6 +12,7 @@
 //! (`CodexExecutor::open`, `codex_request::http_headers`). A Responses WebSocket turn
 //! (`codex_ws::turns`) shapes its frame here too, for [`Call::Websocket`].
 
+use crate::rawjson;
 use std::sync::Arc;
 
 use crate::codec::document::{Document, Value};
@@ -330,7 +331,7 @@ pub(crate) struct Shape<'r> {
 
 impl<'r> Shape<'r> {
     pub(crate) fn new(attempt: &'r Attempt<'r>, request: &'r Request<'r>, upload: &[u8]) -> Result<Self, ExecError> {
-        let requested = gjson::get(&String::from_utf8_lossy(upload), "model")
+        let requested = rawjson::get(&String::from_utf8_lossy(upload), "model")
             .str()
             .trim()
             .to_owned();
@@ -541,7 +542,7 @@ pub(crate) fn report(usage: &UsageSink, generate: bool, body: &str) {
         Format::OpenAIResponse
     };
     usage.request(format, body.as_bytes());
-    usage.upstream_model(gjson::get(body, "model").str());
+    usage.upstream_model(rawjson::get(body, "model").str());
 }
 
 /// `body` marking its first byte for `usage` and captured as it arrives.

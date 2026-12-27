@@ -365,7 +365,7 @@
                 "match": {
                   "list": "string"
                 },
-                "match-regexr": {
+                "match-regex": {
                   "list": "string"
                 },
                 "action": "string"
@@ -578,7 +578,7 @@
                     "match": {
                       "list": "string"
                     },
-                    "match-regexr": {
+                    "match-regex": {
                       "list": "string"
                     },
                     "action": "string"
@@ -640,7 +640,7 @@
                           "match": {
                             "list": "string"
                           },
-                          "match-regexr": {
+                          "match-regex": {
                             "list": "string"
                           },
                           "action": "string"
@@ -707,7 +707,7 @@
                     "match": {
                       "list": "string"
                     },
-                    "match-regexr": {
+                    "match-regex": {
                       "list": "string"
                     },
                     "action": "string"
@@ -769,7 +769,7 @@
                           "match": {
                             "list": "string"
                           },
-                          "match-regexr": {
+                          "match-regex": {
                             "list": "string"
                           },
                           "action": "string"
@@ -937,7 +937,7 @@
                     "match": {
                       "list": "string"
                     },
-                    "match-regexr": {
+                    "match-regex": {
                       "list": "string"
                     },
                     "action": "string"
@@ -1005,7 +1005,7 @@
                           "match": {
                             "list": "string"
                           },
-                          "match-regexr": {
+                          "match-regex": {
                             "list": "string"
                           },
                           "action": "string"
@@ -1072,7 +1072,7 @@
                     "match": {
                       "list": "string"
                     },
-                    "match-regexr": {
+                    "match-regex": {
                       "list": "string"
                     },
                     "action": "string"
@@ -1136,7 +1136,7 @@
                           "match": {
                             "list": "string"
                           },
-                          "match-regexr": {
+                          "match-regex": {
                             "list": "string"
                           },
                           "action": "string"
@@ -1219,7 +1219,7 @@
                     "match": {
                       "list": "string"
                     },
-                    "match-regexr": {
+                    "match-regex": {
                       "list": "string"
                     },
                     "action": "string"
@@ -1283,7 +1283,7 @@
                           "match": {
                             "list": "string"
                           },
-                          "match-regexr": {
+                          "match-regex": {
                             "list": "string"
                           },
                           "action": "string"
@@ -1352,7 +1352,7 @@
                     "match": {
                       "list": "string"
                     },
-                    "match-regexr": {
+                    "match-regex": {
                       "list": "string"
                     },
                     "action": "string"
@@ -1415,7 +1415,7 @@
                           "match": {
                             "list": "string"
                           },
-                          "match-regexr": {
+                          "match-regex": {
                             "list": "string"
                           },
                           "action": "string"
@@ -1488,7 +1488,7 @@
                     "match": {
                       "list": "string"
                     },
-                    "match-regexr": {
+                    "match-regex": {
                       "list": "string"
                     },
                     "action": "string"

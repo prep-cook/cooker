@@ -57,15 +57,13 @@ RULES = (
     # Repository metadata that no job reads.
     (r"\.github/(ISSUE_TEMPLATE/.*|PULL_REQUEST_TEMPLATE/.*|pull_request_template[^/]*"
      r"|CODEOWNERS|dependabot\.yml|[^/]+\.md)", NONE),
-    # ck-config's tests embed this example (include_str!), so it is not documentation.
-    (r"docs/examples/.*", frozenset({"check", "test"})),
     # Documentation. LICENSE, LICENSE-MIT and NOTICE also go into the image; every push builds
     # it again. .gitignore does not filter the Docker build context.
     (r"[^/]+\.md|LICENSE[^/]*|NOTICE|CODEOWNERS|docs/.*|changes/.*|\.coderabbit\.yaml|\.gitignore", NONE),
     # The pinned dashboard package and its checks. The binary embeds it
     # (crates/ck-server/build.rs) and THIRD-PARTY-NOTICES lists what it bundles.
     (r"dashboard\.lock|tools/dashboard\.py|api/openapi\.json", RUST),
-    # A test build of the server that no lane compiles; the size gate reads it.
+    # The check lane compiles the standalone login harness.
     (r"tools/login-harness/.*", frozenset({"check"})),
     # Integration tests, examples and benches are test and clippy targets only; nothing
     # under them reaches the release binary (src/ includes fixtures from tests/ only in

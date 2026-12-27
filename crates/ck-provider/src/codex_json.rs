@@ -6,7 +6,7 @@
 //! its own buffer, so a missing delete target or an equal value copies nothing.
 
 use crate::json as gj;
-use gjson::Kind;
+use crate::rawjson::{self, Kind};
 
 fn edited(json: impl Into<String>, edit: impl FnOnce(&mut Vec<u8>) -> bool) -> String {
     let mut out = json.into().into_bytes();
@@ -32,8 +32,8 @@ pub fn delete(json: impl Into<String>, path: &str) -> String {
 
 /// `helps.SetStringIfDifferent`.
 pub fn set_str_if_different(json: String, path: &str, value: &str) -> String {
-    let current = gjson::get(&json, path);
-    if current.kind() == Kind::String && current.str() == value {
+    let current = gj::get(json.as_bytes(), path);
+    if current.kind == gj::Kind::String && current.s == value.as_bytes() {
         return json;
     }
     set_str(json, path, value)
@@ -41,8 +41,8 @@ pub fn set_str_if_different(json: String, path: &str, value: &str) -> String {
 
 /// `helps.SetBoolIfDifferent`.
 pub fn set_bool_if_different(json: String, path: &str, value: bool) -> String {
-    let kind = gjson::get(&json, path).kind();
-    if (value && kind == Kind::True) || (!value && kind == Kind::False) {
+    let kind = gj::get(json.as_bytes(), path).kind;
+    if (value && kind == gj::Kind::True) || (!value && kind == gj::Kind::False) {
         return json;
     }
     set_raw(json, path, if value { "true" } else { "false" })
@@ -62,10 +62,10 @@ pub fn go_remarshal_object(
     json: &str,
     edit: impl FnOnce(&mut std::collections::BTreeMap<String, String>) -> bool,
 ) -> Option<String> {
-    if !gjson::valid(json) {
+    if !crate::json::valid_nested(json.as_bytes()) {
         return None;
     }
-    let root = gjson::parse(json);
+    let root = rawjson::parse(json);
     if root.kind() != Kind::Object {
         return None;
     }
@@ -116,6 +116,13 @@ mod tests {
         let body = set_str_if_different(body, "model", "m");
         assert_eq!(body.as_ptr(), at);
         assert_eq!(body, r#"{"model":"m","stream":true}"#);
+    }
+
+    #[test]
+    fn fixed_path_reads_keep_matching_codex_bytes() {
+        let body = r#"{"payload":{"other":0}, "payload": {"model" : "m\u006fdel", "stream" : true}}"#;
+        assert_eq!(set_str_if_different(body.to_owned(), "payload.model", "model"), body);
+        assert_eq!(set_bool_if_different(body.to_owned(), "payload.stream", true), body);
     }
 
     #[test]

@@ -92,7 +92,7 @@ impl Frames {
         if done && payload::error_event(&event) {
             return self.fail(502, "upstream error event ended before [DONE]");
         }
-        if !done && !go::json_valid(payload_bytes) {
+        if !done && !crate::json::std_valid(payload_bytes) {
             return self.fail(502, "upstream stream ended with incomplete SSE data frame");
         }
         if !done && let Some(status) = payload::stream_data_error(payload_bytes, &event) {

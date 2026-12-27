@@ -286,7 +286,7 @@ pub(crate) fn prepare_images_payload(
     content_type: &str,
     stream: bool,
 ) -> Result<(Bytes, String), ExecError> {
-    if go::json_valid(body) {
+    if crate::json::std_valid(body) {
         let mut body = body.to_vec();
         if !model.is_empty() {
             payload::set_str_if_different(&mut body, "model", model);

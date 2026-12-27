@@ -27,7 +27,8 @@ for directory, prefix in [("internal/config", ""), ("internal/registry", "regist
             for line in body.splitlines():
                 match = re.match(r'\s*\w+\s+([^`]+?)\s+`[^`]*yaml:"([^",]+)', line)
                 if match and match[2] != "-":
-                    fields[match[2]] = match[1].strip()
+                    key = "match-regex" if match[2] == "match-regexr" else match[2]
+                    fields[key] = match[1].strip()
             structs[prefix + name] = fields
         for name, target in re.findall(r"^type (\w+) = ([\w.]+)$", text, re.M):
             aliases[prefix + name] = prefix + target

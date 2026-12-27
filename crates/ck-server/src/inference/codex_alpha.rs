@@ -16,6 +16,7 @@ use ck_config::Config;
 use ck_data_control::select::RouteMatch;
 use ck_provider::credential::Credential;
 use ck_provider::exec::Caller;
+use ck_provider::json;
 
 use crate::Runtime;
 use crate::flow::{self, Protocol};
@@ -71,19 +72,19 @@ pub(crate) fn admits(protocol: Protocol, rt: &Runtime, cfg: &Config, credential:
 fn fields(body: &[u8]) -> (String, String) {
     let (mut id, mut model) = (String::new(), String::new());
     let text = String::from_utf8_lossy(body);
-    if !gjson::valid(&text) {
+    if !json::valid_nested(text.as_bytes()) {
         return (id, model);
     }
-    let root = gjson::parse(&text);
-    if root.kind() == gjson::Kind::Object {
+    let root = json::parse(text.as_bytes());
+    if root.is_object() {
         root.each(|key, value| {
-            let slot = match key.str() {
+            let slot = match key.str().as_ref() {
                 k if k.eq_ignore_ascii_case("id") => &mut id,
                 k if k.eq_ignore_ascii_case("model") => &mut model,
                 _ => return true,
             };
-            if value.kind() == gjson::Kind::String {
-                *slot = value.str().to_owned();
+            if value.kind == json::Kind::String {
+                *slot = value.str().into_owned();
             }
             true
         });

@@ -26,6 +26,7 @@
 //! The turn holds its connection's socket until its control and bodies are dropped; the next
 //! turn on the connection waits for that.
 
+use crate::rawjson;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -349,7 +350,7 @@ impl Frames {
                 self.line.close();
                 return Some(Err(error));
             }
-            match gjson::get(payload, "type").str() {
+            match rawjson::get(payload, "type").str() {
                 "response.completed" | "response.incomplete" => self.done = true,
                 // The event rules fail the attempt; the old path drops the socket with it.
                 "response.failed" | "error" => {
@@ -452,7 +453,7 @@ impl TurnControl {
             if payload.is_empty() {
                 continue;
             }
-            if gjson::get(payload, "type").str() == "response.created" {
+            if rawjson::get(payload, "type").str() == "response.created" {
                 let frames = Frames::new(self.line.clone(), reads, Some(text), None);
                 return Some(Next::Response(Successor { frames }));
             }

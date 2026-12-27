@@ -1,18 +1,23 @@
-//! Byte-preserving JSON edits for the Claude executor: tidwall/sjson v1.2.5, gjson
-//! v1.18.0 and Go encoding/json through the shared `crate::json` port, behind
-//! `&str` signatures.
+//! Text access and byte-preserving edits over the shared JSON reader.
 //!
-//! Claude request rewriting must reproduce Go's bytes exactly: CCH signs the final
-//! body, and prompt caching keys on it. Lookups go through the Go port too: Go's gjson
-//! moves on to a later member when a duplicate key's path is missing, formats numbers
-//! as Go's `Result.String()` does, and reads `Bool()` and `Int()` Go's way.
+//! Untouched request bytes must stay intact because signatures and prompt caches depend on them.
 
 use std::borrow::Cow;
 
 use crate::json::{self, Res};
-pub(crate) use gjson::Kind;
 
-/// A gjson `Result` with the method names the Claude executor reads it by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Null,
+    False,
+    True,
+    Number,
+    String,
+    Array,
+    Object,
+}
+
+/// A JSON result with text accessors for callers that already hold UTF-8.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Value<'a> {
     res: Res<'a>,
@@ -111,8 +116,7 @@ impl<'a> Value<'a> {
         self.res.each(|k, v| f(Value::new(src, k), Value::new(src, v)));
     }
 
-    /// `Result.Array()`: one allocation, as the gjson crate made, rather than one for
-    /// the port's results and another for these.
+    /// Reserve room for the text values without building a second result list.
     pub(crate) fn array(&self) -> Vec<Value<'a>> {
         let src = self.src();
         if self.kind() != Kind::Array {

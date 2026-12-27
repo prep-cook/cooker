@@ -1,5 +1,6 @@
 //! What an error says about the account, the model's turns or the request itself.
 use super::*;
+use crate::rawjson;
 use std::borrow::Cow;
 
 /// An error body without the headers nested in its error object: they are not the client's
@@ -12,7 +13,7 @@ pub(crate) fn without_error_headers(body: &[u8]) -> Cow<'_, [u8]> {
         "body.error.headers",
         "response.error.headers",
     ];
-    if !paths.iter().any(|p| gjson::get(&text, p).exists()) {
+    if !paths.iter().any(|p| rawjson::get(&text, p).exists()) {
         return Cow::Borrowed(body);
     }
     let clean = paths.iter().fold(text.into_owned(), |out, path| delete(&out, path));
@@ -22,7 +23,7 @@ pub(crate) fn without_error_headers(body: &[u8]) -> Cow<'_, [u8]> {
 pub(super) fn has(body: &str, paths: &[&str], values: &[&str]) -> bool {
     paths
         .iter()
-        .any(|p| values.contains(&lower(&gjson::get(body, p)).as_str()))
+        .any(|p| values.contains(&lower(&rawjson::get(body, p)).as_str()))
 }
 
 /// The account is out of quota, whatever the model.
@@ -96,7 +97,7 @@ pub(crate) fn event_retry_after(error: &mut ExecError, event: &str) {
     .iter()
     .find_map(|path| {
         let mut found = None;
-        gjson::get(event, path).each(|name, value| {
+        rawjson::get(event, path).each(|name, value| {
             if name.str().eq_ignore_ascii_case("retry-after") {
                 found = after(if value.kind() == Kind::String {
                     value.str()

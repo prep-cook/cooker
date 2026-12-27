@@ -153,6 +153,9 @@ pub mod payload_barrier;
 pub mod payload_media;
 pub mod quota;
 pub mod rawjson;
+// The cloak's kind checks use this namespace without needing a separate parser.
+extern crate self as gjson;
+use rawjson::Kind;
 pub mod replay;
 pub mod tls;
 pub mod tokens;

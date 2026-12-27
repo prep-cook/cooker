@@ -18,7 +18,7 @@ use ck_provider::credential::Credential;
 use ck_provider::exec::{Caller, ExecError};
 use ck_provider::format::Format;
 use ck_provider::usage_snapshot::{CanonicalUsage, ResponseFacts, Usage};
-use ck_provider::{classify, credentials, registry::dynamic, thinking};
+use ck_provider::{classify, credentials, json, registry::dynamic, thinking};
 use ck_quota::Charge;
 
 use crate::log::Line;
@@ -141,7 +141,7 @@ impl AttemptReport<'_> {
             .response_headers
             .unwrap_or_else(|| self.error.map(|e| go_headers(&e.headers)).unwrap_or_default());
         let body = String::from_utf8_lossy(self.request_body);
-        let tier = gjson::get(&body, "service_tier").str().trim().to_owned();
+        let tier = json::get(body.as_bytes(), "service_tier").str().trim().to_owned();
         let effort = thinking::extract_reasoning_effort(self.request_body, self.format.as_str(), &self.line.route);
         let mut record = Record {
             timestamp: go_timestamp(&begin),
@@ -164,7 +164,7 @@ impl AttemptReport<'_> {
             },
             prompt_prefix_hash: observe::prompt_prefix(self.format, self.request_body),
             generate: self.operation != Some(Operation::CountTokens)
-                && gjson::get(&body, "generate").kind() != gjson::Kind::False,
+                && json::get(body.as_bytes(), "generate").kind != json::Kind::False,
             stream: self.stream,
             failed: self.error.is_some(),
             fail_status: i64::from(fail_status),

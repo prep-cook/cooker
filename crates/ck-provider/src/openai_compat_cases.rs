@@ -30,7 +30,7 @@ fn go_primitive_vectors() {
     for case in v["json_valid"].as_array().unwrap() {
         let input = b64(&case[0]);
         assert_eq!(
-            go::json_valid(&input),
+            crate::json::std_valid(&input),
             case[1].as_bool().unwrap(),
             "json.Valid({:?})",
             String::from_utf8_lossy(&input[..input.len().min(40)])

@@ -29,7 +29,7 @@ Before opening a PR, run on the final tree:
 - `docker buildx build --target check .`
 - `docker buildx build --target test .`
 - `docker buildx build --target requirements .` when only rule or documentation files changed; the `check` stage includes it otherwise.
-- After changes to anything running while the server is idle: there is no `perf` stage (see "Not yet enforced").
+- After changes to anything running while the server is idle, run `bench/gate.sh idle linux <binary> 1` and `bench/gate.sh idle linux <binary> 2000` by hand.
 
 Stage commands and isolation are defined in `Dockerfile`; lanes and coverage in `.github/workflows/ci.yml` and `.github/AGENTS.md`.
 
@@ -49,29 +49,28 @@ Keep authoritative datasets in their existing source files. Blank baselines awai
 | Commit subject length | 72 characters; source: CONTRIBUTING.md, Commits and pull request titles | A setting, not measured | .github/scripts/pr-title.py checks PR titles; commit hook absent |
 | Linux release sizes | Binary 52000000 B; text 35000000 B; rodata 11000000 B; zero tolerance; source: bench/budgets.txt size.x86_64-unknown-linux-gnu | | bench/gate.sh size |
 | Duplicate linked crate versions | 12 crates, zero tolerance; source: bench/budgets.txt deps.x86_64-unknown-linux-gnu.duplicate_crates | | bench/gate.sh size |
-| Linux idle | With 1 and 2000 credentials: 3 wakeups, 1 CPU tick, 6 threads; RSS 33500 and 85800 KB with 10% tolerance, measured in the Dockerfile perf stage; source: bench/budgets.txt idle.linux | | bench/gate.sh idle |
+| Linux idle | With 1 and 2000 credentials: 3 wakeups, 1 CPU tick, 6 threads; RSS 33500 and 85800 KB with 10% tolerance; source: bench/budgets.txt idle.linux | | `bench/gate.sh idle`, run by hand |
 | Field-mix soak peak | 173072 KB with 20% tolerance; source: bench/budgets.txt soak.field.peak_hwm_kb | | bench/soak.sh |
 | Request heap budgets | Per-route peak bytes, allocations and held bytes with keyed tolerances in bench/budgets.txt alloc.* | | crates/ck-server/tests/alloc_budget.rs, ignored in CI: `CARGO_PROFILE_TEST_OPT_LEVEL=1 tools/netless.sh cargo test -p ck-server --test alloc_budget -- --ignored` by hand |
 | Upstream stream deadlines per attempt | Before headers 600 s; idle between upstream chunks 300 s; total 3600 s; integers > 0; before output the attempt fails over without cooling the credential, after output the client gets the protocol error event; old execute arm and live sessions excluded | A setting, not measured | `requests.upstream-timeouts` in crates/ck-config/src; the timeout cases in crates/ck-translate/tests/exec_xai_deferred.rs, crates/ck-translate/tests/exec_aistudio/relay_usage.rs and crates/cooker/tests/par_stream/media.rs |
 | Dashboard session lifetime | Default session 7 days; remember-this-device 30 days | A setting, not measured | The values are `SHORT` and `LONG` in crates/ck-server/src/management/api/session.rs, checked by review; the tests in that file cover only that a session ends when its time is over |
 
-Historical source evidence: `bench/budgets.txt` records dated compiler/runner measurements and tolerances. Dates, hosts and load are stated only where recorded.
+Historical source evidence: `bench/budgets.txt` records dated compiler/runner measurements and tolerances. Dates, hosts and load are stated only where recorded. Historical RSS measurements came from the former Dockerfile `perf` stage (BuildKit). Do not compare native RSS measurements directly with them.
 
-## Deploy-only stream settings
+## Stream store at startup
 
-`ck_stream::Config` implements this configuration contract, and `cooker` opens the store with it. All seven values are read and validated at startup. Every change requires a restart. Configured overrides remain supported within the validation and owner ceilings. Schema declarations must mark these values deploy-only; runtime configuration publication must not hot-apply them.
+Set `XDG_RUNTIME_DIR` to a private runtime directory before starting cooker. The store opens under `$XDG_RUNTIME_DIR/cooker`; the container image sets `XDG_RUNTIME_DIR=/run/cooker-runtime`. The service does not accept `stream` settings in its configuration.
 
-| Setting | Classification | Contract reference |
-| --- | --- | --- |
-| `stream.pool_directory` | Deploy-only; restart required | Private directory and file lifecycle |
-| `stream.pool_bytes` | Deploy-only; restart required | Startup tmpfs/cgroup caps and total ceiling |
-| `stream.startup_reserve_bytes` | Deploy-only; restart required | Prebacked warm frames within the pool cap, preserved by decay |
-| `stream.max_frames` | Deploy-only; restart required | Derived capped-pool default and combined exchange quota |
-| `stream.max_event_bytes` | Deploy-only; restart required | Provisional event limit and startup validation |
-| `stream.max_metadata_bytes` | Deploy-only; restart required | Metadata limit (8 MiB default, because requests with hundreds of tool rounds need more than 1 MiB) and checked capacity validation |
-| `stream.cache_ttl` | Deploy-only; restart required | Last-read expiry |
+| Limit | Value |
+| --- | --- |
+| Pool capacity | The smallest of 4 GiB, half the backing filesystem's capacity and any cgroup memory limit minus 64 MiB, rounded down to whole 16 KiB frames |
+| Startup reserve | None |
+| Frames per exchange | The smaller of 16,384 and the pool's frame count |
+| Event size | 1 MiB |
+| Metadata per stream | 8 MiB |
+| Cache expiry | One hour since the last read |
 
-These values need no live-editable admin page or page exception under `crates/AGENTS.md`, Admin panel. Later hot-change support must include its admin page in the same change. Codec and pipeline tolerances allow at most 5% regression per pipeline metric and 0% for memory/storage; codec CPU and allocation-count rows are reported against absolute per-event budgets instead. They do not change the existing budgets above or the storage gate in `bench/stream/`.
+Codec and pipeline tolerances allow at most 5% regression per pipeline metric and 0% for memory/storage; codec CPU and allocation-count rows are reported against absolute per-event budgets instead. They do not change the existing budgets above or the storage gate in `bench/stream/`.
 
 ## Deploy-only realtime settings
 
@@ -172,8 +171,6 @@ Every incomplete Commands, Numbers or Enforcement row has one entry below. Due d
 | Numbers: Request heap budgets | Existing keyed budgets; full baseline context pending; not gated in CI: the `alloc_budget` test runs by hand with `--ignored`, lines it exceeds are printed and not asserted, thresholds wait for an owner | Record allocator workload and host/load | 2027-01-31 |
 | Enforcement: crates/AGENTS.md#sensitive-values | Partial: no database constraint. SQLite adds a CHECK only by rebuilding the table, which is a new schema version and there are no upgrade steps; a text stored before the rule would then fail every later commit. | An owner decides whether the rule keeps the constraint | 2027-01-10 |
 | Enforcement: crates/AGENTS.md: Admin panel (if present) | Runtime-setting/page mapping is manual; which settings may stay API-only is undecided | An owner decides which settings may stay API-only; compare runtime settings with the dashboard's pages and its `tools/api-allowlist.json` in a merge gate; plant an unmapped setting; meanwhile review under REVIEW.md, Checking against the rules | 2027-01-31 |
-| Enforcement: crates/AGENTS.md: OpenAPI drift | Partial: `/admin/v0` is generated from the Rust types and checked for drift; the `/v8` and `/v0` routes are not in the document | Move each remaining route to `/admin/v0` with its operation declared | 2027-01-31 |
-| Enforcement: crates/AGENTS.md: Management response schemas | Partial: every `/admin/v0` operation and status is checked; the `/v8` and `/v0` routes are not in the document | Move each remaining route with its cases, covering its envelopes/links, filters, preconditions, atomic failures and removed routes | 2027-01-31 |
 | Enforcement: crates/AGENTS.md: Management API version | Partial: the Changes check runs on pull request events only, so two open pull requests can raise N to the same value and the second can merge unchecked | Require an up-to-date branch before a merge, or compare again on the push to the base branch | 2027-01-31 |
 | Enforcement: crates/AGENTS.md: Background work (if present) | Partial: no idle gate in CI; `bench/gate.sh idle` runs by hand | Restore the idle gate; meanwhile review under REVIEW.md, Review guidelines | 2027-01-31 |
 | Enforcement: crates/AGENTS.md: Performance | Partial: no size gate in CI (`bench/gate.sh size` runs by hand); tests are gated | Restore the size gate | 2027-01-31 |

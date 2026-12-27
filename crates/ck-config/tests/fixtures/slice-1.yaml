@@ -1,0 +1,22 @@
+server:
+  host: 127.0.0.1
+  port: 9100
+  max-request-body-bytes: 67108864
+access:
+  api-keys:
+    # Plain text: no limits.
+    - plain-key
+    # The tokens used are filed under the key's id; the key value may change.
+    - key: demo-key
+      limit:
+        tokens: 1000000
+        reset: month
+api-keys:
+  openai-compatibility:
+    - name: mock
+      base-url: http://127.0.0.1:18081/v1
+      keys:
+        - api-key: sk-mock-upstream
+      models:
+        - name: up-model
+          alias: fast

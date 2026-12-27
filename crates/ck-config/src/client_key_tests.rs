@@ -17,7 +17,7 @@ fn error(result: anyhow::Result<Config>) -> String {
 
 #[test]
 fn the_example_config_parses_into_the_runtime_view() {
-    let text = include_str!("../../../docs/examples/slice-1.yaml");
+    let text = include_str!("../tests/fixtures/slice-1.yaml");
     let cfg = parse(text).unwrap();
     assert_eq!(
         (cfg.host.as_str(), cfg.port, cfg.max_request_body_bytes()),
@@ -267,7 +267,7 @@ fn assert_refused(entry: &str, message: &str, pointer: &str) {
 
 #[test]
 fn debug_output_has_no_key_values() {
-    let cfg = parse(include_str!("../../../docs/examples/slice-1.yaml")).unwrap();
+    let cfg = parse(include_str!("../tests/fixtures/slice-1.yaml")).unwrap();
     let debug = format!("{cfg:?}");
     assert!(debug.contains("key-2"), "{debug}");
     for secret in ["plain-key", "demo-key", "sk-mock-upstream"] {

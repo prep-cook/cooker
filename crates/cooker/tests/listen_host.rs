@@ -51,6 +51,30 @@ fn start(config: &str, envs: &[(&str, &str)]) -> (SocketAddr, String, String) {
     (address, before, log)
 }
 
+#[test]
+fn startup_without_a_runtime_directory_names_the_environment_variable() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut child = spawn(temp.path(), "server: {port: 0}\n", &[("XDG_RUNTIME_DIR", "")]);
+    let mut seen = String::new();
+    for line in BufReader::new(child.stderr.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+    {
+        if line.starts_with("cooker: listening on ") {
+            child.kill().unwrap();
+            break;
+        }
+        seen.push_str(&line);
+        seen.push('\n');
+    }
+    assert!(!child.wait().unwrap().success());
+    assert!(
+        seen.lines()
+            .any(|line| line == "Error: the stream store directory: set XDG_RUNTIME_DIR"),
+        "{seen}"
+    );
+}
+
 const LOCAL_ONLY: &str = "only this computer is accepted";
 const OPEN: &str = "anyone may call";
 

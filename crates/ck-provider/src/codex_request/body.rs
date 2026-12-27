@@ -1,5 +1,6 @@
 //! Codex request body rules, including SIWC and tool selection.
 use super::*;
+use crate::rawjson;
 use std::borrow::Cow;
 
 /// The Sign in with ChatGPT body rules for `call` (`applyCodexSIWCRequestBodyRules`,
@@ -37,7 +38,7 @@ pub(crate) fn siwc_body(mut body: String, call: Call, explicit_instructions: boo
         body = delete(body, key);
     }
     if !explicit_instructions {
-        let instructions = gjson::get(&body, "instructions");
+        let instructions = rawjson::get(&body, "instructions");
         let blank = match instructions.kind() {
             Kind::Null => instructions.exists(),
             Kind::String => instructions.str().trim().is_empty(),
@@ -117,11 +118,11 @@ pub(crate) fn ensure_image_tool(body: String, model: &str, view: &View<'_>, head
     {
         return body;
     }
-    let tools = gjson::get(&body, "tools");
+    let tools = rawjson::get(&body, "tools");
     if !tools.exists() || tools.kind() != Kind::Array {
         return set_raw(body, "tools", &format!("[{TOOL}]"));
     }
-    let present = tools.array().iter().any(|t| {
+    let present = tools.items().iter().any(|t| {
         let kind = t.get("type");
         let name = t.get("name");
         match kind.str() {
@@ -130,7 +131,7 @@ pub(crate) fn ensure_image_tool(body: String, model: &str, view: &View<'_>, head
             "namespace" => {
                 name.str() == "image_gen"
                     && t.get("tools")
-                        .array()
+                        .items()
                         .iter()
                         .any(|n| n.get("type").str() == "function" && n.get("name").str() == "imagegen")
             }
@@ -144,12 +145,12 @@ pub(crate) fn normalize_parallel_tool_calls(body: String, headers: &HeaderMap) -
     if is_lite(&body, headers) {
         return set_bool_if_different(body, "parallel_tool_calls", false);
     }
-    let parallel = gjson::get(&body, "parallel_tool_calls");
+    let parallel = rawjson::get(&body, "parallel_tool_calls");
     if !parallel.exists() || parallel.kind() == Kind::False {
         return body;
     }
-    let tools = gjson::get(&body, "tools");
-    if tools.kind() == Kind::Array && !tools.array().is_empty() {
+    let tools = rawjson::get(&body, "tools");
+    if tools.kind() == Kind::Array && !tools.items().is_empty() {
         return body;
     }
     delete(body, "parallel_tool_calls")
@@ -159,11 +160,11 @@ pub(crate) fn normalize_parallel_tool_calls(body: String, headers: &HeaderMap) -
 /// (third-party Responses upstreams) keep reasoning `content` and orphan ids; invalid
 /// `encrypted_content` is dropped either way.
 pub(crate) fn sanitize_reasoning(body: String, is_compat: bool) -> String {
-    let input = gjson::get(&body, "input");
+    let input = rawjson::get(&body, "input");
     if input.kind() != Kind::Array {
         return body;
     }
-    let strip_orphan_ids = !gjson::get(&body, "store").bool();
+    let strip_orphan_ids = !rawjson::get(&body, "store").bool();
     let items = input.array();
     let next: Vec<Cow<'_, str>> = items
         .iter()
@@ -177,7 +178,7 @@ pub(crate) fn sanitize_reasoning(body: String, is_compat: bool) -> String {
 }
 
 /// One input item under [`sanitize_reasoning`], borrowed when no rule edits it.
-fn sanitize_reasoning_item<'v>(item: &'v gjson::Value<'_>, is_compat: bool, strip_orphan_ids: bool) -> Cow<'v, str> {
+fn sanitize_reasoning_item<'v>(item: &'v rawjson::Value<'_>, is_compat: bool, strip_orphan_ids: bool) -> Cow<'v, str> {
     let mut next = Cow::Borrowed(item.json());
     if item.get("type").str().trim() != "reasoning" {
         return next;

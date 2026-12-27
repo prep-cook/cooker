@@ -39,7 +39,6 @@ getrandom = "0.3"
 uuid = { version = "1", features = ["v4", "v5"] }
 httpdate = "1"
 flate2 = "1"
-gjson = "0.8.1"
 libc.workspace = true
 socket2 = "0.6"
 btls = "0.5.6"

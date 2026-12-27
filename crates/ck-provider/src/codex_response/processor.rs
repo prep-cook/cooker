@@ -1,5 +1,6 @@
 //! Codex event processing and bootstrap budgets.
 use super::*;
+use crate::rawjson;
 /// Output items seen in `response.output_item.done`, used to patch an empty
 /// `response.completed.response.output` (`collectCodexOutputItemDone`,
 /// `patchCodexCompletedOutput`).
@@ -15,11 +16,11 @@ impl OutputItems {
     }
 
     pub fn collect(&mut self, payload: &str) {
-        let item = gjson::get(payload, "item");
+        let item = rawjson::get(payload, "item");
         if !matches!(item.kind(), Kind::Object | Kind::Array) {
             return;
         }
-        let index = gjson::get(payload, "output_index");
+        let index = rawjson::get(payload, "output_index");
         if index.exists() {
             self.by_index.insert(index.i64(), item.json().to_owned());
         } else {
@@ -28,8 +29,8 @@ impl OutputItems {
     }
 
     pub fn patch(&self, payload: String) -> String {
-        let output = gjson::get(&payload, "response.output");
-        let outputs = output.array();
+        let output = rawjson::get(&payload, "response.output");
+        let outputs = output.items();
         if output.kind() == Kind::Array && !outputs.is_empty() {
             // hydrateCodexCompletedOutputItemIDs: fill missing ids from done items.
             let mut patched = payload.clone();
@@ -44,7 +45,7 @@ impl OutputItems {
                 let Some(done) = self.by_index.get(&(i as i64)) else {
                     continue;
                 };
-                let done_id = gjson::get(done, "id");
+                let done_id = rawjson::get(done, "id");
                 if done_id.kind() == Kind::String && !done_id.str().trim().is_empty() {
                     patched = set_raw(&patched, &format!("response.output.{i}.id"), done_id.json());
                 }
@@ -283,7 +284,7 @@ impl Processor {
             self.usage
                 .response_line(crate::format::Format::Codex, payload.as_bytes());
         }
-        let kind = gjson::get(&payload, "type");
+        let kind = rawjson::get(&payload, "type");
         if let Some((error, body)) = terminal_failure(kind.str(), &payload, self.model_level_cooling) {
             self.replay_failure(error.status, &body);
             return Err((error, body));
@@ -336,7 +337,7 @@ impl Processor {
                     self.usage
                         .response_line(crate::format::Format::Codex, payload.as_bytes());
                 }
-                let kind = gjson::get(payload, "type");
+                let kind = rawjson::get(payload, "type");
                 if let Some((error, body)) = terminal_failure(kind.str(), payload, self.model_level_cooling) {
                     self.replay_failure(error.status, &body);
                     return Err(error);
@@ -374,7 +375,7 @@ fn is_keepalive_line(line: &str) -> bool {
     }
     trimmed
         .strip_prefix("data:")
-        .is_some_and(|data| gjson::get(data.trim(), "type").str() == "keepalive")
+        .is_some_and(|data| rawjson::get(data.trim(), "type").str() == "keepalive")
 }
 
 /// `RestoreCodexMultiAgentV2Response` on one upstream payload when the request was

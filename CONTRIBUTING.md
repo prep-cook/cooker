@@ -14,13 +14,14 @@ You need Rust (stable), `cmake`, `clang` and `perl` for BoringSSL.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --features ck-server/media-relay -- -D warnings
 cargo test --workspace --locked --features ck-server/media-relay
+cargo check --locked --manifest-path tools/login-harness/Cargo.toml --target-dir target
 ```
 
 CI runs every check as a stage of the [`Dockerfile`](Dockerfile). With Docker alone, run the same stages locally: `docker buildx build --target check .` runs format and clippy (`fmt-clippy`), the crate dependency directions (`crate-deps`), notices, the Rust file and function caps (`rust-size`), actionlint and the script tests (`scripts`) and the requirements check (`requirements`), each also a target of its own; `--target test` runs the tests with no network; `--target dashboard` fetches and checks the pinned dashboard package.
 
 cooker builds with Rust 1.89 or newer. Some tests use newer standard library functions, so run them with Rust 1.99, the version in the `Dockerfile`.
 
-The test stage uses [cargo-nextest](https://nexte.st), which runs test binaries in parallel (`cargo nextest run --workspace --locked --features ck-server/media-relay,cooker/pprof`; its settings are in `.config/nextest.toml`). It then runs the doc tests, the vendored gjson tests and the stream gate self-test.
+The test stage uses [cargo-nextest](https://nexte.st), which runs test binaries in parallel (`cargo nextest run --workspace --locked --features ck-server/media-relay,cooker/pprof`; its settings are in `.config/nextest.toml`). It then runs the doc tests and the stream gate self-test.
 
 Tests use local mock upstreams only. Do not point a test at a real provider, and do not use a real account or key. Block external network access when you can; CI runs the tests in a network namespace with only a loopback interface. The BoringSSL build and the release link use a lot of memory, so set `CARGO_BUILD_JOBS=2` on a small machine.
 
@@ -28,7 +29,7 @@ Image builds accept `--build-arg CK_COMMIT=<commit-sha>` and `--build-arg CK_BUI
 
 ### Performance budgets
 
-The size and idle gates (`bench/gate.sh`, `bench/budgets.txt`) and the load scripts (`bench/run.sh`, `bench/messages.sh`, `bench/soak.sh`) are run by hand; CI does not gate on them, and the thresholds wait for an owner's decision. The numbers in [REQUIREMENTS.md](REQUIREMENTS.md) were measured on the earlier code base. The heap budgets have no test here yet.
+The size and idle gates (`bench/gate.sh`, `bench/budgets.txt`) and the load scripts (`bench/run.sh`, `bench/messages.sh`, `bench/soak.sh`) are run by hand; CI does not gate on them, and the thresholds wait for an owner's decision. The numbers in [REQUIREMENTS.md](REQUIREMENTS.md) were measured on the earlier code base. Run the ignored [request heap budget test](REQUIREMENTS.md#numbers) by hand.
 
 The dashboard lives in [prep-cook/gnocchi](https://github.com/prep-cook/gnocchi). `dashboard.lock` pins the package that cooker embeds, and `python3 -I tools/dashboard.py` downloads, checks and unpacks it into `dashboard/`. To take a new version, change every field of the lock in one pull request; take `sha256` from the release asset and run `gh attestation verify <asset> --repo prep-cook/gnocchi`.
 

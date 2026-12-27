@@ -101,7 +101,7 @@ Money clauses apply only where billing or a ledger exists.
 - Use isolated VMs or network namespaces with disposable data when needed. Verify storage behaviour against a real private database; builds and unit tests alone do not prove it.
 - Tests use local mock upstreams and never send traffic to real provider accounts. Give every test a private SQLite database and a private `auth-dir` for its credential files.
 - Build test runtimes with `crate::testing::runtime` in `ck-server`; that module compiles only in its tests, and the `testing` feature exposes `ck_server::realtime_test_runtime` to other crates.
-- The full suite is slow and memory-heavy because of BoringSSL and release linking. During iteration run the affected crate or filter, for example `cargo test -p ck-provider kimi`. CI runs fmt, clippy with warnings denied and the full suite. On shared or small machines use `CARGO_BUILD_JOBS=2 nice -n 19`.
+- The full suite is slow and memory-heavy because of BoringSSL and release linking. For a provider change, run its unit tests and the matching executor integration target, for example `cargo test -p ck-provider kimi` and `cargo test -p ck-translate --test exec_kimi`. Run `cargo test -p ck-translate --test golden` for translation changes. CI runs fmt, clippy with warnings denied and the full suite. On shared or small machines use `CARGO_BUILD_JOBS=2 nice -n 19`.
 
 ### Cargo workspace layout
 
