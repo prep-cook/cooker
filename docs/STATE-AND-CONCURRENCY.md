@@ -28,6 +28,7 @@ Module: `config_store/commit.rs`; installation in `ck-server/src/runtime/config_
 - A commit checks the named revision, validates the whole candidate and writes one revision. A commit that changes nothing writes none: it answers the present revision with `written: false`.
 - The commit installs the runtime view before the owner gate is released. `Runtime::config_commit` serializes installs.
 - The client key check of an HTTP inference request takes one view, one set of provider rules and one credential set (`Runtime::routing_snapshot`, `net/access.rs`), and the request keeps them to its end. A Responses WebSocket takes a new snapshot for each turn.
+- The requests of a client key with `max-concurrent-requests` or `requests-per-minute` hold a place in `ck-data-control/src/places.rs`, in memory and under the key's id. One lock per key covers both checks and the taking. An install changes the numbers and forgets keys without one. The place is free once every holder of the request has left it: an attempt leaves before its client can read the end of the answer.
 - Startup-only settings are not applied by an install; the write reports `restart_required`.
 
 ## Accounts and refresh locks

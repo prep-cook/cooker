@@ -15,7 +15,7 @@ use crate::Runtime;
 use crate::realtime::fixture::{realtime_test_runtime, test_runtime_in};
 use crate::testing::Counts;
 
-async fn serve(app: axum::Router) -> String {
+pub(super) async fn serve(app: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -41,7 +41,7 @@ async fn socket(proxy: &str, key: &str) -> wreq::ws::WebSocketResponse {
         .unwrap()
 }
 
-async fn next_data(socket: &mut wreq::ws::WebSocket) -> WireMessage {
+pub(super) async fn next_data(socket: &mut wreq::ws::WebSocket) -> WireMessage {
     loop {
         let message = socket.recv().await.unwrap().unwrap();
         if !matches!(message, WireMessage::Ping(_) | WireMessage::Pong(_)) {
@@ -57,7 +57,7 @@ async fn runtime(upstream: axum::Router) -> (Arc<Runtime>, String) {
     (rt, proxy)
 }
 
-async fn upstream_fixture(upstream: axum::Router) -> (CodexExecutor, Credential) {
+pub(super) async fn upstream_fixture(upstream: axum::Router) -> (CodexExecutor, Credential) {
     let up = serve(upstream).await;
     let executor = CodexExecutor::with_client(wreq::Client::new(), CodexOAuth::new(wreq::Client::new()))
         .with_live_endpoints(format!("{up}/calls"), up);
@@ -298,7 +298,7 @@ async fn send_and_end(mut socket: wreq::ws::WebSocket, events: &[&str]) {
     socket.send(WireMessage::Close(None)).await.unwrap();
 }
 
-async fn until(mut condition: impl FnMut() -> bool) {
+pub(super) async fn until(mut condition: impl FnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(10), async {
         while !condition() {
             tokio::time::sleep(Duration::from_millis(10)).await;

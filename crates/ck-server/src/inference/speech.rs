@@ -5,7 +5,7 @@ use ck_provider::json::{self as gj, Kind};
 
 use crate::http::gojson::trim;
 
-const DEFAULT_MODEL: &str = "grok-tts";
+pub(crate) const DEFAULT_MODEL: &str = "grok-tts";
 const VOICE_MODEL: &str = "grok-voice-tts-1.0";
 const DEFAULT_VOICE: &str = "eve";
 const MAX_RUNES: usize = 60_000;

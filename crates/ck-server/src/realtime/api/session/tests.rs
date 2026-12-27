@@ -194,6 +194,7 @@ fn facts(request: Arc<RequestContext>) -> Facts {
             source: "",
             provider: String::new(),
         },
+        models: None,
         method: Method::GET,
         endpoint: "/v1/realtime".into(),
         model: "gpt-realtime".into(),

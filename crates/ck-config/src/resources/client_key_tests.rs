@@ -19,6 +19,7 @@ fn a_key_compiles_to_text_or_a_mapping_and_splits_back() {
     let limited = json!({
         "key": "two", "disabled": false, "expires-at": "2027-01-31T00:00:00Z",
         "limit": {"tokens": 5, "reset": "day"},
+        "models": ["claude-sonnet-*"], "max-concurrent-requests": 2, "requests-per-minute": 30,
     });
     // Stored out of order: the runtime's ids follow the list, not the input.
     let resources = [key("a", 2, json!({"key": "one"})), key("b", 1, limited.clone())];
@@ -50,6 +51,13 @@ fn a_bad_spec_is_refused_at_its_field() {
             "/limit/tokens",
         ),
         (json!({"key": "k", "limit": {"tokens": 1}}), "/limit/reset"),
+        (json!({"key": "k", "models": []}), "/models"),
+        (json!({"key": "k", "models": [""]}), "/models/0"),
+        (
+            json!({"key": "k", "max-concurrent-requests": 0}),
+            "/max-concurrent-requests",
+        ),
+        (json!({"key": "k", "requests-per-minute": 0}), "/requests-per-minute"),
     ] {
         let fault = config(&[key("bad", 0, spec.clone())]).unwrap_err();
         let named = (fault.resource.as_deref(), fault.pointer.as_deref());

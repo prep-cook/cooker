@@ -6,7 +6,9 @@
 //!    [`KeyRecord`] (the 401 cases stay in the access boundary, which knows headers).
 //! 2. [`DataControl::admit`] claims a [`RequestId`] and runs early admission before any body
 //!    byte is read: a client key with a limit needs a count below it and no storage fault
-//!    ([`Refusal`]); any other is admitted. The admission is checked here only.
+//!    ([`Refusal`]), and one with a request limit a free place ([`Full`]), which the request's
+//!    holders keep until they [leave](RequestHold::leave) it; any other is admitted. The
+//!    admission is checked here only.
 //! 3. The flow matches the route ([`select::RouteMatch`]), builds the candidates and picks
 //!    one through [`DataControl::selector`].
 //! 4. [`DataControl::attempt`] binds attempt `#n` to its target and output and issues its
@@ -26,6 +28,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use std::sync::{Mutex, PoisonError, RwLock};
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use ck_config::{ClientKey, Config, UpstreamTimeouts};
@@ -34,9 +37,11 @@ use ck_quota::{Admission, AlreadySettled, Charge, Limit, Quota, Refusal, Reset, 
 
 pub mod continuation;
 pub mod lcp;
+mod places;
 mod request_id;
 pub mod select;
 
+pub use places::{Full, allowed};
 pub use request_id::{IdsExhausted, RequestHold, RequestId, RequestIds};
 
 /// The data-control state shared by every request. Cheap to share behind an `Arc`.
@@ -45,6 +50,7 @@ pub struct DataControl {
     /// request keeps the one it took.
     view: RwLock<Arc<View>>,
     quota: Quota,
+    places: places::Places,
     ids: RequestIds,
     selector: select::Selector,
     pools: Mutex<HashMap<String, usize>>,
@@ -94,6 +100,8 @@ pub enum Refused {
     /// Quota admission refused the client key. The request's hold is kept so the
     /// refusal can be logged under its ID; dropping it returns the ID.
     Quota { request: RequestHold, reason: Refusal },
+    /// The client key may not begin another request now.
+    Full(Full),
 }
 
 /// An admitted request.
@@ -181,7 +189,7 @@ pub struct Completion {
 /// A settled attempt.
 #[derive(Debug)]
 pub struct Outcome {
-    /// The request's hold, released when this outcome drops (after logging).
+    /// The request's hold without its place, released when this outcome drops (after logging).
     pub request: RequestHold,
     /// What the last usage snapshot charges. Only a key with a limit counts it.
     pub charge: Charge,
@@ -225,6 +233,12 @@ impl View {
         }
     }
 
+    /// The patterns of the models the client key with this value may ask for; `None` when it may
+    /// ask for any.
+    pub fn models(&self, value: &[u8]) -> Option<&[String]> {
+        self.key(value)?.models.as_deref()
+    }
+
     /// The client key with this value, whether or not it opens anything.
     pub fn key(&self, value: &[u8]) -> Option<&ClientKey> {
         Some(&self.config.client_keys[*self.keys.get(value)?])
@@ -263,9 +277,12 @@ impl DataControl {
         ));
         let selector = select::Selector::new(config.routing().clone(), upstream);
         quota.configure(limits(&config));
+        let places = places::Places::default();
+        places.configure(&config);
         DataControl {
             view: RwLock::new(Arc::new(View::new(config))),
             quota,
+            places,
             ids,
             selector,
             pools: Mutex::new(HashMap::new()),
@@ -277,11 +294,10 @@ impl DataControl {
         self.view.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Installs a published configuration (old `install_config_and_policy`'s config swap and
-    /// `publish_policy`): the key map is rebuilt
-    /// from its client keys, the ledger takes their limits, and the selector and upstream state take its `routing` as the
-    /// installed one. Requests already running keep the view they took, select and record
-    /// their results under that view's `routing`, and keep their admission.
+    /// Installs a published configuration: the key map is rebuilt from its client keys, the
+    /// ledger and the places take their limits, and the selector and upstream state take its
+    /// `routing` as the installed one. Requests already running keep the view they took, select
+    /// and record their results under that view's `routing`, and keep their admission.
     pub fn configure(&self, config: Arc<Config>) {
         let view = Arc::new(View::new(config));
         let mut current = self.view.write().unwrap_or_else(PoisonError::into_inner);
@@ -290,18 +306,34 @@ impl DataControl {
             .set_rules(select::cooling_rules(view.config.routing()));
         self.selector.configure(view.config.routing().clone());
         self.quota.configure(limits(&view.config));
+        self.places.configure(&view.config);
         *current = view;
     }
 
     /// Claims the request ID, then early admission: before the body is read.
     pub fn admit(&self, key: KeyRecord<'_>) -> Result<RequestContext, Refused> {
+        self.admit_at(key, Some(Instant::now()))
+    }
+
+    /// [`DataControl::admit`] for a token count, a poll or a call's control: it takes no place of
+    /// its key.
+    pub fn admit_uncounted(&self, key: KeyRecord<'_>) -> Result<RequestContext, Refused> {
+        self.admit_at(key, None)
+    }
+
+    /// `counted` is when a request that takes a place arrived.
+    fn admit_at(&self, key: KeyRecord<'_>, counted: Option<Instant>) -> Result<RequestContext, Refused> {
         let request = self.ids.claim().map_err(Refused::Busy)?;
         let admission = match key.id().map(|id| self.quota.admit(id)).transpose() {
             Ok(admission) => admission.flatten(),
             Err(reason) => return Err(Refused::Quota { request, reason }),
         };
+        let place = match key.id().zip(counted) {
+            Some((id, now)) => self.places.take(id, now).map_err(Refused::Full)?,
+            None => None,
+        };
         Ok(RequestContext {
-            request,
+            request: request.with_place(place),
             key: key.id().map(str::to_owned),
             admission,
             input: None,
@@ -381,7 +413,8 @@ impl DataControl {
     /// reported none. Memory only: it never waits for the store, so the
     /// client's completion gate may open as soon as it returns.
     pub fn complete(&self, completion: Completion, usage: Option<Usage>) -> Outcome {
-        let Completion { request, scope } = completion;
+        let Completion { mut request, scope } = completion;
+        request.leave();
         let settlement = scope.map(|mut scope| {
             if let Some(usage) = usage {
                 scope.observe(usage);
@@ -424,6 +457,12 @@ impl RequestContext {
     /// The id of the client key; `None` for open access.
     pub fn record(&self) -> Option<&str> {
         self.key.as_deref()
+    }
+
+    /// The request was refused after its admission: it does not count towards the minute of its
+    /// key. Its other place is free once the request is dropped.
+    pub fn withdraw(&self) {
+        self.request.withdraw();
     }
 
     /// Whether what the request uses counts towards a limit.

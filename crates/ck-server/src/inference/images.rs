@@ -31,7 +31,7 @@ pub(crate) fn disabled(config: &ck_config::Config) -> bool {
     ck_provider::payload::Rules::of(config).image_generation == ck_provider::payload::ImageGeneration::All
 }
 
-const DEFAULT_TOOL_MODEL: &str = "gpt-image-2";
+pub(crate) const DEFAULT_TOOL_MODEL: &str = "gpt-image-2";
 const CODEX_TOOL_MODELS: [&str; 8] = [
     "gpt-image-1.5",
     "gpt-image-2",
@@ -75,11 +75,15 @@ fn bad_request(message: &str) -> Box<Response> {
     Box::new(respond::error_detail(400, message, "invalid_request_error"))
 }
 
+/// The routed model, whether the answer streams and how it delivers its images.
+type ImageRequest = (String, bool, Delivery);
+
+/// The body as the images codec reads it, and its request.
 pub(crate) fn json_request(
     mode: Mode,
     body: &[u8],
     registry: &Registry,
-) -> Result<(Vec<u8>, String, bool, Delivery), Box<Response>> {
+) -> Result<(Vec<u8>, ImageRequest), Box<Response>> {
     if !gj::std_valid(body) {
         return Err(bad_request("Invalid request: body must be valid JSON"));
     }
@@ -95,7 +99,7 @@ pub(crate) fn json_request(
     let stream = gj::get(body, "stream").bool();
     let delivery = response_format(&gj::get(body, "response_format").str());
     let out = if mode == Mode::Edit { references(out) } else { out };
-    Ok((out, model, stream, delivery))
+    Ok((out, (model, stream, delivery)))
 }
 
 fn model(model: &str, registry: &Registry) -> Result<String, Box<Response>> {
@@ -151,15 +155,17 @@ pub(crate) fn edit_content_type(headers: &HeaderMap) -> Result<Option<Cow<'_, st
 }
 
 /// Baseline `edits_form`: require a prompt and an input file before entering the image codec.
+/// Returns the model as the form names it, and the request.
 pub(crate) fn form_request(
     content_type: &str,
     body: &[u8],
     registry: &Registry,
-) -> Result<(String, bool, Delivery), Box<Response>> {
+) -> Result<(String, ImageRequest), Box<Response>> {
     let form = multipart_boundary(content_type)
         .and_then(|boundary| multipart::read_form(body, &boundary))
         .map_err(|e| bad_request(&format!("Invalid request: {e}")))?;
-    let model = model(&form.value("model"), registry)?;
+    let asked = form.value("model");
+    let model = model(&asked, registry)?;
     if form.value("prompt").trim().is_empty() {
         return Err(bad_request("Invalid request: prompt is required"));
     }
@@ -167,7 +173,8 @@ pub(crate) fn form_request(
         return Err(bad_request("Invalid request: image is required"));
     }
     let stream = matches!(form.value("stream").go_lower().trim(), "1" | "true" | "yes" | "on");
-    Ok((model, stream, response_format(&form.value("response_format"))))
+    let delivery = response_format(&form.value("response_format"));
+    Ok((asked, (model, stream, delivery)))
 }
 
 /// An edit's image references in the images codec's shape: Go's handler also takes a URL string

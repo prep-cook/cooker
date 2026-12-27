@@ -121,7 +121,12 @@
                   "tokens": "int",
                   "reset": "string"
                 }
-              }
+              },
+              "models": {
+                "list": "string"
+              },
+              "max-concurrent-requests": "int",
+              "requests-per-minute": "int"
             }
           }
         }

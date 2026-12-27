@@ -1,10 +1,11 @@
-//! `access.api-keys`: the keys clients present, each with its optional off switch, expiry and
-//! token limit.
+//! `access.api-keys`: the keys clients present, each with its optional off switch, expiry,
+//! token limit, models and request limits.
 
 use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
 use serde_yaml_ng::{Mapping, Value};
 
+use crate::gostr::GoStr;
 use crate::{ValidationPath, go_bool, lookup};
 
 /// One `access.api-keys` entry.
@@ -21,6 +22,12 @@ pub struct ClientKey {
     pub expires_at: Option<DateTime<Utc>>,
     /// `None`: unlimited.
     pub limit: Option<TokenLimit>,
+    /// The lowercased patterns of the models it may ask for (`wildcard`); `None`: every model.
+    pub models: Option<Vec<String>>,
+    /// How many requests of the key may be under way at once; `None`: any number.
+    pub max_concurrent_requests: Option<u64>,
+    /// How many requests of the key are admitted in any 60 seconds; `None`: any number.
+    pub requests_per_minute: Option<u64>,
 }
 
 /// How many input and output tokens a key may use before its count starts anew.
@@ -47,6 +54,9 @@ impl std::fmt::Debug for ClientKey {
             .field("disabled", &self.disabled)
             .field("expires_at", &self.expires_at)
             .field("limit", &self.limit)
+            .field("models", &self.models)
+            .field("max_concurrent_requests", &self.max_concurrent_requests)
+            .field("requests_per_minute", &self.requests_per_minute)
             .finish_non_exhaustive()
     }
 }
@@ -89,11 +99,18 @@ pub(crate) fn client_keys(root: &Mapping) -> anyhow::Result<Vec<ClientKey>> {
             disabled: false,
             expires_at: None,
             limit: None,
+            models: None,
+            max_concurrent_requests: None,
+            requests_per_minute: None,
         };
         if let Some(settings) = settings {
             read.disabled = settings.get("disabled").is_some_and(on);
             read.expires_at = expiry(i, settings.get("expires-at"))?;
             read.limit = settings.get("limit").map(|limit| token_limit(i, limit)).transpose()?;
+            read.models = settings.get("models").map(|models| patterns(i, models)).transpose()?;
+            let number = |field: &str| Some(positive(i, &format!("/{field}"), Some(settings.get(field)?)));
+            read.max_concurrent_requests = number("max-concurrent-requests").transpose()?;
+            read.requests_per_minute = number("requests-per-minute").transpose()?;
         }
         out.push(read);
     }
@@ -131,12 +148,32 @@ fn expiry(i: usize, value: Option<&Value>) -> anyhow::Result<Option<DateTime<Utc
         })
 }
 
-fn token_limit(i: usize, limit: &Value) -> anyhow::Result<TokenLimit> {
-    let tokens = limit
-        .get("tokens")
+fn positive(i: usize, at: &str, value: Option<&Value>) -> anyhow::Result<u64> {
+    value
         .and_then(Value::as_u64)
-        .filter(|&tokens| tokens > 0)
-        .ok_or_else(|| refused(i, "/limit/tokens", "must be a positive integer"))?;
+        .filter(|&number| number > 0)
+        .ok_or_else(|| refused(i, at, "must be a positive integer"))
+}
+
+/// The patterns of `models`. A list that allows nothing is refused: `disabled` turns a key off.
+fn patterns(i: usize, models: &Value) -> anyhow::Result<Vec<String>> {
+    let models = models
+        .as_sequence()
+        .filter(|models| !models.is_empty())
+        .ok_or_else(|| refused(i, "/models", "must list at least one model"))?;
+    (models.iter().enumerate())
+        .map(|(n, model)| {
+            let pattern = model.as_str().unwrap_or_default().trim().go_lower();
+            if pattern.is_empty() {
+                return Err(refused(i, &format!("/models/{n}"), "must be a model name or pattern"));
+            }
+            Ok(pattern)
+        })
+        .collect()
+}
+
+fn token_limit(i: usize, limit: &Value) -> anyhow::Result<TokenLimit> {
+    let tokens = positive(i, "/limit/tokens", limit.get("tokens"))?;
     let reset = match limit.get("reset").and_then(Value::as_str) {
         Some("never") => Reset::Never,
         Some("day") => Reset::Day,
