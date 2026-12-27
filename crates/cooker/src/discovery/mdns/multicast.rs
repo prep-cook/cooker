@@ -4,11 +4,11 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 
-use super::Iface;
+use super::super::iface::{Iface, on_link};
 
 const GROUP_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 const GROUP_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
-const PORT: u16 = 5353;
+pub(super) const PORT: u16 = 5353;
 
 /// Go's `syscall.Errno` text: glibc's message with a lowercase first letter.
 fn os_error(op: &str, e: &io::Error) -> String {
@@ -52,6 +52,8 @@ pub(super) fn join_v4(ifaces: &[Iface]) -> Result<UdpSocket, String> {
         ));
     }
     let _ = socket.set_multicast_ttl_v4(255);
+    // Unicast answers leave with the same TTL (RFC 6762 section 11).
+    let _ = socket.set_ttl_v4(255);
     socket.set_nonblocking(true).map_err(fail("setsockopt"))?;
     UdpSocket::from_std(socket.into()).map_err(|e| format!("{ctx}: {e}"))
 }
@@ -77,6 +79,7 @@ pub(super) fn join_v6(ifaces: &[Iface]) -> Result<UdpSocket, String> {
         ));
     }
     let _ = socket.set_multicast_hops_v6(255);
+    let _ = socket.set_unicast_hops_v6(255);
     socket.set_nonblocking(true).map_err(fail("setsockopt"))?;
     UdpSocket::from_std(socket.into()).map_err(|e| format!("{ctx}: {e}"))
 }
@@ -99,9 +102,20 @@ pub(super) async fn multicast(v4: Option<&UdpSocket>, v6: Option<&UdpSocket>, if
     }
 }
 
-pub(super) async fn recv(sock: Option<&UdpSocket>, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-    match sock {
-        Some(s) => s.recv_from(buf).await,
-        None => std::future::pending().await,
+/// The next datagram from the local link of one of `ifaces`; others are dropped unread.
+/// The sockets are bound to the wildcard address, so every interface reaches them.
+pub(super) async fn recv(
+    sock: Option<&UdpSocket>,
+    buf: &mut [u8],
+    ifaces: &[Iface],
+) -> io::Result<(usize, SocketAddr)> {
+    let Some(sock) = sock else {
+        return std::future::pending().await;
+    };
+    loop {
+        let (n, from) = sock.recv_from(buf).await?;
+        if on_link(ifaces, from) {
+            return Ok((n, from));
+        }
     }
 }

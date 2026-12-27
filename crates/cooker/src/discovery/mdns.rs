@@ -8,18 +8,16 @@ use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, sleep_until};
 
-use super::dns::{
-    CLASS_FLUSH, CLASS_IN, FLAGS_AUTHORITATIVE_RESPONSE, FLAGS_RESPONSE, Message, Question, RData, Record, TYPE_A,
-    TYPE_AAAA, TYPE_PTR, TYPE_SRV,
-};
+use super::dns::{CLASS_IN, FLAGS_RESPONSE, Message, Question, RData, Record, TYPE_A, TYPE_AAAA, TYPE_PTR, TYPE_SRV};
 mod multicast;
+mod service;
 
 use multicast::{join_v4, join_v6, multicast, recv};
+use service::{Multicasts, Service, TTL};
 
 use super::iface::Iface;
 use super::{DiscoveredService, Entry, PRODUCT, ServiceSpec, entry_to_discovered, entry_within_limits};
 
-const TTL: u32 = 3200;
 const MAX_DISCOVERED_SERVICES: usize = 256;
 const MAX_BROWSE_ENTRIES: usize = 256;
 
@@ -195,7 +193,9 @@ impl Collector {
 }
 
 /// Go `BrowseWithFallbackServiceType` over zeroconf `Browse`: queries at once, again
-/// after 4 s and then with zeroconf's jittered backoff, until `timeout`. CPA instances
+/// after 1 s, after another 4 s and then with zeroconf's jittered backoff, until `timeout`.
+/// The second query reaches a responder that answered someone else just before the first and
+/// so sends the group nothing for a second (RFC 6762 section 6). CPA instances
 /// come first. Errors carry Go's `discovery: browse query failed:` prefix.
 pub async fn browse(service_type: &str, ifaces: &[Iface], timeout: Duration) -> Result<Vec<DiscoveredService>, String> {
     let fail = |e: String| format!("discovery: browse query failed: {e}");
@@ -223,19 +223,31 @@ pub async fn browse(service_type: &str, ifaces: &[Iface], timeout: Duration) -> 
     .ok_or_else(|| fail("dns: bad domain name".into()))?;
     let v4 = join_v4(ifaces).map_err(fail)?;
     let v6 = join_v6(ifaces).map_err(fail)?;
-    let mut browser = Browser {
+    let browser = Browser {
         service,
         domain: super::DEFAULT_DOMAIN.into(),
         service_name,
         sent: HashMap::new(),
     };
+    Ok(listen(browser, &query, Some(&v4), Some(&v6), ifaces, timeout).await)
+}
+
+/// [`browse`]'s client loop over sockets already joined on `ifaces`.
+async fn listen(
+    mut browser: Browser,
+    query: &[u8],
+    v4: Option<&UdpSocket>,
+    v6: Option<&UdpSocket>,
+    ifaces: &[Iface],
+    timeout: Duration,
+) -> Vec<DiscoveredService> {
     let mut collector = Collector::default();
     let start = Instant::now();
     let mut cleanup = tokio::time::interval_at(start + CLEANUP, CLEANUP);
     let deadline = start + timeout;
-    let mut interval = Duration::from_secs(4);
-    let mut next = start + interval;
-    multicast(Some(&v4), Some(&v6), ifaces, &query).await;
+    let mut interval = Duration::ZERO;
+    let mut next = start + Duration::from_secs(1);
+    multicast(v4, v6, ifaces, query).await;
     let (mut buf4, mut buf6) = (vec![0u8; 65536], vec![0u8; 65536]);
     loop {
         let packet = tokio::select! {
@@ -245,17 +257,19 @@ pub async fn browse(service_type: &str, ifaces: &[Iface], timeout: Duration) -> 
                 continue;
             }
             _ = sleep_until(next) => {
-                multicast(Some(&v4), Some(&v6), ifaces, &query).await;
+                multicast(v4, v6, ifaces, query).await;
                 let max = Duration::from_secs(60);
-                if interval != max {
+                if interval.is_zero() {
+                    interval = Duration::from_secs(4);
+                } else if interval != max {
                     let jitter = random_u64() % interval.as_nanos() as u64;
                     interval = (interval + Duration::from_nanos(jitter) + interval / 2).min(max);
                 }
                 next = Instant::now() + interval;
                 continue;
             }
-            r = v4.recv_from(&mut buf4) => r.ok().map(|(n, _)| buf4[..n].to_vec()),
-            r = v6.recv_from(&mut buf6) => r.ok().map(|(n, _)| buf6[..n].to_vec()),
+            r = recv(v4, &mut buf4, ifaces) => r.ok().map(|(n, _)| buf4[..n].to_vec()),
+            r = recv(v6, &mut buf6, ifaces) => r.ok().map(|(n, _)| buf6[..n].to_vec()),
         };
         let Some(msg) = packet.as_deref().and_then(Message::decode) else {
             continue;
@@ -265,126 +279,7 @@ pub async fn browse(service_type: &str, ifaces: &[Iface], timeout: Duration) -> 
         }
     }
     let (cpa, other): (Vec<_>, Vec<_>) = collector.discovered.into_iter().partition(|g| g.product == PRODUCT);
-    Ok(cpa.into_iter().chain(other).collect())
-}
-
-/// The names and records zeroconf's `RegisterProxy` serves.
-#[derive(Clone)]
-struct Service {
-    service_name: String,
-    instance_name: String,
-    type_name: String,
-    subtypes: Vec<String>,
-    host: String,
-    port: u16,
-    text: Vec<String>,
-    ips: Vec<IpAddr>,
-}
-
-impl Service {
-    fn ptr(&self, name: &str, target: &str, ttl: u32) -> Record {
-        Record {
-            name: name.into(),
-            class: CLASS_IN,
-            ttl,
-            data: RData::Ptr(target.into()),
-        }
-    }
-
-    fn srv(&self, ttl: u32, class: u16) -> Record {
-        Record {
-            name: self.instance_name.clone(),
-            class,
-            ttl,
-            data: RData::Srv {
-                priority: 0,
-                weight: 0,
-                port: self.port,
-                target: self.host.clone(),
-            },
-        }
-    }
-
-    fn txt(&self, ttl: u32, class: u16) -> Record {
-        Record {
-            name: self.instance_name.clone(),
-            class,
-            ttl,
-            data: RData::Txt(self.text.clone()),
-        }
-    }
-
-    /// zeroconf `appendAddrs`: A/AAAA records live 120 s (0 for goodbyes).
-    fn addrs(&self, ttl: u32, flush: bool) -> impl Iterator<Item = Record> + '_ {
-        let ttl = if ttl > 0 { 120 } else { 0 };
-        let class = if flush { CLASS_IN | CLASS_FLUSH } else { CLASS_IN };
-        let v4 = self.ips.iter().filter(|i| i.is_ipv4());
-        let v6 = self.ips.iter().filter(|i| i.is_ipv6());
-        v4.chain(v6).map(move |ip| Record {
-            name: self.host.clone(),
-            class,
-            ttl,
-            data: match ip {
-                IpAddr::V4(a) => RData::A(*a),
-                IpAddr::V6(a) => RData::Aaaa(*a),
-            },
-        })
-    }
-
-    /// zeroconf `composeBrowsingAnswers`.
-    fn browsing(&self, resp: &mut Message) {
-        resp.answers
-            .push(self.ptr(&self.service_name, &self.instance_name, TTL));
-        resp.additional.push(self.srv(TTL, CLASS_IN));
-        resp.additional.push(self.txt(TTL, CLASS_IN));
-        resp.additional.extend(self.addrs(TTL, false));
-    }
-
-    /// zeroconf `composeLookupAnswers`.
-    fn lookup(&self, resp: &mut Message, ttl: u32, flush: bool) {
-        resp.answers.push(self.srv(ttl, CLASS_IN | CLASS_FLUSH));
-        resp.answers.push(self.txt(ttl, CLASS_IN | CLASS_FLUSH));
-        resp.answers
-            .push(self.ptr(&self.service_name, &self.instance_name, ttl));
-        resp.answers.push(self.ptr(&self.type_name, &self.service_name, ttl));
-        for sub in &self.subtypes {
-            resp.answers.push(self.ptr(sub, &self.instance_name, ttl));
-        }
-        resp.answers.extend(self.addrs(ttl, flush));
-    }
-
-    /// zeroconf `handleQuestion` plus known-answer suppression. Subtype queries are
-    /// answered with the browsing set; zeroconf v2.2.0 builds the subtype name twice
-    /// (`_x._sub.<type>._sub.<type>`) and never matches them.
-    fn answer(&self, q: &Question, query: &Message) -> Option<Message> {
-        let mut resp = Message {
-            id: query.id,
-            flags: FLAGS_AUTHORITATIVE_RESPONSE | (query.flags & 0x7810),
-            ..Default::default()
-        };
-        if q.name == self.type_name {
-            resp.answers.push(self.ptr(&self.type_name, &self.service_name, TTL));
-        } else if q.name == self.service_name || self.subtypes.contains(&q.name) {
-            self.browsing(&mut resp);
-        } else if q.name == self.instance_name {
-            self.lookup(&mut resp, TTL, false);
-            return Some(resp);
-        } else {
-            return None;
-        }
-        let known = match resp.answers.first() {
-            Some(Record {
-                data: RData::Ptr(ptr),
-                ttl,
-                ..
-            }) => query
-                .answers
-                .iter()
-                .any(|k| matches!(&k.data, RData::Ptr(p) if p == ptr && k.ttl >= ttl / 2)),
-            _ => false,
-        };
-        (!known).then_some(resp)
-    }
+    cpa.into_iter().chain(other).collect()
 }
 
 /// A running advertisement; [`Responder::shutdown`] sends the goodbye.
@@ -459,61 +354,53 @@ async fn serve(
         ])
         .collect();
     schedule.reverse();
-    let probe = Message {
-        questions: vec![Question {
-            name: service.instance_name.clone(),
-            qtype: TYPE_PTR,
-            qclass: CLASS_IN,
-        }],
-        authority: vec![service.srv(TTL, CLASS_IN), service.txt(TTL, CLASS_IN)],
-        ..Default::default()
-    }
-    .encode();
-    let announce = |ttl| {
-        let mut m = Message {
-            flags: FLAGS_RESPONSE,
-            ..Default::default()
-        };
-        service.lookup(&mut m, ttl, true);
-        m.encode()
-    };
+    let probe = service.probe().encode();
     let (mut buf4, mut buf6) = (vec![0u8; 65536], vec![0u8; 65536]);
+    let mut sent = Multicasts::default();
     loop {
         let next = schedule.last().map(|s| s.0);
         let (packet, from) = tokio::select! {
             _ = &mut stopped => break,
             _ = async { sleep_until(next.unwrap()).await }, if next.is_some() => {
                 let (_, is_announcement) = schedule.pop().expect("scheduled");
-                let packet = if is_announcement { announce(TTL) } else { probe.clone() };
+                let packet = if is_announcement {
+                    service.announcement(TTL, &mut sent, Instant::now()).encode()
+                } else {
+                    probe.clone()
+                };
                 if let Some(packet) = packet {
                     multicast(v4, v6, &ifaces, &packet).await;
                 }
                 continue;
             }
-            r = recv(v4, &mut buf4) => match r { Ok((n, from)) => (buf4[..n].to_vec(), from), Err(_) => continue },
-            r = recv(v6, &mut buf6) => match r { Ok((n, from)) => (buf6[..n].to_vec(), from), Err(_) => continue },
+            r = recv(v4, &mut buf4, &ifaces) => match r {
+                Ok((n, from)) => (buf4[..n].to_vec(), from),
+                Err(_) => continue,
+            },
+            r = recv(v6, &mut buf6, &ifaces) => match r {
+                Ok((n, from)) => (buf6[..n].to_vec(), from),
+                Err(_) => continue,
+            },
         };
         let Some(query) = Message::decode(&packet) else {
             continue;
         };
-        if !query.authority.is_empty() {
+        // Probes are left alone, and a response's questions are ignored (section 6).
+        if !query.authority.is_empty() || query.flags & FLAGS_RESPONSE != 0 {
             continue;
         }
-        for q in &query.questions {
-            let Some(packet) = service.answer(q, &query).and_then(|r| r.encode()) else {
-                continue;
-            };
-            if q.qclass & CLASS_FLUSH != 0 {
-                let sock = if from.is_ipv4() { v4 } else { v6 };
-                if let Some(sock) = sock {
-                    let _ = sock.send_to(&packet, from).await;
-                }
-            } else {
-                multicast(v4, v6, &ifaces, &packet).await;
-            }
+        let answer = service.respond(&query, from.port(), &mut sent, Instant::now());
+        let Some((packet, unicast)) = answer.and_then(|(resp, unicast)| Some((resp.encode()?, unicast))) else {
+            continue;
+        };
+        let sock = if from.is_ipv4() { v4 } else { v6 };
+        if !unicast {
+            multicast(v4, v6, &ifaces, &packet).await;
+        } else if let Some(sock) = sock {
+            let _ = sock.send_to(&packet, from).await;
         }
     }
-    if let Some(goodbye) = announce(0) {
+    if let Some(goodbye) = service.announcement(0, &mut sent, Instant::now()).encode() {
         multicast(v4, v6, &ifaces, &goodbye).await;
     }
 }

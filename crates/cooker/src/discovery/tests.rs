@@ -152,6 +152,7 @@ fn interface_filter_applies_flags_names_and_addresses() {
         point_to_point: name.starts_with("ppp"),
         multicast,
         addrs: addrs.iter().map(|a| a.parse().unwrap()).collect(),
+        nets: Vec::new(),
     };
     let all = vec![
         iface(1, "lo", true, &["127.0.0.1"]),
@@ -232,6 +233,7 @@ fn lan(addrs: &[&str]) -> impl FnOnce(&[String], &[String]) -> Result<Vec<Iface>
         point_to_point: false,
         multicast: true,
         addrs: addrs.iter().map(|a| a.parse().unwrap()).collect(),
+        nets: Vec::new(),
     };
     move |_, _| Ok(vec![iface])
 }
@@ -248,6 +250,11 @@ fn service_spec_follows_config_bind_host_and_tls() {
     assert_eq!(spec.service_type, DEFAULT_SERVICE_TYPE);
     assert_eq!(spec.subtypes, ["_responses", "_messages"]);
     assert_eq!(spec.advertised_ips.len(), 2);
+    // A changed netmask restarts the advertiser, which checks senders against it.
+    let mut renetted = spec.clone();
+    let mask = "255.255.255.0".parse().unwrap();
+    renetted.interfaces[0].nets.push((spec.advertised_ips[0], mask));
+    assert!(renetted != spec);
     for record in ["tls=1", "auth_required=false", "management=true", "instance_id=8f3b"] {
         assert!(
             spec.text_records.iter().any(|r| r == record),
