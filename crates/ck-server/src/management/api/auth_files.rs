@@ -48,4 +48,4 @@ pub(super) use secrets::{added_unusable_proxy, sensitive_name, sensitive_note};
 pub(super) use source::{read_file, write_file};
 pub(super) use switch::{Switch, switch_all};
 pub(super) use upload::{Condition, Sent, prepare_upload, upload};
-pub(super) use values::{go_parse_bool, siwc_expiry};
+pub(super) use values::{go_parse_bool, jwt_claims, siwc_expiry};

@@ -6,7 +6,8 @@ impl Served {
     /// Stores the Codex credential that [`Self::bind`] binds.
     pub(super) fn store_codex(&self) {
         let db = self.state.rt.store().credential_backend();
-        let document = br#"{"type":"codex","account_id":"fake","access_token":"fake-at","refresh_token":"fake-rt"}"#;
+        let document =
+            br#"{"type":"codex","account_id":"fake-account","access_token":"fake-at","refresh_token":"fake-rt"}"#;
         db.save(&db.auth_dir().join("codex.json"), document).unwrap();
         self.state.publish((*self.state.rt.config()).clone(), None);
     }

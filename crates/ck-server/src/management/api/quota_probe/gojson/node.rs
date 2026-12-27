@@ -1,7 +1,8 @@
 //! A parsed JSON document as Go's decoder walks it: every object member in order
 //! (duplicates included), numbers as their literal text, strings unquoted the way
 //! `encoding/json` does (invalid UTF-8 bytes and lone surrogates become U+FFFD).
-//! Syntax follows Go's scanner; nesting is limited to 10000 levels, as in Go.
+//! Syntax follows Go's scanner; nesting is limited to 10000 levels, as in Go, and the
+//! number of values to [`MAX_NODES`].
 
 use super::DecodeError;
 
@@ -62,6 +63,9 @@ pub(crate) fn parse_f64(lexeme: &str) -> Result<f64, DecodeError> {
 }
 
 const MAX_DEPTH: usize = 10000;
+/// The most values one document may hold. A value takes far more memory than the bytes
+/// that write it, so a limit on the bytes does not bound the tree.
+const MAX_NODES: usize = 100_000;
 
 enum Frame {
     Array(Vec<Node>),
@@ -71,6 +75,7 @@ enum Frame {
 struct Parser<'a> {
     s: &'a [u8],
     i: usize,
+    nodes: usize,
 }
 
 fn describe(c: u8) -> String {
@@ -226,6 +231,10 @@ impl Parser<'_> {
 
     fn scalar_or_open(&mut self, stack: &mut Vec<Frame>) -> Result<Option<Node>, DecodeError> {
         self.ws();
+        self.nodes += 1;
+        if self.nodes > MAX_NODES {
+            return Err(DecodeError("too many values".into()));
+        }
         match self.s.get(self.i) {
             Some(b'{') => {
                 self.i += 1;
@@ -254,7 +263,7 @@ pub(crate) fn parse(raw: &[u8]) -> Result<Node, DecodeError> {
 
 /// The value tree; `whole` rejects anything but whitespace after the value.
 fn parse_value(raw: &[u8], whole: bool) -> Result<Node, DecodeError> {
-    let mut p = Parser { s: raw, i: 0 };
+    let mut p = Parser { s: raw, i: 0, nodes: 0 };
     let mut stack: Vec<Frame> = Vec::new();
     // Each iteration either opens a container, or produces a value and attaches it.
     let mut value = p.scalar_or_open(&mut stack)?;
@@ -395,6 +404,14 @@ mod tests {
         assert!(parse(deep.as_bytes()).is_err());
         let ok = format!("{}{}", "[".repeat(9999), "]".repeat(9999));
         assert!(parse(ok.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn the_number_of_values_is_limited() {
+        // `count` zeros and the list that holds them.
+        let list = |count: usize| format!("[{}0]", "0,".repeat(count - 1));
+        assert!(parse(list(MAX_NODES - 1).as_bytes()).is_ok());
+        assert!(parse(list(MAX_NODES).as_bytes()).is_err());
     }
 
     #[test]

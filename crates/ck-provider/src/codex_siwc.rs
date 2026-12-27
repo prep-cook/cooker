@@ -400,10 +400,10 @@ impl CodexOAuth {
 }
 
 /// Go `BindCodexSIWC`'s file: every top-level member of `disk` kept as written (large
-/// numbers included), `siwc` replaced by `tokens` and `use_siwc` set, encoded like Go's
-/// `json.Marshal` of the merged map (sorted keys, compact, HTML-escaped, no newline).
-/// `None` when `disk` is not a JSON object.
-pub fn bind_file(disk: &[u8], tokens: &Tokens) -> Option<Vec<u8>> {
+/// numbers included), `siwc` replaced by `tokens`, `use_siwc` set and `account_id`
+/// replaced when one is given, encoded like Go's `json.Marshal` of the merged map (sorted
+/// keys, compact, HTML-escaped, no newline). `None` when `disk` is not a JSON object.
+pub fn bind_file(disk: &[u8], tokens: &Tokens, account_id: Option<&str>) -> Option<Vec<u8>> {
     let mut members: std::collections::BTreeMap<String, Box<serde_json::value::RawValue>> =
         serde_json::from_slice(disk).ok()?;
     let siwc = crate::codex_oauth::encode_go_json(&Value::Object(tokens.to_map()));
@@ -415,6 +415,9 @@ pub fn bind_file(disk: &[u8], tokens: &Tokens) -> Option<Vec<u8>> {
         "use_siwc".into(),
         serde_json::value::RawValue::from_string("true".into()).ok()?,
     );
+    if let Some(account_id) = account_id {
+        members.insert("account_id".into(), serde_json::value::to_raw_value(&account_id).ok()?);
+    }
     let mut out = String::with_capacity(disk.len() + 512);
     out.push('{');
     for (i, (key, value)) in members.iter().enumerate() {
