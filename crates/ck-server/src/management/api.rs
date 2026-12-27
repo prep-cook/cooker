@@ -163,19 +163,21 @@ impl Management {
         self.access.available()
     }
 
+    /// Checks the key of a connection that stays signed in; the token it gets is cancelled
+    /// when the key or its access rules change.
     pub(crate) async fn authenticate_key(
         &self,
         ip: &str,
         local: bool,
         provided: &[u8],
-    ) -> Result<(), (StatusCode, String)> {
+    ) -> Result<tokio_util::sync::CancellationToken, (StatusCode, String)> {
         let _operation = self.enter().ok_or((
             StatusCode::SERVICE_UNAVAILABLE,
             "configuration service is shutting down".into(),
         ))?;
-        self.access
-            .authenticate(&self.rt.config(), ip, local, provided, &self.work)
-            .await
+        let cfg = self.rt.config();
+        self.access.authenticate(&cfg, ip, local, provided, &self.work).await?;
+        Ok(self.access.connection(&cfg))
     }
 
     pub fn new(rt: Arc<Runtime>, config: Arc<ConfigStore>) -> Arc<Self> {

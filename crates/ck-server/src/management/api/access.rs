@@ -30,10 +30,12 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use ck_config::{Config, TrustedProxies, go_trim_space};
 use subtle::ConstantTimeEq;
+use tokio_util::sync::CancellationToken;
 
 use super::origin::{unlisted_host, unlisted_site};
 use super::v0::denied;
 use super::{Management, json_error};
+use connections::Connections;
 
 const MAX_FAILURES: u32 = 5;
 const BAN: Duration = Duration::from_secs(30 * 60);
@@ -137,6 +139,7 @@ pub(crate) struct Access {
     checked: tokio::sync::Notify,
     warned_untrusted_forwarding: AtomicBool,
     pub(super) sessions: super::session::Sessions,
+    connections: Connections,
 }
 
 /// An environment value as Go reads it: raw bytes on Unix; on Windows the UTF-16
@@ -196,17 +199,25 @@ impl Access {
             checked: tokio::sync::Notify::new(),
             warned_untrusted_forwarding: AtomicBool::new(false),
             sessions: super::session::Sessions::new(cfg),
+            connections: Connections::new(cfg),
         }
     }
 
     /// Go's reload rule: CK_MANAGEMENT_PASSWORD keeps routes on; otherwise availability
     /// follows the config secret alone. A `--password` that enabled routes at startup
     /// no longer counts after the first reload, exactly as in server_reload.go, except
-    /// in the standalone TUI. A changed secret ends every dashboard session; returns whether it did.
+    /// in the standalone TUI. A changed secret or remote policy ends every signed-in connection.
+    /// A changed secret ends every dashboard session; returns whether it did.
     pub(crate) fn config_published(&self, cfg: &Config) -> bool {
         let enabled = !self.env_secret.is_empty() || !cfg.management.secret_key.is_empty() || self.local_secret;
         self.enabled.store(enabled, Ordering::SeqCst);
+        self.connections.config_published(cfg);
         self.sessions.config_published(cfg)
+    }
+
+    /// [`Connections::token`].
+    pub(super) fn connection(&self, cfg: &Config) -> CancellationToken {
+        self.connections.token(cfg)
     }
 
     pub(crate) fn available(&self) -> bool {
@@ -549,5 +560,6 @@ pub(crate) fn cors_headers(response: &mut Response) {
     }
 }
 
+mod connections;
 #[cfg(test)]
 mod tests;

@@ -183,7 +183,6 @@ fn crates/ck-server/src/management/api/quota_probe/gojson/node.rs::parse_value 1
 fn crates/ck-server/src/management/api/siwc/commit.rs::tests::a_late_exchange_lands_nothing_after_a_v8_mutation 84
 fn crates/ck-server/src/management/tests/admin_contract/configuration.rs::strong_resource_conditions_include_wildcards_lists_and_absence 107
 fn crates/ck-server/src/management/watching/tests.rs::database_watcher_keeps_owner_state_after_external_snapshot_replacement 121
-fn crates/ck-server/src/net/resp.rs::serve 134
 fn crates/ck-server/src/observability/logging/cleaner.rs::enforce_size_limit 94
 fn crates/ck-server/src/observability/logging/tests.rs::log_file_replaces_only_stdout 217
 fn crates/ck-server/src/runtime/credential_store/writes.rs::CredentialStore::write_admitted 94
