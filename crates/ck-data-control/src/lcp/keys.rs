@@ -21,14 +21,14 @@ pub fn hex_digest(digest: &Fingerprint) -> [u8; 64] {
     })
 }
 
-/// Go `writeFingerprintField`.
+/// Hashes a value behind its length, so that adjacent values cannot run together.
 pub fn field(hash: &mut Sha256, value: &[u8]) {
     write!(hash, "{}:", value.len()).expect("hashing cannot fail");
     hash.update(value);
     hash.update(b"\0");
 }
 
-/// Go `PrepareExt`: what a request contributes to matching.
+/// What a request contributes to matching.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Prepared {
     /// One per turn, at most 4096.
@@ -37,19 +37,18 @@ pub struct Prepared {
     pub min_prefix: usize,
     /// The fingerprints of the last 32 turns.
     pub tails: Vec<Fingerprint>,
-    /// Go `EnvironmentDigest` over the system turns; `None` without one.
+    /// The digest of the system turns; `None` without one.
     pub environment: Option<Fingerprint>,
 }
 
 impl Prepared {
-    /// Go's guard before matching or binding.
+    /// Whether there is a turn after the system turns to match or bind.
     pub fn usable(&self) -> bool {
         !self.fingerprints.is_empty() && self.min_prefix > 0 && self.min_prefix <= self.fingerprints.len()
     }
 }
 
-/// Go `fallbackEnvironmentDigest` and `environmentDigest`: the leading system-turn
-/// fingerprints.
+/// The digest of the leading system-turn fingerprints.
 pub(crate) fn fallback_environment(fingerprints: &[Fingerprint], min_prefix: usize) -> Option<Fingerprint> {
     if min_prefix <= 1 || fingerprints.is_empty() {
         return None;
@@ -73,7 +72,7 @@ pub(crate) struct PrefixKey {
     pub(crate) hash: Fingerprint,
 }
 
-/// Go `rollingPrefixKeys`: each hash chains the previous one with the next turn.
+/// Each hash chains the previous one with the next turn.
 fn chain(fingerprints: &[Fingerprint]) -> impl Iterator<Item = PrefixKey> {
     let mut previous = [0u8; 32];
     fingerprints.iter().enumerate().map(move |(i, fp)| {
@@ -121,8 +120,8 @@ pub(crate) fn compaction_session_id(namespace: &str, parent: &str, sequence: Pre
     )
 }
 
-/// What a request without an explicit session brings to selection (Go `pickLCP`'s
-/// inputs): its caller scope and prepared turns.
+/// What a request without an explicit session brings to selection: its caller scope and
+/// prepared turns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     caller_scope: String,
@@ -130,15 +129,14 @@ pub struct Request {
 }
 
 impl Request {
-    /// The contract ck-provider's `lcp_request` builds (old `Request::new` after its checks).
-    /// `None` when Go skips the matcher: no caller scope (an anonymous caller) or no usable
-    /// turns. New: the old constructor extracted the turns itself, which is ck-provider's.
+    /// `prepared` holds the turns ck-provider's `lcp_request` extracted. `None` when nothing can
+    /// be matched: no caller scope (an anonymous caller) or no usable turns.
     pub fn from_parts(caller_scope: String, prepared: Prepared) -> Option<Self> {
         (!caller_scope.is_empty() && prepared.usable()).then_some(Self { caller_scope, prepared })
     }
 
-    /// Go `lcpAffinityNamespace`. With session affinity on, Go always selects through
-    /// the mixed-provider picker, so the provider is `mixed`.
+    /// The matcher's namespace: one caller's conversations with one model, whichever provider
+    /// serves them (`mixed`).
     pub fn namespace(&self, model: &str) -> String {
         format!("lcp:v1::mixed::{}::{}", canonical_model(model), self.caller_scope)
     }

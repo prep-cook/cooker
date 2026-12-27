@@ -10,7 +10,7 @@ impl Matcher {
         ids
     }
 
-    /// Go `prepareLocked`: an expiry sweep every 128 operations.
+    /// Counts an operation, with an expiry sweep every 128.
     pub(super) fn tick(&mut self, now: Instant) {
         self.operations += 1;
         if self.operations.is_multiple_of(128) {
@@ -41,7 +41,7 @@ impl Matcher {
         self.next_group
     }
 
-    /// Go `addGroupLocked`: indexes the group, then evicts least recently used groups
+    /// Indexes the group, then evicts least recently used groups
     /// past the bounds. Returns the group's access generation.
     pub(super) fn add_group(&mut self, id: u64, mut group: Group) -> u64 {
         let ns = self.namespaces.entry(group.namespace.clone()).or_default();
@@ -49,7 +49,7 @@ impl Matcher {
         for &prefix in &group.prefix_keys {
             ns.prefixes.entry(prefix).or_default().insert(group.key, id);
         }
-        if let Some(tail) = tail_key(group.tail_window()) {
+        if let Some(tail) = tail_key(&group.tails) {
             ns.tails.entry(tail).or_default().insert(id);
         }
         if !group.parent.is_empty() {
@@ -72,7 +72,7 @@ impl Matcher {
         access
     }
 
-    /// Go `removeGroupLocked`.
+    /// Drops the group and every index entry that names it.
     pub(super) fn remove_group(&mut self, id: u64) -> Option<Group> {
         let group = self.groups.remove(&id)?;
         if let Some(ns) = self.namespaces.get_mut(&group.namespace) {
@@ -87,7 +87,7 @@ impl Matcher {
                     }
                 }
             }
-            if let Some(tail) = tail_key(group.tail_window())
+            if let Some(tail) = tail_key(&group.tails)
                 && let Some(bucket) = ns.tails.get_mut(&tail)
             {
                 bucket.remove(&id);

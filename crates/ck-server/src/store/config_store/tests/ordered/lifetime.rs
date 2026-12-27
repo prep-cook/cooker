@@ -11,10 +11,10 @@ fn last_management_pin_outlives_admission_and_joins_same_owner_cooldown() {
         joined: mpsc::Sender<()>,
     }
     impl Backend for Observed {
-        fn load(&self) -> Result<Vec<ck_utils::cooldown::Record>, String> {
+        fn load(&self) -> Result<Vec<Record>, String> {
             self.db.load()
         }
-        fn save(&self, records: Vec<ck_utils::cooldown::Record>, now: std::time::SystemTime) -> Result<(), String> {
+        fn save(&self, records: Vec<Record>, now: std::time::SystemTime) -> Result<(), String> {
             let _ = self.entered.send(());
             Backend::save(&*self.db, records, now)
         }

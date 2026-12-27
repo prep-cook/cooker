@@ -1,5 +1,7 @@
 //! Cooldown persistence and the results that change it.
 
+use ck_quota::upstream::{LastError, Quota};
+
 use super::*;
 
 /// An empty configuration over `dir` that saves cooldown state.
@@ -22,61 +24,74 @@ fn claude_pair(dir: &Path) -> Vec<Credential> {
     ]
 }
 
-/// A file CLIProxyAPI wrote (local time with an offset) restores model and
-/// credential-wide quota records; an expired record is dropped on rewrite.
-fn go_cooldown_records() -> Vec<ck_utils::cooldown::Record> {
-    let at = |secs: i64| {
-        (chrono::Utc::now() + chrono::Duration::seconds(secs))
-            .with_timezone(&chrono::FixedOffset::east_opt(7200).unwrap())
-            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, false)
+/// Each credential has a 401 and a 429, one for the whole account and one for a model.
+fn saved_records() -> Vec<Record> {
+    let now = std::time::SystemTime::now();
+    let record = |auth_id: &str, model: &str, until, http_status| Record {
+        provider: "claude".into(),
+        auth_id: auth_id.into(),
+        model: model.into(),
+        next_retry_after: Some(until),
+        last_error: Some(LastError {
+            http_status,
+            ..LastError::default()
+        }),
+        ..Record::default()
     };
-    let go = format!(
-        r#"{{"version":1,"auth_id":"b.json","provider":"claude","updated_at":"{now}","records":[
-{{"provider":"claude","auth_id":"b.json","status":"cooling","next_retry_after":"{late}","reason":"credential_quota","quota":{{"exceeded":true,"reason":"credential_quota","next_recover_at":"{late}","observed_at":"0001-01-01T00:00:00Z"}},"last_error":{{"message":"credential quota","retryable":false,"http_status":429}},"updated_at":"{now}"}},
-{{"provider":"claude","auth_id":"b.json","model":"m2","status":"cooling","next_retry_after":"{soon}","reason":"unauthorized","quota":{{"exceeded":false,"next_recover_at":"0001-01-01T00:00:00Z","observed_at":"0001-01-01T00:00:00Z"}},"last_error":{{"message":"unauthorized","retryable":false,"http_status":401}},"updated_at":"{now}"}},
-{{"provider":"claude","auth_id":"b.json","model":"m4","status":"cooling","next_retry_after":"{soon}","reason":"quota","quota":{{"exceeded":true,"reason":"quota","next_recover_at":"{late}","observed_at":"0001-01-01T00:00:00Z"}},"updated_at":"{now}"}},
-{{"provider":"claude","auth_id":"b.json","model":"m5","status":"cooling","next_retry_after":"{past}","reason":"quota","quota":{{"exceeded":true,"reason":"quota","next_recover_at":"{late}","observed_at":"0001-01-01T00:00:00Z"}},"updated_at":"{now}"}},
-{{"provider":"claude","auth_id":"b.json","model":"m3","status":"cooling","next_retry_after":"{past}","reason":"boom","quota":{{"exceeded":false,"next_recover_at":"0001-01-01T00:00:00Z","observed_at":"0001-01-01T00:00:00Z"}},"updated_at":"{now}"}},
-{{"provider":"claude","auth_id":"gone.json","model":"m1","status":"cooling","next_retry_after":"{late}","quota":{{"exceeded":false,"next_recover_at":"0001-01-01T00:00:00Z","observed_at":"0001-01-01T00:00:00Z"}},"updated_at":"{now}"}}]}}"#,
-        now = at(0),
-        late = at(600),
-        soon = at(60),
-        past = at(-5),
-    );
-    let mut go: serde_json::Value = serde_json::from_str(&go).unwrap();
-    serde_json::from_value(go["records"].take()).unwrap()
+    let late = now + Duration::from_secs(600);
+    let soon = now + Duration::from_secs(60);
+    let quota = |auth_id, model, reason: &str| Record {
+        reason: reason.into(),
+        quota: Quota {
+            exceeded: true,
+            reason: reason.into(),
+            next_recover_at: Some(late),
+            ..Quota::default()
+        },
+        ..record(auth_id, model, late, 429)
+    };
+    vec![
+        record("a.json", "", soon, 401),
+        quota("a.json", "m4", "quota"),
+        quota("b.json", "", "credential_quota"),
+        record("b.json", "m2", soon, 401),
+        record("b.json", "m3", now - Duration::from_secs(5), 500),
+        record("gone.json", "m1", late, 500),
+    ]
 }
 
-/// What a runtime started over [`go_cooldown_records`] restores and rewrites.
-fn assert_go_records_restored(rt: &crate::Runtime, backend: &crate::store::credential_store::CredentialDb) {
+/// What a runtime started over [`saved_records`] restores and rewrites.
+fn assert_records_restored(rt: &crate::Runtime, backend: &crate::store::credential_store::CredentialDb) {
     let now = Instant::now();
     let upstream = rt.store.control.selector().upstream();
-    let wait = |m: &str| upstream.wait("b.json", m, now).unwrap_or_default().as_secs();
-    assert!((590..=600).contains(&wait("m9")), "credential quota blocks every model");
-    assert!(upstream.quota_cooling("b.json", "m9", now));
-    let records = upstream.records("b.json", "claude", now, std::time::SystemTime::now());
-    let models: Vec<&str> = records.iter().map(|r| r.model.as_str()).collect();
-    assert_eq!(
-        models,
-        ["", "m2", "m4"],
-        "expired (by retry deadline) and unknown-credential records are dropped"
-    );
-    let m4 = records.iter().find(|r| r.model == "m4").unwrap();
-    let left = m4
-        .next_retry_after
-        .unwrap()
-        .duration_since(std::time::SystemTime::now())
-        .unwrap();
+    let wait = |id: &str, m: &str| upstream.wait(id, m, now).unwrap_or_default().as_secs();
+    assert!((50..=60).contains(&wait("a.json", "m9")), "the 401 blocks other models");
+    assert!(!upstream.quota_cooling("a.json", "m9", now));
+    assert!((590..=600).contains(&wait("a.json", "m4")));
+    assert!(upstream.quota_cooling("a.json", "m4", now));
     assert!(
-        left > Duration::from_secs(590),
-        "the later quota recovery wins: {left:?}"
+        (590..=600).contains(&wait("b.json", "m9")),
+        "credential quota blocks every model"
     );
+    assert!(upstream.quota_cooling("b.json", "m9", now));
     rt.store.flush_cooldowns();
-    let rewritten = ck_utils::cooldown::Backend::load(backend).unwrap();
-    assert!(rewritten.iter().all(|r| r.auth_id != "gone.json" && r.model != "m3"));
+    let rewritten = Backend::load(backend).unwrap();
+    let kept: Vec<_> = rewritten
+        .iter()
+        .map(|r| (&*r.auth_id, &*r.model, r.last_error.as_ref().unwrap().http_status))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("a.json", "", 401),
+            ("a.json", "m4", 429),
+            ("b.json", "", 429),
+            ("b.json", "m2", 401)
+        ]
+    );
 }
 
-/// SQLite cooldown snapshots survive restart and reset, and restore Go-format records.
+/// SQLite cooldown snapshots survive restart and reset.
 #[test]
 fn cooldowns_persist_restore_and_reset_through_sqlite() {
     let dir = std::env::temp_dir().join(format!(
@@ -97,7 +112,7 @@ fn cooldowns_persist_restore_and_reset_through_sqlite() {
     quota.retry_after = Some(Duration::from_secs(120));
     lease.fail(quota);
     rt.store.flush_cooldowns();
-    let saved = ck_utils::cooldown::Backend::load(&*backend).unwrap();
+    let saved = Backend::load(&*backend).unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!((&*saved[0].model, &*saved[0].reason), ("m1", "quota"));
     assert!(!dir.join("a.cds").exists(), "runtime writes only SQLite cooldowns");
@@ -106,7 +121,7 @@ fn cooldowns_persist_restore_and_reset_through_sqlite() {
         .unwrap()
         .complete(Outcome::Success);
     rt.store.flush_cooldowns();
-    assert_eq!(ck_utils::cooldown::Backend::load(&*backend).unwrap().len(), 1);
+    assert_eq!(Backend::load(&*backend).unwrap().len(), 1);
 
     // A new process restores the cooldown.
     drop(rt);
@@ -124,24 +139,21 @@ fn cooldowns_persist_restore_and_reset_through_sqlite() {
     );
     assert_eq!(rt.store.reset_cooldowns("a.json"), ["m1"]);
     rt.store.flush_cooldowns();
-    assert!(ck_utils::cooldown::Backend::load(&*backend).unwrap().is_empty());
+    assert!(Backend::load(&*backend).unwrap().is_empty());
 
-    let records = go_cooldown_records();
     drop(rt);
-    ck_utils::cooldown::Backend::save(&*backend, records, std::time::SystemTime::now()).unwrap();
+    Backend::save(&*backend, saved_records(), std::time::SystemTime::now()).unwrap();
     let rt = runtime_over(config(), creds(), backend.clone());
-    assert_go_records_restored(&rt, &backend);
+    assert_records_restored(&rt, &backend);
 
     // Turning the option off persists the final state and stops writing.
     let mut disabled = Config::parse("").unwrap();
     disabled.auth_dir = dir.clone();
     rt.publish_config(disabled);
+    rt.store.reset_cooldowns("a.json");
     rt.store.reset_cooldowns("b.json");
     rt.store.flush_cooldowns();
-    assert!(
-        !ck_utils::cooldown::Backend::load(&*backend).unwrap().is_empty(),
-        "no writes once disabled"
-    );
+    assert!(!Backend::load(&*backend).unwrap().is_empty(), "no writes once disabled");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -168,12 +180,12 @@ async fn cooldown_sqlite_constructor_flushes_on_shutdown() {
             .is_empty()
     );
     rt.store.flush_cooldowns();
-    assert!(ck_utils::cooldown::Backend::load(&*backend).unwrap().is_empty());
+    assert!(Backend::load(&*backend).unwrap().is_empty());
     let mut quota = ExecError::local(429, FailureScope::Model, "rate limited");
     quota.retry_after = Some(Duration::from_secs(120));
     select_model(&rt.store, "claude", "m2", &[]).unwrap().fail(quota);
     rt.clone().finish_shutdown().await.unwrap();
-    let saved = ck_utils::cooldown::Backend::load(&*backend).unwrap();
+    let saved = Backend::load(&*backend).unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].model, "m2");
     drop(rt);
@@ -217,7 +229,7 @@ async fn a_failed_final_cooldown_checkpoint_makes_shutdown_incomplete() {
         "a lost final cooldown checkpoint must not report a complete shutdown"
     );
     drop(blocked);
-    assert!(ck_utils::cooldown::Backend::load(&*backend).unwrap().is_empty());
+    assert!(Backend::load(&*backend).unwrap().is_empty());
     drop(rt);
     drop(backend);
     drop(database);
@@ -418,12 +430,12 @@ pub(super) struct CountingBackend {
     saves: std::sync::atomic::AtomicUsize,
 }
 
-impl cooldown::Backend for CountingBackend {
-    fn load(&self) -> Result<Vec<cooldown::Record>, String> {
+impl Backend for CountingBackend {
+    fn load(&self) -> Result<Vec<Record>, String> {
         Ok(Vec::new())
     }
 
-    fn save(&self, _: Vec<cooldown::Record>, _: std::time::SystemTime) -> Result<(), String> {
+    fn save(&self, _: Vec<Record>, _: std::time::SystemTime) -> Result<(), String> {
         self.saves.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -432,11 +444,11 @@ impl cooldown::Backend for CountingBackend {
 /// Restore before replacing tokens so a saved refusal does not block the new token.
 #[test]
 fn enabling_saving_during_publication_restores_quota_but_not_the_replaced_tokens_refusal() {
-    let credential = cred("b.json", "claude", false);
+    let credential = cred("a.json", "claude", false);
     let backend = private_backend(std::slice::from_ref(&credential));
-    let mut records = go_cooldown_records();
-    records.retain(|r| matches!(r.model.as_str(), "m2" | "m4"));
-    cooldown::Backend::save(&*backend, records, std::time::SystemTime::now()).unwrap();
+    let mut records = saved_records();
+    records.retain(|r| r.auth_id == "a.json");
+    Backend::save(&*backend, records, std::time::SystemTime::now()).unwrap();
     let store = store_over(vec![credential.clone()], backend.clone());
     store.set_cooldown_backend(backend.clone());
     assert!(select_model(&store, "claude", "m4", &[]).is_some());
@@ -455,7 +467,7 @@ fn enabling_saving_during_publication_restores_quota_but_not_the_replaced_tokens
         "the quota still applies"
     );
     store.flush_cooldowns();
-    let saved = cooldown::Backend::load(&*backend).unwrap();
+    let saved = Backend::load(&*backend).unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].model, "m4");
 }

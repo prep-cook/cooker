@@ -55,7 +55,7 @@ fn an_earlier_credential_reset_never_moves_a_models_own_probe_earlier() {
 }
 
 /// A model's own cooldown of another cause (a 401's 30 minutes) under a bounded
-/// credential window keeps its own deadline, as Go keeps the later one: an earlier
+/// credential window keeps its own deadline: an earlier
 /// credential reset brings the credential's probe forward, never the model back
 /// before its own deadline, whether the credential's 429 came from another model or
 /// from that one.

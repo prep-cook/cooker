@@ -57,27 +57,20 @@ struct Compacted<'a> {
 }
 
 impl Matcher {
-    /// Go `matchCompactionLocked`: the one lineage leaf whose tail the request's tail
+    /// The one lineage leaf whose tail the request's tail
     /// continues after its history was summarized or truncated.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn match_compaction(
         &mut self,
         namespace: &str,
         trajectory: &Trajectory<'_>,
-        tails: &[Fingerprint],
+        tail: &[Fingerprint],
         environment: Option<Fingerprint>,
         min_prefix: usize,
         best_len: usize,
         now: Instant,
         refresh: bool,
     ) -> Option<Match> {
-        let owned;
-        let tail = if tails.is_empty() {
-            owned = last_window(trajectory.fingerprints);
-            &owned[..]
-        } else {
-            tails
-        };
         let request = Compacted {
             turns: trajectory.fingerprints.len(),
             tail,
@@ -127,7 +120,7 @@ impl Matcher {
                 if group.environment != request.environment {
                     continue;
                 }
-                let parent_tail = group.tail_window();
+                let parent_tail = &group.tails;
                 let t_len = parent_tail.len();
                 let overlap = overlap(tail, parent_tail, end, t_len - 1);
                 if overlap < best_overlap.max(MIN_COMPACTION_OVERLAP)
@@ -192,7 +185,7 @@ impl Matcher {
     }
 }
 
-/// Go `calculateOverlap`: the common run ending at both positions, at most 32.
+/// The common run ending at both positions, at most 32.
 fn overlap(candidate: &[Fingerprint], parent: &[Fingerprint], candidate_end: usize, parent_end: usize) -> usize {
     let mut overlap = 0;
     while overlap < PROBE_WINDOW
@@ -205,7 +198,8 @@ fn overlap(candidate: &[Fingerprint], parent: &[Fingerprint], candidate_end: usi
     overlap
 }
 
-/// Go `isCompactionOverlap`, in Go's signed arithmetic.
+/// Whether a run shared by the ends of two histories means that one was compacted from the
+/// other. The start positions can fall below zero.
 #[allow(clippy::too_many_arguments)]
 fn is_compaction_overlap(
     full_candidate: usize,

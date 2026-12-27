@@ -1,42 +1,86 @@
-// The data only: the serde attributes, the Go time encoding and the SQLite `Writer` are in
-// ck-utils `cooldown`.
+//! Cooldown records as `routing.cooldown.save-cooldown-status` saves them.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-/// Go `CooldownStateRecord`. An empty `model` is the credential-level record.
-#[derive(Debug, Clone, Default, PartialEq)]
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+
+/// One live cooldown. An empty `model` is the whole credential's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub provider: String,
+    #[serde(default)]
     pub auth_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
-    pub status: String,
+    #[serde(default, with = "rfc3339")]
     pub next_retry_after: Option<SystemTime>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
+    #[serde(default)]
     pub quota: Quota,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<LastError>,
+    #[serde(default, with = "rfc3339")]
     pub updated_at: Option<SystemTime>,
 }
 
-/// Go `QuotaState` cooldown fields (`cooldownFieldsOf`).
-#[derive(Debug, Clone, Default, PartialEq)]
+/// The quota state of a cooldown; the default for one that is no quota.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Quota {
+    #[serde(default)]
     pub exceeded: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
+    /// The reset the upstream stated; later than the retry when `max-trusted-cooldown` cut it.
+    #[serde(default, with = "rfc3339")]
     pub next_recover_at: Option<SystemTime>,
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub backoff_level: u32,
-    pub observed_at: Option<SystemTime>,
-    /// cooker only (`max-trusted-cooldown`): bounded windows spent, 0 for none.
-    /// Written on every quota record cooker saves, so its presence marks a record
-    /// whose deadline restores as it is. Go's decoder ignores it; records without it
-    /// (Go's, or older) get the first bound.
-    pub trust_windows: Option<u32>,
+    /// Bounded windows (`max-trusted-cooldown`) spent.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub trust_windows: u32,
 }
 
-/// Go `Error`.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// The failure behind a cooldown.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LastError {
-    pub code: String,
+    #[serde(default)]
     pub message: String,
-    pub retryable: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub http_status: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// RFC 3339 with trimmed nanoseconds; no time is `0001-01-01T00:00:00Z`.
+mod rfc3339 {
+    use super::*;
+
+    const ZERO: &str = "0001-01-01T00:00:00Z";
+
+    pub fn serialize<S: serde::Serializer>(t: &Option<SystemTime>, s: S) -> Result<S::Ok, S::Error> {
+        let Some(t) = t else {
+            return s.serialize_str(ZERO);
+        };
+        let text = DateTime::<Utc>::from(*t).to_rfc3339_opts(SecondsFormat::Nanos, true);
+        let (head, _) = text.split_once('Z').unwrap_or((&text, ""));
+        let head = head.trim_end_matches('0').trim_end_matches('.');
+        s.serialize_str(&format!("{head}Z"))
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<SystemTime>, D::Error> {
+        let raw = Option::<String>::deserialize(d)?.unwrap_or_default();
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        let parsed = DateTime::parse_from_rfc3339(&raw).map_err(serde::de::Error::custom)?;
+        // Anything before the epoch means "no time".
+        Ok(u64::try_from(parsed.timestamp())
+            .ok()
+            .map(|secs| SystemTime::UNIX_EPOCH + Duration::new(secs, parsed.timestamp_subsec_nanos())))
+    }
 }

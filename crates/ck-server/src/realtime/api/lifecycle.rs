@@ -281,7 +281,7 @@ impl Route for MeteredRoute<'_> {
     }
     fn usage(&mut self, scope: Option<&str>, snapshot: &CanonicalUsage) {
         if let Some(meter) = self.meter {
-            meter.charge(self.stream.id(), scope, snapshot);
+            meter.charge(scope, snapshot);
         }
     }
     fn unpublished_usage(&mut self, scope: Option<String>, snapshot: CanonicalUsage) {

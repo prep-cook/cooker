@@ -1,6 +1,8 @@
 //! Real public HTTP discovery over a loopback upstream and durable quota.
 use super::*;
 
+#[path = "native_wire/confirmed.rs"]
+mod confirmed;
 #[path = "native_wire/endpoint_absence.rs"]
 mod endpoint_absence;
 

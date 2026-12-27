@@ -179,7 +179,7 @@ impl Executors {
 
     /// Runs the operation in the request view and starts the producer on `response`, a
     /// stream created with `Store::create_dependent(upload)`; `readers` read `response` from
-    /// its start, resolved by the caller from the attempt's output reference.
+    /// its start.
     pub async fn start(
         &self,
         attempt: &types::Attempt<'_>,

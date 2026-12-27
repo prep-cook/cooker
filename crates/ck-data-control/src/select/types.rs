@@ -8,21 +8,21 @@ pub trait Candidate: Member {
     /// The `routing.providers` / `load-balancers` selectors that name this candidate: its
     /// `api-keys` entry name (and, for a login file, its type and `type/file` forms).
     fn selector_names(&self) -> &[String];
-    /// The account prefix (old `credential_prefix`), for `excludes_direct`.
+    /// The account prefix, for `excludes_direct`.
     fn prefix(&self) -> &str;
-    /// Old `priority`.
+    /// The rank of a candidate that `routing.providers.order` does not list.
     fn priority(&self) -> i64;
     fn disabled(&self) -> bool;
-    /// The credential's own `request_retry` (old `retry_limit` before the global fallback).
+    /// The credential's own `request_retry`; `None` takes the global one.
     fn retry_limit(&self) -> Option<usize>;
-    /// The resolved account cooling switch (old `Policy::cooling_disabled`).
+    /// The resolved account cooling switch.
     fn cooling_disabled(&self) -> bool;
     /// The credential revision; a result or acceptance for an older one is ignored.
     fn revision(&self) -> u64;
 }
 
-/// A classified failure (old `ExecError` after `classify` and `error_action`); ck-provider
-/// builds it. The account's cooling switch is not here: it comes from the candidate.
+/// A classified failure; ck-provider builds it. The account's cooling switch is not here: it
+/// comes from the candidate.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Failure {
     pub status: u16,
@@ -38,7 +38,7 @@ pub struct Failure {
     pub action: Action,
 }
 
-/// One attempt's result (old `runtime::state::Outcome`, with a classified failure).
+/// One attempt's result.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Success,
@@ -71,11 +71,11 @@ pub fn observed(outcome: &Outcome, cooling_disabled: bool) -> Observed {
     }
 }
 
-/// Why nothing was picked (old `AcquireError` without `Prepare`, which is the executor's).
+/// Why nothing was picked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcquireError {
     /// No candidate is ready. `retry_after` is set when candidates exist but are all
-    /// blocked (Go `auth_unavailable`); unset means none is eligible (`auth_not_found`).
+    /// blocked (`auth_unavailable`); unset means none is eligible (`auth_not_found`).
     Unavailable {
         retry_after: Option<Duration>,
         cause: Option<String>,
@@ -84,20 +84,20 @@ pub enum AcquireError {
     Cooldown { wait: Duration, cause: Option<String> },
 }
 
-/// The route of a request (the old `Selection`'s route fields).
+/// The route of a request.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RouteMatch {
     /// The route model: the requested model, thinking suffix kept, account prefix included.
     pub model: String,
-    /// Provider keys that may serve it, in preference order (old `provider_keys`).
+    /// Provider keys that may serve it, in preference order.
     pub providers: Vec<String>,
     /// A `load-balancers` route: its targets' entry names, left to right.
     pub load_balancer: Option<Vec<String>>,
     pub retry_round: usize,
 }
 
-/// The request's explicit session (the old `Selection`'s session fields). `subagent` is
-/// ck-provider's `is_subagent_session(session, parent)`.
+/// The request's explicit session. `subagent` is ck-provider's
+/// `is_subagent_session(session, parent)`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionKeys {
     /// The hashed scope of the client key; empty for an anonymous caller.
@@ -111,9 +111,9 @@ pub struct SessionKeys {
 /// What [`Selector::pick`] reads about the request.
 #[derive(Clone, Copy)]
 pub struct Selection<'a> {
-    /// The `routing` of the configuration the request was served from (old `Lease::policy`):
-    /// exclusions, order, strategy, retries, affinity settings and cooling rules stay those
-    /// of the request's version when a later publication changes them.
+    /// The `routing` of the configuration the request was served from: exclusions, order,
+    /// strategy, retries, affinity settings and cooling rules stay those of the request's
+    /// version when a later publication changes them.
     pub routing: &'a Routing,
     pub route: &'a RouteMatch,
     pub session: &'a SessionKeys,
@@ -168,9 +168,9 @@ pub struct Picked {
     /// The cooldown-key model (`Member::model`).
     pub model: String,
     pub revision: u64,
-    /// Old `reserve_probe`'s generation.
+    /// The generation of the probe the pick reserved.
     pub generation: u32,
-    /// Old `dispatch` stamp.
+    /// When it was sent, in ck-quota's dispatch order.
     pub seq: u64,
     pub lcp: Option<lcp::Match>,
 }

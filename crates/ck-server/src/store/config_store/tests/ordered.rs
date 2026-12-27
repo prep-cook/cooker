@@ -1,10 +1,11 @@
 //! Behavioral tests at the public command/subscription ports, with real private
 //! SQLite artifacts and filesystem-effect faults. No State-layout assertions.
 use super::*;
+use crate::store::cooldowns::Backend;
 use crate::store::credential_store::CredentialDb;
 use crate::testing::installation_effects::{self, Stage};
+use ck_quota::upstream::Record;
 use ck_utils::config_db::installation;
-use ck_utils::cooldown::Backend;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -186,11 +187,10 @@ fn rejected_dry_run_and_other_domain_commands_do_not_notify_configuration() {
     let path = f.db.auth_dir().join("grant.json");
     f.db.save(&path, b"{\n \"refresh_token\":\"R1\"\n}\n").unwrap();
     let after_grant = std::fs::read(f.store.path().unwrap()).unwrap();
-    let cooling = ck_utils::cooldown::Record {
+    let cooling = Record {
         auth_id: "grant.json".into(),
         provider: "codex".into(),
         model: "m".into(),
-        status: "cooling".into(),
         ..Default::default()
     };
     Backend::save(&*f.db, vec![cooling], std::time::SystemTime::now()).unwrap();

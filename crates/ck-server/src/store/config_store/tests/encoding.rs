@@ -1,8 +1,9 @@
 //! Portable-file acceptance tests: only public store/credential commands, fixture
 //! seeding and the supported SQLite artifact are used, never the private State layout.
 use super::*;
+use crate::store::cooldowns::Backend;
 use crate::store::credential_store::CredentialDb;
-use ck_utils::cooldown::{Backend, Record};
+use ck_quota::upstream::Record;
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 

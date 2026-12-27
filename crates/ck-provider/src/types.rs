@@ -6,8 +6,7 @@
 //! runtime-owned producer decodes into the attempt's response stream (`pipeline`). Executors
 //! never write client bytes, parse usage or decide commitment.
 //!
-//! No executor reaches the stream store: the server resolves each attempt's output reference
-//! into the writer and readers below.
+//! The server supplies the stream writers and readers. Executors never access the store.
 
 use std::future::Future;
 
@@ -196,6 +195,8 @@ pub struct NativeAttempt {
 pub enum NativeObservation {
     #[default]
     None,
+    /// The answer named the reference it was sent.
+    Confirmed,
     Stored(NativeBinding),
     Repair {
         missing_echo: bool,
@@ -235,14 +236,11 @@ pub struct Streams<'w> {
     /// so its records and metadata charge the exchange quota. The response ingress is
     /// created on it.
     pub response: &'w mut Writer,
-    /// A reader of `response` from its start, for the response ingress (which reads back
-    /// what it published); resolved by the caller from the attempt's output reference.
+    /// The response ingress reads back what it published from the start of `response`.
     pub published: Reader,
 }
 
-/// The readers of one attempt's response stream from its start that [`crate::pipeline::start`]
-/// needs, resolved by the caller (which owns the stream store) from the attempt's output
-/// reference: the producer's own, and the response ingress's.
+/// The producer and ingress each read the attempt's response stream from its start.
 pub struct ResponseReaders {
     pub producer: Reader,
     pub ingress: Reader,

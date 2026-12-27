@@ -1,33 +1,20 @@
 //! Cooldowns restored from records.
 
+use super::records::{Quota, Record};
 use super::*;
 
 /// A restore into a scheduler that already holds a later deadline keeps that
 /// entry's provenance and classification, merging the counts.
 #[test]
 fn a_restore_keeps_the_winner_trust() {
-    use super::records::{Quota, Record};
     let c = cred("a");
     let p = Policy::default();
     let (now, wall) = (Instant::now(), SystemTime::now());
-    let days = secs(6 * 24 * H);
     let mut s = State::default();
-    s.record(&c, "m", &hinted(FailureScope::Model, days), &p, now);
+    s.record(&c, "m", &hinted(FailureScope::Model, secs(6 * 24 * H)), &p, now);
     let live = entry(&s, &c, "m").trust;
-    let shorter = Record {
-        auth_id: "a".into(),
-        model: "m".into(),
-        next_retry_after: Some(wall + secs(10 * MIN)),
-        quota: Quota {
-            exceeded: true,
-            reason: "quota".into(),
-            next_recover_at: Some(wall + secs(10 * MIN)),
-            trust_windows: Some(3),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    assert!(s.restore(&c, &shorter, true, secs(H), now, wall));
+    let shorter = quota_record(wall, secs(10 * MIN), secs(10 * MIN), 3, 0);
+    assert!(s.restore(&c, &shorter, secs(H), now, wall));
     let merged = entry(&s, &c, "m");
     assert_eq!(merged.deadline, now + secs(H));
     assert!(merged.trust.bounded && merged.trust.stated == live.stated);
@@ -47,7 +34,7 @@ fn a_restore_while_serving_keeps_the_window_newer_than_older_leases() {
     let stream = s.reserve_probe(&c, "m", now);
     s.record(&c, "m", &hinted(FailureScope::Model, secs(6 * 24 * H)), &p, now);
     let saved = s.records(&c, "claude", now, wall);
-    assert!(s.restore(&c, &saved[0], true, secs(H), now, wall));
+    assert!(s.restore(&c, &saved[0], secs(H), now, wall));
     assert!(entry(&s, &c, "m").trust.bounded);
     let at = now + secs(MIN);
     s.record_picked(&c, "m", &Outcome::Success, &p, stream, at);
@@ -55,14 +42,7 @@ fn a_restore_while_serving_keeps_the_window_newer_than_older_leases() {
 }
 
 /// A stored quota record of credential `a`, model `m`, stating its reset `reset` ahead.
-fn quota_record(
-    wall: SystemTime,
-    retry: Duration,
-    reset: Duration,
-    trust_windows: Option<u32>,
-    backoff_level: u32,
-) -> super::records::Record {
-    use super::records::{Quota, Record};
+fn quota_record(wall: SystemTime, retry: Duration, reset: Duration, trust_windows: u32, backoff_level: u32) -> Record {
     Record {
         auth_id: "a".into(),
         model: "m".into(),
@@ -73,18 +53,15 @@ fn quota_record(
             next_recover_at: Some(wall + reset),
             backoff_level,
             trust_windows,
-            ..Default::default()
         },
         ..Default::default()
     }
 }
 
-/// Stored records: the probe time is the retry, the stated reset Go's recovery time,
-/// and the count is its own field. Restores never escalate, and Go's records get
-/// the first bound whatever their backoff level.
+/// Stored records: the probe time is the retry, the stated reset the recovery time,
+/// and the count is its own field. Restores never escalate.
 #[test]
 fn restored_quota_resets_are_bounded_too() {
-    use super::records::{Quota, Record};
     let c = cred("a");
     let p = Policy::default();
     let (now, wall) = (Instant::now(), SystemTime::now());
@@ -95,26 +72,19 @@ fn restored_quota_resets_are_bounded_too() {
     let saved = s.records(&c, "claude", now, wall);
     assert_eq!(saved[0].next_retry_after, Some(wall + secs(H)));
     assert_eq!(saved[0].quota.next_recover_at, Some(wall + days));
-    assert_eq!(
-        (saved[0].quota.trust_windows, saved[0].quota.backoff_level),
-        (Some(1), 0)
-    );
-    // Our own record restores as it was: one hour, the same window.
+    assert_eq!((saved[0].quota.trust_windows, saved[0].quota.backoff_level), (1, 0));
+    // The record restores as it was: one hour, the same window.
     let mut back = State::default();
-    assert!(back.restore(&c, &saved[0], true, cap, now, wall));
+    assert!(back.restore(&c, &saved[0], cap, now, wall));
     assert_eq!(back.wait(&c, "m", now), Some(secs(H)));
     assert_eq!(back.records(&c, "claude", now, wall), saved);
-    let record_at = |retry, trust_windows, backoff_level| quota_record(wall, retry, days, trust_windows, backoff_level);
-    // Go's record with backoff level 2: the first bound; the level stays Go's.
+    // A record in its third window (4 h, count 2): restored as it is, and the count
+    // survives beside the backoff level, so the next cut window is 8 h.
     let mut s = State::default();
-    assert!(s.restore(&c, &record_at(days, None, 2), true, cap, now, wall));
-    assert_eq!(s.wait(&c, "m", now), Some(secs(H)));
-    assert_eq!(entry(&s, &c, "m").level, 2);
-    // Our record in its third window (4 h, count 2): restored as it is, and the
-    // count survives, so the next cut window is 8 h.
-    let mut s = State::default();
-    assert!(s.restore(&c, &record_at(secs(4 * H), Some(3), 0), true, cap, now, wall));
+    let third = quota_record(wall, secs(4 * H), days, 3, 2);
+    assert!(s.restore(&c, &third, cap, now, wall));
     assert_eq!(s.wait(&c, "m", now), Some(secs(4 * H)));
+    assert_eq!(entry(&s, &c, "m").level, 2);
     let trust = entry(&s, &c, "m").trust;
     assert!(trust.bounded && trust.window == Some(2));
     assert_eq!(trust.stated, Some(now + days));
@@ -123,15 +93,9 @@ fn restored_quota_resets_are_bounded_too() {
     assert_eq!(s.wait(&c, "m", later), Some(secs(8 * H)));
     // A reset trusted as stated restores as it was, unbounded, keeping the count.
     let ninety = secs(90 * MIN);
-    let trusted = Record {
-        quota: Quota {
-            next_recover_at: Some(wall + ninety),
-            ..record_at(ninety, Some(1), 0).quota
-        },
-        ..record_at(ninety, Some(1), 0)
-    };
+    let trusted = quota_record(wall, ninety, ninety, 1, 0);
     let mut s = State::default();
-    assert!(s.restore(&c, &trusted, true, cap, now, wall));
+    assert!(s.restore(&c, &trusted, cap, now, wall));
     assert_eq!(s.wait(&c, "m", now), Some(ninety));
     let back = &s.records(&c, "claude", now, wall)[0];
     assert_eq!(
@@ -140,22 +104,22 @@ fn restored_quota_resets_are_bounded_too() {
             back.quota.next_recover_at,
             back.quota.trust_windows
         ),
-        (trusted.next_retry_after, trusted.quota.next_recover_at, Some(1))
+        (trusted.next_retry_after, trusted.quota.next_recover_at, 1)
     );
     assert!(!entry(&s, &c, "m").trust.bounded);
     // An absurd saved count is clamped, not overflowed.
     let mut s = State::default();
-    assert!(s.restore(&c, &record_at(secs(H), Some(u32::MAX), 0), true, cap, now, wall));
+    assert!(s.restore(&c, &quota_record(wall, secs(H), days, u32::MAX, 0), cap, now, wall));
     assert_eq!(entry(&s, &c, "m").trust.window, Some(MAX_TRUST_WINDOW));
-    // Setting off: Go's six days.
+    // Setting off: the stated six days.
     let mut s = State::default();
-    assert!(s.restore(&c, &record_at(days, Some(3), 0), true, Duration::ZERO, now, wall));
+    assert!(s.restore(&c, &third, Duration::ZERO, now, wall));
     assert_eq!(s.wait(&c, "m", now), Some(days));
 }
 
 /// A longer cooldown of another cause that a credential-wide quota marked as quota
 /// (model B's 12 h model-support cooldown during a six-day 429 on model A) keeps its
-/// own deadline through a save and a restore: it is cooker's record, not Go's.
+/// own deadline through a save and a restore.
 #[test]
 fn a_marked_sibling_restores_its_own_deadline() {
     let c = cred("a");
@@ -164,15 +128,37 @@ fn a_marked_sibling_restores_its_own_deadline() {
     let mut s = State::default();
     let support = ExecError::local(400, FailureScope::Model, "model is not supported");
     s.record(&c, "b", &Outcome::Failure(support), &p, now);
-    assert_eq!(s.wait(&c, "b", now), Some(secs(12 * H)), "Go's model-support cooldown");
+    assert_eq!(s.wait(&c, "b", now), Some(secs(12 * H)), "the model-support cooldown");
     s.record(&c, "a", &hinted(FailureScope::Credential, secs(6 * 24 * H)), &p, now);
     let records = s.records(&c, "claude", now, wall);
     let b = records.iter().find(|r| r.model == "b").unwrap();
-    assert!(b.quota.exceeded && b.quota.trust_windows.is_some(), "{b:?}");
+    assert!(b.quota.exceeded, "{b:?}");
     let mut back = State::default();
     for r in &records {
-        back.restore(&c, r, true, secs(H), now, wall);
+        back.restore(&c, r, secs(H), now, wall);
     }
     assert_eq!(back.wait(&c, "b", now), Some(secs(12 * H)));
     assert!(!entry(&back, &c, "b").trust.bounded, "not cut, so not a bounded window");
+}
+
+/// A 401 on a call without a model cools the whole credential, also after a restart that
+/// restores a model's cooldown beside it.
+#[test]
+fn a_credential_wide_failure_restores_beside_a_model_cooldown() {
+    let c = cred("a");
+    let p = Policy::default();
+    let (now, wall) = (Instant::now(), SystemTime::now());
+    let mut s = State::default();
+    let refused = ExecError::local(401, FailureScope::Credential, "status 401");
+    s.record(&c, "", &Outcome::Failure(refused), &p, now);
+    s.record(&c, "x", &hinted(FailureScope::Model, secs(10 * MIN)), &p, now);
+    let records = s.records(&c, "claude", now, wall);
+    assert_eq!(records.iter().map(|r| r.model.as_str()).collect::<Vec<_>>(), ["", "x"]);
+    let mut back = State::default();
+    for r in &records {
+        assert!(back.restore(&c, r, secs(H), now, wall), "{r:?}");
+    }
+    for model in ["x", "another"] {
+        assert_eq!(back.wait(&c, model, now), Some(secs(30 * MIN)), "{model}");
+    }
 }

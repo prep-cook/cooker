@@ -554,10 +554,9 @@ async fn a_later_zero_keeps_the_reported_counts_and_is_charged_once() {
         input: usage.input_tokens,
         output: usage.output_tokens,
     });
-    let settled = quota.settle(&mut scope).unwrap();
+    let settled = quota.settle(scope);
     assert_eq!(settled.charge, ck_quota::Charge::Reported(17));
     assert_eq!(settled.used, 17);
-    assert_eq!(quota.settle(&mut scope), Err(ck_quota::AlreadySettled));
     assert_eq!(quota.standing("demo").unwrap().used, 17);
     writer.shutdown().await.unwrap();
 }

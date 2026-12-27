@@ -206,14 +206,14 @@ async fn a_suspended_login_is_out_of_use_while_a_write_waits() {
 }
 
 #[derive(Default)]
-struct Kept(Mutex<Vec<ck_utils::cooldown::Record>>);
+struct Kept(Mutex<Vec<Record>>);
 
-impl ck_utils::cooldown::Backend for Kept {
-    fn load(&self) -> Result<Vec<ck_utils::cooldown::Record>, String> {
+impl Backend for Kept {
+    fn load(&self) -> Result<Vec<Record>, String> {
         Ok(Vec::new())
     }
 
-    fn save(&self, records: Vec<ck_utils::cooldown::Record>, _: std::time::SystemTime) -> Result<(), String> {
+    fn save(&self, records: Vec<Record>, _: std::time::SystemTime) -> Result<(), String> {
         *self.0.lock().unwrap() = records;
         Ok(())
     }

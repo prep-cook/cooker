@@ -193,7 +193,7 @@ async fn deferred_chat_publishes_only_one_charge_and_keeps_all_wire_bytes() {
             input: None,
             output: None,
         });
-        quota.settle(&mut scope).unwrap().used
+        quota.settle(scope).used
     };
     let create = exchange(&upstream, Media::ChatDeferredCreate);
     let created = run(&executors, &create, Media::ChatDeferredCreate, CREATE)

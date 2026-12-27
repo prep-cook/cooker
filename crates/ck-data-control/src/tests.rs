@@ -84,19 +84,9 @@ async fn control(memory: &Arc<Memory>) -> (DataControl, ck_quota::Writer) {
     (DataControl::new(config, quota, RequestIds::new(16)), writer)
 }
 
-fn output(n: u32) -> DataRef {
-    DataRef {
-        kind: DataKind::Document,
-        purpose: Purpose::AttemptOutput,
-        source: u64::from(n),
-        after: 0,
-        generation: u64::from(n),
-    }
-}
-
 /// Attempt #1 of `request`, which it then no longer holds (as the flow's last attempt).
 fn bind(control: &DataControl, request: RequestContext) -> Attempt<()> {
-    control.attempt(&request, 1, (), output(1))
+    control.attempt(&request, 1, ())
 }
 
 fn usage(total: u64) -> Usage {
@@ -234,7 +224,7 @@ async fn attempts_share_the_request_and_each_settles_its_own_scope() {
     let (control, _writer) = control(&memory).await;
     let request = control.admit(KeyRecord::Key("key-2")).unwrap();
     let id = request.id();
-    let attempts: Vec<Attempt<()>> = (1..=3).map(|n| control.attempt(&request, n, (), output(n))).collect();
+    let attempts: Vec<Attempt<()>> = (1..=3).map(|n| control.attempt(&request, n, ())).collect();
     drop(request);
     for (n, attempt) in attempts.iter().enumerate() {
         assert_eq!((attempt.number, attempt.request.id()), (n as u32 + 1, id));
@@ -243,7 +233,7 @@ async fn attempts_share_the_request_and_each_settles_its_own_scope() {
     for attempt in attempts {
         assert_eq!(control.request_ids().live(), 1, "held until the last attempt is done");
         let outcome = control.complete(attempt.completion, Some(usage(3)));
-        counts.push(outcome.settlement.unwrap().unwrap().used);
+        counts.push(outcome.settlement.unwrap().used);
     }
     assert_eq!(counts, [3, 6, 9], "each attempt charged once");
     assert_eq!(control.request_ids().live(), 0);
@@ -261,7 +251,7 @@ async fn completion_settles_the_reported_usage_once_and_releases_the_id() {
     assert_eq!(control.request_ids().live(), 1, "the completion still holds the ID");
     let outcome = control.complete(attempt.completion, Some(usage(7)));
     assert_eq!(outcome.charge, Charge::Reported(7));
-    assert_eq!(outcome.settlement.unwrap().unwrap().used, 7);
+    assert_eq!(outcome.settlement.unwrap().used, 7);
     assert_eq!(used(&control, "key-2"), Some(7));
     assert_eq!(outcome.request.id(), id);
     drop(outcome);
@@ -278,7 +268,7 @@ async fn missing_usage_charges_zero_and_is_unreported() {
     let attempt = bind(&control, control.admit(KeyRecord::Key("key-2")).unwrap());
     let outcome = control.complete(attempt.completion, None);
     assert_eq!(outcome.charge, Charge::Unreported);
-    assert_eq!(outcome.settlement.unwrap().unwrap().charge, Charge::Unreported);
+    assert_eq!(outcome.settlement.unwrap().charge, Charge::Unreported);
     assert_eq!(used(&control, "key-2"), Some(0));
     assert_eq!(
         control.quota().revisions().live,
@@ -322,17 +312,17 @@ async fn completion_does_not_wait_for_a_blocked_save() {
     assert_eq!(completed.revisions, Revisions { live: 1, saved: 0 });
     let second = bind(&control, control.admit(KeyRecord::Key("key-2")).unwrap());
     let outcome = control.complete(second.completion, Some(usage(5)));
-    assert_eq!(outcome.settlement.unwrap().unwrap().used, 9);
+    assert_eq!(outcome.settlement.unwrap().used, 9);
     assert!(control.quota().revisions().saved < control.quota().revisions().live);
     memory.open_gate();
     writer.shutdown().await.unwrap();
     assert_eq!(memory.saved_use("key-2"), Some(9));
 }
 
-/// Go `nextModelPoolOffset` (conductor_models.go): per-key cursor, no advance for
-/// single-entry pools or blank keys, reset to zero at the int32 guard.
+/// Each key has its own cursor. It does not advance for single-entry pools or blank keys and
+/// restarts at zero before it leaves the int32 range.
 #[tokio::test]
-async fn pool_offsets_rotate_per_key_like_go() {
+async fn pool_offsets_rotate_per_key() {
     let (control, _writer) = control(&Arc::new(Memory::default())).await;
     let offsets: Vec<usize> = (0..4).map(|_| control.next_pool_offset("a|openai|m", 3)).collect();
     assert_eq!(offsets, [0, 1, 2, 0]);
@@ -372,9 +362,9 @@ async fn a_request_admitted_before_a_swap_keeps_its_view_and_admission() {
     assert_eq!(request.record(), Some("key-2"));
     // A fallback attempt after the swap still mints its scope from the admission; the count of
     // the removed key is gone and stays gone.
-    let attempt = control.attempt(&request, 2, (), output(2));
+    let attempt = control.attempt(&request, 2, ());
     let outcome = control.complete(attempt.completion, Some(usage(7)));
-    assert_eq!(outcome.settlement.unwrap().unwrap().charge, Charge::Reported(0));
+    assert_eq!(outcome.settlement.unwrap().charge, Charge::Reported(0));
     assert_eq!(used(&control, "key-2"), None);
 }
 

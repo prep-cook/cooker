@@ -13,7 +13,6 @@ testing = []
 
 [dependencies]
 anyhow.workspace = true
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ck-config = { path = "../ck-config" }
 libc.workspace = true
 rusqlite = { version = "0.41", features = ["bundled"] }

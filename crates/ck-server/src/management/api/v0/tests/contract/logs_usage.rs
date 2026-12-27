@@ -107,7 +107,7 @@ fn client_keys() -> BoxFuture<'static, Served> {
                 input: Some(4),
                 output: Some(3),
             });
-            quota.settle(&mut scope).unwrap();
+            quota.settle(scope);
         }
     };
     let options = Options {

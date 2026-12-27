@@ -8,26 +8,24 @@ pub(crate) struct Cooldown {
     pub status: u16,
     /// Quota-style cooldown (429 or Cloudflare): reported as a model cooldown.
     pub quota: bool,
-    /// The failure that set it (Go `ModelState.LastError`), for error summaries.
+    /// The failure that set it, for error summaries.
     pub error: String,
-    /// When it was set (Go `ModelState.UpdatedAt`), for `save-cooldown-status`.
+    /// When it was set, for `save-cooldown-status`.
     pub since: SystemTime,
-    /// A model quota inherited from a credential-wide quota (Go reason
-    /// `credential_quota` on sibling model states).
+    /// A model quota inherited from a credential-wide quota.
     pub credential: bool,
-    /// Bounded trust of a stated quota reset (cooker only); `level` stays Go's.
+    /// Bounded trust of a stated quota reset, which counts apart from `level`.
     pub trust: Trust,
     /// What the quota is when `quota` is set: the status that set it and its reason as
     /// `records` names it (a Cloudflare challenge can answer 429).
     pub quota_kind: Option<QuotaKind>,
-    /// A live quota block (its end and kind) that this non-quota failure answered: Go
-    /// keeps `ModelState.Quota` when it records a 401, and a recovery that clears the 401
-    /// keeps the block. Not saved: a record saved meanwhile is the failure's alone, and
-    /// a restore keeps a live block from the entry it merges with.
+    /// A live quota block (its end and kind) that this non-quota failure answered: a
+    /// recovery that clears a 401 keeps the block. Not saved: a record saved meanwhile is
+    /// the failure's alone, and a restore keeps a live block from the entry it merges with.
     pub quota_under: Option<(Instant, QuotaKind)>,
-    /// The dispatch watermark when a failure last recorded this entry (Go
-    /// `cooldownRecordedSeq`): a success from a dispatch at or before it predates the
-    /// failure and leaves a live cooldown alone. Zero after a restart, as in Go.
+    /// The dispatch watermark when a failure last recorded this entry: a success from a
+    /// dispatch at or before it predates the failure and leaves a live cooldown alone.
+    /// Zero after a restart.
     pub recorded: u64,
 }
 
@@ -57,8 +55,8 @@ pub(crate) struct Trust {
     /// Exponent of the latest bounded window, which lasted `cap << window`. Kept after
     /// the window ends, so the next cut window doubles; a success clears it.
     pub window: Option<u32>,
-    /// The scheduler's generation when this bounded window opened or its probe was
-    /// reserved ([`Scheduler::reserve_probe`]). A lease picked before it holds an older
+    /// The state's generation when this bounded window opened or its probe was
+    /// reserved ([`State::reserve_probe`](super::state::State::reserve_probe)). A lease picked before it holds an older
     /// answer, which neither ends the window nor frees the reservation. Cost: four
     /// bytes here and on each lease, one comparison per key a result touches.
     pub generation: u32,
@@ -68,14 +66,15 @@ pub(crate) struct Trust {
     /// window: it no longer reserves probes, but keeps its generation, so an older
     /// lease's late answer still cannot replace it. Fits in existing padding.
     pub accepted: bool,
-    /// The upstream's stated reset behind a bounded deadline (Go's recovery time).
+    /// The upstream's stated reset behind a bounded deadline.
     pub stated: Option<Instant>,
     /// An unanswered probe request holds the ended window until this instant.
     pub probe: Option<Instant>,
 }
 
 impl Trust {
-    /// The window's probe was accepted ([`Scheduler::accept_probe_picked`]).
+    /// The window's probe was accepted
+    /// ([`State::accept_probe_picked`](super::state::State::accept_probe_picked)).
     pub(crate) fn accept(&mut self) {
         self.bounded = false;
         self.accepted = true;
@@ -106,7 +105,7 @@ impl Cooldown {
     }
 }
 
-/// Go `nextQuotaCooldown`: 1s doubling to 30m.
+/// The cooldown of a quota failure without a hint: 1s doubling to 30m.
 pub(crate) fn quota_backoff(level: u32) -> (Duration, u32) {
     let seconds = (1u64 << level.min(11)).min(1800);
     if seconds >= 1800 {
@@ -131,7 +130,7 @@ pub(crate) fn bound(stated: Duration, cap: Duration, window: Option<u32>) -> Opt
     (stated > bound).then_some((bound, step))
 }
 
-/// Go `recoverableFailureRetryAfterWithHint`.
+/// The cooldown of a temporary failure: the upstream's hint, else the configured seconds.
 pub(crate) fn transient(policy: &CoolingRules, hint: Option<Duration>, disabled: bool) -> Option<Duration> {
     if disabled || policy.transient_error_cooldown_seconds < 0 {
         return None;

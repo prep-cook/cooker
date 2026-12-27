@@ -1,7 +1,7 @@
 use super::*;
 
 impl Matcher {
-    /// Go `MatchFingerprintsWithContext`: the longest known prefix, a fork of it, or a
+    /// The longest known prefix, a fork of it, or a
     /// compaction continuation.
     pub fn find(&mut self, namespace: &str, prepared: &Prepared, now: Instant) -> Option<Match> {
         self.find_for_selection(namespace, prepared, now, true)
@@ -53,7 +53,7 @@ impl Matcher {
         access
     }
 
-    /// Go `matchLocked`: binary search for the longest live prefix.
+    /// Binary search for the longest live prefix.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn match_locked(
         &mut self,
@@ -129,7 +129,7 @@ impl Matcher {
         })
     }
 
-    /// Go `newestMatchingGroup`: the longest live trajectory with this exact prefix,
+    /// The longest live trajectory with this exact prefix,
     /// most recently accessed first.
     fn newest_matching(
         &self,

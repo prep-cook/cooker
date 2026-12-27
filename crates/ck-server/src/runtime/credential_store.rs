@@ -29,7 +29,8 @@ use ck_config::Config;
 use ck_data_control::DataControl;
 use ck_provider::candidate::Rules;
 use ck_provider::credential::{Credential, Source};
-use ck_utils::cooldown;
+
+use crate::store::cooldowns::{Backend, Writer};
 
 #[cfg(test)]
 #[path = "credential_store_tests.rs"]
@@ -108,11 +109,11 @@ pub struct CredentialStore {
     /// Whether `save-cooldown-status` is on.
     save_cooldowns: AtomicBool,
     /// Cooldowns persist through SQLite or an explicit test backend.
-    cooldown_backend: RwLock<Option<Arc<dyn cooldown::Backend>>>,
+    cooldown_backend: RwLock<Option<Arc<dyn Backend>>>,
     /// The SQLite authority for file credentials.
     backend: Arc<crate::store::credential_store::CredentialDb>,
     /// Serializes snapshot submission; SQLite writes happen on one coalescing worker.
-    cooldown_write: Mutex<Option<cooldown::Writer>>,
+    cooldown_write: Mutex<Option<Writer>>,
     activity: Mutex<HashMap<String, CredentialActivity>>,
     /// Credential revisions whose file already holds Go's persisted form.
     persisted: Mutex<HashMap<String, u64>>,
@@ -297,7 +298,7 @@ impl CredentialStore {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .take();
-                let cooldown = cooldown.map_or(Ok(()), cooldown::Writer::stop);
+                let cooldown = cooldown.map_or(Ok(()), Writer::stop);
                 admission?;
                 store.credential_backend().admit_work()?;
                 cooldown.map_err(|error| anyhow::anyhow!("final cooldown checkpoint failed: {error}"))?;

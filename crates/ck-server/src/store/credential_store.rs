@@ -8,10 +8,11 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use anyhow::{Context as _, bail};
+use ck_quota::upstream::Record;
 
 use crate::store::config_store::{ConfigStore, State};
+use crate::store::cooldowns::Backend;
 use crate::store::held_login::{LoginRejected, login_render_error};
-use ck_utils::cooldown::{Backend, Record};
 
 mod command;
 mod files;

@@ -70,7 +70,7 @@ async fn a_retry_that_succeeds_resumes_admission_before_later_charges_are_saved(
     eventually("the fault", || quota.fault().is_some()).await;
     store.hold();
     eventually("a held retry", || store.stopped_at_gate.load(Ordering::SeqCst) == 1).await;
-    quota.settle(&mut running).unwrap();
+    quota.settle(running);
     store.fail(false);
     store.release();
     eventually("admission", || quota.fault().is_none()).await;

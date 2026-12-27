@@ -116,12 +116,7 @@ impl Wire {
             let observation = native.observation.clone();
             ingress.confirm_opening(Box::new(move |opening| {
                 let confirmed = opening.is_some_and(|(doc, root)| native_echo(doc, root, &sent.reference));
-                if !confirmed {
-                    *observation.lock().unwrap_or_else(PoisonError::into_inner) = NativeObservation::Repair {
-                        missing_echo: true,
-                        rejected: Some(sent.clone()),
-                    };
-                }
+                *observation.lock().unwrap_or_else(PoisonError::into_inner) = answered(confirmed, &sent);
                 confirmed
             }));
         }
@@ -129,14 +124,7 @@ impl Wire {
             let observation = native.observation.clone();
             ingress.on_completed(Box::new(move |doc, root| {
                 let value = if let Some(sent) = &sent {
-                    if native_echo(doc, root, &sent.reference) {
-                        NativeObservation::None
-                    } else {
-                        NativeObservation::Repair {
-                            missing_echo: true,
-                            rejected: Some(sent.clone()),
-                        }
-                    }
+                    answered(native_echo(doc, root, &sent.reference), sent)
                 } else if let Some(key) = stored_key
                     && let Some(reference) = native_stored_id(doc, root)
                 {
@@ -159,6 +147,18 @@ impl Wire {
             rejected: self.sent.clone(),
         };
         true
+    }
+}
+
+/// What an answer to the reference `sent` says, which `echoed` it or not.
+fn answered(echoed: bool, sent: &Arc<NativeBinding>) -> NativeObservation {
+    if echoed {
+        NativeObservation::Confirmed
+    } else {
+        NativeObservation::Repair {
+            missing_echo: true,
+            rejected: Some(sent.clone()),
+        }
     }
 }
 

@@ -11,7 +11,7 @@
 //!    admission is checked here only.
 //! 3. The flow matches the route ([`select::RouteMatch`]), builds the candidates and picks
 //!    one through [`DataControl::selector`].
-//! 4. [`DataControl::attempt`] binds attempt `#n` to its target and output and issues its
+//! 4. [`DataControl::attempt`] binds attempt `#n` to its target and issues its
 //!    opaque [`Completion`], whose scope the request's admission mints without a second
 //!    limit or storage check.
 //! 5. After the producer ended and the attempt's service-owned finalizer read the last usage
@@ -21,8 +21,8 @@
 //!    last holder (the request or any attempt) is gone.
 //!
 //! The settlement order is: producer end, usage read, one settlement, then release.
-//! This crate depends on neither ck-provider nor ck-stream: streams appear only
-//! as [`DataRef`]s, which the server resolves.
+//! This crate depends on neither ck-provider nor ck-stream: the server opens and holds the
+//! streams.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -33,7 +33,7 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 use ck_config::{ClientKey, Config, UpstreamTimeouts};
 use ck_quota::upstream::Upstream;
-use ck_quota::{Admission, AlreadySettled, Charge, Limit, Quota, Refusal, Reset, Revisions, Scope, Settlement, Usage};
+use ck_quota::{Admission, Charge, Limit, Quota, Refusal, Reset, Revisions, Scope, Settlement, Usage};
 
 pub mod continuation;
 pub mod lcp;
@@ -113,42 +113,6 @@ pub struct RequestContext {
     /// The early admission of a key with a limit: every attempt mints its own scope from it
     /// without a second limit or storage check.
     admission: Option<Admission>,
-    /// The client request body, once its stream exists. The session and LCP keys the
-    /// attempts select with are the request's [`select::Routed`].
-    pub input: Option<DataRef>,
-}
-
-/// What a [`DataRef`] points at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DataKind {
-    Document,
-    Media,
-    LiveSessionMetadata,
-}
-
-/// Why a [`DataRef`] exists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Purpose {
-    /// The client request.
-    Input,
-    History,
-    /// One attempt's response.
-    AttemptOutput,
-}
-
-/// A reference to request or response data that only the data layer resolves: control
-/// produces and passes these; ck-server, which owns the stream store, resolves them into
-/// stream handles for ck-provider. No page or frame offset appears here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DataRef {
-    pub kind: DataKind,
-    pub purpose: Purpose,
-    /// Opaque to control: the data layer's handle (the stream's id).
-    pub source: u64,
-    /// The logical start: records after this sequence number (0 is the beginning).
-    pub after: u64,
-    /// The store's own generation guard for `source`, not replaced here.
-    pub generation: u64,
 }
 
 /// A selected target: the candidate, the upstream model this
@@ -173,8 +137,6 @@ pub struct Attempt<T> {
     /// From 1, one more per upstream send of the request.
     pub number: u32,
     pub target: T,
-    /// This attempt's response.
-    pub output: DataRef,
     /// Handed to [`DataControl::complete`] once, by the attempt's service-owned finalizer.
     pub completion: Completion,
 }
@@ -194,7 +156,7 @@ pub struct Outcome {
     /// What the last usage snapshot charges. Only a key with a limit counts it.
     pub charge: Charge,
     /// The in-memory settlement of a key with a limit; `None` without one.
-    pub settlement: Option<Result<Settlement, AlreadySettled>>,
+    pub settlement: Option<Settlement>,
     /// The quota revisions right after settling; the saved one may lag.
     pub revisions: Revisions,
 }
@@ -346,7 +308,6 @@ impl DataControl {
             request: request.with_place(place),
             key: key.id().map(str::to_owned),
             admission,
-            input: None,
         })
     }
 
@@ -355,12 +316,12 @@ impl DataControl {
         &self.selector
     }
 
-    /// Binds attempt `number` of an admitted request to `target` and `output`, with a fresh
+    /// Binds attempt `number` of an admitted request to `target`, with a fresh
     /// [`Completion`] whose scope the request's admission mints: neither the limit nor the
     /// storage state is checked again, so a fallback still runs after an earlier attempt
     /// reached the limit or a save failed.
-    pub fn attempt<T>(&self, request: &RequestContext, number: u32, target: T, output: DataRef) -> Attempt<T> {
-        self.attempt_under(request, request, number, target, output)
+    pub fn attempt<T>(&self, request: &RequestContext, number: u32, target: T) -> Attempt<T> {
+        self.attempt_under(request, request, number, target)
     }
 
     /// Claims a private execution identity without admitting another client request.
@@ -369,7 +330,6 @@ impl DataControl {
             request: self.ids.claim()?,
             key: None,
             admission: None,
-            input: None,
         })
     }
 
@@ -380,13 +340,11 @@ impl DataControl {
         admitted: &RequestContext,
         number: u32,
         target: T,
-        output: DataRef,
     ) -> Attempt<T> {
         Attempt {
             request: execution.request.clone(),
             number,
             target,
-            output,
             completion: Completion {
                 request: execution.request.clone(),
                 scope: admitted.admission.as_ref().map(Admission::scope),
@@ -394,15 +352,14 @@ impl DataControl {
         }
     }
 
-    /// Old `next_pool_offset`: the rotation of an alias pool, once per selection.
+    /// The rotation of an alias pool, once per selection.
     pub fn next_pool_offset(&self, key: &str, size: usize) -> usize {
         if size <= 1 || key.trim().is_empty() {
             return 0;
         }
         let key = key.trim();
         let mut offsets = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
-        // ponytail: Go never prunes, so keys of removed credentials would accumulate
-        // forever. Past 4096 keys the map is cleared, which restarts rotation for every
+        // ponytail: nothing drops the keys of removed credentials. Past 4096 keys the map is cleared, which restarts rotation for every
         // pool from offset 0. Upgrade path: drop a pool's key when its credential set
         // changes in reconcile.
         if offsets.len() >= 4096 && !offsets.contains_key(key) {
@@ -429,7 +386,7 @@ impl DataControl {
             if let Some(usage) = usage {
                 scope.observe(usage);
             }
-            self.quota.settle(&mut scope)
+            self.quota.settle(scope)
         });
         Outcome {
             request,

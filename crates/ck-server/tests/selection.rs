@@ -241,7 +241,7 @@ fn per_account_cooling_override_reaches_the_quota_transition() {
 }
 
 #[test]
-fn reset_invalidates_bindings_and_clears_cooldowns() {
+fn a_reset_clears_cooldowns_and_keeps_bindings() {
     let w = World::new(&with_routing("routing:\n  strategy: fill-first\n", TWO_KEYS));
     let now = Instant::now();
     let (p, c) = w.pick("fast", Some("s1"), now).unwrap();
@@ -268,14 +268,15 @@ fn reset_invalidates_bindings_and_clears_cooldowns() {
         now,
     );
     assert!(w.wait(&b, now).is_some());
-    assert_eq!(w.selector.reset(&c.credential.id), Vec::<String>::new());
-    assert_eq!(w.selector.reset(&b.credential.id), ["fast".to_owned()]);
+    let upstream = w.selector.upstream();
+    assert_eq!(upstream.reset_cooldowns(&c.credential.id), Vec::<String>::new());
+    assert_eq!(upstream.reset_cooldowns(&b.credential.id), ["fast".to_owned()]);
     assert_eq!(w.wait(&b, now), None, "cooldowns cleared");
     let (p2, c2) = w.pick("fast", Some("s1"), now).unwrap();
     assert_eq!(
         (c2.credential.id.as_str(), p2.pick),
-        (c.credential.id.as_str(), Pick::Fresh),
-        "the binding is gone"
+        (c.credential.id.as_str(), Pick::Sticky),
+        "the binding stays"
     );
 }
 

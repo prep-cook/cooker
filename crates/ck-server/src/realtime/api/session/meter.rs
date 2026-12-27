@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ck_data_control::{DataKind, DataRef, Outcome, Purpose, Refused, RequestContext};
+use ck_data_control::{Outcome, Refused, RequestContext};
 use ck_provider::codec::live::Refusal;
 use ck_provider::usage_snapshot::{CanonicalUsage, Usage};
 use ck_quota::Charge;
@@ -103,9 +103,9 @@ impl Meter {
         Ok(())
     }
 
-    /// Charges a response or transcription that the session `stream` just reported. A report
+    /// Charges a response or transcription that the session just reported. A report
     /// without an id replaces the one before it, so [`Self::settle`] charges the last.
-    pub fn charge(&self, stream: u64, scope: Option<&str>, report: &CanonicalUsage) {
+    pub fn charge(&self, scope: Option<&str>, report: &CanonicalUsage) {
         let Some(scope) = scope.filter(|_| self.charges) else {
             return;
         };
@@ -115,12 +115,12 @@ impl Meter {
         };
         let admitted = state.admitted.clone();
         drop(state);
-        let attempt = self.rt.control.attempt(&admitted, 1, (), output(stream));
+        let attempt = self.rt.control.attempt(&admitted, 1, ());
         self.rt.control.complete(attempt.completion, total(tokens));
     }
 
     /// Settles the ended session: charges what `usage` holds and was not charged before.
-    pub fn settle(&self, session: &RequestContext, stream: u64, usage: &Usage) -> Outcome {
+    pub fn settle(&self, session: &RequestContext, usage: &Usage) -> Outcome {
         let mut state = self.lock();
         let own = usage.attempt().map(|report| ("", report));
         let tokens = own
@@ -130,7 +130,7 @@ impl Meter {
             .reduce(u64::saturating_add);
         let admitted = state.admitted.clone();
         drop(state);
-        let attempt = self.rt.control.attempt_under(session, &admitted, 1, (), output(stream));
+        let attempt = self.rt.control.attempt_under(session, &admitted, 1, ());
         self.rt.control.complete(attempt.completion, tokens.and_then(total))
     }
 }
@@ -140,15 +140,4 @@ fn total(tokens: u64) -> Option<ck_quota::Usage> {
         total: Some(tokens),
         ..Default::default()
     })
-}
-
-/// The session's metadata stream, as control refers to it.
-fn output(stream: u64) -> DataRef {
-    DataRef {
-        kind: DataKind::LiveSessionMetadata,
-        purpose: Purpose::AttemptOutput,
-        source: stream,
-        after: 0,
-        generation: stream,
-    }
 }

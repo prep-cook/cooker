@@ -94,9 +94,8 @@ fn pick(
         .pick(selection, candidates, std::time::Instant::now())
 }
 
-/// Old `Lease::policy`: a request selects under the `routing` of the
-/// view it took. A publication that excludes its only provider, or lowers
-/// `request-retry`, changes later requests only.
+/// A request selects under the `routing` of the view it took. A publication that excludes its
+/// only provider, or lowers `request-retry`, changes later requests only.
 #[tokio::test]
 async fn a_request_selects_under_its_own_routing() {
     let memory = Memory::with(&[]);
@@ -163,9 +162,8 @@ async fn a_request_keeps_its_strategy() {
     assert!(new.iter().any(|id| *id != new[0]), "round-robin rotates: {new:?}");
 }
 
-/// Old `affinity_off`: a publication that turns session
-/// affinity off stops bindings for requests already running; everything else they read
-/// stays theirs.
+/// A publication that turns session affinity off stops bindings for requests already running;
+/// everything else they read stays theirs.
 #[tokio::test]
 async fn turning_affinity_off_stops_bindings_of_running_requests() {
     let memory = Memory::with(&[]);
@@ -236,8 +234,7 @@ async fn affinity_pick_and_result_use_the_requests_ttl() {
     }
 }
 
-/// Old `Lease::policy` passed to `record_dispatched`: a result applies the
-/// cooling rules of its request's view, not a later publication's.
+/// A result applies the cooling rules of its request's view, not a later publication's.
 #[tokio::test]
 async fn a_result_cools_under_its_own_routing() {
     let memory = Memory::with(&[]);
@@ -281,8 +278,7 @@ async fn a_result_cools_under_its_own_routing() {
     }
 }
 
-/// Old `retry_wait(&selection, &policy, ..)`: the
-/// wait before another round reads the request's `request-retry`, not a later one.
+/// The wait before another round reads the request's `request-retry`, not a later one.
 #[tokio::test]
 async fn the_retry_wait_reads_the_requests_routing() {
     let memory = Memory::with(&[]);
@@ -307,7 +303,53 @@ async fn the_retry_wait_reads_the_requests_routing() {
     assert_eq!(wait(&after), None);
 }
 
-/// Old `pick_legacy`: a bound session keeps its credential, and a subagent without a
+/// The next round waits for the candidate it can pick, not for a ready one that
+/// `routing.providers.exclude` keeps out of it.
+#[tokio::test]
+async fn the_retry_wait_ignores_an_excluded_candidate() {
+    use std::time::Duration;
+    let (control, _writer) = control(&Memory::with(&[])).await;
+    control.configure(with_routing(
+        "routing:\n  retry: {request-retry: 1, max-retry-interval: 30}\n  providers: {exclude: [other]}\n",
+    ));
+    let view = control.view();
+    let routing = view.config().routing();
+    let a = member("a");
+    let excluded = Member {
+        names: vec!["other".into()],
+        ..member("b")
+    };
+    let candidates: [&dyn select::Candidate; 2] = [&excluded, &a];
+    let now = std::time::Instant::now();
+    let session = select::SessionKeys::default();
+    let picked = pick(&control, routing, &route(0), &session, &candidates).unwrap();
+    assert_eq!(picked.id, "a");
+    let failure = select::Outcome::Failure(select::Failure {
+        status: 429,
+        go_status: 429,
+        retry_after: Some(Duration::from_secs(20)),
+        action: ck_quota::upstream::Action {
+            cooldown: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let first = route(0);
+    let selection = select::Selection {
+        routing,
+        route: &first,
+        session: &session,
+        lcp: None,
+        exclude: &[],
+    };
+    control.selector().record(selection, &picked, &a, &failure, now);
+    let wait = control
+        .selector()
+        .retry_wait(routing, &first, &candidates, 429, &["a".into()], now);
+    assert_eq!(wait, Some(Duration::from_secs(20)));
+}
+
+/// A bound session keeps its credential, and a subagent without a
 /// binding of its own takes its parent's.
 #[tokio::test]
 async fn a_bound_session_and_its_subagent_keep_the_credential() {
@@ -380,7 +422,7 @@ async fn callers_with_the_same_session_id_do_not_share_a_binding() {
     }
 }
 
-/// Old `ready`'s eligibility filter: a disabled candidate is never picked.
+/// A disabled candidate is never picked.
 #[tokio::test]
 async fn a_disabled_candidate_is_not_picked() {
     let memory = Memory::with(&[]);

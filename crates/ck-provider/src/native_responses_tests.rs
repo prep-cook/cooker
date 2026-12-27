@@ -169,6 +169,24 @@ fn echo_mismatch_observes_the_exact_binding_on_both_response_framings() {
 }
 
 #[test]
+fn a_streamed_opening_echo_confirms_the_reference() {
+    let sent = observed_binding();
+    let event = serde_json::json!({"type":"response.created","response":{
+        "id":"resp_fixture_child", "object":"response", "model":"fixture", "created_at":1,
+        "status":"in_progress", "output":[], "previous_response_id":sent.reference.as_ref()
+    }});
+    let wire = Wire {
+        sent: Some(sent),
+        ..Wire::default()
+    };
+    let opening = format!("data: {event}\n\n");
+    assert!(matches!(
+        observe_fixture(wire, codec::BodyMode::Streaming, opening.as_bytes()),
+        NativeObservation::Confirmed
+    ));
+}
+
+#[test]
 fn only_a_full_stored_completion_can_observe_a_new_binding() {
     let sent = observed_binding();
     let response = |child: &str| {
@@ -186,7 +204,7 @@ fn only_a_full_stored_completion_can_observe_a_new_binding() {
     };
     assert!(matches!(
         observe_fixture(delta, mode, answer.as_bytes()),
-        NativeObservation::None
+        NativeObservation::Confirmed
     ));
     let full = || Wire {
         stored_key: Some(sent.key),

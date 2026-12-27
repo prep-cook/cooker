@@ -61,6 +61,12 @@ impl Finalizer {
         let native = self.native.as_ref()?;
         let mut observation = native.observation.lock().unwrap_or_else(PoisonError::into_inner);
         match &mut *observation {
+            NativeObservation::Confirmed => {
+                if let Some(lease) = confirmation.take() {
+                    lease.confirmed();
+                }
+                None
+            }
             NativeObservation::Repair { missing_echo, rejected } => {
                 if *missing_echo && let Some(lease) = confirmation.take() {
                     lease.ignored();

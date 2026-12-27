@@ -525,7 +525,7 @@ impl Exchange {
         debit: Option<ck_quota::Usage>,
         outcome: &ck_data_control::Outcome,
     ) {
-        let charged = outcome.settlement.and_then(Result::ok).and_then(|s| match s.charge {
+        let charged = outcome.settlement.and_then(|s| match s.charge {
             ck_quota::Charge::Reported(n) => Some(n),
             ck_quota::Charge::Unreported => None,
         });

@@ -5,14 +5,13 @@ use super::cooldown::{Cooldown, MAX_TRUST_WINDOW, PROBE_HOLD, QuotaKind, Trust, 
 use super::distribute::Rotation;
 use super::records::{LastError, Quota, Record};
 use super::windows::Probes;
-use super::{CoolingRules, Member, Observed, Strategy, canonical_model, retry_status};
+use super::{CoolingRules, Member, Observed, Strategy, canonical_model};
 
-/// The state behind one [`super::Upstream`] lock: the cooldown, probe, dispatch, token and
-/// rotation halves of the old `Scheduler`.
+/// The state behind one [`super::Upstream`] lock.
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) rotations: HashMap<(String, String), Rotation>,
-    /// Mixed-provider round-robin cursors (Go `mixedCursors`).
+    /// Mixed-provider round-robin cursors.
     pub(crate) cursors: HashMap<(String, String), usize>,
     pub(crate) cooldowns: HashMap<(String, String), Cooldown>,
     /// `soonest-reset` probes by credential, reserved when the probe request is picked
@@ -21,7 +20,7 @@ pub(crate) struct State {
     /// Bounded windows opened plus probes reserved; each lease carries the value at its
     /// pick ([`Trust::generation`]).
     pub(crate) generation: u32,
-    /// Upstream dispatches so far (Go `Manager.executionSeq`).
+    /// Upstream dispatches so far.
     pub(crate) dispatched: u64,
     /// Credentials whose refresh after an upstream 401 failed with `invalid_grant` while
     /// the refused tokens were still current, by id, with those tokens' fingerprint and
@@ -32,8 +31,7 @@ pub(crate) struct State {
 mod results;
 
 impl State {
-    /// Old `ready`'s candidate filter: no wait on the member's model key and no rejected
-    /// tokens.
+    /// No wait on the member's model key and no rejected tokens.
     pub(crate) fn is_ready(&self, member: &dyn Member, now: Instant) -> bool {
         self.wait(member.id(), member.model(), now).is_none() && !self.tokens_rejected(member)
     }
@@ -70,12 +68,15 @@ impl State {
         })
     }
 
-    /// The last failure recorded for this credential and model, if any.
-    pub fn last_error(&self, cid: &str, model: &str) -> Option<&Cooldown> {
-        let model = canonical_model(model);
-        self.cooldowns
-            .get(&(cid.to_owned(), model.to_owned()))
-            .or_else(|| self.cooldowns.get(&(cid.to_owned(), String::new())))
+    /// The failure that keeps the `eligible` members from serving. An ended cooldown stays
+    /// until a success or a reset, so of every entry on their model and credential keys this
+    /// is the one that blocks longest, else the one that ended last.
+    pub(crate) fn cause(&self, eligible: &[&dyn Member], now: Instant) -> Option<&Cooldown> {
+        eligible
+            .iter()
+            .flat_map(|m| [canonical_model(m.model()), ""].map(|model| (m.id().to_owned(), model.to_owned())))
+            .filter_map(|key| self.cooldowns.get(&key))
+            .max_by_key(|s| (s.until(now), s.deadline))
     }
 
     pub fn retry_eligible(&self, cid: &str, model: &str, now: Instant) -> bool {
@@ -160,21 +161,18 @@ impl State {
         self.generation
     }
 
-    /// Old `admits`, with the route's own strategy and the weight
-    /// `Member::weight` supplies.
+    /// Weighted round-robin skips non-positive weights.
     pub(crate) fn admits(member: &dyn Member, strategy: Strategy) -> bool {
         strategy != Strategy::WeightedRoundRobin || member.weight() > 0
     }
 
-    /// Records that neither of the credential's tokens can recover without a new sign-in.
-    /// Old `reject_tokens` kept the whole credential; this keeps the token fingerprint
-    /// ck-provider computes (`Member::tokens`).
+    /// Records that neither of the credential's tokens can recover without a new sign-in,
+    /// by the fingerprint ck-provider computes (`Member::tokens`).
     pub(crate) fn reject_tokens(&mut self, id: &str, tokens: &str, why: &'static str) {
         self.rejected.insert(id.to_owned(), (tokens.to_owned(), why));
     }
 
-    /// Whether the credential still holds the tokens [`Self::reject_tokens`] recorded
-    /// (old `!credentials_changed(recorded, c)`): the fingerprints are equal.
+    /// Whether the credential still holds the tokens [`Self::reject_tokens`] recorded.
     pub(crate) fn tokens_rejected(&self, member: &dyn Member) -> bool {
         self.rejection(member.id(), member.tokens()).is_some()
     }
@@ -184,29 +182,14 @@ impl State {
         (rejected == tokens).then_some(*why)
     }
 
-    /// Stamps one upstream dispatch (Go `nextExecutionSeq`).
+    /// Stamps one upstream dispatch.
     pub fn dispatch(&mut self) -> u64 {
         self.dispatched += 1;
         self.dispatched
     }
 
-    /// Clears every cooldown of one credential (Go `ResetQuota`), returning the models
-    /// that were cooling.
-    pub fn reset(&mut self, id: &str) -> Vec<String> {
-        let mut models: Vec<String> = self
-            .cooldowns
-            .keys()
-            .filter(|(cid, _)| cid == id)
-            .map(|(_, m)| m.clone())
-            .collect();
-        self.cooldowns.retain(|(cid, _), _| cid != id);
-        self.probes.remove(id);
-        models.sort();
-        models
-    }
-
-    /// Go `cooldownStateRecordsForAuthLocked`: one record per live cooldown of `c`, by
-    /// model (the credential-wide quota is the model-less record).
+    /// One record per live cooldown of the credential, by model; the credential-wide one has
+    /// no model.
     pub fn records(&self, cid: &str, provider: &str, now: Instant, wall: SystemTime) -> Vec<Record> {
         let mut out: Vec<Record> = self
             .cooldowns
@@ -214,7 +197,7 @@ impl State {
             .filter(|((id, _), state)| *id == cid && state.deadline > now)
             .map(|((_, model), state)| {
                 let at = wall + (state.deadline - now);
-                // Go's recovery time is the stated reset; the probe time is the retry. An
+                // The recovery time is the stated reset; the probe time is the retry. An
                 // upstream can state one the wall clock cannot hold.
                 let recover = state
                     .trust
@@ -231,7 +214,6 @@ impl State {
                     provider: provider.trim().to_owned(),
                     auth_id: cid.to_owned(),
                     model: model.clone(),
-                    status: "cooling".into(),
                     next_retry_after: Some(at),
                     quota: if state.quota {
                         Quota {
@@ -239,8 +221,7 @@ impl State {
                             reason: reason.clone(),
                             next_recover_at: recover,
                             backoff_level: state.level,
-                            observed_at: None,
-                            trust_windows: Some(state.trust.window.map_or(0, |w| w.saturating_add(1))),
+                            trust_windows: state.trust.window.map_or(0, |w| w.saturating_add(1)),
                         }
                     } else {
                         Quota::default()
@@ -249,7 +230,6 @@ impl State {
                     last_error: Some(LastError {
                         message: state.error.clone(),
                         http_status: u32::from(state.status),
-                        ..LastError::default()
                     }),
                     updated_at: Some(state.since),
                 }
@@ -259,32 +239,14 @@ impl State {
         out
     }
 
-    /// Go `restoreCooldownRecordLocked` for one live record of `c`. A model-less record
-    /// restores the credential-wide quota; other model-less records aggregate the model
-    /// records (Go recomputes them) and apply only when `c` has no model records.
-    pub fn restore(
-        &mut self,
-        cid: &str,
-        record: &Record,
-        has_model_records: bool,
-        cap: Duration,
-        now: Instant,
-        wall: SystemTime,
-    ) -> bool {
-        // Go blocks until the later of the retry deadline and, for a quota state, the
-        // quota recovery time (`availabilityBlock`); one deadline here.
-        // Go restores only records whose retry deadline is still ahead.
+    /// Restores one saved cooldown whose retry is still ahead; a record without a model cools
+    /// the whole credential. Returns whether it applied.
+    pub fn restore(&mut self, cid: &str, record: &Record, cap: Duration, now: Instant, wall: SystemTime) -> bool {
         let Some(retry) = record.next_retry_after.filter(|at| *at > wall) else {
             return false;
         };
         let model = record.model.trim();
-        if model.is_empty() && has_model_records && record.quota.reason != "credential_quota" {
-            return false;
-        }
         let (remaining, trust) = restored_window(record, retry, cap, now, wall);
-        if remaining.is_zero() {
-            return false;
-        }
         let key = (cid.to_owned(), canonical_model(model).to_owned());
         let entry = restored_entry(record, now + remaining, trust, wall);
         self.insert_restored(key, entry, now);
@@ -293,7 +255,7 @@ impl State {
 
     /// Installs a restored entry, merged with what the key already holds.
     fn insert_restored(&mut self, key: (String, String), mut entry: Cooldown, now: Instant) {
-        // Go `mergeModelState` keeps the live state's watermark.
+        // The live entry's watermark stays.
         entry.recorded = self.cooldowns.get(&key).map_or(0, |prev| prev.recorded);
         let prev = self.cooldowns.get(&key).filter(|prev| prev.deadline > now);
         let prev_wins = prev.is_some_and(|p| p.deadline > entry.deadline);
@@ -302,8 +264,7 @@ impl State {
         // a 401 answered a quota is the 401's alone.
         let quota_under = prev.and_then(|p| p.quota_block(now));
         // With bounded trust on either side, provenance and the quota classification come
-        // from the entry that supplies the deadline, and the counts merge. Without it the
-        // merge is Go's.
+        // from the entry that supplies the deadline, and the counts merge.
         if let Some(prev) = prev.filter(|p| p.trust != Trust::default() || entry.trust != Trust::default()) {
             let window = prev.trust.window.max(entry.trust.window);
             if prev_wins {
@@ -328,8 +289,8 @@ impl State {
         self.cooldowns.insert(key, entry);
     }
 
-    /// Go `clearDisabledCooldownStates`: drops cooldowns of credentials that are disabled
-    /// or whose cooling the policy disables. Returns whether anything was cleared.
+    /// Drops the cooldowns of the credentials whose flag is set. Returns whether anything was
+    /// cleared.
     pub fn clear_disabled(&mut self, credentials: &[(&str, bool)]) -> bool {
         let before = self.cooldowns.len();
         self.cooldowns
@@ -353,46 +314,29 @@ fn restored_window(
     wall: SystemTime,
 ) -> (Duration, Trust) {
     let recover = record.quota.next_recover_at.filter(|_| record.quota.exceeded);
-    let saved = record.quota.trust_windows.map(|n| n.min(MAX_TRUST_WINDOW + 1));
     let since = |at: SystemTime| at.duration_since(wall).unwrap_or_default();
-    match (record.quota.exceeded && !cap.is_zero(), saved) {
-        // Written by cooker: the saved retry is the deadline, as it is, whatever
-        // set it (a bounded window, a trusted reset, or a longer cooldown from another
-        // cause that a credential-wide quota marked), so a restart never cuts or
-        // escalates it. A stated reset after the retry marks a bounded window.
-        (true, Some(spent)) => {
-            let stated = recover.filter(|r| *r > retry).map(|r| now + since(r));
-            let trust = Trust {
-                window: spent.checked_sub(1),
-                generation: 0,
-                bounded: stated.is_some(),
-                accepted: false,
-                stated,
-                probe: None,
-            };
-            (since(retry), trust)
-        }
-        // A Go record, or one from before the bound: Go's deadline gets the first
-        // bound. Go's `backoff_level` keeps its meaning and does not raise it.
-        (true, None) => {
-            let at = recover.map_or(retry, |r| retry.max(r));
-            match bound(since(at), cap, None) {
-                Some((bound, window)) => (
-                    bound,
-                    Trust {
-                        window: Some(window),
-                        generation: 0,
-                        bounded: true,
-                        accepted: false,
-                        stated: Some(now + since(at)),
-                        probe: None,
-                    },
-                ),
-                None => (since(at), Trust::default()),
-            }
-        }
-        (false, _) => (since(recover.map_or(retry, |r| retry.max(r))), Trust::default()),
+    if !record.quota.exceeded || cap.is_zero() {
+        return (since(recover.map_or(retry, |r| retry.max(r))), Trust::default());
     }
+    // The saved retry is the deadline, as it is, whatever set it (a bounded window, a
+    // trusted reset, or a longer cooldown from another cause that a credential-wide quota
+    // marked), so a restart never cuts or escalates it. A stated reset after the retry
+    // marks a bounded window.
+    let stated = recover.filter(|r| *r > retry).map(|r| now + since(r));
+    let trust = Trust {
+        window: record.quota.trust_windows.min(MAX_TRUST_WINDOW + 1).checked_sub(1),
+        generation: 0,
+        bounded: stated.is_some(),
+        accepted: false,
+        stated,
+        probe: None,
+    };
+    (since(retry), trust)
+}
+
+/// Whether a retry round waits for a cooldown that this status set.
+fn retry_status(status: u16) -> bool {
+    matches!(status, 403 | 408 | 429 | 500 | 502 | 503 | 504)
 }
 
 /// The cooldown a record alone describes.
@@ -435,15 +379,14 @@ fn recover_after(s: &Cooldown, now: Instant) -> Option<Duration> {
     Some(stated - now)
 }
 
-/// One active cooldown for management views (additive read API). `model` is empty for
-/// a credential-wide cooldown.
+/// One active cooldown for management views. `model` is empty for a credential-wide cooldown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CooldownState {
     pub model: String,
     /// Until the next attempt (zero once a bounded window ended and the next request
     /// probes the account).
     pub remaining: Duration,
-    /// Until the upstream's stated reset, when the bound cut it (cooker only).
+    /// Until the upstream's stated reset, when the bound cut it.
     pub recover_in: Option<Duration>,
     pub level: u32,
     pub status: u16,
@@ -485,15 +428,10 @@ impl State {
         models
     }
 
-    /// The unauthorized part of Go `BindCodexSIWC`: the 401 cooldowns of one
-    /// credential are dropped, except that a quota block still live under one stays, as
-    /// a quota cooldown again with its quota reason (Go clears only `LastError` and keeps
-    /// the retry time). Returns whether anything changed.
-    ///
-    /// Model keys match like `clearUnauthorizedModelStates` (a 401, or "unauthorized" in
-    /// the status message, which is the error here); the credential-wide key like
-    /// `isUnauthorizedError`. Go also matches the error code `unauthorized`, which
-    /// cooldowns do not keep.
+    /// The 401 cooldowns of one credential are dropped, except that a quota block still live
+    /// under one stays, as a quota cooldown again with its quota reason. Returns whether
+    /// anything changed. On a model key "unauthorized" anywhere in the error counts as a 401;
+    /// the credential-wide key needs the status itself.
     pub(crate) fn clear_unauthorized(&mut self, id: &str, now: Instant) -> bool {
         self.rejected.remove(id);
         let mut changed = false;
@@ -515,8 +453,7 @@ impl State {
             c.quota_under = None;
             c.deadline = c.deadline.max(end);
             c.status = kind.status;
-            // Go clears `LastError` and puts the quota reason in a status message that
-            // names the failure.
+            // The error named the 401 that is gone.
             if error.contains("unauthorized") {
                 c.error = kind.reason.into();
             }
