@@ -7,14 +7,14 @@ pub(super) const SESSION: &str = "/admin/v0/session";
 pub(super) const DASHBOARD_SESSION: &[Case] = &[
     Case {
         operation: "createSession",
-        status: 204,
+        status: 200,
         path: SESSION,
         body: r#"{"remember": true, "path": "/router/"}"#,
         setup: || async { keyed() }.boxed(),
     },
     Case {
         operation: "createSession",
-        status: 204,
+        status: 200,
         path: SESSION,
         body: "",
         setup: || async { keyed() }.boxed(),
@@ -68,11 +68,21 @@ fn key_changed() -> Served {
 async fn signed_in() -> Served {
     let server = keyed();
     let (status, headers, body) = server.call(Method::POST, SESSION, Some(KEY)).await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(status, StatusCode::OK);
     let cookie = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
-    let dashboard = header::HeaderName::from_static("x-ck-dashboard");
     Served {
-        headers: vec![(header::COOKIE, cookie.to_owned()), (dashboard, "1".to_owned())],
+        headers: vec![(header::COOKIE, cookie.to_owned()), dashboard(&token(&body))],
         ..server
     }
+}
+
+/// The secret that a sign-in answered.
+pub(super) fn token(body: &str) -> String {
+    let body: Value = serde_json::from_str(body).unwrap();
+    body["dashboard_token"].as_str().unwrap().to_owned()
+}
+
+/// The dashboard's header with `value`.
+pub(super) fn dashboard(value: &str) -> (header::HeaderName, String) {
+    (header::HeaderName::from_static("x-ck-dashboard"), value.to_owned())
 }

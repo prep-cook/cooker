@@ -157,8 +157,9 @@ impl Service {
             .as_u16()
     }
 
-    /// Signs in with the management key and returns the `Cookie` header value.
-    async fn sign_in(&self) -> String {
+    /// Signs in with the management key and returns the `Cookie` header value and the secret that
+    /// goes with it.
+    async fn sign_in(&self) -> (String, String) {
         let bearer = format!("Bearer {KEY}");
         let response = self
             .request(Method::POST, "/admin/v0/session", &[("authorization", &bearer)])
@@ -166,10 +167,12 @@ impl Service {
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status().as_u16(), 204);
+        assert_eq!(response.status().as_u16(), 200);
         let cookie = response.headers()["set-cookie"].to_str().unwrap();
         assert!(cookie.ends_with("HttpOnly; SameSite=Strict"), "{cookie}");
-        cookie.split(';').next().unwrap().to_owned()
+        let cookie = cookie.split(';').next().unwrap().to_owned();
+        let body: Value = response.json().await.unwrap();
+        (cookie, body["dashboard_token"].as_str().unwrap().to_owned())
     }
 }
 
@@ -179,8 +182,8 @@ type Headers<'a> = &'a [(&'a str, &'a str)];
 #[tokio::test]
 async fn dashboard_session_is_same_origin_only_and_ends_with_the_secret() {
     let service = Service::start(None, "").await;
-    let cookie = service.sign_in().await;
-    let session: [(&str, &str); 2] = [("cookie", &cookie), ("x-ck-dashboard", "1")];
+    let (cookie, token) = service.sign_in().await;
+    let session: [(&str, &str); 2] = [("cookie", &cookie), ("x-ck-dashboard", &token)];
     let cross: [(&str, &str); 3] = [session[0], session[1], ("sec-fetch-site", "cross-site")];
     let sibling: [(&str, &str); 4] = [
         session[0],
@@ -192,13 +195,7 @@ async fn dashboard_session_is_same_origin_only_and_ends_with_the_secret() {
     let other_header: [(&str, &str); 1] = [("x-management-key", KEY)];
     let cases: [(&str, Method, &str, Headers, u16); 7] = [
         ("cookie reads", Method::GET, CONFIG, &session, 200),
-        (
-            "cookie without the dashboard header",
-            Method::GET,
-            CONFIG,
-            &session[..1],
-            403,
-        ),
+        ("cookie without its secret", Method::GET, CONFIG, &session[..1], 401),
         ("cross-site write", Method::POST, "/admin/v0/config/apply", &cross, 403),
         ("sibling-origin read", Method::GET, CONFIG, &sibling, 403),
         ("bearer ignores the cookie", Method::GET, CONFIG, &wrong_bearer, 401),
@@ -320,7 +317,7 @@ async fn five_failed_sign_ins_ban_the_key_and_the_live_cookie() {
         let stale = [("cookie", "cooker_session=stale"), ("x-ck-dashboard", "1")];
         assert_eq!(service.status(Method::GET, CONFIG, &stale).await, 401);
     }
-    let cookie = service.sign_in().await;
+    let (cookie, token) = service.sign_in().await;
     for _ in 0..5 {
         let wrong = [("authorization", "Bearer wrong")];
         assert_eq!(service.status(Method::POST, "/admin/v0/session", &wrong).await, 401);
@@ -330,7 +327,7 @@ async fn five_failed_sign_ins_ban_the_key_and_the_live_cookie() {
         service.status(Method::GET, CONFIG, &[("authorization", &bearer)]).await,
         403
     );
-    let session = [("cookie", cookie.as_str()), ("x-ck-dashboard", "1")];
+    let session = [("cookie", cookie.as_str()), ("x-ck-dashboard", token.as_str())];
     assert_eq!(service.status(Method::GET, CONFIG, &session).await, 403);
 }
 

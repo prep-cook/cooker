@@ -3,7 +3,7 @@
   "info": {
     "title": "Cooker management API",
     "description": "The `/admin/v0` operations. EXPERIMENTAL.",
-    "version": "0.11"
+    "version": "0.12"
   },
   "paths": {
     "/admin": {
@@ -3110,7 +3110,7 @@
           "passkeys"
         ],
         "summary": "Start adding a passkey",
-        "description": "Answers the options with which the browser creates a passkey. Needs a live session and, beside\nit, the management key again as `Authorization: Bearer <key>`; a wrong or missing key counts\ntoward the ban of the address. Only the page at `management.passkey-origin` may ask, and 404\n`passkeys_disabled` says that the setting is empty. An address may have 8 attempts under way.\nNo precondition applies: nothing is stored yet.",
+        "description": "Answers the options with which the browser creates a passkey. Needs a live session and, beside\nit, the management key again as `Authorization: Bearer <key>`. A wrong key counts toward the\nban of the address; a request without a key answers 401 and is not counted. Only the page at\n`management.passkey-origin` may ask, and 404 `passkeys_disabled` says that the setting is\nempty. An address may have 8 attempts under way. No precondition applies: nothing is stored\nyet.",
         "operationId": "startPasskeyEnrolment",
         "parameters": [
           {
@@ -3401,7 +3401,7 @@
           "session"
         ],
         "summary": "Check the dashboard's session",
-        "description": "Answers 204 while the cookie names a live session, and 401 otherwise. The 401 counts no\nfailure, so loading the dashboard signed out cannot ban the address. A management key is not\nlooked at.",
+        "description": "Answers 204 while the cookie names a live session and `X-Ck-Dashboard` carries its\n`dashboard_token`, and 401 otherwise. The 401 counts no failure, so loading the dashboard\nsigned out cannot ban the address. The answer does not repeat the token. A management key is\nnot looked at.",
         "operationId": "getSession",
         "parameters": [
           {
@@ -3451,7 +3451,7 @@
           "session"
         ],
         "summary": "Sign in to the dashboard",
-        "description": "Exchanges the management key, sent as `Authorization: Bearer <key>`, for a session cookie\n(`HttpOnly`, `SameSite=Strict`, and `Secure` over HTTPS) that ends after 7 or 30 days. It\nreplaces the session whose cookie the request carries. A missing or wrong key counts toward\nthe ban of the address, and a correct one resets the count. A request from another origin is\nrefused. No precondition applies.",
+        "description": "Exchanges the management key, sent as `Authorization: Bearer <key>`, for a session that ends\nafter 7 or 30 days: a cookie (`HttpOnly`, `SameSite=Strict`, and `Secure` over HTTPS), and in\nthe body the `dashboard_token` that every request with the cookie carries as `X-Ck-Dashboard`.\nIt replaces the session whose cookie the request carries. A wrong key counts toward the ban of\nthe address, and a correct one resets the count; a request without a key answers 401 and is\nnot counted. A request from another origin is refused. No precondition applies.",
         "operationId": "createSession",
         "parameters": [
           {
@@ -3469,7 +3469,7 @@
           }
         },
         "responses": {
-          "204": {
+          "200": {
             "description": "Signed in.",
             "headers": {
               "Ck-API-Version": {
@@ -3486,6 +3486,13 @@
                   "type": "string"
                 },
                 "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
               }
             }
           },
@@ -3522,7 +3529,7 @@
           "session"
         ],
         "summary": "Sign out of the dashboard",
-        "description": "Ends the session the cookie names and clears the cookie, whether or not the session was\nstill live. Without a cookie there is nothing to end, and the answer is the same. A request\nfrom another origin, or without the dashboard's header, is refused and ends nothing. No\nprecondition applies.",
+        "description": "Ends the session the cookie names and clears the cookie, whether or not the session was\nstill live. Without a cookie there is nothing to end, and the answer is the same. A request\nfrom another origin, or without `X-Ck-Dashboard`, is refused and ends nothing. The header may\nhave any value, so a dashboard that lost its `dashboard_token` can still sign out. No\nprecondition applies.",
         "operationId": "deleteSession",
         "parameters": [
           {
@@ -3576,7 +3583,7 @@
           "session"
         ],
         "summary": "Sign in with a passkey",
-        "description": "Checks the browser's answer and sets the session cookie, as `POST /admin/v0/session` does. It\nreplaces the session whose cookie the request carries. An attempt is spent by its first\nanswer, right or wrong. 401 `passkey_refused` is the one refusal, for an unknown passkey as for\na wrong signature; it counts toward no ban, and the management key signs in as before. After a\n503 no session is open. No precondition applies.",
+        "description": "Checks the browser's answer and opens a session, as `POST /admin/v0/session` does: it sets the\ncookie, answers the `dashboard_token`, and replaces the session whose cookie the request\ncarries. An attempt is spent by its first answer, right or wrong. 401 `passkey_refused` is the\none refusal, for an unknown passkey as for a wrong signature; it counts toward no ban, and the\nmanagement key signs in as before. After a 503 no session is open. No precondition applies.",
         "operationId": "finishPasskeySignIn",
         "parameters": [
           {
@@ -3595,7 +3602,7 @@
           "required": true
         },
         "responses": {
-          "204": {
+          "200": {
             "description": "Signed in.",
             "headers": {
               "Ck-API-Version": {
@@ -3612,6 +3619,13 @@
                   "type": "string"
                 },
                 "description": "Id of this request, also in the access log."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
               }
             }
           },
@@ -4631,7 +4645,7 @@
         "type": "string",
         "description": "The version of `/admin/v0`: `0.N`.",
         "enum": [
-          "0.11"
+          "0.12"
         ]
       },
       "BatchResult": {
@@ -7022,6 +7036,19 @@
           }
         }
       },
+      "SignedIn": {
+        "type": "object",
+        "description": "What a sign-in answers beside the session cookie.",
+        "required": [
+          "dashboard_token"
+        ],
+        "properties": {
+          "dashboard_token": {
+            "type": "string",
+            "description": "The second secret of the session, 32 random bytes as text. Every request with the session\ncookie carries it as `X-Ck-Dashboard`. No other answer has it: a dashboard that loses it\nsigns in again."
+          }
+        }
+      },
       "SiwcSignInRequest": {
         "type": "object",
         "description": "The credential to bind.",
@@ -7304,13 +7331,13 @@
         "type": "apiKey",
         "in": "header",
         "name": "X-Ck-Dashboard",
-        "description": "Sent with any value by the dashboard's own script, beside the session cookie."
+        "description": "The `dashboard_token` that the sign-in answered, beside the cookie of that session. An operation that asks for this header alone takes any value."
       },
       "dashboardSession": {
         "type": "apiKey",
         "in": "cookie",
         "name": "cooker_session",
-        "description": "Cookie of a dashboard session, set by `POST /admin/v0/session`. Read only when no bearer key is sent, and only on a same-origin request that also carries the dashboard's header."
+        "description": "Cookie of a dashboard session, set by a sign-in. Read only when no bearer key is sent, and only on a same-origin request that also carries the secret of that session in `X-Ck-Dashboard`."
       },
       "managementKey": {
         "type": "http",

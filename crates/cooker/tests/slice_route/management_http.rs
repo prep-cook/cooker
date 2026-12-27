@@ -46,7 +46,8 @@ fn management_sign_in_requires_a_same_origin_request_and_sets_a_private_cookie()
     assert!(header(&denied.head, "Set-Cookie").is_none());
     let origin = format!("http://127.0.0.1:{}", service.port);
     let signed = post_to(service.port, SESSION, Some(KEY), &[("Origin", &origin)], "{}");
-    assert_eq!(signed.status, 204, "{}", signed.body);
+    assert_eq!(signed.status, 200);
+    let token = signed.json()["dashboard_token"].as_str().unwrap().to_owned();
     let cookie = header(&signed.head, "Set-Cookie").expect("management session cookie");
     assert!(cookie.starts_with("cooker_session="));
     assert!(cookie.contains("HttpOnly"));
@@ -58,19 +59,20 @@ fn management_sign_in_requires_a_same_origin_request_and_sets_a_private_cookie()
     let headers = [
         ("Origin", origin.as_str()),
         ("Cookie", cookie),
-        ("X-Ck-Dashboard", "true"),
+        ("X-Ck-Dashboard", token.as_str()),
     ];
     assert_eq!(
         request(service.port, "GET", SESSION, "wrong.invalid", &headers).status,
         403
     );
-    assert_eq!(request(service.port, "GET", SESSION, &host, &headers[..2]).status, 403);
+    assert_eq!(request(service.port, "GET", SESSION, &host, &headers[..2]).status, 401);
     assert_eq!(request(service.port, "GET", SESSION, &host, &headers).status, 204);
     let revoked = request(service.port, "DELETE", SESSION, &host, &headers);
     assert_eq!(revoked.status, 204);
     assert!(header(&revoked.head, "Set-Cookie").unwrap().contains("Max-Age=0"));
     assert_eq!(request(service.port, "GET", SESSION, &host, &headers).status, 401);
     assert!(!service.log().contains(KEY));
+    assert!(!service.log().contains(&token), "the log holds the secret of a session");
 }
 
 #[test]

@@ -11,27 +11,29 @@
 Every `/admin/v0` route takes one of two credentials unless its description says otherwise:
 
 - the management key, as `Authorization: Bearer <key>`;
-- the cookie of a [dashboard session](#dashboard-session), on a same-origin request that also carries the `X-Ck-Dashboard` header with any value. The cookie is read only when no bearer key is sent.
+- the cookie of a [dashboard session](#dashboard-session), on a same-origin request that also carries that session's `dashboard_token` in the `X-Ck-Dashboard` header. The cookie is read only when no bearer key is sent.
 
 The management remote-access policy and host-name check apply to both. A request can be refused on any of these routes with:
 
 | Status and code | Cause |
 |---|---|
-| `401 unauthorized` | The key is missing or wrong, or the session is unknown or expired. Five wrong keys from one address ban it for 30 minutes; a bad session or a request without a key does not count. IPv6 addresses count together with the others of their /64, here and for passkeys. |
-| `403 forbidden` | The address is banned, remote management is off, no management key is set, the host name or web site is not allowed, or a cookie request is cross-origin or lacks `X-Ck-Dashboard`. |
+| `401 unauthorized` | The key is missing or wrong, or the session is unknown or expired, or `X-Ck-Dashboard` does not carry its `dashboard_token`. Five wrong keys from one address ban it for 30 minutes; a bad session or a request without a key does not count. IPv6 addresses count together with the others of their /64, here and for passkeys. |
+| `403 forbidden` | The address is banned, remote management is off, no management key is set, the host name or web site is not allowed, or a cookie request is cross-origin. Signing out and signing in with a passkey also need `X-Ck-Dashboard`, with any value. |
 | `406 api.version_mismatch` | The request sends a `Ck-API-Version` other than the server's. The header is optional. |
 | `413 body_too_large` | The body is over the limit. |
 | `503 shutting_down` | The server is stopping. |
 
 ## Dashboard session
 
-The dashboard exchanges the management key for a session cookie, so that the browser does not keep the key. The terminal UI and CLI keep sending the key.
+The dashboard exchanges the management key for a session, so that the browser does not keep the key. The terminal UI and CLI keep sending the key.
+
+A session has two secrets, and a request needs both: the cookie, and the `dashboard_token` that the sign-in answers in its body, sent as `X-Ck-Dashboard`. A browser sends the cookie to every service on the same host, whatever the port, so the cookie alone opens nothing. The dashboard keeps the token in `localStorage`, which is separate for each port. No other answer repeats it: a dashboard that lost it has to sign in again. The server holds only hashes of the two, in memory.
 
 | Route | Who may call it | Request | Answer | Refusals to handle |
 |---|---|---|---|---|
-| `POST /admin/v0/session` | A holder of the management key, as a bearer key; a cookie does not count. | Optional JSON `{"remember": true, "path": "/router/"}`, at most 4096 bytes. `path` is the directory the dashboard is served from, `/` by default; the browser sends the cookie only below its `admin/v0`. | `204` and `Set-Cookie: cooker_session=...` | `400 invalid_body`, `401`, `403`, `409 key_changed` (sign in again) |
-| `GET /admin/v0/session` | The cookie with `X-Ck-Dashboard`. A key is ignored. | None. | `204` while the session is live. | `401`, `403` |
-| `DELETE /admin/v0/session` | A same-origin request with `X-Ck-Dashboard`; no live session is needed. | None. | `204`, and the cookie is cleared. | `403` |
+| `POST /admin/v0/session` | A holder of the management key, as a bearer key; a cookie does not count. | Optional JSON `{"remember": true, "path": "/router/"}`, at most 4096 bytes. `path` is the directory the dashboard is served from, `/` by default; the browser sends the cookie only below its `admin/v0`. | `200` with `dashboard_token`, and `Set-Cookie: cooker_session=...` | `400 invalid_body`, `401`, `403`, `409 key_changed` (sign in again) |
+| `GET /admin/v0/session` | The cookie with its `dashboard_token`. A key is ignored. | None. | `204` while the session is live. | `401`, `403` |
+| `DELETE /admin/v0/session` | A same-origin request with `X-Ck-Dashboard`, which may have any value; no live session is needed. | None. | `204`, and the cookie is cleared. | `403` |
 
 The cookie is `HttpOnly`, `SameSite=Strict`, and `Secure` over HTTPS. A session lasts 7 days, or 30 with `remember`. It also ends when the server restarts or `management.secret-key` changes or is removed. Signing in again replaces the browser's previous session.
 
@@ -44,12 +46,12 @@ curl -i -c cookies.txt -H "Authorization: Bearer $CK_MANAGEMENT_KEY" \
 
 A passkey opens the same session in place of the key, at the one address that [`management.passkey-origin`](CONFIGURATION.md#management) names. `GET /admin` answers `"passkeys": true` when the request came to that address; it does not say whether a passkey exists. The terminal UI and CLI do not use passkeys.
 
-Every route except the list needs `X-Ck-Dashboard`, and every `POST` comes from a page of that address. `public_key` is the JSON form that `PublicKeyCredential.parseCreationOptionsFromJSON()` and `parseRequestOptionsFromJSON()` read, and `credential` is the browser credential's `toJSON()`.
+The two routes under `/admin/v0/session/passkey` need `X-Ck-Dashboard` with any value, because there is no session yet; on the others a session sends its `dashboard_token` there. Every `POST` comes from a page of that address. `public_key` is the JSON form that `PublicKeyCredential.parseCreationOptionsFromJSON()` and `parseRequestOptionsFromJSON()` read, and `credential` is the browser credential's `toJSON()`.
 
 | Route | Who may call it | Request | Answer | Refusals to handle |
 |---|---|---|---|---|
 | `POST /admin/v0/session/passkey/options` | Anyone at that address. | Optional JSON, as for `POST /admin/v0/session`. | `200` with `ceremony_id` and `public_key`, and a cookie for the answer. | `403`, `404 passkeys_disabled`, `429` |
-| `POST /admin/v0/session/passkey/finish` | The browser that asked for the options. | `{"ceremony_id": "...", "credential": {...}}` | `204` and `Set-Cookie: cooker_session=...` | `401 passkey_refused` (start again), `403`, `404`, `429`, `503` |
+| `POST /admin/v0/session/passkey/finish` | The browser that asked for the options. | `{"ceremony_id": "...", "credential": {...}}` | `200` with `dashboard_token`, and `Set-Cookie: cooker_session=...` | `401 passkey_refused` (start again), `403`, `404`, `429`, `503` |
 | `GET /admin/v0/passkeys` | A holder of the key or a session. | `limit` and `marker` in the query. | `200` with `passkeys` and `links` | `400`, `401`, `403` |
 | `POST /admin/v0/passkeys/register/options` | A live session that sends the management key again, as a bearer key. | `{"label": "Laptop"}` | `200` with `ceremony_id` and `public_key` | `400 sensitive_value`, `401`, `403`, `404`, `409 passkey_limit`, `429` |
 | `POST /admin/v0/passkeys/register/finish` | The session that asked for the options. | `{"ceremony_id": "...", "credential": {...}}` | `201` with the passkey, and `Location` | `401`, `403`, `409 passkey_exists` or `passkey_limit`, `503` |

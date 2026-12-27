@@ -18,18 +18,26 @@
 //! `CK_MANAGEMENT_PASSWORD` and the local password are read once at startup and cannot change
 //! while sessions live.
 //!
+//! A cookie is not bound to a port: the browser also sends it to any other service on the same
+//! host, which could use it here. So a sign-in answers a second secret in its body. The dashboard
+//! keeps that in `localStorage`, which a browser separates by port, and sends it as [`DASHBOARD`]
+//! with every request; [`Sessions::live`] takes a cookie only beside the secret of its own
+//! session. No later answer repeats the secret, or the cookie alone would be enough to read it.
+//!
 //! The cookie is `SameSite=Strict`, so browsers attach it to same-site requests only. Every
-//! cookie request, whatever its method, must also prove it came from the dashboard
-//! ([`refusal`]): some reads have side effects, such as `usage/queue`
+//! cookie request, whatever its method, must also come from the dashboard's own origin
+//! ([`cross_site`]): some reads have side effects, such as `usage/queue`
 //! consuming records. Fetch metadata and `Origin` refuse another origin on the
 //! same site (another port or subdomain) when the browser sends them, but browsers omit
-//! `Sec-Fetch-*` towards plain-HTTP origins and `Origin` on an image's GET. So the dashboard
-//! also sends [`DASHBOARD`] on every request: an image, form or navigation cannot carry it,
-//! and another origin's script can add it only after a CORS preflight, which a credentialed
-//! request fails because management answers allow `*` origins, name only `Authorization` beside
-//! the `*` wildcard that does not apply to credentialed requests, and never send
+//! `Sec-Fetch-*` towards plain-HTTP origins and `Origin` on an image's GET. [`DASHBOARD`] stops
+//! those: an image, form or navigation cannot carry it, and another origin's script can add it
+//! only after a CORS preflight, which a credentialed request fails because management answers
+//! allow `*` origins, name only `Authorization` beside the `*` wildcard that does not apply to
+//! credentialed requests, and never send
 //! `Access-Control-Allow-Credentials`. The same answers keep any other origin from reading a
-//! response to a request that carried the cookie. A command-line client sends the key instead.
+//! response to a request that carried the cookie. The sign-out and the sign-in with a passkey need
+//! no live session and ask for the header with any value, for this reason alone. A command-line
+//! client sends the key instead.
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -39,6 +47,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ck_config::Config;
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 pub(crate) const COOKIE: &str = "cooker_session";
 pub(super) const SHORT: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -48,11 +57,21 @@ pub(super) const API: &str = "/admin/v0";
 const PATH_LIMIT: usize = 256;
 pub(crate) const EXPIRED: &str = "invalid or expired session";
 pub(crate) const CROSS_SITE: &str = "cross-site request refused";
-/// The header the dashboard sends with every management request; see the module comment.
+/// The header in which the dashboard sends the secret of its session; see the module comment.
 pub(crate) const DASHBOARD: &str = "X-Ck-Dashboard";
 pub(crate) const NOT_DASHBOARD: &str = "session cookie accepted only from the dashboard";
 
+/// What a sign-in hands out. The server keeps only the hashes.
+pub(super) struct Opened {
+    /// The value of the cookie.
+    pub(super) id: String,
+    /// The secret that the dashboard sends as [`DASHBOARD`].
+    pub(super) token: String,
+}
+
 struct Record {
+    /// SHA-256 of [`Opened::token`].
+    token: [u8; 32],
     expires: Instant,
     path: String,
 }
@@ -72,11 +91,18 @@ impl Inner {
         self.generation += 1;
     }
 
-    fn open(&mut self, lifetime: Duration, path: String, now: Instant) -> String {
-        let id = random_id();
-        let expires = now + lifetime;
-        self.records.insert(digest(id.as_bytes()), Record { expires, path });
-        id
+    fn open(&mut self, lifetime: Duration, path: String, now: Instant) -> Opened {
+        let opened = Opened {
+            id: random_id(),
+            token: random_id(),
+        };
+        let record = Record {
+            token: digest(opened.token.as_bytes()),
+            expires: now + lifetime,
+            path,
+        };
+        self.records.insert(digest(opened.id.as_bytes()), record);
+        opened
     }
 }
 
@@ -86,7 +112,7 @@ pub(super) fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-/// 256 bits from the operating system's CSPRNG, as text that fits a cookie.
+/// 256 bits from the operating system's CSPRNG, as text that fits a cookie or another header.
 pub(super) fn random_id() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("system randomness");
@@ -130,7 +156,7 @@ impl Sessions {
         self.inner().generation
     }
 
-    /// A new session id for a passkey sign-in that began in `generation`, or none when every
+    /// A new session for a passkey sign-in that began in `generation`, or none when every
     /// session was ended since: the key was replaced or a passkey deleted. Both end the sessions
     /// under the same lock, so neither leaves one that a sign-in under way opens later.
     pub(super) fn issue_since(
@@ -139,14 +165,14 @@ impl Sessions {
         lifetime: Duration,
         path: String,
         now: Instant,
-    ) -> Option<String> {
+    ) -> Option<Opened> {
         let mut inner = self.inner();
         (inner.generation == generation).then(|| inner.open(lifetime, path, now))
     }
 
-    /// A new session id, or none when `cfg`, the config the key was checked against, no longer
+    /// A new session, or none when `cfg`, the config the key was checked against, no longer
     /// holds the published secret.
-    pub(super) fn issue(&self, cfg: &Config, lifetime: Duration, path: String, now: Instant) -> Option<String> {
+    pub(super) fn issue(&self, cfg: &Config, lifetime: Duration, path: String, now: Instant) -> Option<Opened> {
         let mut inner = self.inner();
         if inner.secret != digest(cfg.management.secret_key.as_bytes()) {
             return None;
@@ -154,24 +180,25 @@ impl Sessions {
         Some(inner.open(lifetime, path, now))
     }
 
-    /// Whether any of `ids` names a live session and `cfg` holds the published secret.
-    /// Records found expired are dropped.
-    pub(super) fn valid(&self, cfg: &Config, ids: &[&str], now: Instant) -> bool {
-        self.live(cfg, ids, now).is_some()
-    }
-
-    /// The digest of the first of `ids` that [`Self::valid`] accepts.
-    pub(super) fn live(&self, cfg: &Config, ids: &[&str], now: Instant) -> Option<[u8; 32]> {
+    /// The digest of the live session that a cookie of the request names and whose secret is in
+    /// [`DASHBOARD`]; none unless `cfg` holds the published key. Records found expired are dropped.
+    pub(super) fn live(&self, cfg: &Config, headers: &HeaderMap, now: Instant) -> Option<[u8; 32]> {
+        let token = headers.get(DASHBOARD).map(HeaderValue::as_bytes).unwrap_or_default();
+        let token = digest(token);
         let mut inner = self.inner();
         if inner.secret != digest(cfg.management.secret_key.as_bytes()) {
             return None;
         }
-        ids.iter().map(|id| digest(id.as_bytes())).find(|key| {
-            let live = inner.records.get(key).is_some_and(|record| now < record.expires);
-            if !live {
+        let mut sessions = cookie_ids(headers).into_iter().map(|id| digest(id.as_bytes()));
+        sessions.find(|key| {
+            let Some(record) = inner.records.get(key) else {
+                return false;
+            };
+            if now >= record.expires {
                 inner.records.remove(key);
+                return false;
             }
-            live
+            bool::from(record.token[..].ct_eq(&token[..]))
         })
     }
 
@@ -273,18 +300,6 @@ pub(crate) fn cross_site(headers: &HeaderMap, uri: &Uri, trusted_proxy: bool) ->
     site.is_some_and(|site| site.as_bytes() != b"same-origin") || differs(headers, uri, trusted_proxy)
 }
 
-/// Why a cookie-authenticated request is refused (403, never counted): another origin started
-/// it, or it lacks [`DASHBOARD`], the evidence that the dashboard's own script sent it.
-pub(crate) fn refusal(headers: &HeaderMap, uri: &Uri, trusted_proxy: bool) -> Option<&'static str> {
-    if cross_site(headers, uri, trusted_proxy) {
-        Some(CROSS_SITE)
-    } else if !headers.contains_key(DASHBOARD) {
-        Some(NOT_DASHBOARD)
-    } else {
-        None
-    }
-}
-
 /// HTTPS as the browser sees it: this listener's own TLS, or a trusted proxy's
 /// `X-Forwarded-Proto: https`. An untrusted peer's forwarding headers are ignored.
 pub(super) fn https(req: &axum::http::request::Parts, trusted_proxy: bool) -> bool {
@@ -324,16 +339,72 @@ mod tests {
         cfg
     }
 
+    fn sent(cookies: &[&Opened], token: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for opened in cookies {
+            headers.append(header::COOKIE, format!("{COOKIE}={}", opened.id).parse().unwrap());
+        }
+        if let Some(token) = token {
+            headers.insert(DASHBOARD, token.parse().unwrap());
+        }
+        headers
+    }
+
+    /// Whether the dashboard that holds `opened` is signed in.
+    fn live(sessions: &Sessions, cfg: &Config, opened: &Opened, now: Instant) -> bool {
+        let headers = sent(&[opened], Some(&opened.token));
+        sessions.live(cfg, &headers, now).is_some()
+    }
+
+    #[test]
+    fn a_cookie_counts_only_beside_the_secret_of_its_own_session() {
+        let (sessions, cfg, now) = (Sessions::new(&cfg("hash")), cfg("hash"), Instant::now());
+        let [one, two] = [(), ()].map(|()| sessions.issue(&cfg, SHORT, "/".into(), now).unwrap());
+        for token in [
+            None,
+            Some(""),
+            Some("1"),
+            Some(two.token.as_str()),
+            Some(one.id.as_str()),
+        ] {
+            assert!(sessions.live(&cfg, &sent(&[&one], token), now).is_none());
+        }
+        // The secret alone is no session either, and none of this ended one.
+        assert!(sessions.live(&cfg, &sent(&[], Some(&one.token)), now).is_none());
+        for opened in [&one, &two] {
+            // Of two cookies the one whose secret is sent counts, wherever it stands.
+            let found = sessions.live(&cfg, &sent(&[&one, &two], Some(&opened.token)), now);
+            assert!(found == Some(digest(opened.id.as_bytes())));
+        }
+    }
+
+    #[test]
+    fn the_server_keeps_hashes_of_two_different_secrets() {
+        let sessions = Sessions::new(&cfg("hash"));
+        let opened = sessions.issue(&cfg("hash"), SHORT, "/".into(), Instant::now()).unwrap();
+        for secret in [&opened.id, &opened.token] {
+            assert_eq!(URL_SAFE_NO_PAD.decode(secret).unwrap().len(), 32);
+        }
+        assert!(opened.id != opened.token);
+        let inner = sessions.inner();
+        let record = &inner.records[&digest(opened.id.as_bytes())];
+        assert!(record.token == digest(opened.token.as_bytes()));
+    }
+
     #[test]
     fn a_session_ends_at_its_absolute_expiry() {
         let sessions = Sessions::new(&cfg("hash"));
         let now = Instant::now();
-        let id = sessions.issue(&cfg("hash"), SHORT, "/".into(), now).unwrap();
-        assert!(URL_SAFE_NO_PAD.decode(&id).unwrap().len() * 8 >= 128);
-        assert!(sessions.valid(&cfg("hash"), &[&id], now + SHORT - Duration::from_secs(1)));
-        assert!(!sessions.valid(&cfg("hash"), &[&id], now + SHORT));
+        let opened = sessions.issue(&cfg("hash"), SHORT, "/".into(), now).unwrap();
+        assert!(live(
+            &sessions,
+            &cfg("hash"),
+            &opened,
+            now + SHORT - Duration::from_secs(1)
+        ));
+        assert!(!live(&sessions, &cfg("hash"), &opened, now + SHORT));
         // Dropped once seen expired: an earlier instant does not revive it.
-        assert!(!sessions.valid(&cfg("hash"), &[&id], now));
+        assert!(!live(&sessions, &cfg("hash"), &opened, now));
     }
 
     #[test]
@@ -344,26 +415,26 @@ mod tests {
         let long = sessions.issue(&cfg("hash"), LONG, "/".into(), now).unwrap();
         sessions.purge(now + SHORT);
         assert_eq!(sessions.inner().records.len(), 1);
-        assert!(!sessions.valid(&cfg("hash"), &[&short], now));
-        assert!(sessions.valid(&cfg("hash"), &[&long], now));
+        assert!(!live(&sessions, &cfg("hash"), &short, now));
+        assert!(live(&sessions, &cfg("hash"), &long, now));
     }
 
     #[test]
     fn a_published_secret_change_ends_sessions_for_good() {
         let sessions = Sessions::new(&cfg("a"));
         let now = Instant::now();
-        let id = sessions.issue(&cfg("a"), SHORT, "/".into(), now).unwrap();
+        let opened = sessions.issue(&cfg("a"), SHORT, "/".into(), now).unwrap();
         assert!(
-            !sessions.valid(&cfg("b"), &[&id], now),
+            !live(&sessions, &cfg("b"), &opened, now),
             "a request that read another secret"
         );
         // Another field changed: the secret did not, the session stays.
         sessions.config_published(&cfg("a"));
-        assert!(sessions.valid(&cfg("a"), &[&id], now));
+        assert!(live(&sessions, &cfg("a"), &opened, now));
         // Rotated, then restored without the session being used in between.
         sessions.config_published(&cfg("b"));
         sessions.config_published(&cfg("a"));
-        assert!(!sessions.valid(&cfg("a"), &[&id], now));
+        assert!(!live(&sessions, &cfg("a"), &opened, now));
     }
 
     #[test]
@@ -376,8 +447,10 @@ mod tests {
         }];
         for end in ends {
             let began = sessions.generation();
-            let id = sessions.issue_since(began, SHORT, "/".into(), now).unwrap();
-            let held = sessions.live(&cfg("a"), &["unknown", &id], now).unwrap();
+            let opened = sessions.issue_since(began, SHORT, "/".into(), now).unwrap();
+            let mut headers = sent(&[&opened], Some(&opened.token));
+            headers.append(header::COOKIE, format!("{COOKIE}=unknown").parse().unwrap());
+            let held = sessions.live(&cfg("a"), &headers, now).unwrap();
             assert!(sessions.holds(&held));
             end();
             assert!(!sessions.holds(&held));
@@ -391,7 +464,8 @@ mod tests {
         let sessions = Sessions::new(&cfg("a"));
         sessions.config_published(&cfg("b"));
         // The key was checked against `a`, read before `b` was published.
-        assert_eq!(sessions.issue(&cfg("a"), SHORT, "/".into(), Instant::now()), None);
+        let opened = sessions.issue(&cfg("a"), SHORT, "/".into(), Instant::now());
+        assert!(opened.is_none());
         assert!(sessions.inner().records.is_empty());
     }
 
@@ -442,25 +516,6 @@ mod tests {
         let proxied = [("x-forwarded-host", "public.example:443")];
         assert!(!origin("https://public.example", &proxied, true));
         assert!(origin("http://public.example", &proxied, true));
-    }
-
-    #[test]
-    fn cookie_requests_need_the_dashboard_header() {
-        let uri: Uri = "/admin/v0/session".parse().unwrap();
-        let refused = |pairs: &[(&'static str, &str)]| {
-            let mut h = HeaderMap::new();
-            for (k, v) in pairs {
-                h.append(*k, v.parse().unwrap());
-            }
-            refusal(&h, &uri, false)
-        };
-        // An image's GET over plain HTTP: no fetch metadata, no Origin.
-        assert_eq!(refused(&[("host", "127.0.0.1:8317")]), Some(NOT_DASHBOARD));
-        assert_eq!(refused(&[("x-ck-dashboard", "1")]), None);
-        assert_eq!(
-            refused(&[("x-ck-dashboard", "1"), ("sec-fetch-site", "same-site")]),
-            Some(CROSS_SITE)
-        );
     }
 
     #[test]

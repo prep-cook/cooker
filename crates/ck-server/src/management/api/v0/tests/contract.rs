@@ -415,6 +415,7 @@ fn fix(value: &mut Value) {
                 // Of a passkey ceremony; the user is the one member with a `displayName`.
                 ("ceremony_id", "random"),
                 ("challenge", "random"),
+                ("dashboard_token", "random"),
                 (if map.contains_key("displayName") { "id" } else { "" }, "random"),
             ] {
                 if let Some(value) = map.get_mut(field) {

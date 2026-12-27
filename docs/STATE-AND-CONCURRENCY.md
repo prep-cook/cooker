@@ -71,7 +71,7 @@ A crash loses what was counted since the last save. A normal stop saves it.
 
 Modules: `ck-server/src/management/api/session.rs`, `passkeys.rs`, `passkeys/ceremonies.rs`, `v0/passkeys.rs`; storage in `config_store/passkeys.rs`.
 
-- Sessions and passkey requests in progress are in memory, each behind its own mutex. A restart signs every dashboard out.
+- Sessions and passkey requests in progress are in memory, each behind its own mutex. Of a session's two secrets, the cookie and the `dashboard_token`, only the hashes are kept. A restart signs every dashboard out.
 - A changed or removed management key, or a deleted passkey, ends every session. A sign-in that began before gets none.
 - A passkey request is removed before its answer is checked, so it is used once. Their number and rate are bounded.
 - Passkeys themselves are database rows outside configuration revisions, exports and imports.

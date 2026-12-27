@@ -97,6 +97,8 @@ struct Browser<'a> {
     server: &'a Served,
     address: IpAddr,
     cookies: BTreeMap<String, String>,
+    /// What the page has in `localStorage`: the secret of its last sign-in, before one any value.
+    token: String,
     /// The management key, while the owner has typed it.
     key: Option<&'static str>,
 }
@@ -107,6 +109,7 @@ impl<'a> Browser<'a> {
             server,
             address: IpAddr::from([192, 0, 2, 1]),
             cookies: BTreeMap::new(),
+            token: "1".into(),
             key: None,
         }
     }
@@ -115,7 +118,7 @@ impl<'a> Browser<'a> {
     async fn signed_in(server: &'a Served) -> Self {
         let mut browser = Self::new(server);
         browser.key = Some(KEY);
-        assert_eq!(browser.post(SESSION, json!({})).await.status, 204);
+        assert_eq!(browser.post(SESSION, json!({})).await.status, 200);
         browser
     }
 
@@ -125,7 +128,7 @@ impl<'a> Browser<'a> {
             .uri(path)
             .header("host", "router.example")
             .header("origin", ORIGIN)
-            .header("x-ck-dashboard", "1")
+            .header("x-ck-dashboard", &self.token)
             .extension(crate::net::tls::Tls)
             .extension(ConnectInfo(SocketAddr::from((self.address, 1))));
         if let Some(key) = self.key {
@@ -159,11 +162,11 @@ impl<'a> Browser<'a> {
             assert_eq!(headers[header::CACHE_CONTROL], "no-store");
         }
         let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
-        Reply {
-            status,
-            headers,
-            body: serde_json::from_slice(&body).unwrap_or_default(),
+        let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+        if let Some(token) = body["dashboard_token"].as_str() {
+            self.token = token.to_owned();
         }
+        Reply { status, headers, body }
     }
 
     async fn post(&mut self, path: &str, body: Value) -> Reply {
@@ -241,19 +244,25 @@ async fn an_added_passkey_signs_in_without_the_key() {
     let credential = device.get(&begun.body["public_key"], ORIGIN);
     let answer = json!({"ceremony_id": begun.body["ceremony_id"], "credential": credential});
     let opened = browser.post(SIGN_IN_FINISH, answer).await;
-    assert_eq!(opened.status, 204, "{}", opened.body);
+    assert_eq!(opened.status, 200, "{}", opened.body["errors"]);
     let mut cookies = opened.headers.get_all(header::SET_COOKIE).iter();
     let cookie = cookies.next().unwrap().to_str().unwrap();
     let attributes = "; Path=/router/admin/v0; Max-Age=2592000; HttpOnly; SameSite=Strict; Secure";
     assert!(cookie.starts_with("cooker_session=") && cookie.ends_with(attributes));
     assert_eq!(browser.cookies.len(), 1, "the cookie of the attempt is cleared");
     assert_eq!(browser.session().await, 204);
+    // The cookie is of no use without the secret that came in the body, or with another's.
+    let token = std::mem::replace(&mut browser.token, owner.token.clone());
+    assert_eq!(browser.session().await, 401);
+    assert_eq!(browser.get(PASSKEYS).await.refusal(), (401, "unauthorized"));
+    browser.token = token;
+    assert_eq!(browser.session().await, 204);
 
     // The session it held ends with the next sign-in, and the row's revision stays.
-    let first = browser.cookies.clone();
-    assert_eq!(browser.sign_in(&mut device).await.status, 204);
+    let first = (browser.cookies.clone(), browser.token.clone());
+    assert_eq!(browser.sign_in(&mut device).await.status, 200);
     assert_eq!(browser.session().await, 204);
-    browser.cookies = first;
+    (browser.cookies, browser.token) = first;
     assert_eq!(browser.session().await, 401);
     let listed = owner.get(PASSKEYS).await;
     assert_eq!(listed.body["passkeys"], json!([added.body]));
@@ -271,7 +280,7 @@ async fn two_passkeys_begun_together_have_one_user() {
     let held = server.state.config.passkeys();
     assert_eq!(held.len(), 2);
     assert!(held.iter().all(|held| held.user_handle == one.user));
-    assert_eq!(owner.sign_in(&mut two).await.status, 204);
+    assert_eq!(owner.sign_in(&mut two).await.status, 200);
 }
 
 #[tokio::test]
@@ -287,9 +296,9 @@ async fn two_tabs_of_a_browser_both_sign_in() {
     let first = browser.asserted(&mut device).await;
     assert_ne!(browser.cookies["cooker_passkey"], "planted");
     let second = browser.asserted(&mut device).await;
-    assert_eq!(browser.post(SIGN_IN_FINISH, first.clone()).await.status, 204);
+    assert_eq!(browser.post(SIGN_IN_FINISH, first.clone()).await.status, 200);
     assert_eq!(browser.post(SIGN_IN_FINISH, first).await.refusal(), REFUSED);
-    assert_eq!(browser.post(SIGN_IN_FINISH, second).await.status, 204);
+    assert_eq!(browser.post(SIGN_IN_FINISH, second).await.status, 200);
     assert!(
         !browser.cookies.contains_key("cooker_passkey"),
         "nothing waits any more"
@@ -324,7 +333,7 @@ async fn the_options_ask_for_a_verified_user_and_a_passkey_that_names_them() {
     device.verifies = false;
     assert_eq!(owner.sign_in(&mut device).await.refusal(), REFUSED);
     device.verifies = true;
-    assert_eq!(owner.sign_in(&mut device).await.status, 204);
+    assert_eq!(owner.sign_in(&mut device).await.status, 200);
 }
 
 #[tokio::test]
@@ -335,7 +344,7 @@ async fn a_deletion_ends_every_session_and_the_passkey() {
     let id = owner.enrol(&mut lost).await.body["id"].as_str().unwrap().to_owned();
     assert_eq!(owner.enrol(&mut kept).await.status, 201);
     let mut thief = Browser::new(&server);
-    assert_eq!(thief.sign_in(&mut lost).await.status, 204);
+    assert_eq!(thief.sign_in(&mut lost).await.status, 200);
 
     for (id, revision, want) in [
         (id.as_str(), "\"2\"", (412, "precondition_failed")),
@@ -350,7 +359,7 @@ async fn a_deletion_ends_every_session_and_the_passkey() {
     assert_eq!(owner.delete(&id, "\"1\"").await.status, 204);
     assert_eq!((owner.session().await, thief.session().await), (401, 401));
     assert_eq!(thief.sign_in(&mut lost).await.refusal(), REFUSED);
-    assert_eq!(owner.sign_in(&mut kept).await.status, 204);
+    assert_eq!(owner.sign_in(&mut kept).await.status, 200);
 }
 
 #[tokio::test]

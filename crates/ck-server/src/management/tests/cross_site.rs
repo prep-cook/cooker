@@ -8,6 +8,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::StatusCode;
+use axum::response::Response;
 use ck_provider::claude::ClaudeExecutor;
 use ck_provider::executors::Executors;
 use tower::ServiceExt as _;
@@ -69,20 +70,37 @@ impl Server {
         headers: Headers<'_>,
         body: &'static str,
     ) -> (StatusCode, String) {
+        let response = self.answer(peer, method, path, headers, body).await;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    async fn answer(
+        &self,
+        peer: SocketAddr,
+        method: &str,
+        path: &str,
+        headers: Headers<'_>,
+        body: &'static str,
+    ) -> Response {
         let mut request = Request::builder().method(method).uri(path).extension(ConnectInfo(peer));
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
         let request = request.body(Body::from(body)).unwrap();
-        let response = self.app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let cookie = response.headers().get("set-cookie").cloned();
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+
+    /// The cookie of a new session and the secret that goes with it.
+    async fn sign_in(&self, key: Headers<'_>) -> (String, String) {
+        let response = self.answer(self.peer(false), "POST", SESSION, key, "").await;
+        assert_eq!(response.status(), 200);
+        let cookie = response.headers()["set-cookie"].to_str().unwrap();
+        let cookie = cookie.split(';').next().unwrap().to_owned();
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let text = match cookie {
-            Some(cookie) => cookie.to_str().unwrap().split(';').next().unwrap().to_owned(),
-            None => String::from_utf8_lossy(&body).into_owned(),
-        };
-        (status, text)
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        (cookie, body["dashboard_token"].as_str().unwrap().to_owned())
     }
 
     /// An address of its own for each request, so that no failure count carries over.
@@ -287,9 +305,8 @@ async fn only_listed_sites_and_names_reach_a_key_or_session_check() {
     let server = Server::new();
     let bearer = format!("Bearer {KEY}");
     let key: Headers = &[("authorization", &bearer)];
-    let (status, cookie) = server.send(server.peer(false), "POST", SESSION, key).await;
-    assert_eq!(status, 204, "{cookie}");
-    let session: Headers = &[("cookie", &cookie), ("x-ck-dashboard", "1")];
+    let (cookie, token) = server.sign_in(key).await;
+    let session: Headers = &[("cookie", &cookie), ("x-ck-dashboard", &token)];
     let stale: Headers = &[("cookie", "cooker_session=stale"), ("x-ck-dashboard", "1")];
     for case in SITES.iter().chain(HOSTS) {
         let name = case.name;
@@ -309,11 +326,13 @@ async fn only_listed_sites_and_names_reach_a_key_or_session_check() {
         // the later cases show that it survived.
         let same = case.want[1] == 200;
         let leaving = if same { stale } else { session };
-        for (method, credential) in [("POST", key), ("GET", session), ("DELETE", leaving)] {
-            let (status, body) = server
-                .send(server.peer(case.proxy), method, SESSION, &sent(credential))
+        for (method, credential, accepted) in [("POST", key, 200), ("GET", session, 204), ("DELETE", leaving, 204)] {
+            let headers = sent(credential);
+            let response = server
+                .answer(server.peer(case.proxy), method, SESSION, &headers, "")
                 .await;
-            assert_eq!(status, if same { 204 } else { 403 }, "{name}, {method} session: {body}");
+            let want = if same { accepted } else { 403 };
+            assert_eq!(response.status(), want, "{name}, {method} session");
         }
     }
     // Sign-out refuses a name as the guard does, and ends nothing.

@@ -116,7 +116,7 @@ fn settled_attempt(service: &Service) -> String {
     lines[0].clone()
 }
 
-/// The usage queue refuses strangers, unmarked cookies and foreign origins; a signed-in
+/// The usage queue refuses strangers, a cookie without its secret and foreign origins; a signed-in
 /// dashboard reads it.
 fn dashboard_usage_records(service: &Service) -> Vec<serde_json::Value> {
     assert_eq!(usage_queue(service, &[]).status, 401);
@@ -129,19 +129,20 @@ fn dashboard_usage_records(service: &Service) -> Vec<serde_json::Value> {
         &[("Origin", &origin)],
         "{}",
     );
-    assert_eq!(signed.status, 204);
+    assert_eq!(signed.status, 200);
+    let token = signed.json()["dashboard_token"].as_str().unwrap().to_owned();
     let set_cookie = header(&signed.head, "Set-Cookie").unwrap();
     let cookie = set_cookie.split(';').next().unwrap();
     assert_eq!(
         usage_queue(service, &[("Cookie", cookie), ("Origin", &origin)]).status,
-        403
+        401
     );
     assert_eq!(
         usage_queue(
             service,
             &[
                 ("Cookie", cookie),
-                ("X-Ck-Dashboard", "true"),
+                ("X-Ck-Dashboard", &token),
                 ("Origin", "http://outside.invalid"),
             ],
         )
@@ -150,7 +151,7 @@ fn dashboard_usage_records(service: &Service) -> Vec<serde_json::Value> {
     );
     records_from(usage_queue(
         service,
-        &[("Cookie", cookie), ("X-Ck-Dashboard", "true"), ("Origin", &origin)],
+        &[("Cookie", cookie), ("X-Ck-Dashboard", &token), ("Origin", &origin)],
     ))
 }
 

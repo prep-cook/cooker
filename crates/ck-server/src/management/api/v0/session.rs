@@ -15,7 +15,7 @@ use ck_config::Config;
 
 use super::super::access::{provided_key, version_headers};
 use super::super::origin::unlisted_host;
-use super::super::session::{self as cookies, cookie_ids};
+use super::super::session::{self as cookies, Opened, cookie_ids};
 use super::super::{Management, admin};
 use super::{Errors, denied};
 
@@ -27,14 +27,6 @@ const SECRET_CHANGED: &str = "management key changed during sign-in; sign in aga
 pub(super) fn answer(mut response: Response) -> Response {
     version_headers(response.headers_mut());
     response
-}
-
-pub(super) fn signed(cookie: HeaderValue) -> Response {
-    let mut response = StatusCode::NO_CONTENT.into_response();
-    let headers = response.headers_mut();
-    headers.insert(header::SET_COOKIE, cookie);
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    answer(response)
 }
 
 pub(super) struct Caller {
@@ -58,27 +50,61 @@ pub(super) fn end(state: &Management, parts: &Parts) -> Option<String> {
     state.access.sessions.revoke(&cookie_ids(&parts.headers))
 }
 
+/// What a sign-in answers beside the session cookie.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct SignedIn {
+    /// The second secret of the session, 32 random bytes as text. Every request with the session
+    /// cookie carries it as `X-Ck-Dashboard`. No other answer has it: a dashboard that loses it
+    /// signs in again.
+    dashboard_token: String,
+}
+
+/// The answer to a sign-in that opened a session: the cookie, and the secret that goes with it.
+pub(super) fn signed_in(
+    state: &Management,
+    parts: &Parts,
+    from: &Caller,
+    opened: Opened,
+    lifetime: Duration,
+    path: &str,
+) -> Response {
+    let body = SignedIn {
+        dashboard_token: opened.token,
+    };
+    let mut response = admin::send(state, StatusCode::OK, &body, None);
+    let secure = cookies::https(parts, from.trusted_proxy);
+    let cookie = cookies::set_cookie(&opened.id, path, lifetime, secure);
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    answer(response)
+}
+
 /// The answer to a sign-in whose credential was accepted under `cfg`: a new session and its
 /// cookie, in place of the session this browser held. 409 without a cookie when the management
 /// key in force now is not the one in `cfg`.
 fn open(state: &Management, cfg: &Config, parts: &Parts, from: &Caller, lifetime: Duration, path: &str) -> Response {
     end(state, parts);
-    let Some(id) = state
+    let Some(opened) = state
         .access
         .sessions
         .issue(cfg, lifetime, path.to_owned(), Instant::now())
     else {
         return answer(admin::error(state, 409, "key_changed", SECRET_CHANGED));
     };
-    let secure = cookies::https(parts, from.trusted_proxy);
-    signed(cookies::set_cookie(&id, path, lifetime, secure))
+    signed_in(state, parts, from, opened, lifetime, path)
 }
 
-/// Why a request that only the dashboard's own script may send is refused: a host name that is
-/// not listed, another origin, or no dashboard header.
-fn not_the_dashboard(cfg: &Config, parts: &Parts, from: &Caller) -> Option<&'static str> {
+/// Why a request is refused for where it comes from, before any credential: a host name that is
+/// not listed, or another origin.
+pub(super) fn foreign(cfg: &Config, parts: &Parts, from: &Caller) -> Option<&'static str> {
     unlisted_host(cfg, &parts.headers, &parts.uri, from.trusted_proxy)
-        .or_else(|| cookies::refusal(&parts.headers, &parts.uri, from.trusted_proxy))
+        .or_else(|| cookies::cross_site(&parts.headers, &parts.uri, from.trusted_proxy).then_some(cookies::CROSS_SITE))
+}
+
+/// Why a request that needs no session, but that only the dashboard's own script may send, is
+/// refused: as [`foreign`] says, or for want of the dashboard's header.
+pub(super) fn not_the_dashboard(cfg: &Config, parts: &Parts, from: &Caller) -> Option<&'static str> {
+    let marked = parts.headers.contains_key(cookies::DASHBOARD);
+    foreign(cfg, parts, from).or((!marked).then_some(cookies::NOT_DASHBOARD))
 }
 
 /// How long the session of a sign-in lasts, and where the browser sends its cookie.
@@ -103,11 +129,12 @@ impl SignIn {
 
 /// Sign in to the dashboard
 ///
-/// Exchanges the management key, sent as `Authorization: Bearer <key>`, for a session cookie
-/// (`HttpOnly`, `SameSite=Strict`, and `Secure` over HTTPS) that ends after 7 or 30 days. It
-/// replaces the session whose cookie the request carries. A missing or wrong key counts toward
-/// the ban of the address, and a correct one resets the count. A request from another origin is
-/// refused. No precondition applies.
+/// Exchanges the management key, sent as `Authorization: Bearer <key>`, for a session that ends
+/// after 7 or 30 days: a cookie (`HttpOnly`, `SameSite=Strict`, and `Secure` over HTTPS), and in
+/// the body the `dashboard_token` that every request with the cookie carries as `X-Ck-Dashboard`.
+/// It replaces the session whose cookie the request carries. A wrong key counts toward the ban of
+/// the address, and a correct one resets the count; a request without a key answers 401 and is
+/// not counted. A request from another origin is refused. No precondition applies.
 #[utoipa::path(
     post,
     path = "/admin/v0/session",
@@ -119,7 +146,7 @@ impl SignIn {
         description = "The options of the session. An empty body leaves each at its default.",
     ),
     responses(
-        (status = 204, description = "Signed in.", headers(
+        (status = 200, description = "Signed in.", body = SignedIn, headers(
             ("X-Request-Id" = String, description = "Id of this request, also in the access log."),
             ("Set-Cookie" = String, description = "The session cookie, `cooker_session`."),
         )),
@@ -132,11 +159,8 @@ pub(super) async fn create(State(state): State<Arc<Management>>, req: Request) -
     let (parts, body) = req.into_parts();
     let from = caller(&state, &parts);
     let cfg = state.rt.config();
-    if let Some(refused) = unlisted_host(&cfg, &parts.headers, &parts.uri, from.trusted_proxy) {
+    if let Some(refused) = foreign(&cfg, &parts, &from) {
         return answer(denied(&state, StatusCode::FORBIDDEN, refused));
-    }
-    if cookies::cross_site(&parts.headers, &parts.uri, from.trusted_proxy) {
-        return answer(denied(&state, StatusCode::FORBIDDEN, cookies::CROSS_SITE));
     }
     let key = provided_key(&parts.headers);
     if let Err((status, message)) = state
@@ -159,9 +183,10 @@ pub(super) async fn create(State(state): State<Arc<Management>>, req: Request) -
 
 /// Check the dashboard's session
 ///
-/// Answers 204 while the cookie names a live session, and 401 otherwise. The 401 counts no
-/// failure, so loading the dashboard signed out cannot ban the address. A management key is not
-/// looked at.
+/// Answers 204 while the cookie names a live session and `X-Ck-Dashboard` carries its
+/// `dashboard_token`, and 401 otherwise. The 401 counts no failure, so loading the dashboard
+/// signed out cannot ban the address. The answer does not repeat the token. A management key is
+/// not looked at.
 #[utoipa::path(
     get,
     path = "/admin/v0/session",
@@ -178,11 +203,13 @@ pub(super) async fn check(State(state): State<Arc<Management>>, req: Request) ->
     let (parts, _) = req.into_parts();
     let from = caller(&state, &parts);
     let cfg = state.rt.config();
-    if let Some(refused) = not_the_dashboard(&cfg, &parts, &from) {
+    if let Some(refused) = foreign(&cfg, &parts, &from) {
         return answer(denied(&state, StatusCode::FORBIDDEN, refused));
     }
-    let ids = cookie_ids(&parts.headers);
-    match state.access.authenticate_session(&cfg, &from.ip, from.local, &ids) {
+    match state
+        .access
+        .authenticate_session(&cfg, &from.ip, from.local, &parts.headers)
+    {
         Ok(()) => answer(StatusCode::NO_CONTENT.into_response()),
         Err((status, message)) => answer(denied(&state, status, &message)),
     }
@@ -192,7 +219,8 @@ pub(super) async fn check(State(state): State<Arc<Management>>, req: Request) ->
 ///
 /// Ends the session the cookie names and clears the cookie, whether or not the session was
 /// still live. Without a cookie there is nothing to end, and the answer is the same. A request
-/// from another origin, or without the dashboard's header, is refused and ends nothing. No
+/// from another origin, or without `X-Ck-Dashboard`, is refused and ends nothing. The header may
+/// have any value, so a dashboard that lost its `dashboard_token` can still sign out. No
 /// precondition applies.
 #[utoipa::path(
     delete,
@@ -215,5 +243,12 @@ pub(super) async fn revoke(State(state): State<Arc<Management>>, req: Request) -
     }
     let path = end(&state, &parts).unwrap_or_else(|| cookies::API.into());
     let secure = cookies::https(&parts, from.trusted_proxy);
-    signed(cookies::set_cookie("", &path, Duration::ZERO, secure))
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::SET_COOKIE,
+        cookies::set_cookie("", &path, Duration::ZERO, secure),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    answer(response)
 }

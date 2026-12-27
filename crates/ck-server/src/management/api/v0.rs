@@ -38,7 +38,7 @@ mod usage;
 
 /// N of `Ck-API-Version: 0.N`, which is also the document's `info.version`. Every change to
 /// `api/openapi.json` raises it; tools/changelog.py checks that.
-pub const API_VERSION: &str = "0.11";
+pub const API_VERSION: &str = "0.12";
 /// The header that names [`API_VERSION`], in answers and in requests.
 pub const API_VERSION_HEADER: &str = "ck-api-version";
 
@@ -203,12 +203,13 @@ fn operations(
     key.description = Some("The management key, as `Authorization: Bearer <key>`.".into());
     let cookie = ApiKeyValue::with_description(
         super::session::COOKIE,
-        "Cookie of a dashboard session, set by `POST /admin/v0/session`. Read only when no bearer key \
-         is sent, and only on a same-origin request that also carries the dashboard's header.",
+        "Cookie of a dashboard session, set by a sign-in. Read only when no bearer key is sent, and only \
+         on a same-origin request that also carries the secret of that session in `X-Ck-Dashboard`.",
     );
     let header = ApiKeyValue::with_description(
         super::session::DASHBOARD,
-        "Sent with any value by the dashboard's own script, beside the session cookie.",
+        "The `dashboard_token` that the sign-in answered, beside the cookie of that session. An operation \
+         that asks for this header alone takes any value.",
     );
     let shared = ComponentsBuilder::new()
         .schema_from::<ErrorObject>()
