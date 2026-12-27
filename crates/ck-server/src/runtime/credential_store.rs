@@ -96,8 +96,6 @@ pub struct CredentialStore {
     /// Selection and upstream state (old `scheduler`): the store resets, reconciles and
     /// persists through it, and never selects.
     control: Arc<DataControl>,
-    #[cfg(test)]
-    pub(crate) clock: std::sync::OnceLock<Arc<crate::testing::SchedulerClock>>,
     stats: [AtomicU64; 3],
     prepare_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Go 8a01bc02: a credential file is written with `inner` unlocked. Each
@@ -236,8 +234,6 @@ impl CredentialStore {
             inner: RwLock::new(inner),
             rules: RwLock::new(Arc::new(rules)),
             control,
-            #[cfg(test)]
-            clock: Default::default(),
             stats: Default::default(),
             prepare_locks: Mutex::default(),
             write_locks: Mutex::default(),
@@ -262,18 +258,10 @@ impl CredentialStore {
     }
 
     fn now(&self) -> Instant {
-        #[cfg(test)]
-        if let Some(clock) = self.clock.get() {
-            return clock.now();
-        }
         Instant::now()
     }
 
     fn wall(&self) -> std::time::SystemTime {
-        #[cfg(test)]
-        if let Some(clock) = self.clock.get() {
-            return clock.wall();
-        }
         std::time::SystemTime::now()
     }
 
