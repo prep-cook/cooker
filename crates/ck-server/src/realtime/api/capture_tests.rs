@@ -1,7 +1,4 @@
-//! Request-log capture of the live call and hangup (Go live.go:309 and
-//! capabilities.go:155): the request log a real request-logging stack writes, with the
-//! fields Go's call sites pass (provider `codex`, `Auth.AccountInfo`,
-//! `headersForLogging`, `callResponseHeaders`).
+//! Live calls and hangups expose only structural diagnostics.
 
 use std::path::Path;
 use std::time::Duration;
@@ -19,8 +16,6 @@ async fn serve(app: axum::Router) -> String {
     format!("http://{addr}")
 }
 
-/// The upstream: calls answer 201 with a call ID and response headers request logs keep
-/// or drop; hangups answer 200 with a JSON body.
 async fn upstream() -> String {
     serve(axum::Router::new().fallback(|request: Request| async move {
         if request.uri().path().ends_with("/hangup") {
@@ -41,13 +36,6 @@ async fn upstream() -> String {
         response
     }))
     .await
-}
-
-/// A server with request logging on, writing into `dir`.
-async fn start(_dir: &Path, upstream_url: &str) -> String {
-    // OBS-1 will attach its logger with `_dir` as the private output directory.
-    let rt = capture_runtime(upstream_url).await;
-    serve(crate::router(rt)).await
 }
 
 fn mock_executor(upstream_url: &str) -> ck_provider::codex::CodexExecutor {
@@ -82,143 +70,8 @@ async fn capture_runtime(upstream_url: &str) -> Arc<Runtime> {
     .await
 }
 
-/// The log whose text contains `marker`, once completely written (it ends with the
-/// downstream response and stops changing).
-async fn log_with(dir: &Path, marker: &str) -> String {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    loop {
-        for entry in std::fs::read_dir(dir).unwrap().flatten() {
-            if entry.path().extension().is_some_and(|e| e == "log")
-                && let Ok(text) = std::fs::read_to_string(entry.path())
-                && text.contains(marker)
-                && text.contains("=== RESPONSE ===")
-            {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                if std::fs::read_to_string(entry.path()).is_ok_and(|again| again == text) {
-                    return text;
-                }
-            }
-        }
-        assert!(tokio::time::Instant::now() < deadline, "no request log with {marker:?}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
-/// The text of one `=== name ===` section, up to the next section.
-fn section<'a>(log: &'a str, name: &str) -> &'a str {
-    let start = log
-        .find(&format!("=== {name} ==="))
-        .unwrap_or_else(|| panic!("no {name} in {log}"));
-    let rest = &log[start..];
-    let end = rest[4..].find("\n=== ").map_or(rest.len(), |i| i + 4);
-    &rest[..end]
-}
-
 #[tokio::test]
-#[ignore = "OBS-1: request capture and SDP-redacting spool are not installed"]
-async fn call_and_hangup_are_captured_like_go() {
-    let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path();
-    let upstream_url = upstream().await;
-    let proxy = start(dir, &upstream_url).await;
-    let body = r#"{"sdp":"v=0","session":{"model":"gpt-live-1-codex"}}"#;
-    let response = wreq::Client::new()
-        .post(format!("{proxy}/v1/live"))
-        .header("content-type", "application/json")
-        .header("x-oai-attestation", "attestation-secret")
-        .header("openai-alpha", "quicksilver=v2")
-        .body(body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status().as_u16(), 201);
-
-    let log = log_with(dir, "URL: /v1/live\n").await;
-    let request = section(&log, "API REQUEST 1");
-    assert!(request.contains("Upstream URL: <redacted url>\n"), "{request}");
-    assert!(request.contains("HTTP Method: POST\n"), "{request}");
-    // AccountInfo: OAuth; the e-mail label prints as the placeholder.
-    assert!(
-        request.contains("Auth: provider=codex, auth_id=codex-voice.json, <redacted url>\n"),
-        "{request}"
-    );
-    // headersForLogging keeps the header and hides its value; the bearer is masked.
-    assert!(request.contains("X-Oai-Attestation: [REDACTED]\n"), "{request}");
-    // The downstream HEADERS section logs the client's own headers, as in Go.
-    assert!(
-        !request.contains("attestation-secret") && !request.contains("oauth-token"),
-        "{request}"
-    );
-    assert!(request.contains("Chatgpt-Account-Id: acct-1\n"), "{request}");
-    assert!(request.contains("Openai-Alpha: quicksilver=v2\n"), "{request}");
-    assert!(request.contains("Content-Type: application/json\n"), "{request}");
-    // The body sent upstream: the model rewritten for Codex.
-    let sent = &request[request.find("\nBody:\n").unwrap() + 7..];
-    assert!(sent.starts_with(r#"{"sdp":"v=0","session":{"model":"#), "{sent}");
-    let answer = section(&log, "API RESPONSE 1");
-    assert!(answer.contains("Status: 201\n"), "{answer}");
-    for line in [
-        "Content-Type: application/sdp\n",
-        "Location: /v1/live/call-123\n",
-        "X-Request-Id: req-1\n",
-        // Go's `Header.Add` canonicalizes the name.
-        "Openai-Request-Id: oa-1\n",
-        "Openai-Request-Id: oa-2\n",
-    ] {
-        assert!(answer.contains(line), "{line:?} in {answer}");
-    }
-    assert!(
-        !answer.contains("X-Other") && !answer.contains("not-logged"),
-        "{answer}"
-    );
-    assert!(answer.contains("Body:\nv=0\r\no=upstream-answer"), "{answer}");
-
-    let hangup = wreq::Client::new()
-        .post(format!("{proxy}/v1/realtime/calls/call-123/hangup"))
-        .header("content-type", " application/json ")
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(hangup.status().as_u16(), 200);
-    let log = log_with(dir, "/hangup").await;
-    let request = section(&log, "API REQUEST 1");
-    assert!(request.contains("Upstream URL: <redacted url>\n"), "{request}");
-    assert!(request.contains("HTTP Method: POST\n"), "{request}");
-    assert!(
-        request.contains("Auth: provider=codex, auth_id=codex-voice.json"),
-        "{request}"
-    );
-    assert!(request.contains("Content-Type: application/json\n"), "{request}");
-    assert!(request.contains("\nBody:\n{}"), "{request}");
-    let answer = section(&log, "API RESPONSE 1");
-    assert!(answer.contains("Status: 200\n"), "{answer}");
-    assert!(answer.contains("Body:\n{\"ok\":true}"), "{answer}");
-}
-
-/// `RecordAPIResponseError` when the upstream cannot be reached.
-#[tokio::test]
-#[ignore = "OBS-1: request capture and SDP-redacting spool are not installed"]
-async fn transport_errors_are_captured() {
-    let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path();
-    let proxy = start(dir, "http://127.0.0.1:9").await;
-    let response = wreq::Client::new()
-        .post(format!("{proxy}/v1/live"))
-        .header("content-type", "application/json")
-        .body(r#"{"sdp":"v=0"}"#)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status().as_u16(), 502);
-    let log = log_with(dir, "URL: /v1/live\n").await;
-    let answer = section(&log, "API RESPONSE 1");
-    assert!(answer.contains("\nError: "), "{answer}");
-    assert!(!answer.contains("Status:"), "{answer}");
-}
-
-#[tokio::test]
-async fn configured_capture_stays_inert_until_obs_1() {
+async fn sdp_and_header_values_stay_out_of_diagnostics() {
     const OFFER: &str = "v=0\r\na=ice-pwd:private-fixture-offer\r\n";
     const ANSWER: &str = "v=0\r\na=ice-pwd:private-fixture-answer\r\n";
     const HEADER: &str = "private-fixture-request-header";
@@ -298,7 +151,6 @@ mod mounted_catalog;
 mod mounted;
 mod provider_rejection;
 mod realtime_calls_success;
-mod sdp_redaction;
 
 const CALL: &str = "/v1/live";
 const HANGUP: &str = "/v1/realtime/calls/call-123/hangup";

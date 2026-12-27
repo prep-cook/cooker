@@ -243,6 +243,15 @@ async fn realtime_responses_are_charged_as_they_finish_and_refused_at_the_limit(
         "the session stays open"
     );
     assert_eq!(socket(&proxy, KEY).await.status().as_u16(), 429);
+    let response = wreq::Client::new()
+        .post(format!("{proxy}/v1/live"))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 429);
+    let value: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    assert_eq!(value["error"]["code"], "insufficient_quota");
     client.send(WireMessage::Close(None)).await.unwrap();
     rt.begin_shutdown();
     rt.tasks.wait().await;

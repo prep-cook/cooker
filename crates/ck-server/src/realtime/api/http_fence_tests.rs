@@ -32,8 +32,9 @@ fn post_suspended(rt: &Arc<Runtime>, live: Arc<Live>, uri: &str, body: Body) -> 
 #[tokio::test]
 async fn realtime_call_keeps_admitted_relay_config_during_body() {
     const NO_RELAY: &str = concat!(
-        r#"{"error":"WebRTC calls are not available on this server; "#,
-        r#"connect over the Realtime WebSocket instead"}"#,
+        r#"{"error":{"message":"WebRTC calls are not available on this server; "#,
+        r#"connect over the Realtime WebSocket instead","type":"not_supported_error","param":null,"#,
+        r#""code":"realtime_capability_not_supported"}}"#,
     );
     let (proxy, live, seen, rt) = start_runtime(None, 201, None, "access: {api-keys: [original]}").await;
     let (body, waiting, resume) = suspended_body();
@@ -61,7 +62,10 @@ async fn realtime_call_keeps_admitted_relay_config_during_body() {
         live.relays.take_test_slot().unwrap()
     };
     let expected = if cfg!(feature = "media-relay") {
-        (502, r#"{"error":"Codex live media relay capacity exhausted"}"#)
+        (
+            502,
+            r#"{"error":{"message":"Codex live media relay capacity exhausted","type":"api_error","param":null,"code":"realtime_request_failed"}}"#,
+        )
     } else {
         (501, NO_RELAY)
     };

@@ -2,20 +2,6 @@
 
 use super::*;
 
-/// Why a call request could not be shaped.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ShapeError {
-    /// HTTP 400 with Go's message.
-    Invalid(String),
-    /// Go assigns into a nil map (a `null` request or session); gin's recovery answers
-    /// 500 with no body.
-    NilMap,
-}
-
-pub(super) fn invalid(message: impl Into<String>) -> ShapeError {
-    ShapeError::Invalid(message.into())
-}
-
 /// `strings.TrimSpace` on a Go string.
 pub(super) fn trim(s: &str) -> &str {
     std::str::from_utf8(trim_space(s.as_bytes())).unwrap_or(s)
@@ -35,7 +21,7 @@ fn is_sdp(media: Option<&str>) -> bool {
 
 /// `prepareCallRequest`: multipart SDP + session becomes `{"sdp","session"}` JSON; any
 /// other body passes through with its model (default `gpt-live-1-codex`).
-pub fn prepare(body: &[u8], content_type: &str) -> Result<Call, ShapeError> {
+pub fn prepare(body: &[u8], content_type: &str) -> Result<Call, String> {
     if let MediaType::Ok(media, params) = parse_media_type(content_type)
         && media == "multipart/form-data"
     {
@@ -59,7 +45,7 @@ pub fn prepare(body: &[u8], content_type: &str) -> Result<Call, ShapeError> {
 }
 
 /// `applyClientSecretCallSession`: the ephemeral key's session replaces the request's.
-pub fn apply_client_secret(call: Call, session: &[u8]) -> Result<Call, ShapeError> {
+pub fn apply_client_secret(call: Call, session: &[u8]) -> Result<Call, String> {
     if session.is_empty() {
         return Ok(call);
     }
@@ -68,12 +54,12 @@ pub fn apply_client_secret(call: Call, session: &[u8]) -> Result<Call, ShapeErro
         encode_call(&call.body, Some(session))
     } else if media.as_deref() == Some("application/json") {
         let mut payload = unmarshal_raw_map(&call.body)
-            .map_err(|e| invalid(format!("failed to decode Realtime call request: {e}")))?
-            .ok_or(ShapeError::NilMap)?;
+            .map_err(|e| format!("failed to decode Realtime call request: {e}"))?
+            .ok_or("Realtime call request must be a JSON object")?;
         payload.insert("session".into(), session.to_vec());
         marshal_raw_map(&payload)
     } else {
-        return Err(invalid("Realtime client secrets require an SDP or JSON call request"));
+        return Err("Realtime client secrets require an SDP or JSON call request".into());
     };
     Ok(Call {
         body,
@@ -91,7 +77,7 @@ pub enum ModelCarrier {
 
 /// `rewriteCallRequestModel`: the upstream model replaces `session.model`, or a
 /// top-level `model` when there is no session. Returns the upstream model.
-pub fn rewrite_model(call: Call) -> Result<(Call, ModelCarrier), ShapeError> {
+pub fn rewrite_model(call: Call) -> Result<(Call, ModelCarrier), String> {
     let upstream = codex_model(&call.model);
     let unchanged = |call: Call| Call {
         model: upstream.clone(),
@@ -101,15 +87,15 @@ pub fn rewrite_model(call: Call) -> Result<(Call, ModelCarrier), ShapeError> {
         return Ok((unchanged(call), ModelCarrier::Unavailable));
     }
     let Some(mut payload) =
-        unmarshal_raw_map(&call.body).map_err(|e| invalid(format!("failed to decode Realtime call request: {e}")))?
+        unmarshal_raw_map(&call.body).map_err(|e| format!("failed to decode Realtime call request: {e}"))?
     else {
         return Ok((unchanged(call), ModelCarrier::Unavailable));
     };
     let encoded_model = gj::quote(&upstream);
     if let Some(raw) = payload.get("session") {
         let mut session = unmarshal_raw_map(raw)
-            .map_err(|e| invalid(format!("failed to decode Realtime session: {e}")))?
-            .ok_or(ShapeError::NilMap)?;
+            .map_err(|e| format!("failed to decode Realtime session: {e}"))?
+            .ok_or("session must be a valid JSON object")?;
         session.insert("model".into(), encoded_model);
         payload.insert("session".into(), marshal_raw_map(&session));
     } else if payload.contains_key("model") {
@@ -152,7 +138,7 @@ pub fn replace_sdp(
     content_type: &str,
     sdp: &str,
     carrier: ModelCarrier,
-) -> Result<(Vec<u8>, String, ModelCarrier), ShapeError> {
+) -> Result<(Vec<u8>, String, ModelCarrier), String> {
     let media = media(content_type);
     if is_sdp(media.as_deref()) {
         return Ok((
@@ -162,11 +148,11 @@ pub fn replace_sdp(
         ));
     }
     if media.as_deref() != Some("application/json") {
-        return Err(invalid("Codex live media relay requires an SDP or JSON call request"));
+        return Err("Codex live media relay requires an SDP or JSON call request".into());
     }
     let mut payload = unmarshal_raw_map(body)
-        .map_err(|e| invalid(format!("failed to decode Codex live call request: {e}")))?
-        .ok_or(ShapeError::NilMap)?;
+        .map_err(|e| format!("failed to decode Codex live call request: {e}"))?
+        .ok_or("Realtime call request must be a JSON object")?;
     payload.insert("sdp".into(), gj::quote(sdp));
     Ok((marshal_raw_map(&payload), "application/json".into(), carrier))
 }
@@ -389,9 +375,9 @@ fn encode_call(sdp: &[u8], session: Option<&[u8]>) -> Vec<u8> {
 }
 
 /// `multipartCallRequest`.
-fn multipart_call(body: &[u8], boundary: &str) -> Result<Call, ShapeError> {
+fn multipart_call(body: &[u8], boundary: &str) -> Result<Call, String> {
     if boundary.is_empty() {
-        return Err(invalid("Codex live multipart boundary is missing"));
+        return Err("Codex live multipart boundary is missing".into());
     }
     let mut reader = form::Reader::new(body, boundary);
     let (mut sdp, mut session, mut model) = (None, None, String::new());
@@ -399,7 +385,7 @@ fn multipart_call(body: &[u8], boundary: &str) -> Result<Call, ShapeError> {
         let part = match reader.next_part() {
             Ok(Some(part)) => part,
             Ok(None) => break,
-            Err(e) => return Err(invalid(format!("failed to parse Codex live multipart body: {e}"))),
+            Err(e) => return Err(format!("failed to parse Codex live multipart body: {e}")),
         };
         // `io.ReadAll(part)`: Go's `NextPart` decodes quoted-printable parts on read.
         let (raw, read_error) = reader.body();
@@ -408,12 +394,12 @@ fn multipart_call(body: &[u8], boundary: &str) -> Result<Call, ShapeError> {
         } else {
             read_error.map_or(Ok(raw), Err)
         }
-        .map_err(|e| invalid(format!("failed to read Codex live multipart field: {e}")))?;
+        .map_err(|e| format!("failed to read Codex live multipart field: {e}"))?;
         match part.name.as_str() {
             "sdp" => sdp = Some(data),
             "session" => {
                 if !gj::std_valid(&data) {
-                    return Err(invalid("Codex live session field must contain valid JSON"));
+                    return Err("Codex live session field must contain valid JSON".into());
                 }
                 model = model_from_json(&data);
                 session = Some(data);
@@ -421,7 +407,7 @@ fn multipart_call(body: &[u8], boundary: &str) -> Result<Call, ShapeError> {
             _ => {}
         }
     }
-    let sdp = sdp.ok_or_else(|| invalid("Codex live multipart body requires an sdp field"))?;
+    let sdp = sdp.ok_or("Codex live multipart body requires an sdp field")?;
     if model.is_empty() {
         model = DEFAULT_MODEL.into();
     }

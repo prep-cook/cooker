@@ -1,11 +1,4 @@
-//! Connection-level proxy dialing, Go's `proxyutil.BuildDialer`: SOCKS5 as
-//! golang.org/x/net/proxy speaks it, and HTTP or HTTPS `CONNECT` (`httpConnectDialer`).
-//! The media relay's TCP tunnels reach the upstream's candidate through it
-//! (tcp_proxy.go).
-//!
-//! The proxy URL is read the way Go's `net/url` reads it (credentials are bytes, and
-//! which URLs fail differs from the WHATWG parser), and the `CONNECT` reply the way
-//! `http.ReadResponse` does.
+//! SOCKS5 and HTTP(S) CONNECT tunnels for the media relay's TCP candidates.
 
 use std::net::SocketAddr;
 
@@ -14,6 +7,8 @@ use btls::x509::verify::X509CheckFlags;
 use futures_util::future::BoxFuture;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+use crate::http::percent_decode_bytes;
 
 /// A byte stream to the dialed target.
 pub(super) trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -25,8 +20,7 @@ pub(super) trait Dial: Send + Sync {
     fn dial(&self, target: SocketAddr) -> BoxFuture<'_, Result<Conn, String>>;
 }
 
-/// Go `url.Userinfo`: username, and the password when the URL had a ':'.
-type User = (Vec<u8>, Option<Vec<u8>>);
+type User = (Vec<u8>, Vec<u8>);
 
 enum Kind {
     Socks5,
@@ -37,65 +31,60 @@ enum Kind {
 /// The dialer for one `http`, `https`, `socks5` or `socks5h` proxy.
 pub(super) struct ProxyDialer {
     kind: Kind,
-    /// `u.Hostname()` and the port Go dials (`u.Port()` or the scheme's default).
     host: String,
-    port: String,
+    port: u16,
     user: Option<User>,
 }
 
-/// `proxyutil.BuildDialer`: `None` when the setting means no proxy (empty, `direct`,
-/// `none`), else the dialer or `proxyutil.Parse`'s error.
 pub(super) fn build(raw: &str) -> Result<Option<ProxyDialer>, String> {
-    let raw = raw.trim();
-    if raw.is_empty() || raw.eq_ignore_ascii_case("direct") || raw.eq_ignore_ascii_case("none") {
+    let Some(url) = ck_config::parse_proxy_url(raw)? else {
         return Ok(None);
-    }
-    let url = go_url::parse(raw).map_err(|()| "parse proxy URL failed".to_owned())?;
-    if url.scheme.is_empty() || url.host.is_empty() {
-        return Err("proxy URL missing scheme/host".into());
-    }
-    let (host, port) = go_url::split_host_port(&String::from_utf8_lossy(&url.host));
-    let (kind, default_port) = match url.scheme.as_str() {
-        "socks5" | "socks5h" => (Kind::Socks5, "1080"),
-        "http" => (Kind::Connect(None), "80"),
-        "https" => (
-            Kind::Connect(Some(
-                connector().map_err(|e| format!("HTTPS proxy TLS setup failed: {e}"))?,
-            )),
-            "443",
-        ),
+    };
+    let kind = match url.scheme() {
+        "socks5" | "socks5h" => Kind::Socks5,
+        "http" => Kind::Connect(None),
+        "https" => Kind::Connect(Some(
+            connector().map_err(|e| format!("HTTPS proxy TLS setup failed: {e}"))?,
+        )),
         other => return Err(format!("unsupported proxy scheme: {other}")),
     };
-    Ok(Some(ProxyDialer {
-        kind,
-        host,
-        port: if port.is_empty() { default_port.into() } else { port },
-        user: url.user,
-    }))
+    // The socket and TLS APIs expect an IPv6 literal without URL brackets.
+    let host = match url.host().ok_or("proxy URL missing scheme/host")? {
+        url::Host::Ipv6(ip) => ip.to_string(),
+        host => host.to_string(),
+    };
+    let port = url.port_or_known_default().unwrap_or(1080);
+    let user = (!url.username().is_empty() || url.password().is_some()).then(|| {
+        (
+            percent_decode_bytes(url.username()),
+            percent_decode_bytes(url.password().unwrap_or_default()),
+        )
+    });
+    Ok(Some(ProxyDialer { kind, host, port, user }))
 }
 
 impl ProxyDialer {
     async fn connect(&self, target: SocketAddr) -> Result<Conn, String> {
-        let proxy = join_host_port(&self.host, &self.port);
-        // Go dials the port text; Rust needs it as a number first.
-        let port: Result<u16, String> = self
-            .port
-            .parse()
-            .map_err(|_| format!("dial tcp: address {}: invalid port", self.port));
+        let proxy = (self.host.as_str(), self.port);
         match &self.kind {
             Kind::Socks5 => {
-                let fail = |e: String| format!("socks connect tcp {proxy}->{target}: {e}");
-                let mut conn = tcp(&self.host, port.map_err(fail)?)
-                    .await
-                    .map_err(|e| fail(e.to_string()))?;
+                let fail = |e: String| {
+                    let (host, port) = proxy;
+                    let addr = if host.contains(':') {
+                        format!("[{host}]:{port}")
+                    } else {
+                        format!("{host}:{port}")
+                    };
+                    format!("socks connect tcp {addr}->{target}: {e}")
+                };
+                let mut conn = TcpStream::connect(proxy).await.map_err(|e| fail(e.to_string()))?;
                 socks5(&mut conn, target, self.user.as_ref()).await.map_err(fail)?;
                 Ok(Box::new(conn))
             }
             Kind::Connect(tls) => {
-                let fail = |e: String| format!("dial HTTP proxy failed: {e}");
-                let tcp = tcp(&self.host, port.map_err(fail)?)
+                let tcp = TcpStream::connect(proxy)
                     .await
-                    .map_err(|e| fail(e.to_string()))?;
+                    .map_err(|e| format!("dial HTTP proxy failed: {e}"))?;
                 let conn: Conn = match tls {
                     None => Box::new(tcp),
                     Some(connector) => Box::new(handshake(connector, &self.host, tcp).await?),
@@ -103,7 +92,7 @@ impl ProxyDialer {
                 // Go `proxyAuthorization`: Basic over the raw `user:password` bytes.
                 let auth = self.user.as_ref().map(|(user, password)| {
                     use base64::Engine as _;
-                    let plain = [user.as_slice(), b":", password.as_deref().unwrap_or_default()].concat();
+                    let plain = [user.as_slice(), b":", password.as_slice()].concat();
                     format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(plain))
                 });
                 http_connect(conn, target, auth.as_deref()).await
@@ -123,10 +112,9 @@ impl ProxyDialer {
         self
     }
 
-    /// What the dialer read from the URL: host, port, and the userinfo bytes.
     #[cfg(test)]
-    pub fn parts(&self) -> (&str, &str, Option<&User>) {
-        (&self.host, &self.port, self.user.as_ref())
+    pub fn address(&self) -> (&str, u16) {
+        (&self.host, self.port)
     }
 }
 
@@ -144,238 +132,6 @@ pub(super) fn proxy_scheme(raw: &str) -> String {
     }
 }
 
-/// Go's TCP dial of `host:port`; an empty host is the local system.
-async fn tcp(host: &str, port: u16) -> std::io::Result<TcpStream> {
-    if host.is_empty() {
-        TcpStream::connect((std::net::Ipv4Addr::UNSPECIFIED, port)).await
-    } else {
-        TcpStream::connect((host, port)).await
-    }
-}
-
-/// Go `net.JoinHostPort`.
-fn join_host_port(host: &str, port: &str) -> String {
-    if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
-}
-
-/// The parts of Go 1.26 `net/url.Parse` that decide a proxy URL: which URLs fail, the
-/// scheme, the unescaped host and the userinfo.
-mod go_url {
-    pub(super) struct Url {
-        pub scheme: String,
-        /// `u.Host`: unescaped, port included, IPv6 in brackets.
-        pub host: Vec<u8>,
-        pub user: Option<super::User>,
-    }
-
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Mode {
-        Host,
-        Zone,
-        Other,
-    }
-
-    pub(super) fn parse(raw: &str) -> Result<Url, ()> {
-        let (main, fragment) = raw.split_once('#').unwrap_or((raw, ""));
-        let url = parse_main(main)?;
-        if !fragment.is_empty() {
-            unescape(fragment.as_bytes(), Mode::Other)?;
-        }
-        Ok(url)
-    }
-
-    fn parse_main(raw: &str) -> Result<Url, ()> {
-        if raw.bytes().any(|b| b < b' ' || b == 0x7f) {
-            return Err(());
-        }
-        let mut url = Url {
-            scheme: String::new(),
-            host: Vec::new(),
-            user: None,
-        };
-        if raw == "*" {
-            return Ok(url);
-        }
-        let (scheme, rest) = scheme(raw)?;
-        url.scheme = scheme.to_ascii_lowercase();
-        let rest = match rest.strip_suffix('?') {
-            Some(stripped) if rest.matches('?').count() == 1 => stripped,
-            _ => rest.split('?').next().unwrap_or_default(),
-        };
-        if !rest.starts_with('/') {
-            if !url.scheme.is_empty() {
-                // Opaque: no host.
-                return Ok(url);
-            }
-            if rest.split('/').next().is_some_and(|segment| segment.contains(':')) {
-                return Err(());
-            }
-        }
-        let mut path = rest;
-        if (!url.scheme.is_empty() || !rest.starts_with("///")) && rest.starts_with("//") {
-            let after = &rest[2..];
-            let (authority, tail) = after.find('/').map_or((after, ""), |i| after.split_at(i));
-            path = tail;
-            let (user, host) = authority_parts(&url.scheme, authority)?;
-            url.user = user;
-            url.host = host;
-        }
-        unescape(path.as_bytes(), Mode::Other)?;
-        Ok(url)
-    }
-
-    /// `getScheme`.
-    fn scheme(raw: &str) -> Result<(&str, &str), ()> {
-        for (i, c) in raw.bytes().enumerate() {
-            match c {
-                b'a'..=b'z' | b'A'..=b'Z' => {}
-                b'0'..=b'9' | b'+' | b'-' | b'.' if i > 0 => {}
-                b':' if i == 0 => return Err(()),
-                b':' => return Ok((&raw[..i], &raw[i + 1..])),
-                _ => return Ok(("", raw)),
-            }
-        }
-        Ok(("", raw))
-    }
-
-    /// `parseAuthority`.
-    fn authority_parts(scheme: &str, authority: &str) -> Result<(Option<super::User>, Vec<u8>), ()> {
-        let Some(at) = authority.rfind('@') else {
-            return Ok((None, host(scheme, authority)?));
-        };
-        let host = host(scheme, &authority[at + 1..])?;
-        let userinfo = &authority[..at];
-        let valid = userinfo
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-._:~!$&'()*+,;=%@".contains(c));
-        if !valid {
-            return Err(());
-        }
-        let user = match userinfo.split_once(':') {
-            None => (unescape(userinfo.as_bytes(), Mode::Other)?, None),
-            Some((name, password)) => (
-                unescape(name.as_bytes(), Mode::Other)?,
-                Some(unescape(password.as_bytes(), Mode::Other)?),
-            ),
-        };
-        Ok((Some(user), host))
-    }
-
-    /// `parseHost`.
-    fn host(scheme: &str, host: &str) -> Result<Vec<u8>, ()> {
-        match host.rfind('[') {
-            Some(open) if open > 0 => Err(()),
-            Some(_) => {
-                let close = host.rfind(']').ok_or(())?;
-                let colon_port = &host[close + 1..];
-                if !valid_optional_port(colon_port) {
-                    return Err(());
-                }
-                let port = unescape(colon_port.as_bytes(), Mode::Host)?;
-                let name = &host[1..close];
-                let mut unescaped = match name.find("%25") {
-                    Some(zone) => {
-                        let mut out = unescape(&name.as_bytes()[..zone], Mode::Host)?;
-                        out.extend(unescape(&name.as_bytes()[zone..], Mode::Zone)?);
-                        out
-                    }
-                    None => unescape(name.as_bytes(), Mode::Host)?,
-                };
-                // `netip.ParseAddr`, and only IPv6 belongs in brackets.
-                let text = std::str::from_utf8(&unescaped).map_err(|_| ())?;
-                let (address, zone) = text.split_once('%').map_or((text, None), |(a, z)| (a, Some(z)));
-                if zone == Some("") || address.parse::<std::net::Ipv6Addr>().is_err() {
-                    return Err(());
-                }
-                let mut out = b"[".to_vec();
-                out.append(&mut unescaped);
-                out.push(b']');
-                out.extend(port);
-                Ok(out)
-            }
-            None => {
-                if let Some(first) = host.find(':') {
-                    // Go 1.26 keeps colons in the host strict for http and https.
-                    let last = host.rfind(':').unwrap_or(first);
-                    let i = if scheme == "http" || scheme == "https" {
-                        first
-                    } else {
-                        last
-                    };
-                    if !valid_optional_port(&host[i..]) {
-                        return Err(());
-                    }
-                }
-                unescape(host.as_bytes(), Mode::Host)
-            }
-        }
-    }
-
-    /// `validOptionalPort`: empty, or ':' and digits.
-    pub(super) fn valid_optional_port(port: &str) -> bool {
-        port.is_empty()
-            || port
-                .strip_prefix(':')
-                .is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()))
-    }
-
-    /// Bytes a host may hold unescaped (`shouldEscape(c, encodeHost)` is false).
-    fn host_byte(c: u8) -> bool {
-        c.is_ascii_alphanumeric() || b"-_.~!$&'()*+,;=:[]<>\"".contains(&c)
-    }
-
-    /// `unescape`.
-    fn unescape(s: &[u8], mode: Mode) -> Result<Vec<u8>, ()> {
-        let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-        let mut out = Vec::with_capacity(s.len());
-        let mut i = 0;
-        while i < s.len() {
-            if s[i] == b'%' {
-                let (Some(hi), Some(lo)) = (s.get(i + 1).and_then(|&c| hex(c)), s.get(i + 2).and_then(|&c| hex(c)))
-                else {
-                    return Err(());
-                };
-                let value = hi << 4 | lo;
-                let percent = &s[i..i + 3] == b"%25";
-                if mode == Mode::Host && hi < 8 && !percent {
-                    return Err(());
-                }
-                if mode == Mode::Zone && !percent && value != b' ' && !host_byte(value) {
-                    return Err(());
-                }
-                out.push(value);
-                i += 3;
-            } else {
-                if mode != Mode::Other && s[i] < 0x80 && !host_byte(s[i]) {
-                    return Err(());
-                }
-                out.push(s[i]);
-                i += 1;
-            }
-        }
-        Ok(out)
-    }
-
-    /// `splitHostPort` behind `u.Hostname()` and `u.Port()`.
-    pub(super) fn split_host_port(host: &str) -> (String, String) {
-        let (mut name, mut port) = (host, "");
-        if let Some(colon) = name.rfind(':')
-            && valid_optional_port(&name[colon..])
-        {
-            port = &name[colon + 1..];
-            name = &name[..colon];
-        }
-        if let Some(inner) = name.strip_prefix('[').and_then(|n| n.strip_suffix(']')) {
-            name = inner;
-        }
-        (name.to_owned(), port.to_owned())
-    }
-}
-
 /// x/net `socks.Dialer.connect` with `UsernamePassword.Authenticate`.
 async fn socks5(conn: &mut TcpStream, target: SocketAddr, user: Option<&User>) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
@@ -390,7 +146,6 @@ async fn socks5(conn: &mut TcpStream, target: SocketAddr, user: Option<&User>) -
         return Err("no acceptable authentication methods".into());
     }
     if let Some((name, password)) = user {
-        let password = password.as_deref().unwrap_or_default();
         match reply[1] {
             0 => {}
             2 => {
@@ -494,270 +249,55 @@ async fn handshake(
     Ok(stream)
 }
 
-/// `httpConnectDialer.DialContext` after the proxy connection is up: the request as Go's
-/// `Request.Write` renders it, then `http.ReadResponse`. Bytes the proxy sent after its
-/// headers stay in front of the tunnel (Go's `bufferedConn`).
-async fn http_connect(mut conn: Conn, target: SocketAddr, auth: Option<&str>) -> Result<Conn, String> {
-    let mut request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nUser-Agent: Go-http-client/1.1\r\n");
+/// A successful CONNECT switches to tunnel bytes immediately after the response head.
+async fn http_connect(conn: Conn, target: SocketAddr, auth: Option<&str>) -> Result<Conn, String> {
+    use axum::http::{Request, header};
+    use hyper::client::conn::http1;
+    use hyper_util::rt::TokioIo;
+    use std::task::Poll;
+
+    let authority = target.to_string();
+    let mut request = Request::connect(&authority)
+        .header(header::HOST, &authority)
+        .header(header::USER_AGENT, "Go-http-client/1.1");
     if let Some(auth) = auth {
-        request.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
+        request = request.header(header::PROXY_AUTHORIZATION, auth);
     }
-    request.push_str("\r\n");
-    conn.write_all(request.as_bytes())
+    let request = request
+        .body(http_body_util::Empty::<bytes::Bytes>::new())
+        .map_err(|e| e.to_string())?;
+    let fail = |e: hyper::Error| format!("proxy CONNECT failed: {e}");
+    let (mut sender, mut connection) = http1::Builder::new()
+        .title_case_headers(true)
+        .max_header_size(64 << 10)
+        .handshake(TokioIo::new(conn))
         .await
-        .map_err(|e| format!("write CONNECT request failed: {e}"))?;
-    let mut reader = Lines {
-        conn,
-        buf: Vec::with_capacity(512),
-        pos: 0,
-    };
-    let (code, status) = read_response(&mut reader)
-        .await
-        .map_err(|e| format!("read CONNECT response failed: {e}"))?;
-    if code != 200 {
-        return Err(format!("proxy CONNECT returned status {status}"));
+        .map_err(fail)?;
+    // Stop at the final head. For 204 the HTTP driver expects an idle connection
+    // and can report early tunnel bytes as unexpected after delivering the head.
+    let mut head = std::pin::pin!(sender.send_request(request));
+    let response = std::future::poll_fn(|cx| {
+        let progress = connection.poll_without_shutdown(cx);
+        match head.as_mut().poll(cx) {
+            Poll::Ready(result) => Poll::Ready(result.map_err(fail)),
+            Poll::Pending => progress.map(|result| {
+                result.map_err(fail)?;
+                Err("proxy closed before CONNECT response".to_owned())
+            }),
+        }
+    })
+    .await?;
+    if !response.status().is_success() {
+        return Err(format!("proxy CONNECT returned status {}", response.status()));
     }
-    let Lines { conn, mut buf, pos } = reader;
-    if pos == buf.len() {
+    let parts = connection.into_parts();
+    let conn = parts.io.into_inner();
+    if parts.read_buf.is_empty() {
         return Ok(conn);
     }
-    Ok(Box::new(Prefixed {
-        early: buf.split_off(pos),
-        offset: 0,
-        inner: conn,
-    }))
-}
-
-// ponytail: Go's reader has no limit on a response head; 64 KiB bounds a hostile proxy.
-const MAX_HEAD: usize = 64 << 10;
-
-/// `bufio.Reader.ReadLine` over the proxy connection.
-struct Lines {
-    conn: Conn,
-    buf: Vec<u8>,
-    pos: usize,
-}
-
-impl Lines {
-    /// Reads more; false at EOF.
-    async fn fill(&mut self) -> Result<bool, String> {
-        if self.buf.len() > MAX_HEAD {
-            return Err("message too large".into());
-        }
-        let mut chunk = [0u8; 1024];
-        let n = self.conn.read(&mut chunk).await.map_err(|e| e.to_string())?;
-        self.buf.extend_from_slice(&chunk[..n]);
-        Ok(n > 0)
-    }
-
-    /// A line without its `\n` or `\r\n`; a last unterminated line at EOF; `None` at EOF.
-    async fn line(&mut self) -> Result<Option<Vec<u8>>, String> {
-        loop {
-            if let Some(nl) = self.buf[self.pos..].iter().position(|&b| b == b'\n') {
-                let mut line = self.buf[self.pos..self.pos + nl].to_vec();
-                self.pos += nl + 1;
-                if line.last() == Some(&b'\r') {
-                    line.pop();
-                }
-                return Ok(Some(line));
-            }
-            if !self.fill().await? {
-                if self.pos == self.buf.len() {
-                    return Ok(None);
-                }
-                let line = self.buf[self.pos..].to_vec();
-                self.pos = self.buf.len();
-                return Ok(Some(line));
-            }
-        }
-    }
-
-    async fn peek(&mut self) -> Result<Option<u8>, String> {
-        while self.pos == self.buf.len() {
-            if !self.fill().await? {
-                return Ok(None);
-            }
-        }
-        Ok(Some(self.buf[self.pos]))
-    }
-}
-
-/// Go 1.26 `http.ReadResponse` for a `CONNECT` request: the status code and `resp.Status`.
-async fn read_response(reader: &mut Lines) -> Result<(i64, String), String> {
-    let eof = || "unexpected EOF".to_owned();
-    let line = reader.line().await?.ok_or_else(eof)?;
-    let line = String::from_utf8_lossy(&line).into_owned();
-    let Some((proto, status)) = line.split_once(' ') else {
-        return Err(format!("malformed HTTP response {}", quote(line.as_bytes())));
-    };
-    let status = status.trim_start_matches(' ');
-    let code = status.split(' ').next().unwrap_or_default();
-    let number = code.parse::<i64>().ok().filter(|n| code.len() == 3 && *n >= 0);
-    let Some(number) = number else {
-        return Err(format!("malformed HTTP status code {}", quote(code.as_bytes())));
-    };
-    let Some((major, minor)) = http_version(proto) else {
-        return Err(format!("malformed HTTP version {}", quote(proto.as_bytes())));
-    };
-    let headers = read_headers(reader).await?;
-    transfer_checks(&headers, major, minor)?;
-    Ok((number, status.to_owned()))
-}
-
-/// `ParseHTTPVersion`.
-fn http_version(proto: &str) -> Option<(u8, u8)> {
-    let v = proto.as_bytes();
-    (v.len() == 8 && proto.starts_with("HTTP/") && v[5].is_ascii_digit() && v[6] == b'.' && v[7].is_ascii_digit())
-        .then(|| (v[5] - b'0', v[7] - b'0'))
-}
-
-/// textproto `readMIMEHeader`: canonical keys with their values, in order.
-async fn read_headers(reader: &mut Lines) -> Result<Vec<(String, String)>, String> {
-    let eof = || "unexpected EOF".to_owned();
-    if let Some(b' ' | b'\t') = reader.peek().await? {
-        let line = reader.line().await?.unwrap_or_default();
-        return Err(format!("malformed MIME header initial line: {}", quote(&line)));
-    }
-    let mut headers = Vec::new();
-    loop {
-        let line = reader.line().await?.ok_or_else(eof)?;
-        if line.is_empty() {
-            return Ok(headers);
-        }
-        if !line.contains(&b':') {
-            return Err(format!("malformed MIME header: missing colon: {}", quote(&line)));
-        }
-        let mut kv = trim(&line).to_vec();
-        // Continuation lines (leading space or tab) fold into one, joined by a space.
-        while let Some(b' ' | b'\t') = reader.peek().await? {
-            while let Some(b' ' | b'\t') = reader.peek().await? {
-                reader.pos += 1;
-            }
-            kv.push(b' ');
-            match reader.line().await? {
-                Some(more) => kv.extend_from_slice(trim(&more)),
-                None => break,
-            }
-        }
-        let colon = kv.iter().position(|&b| b == b':').unwrap_or(kv.len());
-        let (key, value) = (&kv[..colon], kv.get(colon + 1..).unwrap_or_default());
-        let malformed = || format!("malformed MIME header line: {}", quote(&kv));
-        let key = canonical_key(key).ok_or_else(malformed)?;
-        // Go's validHeaderValueByte: no control bytes but tab.
-        if value.iter().any(|&c| (c < b' ' && c != b'\t') || c == 0x7f) {
-            return Err(malformed());
-        }
-        let value = value
-            .iter()
-            .position(|&c| c != b' ' && c != b'\t')
-            .map_or(&[][..], |start| &value[start..]);
-        headers.push((key, String::from_utf8_lossy(value).into_owned()));
-    }
-}
-
-/// `readTransfer`'s checks that can fail a `CONNECT` response.
-fn transfer_checks(headers: &[(String, String)], major: u8, minor: u8) -> Result<(), String> {
-    let values = |name: &str| -> Vec<&str> {
-        headers
-            .iter()
-            .filter(|(k, _)| k == name)
-            .map(|(_, v)| v.as_str())
-            .collect()
-    };
-    let list = |items: &[&str]| {
-        format!(
-            "[{}]",
-            items.iter().map(|i| quote(i.as_bytes())).collect::<Vec<_>>().join(" ")
-        )
-    };
-    // HTTP/0.0 counts as 1.1.
-    let (major, minor) = if (major, minor) == (0, 0) {
-        (1, 1)
-    } else {
-        (major, minor)
-    };
-    let mut chunked = false;
-    let encodings = values("Transfer-Encoding");
-    if !encodings.is_empty() && (major, minor) >= (1, 1) {
-        if encodings.len() != 1 {
-            return Err(format!("too many transfer encodings: {}", list(&encodings)));
-        }
-        if !encodings[0].eq_ignore_ascii_case("chunked") {
-            return Err(format!(
-                "unsupported transfer encoding: {}",
-                quote(encodings[0].as_bytes())
-            ));
-        }
-        chunked = true;
-    }
-    let lengths = values("Content-Length");
-    if let Some(first) = lengths.first().map(|l| trim_string(l)) {
-        if lengths[1..].iter().any(|l| trim_string(l) != first) {
-            return Err(format!(
-                "http: message cannot contain multiple Content-Length headers; got {}",
-                list(&lengths)
-            ));
-        }
-        if first.is_empty() {
-            return Err(format!("invalid empty Content-Length {}", quote(b"")));
-        }
-        let valid = first.bytes().all(|b| b.is_ascii_digit()) && first.parse::<u64>().is_ok_and(|n| n < 1 << 63);
-        if !valid {
-            return Err(format!("bad Content-Length {}", quote(first.as_bytes())));
-        }
-    }
-    if chunked {
-        for value in values("Trailer") {
-            for element in value.split(',').map(trim_string).filter(|e| !e.is_empty()) {
-                let key = canonical_key(element.as_bytes()).unwrap_or_else(|| element.to_owned());
-                if matches!(key.as_str(), "Transfer-Encoding" | "Trailer" | "Content-Length") {
-                    return Err(format!("bad trailer key {}", quote(key.as_bytes())));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// textproto `trim`: spaces and tabs at both ends.
-fn trim(s: &[u8]) -> &[u8] {
-    let start = s.iter().position(|&c| c != b' ' && c != b'\t').unwrap_or(s.len());
-    let end = s
-        .iter()
-        .rposition(|&c| c != b' ' && c != b'\t')
-        .map_or(start, |e| e + 1);
-    &s[start..end.max(start)]
-}
-
-/// textproto `TrimString`: ASCII whitespace at both ends.
-fn trim_string(s: &str) -> &str {
-    s.trim_matches([' ', '\t', '\n', '\r'])
-}
-
-/// `canonicalMIMEHeaderKey`: `None` for bytes a field name cannot hold; a key with a
-/// space is accepted as written (go.dev/issue/34540).
-fn canonical_key(key: &[u8]) -> Option<String> {
-    let field = |c: u8| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c);
-    if key.is_empty() || key.iter().any(|&c| !field(c) && c != b' ') {
-        return None;
-    }
-    if key.contains(&b' ') {
-        return Some(String::from_utf8_lossy(key).into_owned());
-    }
-    let mut upper = true;
-    Some(
-        key.iter()
-            .map(|&c| {
-                let c = if upper {
-                    c.to_ascii_uppercase()
-                } else {
-                    c.to_ascii_lowercase()
-                };
-                upper = c == b'-';
-                c as char
-            })
-            .collect(),
-    )
+    let (read, write) = tokio::io::split(conn);
+    let early = std::io::Cursor::new(parts.read_buf);
+    Ok(Box::new(tokio::io::join(early.chain(read), write)))
 }
 
 /// Go `%q` (`strconv.Quote`) for the bytes in an error message.
@@ -776,50 +316,4 @@ pub(super) fn quote(bytes: &[u8]) -> String {
     }
     out.push('"');
     out
-}
-
-/// A connection whose first bytes were already read (Go's `bufferedConn`).
-struct Prefixed {
-    early: Vec<u8>,
-    offset: usize,
-    inner: Conn,
-}
-
-impl AsyncRead for Prefixed {
-    fn poll_read(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        if self.offset < self.early.len() {
-            let n = buf.remaining().min(self.early.len() - self.offset);
-            let start = self.offset;
-            buf.put_slice(&self.early[start..start + n]);
-            self.offset += n;
-            return std::task::Poll::Ready(Ok(()));
-        }
-        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
-    }
-}
-
-impl AsyncWrite for Prefixed {
-    fn poll_write(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-    fn poll_flush(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
-    }
-    fn poll_shutdown(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
 }

@@ -15,8 +15,8 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::{OriginalUri, Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, HeaderValue, header};
+use axum::response::Response;
 use ck_provider::codex_live::{self as live, DialError, LiveSocket, LiveTarget, Sideband};
 use ck_translate::realtime::Events;
 use tokio_util::sync::CancellationToken;
@@ -83,14 +83,12 @@ fn upgrade_required(mut response: Response) -> Response {
     response
 }
 
-/// gorilla `Upgrader.returnError` for a handshake it cannot complete.
 fn bad_handshake() -> Response {
-    let mut response = (StatusCode::BAD_REQUEST, "Bad Request\n").into_response();
-    let h = response.headers_mut();
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=utf-8"),
+    let mut response = live_error(
+        400,
+        "The WebSocket handshake is not valid: check Connection, Upgrade, Sec-WebSocket-Version (13) and Sec-WebSocket-Key.",
     );
+    let h = response.headers_mut();
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
     h.insert(header::SEC_WEBSOCKET_VERSION, HeaderValue::from_static("13"));
     response
@@ -121,7 +119,7 @@ pub(super) async fn live_sideband(
         headers,
         ws,
     };
-    sideband(inbound, false, Sideband::Frameless, path_param(path)).await
+    sideband(inbound, Sideband::Frameless, path_param(path)).await
 }
 
 /// `GET /v1/realtime/calls/{call_id}`.
@@ -140,7 +138,7 @@ pub(super) async fn calls_sideband(
         headers,
         ws,
     };
-    sideband(inbound, true, Sideband::Calls, path_param(path)).await
+    sideband(inbound, Sideband::Calls, path_param(path)).await
 }
 
 /// `GET /v1/realtime` (`HandleRealtimeWebsocket`): a sideband when `call_id` is given,
@@ -167,7 +165,7 @@ pub(super) async fn realtime(
     };
     let call_id = query("call_id");
     if !call_id.is_empty() {
-        return sideband(inbound, true, Sideband::Query, call_id).await;
+        return sideband(inbound, Sideband::Query, call_id).await;
     }
     direct(inbound, query("model")).await
 }
@@ -177,7 +175,7 @@ fn path_param(path: Result<Path<String>, PathRejection>) -> String {
 }
 
 /// `HandleSideband`.
-async fn sideband(inbound: Inbound, realtime: bool, style: Sideband, call_id: String) -> Response {
+async fn sideband(inbound: Inbound, style: Sideband, call_id: String) -> Response {
     let Inbound {
         rt,
         live,
@@ -185,17 +183,16 @@ async fn sideband(inbound: Inbound, realtime: bool, style: Sideband, call_id: St
         headers,
         ws,
     } = inbound;
-    let fail = |status, message: &str| live_error(realtime, status, message);
     if !is_upgrade(&headers) {
-        return upgrade_required(fail(426, "WebSocket upgrade required"));
+        return upgrade_required(live_error(426, "WebSocket upgrade required"));
     }
     if !live::valid_call_id(&call_id) {
-        return fail(400, "Invalid Codex live call ID");
+        return live_error(400, "Invalid Codex live call ID");
     }
     let guard = match live.calls.claim(&call_id) {
         Claim::Acquired(call) => ClaimGuard::new(live.calls.clone(), call),
-        Claim::Busy => return fail(409, "Codex live session already joining"),
-        Claim::Missing => return fail(404, "Codex live session not found"),
+        Claim::Busy => return live_error(409, "Codex live session already joining"),
+        Claim::Missing => return live_error(404, "Codex live session not found"),
     };
     let call = guard.call.clone();
     if let Some(rejection) = sideband_scope(&principal, &call) {
@@ -215,7 +212,7 @@ async fn sideband(inbound: Inbound, realtime: bool, style: Sideband, call_id: St
         Some(&call_id),
     ) {
         Ok(lease) => lease,
-        Err(rejection) => return rejection.render(realtime),
+        Err(rejection) => return rejection.render(),
     };
     let credential = lease.credential().clone();
     let trace = trace(&credential);
@@ -234,10 +231,8 @@ async fn sideband(inbound: Inbound, realtime: bool, style: Sideband, call_id: St
     let upstream = match dial.await {
         Ok(upstream) => upstream,
         Err(error) => {
-            return with_trace(
-                dial_failed(error, |status| fail(status, "Codex live sideband upstream unavailable")),
-                &trace,
-            );
+            let refusal = |status| live_error(status, "Codex live sideband upstream unavailable");
+            return with_trace(dial_failed(error, refusal), &trace);
         }
     };
     let Some(ws) = ws.ok().filter(|_| acceptable_handshake(&headers)) else {
@@ -264,7 +259,6 @@ fn sideband_scope(principal: &Principal, call: &super::calls::Call) -> Option<Re
             return Some(realtime_error(
                 403,
                 "Realtime client secret is not valid for this call",
-                "invalid_request_error",
                 "realtime_client_secret_scope_mismatch",
             ));
         }
@@ -274,7 +268,6 @@ fn sideband_scope(principal: &Principal, call: &super::calls::Call) -> Option<Re
         return Some(realtime_error(
             403,
             "Realtime call belongs to another API principal",
-            "invalid_request_error",
             "realtime_call_scope_mismatch",
         ));
     }
@@ -316,7 +309,6 @@ fn socket_limit(live: &Live, call_id: Option<&str>) -> Response {
     realtime_error(
         429,
         "Too many Realtime sockets are open for this key. Close one and connect again.",
-        "rate_limit_error",
         "realtime_socket_limit",
     )
 }
@@ -334,7 +326,6 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         return upgrade_required(realtime_error(
             426,
             "WebSocket upgrade required",
-            "invalid_request_error",
             "websocket_upgrade_required",
         ));
     }
@@ -351,7 +342,7 @@ async fn direct(inbound: Inbound, model: String) -> Response {
     let selection_headers = principal.selection_headers(&headers);
     let lease = match select_oauth(&rt, &principal, None, &selection_headers, &[], None) {
         Ok(lease) => lease,
-        Err(rejection) => return rejection.render(true),
+        Err(rejection) => return rejection.render(),
     };
     let credential = lease.credential().clone();
     let trace = trace(&credential);
@@ -404,11 +395,10 @@ fn refused_model(principal: &Principal, requested: &str, secret_session: &[u8]) 
         return Some(realtime_error(
             403,
             "Realtime client secret is not valid for the requested model",
-            "invalid_request_error",
             "realtime_client_secret_scope_mismatch",
         ));
     }
-    principal.refuse_model(true, requested)
+    principal.refuse_model(requested)
 }
 
 fn requested_model(model: String) -> String {
@@ -420,37 +410,32 @@ fn requested_model(model: String) -> String {
 }
 
 fn direct_dial_failure(status: u16) -> Response {
-    let (status, message, kind, code) = match status {
-        404 | 501 => (
+    if matches!(status, 404 | 501) {
+        return crate::http::errors::openai(
             501,
             "Direct Realtime WebSocket is not supported by the Codex OAuth upstream",
             "not_supported_error",
-            "realtime_capability_not_supported",
-        ),
-        401 => (
-            401,
-            "Codex Realtime WebSocket upstream unavailable",
-            "authentication_error",
-            "realtime_upstream_unauthorized",
-        ),
-        _ => (
-            status,
-            "Codex Realtime WebSocket upstream unavailable",
-            "api_error",
-            "realtime_websocket_upstream_unavailable",
-        ),
+            None,
+            Some("realtime_capability_not_supported"),
+        );
+    }
+    let code = if status == 401 {
+        "realtime_upstream_unauthorized"
+    } else {
+        "realtime_websocket_upstream_unavailable"
     };
-    realtime_error(status, message, kind, code)
+    realtime_error(status, "Codex Realtime WebSocket upstream unavailable", code)
 }
 
 async fn apply_secret_session(upstream: &mut LiveSocket, secret_session: &[u8]) -> Result<(), Box<Response>> {
     if !secret_session.is_empty() {
         let Ok(session) = live::session_update(secret_session) else {
-            return Err(Box::new(realtime_error(
+            return Err(Box::new(crate::http::errors::openai(
                 500,
                 "Failed to apply Realtime client secret session",
                 "server_error",
-                "realtime_session_failed",
+                None,
+                Some("realtime_session_failed"),
             )));
         };
         let mut update = br#"{"type":"session.update","session":"#.to_vec();
@@ -461,7 +446,6 @@ async fn apply_secret_session(upstream: &mut LiveSocket, secret_session: &[u8]) 
             return Err(Box::new(realtime_error(
                 502,
                 "Failed to apply Realtime client secret session",
-                "api_error",
                 "realtime_upstream_unavailable",
             )));
         }
@@ -515,6 +499,18 @@ fn upgrade(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn bad_upgrade_keeps_the_version_and_returns_a_json_error() {
+        let response = super::bad_handshake();
+        assert_eq!(response.status(), 400);
+        assert_eq!(response.headers()["sec-websocket-version"], "13");
+        let bytes = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"]["type"], "invalid_request_error");
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(message.contains("Sec-WebSocket-Key"), "{message}");
+    }
 
     #[test]
     fn upgrade_detection_and_subprotocols_follow_gorilla() {

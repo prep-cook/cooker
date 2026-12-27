@@ -1,5 +1,3 @@
-use super::*;
-
 pub(super) fn char_token<'a>(raw: &'a str, pos: &mut usize, limit: usize) -> Result<&'a str, String> {
     let start = *pos;
     for (i, c) in raw[start..].char_indices() {
@@ -85,8 +83,18 @@ pub(super) fn relative_addresses(raw: &str, pos: &mut usize) -> Result<(), Strin
     Ok(())
 }
 
-/// `unmarshalCandidateExtensions`; returns the raw `tcptype` value.
-pub(super) fn extensions(raw: &str) -> Result<String, String> {
+pub(super) fn passive_tcp(raw: &str) -> Result<bool, String> {
+    let tcp_type = extensions(raw).map_err(|e| format!("failed to parse extension: {e}"))?;
+    match tcp_type.to_ascii_lowercase().as_str() {
+        "passive" => Ok(true),
+        "" | "active" | "so" => Ok(false),
+        _ => Err(format!(
+            "failed to parse TCP type: invalid or unsupported TCPtype {tcp_type}"
+        )),
+    }
+}
+
+fn extensions(raw: &str) -> Result<String, String> {
     if raw.starts_with(' ') {
         return Err(format!("failed to parse extension: unexpected space {raw}"));
     }
@@ -107,7 +115,7 @@ pub(super) fn extensions(raw: &str) -> Result<String, String> {
 }
 
 /// `readCandidateByteString`.
-pub(super) fn byte_string<'a>(raw: &'a str, pos: &mut usize) -> Result<&'a str, String> {
+fn byte_string<'a>(raw: &'a str, pos: &mut usize) -> Result<&'a str, String> {
     let start = *pos;
     for (i, c) in raw[start..].char_indices() {
         if c == ' ' {
@@ -120,66 +128,4 @@ pub(super) fn byte_string<'a>(raw: &'a str, pos: &mut usize) -> Result<&'a str, 
     }
     *pos = raw.len();
     Ok(&raw[start..])
-}
-
-/// Go 1.26 `netip.ParseAddr`, with its error messages (they reach the client's 502).
-pub(super) fn parse_addr(input: &str) -> Result<IpAddr, String> {
-    let error = |(msg, at): (&str, Option<&str>)| match at {
-        Some(at) => format!(
-            "ParseAddr({}): {msg} (at {})",
-            quote(input.as_bytes()),
-            quote(at.as_bytes())
-        ),
-        None => format!("ParseAddr({}): {msg}", quote(input.as_bytes())),
-    };
-    match input.bytes().find(|b| matches!(b, b'.' | b':' | b'%')) {
-        Some(b'.') => ipv4_fields(input, 0, input.len())
-            .map(|f| IpAddr::V4(f.into()))
-            .map_err(error),
-        Some(b':') => parse_ipv6(input).map(IpAddr::V6).map_err(error),
-        Some(_) => Err(error(("missing IPv6 address", None))),
-        None => Err(error(("unable to parse IP", None))),
-    }
-}
-
-pub(super) type AddrError<'a> = (&'static str, Option<&'a str>);
-
-/// `parseIPv4Fields` over `input[off..end]`.
-pub(super) fn ipv4_fields(input: &str, off: usize, end: usize) -> Result<[u8; 4], AddrError<'_>> {
-    let s = &input[off..end];
-    let bytes = s.as_bytes();
-    let mut fields = [0u8; 4];
-    let (mut value, mut pos, mut digits) = (0u32, 0, 0);
-    for (i, &c) in bytes.iter().enumerate() {
-        match c {
-            b'0'..=b'9' => {
-                if digits == 1 && value == 0 {
-                    return Err(("IPv4 field has octet with leading zero", None));
-                }
-                value = value * 10 + u32::from(c - b'0');
-                digits += 1;
-                if value > 255 {
-                    return Err(("IPv4 field has value >255", None));
-                }
-            }
-            b'.' => {
-                if i == 0 || i == bytes.len() - 1 || bytes[i - 1] == b'.' {
-                    return Err(("IPv4 field must have at least one digit", Some(&s[i..])));
-                }
-                if pos == 3 {
-                    return Err(("IPv4 address too long", None));
-                }
-                fields[pos] = value as u8;
-                pos += 1;
-                value = 0;
-                digits = 0;
-            }
-            _ => return Err(("unexpected character", Some(&s[i..]))),
-        }
-    }
-    if pos < 3 {
-        return Err(("IPv4 address too short", None));
-    }
-    fields[3] = value as u8;
-    Ok(fields)
 }

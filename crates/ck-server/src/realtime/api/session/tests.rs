@@ -214,6 +214,32 @@ async fn realtime_usage_that_cannot_be_stored_is_charged_on_the_live_route() {
     assert_eq!(rt.streams().used_frames(), 0);
 }
 
+#[tokio::test]
+async fn counters_failure_warns_without_changing_the_transport_cause() {
+    let Full {
+        session,
+        held,
+        opened,
+        other,
+        ..
+    } = full(false).await;
+    free(other);
+    session.finish(Terminal::ClientDisconnected).unwrap();
+    let ended = Ended {
+        end: End::ClientClose(None),
+        buffered_projection_failure: None,
+        unpublished_usage: None,
+        counters: Err(Terminal::StorageExhausted),
+    };
+    let log = settle_log(opened, ended, held).await;
+    let line = log.lines().find(|line| line.contains("live_session_end")).unwrap();
+    assert!(line.contains("WARN"), "{line}");
+    assert!(line.contains("counters_failure=Some(StorageExhausted)"), "{line}");
+    assert!(line.contains(r#"cause="client_close""#), "{line}");
+    assert!(line.contains(r#"initiator="client""#), "{line}");
+    assert!(!line.contains("upstream_closed"), "{line}");
+}
+
 async fn settle_log(opened: Opened, ended: Ended, held: sessions::Held) -> String {
     #[derive(Clone, Default)]
     struct Log(Arc<Mutex<Vec<u8>>>);

@@ -256,22 +256,14 @@ async fn relays_sdp_both_ways_and_keeps_the_session_with_the_call() {
 async fn calls_without_the_relay_answer_501() {
     let (proxy, live, seen) = start(None, 201, Some("/v1/live/call-1"), "{}").await;
     let message = "WebRTC calls are not available on this server; connect over the Realtime WebSocket instead";
-    // (route, response body)
-    let rows = [
-        ("/v1/live", format!(r#"{{"error":"{message}"}}"#)),
-        (
-            "/v1/realtime/calls",
-            format!(
-                r#"{{"error":{{"message":"{message}","type":"not_supported_error","param":null,"code":"realtime_capability_not_supported"}}}}"#
-            ),
-        ),
-    ];
-    for (path, body) in rows {
+    let want = serde_json::json!({"error": {
+        "message": message, "type":"not_supported_error", "param":null, "code":"realtime_capability_not_supported"
+    }});
+    for path in ["/v1/live", "/v1/realtime/calls"] {
         let response = post_to(&proxy, path).await;
         assert_eq!(response.status().as_u16(), 501, "{path}");
         let text = response.text().await.unwrap();
         let got: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let want: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(got, want, "{path}: {text}");
     }
     assert!(seen.lock().unwrap().is_empty(), "the upstream was never asked");
@@ -518,7 +510,10 @@ async fn unretained_sessions_close_with_request_not_retained() {
     let (proxy, live, _) = start(Some(relay.clone()), 201, Some("/v1/live/call-123"), "{}").await;
     let response = post(&proxy).await;
     assert_eq!(response.status().as_u16(), 502);
-    assert_eq!(response.text().await.unwrap(), r#"{"error":"invalid answer"}"#);
+    assert_eq!(
+        response.text().await.unwrap(),
+        r#"{"error":{"message":"invalid answer","type":"api_error","param":null,"code":"realtime_request_failed"}}"#
+    );
     assert_eq!(
         relay.session.closed.lock().unwrap().as_deref(),
         Some("request_not_retained")
@@ -531,7 +526,7 @@ async fn unretained_sessions_close_with_request_not_retained() {
     assert_eq!(response.status().as_u16(), 502);
     assert_eq!(
         response.text().await.unwrap(),
-        r#"{"error":"Codex live response is missing a valid call ID"}"#
+        r#"{"error":{"message":"Codex live response is missing a valid call ID","type":"api_error","param":null,"code":"realtime_request_failed"}}"#
     );
     assert_eq!(
         relay.session.closed.lock().unwrap().as_deref(),
@@ -547,7 +542,7 @@ async fn relay_failures_never_reach_the_upstream() {
     assert_eq!(response.status().as_u16(), 502);
     assert_eq!(
         response.text().await.unwrap(),
-        r#"{"error":"Codex live media relay capacity exhausted"}"#
+        r#"{"error":{"message":"Codex live media relay capacity exhausted","type":"api_error","param":null,"code":"realtime_request_failed"}}"#
     );
     assert!(seen.lock().unwrap().is_empty());
 }

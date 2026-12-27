@@ -18,15 +18,13 @@ use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use ck_provider::codex_live::{self as live, BodyError, LiveTarget, ShapeError};
+use ck_provider::codex_live::{self as live, BodyError, LiveTarget};
 use futures_util::StreamExt;
 
 use super::calls::Call;
 use super::relay::MediaSession;
 use super::session::{self, Opened};
-use super::{
-    Live, Principal, header_session, live_error, panic_response, realtime_error, select_oauth, trace, with_trace,
-};
+use super::{Live, Principal, header_session, live_error, select_oauth, trace, with_trace};
 use crate::runtime::state::Runtime;
 
 pub(super) enum ReadError {
@@ -108,12 +106,12 @@ pub(super) async fn call(
     (OriginalUri(uri), headers): (OriginalUri, HeaderMap),
     body: Body,
 ) -> Response {
-    let realtime = uri.path().starts_with("/v1/realtime");
-    let fail = |status, message: &str| live_error(realtime, status, message);
     let body = match read_limited(body, live::MAX_BODY).await {
         Ok(body) => body,
-        Err(ReadError::TooLarge) => return fail(413, "Codex live request body too large"),
-        Err(ReadError::Read(e, status)) => return fail(status, &format!("failed to read Codex live request: {e}")),
+        Err(ReadError::TooLarge) => return live_error(413, "Codex live request body too large"),
+        Err(ReadError::Read(e, status)) => {
+            return live_error(status, &format!("failed to read Codex live request: {e}"));
+        }
     };
     let secret_session = principal
         .secret
@@ -128,20 +126,19 @@ pub(super) async fn call(
         });
     let (requested, call, carrier) = match shaped {
         Ok(shaped) => shaped,
-        Err(ShapeError::Invalid(message)) => return fail(400, &message),
-        Err(ShapeError::NilMap) => return panic_response(),
+        Err(message) => return live_error(400, &message),
     };
     let asked = principal.secret.as_ref().map_or(&requested, |grant| &grant.asked);
-    if let Some(refusal) = principal.refuse_model(realtime, asked) {
+    if let Some(refusal) = principal.refuse_model(asked) {
         return refusal;
     }
     let Some(relay) = relay else {
-        return no_relay(realtime);
+        return no_relay();
     };
     let selection_headers = principal.selection_headers(&headers);
     let lease = match select_oauth(&rt, &principal, None, &selection_headers, &body, None) {
         Ok(lease) => lease,
-        Err(rejection) => return rejection.render(realtime),
+        Err(rejection) => return rejection.render(),
     };
     dispatch_call(
         CallRequest {
@@ -209,8 +206,6 @@ async fn dispatch_call(
         call,
         ..
     } = &request;
-    let realtime = request.uri.path().starts_with("/v1/realtime");
-    let fail = |status, message: &str| live_error(realtime, status, message);
     let cfg = principal.routing.view.config();
     let selection_headers = principal.selection_headers(headers);
     let credential = lease.credential().clone();
@@ -224,13 +219,12 @@ async fn dispatch_call(
     let traced = |response| with_trace(response, &trace);
     let (media, upstream_offer) = match setup_media(&relay, &mut held, &credential, principal, call).await {
         Ok(setup) => setup,
-        Err(error) => return traced(fail(error.status, &error.message)),
+        Err(error) => return traced(live_error(error.status, &error.message)),
     };
     let (upstream_body, upstream_content_type, carrier) =
         match live::replace_sdp(&call.body, &call.content_type, &upstream_offer, request.carrier) {
             Ok(replaced) => replaced,
-            Err(ShapeError::Invalid(message)) => return traced(fail(400, &message)),
-            Err(ShapeError::NilMap) => return traced(panic_response()),
+            Err(message) => return traced(live_error(400, &message)),
         };
     let session_id = super::session_id(&selection_headers, &body);
     let mut upstream_headers = live::protocol_headers(headers);
@@ -244,7 +238,7 @@ async fn dispatch_call(
     };
     let call_url = rt.executors.codex.live_endpoints().call_url.clone();
     if !rt.store.can_dispatch(&credential) {
-        return traced(fail(503, "auth_not_found: no auth available"));
+        return traced(live_error(503, "auth_not_found: no auth available"));
     }
     let observation = request.at_dispatch(&credential, carrier);
     let posted = rt
@@ -256,12 +250,12 @@ async fn dispatch_call(
         Ok(upstream) => upstream,
         Err(e) => {
             let status = if e.status == 0 { 502 } else { e.status };
-            return traced(fail(status, &String::from_utf8_lossy(&e.body)));
+            return traced(live_error(status, &String::from_utf8_lossy(&e.body)));
         }
     };
     let answer = match read_call_answer(upstream).await {
         Ok(answer) => answer,
-        Err(message) => return traced(fail(502, message)),
+        Err(message) => return traced(live_error(502, message)),
     };
     traced(
         finish_call(
@@ -371,13 +365,12 @@ async fn finish_call(
     } = answer;
     let Picked { credential, selection } = picked;
     let realtime = uri.path().starts_with("/v1/realtime");
-    let fail = |status, message: &str| live_error(realtime, status, message);
     let success = (200..300).contains(&status);
     let mut on_failure: Option<Box<dyn FnOnce() + Send>> = None;
     if success {
         let call_id = live::call_id_from_location(&location);
         if call_id.is_empty() {
-            return fail(502, "Codex live response is missing a valid call ID");
+            return live_error(502, "Codex live response is missing a valid call ID");
         }
         media.set_call_id(&call_id);
         if realtime && let Ok(value) = HeaderValue::from_str(&format!("/v1/realtime/calls/{call_id}")) {
@@ -385,11 +378,11 @@ async fn finish_call(
         }
         let answer = match live::response_sdp(&data, &upstream_content_type) {
             Ok(answer) => answer,
-            Err(message) => return fail(502, &message),
+            Err(message) => return live_error(502, &message),
         };
         match media.accept_upstream_answer(answer).await {
             Ok(downstream) => data = downstream.into_bytes(),
-            Err(e) => return fail(e.status, &e.message),
+            Err(e) => return live_error(e.status, &e.message),
         }
         response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/sdp"));
         let stored = live_state.calls.put(
@@ -512,13 +505,15 @@ pub(super) fn path_call_id(path: Result<Path<String>, PathRejection>) -> Option<
         .and_then(|id| String::from_utf8(id).ok())
 }
 
-fn no_relay(realtime: bool) -> Response {
+fn no_relay() -> Response {
     const MESSAGE: &str = "WebRTC calls are not available on this server; connect over the Realtime WebSocket instead";
-    if realtime {
-        realtime_error(501, MESSAGE, "not_supported_error", "realtime_capability_not_supported")
-    } else {
-        live_error(false, 501, MESSAGE)
-    }
+    crate::http::errors::openai(
+        501,
+        MESSAGE,
+        "not_supported_error",
+        None,
+        Some("realtime_capability_not_supported"),
+    )
 }
 
 #[cfg(test)]

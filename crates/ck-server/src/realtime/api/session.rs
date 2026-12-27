@@ -387,6 +387,7 @@ async fn settle_and_log(
                 cause,
                 initiator,
                 buffered_projection_failure = ?ended.buffered_projection_failure,
+                counters_failure = ?ended.counters.err(),
                 close_code = close.as_ref().map(|c| u64::from(c.code)),
                 duration_ms = ms(started.elapsed()),
                 idle_ms = match stop { Some(Stop::ReadTimeout { idle }) => Some(ms(idle)), _ => None },
@@ -410,12 +411,11 @@ async fn settle_and_log(
                 client_rtp_bytes = rtp.map(|r| r.client[1]),
                 upstream_rtp_packets = rtp.map(|r| r.upstream[0]),
                 upstream_rtp_bytes = rtp.map(|r| r.upstream[1]),
-                upstream_closed = !matches!(ended.end, End::UpstreamClose(_) | End::UpstreamGone),
                 "live_session_end"
             )
         };
     }
-    match level(cause) {
+    match level(cause, ended.counters.is_err()) {
         tracing::Level::INFO => end_log!(info),
         tracing::Level::WARN => end_log!(warn),
         _ => end_log!(error),
@@ -514,9 +514,11 @@ fn cause(end: &End, stop: Option<Stop>) -> (&'static str, &'static str) {
     }
 }
 
-fn level(cause: &str) -> tracing::Level {
+fn level(cause: &str, counters_failed: bool) -> tracing::Level {
     match cause {
-        "client_close" | "upstream_close" | "hangup" | "key_ended" | "shutdown" => tracing::Level::INFO,
+        "client_close" | "upstream_close" | "hangup" | "key_ended" | "shutdown" if !counters_failed => {
+            tracing::Level::INFO
+        }
         "relay_error" => tracing::Level::ERROR,
         _ => tracing::Level::WARN,
     }

@@ -29,20 +29,10 @@ pub(super) async fn hangup(
     body: Body,
 ) -> Response {
     let Some(call_id) = path_call_id(path).filter(|id| live::valid_call_id(id)) else {
-        return realtime_error(
-            400,
-            "Invalid Realtime call ID",
-            "invalid_request_error",
-            "invalid_call_id",
-        );
+        return realtime_error(400, "Invalid Realtime call ID", "invalid_call_id");
     };
     let Some(stored) = live_state.calls.peek(&call_id) else {
-        return realtime_error(
-            404,
-            "Realtime call not found",
-            "invalid_request_error",
-            "realtime_call_not_found",
-        );
+        return realtime_error(404, "Realtime call not found", "realtime_call_not_found");
     };
     if !stored.owner_key.is_empty()
         && (principal.key != stored.owner_key || principal.provider != stored.owner_provider)
@@ -50,7 +40,6 @@ pub(super) async fn hangup(
         return realtime_error(
             403,
             "Realtime call belongs to another API principal",
-            "invalid_request_error",
             "realtime_call_scope_mismatch",
         );
     }
@@ -65,7 +54,7 @@ pub(super) async fn hangup(
         Some(&call_id),
     ) {
         Ok(lease) => lease,
-        Err(rejection) => return rejection.render(true),
+        Err(rejection) => return rejection.render(),
     };
     let credential = lease.credential().clone();
     let trace = trace(&credential);
@@ -123,7 +112,7 @@ async fn post_hangup(
         live::http_base(&rt.executors.codex.live_endpoints().api_base)
     );
     if !rt.store.can_dispatch(credential) {
-        return Err(Box::new(live_error(true, 503, "auth_not_found: no auth available")));
+        return Err(Box::new(live_error(503, "auth_not_found: no auth available")));
     }
     let observation = RealtimeAttempt::start(
         rt,
@@ -145,7 +134,6 @@ async fn post_hangup(
             return Err(Box::new(realtime_error(
                 status,
                 &String::from_utf8_lossy(&e.body),
-                "api_error",
                 "realtime_upstream_unavailable",
             )));
         }
@@ -161,7 +149,6 @@ async fn post_hangup(
         return Err(Box::new(realtime_error(
             502,
             "Failed to read Realtime hangup response",
-            "api_error",
             "realtime_upstream_unavailable",
         )));
     }
@@ -175,16 +162,10 @@ async fn post_hangup(
 async fn hangup_body(body: Body) -> Result<Vec<u8>, Box<Response>> {
     read_limited(body, live::MAX_BODY).await.map_err(|error| {
         Box::new(match error {
-            ReadError::TooLarge => realtime_error(
-                400,
-                "Codex live request body too large",
-                "invalid_request_error",
-                "invalid_request",
-            ),
+            ReadError::TooLarge => realtime_error(400, "Codex live request body too large", "invalid_request"),
             ReadError::Read(error, status) => realtime_error(
                 status,
                 &format!("failed to read Codex live request: {error}"),
-                "invalid_request_error",
                 "invalid_request",
             ),
         })

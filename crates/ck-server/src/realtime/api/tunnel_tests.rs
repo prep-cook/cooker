@@ -1,5 +1,4 @@
-//! Go tcp_proxy_test.go, and the goldens `zz_rsfix_live_tunnel_test.go` recorded from the
-//! real Go code (tests/fixtures/codex_live_tunnel_go.json).
+//! Candidate selection, address policy and authenticated tunnel forwarding.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -10,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::realtime::api::dialer::{Conn, build, proxy_scheme};
+use crate::realtime::api::dialer::Conn;
 
 fn golden() -> Value {
     serde_json::from_str(include_str!("../../../tests/fixtures/codex_live_tunnel_go.json")).unwrap()
@@ -108,7 +107,7 @@ fn open_tunnel(dialer: Arc<dyn Dial>, on_forwarding: OnForwarding) -> Open {
 }
 
 #[tokio::test]
-async fn answers_are_rewritten_like_go() {
+async fn answers_rewrite_only_eligible_candidates() {
     for case in golden()["prepare"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let (answer, offer) = (case["answer"].as_str().unwrap(), case["offer"].as_str().unwrap());
@@ -201,6 +200,7 @@ async fn binding_frames_are_validated_like_go() {
 
 #[test]
 fn proxy_targets_match_go() {
+    assert!(!is_public_target("::ffff:255.255.255.255".parse().unwrap()));
     for case in golden()["targets"].as_array().unwrap() {
         let ip: IpAddr = case["addr"].as_str().unwrap().parse().unwrap();
         assert_eq!(Value::Bool(is_public_target(ip)), case["public"], "{ip}");
@@ -212,245 +212,8 @@ fn proxy_targets_match_go() {
     }
 }
 
-/// `proxyutil.BuildDialer` on Go net/url's corner cases: which settings fail and how,
-/// and the host, port and userinfo bytes a proxy dialer gets.
-#[test]
-fn proxy_settings_match_go() {
-    for case in golden()["proxies"].as_array().unwrap() {
-        let raw = case["in"].as_str().unwrap();
-        assert_eq!(proxy_scheme(raw), case["scheme"].as_str().unwrap(), "{raw:?}");
-        match (build(raw), case["mode"].as_i64().unwrap()) {
-            (Ok(None), mode) => assert_eq!(mode, if raw.trim().is_empty() { 0 } else { 1 }, "{raw:?}"),
-            (Err(e), 3) => assert_eq!(e, case["error"].as_str().unwrap(), "{raw:?}"),
-            (Ok(Some(dialer)), 2) => {
-                let (host, port, user) = dialer.parts();
-                assert_eq!(host, case["hostname"].as_str().unwrap(), "{raw:?}");
-                let default = match case["scheme"].as_str().unwrap() {
-                    "http" => "80",
-                    "https" => "443",
-                    _ => "1080",
-                };
-                let want_port = case["port"].as_str().unwrap();
-                assert_eq!(port, if want_port.is_empty() { default } else { want_port }, "{raw:?}");
-                let want_user = case.get("username").map(|name| {
-                    let password = case["has_password"]
-                        .as_bool()
-                        .unwrap()
-                        .then(|| unhex(case["password"].as_str().unwrap()));
-                    (unhex(name.as_str().unwrap()), password)
-                });
-                assert_eq!(user.cloned(), want_user, "{raw:?}");
-            }
-            (got, mode) => panic!("{raw:?}: Go mode {mode}, got {:?}", got.map(|d| d.is_some())),
-        }
-    }
-}
-
-/// One scripted SOCKS5 exchange (`runSocks` in the Go harness); returns what the client sent.
-async fn socks_server(listener: TcpListener, case: Value) -> Vec<u8> {
-    let Ok((mut conn, _)) = listener.accept().await else {
-        return vec![];
-    };
-    let mut sent = Vec::new();
-    async fn read(conn: &mut TcpStream, n: usize, sent: &mut Vec<u8>) -> Option<Vec<u8>> {
-        let mut buf = vec![0u8; n];
-        conn.read_exact(&mut buf).await.ok()?;
-        sent.extend_from_slice(&buf);
-        Some(buf)
-    }
-    let method = case["method"].as_u64().unwrap() as u8;
-    let reply = unhex(case["reply"].as_str().unwrap());
-    let run = async {
-        let head = read(&mut conn, 2, &mut sent).await?;
-        read(&mut conn, usize::from(head[1]), &mut sent).await?;
-        conn.write_all(&[5, method]).await.ok()?;
-        if method == 0xff {
-            return None;
-        }
-        if method == 2 {
-            let v = read(&mut conn, 2, &mut sent).await?;
-            read(&mut conn, usize::from(v[1]), &mut sent).await?;
-            let pl = read(&mut conn, 1, &mut sent).await?;
-            read(&mut conn, usize::from(pl[0]), &mut sent).await?;
-            let ok = case["auth_ok"].as_bool().unwrap();
-            conn.write_all(&[1, u8::from(!ok)]).await.ok()?;
-            if !ok {
-                return None;
-            }
-        }
-        let request = read(&mut conn, 4, &mut sent).await?;
-        let address = match request[3] {
-            1 => 4,
-            4 => 16,
-            _ => usize::from(read(&mut conn, 1, &mut sent).await?[0]),
-        };
-        read(&mut conn, address + 2, &mut sent).await?;
-        conn.write_all(&reply).await.ok()?;
-        if reply[1] == 0 {
-            conn.write_all(b"hello").await.ok()?;
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        Some(())
-    };
-    let _ = run.await;
-    sent
-}
-
-/// `runConnect`: the request headers, then the scripted response.
-async fn connect_server(listener: TcpListener, response: String) -> Vec<u8> {
-    let Ok((mut conn, _)) = listener.accept().await else {
-        return vec![];
-    };
-    let mut sent = Vec::new();
-    let mut byte = [0u8; 1];
-    while !sent.ends_with(b"\r\n\r\n") && conn.read_exact(&mut byte).await.is_ok() {
-        sent.push(byte[0]);
-    }
-    let _ = conn.write_all(response.as_bytes()).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    sent
-}
-
-#[tokio::test]
-async fn proxy_dialers_speak_like_go() {
-    for case in golden()["dialers"].as_array().unwrap() {
-        let name = case["name"].as_str().unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let host = listener.local_addr().unwrap().to_string();
-        let server = if case["kind"] == "socks" {
-            tokio::spawn(socks_server(listener, case.clone()))
-        } else {
-            tokio::spawn(connect_server(listener, case["response"].as_str().unwrap().to_owned()))
-        };
-        let port = host.rsplit(':').next().unwrap().to_owned();
-        let url = case["url"]
-            .as_str()
-            .unwrap()
-            .replacen("HOST", &host, 1)
-            .replacen("PORT", &port, 1);
-        let target: SocketAddr = case["target"].as_str().unwrap().parse().unwrap();
-        let dialed = build(&url).unwrap().unwrap().dial(target).await;
-        match case["error"].as_str() {
-            Some(want) => assert_eq!(dialed.err().unwrap().replace(&host, "HOST"), want, "{name}"),
-            None => {
-                let mut conn = dialed.unwrap_or_else(|e| panic!("{name}: {e}"));
-                let mut first = vec![0u8; 64];
-                let n = tokio::time::timeout(Duration::from_millis(300), conn.read(&mut first))
-                    .await
-                    .map_or(0, |r| r.unwrap_or(0));
-                assert_eq!(&first[..n], case["first_read"].as_str().unwrap().as_bytes(), "{name}");
-            }
-        }
-        let sent = server.await.unwrap();
-        let sent = if case["kind"] == "socks" {
-            hex(&sent)
-        } else {
-            String::from_utf8(sent).unwrap()
-        };
-        assert_eq!(sent, case["sent"].as_str().unwrap(), "{name}");
-    }
-}
-
-/// An `https` proxy: TLS to the proxy (verified, ALPN http/1.1), then `CONNECT` inside.
-#[tokio::test]
-async fn https_proxy_wraps_connect_in_tls() {
-    use btls::asn1::Asn1Time;
-    use btls::bn::BigNum;
-    use btls::ec::{EcGroup, EcKey};
-    use btls::hash::MessageDigest;
-    use btls::nid::Nid;
-    use btls::pkey::PKey;
-    use btls::ssl::{AlpnError, SslAcceptor, SslMethod};
-    use btls::x509::extension::SubjectAlternativeName;
-    use btls::x509::{X509, X509NameBuilder};
-
-    let key =
-        PKey::from_ec_key(EcKey::generate(&EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap()).unwrap()).unwrap();
-    let mut name = X509NameBuilder::new().unwrap();
-    name.append_entry_by_nid(Nid::COMMONNAME, "proxy.test").unwrap();
-    let name = name.build();
-    let mut cert = X509::builder().unwrap();
-    cert.set_version(2).unwrap();
-    cert.set_serial_number(&BigNum::from_u32(7).unwrap().to_asn1_integer().unwrap())
-        .unwrap();
-    cert.set_subject_name(&name).unwrap();
-    cert.set_issuer_name(&name).unwrap();
-    cert.set_pubkey(&key).unwrap();
-    cert.set_not_before(&Asn1Time::days_from_now(0).unwrap()).unwrap();
-    cert.set_not_after(&Asn1Time::days_from_now(1).unwrap()).unwrap();
-    let san = SubjectAlternativeName::new()
-        .ip("127.0.0.1")
-        .build(&cert.x509v3_context(None, None))
-        .unwrap();
-    cert.append_extension(&san).unwrap();
-    cert.sign(&key, MessageDigest::sha256()).unwrap();
-    let cert = cert.build();
-
-    let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
-    acceptor.set_private_key(&key).unwrap();
-    acceptor.set_certificate(&cert).unwrap();
-    let (alpn_tx, mut alpn_rx) = mpsc::unbounded_channel();
-    acceptor.set_alpn_select_callback(move |_, offered| {
-        let _ = alpn_tx.send(offered.to_vec());
-        btls::ssl::select_next_proto(b"\x08http/1.1", offered).ok_or(AlpnError::NOACK)
-    });
-    let acceptor = acceptor.build();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let host = listener.local_addr().unwrap().to_string();
-    let server = tokio::spawn(async move {
-        // The first client does not trust the certificate and aborts its handshake.
-        let mut tls = loop {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let ssl = btls::ssl::Ssl::new(acceptor.context()).unwrap();
-            let mut tls = tokio_btls::SslStream::new(ssl, tcp).unwrap();
-            if std::pin::Pin::new(&mut tls).accept().await.is_ok() {
-                break tls;
-            }
-        };
-        let mut request = Vec::new();
-        let mut byte = [0u8; 1];
-        while !request.ends_with(b"\r\n\r\n") {
-            tls.read_exact(&mut byte).await.unwrap();
-            request.push(byte[0]);
-        }
-        tls.write_all(b"HTTP/1.1 200 OK\r\n\r\ninside").await.unwrap();
-        tls.flush().await.unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        String::from_utf8(request).unwrap()
-    });
-
-    let untrusted = build(&format!("https://u:p@{host}"))
-        .unwrap()
-        .unwrap()
-        .dial(TARGET.parse().unwrap())
-        .await;
-    assert!(
-        untrusted
-            .err()
-            .unwrap()
-            .starts_with("HTTPS proxy TLS handshake failed: "),
-        "a proxy certificate outside the trusted roots fails"
-    );
-    let mut conn = build(&format!("https://u:p@{host}"))
-        .unwrap()
-        .unwrap()
-        .trusting(cert)
-        .dial(TARGET.parse().unwrap())
-        .await
-        .unwrap();
-    let mut first = [0u8; 6];
-    conn.read_exact(&mut first).await.unwrap();
-    assert_eq!(&first, b"inside");
-    assert_eq!(
-        server.await.unwrap(),
-        "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\nProxy-Authorization: Basic dTpw\r\n\r\n"
-    );
-    let mut offered = None;
-    while let Ok(alpn) = alpn_rx.try_recv() {
-        offered = Some(alpn);
-    }
-    assert_eq!(offered.as_deref(), Some(&b"\x08http/1.1"[..]));
-}
+#[path = "proxy_tests.rs"]
+mod proxy_tests;
 
 #[tokio::test]
 async fn tunnel_authenticates_before_the_fixed_target_dial() {

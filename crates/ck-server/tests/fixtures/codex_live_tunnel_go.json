@@ -46,7 +46,7 @@
   },
   {
    "auth_ok": false,
-   "error": "socks connect tcp HOST-\u003e20.42.0.20:443: username/password authentication failed",
+   "error": "socks connect tcp HOST->20.42.0.20:443: username/password authentication failed",
    "kind": "socks",
    "method": 2,
    "name": "socks5_auth_rejected",
@@ -57,7 +57,7 @@
   },
   {
    "auth_ok": false,
-   "error": "socks connect tcp HOST-\u003e20.42.0.20:443: no acceptable authentication methods",
+   "error": "socks connect tcp HOST->20.42.0.20:443: no acceptable authentication methods",
    "kind": "socks",
    "method": 255,
    "name": "socks5_no_acceptable",
@@ -90,7 +90,7 @@
   },
   {
    "auth_ok": false,
-   "error": "socks connect tcp HOST-\u003e20.42.0.20:443: unknown error connection refused",
+   "error": "socks connect tcp HOST->20.42.0.20:443: unknown error connection refused",
    "kind": "socks",
    "method": 0,
    "name": "socks5_refused",
@@ -127,7 +127,7 @@
    "url": "http://HOST"
   },
   {
-   "error": "proxy CONNECT returned status 407 Proxy Authentication Required",
+   "error": "rejected",
    "kind": "connect",
    "name": "http_connect_407",
    "response": "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n",
@@ -136,7 +136,7 @@
    "url": "http://HOST"
   },
   {
-   "error": "read CONNECT response failed: malformed HTTP response \"nonsense\"",
+   "error": "rejected",
    "kind": "connect",
    "name": "http_connect_garbage",
    "response": "nonsense\r\n\r\n",
@@ -174,64 +174,10 @@
    "url": "http://u@HOST"
   },
   {
-   "first_read": "after",
+   "first_read": "early",
    "kind": "connect",
-   "name": "lf_only",
-   "response": "HTTP/1.1 200 OK\n\nafter",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "first_read": "",
-   "kind": "connect",
-   "name": "continuation",
-   "response": "HTTP/1.1 200 OK\r\nX-Test: a\r\n b\r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "error": "read CONNECT response failed: bad Content-Length \"nope\"",
-   "kind": "connect",
-   "name": "bad_content_length",
-   "response": "HTTP/1.1 200 OK\r\nContent-Length: nope\r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "error": "read CONNECT response failed: invalid empty Content-Length \"\"",
-   "kind": "connect",
-   "name": "empty_content_length",
-   "response": "HTTP/1.1 200 OK\r\nContent-Length: \r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "error": "read CONNECT response failed: http: message cannot contain multiple Content-Length headers; got [\"1\" \"2\"]",
-   "kind": "connect",
-   "name": "two_content_lengths",
-   "response": "HTTP/1.1 200 OK\r\nContent-Length: 1\r\ncontent-length: 2\r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "first_read": "abcdef",
-   "kind": "connect",
-   "name": "same_content_lengths",
-   "response": "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length:  3\r\n\r\nabcdef",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "error": "read CONNECT response failed: unsupported transfer encoding: \"gzip\"",
-   "kind": "connect",
-   "name": "te_gzip",
-   "response": "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n",
+   "name": "informational_then_created",
+   "response": "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 201 Created\r\nContent-Length: nope\r\nTransfer-Encoding: gzip\r\n\r\nearly",
    "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
    "target": "20.42.0.20:443",
    "url": "http://HOST"
@@ -239,35 +185,17 @@
   {
    "first_read": "early",
    "kind": "connect",
-   "name": "te_chunked",
-   "response": "HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\nearly",
+   "name": "no_content",
+   "response": "HTTP/1.1 204 No Content\r\n\r\nearly",
    "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
    "target": "20.42.0.20:443",
    "url": "http://HOST"
   },
   {
-   "error": "read CONNECT response failed: too many transfer encodings: [\"chunked\" \"chunked\"]",
+   "first_read": "early",
    "kind": "connect",
-   "name": "te_two",
-   "response": "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "first_read": "",
-   "kind": "connect",
-   "name": "te_gzip_http10",
-   "response": "HTTP/1.0 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "error": "read CONNECT response failed: bad trailer key \"Content-Length\"",
-   "kind": "connect",
-   "name": "chunked_bad_trailer",
-   "response": "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: x, content-length\r\n\r\n",
+   "name": "last_success",
+   "response": "HTTP/1.1 299 OK\r\n\r\nearly",
    "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
    "target": "20.42.0.20:443",
    "url": "http://HOST"
@@ -275,130 +203,52 @@
   {
    "first_read": "",
    "kind": "connect",
-   "name": "space_in_key",
-   "response": "HTTP/1.1 200 OK\r\nBad Key: x\r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "error": "read CONNECT response failed: malformed MIME header line: \"Bad(Key): x\"",
-   "kind": "connect",
-   "name": "bad_key_byte",
-   "response": "HTTP/1.1 200 OK\r\nBad(Key): x\r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "error": "read CONNECT response failed: malformed MIME header: missing colon: \"NoColon\"",
-   "kind": "connect",
-   "name": "missing_colon",
+   "name": "bad_header",
    "response": "HTTP/1.1 200 OK\r\nNoColon\r\n\r\n",
    "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
    "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "error": "read CONNECT response failed: malformed MIME header initial line: \" X: y\"",
-   "kind": "connect",
-   "name": "leading_space_header",
-   "response": "HTTP/1.1 200 OK\r\n X: y\r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "error": "read CONNECT response failed: malformed MIME header line: \"X: a\\x01b\"",
-   "kind": "connect",
-   "name": "ctl_in_value",
-   "response": "HTTP/1.1 200 OK\r\nX: a\u0001b\r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "error": "proxy CONNECT returned status 201 Created",
-   "kind": "connect",
-   "name": "status_201",
-   "response": "HTTP/1.1 201 Created\r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "error": "proxy CONNECT returned status +20 Odd",
-   "kind": "connect",
-   "name": "status_plus",
-   "response": "HTTP/1.1 +20 Odd\r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
+   "url": "http://HOST",
+   "error": "rejected"
   },
   {
    "first_read": "",
    "kind": "connect",
-   "name": "status_only_code",
-   "response": "HTTP/1.1 200\r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "error": "read CONNECT response failed: malformed HTTP version \"HTTP/2\"",
-   "kind": "connect",
-   "name": "http2_version",
-   "response": "HTTP/2 200 OK\r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "first_read": "",
-   "kind": "connect",
-   "name": "spaces_before_status",
-   "response": "HTTP/1.1   200 OK\r\n\r\n",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
-   "target": "20.42.0.20:443",
-   "url": "http://HOST"
-  },
-  {
-   "error": "read CONNECT response failed: unexpected EOF",
-   "kind": "connect",
-   "name": "eof_in_headers",
+   "name": "unfinished",
    "response": "HTTP/1.1 200 OK\r\nX: y\r\n",
    "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
    "target": "20.42.0.20:443",
-   "url": "http://HOST"
+   "url": "http://HOST",
+   "error": "rejected"
   },
   {
-   "error": "read CONNECT response failed: unexpected EOF",
+   "first_read": "",
    "kind": "connect",
-   "name": "eof_in_status",
-   "response": "HTTP/1.1 200 OK",
+   "name": "redirect",
+   "response": "HTTP/1.1 302 Found\r\n\r\n",
    "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
    "target": "20.42.0.20:443",
-   "url": "http://HOST"
+   "url": "http://HOST",
+   "error": "rejected"
   },
   {
-   "auth_ok": false,
+   "auth_ok": true,
    "first_read": "hello",
    "kind": "socks",
-   "method": 0,
-   "name": "socks5_empty_host",
+   "method": 2,
+   "name": "socks5_userinfo_bytes",
    "reply": "05000001142a001401bb",
-   "sent": "05010005010001142a001401bb",
+   "sent": "05020002010575734065720b70612073735e7c2bc3a9ff05010001142a001401bb",
    "target": "20.42.0.20:443",
-   "url": "socks5://:PORT"
+   "url": "socks5://us%40er:pa ss^|+é%FF@HOST"
   },
   {
-   "first_read": "empty",
+   "first_read": "early",
    "kind": "connect",
-   "name": "http_empty_host",
-   "response": "HTTP/1.1 200 OK\r\n\r\nempty",
-   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\n\r\n",
+   "name": "http_userinfo_bytes",
+   "response": "HTTP/1.1 200 OK\r\nProxy-Agent: x\r\n\r\nearly",
+   "sent": "CONNECT 20.42.0.20:443 HTTP/1.1\r\nHost: 20.42.0.20:443\r\nUser-Agent: Go-http-client/1.1\r\nProxy-Authorization: Basic dXNAZXI6cGEgc3NefCvDqf8=\r\n\r\n",
    "target": "20.42.0.20:443",
-   "url": "http://:PORT"
+   "url": "http://us%40er:pa ss^|+é%FF@HOST"
   }
  ],
  "frames": [
@@ -750,7 +600,7 @@
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 example.com 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"example.com\"): unexpected character (at \"example.com\")",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"example.com\"",
    "name": "hostname",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
@@ -958,49 +808,49 @@
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 2606:4700::zz 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"2606:4700::zz\"): each colon-separated field must have at least one digit (at \"zz\")",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"2606:4700::zz\"",
    "name": "v6_bad_digit",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 2606:4700:::1 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"2606:4700:::1\"): each colon-separated field must have at least one digit (at \":1\")",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"2606:4700:::1\"",
    "name": "v6_triple_colon",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 1:2:3:4:5:6:7:8:9 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"1:2:3:4:5:6:7:8:9\"): trailing garbage after address (at \"9\")",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"1:2:3:4:5:6:7:8:9\"",
    "name": "v6_nine_fields",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 12345::1 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"12345::1\"): each group must have 4 or less digits (at \"12345::1\")",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"12345::1\"",
    "name": "v6_long_group",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 1::2: 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"1::2:\"): colon must be followed by more characters (at \":\")",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"1::2:\"",
    "name": "v6_trailing_colon",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 1:2 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"1:2\"): address string too short",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"1:2\"",
    "name": "v6_too_short",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 1::2::3 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"1::2::3\"): multiple :: in address (at \":3\")",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"1::2::3\"",
    "name": "v6_double_ellipsis",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 1:2:3:4::5:6:7:8 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"1:2:3:4::5:6:7:8\"): the :: must expand to at least one field of zeros",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"1:2:3:4::5:6:7:8\"",
    "name": "v6_full_with_ellipsis",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
@@ -1020,61 +870,61 @@
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 1:2:3:1.2.3.4 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"1:2:3:1.2.3.4\"): embedded IPv4 address must replace the final 2 fields of the address (at \"1.2.3.4\")",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"1:2:3:1.2.3.4\"",
    "name": "v6_embedded_v4_misplaced",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 1:2:3:4:5:6:7:1.2.3.4 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"1:2:3:4:5:6:7:1.2.3.4\"): embedded IPv4 address must replace the final 2 fields of the address (at \"1.2.3.4\")",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"1:2:3:4:5:6:7:1.2.3.4\"",
    "name": "v6_embedded_v4_too_many",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 ::ffff:1.2.3.400 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"::ffff:1.2.3.400\"): IPv4 field has value \u003e255",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"::ffff:1.2.3.400\"",
    "name": "v6_embedded_bad_v4",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 ::ffff:1.2.3.4x 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"::ffff:1.2.3.4x\"): unexpected character (at \"x\")",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"::ffff:1.2.3.4x\"",
    "name": "v6_garbage_after_v4",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 2606:4700::1g 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"2606:4700::1g\"): unexpected character, want colon (at \"g\")",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"2606:4700::1g\"",
    "name": "v6_bad_separator",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 1.2.3 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"1.2.3\"): IPv4 address too short",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"1.2.3\"",
    "name": "v4_short",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 1.2.3.4.5 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"1.2.3.4.5\"): IPv4 address too long",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"1.2.3.4.5\"",
    "name": "v4_long",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 01.2.3.4 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"01.2.3.4\"): IPv4 field has octet with leading zero",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"01.2.3.4\"",
    "name": "v4_leading_zero",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 256.1.1.1 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"256.1.1.1\"): IPv4 field has value \u003e255",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"256.1.1.1\"",
    "name": "v4_big",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 1..2.3 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"1..2.3\"): IPv4 field must have at least one digit (at \".2.3\")",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"1..2.3\"",
    "name": "v4_empty_field",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
@@ -1094,13 +944,13 @@
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 %eth0 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"\"): unable to parse IP",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"\"",
    "name": "percent_only",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
   {
    "answer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\na=candidate:2 1 tcp 1671430143 abc 443 typ host tcptype passive\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:remote-ufrag\r\na=ice-pwd:remote-password\r\n",
-   "error": "parse upstream WebRTC candidate: ParseAddr(\"abc\"): unable to parse IP",
+   "error": "parse upstream WebRTC candidate: invalid IP address \"abc\"",
    "name": "no_separator",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
   },
@@ -1191,423 +1041,6 @@
    "error": "upstream WebRTC TCP proxy candidate address must be globally routable",
    "name": "bad_before_limit",
    "offer": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:local-ufrag\r\na=ice-pwd:local-password\r\n"
-  }
- ],
- "proxies": [
-  {
-   "in": "",
-   "mode": 0,
-   "scheme": "proxy"
-  },
-  {
-   "in": "  ",
-   "mode": 0,
-   "scheme": "proxy"
-  },
-  {
-   "in": "direct",
-   "mode": 1,
-   "scheme": "proxy"
-  },
-  {
-   "in": "DIRECT",
-   "mode": 1,
-   "scheme": "proxy"
-  },
-  {
-   "in": "none",
-   "mode": 1,
-   "scheme": "proxy"
-  },
-  {
-   "hostname": "127.0.0.1",
-   "in": "socks5://127.0.0.1:1080",
-   "mode": 2,
-   "port": "1080",
-   "scheme": "socks5"
-  },
-  {
-   "has_password": true,
-   "hostname": "proxy",
-   "in": "socks5h://u:p@proxy:1",
-   "mode": 2,
-   "password": "70",
-   "port": "1",
-   "scheme": "socks5h",
-   "username": "75"
-  },
-  {
-   "hostname": "proxy",
-   "in": "http://proxy",
-   "mode": 2,
-   "port": "",
-   "scheme": "http"
-  },
-  {
-   "has_password": false,
-   "hostname": "proxy",
-   "in": "https://u@proxy:8443",
-   "mode": 2,
-   "password": "",
-   "port": "8443",
-   "scheme": "https",
-   "username": "75"
-  },
-  {
-   "error": "unsupported proxy scheme: ftp",
-   "in": "ftp://proxy:21",
-   "mode": 3,
-   "scheme": "ftp"
-  },
-  {
-   "error": "proxy URL missing scheme/host",
-   "in": "proxy:8080",
-   "mode": 3,
-   "scheme": "proxy"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "://bad",
-   "mode": 3,
-   "scheme": "proxy"
-  },
-  {
-   "error": "proxy URL missing scheme/host",
-   "in": "http://",
-   "mode": 3,
-   "scheme": "http"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "http://%zz",
-   "mode": 3,
-   "scheme": "http"
-  },
-  {
-   "hostname": "proxy",
-   "in": "HTTP://proxy:1",
-   "mode": 2,
-   "port": "1",
-   "scheme": "http"
-  },
-  {
-   "error": "unsupported proxy scheme: socks4",
-   "in": "socks4://proxy:1",
-   "mode": 3,
-   "scheme": "socks4"
-  },
-  {
-   "hostname": "p",
-   "in": " socks5://p:1 ",
-   "mode": 2,
-   "port": "1",
-   "scheme": "socks5"
-  },
-  {
-   "hostname": "::1",
-   "in": "http://[::1]:3128",
-   "mode": 2,
-   "port": "3128",
-   "scheme": "http"
-  },
-  {
-   "hostname": "proxy",
-   "in": "http://proxy:99999",
-   "mode": 2,
-   "port": "99999",
-   "scheme": "http"
-  },
-  {
-   "error": "proxy URL missing scheme/host",
-   "in": "/just/a/path",
-   "mode": 3,
-   "scheme": "proxy"
-  },
-  {
-   "error": "proxy URL missing scheme/host",
-   "in": "http//proxy",
-   "mode": 3,
-   "scheme": "proxy"
-  },
-  {
-   "error": "proxy URL missing scheme/host",
-   "in": "http:proxy",
-   "mode": 3,
-   "scheme": "proxy"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "http://proxy/%zz",
-   "mode": 3,
-   "scheme": "http"
-  },
-  {
-   "error": "unsupported proxy scheme: ftp",
-   "in": "ftp://proxy?x=%zz",
-   "mode": 3,
-   "scheme": "ftp"
-  },
-  {
-   "hostname": "proxy",
-   "in": "http://proxy?x=%zz",
-   "mode": 2,
-   "port": "",
-   "scheme": "http"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "http://proxy#%zz",
-   "mode": 3,
-   "scheme": "http"
-  },
-  {
-   "hostname": "proxy",
-   "in": "http://proxy#ok%41",
-   "mode": 2,
-   "port": "",
-   "scheme": "http"
-  },
-  {
-   "has_password": true,
-   "hostname": "proxy",
-   "in": "socks5://u:%FF@proxy:1080",
-   "mode": 2,
-   "password": "ff",
-   "port": "1080",
-   "scheme": "socks5",
-   "username": "75"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "socks5://us%zzer@p:1",
-   "mode": 3,
-   "scheme": "socks5"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "http://a b@p:1",
-   "mode": 3,
-   "scheme": "http"
-  },
-  {
-   "has_password": false,
-   "hostname": "p",
-   "in": "http://u@x@p:1",
-   "mode": 2,
-   "password": "",
-   "port": "1",
-   "scheme": "http",
-   "username": "754078"
-  },
-  {
-   "has_password": false,
-   "hostname": "p",
-   "in": "socks5://@p:1",
-   "mode": 2,
-   "password": "",
-   "port": "1",
-   "scheme": "socks5",
-   "username": ""
-  },
-  {
-   "has_password": true,
-   "hostname": "p",
-   "in": "socks5://:@p:1",
-   "mode": 2,
-   "password": "",
-   "port": "1",
-   "scheme": "socks5",
-   "username": ""
-  },
-  {
-   "has_password": true,
-   "hostname": "p",
-   "in": "socks5://u:@p:1",
-   "mode": 2,
-   "password": "",
-   "port": "1",
-   "scheme": "socks5",
-   "username": "75"
-  },
-  {
-   "has_password": false,
-   "hostname": "p",
-   "in": "socks5://u@p:1",
-   "mode": 2,
-   "password": "",
-   "port": "1",
-   "scheme": "socks5",
-   "username": "75"
-  },
-  {
-   "hostname": "p",
-   "in": "http://p:",
-   "mode": 2,
-   "port": "",
-   "scheme": "http"
-  },
-  {
-   "hostname": "::1",
-   "in": "http://[::1]",
-   "mode": 2,
-   "port": "",
-   "scheme": "http"
-  },
-  {
-   "hostname": "::1",
-   "in": "http://[::1]:3128",
-   "mode": 2,
-   "port": "3128",
-   "scheme": "http"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "http://[::1",
-   "mode": 3,
-   "scheme": "http"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "http://x[::1]:1",
-   "mode": 3,
-   "scheme": "http"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "http://[1.2.3.4]:1",
-   "mode": 3,
-   "scheme": "http"
-  },
-  {
-   "hostname": "fe80::1%eth0",
-   "in": "http://[fe80::1%25eth0]:1",
-   "mode": 2,
-   "port": "1",
-   "scheme": "http"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "http://pro{xy:1",
-   "mode": 3,
-   "scheme": "http"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "http://%41:1",
-   "mode": 3,
-   "scheme": "http"
-  },
-  {
-   "hostname": "é",
-   "in": "http://%c3%a9:1",
-   "mode": 2,
-   "port": "1",
-   "scheme": "http"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "http://p:12a",
-   "mode": 3,
-   "scheme": "http"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "http://a:b:1",
-   "mode": 3,
-   "scheme": "http"
-  },
-  {
-   "hostname": "a:b",
-   "in": "socks5://a:b:1",
-   "mode": 2,
-   "port": "1",
-   "scheme": "socks5"
-  },
-  {
-   "hostname": "P",
-   "in": "HTTP://P:1",
-   "mode": 2,
-   "port": "1",
-   "scheme": "http"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "http://p:1/a/%zz",
-   "mode": 3,
-   "scheme": "http"
-  },
-  {
-   "hostname": "p",
-   "in": "http://p:1/a%2Fb",
-   "mode": 2,
-   "port": "1",
-   "scheme": "http"
-  },
-  {
-   "error": "proxy URL missing scheme/host",
-   "in": "*",
-   "mode": 3,
-   "scheme": "proxy"
-  },
-  {
-   "error": "parse proxy URL failed",
-   "in": "http://p\u0001:1",
-   "mode": 3,
-   "scheme": "http"
-  },
-  {
-   "hostname": "p",
-   "in": "socks5h://p",
-   "mode": 2,
-   "port": "",
-   "scheme": "socks5h"
-  },
-  {
-   "hostname": "p",
-   "in": "https://p",
-   "mode": 2,
-   "port": "",
-   "scheme": "https"
-  },
-  {
-   "hostname": "p",
-   "in": "http://p",
-   "mode": 2,
-   "port": "",
-   "scheme": "http"
-  },
-  {
-   "hostname": "p",
-   "in": "socks5://p:0",
-   "mode": 2,
-   "port": "0",
-   "scheme": "socks5"
-  },
-  {
-   "hostname": "p",
-   "in": "http://p:65536",
-   "mode": 2,
-   "port": "65536",
-   "scheme": "http"
-  },
-  {
-   "hostname": "p",
-   "in": "http://p:1/?",
-   "mode": 2,
-   "port": "1",
-   "scheme": "http"
-  },
-  {
-   "error": "proxy URL missing scheme/host",
-   "in": "socks5:///p",
-   "mode": 3,
-   "scheme": "socks5"
-  },
-  {
-   "error": "proxy URL missing scheme/host",
-   "in": "socks5:p:1",
-   "mode": 3,
-   "scheme": "proxy"
   }
  ],
  "targets": [

@@ -64,27 +64,12 @@ const V6_PREFIXES: [(Ipv6Addr, u8); 14] = [
     (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
 ];
 
-/// `isPublicProxyTarget` with netip semantics: the predicates (`IsGlobalUnicast`,
-/// `IsPrivate`, ...) look through an IPv4-mapped address, the prefix list does not.
-/// Callers unmap first, as Go does.
+/// The shared address checks look through IPv4 mappings, but the tunnel prefixes
+/// apply to the address as supplied.
 pub(super) fn is_public_target(ip: IpAddr) -> bool {
-    let special = match ip.to_canonical() {
-        IpAddr::V4(v) => {
-            v.is_unspecified()
-                || v.is_broadcast()
-                || v.is_loopback()
-                || v.is_private()
-                || v.is_link_local()
-                || v.is_multicast()
-        }
-        IpAddr::V6(v) => {
-            v.is_unspecified()
-                || v.is_loopback()
-                || v.is_unique_local()
-                || v.is_unicast_link_local()
-                || v.is_multicast()
-        }
-    };
+    if !super::media::is_public_remote_ip(ip) || matches!(ip.to_canonical(), IpAddr::V4(v) if v.is_broadcast()) {
+        return false;
+    }
     let listed = match ip {
         IpAddr::V4(v) => V4_PREFIXES
             .iter()
@@ -93,7 +78,7 @@ pub(super) fn is_public_target(ip: IpAddr) -> bool {
             .iter()
             .any(|(net, len)| u128::from(v) >> (128 - len) == u128::from(*net) >> (128 - len)),
     };
-    !special && !listed
+    !listed
 }
 
 /// One rewritten candidate and the tunnel behind its listener. Dropping it closes the
@@ -326,8 +311,6 @@ struct Candidate {
     ip: Option<IpAddr>,
 }
 
-/// pion/ice v4 `UnmarshalCandidate`, reduced to the fields above; accepts and rejects
-/// what pion does, with pion's messages.
 fn parse_candidate(raw: &str) -> Result<Candidate, String> {
     let raw = raw.strip_prefix("candidate:").unwrap_or(raw);
     let short = |what: &str| format!("attribute not long enough to be ICE candidate: expected {what} in {raw}");
@@ -363,21 +346,7 @@ fn parse_candidate(raw: &str) -> Result<Candidate, String> {
     }
     let typ = string_token(raw, &mut pos);
     relative_addresses(raw, &mut pos)?;
-    let mut passive = false;
-    if pos < raw.len() {
-        let tcp_type = extensions(&raw[pos..]).map_err(|e| format!("failed to parse extension: {e}"))?;
-        if !tcp_type.is_empty() {
-            passive = match tcp_type.to_ascii_lowercase().as_str() {
-                "passive" => true,
-                "active" | "so" => false,
-                _ => {
-                    return Err(format!(
-                        "failed to parse TCP type: invalid or unsupported TCPtype {tcp_type}"
-                    ));
-                }
-            };
-        }
-    }
+    let passive = passive_tcp(&raw[pos..])?;
     let host = match typ {
         "host" => true,
         "srflx" | "prflx" | "relay" => false,
@@ -394,7 +363,9 @@ fn parse_candidate(raw: &str) -> Result<Candidate, String> {
             ip: None,
         });
     }
-    let ip = parse_addr(address)?;
+    let ip = address
+        .parse::<IpAddr>()
+        .map_err(|_| format!("invalid IP address {}", quote(address.as_bytes())))?;
     let lower = network.to_ascii_lowercase();
     let tcp = if lower.starts_with("udp") {
         false
@@ -420,107 +391,6 @@ fn parse_candidate(raw: &str) -> Result<Candidate, String> {
 /// `readCandidateCharToken`.
 mod tokens;
 use tokens::*;
-
-/// `parseIPv6` (a zone is accepted and dropped; candidates arrive without one).
-fn parse_ipv6(input: &str) -> Result<Ipv6Addr, AddrError<'_>> {
-    let (mut s, zone) = match input.find('%') {
-        Some(i) if i + 1 == input.len() => return Err(("zone must be a non-empty string", None)),
-        Some(i) => (&input[..i], &input[i + 1..]),
-        None => (input, ""),
-    };
-    let mut ip = [0u8; 16];
-    let mut ellipsis: Option<usize> = None;
-    if let Some(rest) = s.strip_prefix("::") {
-        ellipsis = Some(0);
-        s = rest;
-        if s.is_empty() {
-            return Ok(Ipv6Addr::UNSPECIFIED);
-        }
-    }
-    let mut i = 0;
-    while i < 16 {
-        let bytes = s.as_bytes();
-        let (mut off, mut acc) = (0, 0u32);
-        while off < bytes.len() {
-            let digit = match bytes[off] {
-                c @ b'0'..=b'9' => c - b'0',
-                c @ b'a'..=b'f' => c - b'a' + 10,
-                c @ b'A'..=b'F' => c - b'A' + 10,
-                _ => break,
-            };
-            acc = (acc << 4) + u32::from(digit);
-            if off > 3 {
-                return Err(("each group must have 4 or less digits", Some(s)));
-            }
-            if acc > 0xffff {
-                return Err(("IPv6 field has value >=2^16", Some(s)));
-            }
-            off += 1;
-        }
-        if off == 0 {
-            return Err(("each colon-separated field must have at least one digit", Some(s)));
-        }
-        if bytes.get(off) == Some(&b'.') {
-            if ellipsis.is_none() && i != 12 {
-                return Err((
-                    "embedded IPv4 address must replace the final 2 fields of the address",
-                    Some(s),
-                ));
-            }
-            if i + 4 > 16 {
-                return Err((
-                    "too many hex fields to fit an embedded IPv4 at the end of the address",
-                    Some(s),
-                ));
-            }
-            let end = input.len() - if zone.is_empty() { 0 } else { zone.len() + 1 };
-            ip[i..i + 4].copy_from_slice(&ipv4_fields(input, end - s.len(), end)?);
-            s = "";
-            i += 4;
-            break;
-        }
-        ip[i] = (acc >> 8) as u8;
-        ip[i + 1] = acc as u8;
-        i += 2;
-        s = &s[off..];
-        if s.is_empty() {
-            break;
-        }
-        if !s.starts_with(':') {
-            return Err(("unexpected character, want colon", Some(s)));
-        }
-        if s.len() == 1 {
-            return Err(("colon must be followed by more characters", Some(s)));
-        }
-        s = &s[1..];
-        if s.starts_with(':') {
-            if ellipsis.is_some() {
-                return Err(("multiple :: in address", Some(s)));
-            }
-            ellipsis = Some(i);
-            s = &s[1..];
-            if s.is_empty() {
-                break;
-            }
-        }
-    }
-    if !s.is_empty() {
-        return Err(("trailing garbage after address", Some(s)));
-    }
-    match ellipsis {
-        _ if i == 16 && ellipsis.is_some() => {
-            return Err(("the :: must expand to at least one field of zeros", None));
-        }
-        None if i < 16 => return Err(("address string too short", None)),
-        Some(at) if i < 16 => {
-            let n = 16 - i;
-            ip.copy_within(at..i, at + n);
-            ip[at..at + n].fill(0);
-        }
-        _ => {}
-    }
-    Ok(Ipv6Addr::from(ip))
-}
 
 mod forward;
 #[cfg(test)]

@@ -65,7 +65,7 @@ backtrace = { version = "0.3", optional = true }
 pprof = { version = "0.15", default-features = false, features = ["protobuf-codec"], optional = true }
 
 [features]
-media-relay = ["dep:webrtc", "dep:rtc", "dep:async-trait"]
+media-relay = ["dep:webrtc", "dep:rtc", "dep:async-trait", "hyper/client"]
 pprof = ["dep:pprof", "dep:backtrace"]
 testing = ["dep:tempfile"]
 
