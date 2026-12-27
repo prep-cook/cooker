@@ -129,6 +129,8 @@ struct Namespace {
     prefixes: HashMap<PrefixKey, HashMap<PrefixKey, u64>>,
     /// The last two tail fingerprints to the groups ending with them.
     tails: HashMap<TailKey, BTreeSet<u64>>,
+    /// A session with a parent to its groups, which all name that parent.
+    children: HashMap<String, BTreeSet<u64>>,
 }
 
 /// Go `MerklePrefixMatcher`: bounded (by groups and prefix entries, least recently used

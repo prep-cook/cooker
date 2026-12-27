@@ -1,6 +1,60 @@
 //! Matching a compacted history to the group it came from.
 
+use std::collections::HashSet;
+
 use super::*;
+
+/// How many sessions may tie for the longest overlap. One tail key alone cannot pass it
+/// (`MAX_TAILS_PER_KEY`), so only a tail stitched from many conversations does.
+const MAX_CANDIDATES: usize = 16;
+/// How many entries of one tail bucket a lookup reads, expired ones included.
+const MAX_TAIL_VISITS: usize = 64;
+/// How many parents the lineage of a candidate is followed up.
+const MAX_LINEAGE: usize = 32;
+
+#[cfg(test)]
+thread_local!(pub(super) static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// A group that compaction matching reads by its ID; tests count these.
+fn visit(groups: &HashMap<u64, Group>, id: u64) -> Option<&Group> {
+    #[cfg(test)]
+    VISITED.set(VISITED.get() + 1);
+    groups.get(&id)
+}
+
+/// The groups of a tail bucket that have not expired. `None` when more than
+/// `MAX_TAILS_PER_KEY` are live, or when the bucket holds more than one lookup reads. The
+/// expired ones that were read leave the bucket, so none is passed over twice; the sweep
+/// takes the rest.
+fn live_groups(bucket: &mut BTreeSet<u64>, groups: &HashMap<u64, Group>, now: Instant) -> Option<Vec<u64>> {
+    let whole = bucket.len() <= MAX_TAIL_VISITS;
+    let (mut live, mut expired) = (Vec::new(), Vec::new());
+    for &id in bucket.iter().take(MAX_TAIL_VISITS) {
+        if visit(groups, id).is_some_and(|g| now < g.expires) {
+            live.push(id);
+            if live.len() > MAX_TAILS_PER_KEY {
+                break;
+            }
+        } else {
+            expired.push(id);
+        }
+    }
+    for id in expired {
+        bucket.remove(&id);
+    }
+    (whole && live.len() <= MAX_TAILS_PER_KEY).then_some(live)
+}
+
+/// The compacted history that is looked up.
+struct Compacted<'a> {
+    /// How many turns the whole request has.
+    turns: usize,
+    tail: &'a [Fingerprint],
+    environment: Option<Fingerprint>,
+    min_prefix: usize,
+    /// How many leading turns a stored conversation already shares.
+    best_len: usize,
+}
 
 impl Matcher {
     /// Go `matchCompactionLocked`: the one lineage leaf whose tail the request's tail
@@ -18,84 +72,21 @@ impl Matcher {
         refresh: bool,
     ) -> Option<Match> {
         let owned;
-        let candidate_tail = if tails.is_empty() {
+        let tail = if tails.is_empty() {
             owned = last_window(trajectory.fingerprints);
             &owned[..]
         } else {
             tails
         };
-        let n = candidate_tail.len();
-        if n < MIN_COMPACTION_OVERLAP {
-            return None;
-        }
-        let mut candidates: Vec<u64> = Vec::new();
-        let mut best_overlap = 0;
-        let mut overflow = false;
-        for end in (MIN_COMPACTION_OVERLAP - 1..n).rev() {
-            let key = [candidate_tail[end - 1], candidate_tail[end]];
-            let ns = self.namespaces.get_mut(namespace)?;
-            let Some(bucket) = ns.tails.get_mut(&key) else { continue };
-            // Lazily prune expired groups from the bucket.
-            let groups = &self.groups;
-            bucket.retain(|id| groups.get(id).is_some_and(|g| now < g.expires));
-            if bucket.is_empty() {
-                ns.tails.remove(&key);
-                continue;
-            }
-            if bucket.len() > MAX_TAILS_PER_KEY {
-                overflow = true;
-                continue;
-            }
-            for id in bucket.iter() {
-                let group = &groups[id];
-                if group.environment != environment {
-                    continue;
-                }
-                let parent_tail = group.tail_window();
-                let t_len = parent_tail.len();
-                if t_len < MIN_COMPACTION_OVERLAP {
-                    continue;
-                }
-                let overlap = overlap(candidate_tail, parent_tail, end, t_len - 1);
-                if overlap >= MIN_COMPACTION_OVERLAP
-                    && is_compaction_overlap(
-                        trajectory.fingerprints.len(),
-                        n,
-                        end,
-                        group.fingerprints.len(),
-                        t_len,
-                        t_len - 1,
-                        overlap,
-                        min_prefix,
-                        best_len,
-                    )
-                {
-                    if overlap > best_overlap {
-                        best_overlap = overlap;
-                        candidates = vec![*id];
-                    } else if overlap == best_overlap && !candidates.iter().any(|c| groups[c].session == group.session)
-                    {
-                        candidates.push(*id);
-                    }
-                }
-            }
-        }
-        if overflow || candidates.is_empty() {
-            return None;
-        }
-        let leaves: Vec<u64> = candidates
-            .iter()
-            .copied()
-            .filter(|c1| {
-                let s1 = &self.groups[c1].session;
-                !candidates.iter().any(|c2| {
-                    let s2 = &self.groups[c2].session;
-                    s1 != s2 && self.is_ancestor(namespace, s1, s2)
-                })
-            })
-            .collect();
-        // Several unrelated lineages with the same overlap are ambiguous.
-        let [id] = leaves[..] else { return None };
+        let request = Compacted {
+            turns: trajectory.fingerprints.len(),
+            tail,
+            environment,
+            min_prefix,
+            best_len,
+        };
+        let (candidates, prefix_length) = self.compaction_candidates(namespace, &request, now)?;
+        let id = self.only_leaf(namespace, &candidates)?;
         let access = self.match_access(id, now, refresh);
         let group = &self.groups[&id];
         let (auth, parent) = (group.auth.clone(), group.session.clone());
@@ -103,7 +94,7 @@ impl Matcher {
             auth,
             session: compaction_session_id(namespace, &parent, trajectory.sequence()),
             parent,
-            prefix_length: best_overlap,
+            prefix_length,
             fork: false,
             compaction: true,
             node_kind: "compaction".into(),
@@ -112,30 +103,92 @@ impl Matcher {
         })
     }
 
-    /// Go `isAncestorSession`: walks parent links (at most 32) from `descendant`.
-    fn is_ancestor(&self, namespace: &str, ancestor: &str, descendant: &str) -> bool {
-        let Some(ns) = self.namespaces.get(namespace) else {
-            return false;
-        };
-        if ancestor.is_empty() || descendant.is_empty() || ancestor == descendant {
-            return false;
-        }
-        let mut ids: Vec<u64> = ns.groups.values().copied().collect();
-        ids.sort_unstable();
-        let mut current = descendant.to_owned();
-        for _ in 0..32 {
-            let parent = ids
-                .iter()
-                .filter_map(|id| self.groups.get(id))
-                .find(|g| g.session == current && !g.parent.is_empty())
-                .map(|g| g.parent.clone());
-            let Some(parent) = parent else { return false };
-            if parent == ancestor {
-                return true;
+    /// The groups, one per session, that share the longest run with the request's tail, and
+    /// that run's length. `None` when there is none, or too many to tell apart.
+    fn compaction_candidates(
+        &mut self,
+        namespace: &str,
+        request: &Compacted<'_>,
+        now: Instant,
+    ) -> Option<(Vec<u64>, usize)> {
+        let tail = request.tail;
+        let ns = self.namespaces.get_mut(namespace)?;
+        let mut candidates: Vec<u64> = Vec::new();
+        let mut best_overlap = 0;
+        for end in (MIN_COMPACTION_OVERLAP - 1..tail.len()).rev() {
+            let key = [tail[end - 1], tail[end]];
+            let Some(bucket) = ns.tails.get_mut(&key) else { continue };
+            let live = live_groups(bucket, &self.groups, now);
+            if bucket.is_empty() {
+                ns.tails.remove(&key);
             }
-            current = parent;
+            for id in live? {
+                let group = &self.groups[&id];
+                if group.environment != request.environment {
+                    continue;
+                }
+                let parent_tail = group.tail_window();
+                let t_len = parent_tail.len();
+                let overlap = overlap(tail, parent_tail, end, t_len - 1);
+                if overlap < best_overlap.max(MIN_COMPACTION_OVERLAP)
+                    || !is_compaction_overlap(
+                        request.turns,
+                        tail.len(),
+                        end,
+                        group.fingerprints.len(),
+                        t_len,
+                        t_len - 1,
+                        overlap,
+                        request.min_prefix,
+                        request.best_len,
+                    )
+                {
+                    continue;
+                }
+                if overlap > best_overlap {
+                    best_overlap = overlap;
+                    candidates.clear();
+                }
+                let same_session = |&c: &u64| visit(&self.groups, c).is_some_and(|c| c.session == group.session);
+                // One past the limit marks the tie as too wide; a longer overlap may still
+                // replace it.
+                if candidates.len() <= MAX_CANDIDATES && !candidates.iter().any(same_session) {
+                    candidates.push(id);
+                }
+            }
         }
-        false
+        (1..=MAX_CANDIDATES)
+            .contains(&candidates.len())
+            .then_some((candidates, best_overlap))
+    }
+
+    /// The one candidate that no other candidate descends from. Several unrelated lineages
+    /// with the same overlap are ambiguous.
+    fn only_leaf(&self, namespace: &str, candidates: &[u64]) -> Option<u64> {
+        let ns = self.namespaces.get(namespace)?;
+        let mut ancestors: HashSet<&str> = HashSet::new();
+        for id in candidates {
+            let mut session = self.groups[id].session.as_str();
+            for _ in 0..MAX_LINEAGE {
+                let Some(parent) = self.parent_session(ns, session) else {
+                    break;
+                };
+                ancestors.insert(parent);
+                session = parent;
+            }
+        }
+        let mut leaves = candidates
+            .iter()
+            .copied()
+            .filter(|id| !ancestors.contains(self.groups[id].session.as_str()));
+        let leaf = leaves.next()?;
+        leaves.next().is_none().then_some(leaf)
+    }
+
+    /// The session that `session` was forked or compacted from.
+    fn parent_session(&self, ns: &Namespace, session: &str) -> Option<&str> {
+        let id = *ns.children.get(session)?.first()?;
+        Some(visit(&self.groups, id)?.parent.as_str())
     }
 }
 

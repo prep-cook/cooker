@@ -52,6 +52,9 @@ impl Matcher {
         if let Some(tail) = tail_key(group.tail_window()) {
             ns.tails.entry(tail).or_default().insert(id);
         }
+        if !group.parent.is_empty() {
+            ns.children.entry(group.session.clone()).or_default().insert(id);
+        }
         group.last_access = self.next_access();
         group.lru = self.next_lru;
         self.lru.insert(self.next_lru, id);
@@ -90,6 +93,12 @@ impl Matcher {
                 bucket.remove(&id);
                 if bucket.is_empty() {
                     ns.tails.remove(&tail);
+                }
+            }
+            if let Some(ids) = ns.children.get_mut(&group.session) {
+                ids.remove(&id);
+                if ids.is_empty() {
+                    ns.children.remove(&group.session);
                 }
             }
             if ns.groups.is_empty() {

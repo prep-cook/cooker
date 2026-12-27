@@ -58,7 +58,7 @@ pub(super) async fn hangup(
     // Go: a pick pinned to the call's credential that ends with this request.
     let lease = match select_oauth(
         &rt,
-        &principal.routing,
+        &principal,
         Some(&stored.auth_id),
         &selection_headers,
         &[],

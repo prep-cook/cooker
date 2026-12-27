@@ -217,6 +217,8 @@ mod probe_recheck;
 mod request_ingress;
 #[path = "flow_tests/request_snapshot.rs"]
 mod request_snapshot;
+#[path = "flow_tests/session_callers.rs"]
+mod session_callers;
 #[path = "flow_tests/undispatched.rs"]
 mod undispatched;
 #[path = "flow_tests/websocket_drain.rs"]

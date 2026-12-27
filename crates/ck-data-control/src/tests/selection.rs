@@ -227,7 +227,7 @@ async fn affinity_pick_and_result_use_the_requests_ttl() {
                 now + Duration::from_secs(1),
             );
         }
-        let key = (route.providers.join(","), route.model.clone(), id.into());
+        let key = (route.providers.join(","), "fast".into(), id.into(), String::new());
         assert_eq!(
             selector.affinity_get(&key, now + Duration::from_secs(5)).as_deref(),
             Some("a"),
@@ -336,6 +336,48 @@ async fn a_bound_session_and_its_subagent_keep_the_credential() {
         (child.id.as_str(), child.pick),
         (first.id.as_str(), select::Pick::Sticky)
     );
+}
+
+/// Clients choose their session IDs, so a caller that names another's session, as its own
+/// or as a parent, neither reads nor moves that binding.
+#[tokio::test]
+async fn callers_with_the_same_session_id_do_not_share_a_binding() {
+    let memory = Memory::with(&[]);
+    let (control, _writer) = control(&memory).await;
+    control.configure(with_routing("routing:\n  strategy: round-robin\n"));
+    let view = control.view();
+    let (a, b) = (member("a"), member("b"));
+    let both: [&dyn select::Candidate; 2] = [&a, &b];
+    let only_b: [&dyn select::Candidate; 1] = [&b];
+    let keys = |caller: &str, id: &str, parent: Option<&str>| select::SessionKeys {
+        caller: caller.into(),
+        session: Some(id.into()),
+        parent: parent.map(Into::into),
+        ..Default::default()
+    };
+    let take = |keys: &select::SessionKeys, candidates: &[&dyn select::Candidate]| {
+        pick(&control, view.config().routing(), &route(0), keys, candidates).unwrap()
+    };
+    let victim = keys("victim", "conv:1", None);
+    assert_eq!(take(&victim, &[&a]).id, "a");
+    // The other caller binds the same names to another credential.
+    for other in [keys("other", "conv:1", None), keys("other", "pck:1", Some("conv:1"))] {
+        assert_ne!(take(&other, &only_b).pick, select::Pick::Rebind, "no binding was read");
+    }
+    let again = take(&victim, &both);
+    assert_eq!((again.id.as_str(), again.pick), ("a", select::Pick::Sticky));
+    let other = take(&keys("other", "conv:1", None), &both);
+    assert_eq!((other.id.as_str(), other.pick), ("b", select::Pick::Sticky));
+
+    // Their prompt-cache keys differ, so only the conversation both fall back to can meet.
+    let victim = keys("victim", "pck:victim", Some("conv:2"));
+    assert_eq!(take(&victim, &[&a]).id, "a");
+    let other = keys("other", "pck:other", Some("conv:2"));
+    assert_eq!(take(&other, &only_b).pick, select::Pick::Fresh, "no binding was read");
+    for (caller, id) in [("victim", "a"), ("other", "b")] {
+        let next = take(&keys(caller, "pck:next", Some("conv:2")), &both);
+        assert_eq!((next.id.as_str(), next.pick), (id, select::Pick::Sticky), "{caller}");
+    }
 }
 
 /// Old `ready`'s eligibility filter: a disabled candidate is never picked.

@@ -100,6 +100,8 @@ pub struct RouteMatch {
 /// ck-provider's `is_subagent_session(session, parent)`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionKeys {
+    /// The hashed scope of the client key; empty for an anonymous caller.
+    pub caller: String,
     pub session: Option<String>,
     pub parent: Option<String>,
     pub fork: bool,
