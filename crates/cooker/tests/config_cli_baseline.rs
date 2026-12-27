@@ -241,3 +241,71 @@ fn read_commands_refuse_other_schema_versions_and_leave_them_unchanged() {
     }
     assert!(!dir.join("backup.db").exists());
 }
+
+#[path = "support/sign_in_state.rs"]
+mod sign_in_state;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn online_claude_login_connects_through_the_owner_proxy() {
+    use ck_server::store::config_store::ConfigStore;
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let temp = scratch("claude-proxy");
+    let dir = temp.path();
+    let database = dir.join("owner.db");
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let yaml = format!("requests: {{proxy-url: 'http://{}'}}", proxy.local_addr().unwrap());
+    ConfigStore::open(&database)
+        .unwrap()
+        .import_yaml(&yaml, "test", "proxy")
+        .unwrap();
+    let owner = OnlineOwner::start(dir, &database).await;
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut child = cli_command(
+        dir,
+        &[
+            "--management-base-url",
+            &owner.base,
+            "--password",
+            MANAGEMENT_KEY,
+            "--claude-login",
+            "--no-browser",
+            "--oauth-callback-port",
+            &port.to_string(),
+        ],
+    )
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let (state, _) = sign_in_state::sign_in_state(&mut child);
+    let mut callback = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        callback,
+        "GET /callback?code=test&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    )
+    .unwrap();
+    let connect = async {
+        let (stream, _) = proxy.accept().await.unwrap();
+        let mut proxy = BufReader::new(stream);
+        let mut line = String::new();
+        proxy.read_line(&mut line).await.unwrap();
+        proxy
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        line
+    };
+    let line = tokio::time::timeout(std::time::Duration::from_secs(10), connect).await;
+    if line.is_err() {
+        let _ = child.kill();
+    }
+    let output = child.wait_with_output().unwrap();
+    owner.stop().await;
+    assert!(line.unwrap().starts_with("CONNECT platform.claude.com:443 "));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Claude authentication failed"));
+}

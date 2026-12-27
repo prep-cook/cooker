@@ -97,6 +97,12 @@ pub fn from_document(auth_dir: &Path, path: &Path, mut meta: Map<String, Json>) 
     if provider.is_empty() || provider == "gemini" || provider == "gemini-cli" {
         return Ok(None);
     }
+    if provider == "claude"
+        && let Some(zone) = meta.get("timezone")
+    {
+        let name = zone.as_str().ok_or("Claude timezone must be a string")?;
+        ck_config::claude_timezone(name).map_err(|e| e.to_string())?;
+    }
     let mut attrs = file_attributes(path, &meta, weight);
     if matches!(provider.as_str(), "kimi" | "kimi-ai" | "kimi.ai" | "kimi.com") {
         kimi_attributes(&provider, &meta, &mut attrs);
@@ -253,4 +259,28 @@ pub fn upload_fallback(auth_dir: &Path, path: &Path, data: &[u8]) -> Option<Cred
     };
     crate::candidate::warn_on_invalid_rules(&credential);
     Some(credential)
+}
+
+#[test]
+fn claude_timezone_is_checked_when_loading_credentials() {
+    let cfg = Config::default();
+    let bad = br#"{"type":" Claude ","timezone":"Asia/Tokoyo"}"#;
+    let valid = br#"{"type":"claude","timezone":"Asia/Tokyo"}"#;
+    let other = br#"{"type":"codex","timezone":"other"}"#;
+    let error = from_file(&cfg.auth_dir, Path::new("bad.json"), bad).unwrap_err();
+    assert!(error.contains("timezone") && !error.contains("Tokoyo"));
+    let non_string = br#"{"type":"claude","timezone":12}"#;
+    assert!(
+        from_file(&cfg.auth_dir, Path::new("bad.json"), non_string)
+            .unwrap_err()
+            .contains("timezone")
+    );
+    let documents = [
+        (cfg.auth_dir.join("bad.json"), bad.to_vec()),
+        (cfg.auth_dir.join("valid.json"), valid.to_vec()),
+        (cfg.auth_dir.join("other.json"), other.to_vec()),
+    ];
+    let scan = scan_documents(&cfg, documents);
+    let ids: Vec<_> = scan.credentials.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["other.json", "valid.json"]);
 }

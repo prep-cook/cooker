@@ -180,3 +180,35 @@ fn a_session_of_any_length_costs_a_fixed_key() {
     scope.store(TURN_A.as_bytes());
     assert_eq!(cache.lock().total, 64 + TURN_A.len());
 }
+
+#[test]
+fn append_preserves_a_newer_read_timestamp() {
+    let cache = ReplayCache::default();
+    let start = Instant::now();
+    let (_, snapshot) = cache.get("k", start);
+    assert!(cache.append_at("k", snapshot, TURN_A.as_bytes(), start));
+    let (_, pending) = cache.get("k", start);
+    // A read refreshes recency without invalidating the pending append.
+    let later = start + Duration::from_secs(1);
+    cache.get("k", later);
+    assert!(cache.append_at("k", pending, TURN_B.as_bytes(), start));
+    let inner = cache.lock();
+    assert_eq!(inner.entries["k"].at, later);
+    assert_eq!(inner.entries["k"].contents.len(), 2);
+}
+
+#[test]
+fn appending_past_the_byte_limit_evicts_the_oldest_turn() {
+    let cache = ReplayCache::default();
+    let now = Instant::now();
+    let mut large = TURN_A.as_bytes().to_vec();
+    large.resize(MAX_BYTES_PER_SESSION, b' ');
+    let (_, first) = cache.get("k", now);
+    assert!(cache.append_at("k", first, &large, now));
+    let (_, second) = cache.get("k", now);
+    assert!(cache.append_at("k", second, TURN_B.as_bytes(), now));
+    let (contents, _) = cache.get("k", now);
+    assert_eq!(contents.len(), 1);
+    assert_eq!(contents[0].as_ref(), TURN_B.as_bytes());
+    assert_eq!(cache.lock().total, 1 + TURN_B.len());
+}

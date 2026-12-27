@@ -30,8 +30,6 @@ use callback::serve;
 /// `ClaudeAuthenticator.CallbackPort`.
 pub const DEFAULT_CALLBACK_PORT: u16 = 54545;
 const SUCCESS_HTML: &str = include_str!("claude_login/success.html");
-/// Error type prefix the CLI maps to exit code 13, like Go's `ErrPortInUse`.
-pub const PORT_IN_USE: &str = "port_in_use";
 const MANUAL_PROMPT: &str = "Paste the Claude callback URL (or press Enter to keep waiting): ";
 
 pub struct LoginOptions {
@@ -59,6 +57,13 @@ pub struct Interaction {
     pub show_url: Box<dyn FnOnce(&str) + Send>,
 }
 
+/// Only local bind errors are safe to display. Authentication errors may contain callback data.
+#[derive(Debug)]
+pub enum LoginError {
+    Bind { port: u16, error: std::io::Error },
+    Authentication(u16),
+}
+
 /// The production OAuth transport, through `proxy`.
 fn production_oauth(proxy: &crate::proxy::Proxy) -> OAuth {
     OAuth::with_transport(Arc::new(Transport::new(crate::proxy::Hooks::default()))).via(proxy)
@@ -74,7 +79,7 @@ pub async fn login(
     cfg: &ck_config::Config,
     options: &LoginOptions,
     save: Option<crate::login_store::LoginSave>,
-) -> Result<PathBuf, ExecError> {
+) -> Result<PathBuf, LoginError> {
     let port = options.callback_port;
     let no_browser = options.no_browser;
     let interaction = Interaction {
@@ -96,8 +101,10 @@ pub async fn login(
         })),
         show_url: Box::new(move |url| show_url(url, port, no_browser)),
     };
-    let path = login_with(&cfg.auth_dir, bind(port).await?, cli_oauth(cfg), interaction, save).await?;
-    Ok(path)
+    let listener = bind(port).await.map_err(|error| LoginError::Bind { port, error })?;
+    login_with(&cfg.auth_dir, listener, cli_oauth(cfg), interaction, save)
+        .await
+        .map_err(|error| LoginError::Authentication(error.status))
 }
 
 /// A login started from the management API (Go `RequestAnthropicToken`): the
@@ -269,15 +276,9 @@ pub async fn login_with(
         }
         let patch = oauth.exchange(&callback.code, &state, &verifier).await?;
         let directory = auth_dir.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let paths = [directory.join(login_file_name(&patch)?)];
-            crate::login_store::save_login(save.as_ref(), &paths, || {
-                write_login(&directory, patch).map_err(|error| String::from_utf8_lossy(&error.body).into_owned())
-            })
-            .map_err(login_error)
-        })
-        .await
-        .map_err(|_| login_error("credential publication failed"))?
+        tokio::task::spawn_blocking(move || ManagedLogin::save(&directory, patch, save.as_ref()))
+            .await
+            .map_err(|_| login_error("credential publication failed"))?
     }
     .await;
     // Go stops the server when Login returns; give the browser's /success a moment.
@@ -287,24 +288,16 @@ pub async fn login_with(
 }
 
 /// Go listens on `:port` (every interface, dual stack).
-async fn bind(port: u16) -> Result<tokio::net::TcpListener, ExecError> {
-    let in_use = || {
-        login_error(format!(
-            "{PORT_IN_USE}: OAuth callback port is already in use (caused by: port {port} is already in use)"
-        ))
-    };
+async fn bind(port: u16) -> std::io::Result<tokio::net::TcpListener> {
     match listen_any(port) {
-        Ok(listener) => Ok(listener),
-        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => Err(in_use()),
-        Err(_) => tokio::net::TcpListener::bind(("0.0.0.0", port))
-            .await
-            .map_err(|_| in_use()),
+        Err(error) if error.kind() != std::io::ErrorKind::AddrInUse => {
+            tokio::net::TcpListener::bind(("0.0.0.0", port)).await
+        }
+        result => result,
     }
 }
 
-/// Go `net.Listen("tcp", ":port")`: one socket on `[::]` that also takes IPv4
-/// (`IPV6_V6ONLY` cleared; Windows sets it by default, so a plain `[::]` bind there
-/// misses `127.0.0.1`, the address Go's SSH tunnel instructions forward to).
+/// Accept IPv4 and IPv6 on one socket so a second listener cannot take the same port.
 pub(crate) fn listen_any(port: u16) -> std::io::Result<tokio::net::TcpListener> {
     use socket2::{Domain, Socket, Type};
     let socket = Socket::new(Domain::IPV6, Type::STREAM, None)?;

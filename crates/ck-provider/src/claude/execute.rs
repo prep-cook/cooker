@@ -201,12 +201,10 @@ impl ClaudeExecutor {
         let tools = codec::anthropic::request_tools::client_tools(doc).map_err(encoding)?;
         // The fence refuses a streamed compaction.
         let stream = streaming(doc).map_err(encoding)?;
-        let cfg = scoped(attempt);
         let mut ctx = context(
             self,
             attempt,
             request,
-            cfg,
             kimi.map_or_else(Delegation::default, |(delegation, _)| delegation),
         );
         let compaction = crate::codec::anthropic::compaction::requested(request.validated().view()).unwrap_or(false);
@@ -331,24 +329,9 @@ fn report(usage: &UsageSink, ctx: &Ctx<'_>, input: &Input<'_>, prepared: &Prepar
     }
 }
 
-/// Go `executorForAuth`: an API-key credential runs with the config's API-key view.
-fn scoped<'a>(attempt: &Attempt<'a>) -> &'a ck_config::Config {
-    if crate::registry::dynamic::auth_kind(attempt.credential) == Some("apikey") {
-        attempt.cfg.for_api_key()
-    } else {
-        attempt.cfg
-    }
-}
-
-fn context<'a>(
-    exec: &ClaudeExecutor,
-    attempt: &Attempt<'a>,
-    request: &Request<'a>,
-    cfg: &ck_config::Config,
-    delegation: Delegation,
-) -> Ctx<'a> {
+fn context<'a>(exec: &ClaudeExecutor, attempt: &Attempt<'a>, request: &Request<'a>, delegation: Delegation) -> Ctx<'a> {
     let facts = (attempt.model, attempt.resolved_model, request.client.execution_session);
-    let mut ctx = Ctx::new(exec, attempt.credential, facts, cfg, delegation);
+    let mut ctx = Ctx::new(exec, attempt.credential, facts, attempt.cfg, delegation);
     ctx.contract = true;
     ctx.resend = request.resend;
     ctx

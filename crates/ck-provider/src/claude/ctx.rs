@@ -68,8 +68,6 @@ pub(super) struct Ctx<'a> {
     /// Bearer vs x-api-key on first-party (`claudeCredentialUsesOAuth`).
     pub(super) bearer: bool,
     /// Local date for the currentDate reminder, unless the session pinned one.
-    // ponytail: only UTC and the process zone are resolvable without a tz database;
-    // other IANA names fall back to local time, as Go does for unknown zones.
     pub(super) today: String,
     /// The thread continuation aliases of the executor serving the request.
     pub(super) thread_aliases: Arc<thread::Aliases>,
@@ -187,10 +185,10 @@ impl<'a> Ctx<'a> {
             cli_profile: oauth_token || profile == "claude-code-cli",
             oauth_token,
             bearer,
-            settings,
             api_key,
             base_url,
-            today: String::new(),
+            today: Self::today(credential, &settings),
+            settings,
             thread_aliases: if delegation.request_log_provider.is_some() {
                 exec.delegated_thread_aliases.clone()
             } else {
@@ -198,7 +196,6 @@ impl<'a> Ctx<'a> {
             },
             catalog: ck_config::model_catalog::catalog(cfg),
         }
-        .with_today(credential, chrono::Utc::now())
     }
 
     /// What a completed response of `prepared` records.
@@ -213,33 +210,28 @@ impl<'a> Ctx<'a> {
     }
 
     /// `claudeCodeTimezone`: credential `timezone`, then header defaults, else local.
-    fn with_today(mut self, credential: &Credential, now: chrono::DateTime<chrono::Utc>) -> Self {
-        // Go's tests swap the clock (`claudeCodeCurrentTimeFunc`); so do these.
-        #[cfg(test)]
-        let now = tests::clock().unwrap_or(now);
-        let own = credential
-            .attributes
-            .get("timezone")
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        let zone = own
-            .or_else(|| {
-                credential
-                    .str("timezone")
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or_else(|| self.settings.header_defaults.timezone.trim().to_owned());
-        self.today = if matches!(zone.as_str(), "UTC" | "Etc/UTC") {
-            now.format("%Y-%m-%d").to_string()
-        } else {
-            now.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()
-        };
+    fn today(credential: &Credential, settings: &Settings) -> String {
         #[cfg(test)]
         if let Some(today) = tests::pinned_today() {
-            self.today = today;
+            return today;
         }
-        self
+        let now = chrono::Utc::now();
+        #[cfg(test)]
+        let now = tests::clock().unwrap_or(now);
+        let name = credential
+            .attributes
+            .get("timezone")
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| credential.str("timezone").filter(|s| !s.trim().is_empty()))
+            .unwrap_or(&settings.header_defaults.timezone);
+        let Ok(Some(zone)) = ck_config::claude_timezone(name) else {
+            return now.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string();
+        };
+        let timestamp = std::time::SystemTime::from(now)
+            .try_into()
+            .expect("current time in range");
+        zone.to_datetime(timestamp).date().to_string()
     }
 
     /// `helps.ApplyRequestThinking` with provider `claude`.

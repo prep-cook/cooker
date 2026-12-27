@@ -29,20 +29,10 @@ const SWEEP_INTERVAL: Duration = Duration::from_secs(600);
 
 use crate::replay::{Accumulator, MAX_BLOCKS_PER_ENTRY, MAX_BYTES_PER_ENTRY};
 
-/// `claudeThinkingReplayJSONEqual`: both decode, and their Go encodings are equal.
-fn json_equal(left: &[u8], right: &[u8]) -> bool {
-    match (crate::json::canonical(left), crate::json::canonical(right)) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
-}
-
-#[derive(Clone)]
 struct Entry {
     contents: Vec<Arc<[u8]>>,
     at: Instant,
     generation: u64,
-    deleted: bool,
 }
 
 impl Entry {
@@ -135,33 +125,21 @@ impl ReplayCache {
     fn get(&self, key: &str, now: Instant) -> (Vec<Arc<[u8]>>, Snapshot) {
         let mut inner = self.lock();
         inner.sweep(now);
-        let live = inner
-            .entries
-            .get(key)
-            .filter(|e| now.duration_since(e.at) <= TTL)
-            .cloned();
-        let mut entry = match live {
-            Some(entry) => entry,
-            None => {
-                inner.remove(key);
-                let generation = inner.generation();
-                let reserved = Entry {
-                    contents: Vec::new(),
-                    at: now,
-                    generation,
-                    deleted: true,
-                };
-                inner.put(key, reserved.clone());
-                inner.enforce();
-                reserved
-            }
-        };
-        entry.at = now;
-        if let Some(stored) = inner.entries.get_mut(key) {
-            stored.at = now;
+        if let Some(entry) = inner.entries.get_mut(key).filter(|e| now.duration_since(e.at) <= TTL) {
+            entry.at = now;
+            return (entry.contents.clone(), Snapshot(entry.generation));
         }
-        let contents = if entry.deleted { Vec::new() } else { entry.contents };
-        (contents, Snapshot(entry.generation))
+        let generation = inner.generation();
+        inner.put(
+            key,
+            Entry {
+                contents: Vec::new(),
+                at: now,
+                generation,
+            },
+        );
+        inner.enforce();
+        (Vec::new(), Snapshot(generation))
     }
 
     /// `ReplaceClaudeThinkingReplayIfUnchanged` with `appendClaudeThinkingReplayContent`.
@@ -178,20 +156,23 @@ impl ReplayCache {
         let Some(entry) = inner.entries.get(key).filter(|e| e.generation == snapshot.0) else {
             return false;
         };
-        let mut contents = if entry.deleted {
-            Vec::new()
-        } else {
-            entry.contents.clone()
-        };
+        let mut contents = entry.contents.clone();
+        drop(inner);
+        // Comparing large JSON turns must not block unrelated sessions.
         append_turn(&mut contents, content);
+        let mut inner = self.lock();
+        let Some(entry) = inner.entries.get(key).filter(|e| e.generation == snapshot.0) else {
+            return false;
+        };
+        // Reads refresh recency without changing the generation while turns are compared.
+        let at = entry.at.max(now);
         let generation = inner.generation();
         inner.put(
             key,
             Entry {
                 contents,
-                at: now,
+                at,
                 generation,
-                deleted: false,
             },
         );
         inner.enforce();
@@ -211,7 +192,6 @@ impl ReplayCache {
                 contents: Vec::new(),
                 at: Instant::now(),
                 generation,
-                deleted: true,
             },
         );
         true
@@ -220,13 +200,18 @@ impl ReplayCache {
 
 /// `appendClaudeThinkingReplayContent`: a new turn unless an equal one is cached, oldest
 /// turns dropped beyond 64 turns or 8 MiB.
-fn append_turn<T: AsRef<[u8]> + for<'a> From<&'a [u8]>>(contents: &mut Vec<T>, content: &[u8]) {
-    if contents.iter().any(|existing| json_equal(existing.as_ref(), content)) {
+fn append_turn(contents: &mut Vec<Arc<[u8]>>, content: &[u8]) {
+    if !contents.is_empty()
+        && let Some(new) = gj::canonical(content)
+        && contents
+            .iter()
+            .any(|existing| gj::canonical(existing).is_some_and(|old| old == new))
+    {
         return;
     }
-    contents.push(T::from(content));
+    contents.push(Arc::from(content));
     while contents.len() > MAX_TURNS_PER_SESSION
-        || contents.iter().map(|c| c.as_ref().len()).sum::<usize>() > MAX_BYTES_PER_SESSION
+        || contents.iter().map(|c| c.len()).sum::<usize>() > MAX_BYTES_PER_SESSION
     {
         contents.remove(0);
     }

@@ -190,8 +190,14 @@ pub(in crate::management::api) fn prepare_upload(
     if let (_, Some(e)) = credentials::excluded_models_from_metadata(&canonical) {
         return Err((true, format!("invalid auth file: {e}")));
     }
-    let synthesized = credentials::from_document(&cfg.auth_dir, &dst, canonical.clone())
-        .map_err(|e| (true, format!("invalid auth file: invalid weight in {base}: {e}")))?;
+    let synthesized = credentials::from_document(&cfg.auth_dir, &dst, canonical.clone()).map_err(|e| {
+        let detail = if e.starts_with("invalid metadata weight:") {
+            format!("invalid weight in {base}: {e}")
+        } else {
+            e
+        };
+        (true, format!("invalid auth file: {detail}"))
+    })?;
     // Preserve uploaded bytes when their metadata is already canonical; otherwise
     // persist canonical keys and the synthesized disabled flag.
     let provider = synthesized.as_ref().map_or("", |c| c.provider.as_str());
@@ -267,6 +273,28 @@ mod tests {
         assert_eq!(logged.matches("ignoring invalid request-scoped error rule").count(), 1);
         assert!(logged.contains("credential=bad-rule.json") && logged.contains("index=0"));
         drop((log, state, db));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalid_claude_timezone_is_refused_before_storage() {
+        let (state, db, root) = sqlite_management();
+        let bad = br#"{"type":"claude","access_token":"fixture","timezone":"Asia/Tokoyo"}"#;
+        let name = "zone.json";
+        assert_eq!(send(&state, name, bad, Condition::New).await, 400);
+        let (invalid, detail) = prepare_upload(&state, name, bad).unwrap_err();
+        assert!(invalid && detail.contains("timezone"));
+        assert!(!detail.contains("weight") && !detail.contains("Tokoyo"));
+        let bad_weight = br#"{"type":"claude","weight":false}"#;
+        let (_, detail) = prepare_upload(&state, name, bad_weight).unwrap_err();
+        assert_eq!(
+            detail,
+            "invalid auth file: invalid weight in zone.json: invalid metadata weight: weight must be an integer"
+        );
+        assert!(db.read(&db.auth_dir().join(name)).unwrap().is_none());
+        assert!(state.rt.store().get(name).is_none());
+        drop(state);
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 

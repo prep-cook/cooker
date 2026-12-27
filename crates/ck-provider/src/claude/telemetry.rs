@@ -60,6 +60,34 @@ pub(super) fn collect(ctx: &Ctx<'_>, req: &Input<'_>, prepared: &Prepared) -> Op
         })
         .as_ref()?;
     let mut root: Value = serde_json::from_str(&prepared.body).ok()?;
+    let mut telemetry = request_details(secret, ctx, req, prepared, &root)?;
+    let mut prefix = Sha256::new();
+    prefix.update(b"cpa:claude-prefix:v1\0");
+    // These modes can invalidate reuse even when tools/system/history match.
+    for key in [
+        "model",
+        "thinking",
+        "output_config",
+        "tool_choice",
+        "context_management",
+        "speed",
+        "service_tier",
+    ] {
+        prefix.update(key.as_bytes());
+        prefix.update(serde_json::to_vec(&root[key]).ok()?);
+    }
+    prefix.update(serde_json::to_vec(&telemetry.betas).ok()?);
+    breakpoints(secret, &mut root, prefix, &mut telemetry)?;
+    Some(telemetry)
+}
+
+fn request_details(
+    secret: &str,
+    ctx: &Ctx<'_>,
+    req: &Input<'_>,
+    prepared: &Prepared,
+    root: &Value,
+) -> Option<ClaudeCacheTelemetry> {
     let string = |key: &str| root[key].as_str().unwrap_or_default().to_owned();
     let mut betas: Vec<String> = prepared
         .headers
@@ -69,10 +97,7 @@ pub(super) fn collect(ctx: &Ctx<'_>, req: &Input<'_>, prepared: &Prepared) -> Op
         .collect();
     betas.sort();
     betas.dedup();
-    let declared = detect::header(req.headers, "x-cliproxy-request-type");
-    let kind = if matches!(declared, "main" | "helper" | "subagent" | "compaction") {
-        declared
-    } else if signals::subagent(req.headers, &prepared.body) {
+    let kind = if signals::subagent(req.headers, &prepared.body) {
         "subagent"
     } else if signals::probe_or_helper(&prepared.body)
         || detect::detect(req.headers, &prepared.body, false, &ctx.settings).helper_profile
@@ -81,6 +106,37 @@ pub(super) fn collect(ctx: &Ctx<'_>, req: &Input<'_>, prepared: &Prepared) -> Op
     } else {
         "main"
     };
+    let retry = detect::header(req.headers, "x-stainless-retry-count")
+        .parse::<usize>()
+        .unwrap_or(0)
+        > 0;
+    let (session_hash, account_hash, scope_hash) = scope(secret, ctx, req, prepared, root)?;
+    Some(ClaudeCacheTelemetry {
+        schema_version: 2,
+        session_hash,
+        account_hash,
+        scope_hash,
+        model: string("model"),
+        thinking_type: root["thinking"]["type"].as_str().unwrap_or_default().to_owned(),
+        thinking_budget: root["thinking"]["budget_tokens"].as_i64(),
+        thinking_hash: hash(secret, "thinking", &serde_json::to_string(&root["thinking"]).ok()?),
+        effort: root["output_config"]["effort"].as_str().unwrap_or_default().to_owned(),
+        betas,
+        speed: if prepared.fast { "fast".into() } else { string("speed") },
+        service_tier: string("service_tier"),
+        request_type: if retry { "retry".into() } else { kind.into() },
+        base_request_type: kind.into(),
+        ..Default::default()
+    })
+}
+
+fn scope(
+    secret: &str,
+    ctx: &Ctx<'_>,
+    req: &Input<'_>,
+    prepared: &Prepared,
+    root: &Value,
+) -> Option<(String, String, String)> {
     let user = if let Some(user) = root["metadata"]["user_id"].as_str() {
         serde_json::from_str::<Value>(user).unwrap_or(Value::Null)
     } else {
@@ -122,44 +178,111 @@ pub(super) fn collect(ctx: &Ctx<'_>, req: &Input<'_>, prepared: &Prepared) -> Op
         ))
         .ok()?,
     );
-    let retry = detect::header(req.headers, "x-stainless-retry-count")
-        .parse::<usize>()
-        .unwrap_or(0)
-        > 0
-        || declared == "retry";
-    let mut telemetry = ClaudeCacheTelemetry {
-        schema_version: 2,
-        session_hash: identifier(secret, "session", &session_id),
-        account_hash,
-        scope_hash,
-        model: string("model"),
-        thinking_type: root["thinking"]["type"].as_str().unwrap_or_default().to_owned(),
-        thinking_budget: root["thinking"]["budget_tokens"].as_i64(),
-        thinking_hash: hash(secret, "thinking", &serde_json::to_string(&root["thinking"]).ok()?),
-        effort: root["output_config"]["effort"].as_str().unwrap_or_default().to_owned(),
-        betas,
-        speed: if prepared.fast { "fast".into() } else { string("speed") },
-        service_tier: string("service_tier"),
-        request_type: if retry { "retry".into() } else { kind.into() },
-        base_request_type: kind.into(),
-        ..Default::default()
-    };
-    let mut prefix = Sha256::new();
-    prefix.update(b"cpa:claude-prefix:v1\0");
-    // These modes can invalidate reuse even when tools/system/history match.
-    for key in [
-        "model",
-        "thinking",
-        "output_config",
-        "tool_choice",
-        "context_management",
-        "speed",
-        "service_tier",
-    ] {
-        prefix.update(key.as_bytes());
-        prefix.update(serde_json::to_vec(&root[key]).ok()?);
+    Some((identifier(secret, "session", &session_id), account_hash, scope_hash))
+}
+
+fn section_blocks<'a>(root: &'a mut Value, section: &str) -> Vec<(String, String, &'a mut Value)> {
+    let mut blocks = Vec::new();
+    let value = root.get_mut(section);
+    if let Some(value) = value {
+        if section == "messages" {
+            if let Some(messages) = value.as_array_mut() {
+                for (m, message) in messages.iter_mut().enumerate() {
+                    let role = message["role"].as_str().unwrap_or_default().to_owned();
+                    if let Some(content) = message.get_mut("content") {
+                        match content {
+                            Value::Array(parts) => {
+                                for (i, part) in parts.iter_mut().enumerate() {
+                                    blocks.push((format!("messages.{m}.content.{i}"), role.clone(), part));
+                                }
+                            }
+                            part => blocks.push((format!("messages.{m}.content"), role, part)),
+                        }
+                    }
+                }
+            }
+        } else {
+            match value {
+                Value::Array(parts) => {
+                    for (i, part) in parts.iter_mut().enumerate() {
+                        blocks.push((format!("{section}.{i}"), String::new(), part));
+                    }
+                }
+                part => blocks.push((section.into(), String::new(), part)),
+            }
+        }
     }
-    prefix.update(serde_json::to_vec(&telemetry.betas).ok()?);
+    blocks
+}
+
+fn automatic_target(block: &Value) -> bool {
+    match block {
+        Value::String(text) => !text.is_empty(),
+        _ => match block["type"].as_str() {
+            Some("thinking" | "redacted_thinking") => false,
+            Some("text") => block["text"].as_str().is_some_and(|text| !text.is_empty()),
+            _ => true,
+        },
+    }
+}
+
+fn remember(
+    recent: &mut VecDeque<Vec<CacheFingerprint>>,
+    previous_group: &mut Option<(String, String)>,
+    path: &str,
+    block: &Value,
+    current: &CacheFingerprint,
+) -> Option<()> {
+    // Anthropic checks 20 positions including the breakpoint. A parallel
+    // run shares one position; keep its boundaries for explicit mid-run writes.
+    let group = block["type"]
+        .as_str()
+        .filter(|kind| matches!(*kind, "tool_use" | "tool_result"))
+        .map(|kind| {
+            (
+                path.split(".content").next().unwrap_or(path).to_owned(),
+                kind.to_owned(),
+            )
+        });
+    if group.is_none() || group != *previous_group {
+        recent.push_back(Vec::new());
+        if recent.len() > 20 {
+            recent.pop_front();
+        }
+    }
+    *previous_group = group;
+    recent.back_mut()?.push(current.clone());
+    Some(())
+}
+
+fn record_explicit(
+    telemetry: &mut ClaudeCacheTelemetry,
+    path: &str,
+    control: Option<&Value>,
+    current: &CacheFingerprint,
+    recent: &VecDeque<Vec<CacheFingerprint>>,
+    automatic_target: bool,
+) -> Vec<CacheFingerprint> {
+    let spare = telemetry.breakpoints.len() < MAX_BREAKPOINTS;
+    let lookback = if spare && control.is_some() || automatic_target {
+        let mut positions: Vec<_> = recent.iter().flatten().cloned().collect();
+        positions.pop(); // The current boundary is already in `prefix`.
+        positions
+    } else {
+        Vec::new()
+    };
+    if spare && let Some(control) = control {
+        telemetry.breakpoints.push(CacheBreakpoint {
+            path: path.to_owned(),
+            ttl: control["ttl"].as_str().unwrap_or("5m").into(),
+            prefix: current.clone(),
+            lookback: lookback.clone(),
+        });
+    }
+    lookback
+}
+
+fn breakpoints(secret: &str, root: &mut Value, mut prefix: Sha256, telemetry: &mut ClaudeCacheTelemetry) -> Option<()> {
     // Match cloak::valid_cache_control on this serde observation copy. Invalid
     // markers do not count toward preparation's four-marker limit; interpreting
     // them as breakpoints would copy a growing parallel-tool run quadratically.
@@ -173,49 +296,13 @@ pub(super) fn collect(ctx: &Ctx<'_>, req: &Input<'_>, prepared: &Prepared) -> Op
     for section in ["tools", "system", "messages"] {
         let mut section_hash = Sha256::new();
         let mut section_bytes = 0;
-        let mut blocks = Vec::new();
-        let value = root.get_mut(section);
-        if let Some(value) = value {
-            if section == "messages" {
-                if let Some(messages) = value.as_array_mut() {
-                    for (m, message) in messages.iter_mut().enumerate() {
-                        let role = message["role"].as_str().unwrap_or_default().to_owned();
-                        if let Some(content) = message.get_mut("content") {
-                            match content {
-                                Value::Array(parts) => {
-                                    for (i, part) in parts.iter_mut().enumerate() {
-                                        blocks.push((format!("messages.{m}.content.{i}"), role.clone(), part));
-                                    }
-                                }
-                                part => blocks.push((format!("messages.{m}.content"), role, part)),
-                            }
-                        }
-                    }
-                }
-            } else {
-                match value {
-                    Value::Array(parts) => {
-                        for (i, part) in parts.iter_mut().enumerate() {
-                            blocks.push((format!("{section}.{i}"), String::new(), part));
-                        }
-                    }
-                    part => blocks.push((section.into(), String::new(), part)),
-                }
-            }
-        }
+        let blocks = section_blocks(root, section);
         // Select once, before hashing, so a large tool run never copies an
         // ever-growing lookback at every block. Only the final eligible target
         // in a section can supply automatic caching's observation.
-        let automatic_index = automatic.as_ref().and_then(|_| {
-            blocks.iter().rposition(|(_, _, block)| match block {
-                Value::String(text) => !text.is_empty(),
-                _ => match block["type"].as_str() {
-                    Some("thinking" | "redacted_thinking") => false,
-                    Some("text") => block["text"].as_str().is_some_and(|text| !text.is_empty()),
-                    _ => true,
-                },
-            })
-        });
+        let automatic_index = automatic
+            .as_ref()
+            .and_then(|_| blocks.iter().rposition(|(_, _, block)| automatic_target(block)));
         for (index, (path, role, block)) in blocks.into_iter().enumerate() {
             let control = block
                 .as_object_mut()
@@ -231,46 +318,14 @@ pub(super) fn collect(ctx: &Ctx<'_>, req: &Input<'_>, prepared: &Prepared) -> Op
             prefix_bytes += bytes.len();
             section_bytes += bytes.len();
             let current = snapshot(secret, &prefix, prefix_bytes);
-            // Anthropic checks 20 positions including the breakpoint. A parallel
-            // run shares one position; keep its boundaries for explicit mid-run writes.
-            let group = block["type"]
-                .as_str()
-                .filter(|kind| matches!(*kind, "tool_use" | "tool_result"))
-                .map(|kind| {
-                    (
-                        path.split(".content").next().unwrap_or(&path).to_owned(),
-                        kind.to_owned(),
-                    )
-                });
-            if group.is_none() || group != previous_group {
-                recent.push_back(Vec::new());
-                if recent.len() > 20 {
-                    recent.pop_front();
-                }
-            }
-            previous_group = group;
-            recent.back_mut()?.push(current.clone());
-            let spare = telemetry.breakpoints.len() < MAX_BREAKPOINTS;
-            let lookback = if spare && control.is_some() || automatic_index == Some(index) {
-                let mut positions: Vec<_> = recent.iter().flatten().cloned().collect();
-                positions.pop(); // The current boundary is already in `prefix`.
-                positions
-            } else {
-                Vec::new()
-            };
-            if spare && let Some(control) = &control {
-                telemetry.breakpoints.push(CacheBreakpoint {
-                    path: path.clone(),
-                    ttl: control["ttl"].as_str().unwrap_or("5m").into(),
-                    prefix: current.clone(),
-                    lookback: lookback.clone(),
-                });
-            }
+            remember(&mut recent, &mut previous_group, &path, block, &current)?;
+            let target = automatic_index == Some(index);
+            let lookback = record_explicit(telemetry, &path, control.as_ref(), &current, &recent, target);
             if control.is_some() && section == "messages" {
                 telemetry.history_prefix = snapshot(secret, &section_hash, section_bytes);
             }
             if let Some(automatic) = &automatic
-                && automatic_index == Some(index)
+                && target
             {
                 // At the last eligible block an explicit marker makes automatic
                 // caching a no-op (or a provider error if TTLs conflict). Retain
@@ -302,5 +357,37 @@ pub(super) fn collect(ctx: &Ctx<'_>, req: &Input<'_>, prepared: &Prepared) -> Op
         telemetry.breakpoints.push(point);
         telemetry.history_prefix = history;
     }
-    Some(telemetry)
+    Some(())
+}
+
+#[test]
+fn automatic_cache_stops_at_the_last_eligible_block_without_duplicating_a_marker() {
+    for explicit in [false, true] {
+        let mut body = serde_json::json!({
+            "cache_control": {"type": "ephemeral", "ttl": "1h"},
+            "system": "instruction",
+            "messages": [{"role": "assistant", "content": [
+                {"type": "text", "text": "answer"}, {"type": "thinking"}
+            ]}]
+        });
+        if explicit {
+            body["messages"][0]["content"][0]["cache_control"] = serde_json::json!({"type": "ephemeral"});
+        }
+        let mut telemetry = ClaudeCacheTelemetry::default();
+        breakpoints("test", &mut body, Sha256::new(), &mut telemetry).unwrap();
+        assert_eq!(telemetry.automatic_cache_ttl.as_deref(), Some("1h"));
+        assert_eq!(telemetry.breakpoints.len(), 1);
+        let point = &telemetry.breakpoints[0];
+        assert_eq!(point.ttl, if explicit { "5m" } else { "1h" });
+        assert_eq!(
+            point.path,
+            if explicit {
+                "messages.0.content.0"
+            } else {
+                "cache_control:messages.0.content.0"
+            }
+        );
+        assert_eq!(point.lookback.len(), 1);
+        assert!(telemetry.history_prefix.bytes > 0);
+    }
 }

@@ -48,6 +48,18 @@ pub use validate::{
 };
 pub use yaml::read_yaml;
 
+/// An empty setting leaves the reminder date in the host's local zone.
+pub fn claude_timezone(name: &str) -> anyhow::Result<Option<jiff::tz::TimeZone>> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    match jiff::tz::TimeZone::get(name) {
+        Ok(zone) if !zone.is_unknown() => Ok(Some(zone)),
+        _ => bail!("Claude timezone must be an IANA time zone name"),
+    }
+}
+
 /// The listen port when `server.port` is omitted.
 pub const DEFAULT_PORT: u16 = 8317;
 
@@ -216,6 +228,9 @@ impl Config {
         let canonical = document.value().as_mapping().expect("document is a mapping");
         validate::allowed_hosts(canonical.get("management"))?;
         validate::requests_proxy(canonical.get("requests"))?;
+        let zone = lookup(canonical, "upstream.claude.header-defaults.timezone").and_then(Value::as_str);
+        claude_timezone(zone.unwrap_or_default())
+            .map_err(|e| ValidationPath::at(e, "/upstream/claude/header-defaults/timezone".to_owned()))?;
         validate::passkey_origin(canonical.get("management"))?;
         validate::codex_bootstrap_timeout(canonical.get("upstream"))?;
         let management = decode_section::<ManagementConfig>(canonical, "management")?;

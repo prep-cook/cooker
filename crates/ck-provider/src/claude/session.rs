@@ -15,8 +15,6 @@ use crate::session::{self as shared, Meta};
 use http::HeaderMap;
 use sha2::{Digest, Sha256};
 
-use crate::rawjson;
-
 /// `NormalizeExplicitID`.
 pub(crate) fn normalize(raw: &str) -> String {
     shared::normalize_explicit_id(raw)
@@ -49,17 +47,23 @@ impl Inputs<'_> {
 /// `ClaudeAgentSessionUUIDForRequest`: unconfirmed callers cannot choose the
 /// identity through the session header or metadata.user_id.
 pub(crate) fn agent_session_uuid(inputs: &Inputs<'_>, confirmed: bool) -> String {
-    let mut headers = inputs.headers.clone();
-    let (mut original, mut translated) = (inputs.original.to_owned(), inputs.translated.to_owned());
+    let mut headers = std::borrow::Cow::Borrowed(inputs.headers);
     if !confirmed {
-        headers.remove("x-claude-code-session-id");
-        original = rawjson::delete(&original, "metadata.user_id");
-        translated = rawjson::delete(&translated, "metadata.user_id");
+        headers.to_mut().remove("x-claude-code-session-id");
     }
     let meta = inputs.meta();
-    let mut identity = shared::extract_session_id(&headers, original.as_bytes(), &meta);
-    if identity.is_empty() && !translated.is_empty() {
-        identity = shared::extract_session_id(&headers, translated.as_bytes(), &meta);
+    let extract = |body: &str| {
+        let bytes = body.as_bytes();
+        let stripped = if confirmed {
+            None
+        } else {
+            crate::json::delete_changed(bytes, "metadata.user_id")
+        };
+        shared::extract_session_id(&headers, stripped.as_deref().unwrap_or(bytes), &meta)
+    };
+    let mut identity = extract(inputs.original);
+    if identity.is_empty() && !inputs.translated.is_empty() && inputs.translated != inputs.original {
+        identity = extract(inputs.translated);
     }
     if identity.is_empty() {
         return new_v4();
@@ -299,6 +303,38 @@ pub(crate) fn commit(key: &str, sequence: u64, message_id: &str, request_id: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translated_identity_is_only_a_fallback_and_is_also_stripped() {
+        let headers = HeaderMap::new();
+        let clean = r#"{"messages":[{"role":"user","content":"Local question"}]}"#;
+        let claimed = r#"{"metadata":{"user_id":"caller"},"messages":[{"role":"user","content":"Local question"}]}"#;
+        let mut inputs = Inputs {
+            headers: &headers,
+            original: "{}",
+            translated: claimed,
+            derived: "",
+            execution: "",
+        };
+        let expected = "dd01238e-cdb5-5572-8f27-a28d98fe9075";
+        assert_eq!(agent_session_uuid(&inputs, false), expected);
+        assert_ne!(agent_session_uuid(&inputs, true), expected);
+        inputs.original = clean;
+        assert_eq!(agent_session_uuid(&inputs, true), expected);
+        inputs.original = claimed;
+        assert_eq!(agent_session_uuid(&inputs, false), expected);
+
+        let padding = " ".repeat(1 << 20);
+        let original = format!("{clean}{padding}");
+        let translated = format!("{claimed}{padding}");
+        inputs.translated = &translated;
+        for confirmed in [false, true] {
+            inputs.original = if confirmed { &original } else { clean };
+            let before = crate::alloc_count::bytes();
+            assert_eq!(agent_session_uuid(&inputs, confirmed), expected);
+            assert!(crate::alloc_count::bytes() - before < padding.len(), "copied a body");
+        }
+    }
 
     #[test]
     fn harness_message_hash_identity_matches_go_capture() {

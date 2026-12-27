@@ -156,3 +156,25 @@ fn streamed_and_whole_hashes_agree() {
         assert!(hash.finish(name.len() as u64).hash_is(NameHash::of(name)), "{name}");
     }
 }
+
+#[test]
+fn client_format_requires_a_known_original_protocol() {
+    use crate::exec::source;
+    use crate::format::Format;
+    let mut fixture = Fixture::new();
+    for (tag, expected) in [
+        ("chat", Format::OpenAI),
+        ("responses", Format::OpenAIResponse),
+        (r"anthr\u006fpic", Format::Claude),
+        ("gemini", Format::Gemini),
+    ] {
+        let json = format!(r#"{{"x_ck":{{"original_protocol":"{tag}"}}}}"#);
+        assert_eq!(source(&fixture.parse(json.as_bytes())).unwrap(), expected);
+    }
+    let missing = fixture.parse(br#"{"x_ck":{}}"#);
+    assert!(matches!(source(&missing), Err(Error::Schema)));
+    let unknown = fixture.parse(br#"{"x_ck":{"original_protocol":"other"}}"#);
+    assert!(matches!(source(&unknown), Err(Error::Schema)));
+    drop(missing);
+    fixture.finish(unknown);
+}
