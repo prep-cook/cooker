@@ -17,7 +17,7 @@ use axum::{Extension, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ck_config::{ClientKey, Reset};
 use ck_data_control::select::{Candidate, Selection, SessionKeys};
-use ck_data_control::{Denied, denied};
+use ck_data_control::{Denied, allowed, denied};
 use ck_provider::candidate::{candidates, route_match};
 use ck_provider::credential::Credential;
 use ck_provider::quota_signals::Left;
@@ -28,7 +28,9 @@ use serde::Serialize;
 
 use super::access::{authenticate, refusal};
 use crate::http::{errors, respond};
+use crate::inference::model_router::{self, Router as ModelRouter};
 use crate::observability::api::current_clock;
+use crate::realtime::api::can_select_live;
 use crate::runtime::config_publication::RoutingSnapshot;
 use crate::runtime::state::Runtime;
 
@@ -123,7 +125,7 @@ fn answer(rt: &Runtime, refusals: &Refusals, req: &Request) -> Response {
             resets_at: standing.resets_at.map(time),
         }),
         expires_at: key.expires_at.map(time),
-        accounts: shows_accounts.then(|| accounts(rt, &snapshot)),
+        accounts: shows_accounts.then(|| accounts(rt, &snapshot, key.models.as_deref())),
     };
     let body = serde_json::to_string(&body).expect("strings and numbers are JSON");
     respond::gin_json(200, body)
@@ -144,12 +146,12 @@ fn time(at: DateTime<Utc>) -> String {
 }
 
 /// What the signed-in accounts that can serve a request now have left, by provider.
-fn accounts(rt: &Runtime, snapshot: &RoutingSnapshot) -> Vec<Account> {
+fn accounts(rt: &Runtime, snapshot: &RoutingSnapshot, models: Option<&[String]>) -> Vec<Account> {
     let now = SystemTime::now();
     let config = snapshot.view.config();
     let registry = rt.registry_for(config, snapshot.epoch, &snapshot.credentials);
     let aliases = global_aliases(config);
-    let serving = |c: &&Arc<Credential>| serves(rt, snapshot, &registry, &aliases, c);
+    let serving = |c: &&Arc<Credential>| serves(rt, snapshot, &registry, &aliases, c, models);
     // Per provider the oldest report, and what each account has left of a window by its length.
     let mut providers: BTreeMap<String, (SystemTime, BTreeMap<u64, Vec<Left>>)> = BTreeMap::new();
     for credential in snapshot.credentials.iter().filter(serving) {
@@ -189,20 +191,21 @@ fn mean(left: &[Left]) -> u8 {
 }
 
 /// Whether `credential` is a sign-in, not an API key, that the selection could choose now for
-/// one of its models.
+/// a model the key may request.
 fn serves(
     rt: &Runtime,
     snapshot: &RoutingSnapshot,
     registry: &Registry,
     aliases: &HashMap<String, Vec<OAuthAlias>>,
     credential: &Arc<Credential>,
+    models: Option<&[String]>,
 ) -> bool {
     if is_api_key(credential) || !rt.store().can_dispatch(credential) {
         return false;
     }
     let config = snapshot.view.config();
     let session = SessionKeys::default();
-    registry.client_models(&credential.id).any(|model| {
+    let can_serve = |model, router: Option<&ModelRouter>| {
         let (route, targets) = route_match(registry, &snapshot.credentials, model, config.load_balancers());
         let found = candidates(
             registry,
@@ -213,15 +216,48 @@ fn serves(
             &snapshot.rules,
             &|_| Windows::default(),
         );
-        let found: Vec<&dyn Candidate> = found.iter().map(|c| c as &dyn Candidate).collect();
+        let now = Instant::now();
+        let selector = rt.control.selector();
+        let found: Vec<&dyn Candidate> = found
+            .iter()
+            .filter(|c| {
+                router.is_none_or(|router| {
+                    // The lookup has no request body to size against the target's context window.
+                    !router
+                        .ready_specs(registry, aliases, c, &route, 0, |state| {
+                            selector.blocked(*c, state, now)
+                        })
+                        .is_empty()
+                })
+            })
+            .map(|c| c as &dyn Candidate)
+            .collect();
         let selection = Selection {
-            routing: config.routing(),
+            routing: router.map_or_else(|| config.routing(), |router| router.routing.as_ref()),
             route: &route,
             session: &session,
             lcp: None,
             exclude: &[],
         };
-        rt.control.selector().can_pick(selection, &found, Instant::now())
+        selector.can_pick(selection, &found, now)
+    };
+    if registry
+        .client_models(&credential.id)
+        .any(|model| allowed(models, model) && can_serve(model, None))
+        || can_select_live(rt, snapshot, credential, models)
+    {
+        return true;
+    }
+    // Unrestricted keys keep counting only the account's own routes.
+    if models.is_none() {
+        return false;
+    }
+    let settings = model_router::settings(config);
+    settings.routers().iter().any(|router| {
+        allowed(models, &router.name)
+            && settings
+                .targets(router, registry)
+                .any(|(model, _)| can_serve(model, Some(router)))
     })
 }
 

@@ -55,9 +55,11 @@ use ck_provider::credential::Credential;
 
 use ck_data_control::{
     KeyRecord, RequestContext,
-    select::{AcquireError, Candidate, RouteMatch, Routed, SessionKeys},
+    select::{AcquireError, Candidate, Routed, SessionKeys},
 };
-use ck_provider::candidate::ProviderCandidate;
+
+pub(crate) use policy::can_select_live;
+use policy::{oauth_candidate, oauth_route};
 
 use crate::flow::Lease;
 use crate::runtime::{config_publication::RoutingSnapshot, state::Runtime};
@@ -443,11 +445,7 @@ fn select_oauth(
     let bound = |s: String| (!s.is_empty()).then(|| ck_provider::session::bound_session_identity(&s));
     let routed = Arc::new(Routed {
         routing: Arc::new(snapshot.view.config().routing().clone()),
-        // Go selects by OAuth kind without constraining the model.
-        route: RouteMatch {
-            providers: vec!["codex".into()],
-            ..RouteMatch::default()
-        },
+        route: oauth_route(),
         session: SessionKeys {
             caller: ck_provider::session::caller_scope(&principal.key),
             subagent: ck_provider::session::is_subagent_session(&primary, &parent),
@@ -460,18 +458,8 @@ fn select_oauth(
     let candidates: Vec<_> = snapshot
         .credentials
         .iter()
-        .filter(|c| c.provider == "codex" && ck_provider::registry::dynamic::auth_kind(c) == Some("oauth"))
         .filter(|c| pinned.is_none_or(|id| id == c.id))
-        .map(|c| {
-            let windows = rt.executors.windows(c);
-            Arc::new(ProviderCandidate::new(
-                c.clone(),
-                &snapshot.rules,
-                "",
-                String::new(),
-                windows,
-            ))
-        })
+        .filter_map(|c| oauth_candidate(rt, snapshot, c).map(Arc::new))
         .collect();
     let refs: Vec<&dyn Candidate> = candidates.iter().map(|c| &**c as &dyn Candidate).collect();
     let picked = rt

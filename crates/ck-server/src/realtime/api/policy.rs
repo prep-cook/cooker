@@ -1,16 +1,72 @@
 //! What a client key is held to on these routes: its places, and the models its sessions run.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::extract::Request;
 use axum::http::{Method, header};
 use axum::response::Response;
+use ck_data_control::select::{RouteMatch, Selection, SessionKeys};
 use ck_data_control::{Full, KeyRecord, Refused, RequestContext, allowed};
+use ck_provider::candidate::ProviderCandidate;
+use ck_provider::codex_live::{DEFAULT_MODEL, DEFAULT_STANDARD_MODEL};
+use ck_provider::credential::Credential;
 use ck_provider::json;
+use ck_provider::registry::dynamic::auth_kind;
 
 use super::{Principal, live_error, realtime_error};
 use crate::net::access;
-use crate::runtime::state::Runtime;
+use crate::runtime::{config_publication::RoutingSnapshot, state::Runtime};
+
+// Live routes select by sign-in kind, not by model.
+pub(super) fn oauth_route() -> RouteMatch {
+    RouteMatch {
+        providers: vec!["codex".into()],
+        ..RouteMatch::default()
+    }
+}
+
+pub(super) fn oauth_candidate(
+    rt: &Runtime,
+    snapshot: &RoutingSnapshot,
+    credential: &Arc<Credential>,
+) -> Option<ProviderCandidate> {
+    (credential.provider == "codex" && auth_kind(credential) == Some("oauth")).then(|| {
+        ProviderCandidate::new(
+            credential.clone(),
+            &snapshot.rules,
+            "",
+            String::new(),
+            rt.executors.windows(credential),
+        )
+    })
+}
+
+/// Whether the live selector can choose this credential for a key, without taking a lease.
+pub(crate) fn can_select_live(
+    rt: &Runtime,
+    snapshot: &RoutingSnapshot,
+    credential: &Arc<Credential>,
+    models: Option<&[String]>,
+) -> bool {
+    if ![DEFAULT_STANDARD_MODEL, DEFAULT_MODEL]
+        .into_iter()
+        .any(|model| allowed(models, model))
+    {
+        return false;
+    }
+    let Some(candidate) = oauth_candidate(rt, snapshot, credential) else {
+        return false;
+    };
+    let selection = Selection {
+        routing: snapshot.view.config().routing(),
+        route: &oauth_route(),
+        session: &SessionKeys::default(),
+        lcp: None,
+        exclude: &[],
+    };
+    rt.control.selector().can_pick(selection, &[&candidate], Instant::now())
+}
 
 /// Whether `req` opens a session, which holds a place of its key until it ends: a call's offer,
 /// or a socket that joins no call. Joining, ending and preparing one take no place.
