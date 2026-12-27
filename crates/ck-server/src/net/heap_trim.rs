@@ -43,7 +43,7 @@ pub async fn run() {
 
 /// Wakes the parked task when a response body is done (sent, or dropped with the
 /// connection).
-pub fn layer(app: axum::Router) -> axum::Router {
+pub(crate) fn layer(app: axum::Router) -> axum::Router {
     app.layer(tower::util::MapResponseLayer::new(|res: axum::response::Response| {
         res.map(|body| Body::new(Done(body)))
     }))

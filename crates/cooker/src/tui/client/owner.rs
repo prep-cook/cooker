@@ -41,11 +41,19 @@ impl Client {
         if !deletions.is_empty() {
             body["deletions"] = deleted.into();
         }
-        self.commit_credential_batch(body, documents.len(), deletions.len())
+        // A command's errors may reach a process log. Never copy an owner error body there.
+        let refused = |status: u16, _: &[u8]| format!("HTTP {status}");
+        self.commit_credential_batch(body, documents.len(), deletions.len(), refused)
             .await
     }
 
-    async fn commit_credential_batch(&self, body: Value, saved: usize, deleted: usize) -> Result<(), String> {
+    async fn commit_credential_batch(
+        &self,
+        body: Value,
+        saved: usize,
+        deleted: usize,
+        refused: impl FnOnce(u16, &[u8]) -> String,
+    ) -> Result<(), String> {
         let (status, bytes) = self
             .request(
                 wreq::Method::POST,
@@ -54,7 +62,7 @@ impl Client {
             )
             .await?;
         if status != 200 {
-            return Err(format!("HTTP {status}"));
+            return Err(refused(status, &bytes));
         }
         let response: Value =
             serde_json::from_slice(&bytes).map_err(|_| "invalid credential batch response".to_owned())?;
@@ -146,27 +154,20 @@ impl Client {
         })
     }
 
-    /// Reuse the SQL-free resource importer/compiler; never open a local store.
-    /// The configuration a built-in login reads: the outbound proxy, whose URL can
-    /// carry credentials, and the SIWC client identifier. Never the full export.
-    pub async fn login_config(&self) -> Result<ck_config::Config, String> {
-        let requests = self
-            .setting("/admin/v0/config/resources/setting/requests?include_secrets=true")
-            .await?;
-        let identifier = self
-            .setting("/admin/v0/config/resources/setting/oauth")
-            .await?
-            .and_then(|oauth| {
-                oauth
-                    .pointer("/providers/codex/signin-with-chatgpt-identifier")
-                    .cloned()
-            });
+    /// Read the outbound proxy and, for binding, the SIWC client identifier, not the full export.
+    pub async fn login_config(&self, read_identifier: bool) -> Result<ck_config::Config, String> {
         let mut document = ck_server::store::config_store::resources::export_json(0, &[], false);
         let resources = document["resources"].as_array_mut().expect("export envelope");
-        if let Some(spec) = requests {
+        if let Some(spec) = self
+            .setting("/admin/v0/config/resources/setting/requests?include_secrets=true")
+            .await?
+        {
             resources.push(serde_json::json!({"kind": "setting", "id": "requests", "spec": spec}));
         }
-        if let Some(identifier) = identifier {
+        if read_identifier
+            && let Some(oauth) = self.setting("/admin/v0/config/resources/setting/oauth").await?
+            && let Some(identifier) = oauth.pointer("/providers/codex/signin-with-chatgpt-identifier")
+        {
             let spec = serde_json::json!({"providers": {"codex": {"signin-with-chatgpt-identifier": identifier}}});
             resources.push(serde_json::json!({"kind": "setting", "id": "oauth", "spec": spec}));
         }
@@ -197,12 +198,9 @@ impl Client {
     }
 
     pub async fn delete_auth_file(&self, name: &str, version: &str) -> Result<(), String> {
-        self.commit_credential_batch(
-            serde_json::json!({"deletions": [{"name": name, "if_match": version}]}),
-            0,
-            1,
-        )
-        .await
+        let body = serde_json::json!({"deletions": [{"name": name, "if_match": version}]});
+        let refused = |status, data: &[u8]| self.http_error(status, data);
+        self.commit_credential_batch(body, 0, 1, refused).await
     }
 
     pub async fn put_field(&self, path: &str, value: Value, revision: u64) -> Result<(), String> {

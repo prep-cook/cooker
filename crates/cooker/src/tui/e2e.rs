@@ -220,9 +220,11 @@ async fn drive_api_keys_tab(app: &mut App, management: &Management) {
     };
     assert_eq!(stored(), ["fake-key-edited", "fake-key-qL"]);
     keys(app, &["d", "y"]).await;
+    let listed = joined(&app.keys.vp.text());
+    assert!(listed.contains(&added.id), "{listed}");
     assert_eq!(app.keys.keys, [added]);
     assert_eq!(stored(), ["fake-key-qL"]);
-    assert!(!joined(&app.keys.vp.text()).contains("fake-key"));
+    assert!(!listed.contains("fake-key"));
 }
 
 async fn drive_auth_and_oauth_tabs(app: &mut App) {
@@ -232,12 +234,13 @@ async fn drive_auth_and_oauth_tabs(app: &mut App) {
     assert_eq!(app.auth.files.len(), 1);
     keys(app, &["e"]).await;
     assert_eq!(app.auth.files[0].get("disabled"), Some(&serde_json::Value::Bool(true)));
-    // As in Go, the refreshed list clears the "✓ Disabled ..." line at once.
     let auth = joined(&app.auth.vp.text());
     assert!(
         auth.contains("▸ ○ claude-fake.json") && auth.contains(" disabled"),
         "{auth}"
     );
+    // The result stays on screen after the list reload.
+    assert!(auth.contains("✓ Disabled claude-fake.json"), "{auth}");
 
     // OAuth: every provider, Antigravity included, is offered as in Go.
     keys(app, &["tab", "tab"]).await;

@@ -44,7 +44,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ck_server::management::api::{self, Management, Options};
+use ck_server::management::api::{Management, Options};
 use serde_json::{Value, json};
 
 use load::{Target, ms, pct, run, summarize};
@@ -106,8 +106,7 @@ impl Settings {
     }
 }
 
-/// Serves the proxy for one Claude API key whose upstream is the mock at `upstream`, with
-/// the layers `cooker::app` puts around the API and the management routes.
+/// Serves the proxy for one Claude API key whose upstream is the mock at `upstream`.
 async fn start_proxy(upstream: SocketAddr, telemetry: Option<&str>, dir: &Path) -> (SocketAddr, boot::Booted) {
     let mut yaml = format!("access:\n  api-keys:\n    - {KEY}\nrouting:\n  retry:\n    request-retry: 0\n");
     if let Some(value) = telemetry {
@@ -132,13 +131,7 @@ async fn start_proxy(upstream: SocketAddr, telemetry: Option<&str>, dir: &Path) 
     let management = Management::with_options(rt.clone(), booted.config_store.clone(), options);
     // After the management routes, which switch the queue off without a management key.
     rt.usage_queue().configure(true, &rt.config());
-    let app = ck_server::app(rt.clone(), api::router(management.clone()));
-    let app = app.layer(axum::middleware::from_fn(api::cors));
-    let app = ck_server::observability::error_log::router(&management, app);
-    let app = ck_server::http::body_limit::layer(&rt, app);
-    let app = ck_server::observability::api::router(&rt, app);
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    let app = ck_server::net::heap_trim::layer(app);
+    let app = ck_server::http_service(&rt, management.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(ck_server::net::listener::serve(

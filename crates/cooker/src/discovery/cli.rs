@@ -1,12 +1,10 @@
-//! The `discover` command (Go `internal/cmd/discover.go`): scan options, interface
-//! filters from config, and the exact text and JSON Go prints.
+//! The `discover` command (Go `internal/cmd/discover.go`): scan options and the exact
+//! text and JSON Go prints.
 use std::io::Write;
 use std::net::IpAddr;
-use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use serde_yaml_ng::Value as Yaml;
 
 use super::{DEFAULT_SERVICE_TYPE, DiscoveredService, go_trim};
 
@@ -31,54 +29,6 @@ pub fn parse_interface_list<S: AsRef<str>>(values: &[S]) -> Vec<String> {
         }
     }
     out
-}
-
-/// Go `ResolveDiscoveryInterfaceFilters`: any CLI filter replaces both config filters.
-pub fn resolve_filters(cli: (Vec<String>, Vec<String>), cfg: (Vec<String>, Vec<String>)) -> (Vec<String>, Vec<String>) {
-    if !cli.0.is_empty() || !cli.1.is_empty() {
-        cli
-    } else {
-        cfg
-    }
-}
-
-/// The scan's interface filters: `server.discovery.interfaces` of the config file (Go
-/// `LoadDiscoveryScanFilters` read the old top-level `discovery` key instead), merge keys
-/// expanded. A missing file, a YAML syntax error and a wrong-kind node on the path give no
-/// filters, as in Go. Anything else the config reader refuses (a tag, a scalar merge) and an
-/// interface name that is no text are errors: they must not become an unfiltered scan.
-pub fn load_scan_filters(path: &str) -> Result<(Vec<String>, Vec<String>), String> {
-    let path = match go_trim(path) {
-        "" => std::env::current_dir()
-            .map(|d| d.join("config.yaml"))
-            .unwrap_or_else(|_| "config.yaml".into()),
-        p => Path::new(p).to_path_buf(),
-    };
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Ok(Default::default());
-    };
-    let refused = |e: &dyn std::fmt::Display| format!("discovery interface filters in {}: {e}", path.display());
-    let doc = match ck_config::read_yaml(&text) {
-        Ok(doc) => doc,
-        Err(e) if e.is::<serde_yaml_ng::Error>() => return Ok(Default::default()),
-        Err(e) => return Err(refused(&e)),
-    };
-    let on_path = ["server", "discovery", "interfaces"];
-    let Some(interfaces) = on_path.iter().try_fold(&doc, |node, key| node.get(*key)) else {
-        return Ok(Default::default());
-    };
-    let named = |k: &str| interfaces.get(k).and_then(Yaml::as_sequence).into_iter().flatten();
-    if named("include")
-        .chain(named("exclude"))
-        .any(|name| !name.is_string() && !name.is_null())
-    {
-        return Err(refused(&"an interface name is text: put its value in quotes"));
-    }
-    let list = |k: &str| super::string_list(interfaces.get(k));
-    match (list("include"), list("exclude")) {
-        (Some(include), Some(exclude)) => Ok((parse_interface_list(&include), parse_interface_list(&exclude))),
-        _ => Ok(Default::default()),
-    }
 }
 
 /// Go `json.MarshalIndent(v, "", "  ")`, including its HTML-safe escapes.
@@ -228,7 +178,7 @@ where
     if gateways.is_empty() {
         let _ = write!(
             out,
-            "\nNo AI gateways found on local network.\nTips:\n  1. Ensure the target CPA instance has 'discovery.enabled: true' in its config.yaml.\n  2. Ensure your device is on the same local Wi-Fi / Ethernet subnet (mDNS does not traverse WAN).\n  3. Check that your local firewall allows UDP port 5353 multicast traffic.\n"
+            "\nNo AI gateways found on local network.\nTips:\n  1. Turn on server.discovery.enabled in the target cooker's active configuration\n     (editing config.yaml after its first start changes nothing).\n  2. Ensure your device is on the same local Wi-Fi / Ethernet subnet (mDNS does not traverse WAN).\n  3. Check that your local firewall allows UDP port 5353 multicast traffic.\n"
         );
         return 0;
     }

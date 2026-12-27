@@ -59,9 +59,19 @@ pub struct Interaction {
     pub show_url: Box<dyn FnOnce(&str) + Send>,
 }
 
-/// The CLI flow, through the production OAuth transport.
+/// The production OAuth transport, through `proxy`.
+fn production_oauth(proxy: &crate::proxy::Proxy) -> OAuth {
+    OAuth::with_transport(Arc::new(Transport::new(crate::proxy::Hooks::default()))).via(proxy)
+}
+
+/// The CLI login's client: the production transport through `requests.proxy-url`.
+pub(crate) fn cli_oauth(cfg: &ck_config::Config) -> OAuth {
+    production_oauth(&crate::proxy::Proxy::parse(cfg.proxy_url()))
+}
+
+/// The CLI flow, through [`cli_oauth`].
 pub async fn login(
-    auth_dir: &Path,
+    cfg: &ck_config::Config,
     options: &LoginOptions,
     save: Option<crate::login_store::LoginSave>,
 ) -> Result<PathBuf, ExecError> {
@@ -86,8 +96,7 @@ pub async fn login(
         })),
         show_url: Box::new(move |url| show_url(url, port, no_browser)),
     };
-    let oauth = OAuth::with_transport(Arc::new(Transport::new(crate::proxy::Hooks::default())));
-    let path = login_with(auth_dir, bind(port).await?, oauth, interaction, save).await?;
+    let path = login_with(&cfg.auth_dir, bind(port).await?, cli_oauth(cfg), interaction, save).await?;
     Ok(path)
 }
 
@@ -114,8 +123,7 @@ impl ManagedLogin {
     /// Exchanges the callback code (Go drops anything after `#`) through the production
     /// OAuth transport and `proxy` (Go's Claude auth service uses `requests.proxy-url`).
     pub async fn exchange(&self, code: &str, proxy: &crate::proxy::Proxy) -> Result<MetadataPatch, ExecError> {
-        let oauth = OAuth::with_transport(Arc::new(Transport::new(crate::proxy::Hooks::default()))).via(proxy);
-        self.exchange_with(&oauth, code).await
+        self.exchange_with(&production_oauth(proxy), code).await
     }
 
     /// [`ManagedLogin::exchange`] through `oauth` (tests use local endpoints).

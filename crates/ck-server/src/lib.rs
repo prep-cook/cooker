@@ -15,7 +15,9 @@ pub mod store;
 #[cfg(test)]
 mod testing;
 
-pub use routes::{app, router};
+#[cfg(test)]
+pub(crate) use routes::app;
+pub use routes::{http_service, router};
 pub use runtime::registry_overlay::install_registry;
 pub use runtime::state::Runtime;
 

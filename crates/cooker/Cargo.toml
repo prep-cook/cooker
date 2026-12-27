@@ -14,7 +14,6 @@ pprof = ["ck-server/pprof"]
 
 [dependencies]
 anyhow.workspace = true
-axum = "0.8.9"
 base64 = "0.22"
 ck-config = { path = "../ck-config" }
 ck-data-control = { path = "../ck-data-control" }
@@ -41,6 +40,7 @@ url = "2"
 wreq.workspace = true
 
 [dev-dependencies]
+axum = "0.8.9"
 bytes.workspace = true
 tower = { version = "0.5", features = ["util"] }
 zstd = { version = "0.14", default-features = false }

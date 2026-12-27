@@ -1,5 +1,5 @@
 //! Reading complete lines and the tail of the log.
-use super::cursor::cursor_for_latest;
+use super::cursor::new_cursor;
 use super::files::parse_timestamp;
 use super::shared::{IoResult, Zone, not_found};
 use std::io::{Read, Seek, SeekFrom};
@@ -116,10 +116,30 @@ pub(super) struct Output {
 
 /// Go `tailLogFiles`.
 pub(super) fn tail(files: &[PathBuf], limit: usize, fallback: i64, zone: Zone) -> IoResult<Output> {
+    tail_with(files, limit, fallback, zone, read_tail)
+}
+
+fn read_tail(path: &Path, limit: usize, zone: Zone) -> IoResult<LineRead> {
+    let boundary = complete_boundary(path)?;
+    if boundary == 0 {
+        return Ok(LineRead::default());
+    }
+    let start = tail_start(path, boundary, limit)?;
+    read_complete(path, start, boundary, limit, zone)
+}
+
+fn tail_with(
+    files: &[PathBuf],
+    limit: usize,
+    fallback: i64,
+    zone: Zone,
+    mut read: impl FnMut(&Path, usize, Zone) -> IoResult<LineRead>,
+) -> IoResult<Output> {
     let mut out = Output {
         latest: fallback,
         ..Output::default()
     };
+    let mut newest = None;
     for path in files.iter().rev() {
         let remaining = if limit > 0 {
             if out.lines.len() >= limit {
@@ -129,18 +149,11 @@ pub(super) fn tail(files: &[PathBuf], limit: usize, fallback: i64, zone: Zone) -
         } else {
             0
         };
-        let read = (|| {
-            let boundary = complete_boundary(path)?;
-            if boundary == 0 {
-                return Ok(LineRead::default());
-            }
-            let start = tail_start(path, boundary, remaining)?;
-            read_complete(path, start, boundary, remaining, zone)
-        })();
-        let read = match read {
+        let read = match read(path, remaining, zone) {
             Err(e) if not_found(&e) => continue,
             r => r?,
         };
+        newest.get_or_insert((path, read.end_offset));
         if read.lines.is_empty() {
             continue;
         }
@@ -149,6 +162,41 @@ pub(super) fn tail(files: &[PathBuf], limit: usize, fallback: i64, zone: Zone) -
         out.lines = lines;
         out.latest = out.latest.max(read.latest);
     }
-    out.next = cursor_for_latest(files, out.latest)?;
+    if let Some((path, end)) = newest {
+        match new_cursor(path, end, out.latest) {
+            Ok(next) => out.next = next,
+            Err(e) if not_found(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::management::api::logs::{cursor::read_from_cursor, files::MAIN_LOG};
+    use std::io::Write as _;
+
+    #[test]
+    fn logs_tail_marker_leaves_appends_for_the_next_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [dir.path().join(MAIN_LOG)];
+        for (before, tail) in [("first\n", vec!["first"]), ("", vec![])] {
+            std::fs::write(&files[0], before).unwrap();
+            let initial = tail_with(&files, 1, 0, None, |path, limit, zone| {
+                let read = read_tail(path, limit, zone)?;
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(path)?
+                    .write_all(b"later\n")?;
+                Ok(read)
+            })
+            .unwrap();
+            assert_eq!(initial.lines, tail);
+            let (page, reset) = read_from_cursor(&files, &initial.next, 1, None).unwrap();
+            assert!(!reset);
+            assert_eq!(page.lines, ["later"]);
+        }
+    }
 }

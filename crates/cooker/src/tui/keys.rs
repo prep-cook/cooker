@@ -12,14 +12,15 @@ use super::style::{self as s, Doc, span};
 use super::widgets::{TextInput, Viewport};
 use super::{Cmd, Msg, cmd};
 
-/// Go's provider sections, in its order (no Meta list, as in Go).
-pub(super) const PROVIDERS: [(&str, &str); 6] = [
+/// The provider sections: title and family.
+const PROVIDERS: [(&str, &str); 7] = [
     ("Gemini API Keys", "gemini"),
     ("Interactions API Keys", "interactions"),
     ("Claude API Keys", "claude"),
     ("Codex API Keys", "codex"),
     ("xAI API Keys", "xai"),
     ("Vertex API Keys", "vertex"),
+    ("Meta API Keys", "meta"),
 ];
 
 /// Go's `keysDataMsg`.
@@ -286,16 +287,17 @@ impl KeysTab {
         if self.keys.is_empty() {
             doc.text(t("no_keys"), s::subtitle());
         }
-        for (i, _) in self.keys.iter().enumerate() {
+        // A key is named by its resource id; `c` alone reveals the key itself.
+        for (i, key) in self.keys.iter().enumerate() {
             let style = if i == self.cursor {
                 Style::new().add_modifier(Modifier::BOLD)
             } else {
                 Style::new()
             };
             let cursor = if i == self.cursor { "▸ " } else { "  " };
-            doc.line(vec![span(format!("{cursor}{}. ********", i + 1), style)]);
+            doc.line(vec![span(format!("{cursor}{}. {}", i + 1, key.id), style)]);
             if self.confirm == Some(i) {
-                doc.text(format!("    {}", tf("confirm_delete_key", "********")), s::warning());
+                doc.text(format!("    {}", tf("confirm_delete_key", &key.id)), s::warning());
             }
             if self.editing && self.edit_index == i {
                 doc.0.push(self.input.view());
@@ -378,8 +380,17 @@ mod tests {
         ]];
         tab.data(Ok(initial));
         let rendered = tab.vp.text().join("\n");
+        assert!(rendered.contains("1. client-one"), "{rendered}");
         assert!(!rendered.contains("never-disclose"));
         assert!(!rendered.contains("$secret"));
+        tab.key("d");
+        assert!(
+            tab.vp
+                .text()
+                .iter()
+                .any(|line| line.starts_with("    ") && line.contains("client-one"))
+        );
+        tab.key("n");
         tab.key("e");
         assert_eq!(tab.input.value(), "");
         tab.key("esc");
@@ -429,7 +440,7 @@ mod fetch_tests {
             .route("/admin/v0/config/resources/client-key", axum::routing::get(|| async {axum::Json(serde_json::json!({"resources": []}))}))
             .route("/admin/v0/config/effective", axum::routing::get(move || {let count = count.clone(); async move {
                 count.fetch_add(1, Ordering::SeqCst);
-                axum::Json(serde_json::json!({"api-keys": {"claude": [{"keys": [{"api-key": "$secret"}]}], "openai-compatibility": [{"name": "fixture"}]}}))
+                axum::Json(serde_json::json!({"api-keys": {"claude": [{"keys": [{"api-key": "$secret"}]}], "meta": [{"name": "meta-1", "keys": [{"api-key": "never-disclose-this-key"}]}], "openai-compatibility": [{"name": "fixture"}]}}))
             }}));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -441,6 +452,11 @@ mod fetch_tests {
         assert_eq!(data.providers[2].len(), 1);
         assert_eq!(data.openai.len(), 1);
         assert_eq!(reads.load(Ordering::SeqCst), 1);
+        let mut tab = tab;
+        tab.data(Ok(data));
+        let rendered = tab.vp.text().join("\n");
+        assert!(rendered.contains("Meta API Keys (1)"), "{rendered}");
+        assert!(!rendered.contains("never-disclose"), "{rendered}");
         server.abort();
         let _ = server.await;
     }

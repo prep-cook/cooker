@@ -20,11 +20,12 @@ const EDITABLE: [(&str, &str); 3] = [
     ("Priority", "priority"),
 ];
 
-/// Go `getAnyString`: `%v` of a member, empty when absent or null.
+/// A member as text, a string without its quotes; empty when absent or null.
 fn any_string(f: &Object, key: &str) -> String {
     match f.get(key) {
         None | Some(Value::Null) => String::new(),
-        Some(v) => s::go_v(v),
+        Some(Value::String(text)) => text.clone(),
+        Some(v) => v.to_string(),
     }
 }
 
@@ -104,9 +105,6 @@ impl AuthTab {
                 if self.cursor >= self.files.len() {
                     self.cursor = self.files.len().saturating_sub(1);
                 }
-                if self.status.as_ref().is_some_and(|(_, style)| *style == s::success()) {
-                    self.status = None;
-                }
             }
             Err(e) => self.err = Some(e),
         }
@@ -131,7 +129,10 @@ impl AuthTab {
             .unwrap_or_default()
     }
 
-    fn act(&self, work: impl std::future::Future<Output = Result<String, String>> + Send + 'static) -> Vec<Cmd> {
+    /// Starts a credential action; the last one's result goes.
+    fn act(&mut self, work: impl std::future::Future<Output = Result<String, String>> + Send + 'static) -> Vec<Cmd> {
+        self.status = None;
+        self.refresh();
         vec![cmd(async move { Msg::AuthAction(work.await) })]
     }
 
@@ -307,11 +308,19 @@ impl AuthTab {
         doc.text("─".repeat(self.width), Style::new());
         if let Some(err) = &self.err {
             doc.text(format!("⚠ Error: {err}"), s::error());
-            return doc;
+        } else {
+            self.render_files(&mut doc);
         }
+        if let Some((status, style)) = &self.status {
+            doc.blank();
+            doc.text(status.clone(), *style);
+        }
+        doc
+    }
+
+    fn render_files(&self, doc: &mut Doc) {
         if self.files.is_empty() {
             doc.text(t("no_auth_files"), s::subtitle());
-            return doc;
         }
         for (i, f) in self.files.iter().enumerate() {
             let name = s::get_string(f, "name");
@@ -328,9 +337,9 @@ impl AuthTab {
             };
             let rest = format!(
                 " {} {} {} {status}",
-                go_pad(&s::truncate_bytes(&name, 24), 24),
-                go_pad(&s::get_string(f, "channel"), 12),
-                go_pad(&s::truncate_bytes(&s::get_string(f, "email"), 28), 28),
+                s::pad(&s::truncate_width(&name, 24, "..."), 24),
+                s::pad(&s::get_string(f, "channel"), 12),
+                s::pad(&s::truncate_width(&s::get_string(f, "email"), 28, "..."), 28),
             );
             doc.line(vec![
                 span(if i == self.cursor { "▸ " } else { "  " }, row_style),
@@ -345,14 +354,9 @@ impl AuthTab {
                 doc.text(format!("    {} • {}", t("enter_save"), t("esc_cancel")), s::help());
             }
             if self.expanded == Some(i) {
-                self.render_detail(&mut doc, f);
+                self.render_detail(doc, f);
             }
         }
-        if let Some((status, style)) = &self.status {
-            doc.blank();
-            doc.text(status.clone(), *style);
-        }
-        doc
     }
 
     /// Go `renderDetail`.
@@ -377,7 +381,7 @@ impl AuthTab {
         doc.text(format!("    ┌{rule}"), Style::new());
         for (label, key, editable) in FIELDS {
             let mut value = any_string(f, key);
-            if value.is_empty() || value == "<nil>" {
+            if value.is_empty() {
                 if !editable {
                     continue;
                 }
@@ -395,16 +399,6 @@ impl AuthTab {
             doc.line(spans);
         }
         doc.text(format!("    └{rule}"), Style::new());
-    }
-}
-
-/// Go `%-Ns`: pads to N runes (not columns).
-fn go_pad(text: &str, n: usize) -> String {
-    let count = text.chars().count();
-    if count >= n {
-        text.to_owned()
-    } else {
-        format!("{text}{}", " ".repeat(n - count))
     }
 }
 
@@ -434,6 +428,30 @@ mod tests {
                     .unwrap()
             })
             .collect())
+    }
+
+    /// An action's result stays through list reloads, also of an empty list, until the
+    /// next action or `r`.
+    #[test]
+    fn an_action_result_outlives_the_list_reload() {
+        let mut tab = AuthTab::new(Arc::new(Client::new("http://127.0.0.1:1", "")));
+        tab.set_size(80, 100);
+        let shown = |tab: &AuthTab| tab.vp.text().join("\n").contains("✓ Deleted a.json");
+        for clear in ["r", "e"] {
+            tab.files(files(&["b.json"], "fixture-hash"));
+            tab.action(Ok("Deleted a.json".into()));
+            tab.files(files(&["b.json"], "fixture-hash"));
+            assert!(shown(&tab), "{clear}");
+            tab.key(clear);
+            tab.files(files(&["b.json"], "fixture-hash"));
+            assert!(!shown(&tab), "{clear}");
+        }
+        tab.action(Ok("Deleted a.json".into()));
+        tab.files(Err("reload refused".into()));
+        assert!(shown(&tab));
+        assert!(tab.vp.text().join("\n").contains("⚠ Error: reload refused"));
+        tab.files(Ok(Vec::new()));
+        assert!(shown(&tab));
     }
 
     /// A refresh between `d` and `y` must not move the delete to another file.

@@ -1,13 +1,12 @@
 //! Management API client with authenticated requests, URL redaction and no redirects.
 use ck_config::gostr::GoStr;
-use ck_server::management::api::{API_VERSION, API_VERSION_HEADER};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 
-use crate::management_client::normalize_base_url;
+use crate::management_client::{REVISIONS, newest_revision, normalize_base_url, request_builder};
 
 mod errors;
 mod owner;
@@ -33,29 +32,22 @@ pub struct CredentialSources {
     pub documents: BTreeMap<String, CredentialSource>,
 }
 
-/// Go `url.QueryEscape`.
-pub fn query_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
-            b' ' => out.push('+'),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
+/// An id as one segment of a path, where `+` does not stand for a space.
+fn segment(id: &str) -> String {
+    ck_provider::gostr::query_escape(id).replace('+', "%20")
 }
 
-/// Go `json.Marshal` of a `map[string]any`: keys sorted, `<`, `>` and `&` escaped.
-pub fn marshal_map(pairs: Vec<(&str, Value)>) -> String {
-    let mut pairs = pairs;
-    pairs.sort_by(|a, b| a.0.cmp(b.0));
-    let map: Object = pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
-    Value::Object(map)
-        .to_string()
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026")
+/// Never quotes the answer, which may repeat what was sent.
+const INVALID_ANSWER: &str = "invalid response from the management server";
+
+/// One read of the server's log.
+#[derive(Debug, Default)]
+pub struct LogPage {
+    pub lines: Vec<String>,
+    /// Names the place the next read starts from; none while there is no log.
+    pub marker: Option<String>,
+    /// The sent marker was stale: `lines` start over from the newest.
+    pub reset: bool,
 }
 
 struct Response {
@@ -82,8 +74,7 @@ impl AuthFile {
     }
 
     fn path(&self) -> String {
-        // A path has no `+` for a space.
-        format!("/admin/v0/credentials/{}", query_escape(&self.id).replace('+', "%20"))
+        format!("/admin/v0/credentials/{}", segment(&self.id))
     }
 }
 
@@ -141,30 +132,9 @@ impl Client {
                 ck_config::gostr::quote(ck_provider::redact::url(&url))
             )
         };
-        let mut target = url::Url::parse(&url).map_err(|e| fail(&e.to_string()))?;
-        let secret = self.secret();
-        if !secret.is_empty() {
-            // wreq turns URL userinfo into Basic auth. The Bearer key replaces it.
-            let _ = target.set_username("");
-            let _ = target.set_password(None);
-        }
-        let mut request = self
-            .http
-            .request(method, target.as_str())
-            .redirect(wreq::redirect::Policy::none());
-        if !secret.is_empty() {
-            // Not `bearer_auth`: its string conversion refuses a non-ASCII key.
-            request = request.auth(format!("Bearer {secret}").into_bytes());
-        }
-        if path.starts_with("/admin/v0/") {
-            request = request.header(API_VERSION_HEADER, API_VERSION);
-        }
-        if let Some(tag) = if_match {
-            request = request.header("If-Match", format!("\"{tag}\""));
-        }
-        if let Some(body) = body {
-            request = request.header("Content-Type", "application/json").body(body);
-        }
+        let target = url::Url::parse(&url).map_err(|e| fail(&e.to_string()))?;
+        let body = body.map(|body| ("application/json", body));
+        let request = request_builder(&self.http, method, target, &self.secret(), if_match, body);
         let mut headers_seen = false;
         let exchange = async {
             let response = request.send().await.map_err(|e| fail(&cause(&e)))?;
@@ -203,13 +173,8 @@ impl Client {
 
     /// The global revision an apply names; the operations carry their own conditions.
     async fn revision(&self) -> Result<u64, String> {
-        let head = self.get_json("/admin/v0/config/revisions?limit=1").await?;
-        let revisions = head.get("revisions").and_then(Value::as_array);
-        match revisions.ok_or("invalid configuration revision response")?.first() {
-            Some(latest) => latest.get("rev").and_then(Value::as_u64),
-            None => Some(0),
-        }
-        .ok_or_else(|| "invalid configuration revision response".to_owned())
+        let head = Value::Object(self.get_json(REVISIONS).await?);
+        newest_revision(&head).ok_or_else(|| "invalid configuration revision response".to_owned())
     }
 
     /// Atomic owner applies require a completed revision receipt.
@@ -230,24 +195,6 @@ impl Client {
     pub async fn get_json(&self, path: &str) -> Result<Object, String> {
         let data = self.checked(wreq::Method::GET, path, None).await?;
         json_object(&data)
-    }
-
-    /// Go `postJSON`: a failure is `HTTP <code>` only.
-    async fn post_json(&self, path: &str, body: String) -> Result<(), String> {
-        let (code, _) = self.request(wreq::Method::POST, path, Some(body)).await?;
-        if code >= 400 {
-            return Err(format!("HTTP {code}"));
-        }
-        Ok(())
-    }
-
-    /// A DELETE whose failure is Go's `delete failed (HTTP <code>)`.
-    async fn delete(&self, path: &str, failure: &str) -> Result<(), String> {
-        let (code, _) = self.request(wreq::Method::DELETE, path, None).await?;
-        if code >= 400 {
-            return Err(failure.replace("{code}", &code.to_string()));
-        }
-        Ok(())
     }
 
     pub async fn get_config(&self) -> Result<Object, String> {
@@ -277,7 +224,11 @@ impl Client {
     }
 
     pub async fn patch_auth_file_fields(&self, file: &AuthFile, fields: Vec<(&str, Value)>) -> Result<(), String> {
-        let body = marshal_map(fields);
+        let fields: Object = fields
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect();
+        let body = Value::Object(fields).to_string();
         let answer = self
             .exchange(wreq::Method::PATCH, &file.path(), Some(body), Some(&file.hash))
             .await?;
@@ -289,30 +240,36 @@ impl Client {
 
     pub async fn refresh_auth_file(&self, file: &AuthFile) -> Result<(), String> {
         let path = format!("{}/refresh", file.path());
-        self.post_json(&path, String::new()).await
+        self.checked(wreq::Method::POST, &path, Some(String::new())).await?;
+        Ok(())
     }
 
-    /// Go `GetLogs`: new lines and the latest timestamp (never below `after`).
-    pub async fn get_logs(&self, after: i64, limit: i64) -> Result<(Vec<String>, i64), String> {
-        // url.Values.Encode sorts the keys.
-        let mut query = Vec::new();
-        if after > 0 {
-            query.push(format!("after={after}"));
+    /// The newest `limit` lines, or those written since the place `marker` names.
+    pub async fn get_logs(&self, marker: Option<&str>, limit: usize) -> Result<LogPage, String> {
+        let mut path = format!("/admin/v0/logs?limit={limit}");
+        if let Some(marker) = marker {
+            path = format!("{path}&marker={marker}");
         }
-        if limit > 0 {
-            query.push(format!("limit={limit}"));
-        }
-        let mut path = "/admin/v0/logs".to_owned();
-        if !query.is_empty() {
-            path = format!("{path}?{}", query.join("&"));
-        }
-        let wrapper = self.get_json(&path).await?;
-        let lines = strings(wrapper.get("lines"))?;
-        let latest = match wrapper.get("latest_timestamp").and_then(Value::as_f64) {
-            Some(f) => (f as i64).max(after),
-            None => after,
+        let page = self.get_json(&path).await?;
+        let lines = match page.get("lines") {
+            Some(lines) => serde_json::from_value(lines.clone()).map_err(|_| INVALID_ANSWER)?,
+            None => Vec::new(),
         };
-        Ok((lines, latest))
+        // Only the marker is taken from the `next` link, so the link cannot send the key
+        // anywhere else.
+        let marker = page
+            .get("links")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|link| link["rel"] == "next")
+            .find_map(|link| {
+                let (_, query) = link["href"].as_str()?.split_once('?')?;
+                query.split('&').find_map(|pair| pair.strip_prefix("marker="))
+            })
+            .map(str::to_owned);
+        let reset = page.get("marker_reset").and_then(Value::as_bool).unwrap_or(false);
+        Ok(LogPage { lines, marker, reset })
     }
 
     pub async fn get_client_keys(&self) -> Result<Vec<ClientKey>, String> {
@@ -385,7 +342,7 @@ impl Client {
 
     /// Starts a sign-in whose callback this machine may take; the started one.
     pub async fn start_sign_in(&self, provider: &str) -> Result<Object, String> {
-        let body = marshal_map(vec![("provider", provider.into()), ("webui", true.into())]);
+        let body = serde_json::json!({"provider": provider, "webui": true}).to_string();
         let data = self
             .checked(wreq::Method::POST, "/admin/v0/sign-ins", Some(body))
             .await?;
@@ -394,7 +351,7 @@ impl Client {
 
     /// The status and the error of a sign-in. One the server no longer has is a failed one.
     pub async fn sign_in_status(&self, id: &str) -> Result<(String, String), String> {
-        let path = format!("/admin/v0/sign-ins/{}", query_escape(id));
+        let path = format!("/admin/v0/sign-ins/{}", segment(id));
         let (code, data) = self.request(wreq::Method::GET, &path, None).await?;
         if code == 404 {
             return Ok(("failed".into(), "unknown or expired sign-in".into()));
@@ -410,24 +367,22 @@ impl Client {
     }
 
     pub async fn cancel_sign_in(&self, id: &str) -> Result<(), String> {
-        let path = format!("/admin/v0/sign-ins/{}", query_escape(id));
-        self.delete(&path, "HTTP {code}").await
+        let path = format!("/admin/v0/sign-ins/{}", segment(id));
+        self.checked(wreq::Method::DELETE, &path, None).await?;
+        Ok(())
     }
 
     /// Hands the sign-in the address the browser ended on.
     pub async fn submit_sign_in_callback(&self, id: &str, redirect_url: &str) -> Result<(), String> {
-        let path = format!("/admin/v0/sign-ins/{}/callback", query_escape(id));
-        let body = marshal_map(vec![("redirect_url", redirect_url.into())]);
-        self.post_json(&path, body).await
+        let path = format!("/admin/v0/sign-ins/{}/callback", segment(id));
+        let body = serde_json::json!({"redirect_url": redirect_url}).to_string();
+        self.checked(wreq::Method::POST, &path, Some(body)).await?;
+        Ok(())
     }
 }
 
 fn json_object(data: &[u8]) -> Result<Object, String> {
-    match serde_json::from_slice::<Value>(data).map_err(|e| json_error(data, &e))? {
-        Value::Object(o) => Ok(o),
-        Value::Null => Ok(Object::new()),
-        other => Err(type_error(&other, "map[string]interface {}")),
-    }
+    serde_json::from_slice(data).map_err(|_| INVALID_ANSWER.to_owned())
 }
 
 pub(super) fn key_list(cfg: &Object, family: &str) -> Vec<Object> {
@@ -468,114 +423,11 @@ fn cause(e: &wreq::Error) -> String {
     cause.to_string()
 }
 
-/// The JSON kind encoding/json names in an `UnmarshalTypeError`.
-fn kind(v: &Value) -> &'static str {
-    match v {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
-}
-
-/// encoding/json's `UnmarshalTypeError` text.
-fn type_error(v: &Value, target: &str) -> String {
-    format!("json: cannot unmarshal {} into Go value of type {target}", kind(v))
-}
-
-/// encoding/json's `quoteChar`: the byte as a rune, `strconv`-quoted in single quotes.
-fn quote_char(b: u8) -> String {
-    match b {
-        b'\'' => "'\\''".into(),
-        b'"' => "'\"'".into(),
-        b => {
-            let q = ck_config::gostr::quote(char::from(b).to_string());
-            format!("'{}'", &q[1..q.len() - 1])
-        }
-    }
-}
-
-/// What Go's scanner says when the input ends inside a top-level literal or number
-/// (`scanner.eof` feeds it a space); `None` where it says "unexpected end of JSON input".
-fn eof_error(value: &[u8]) -> Option<String> {
-    for word in ["true", "false", "null"] {
-        if !value.is_empty() && value.len() < word.len() && word.as_bytes().starts_with(value) {
-            let expecting = word.as_bytes()[value.len()] as char;
-            return Some(format!(
-                "invalid character ' ' in literal {word} (expecting '{expecting}')"
-            ));
-        }
-    }
-    let numeric = value
-        .iter()
-        .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E'));
-    let context = match (value.last()?, value.len()) {
-        (b'-', 1) => "in numeric literal",
-        (b'.', _) => "after decimal point in numeric literal",
-        (b'e' | b'E' | b'+' | b'-', _) => "in exponent of numeric literal",
-        _ => return None,
-    };
-    numeric.then(|| format!("invalid character ' ' {context}"))
-}
-
-/// encoding/json's syntax error text for the common cases.
-// ponytail: an error inside a document keeps serde's wording.
-fn json_error(data: &[u8], e: &serde_json::Error) -> String {
-    let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
-    let start = data.iter().position(|b| !space(b)).unwrap_or(data.len());
-    let value = &data[start..];
-    let Some(&first) = value.first() else {
-        return "unexpected end of JSON input".into();
-    };
-    if !matches!(first, b'{' | b'[' | b'"' | b'-' | b'0'..=b'9' | b't' | b'f' | b'n') {
-        return format!("invalid character {} looking for beginning of value", quote_char(first));
-    }
-    if e.is_eof() {
-        let end = value.iter().rposition(|b| !space(b)).map_or(0, |i| i + 1);
-        return eof_error(&value[..end]).unwrap_or_else(|| "unexpected end of JSON input".into());
-    }
-    if e.to_string().starts_with("trailing characters") {
-        let mut stream = serde_json::Deserializer::from_slice(data).into_iter::<Value>();
-        let _ = stream.next();
-        if let Some(&b) = data[stream.byte_offset()..].iter().find(|b| !space(b)) {
-            return format!("invalid character {} after top-level value", quote_char(b));
-        }
-    }
-    e.to_string()
-}
-
-/// Go `extractList`: a missing or null member is no list; elements must be objects
-/// (a null element is an empty map).
+/// The objects listed under `key`; a missing or null member is no list.
 fn extract_list(wrapper: &Object, key: &str) -> Result<Vec<Object>, String> {
     match wrapper.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| match item {
-                Value::Object(o) => Ok(o.clone()),
-                Value::Null => Ok(Object::new()),
-                other => Err(type_error(other, "map[string]interface {}")),
-            })
-            .collect(),
-        Some(other) => Err(type_error(other, "[]map[string]interface {}")),
-    }
-}
-
-/// A JSON `[]string` as Go decodes it (null elements are empty strings).
-fn strings(v: Option<&Value>) -> Result<Vec<String>, String> {
-    match v {
-        None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| match item {
-                Value::String(s) => Ok(s.clone()),
-                Value::Null => Ok(String::new()),
-                other => Err(type_error(other, "string")),
-            })
-            .collect(),
-        Some(other) => Err(type_error(other, "[]string")),
+        Some(list) => serde_json::from_value(list.clone()).map_err(|_| INVALID_ANSWER.to_owned()),
     }
 }
 

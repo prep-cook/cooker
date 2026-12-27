@@ -1,40 +1,20 @@
+mod actions;
 mod echo;
 mod receipts;
 mod sign_ins;
 
 use super::*;
+use ck_server::management::api::{API_VERSION, API_VERSION_HEADER};
 use receipts::{credential_batch_responses, reject_uncommitted_settings};
 
-// Expected values: Go 1.26 json.Unmarshal into map[string]any.
 #[test]
-fn json_errors_read_like_go() {
-    let err = |b: &[u8]| {
-        let e = serde_json::from_slice::<Value>(b).unwrap_err();
-        json_error(b, &e)
-    };
-    assert_eq!(err(b""), "unexpected end of JSON input");
-    assert_eq!(err(b" {\"a\":"), "unexpected end of JSON input");
-    assert_eq!(err(b"<html>"), "invalid character '<' looking for beginning of value");
-    assert_eq!(err(b"{} x"), "invalid character 'x' after top-level value");
-    assert_eq!(err(b"'a'"), "invalid character '\\'' looking for beginning of value");
-    assert_eq!(err(b"tru"), "invalid character ' ' in literal true (expecting 'e')");
-    assert_eq!(err(b"n"), "invalid character ' ' in literal null (expecting 'u')");
-    assert_eq!(err(b"-"), "invalid character ' ' in numeric literal");
-    assert_eq!(
-        err(b"1."),
-        "invalid character ' ' after decimal point in numeric literal"
-    );
-    assert_eq!(err(b"1e+"), "invalid character ' ' in exponent of numeric literal");
-    assert_eq!(err(b"[1,"), "unexpected end of JSON input");
-    assert_eq!(
-        err("é".as_bytes()),
-        "invalid character 'Ã' looking for beginning of value"
-    );
-    assert_eq!(err("{} é".as_bytes()), "invalid character 'Ã' after top-level value");
-    assert_eq!(
-        type_error(&serde_json::json!([1]), "map[string]interface {}"),
-        "json: cannot unmarshal array into Go value of type map[string]interface {}"
-    );
+fn an_unreadable_answer_is_not_quoted() {
+    for body in ["fake-echoed-secret", "[\"fake-echoed-secret\"]"] {
+        assert_eq!(json_object(body.as_bytes()).unwrap_err(), INVALID_ANSWER);
+    }
+    let wrapper = json_object(br#"{"credentials": ["fake-echoed-secret"]}"#).unwrap();
+    assert_eq!(extract_list(&wrapper, "credentials").unwrap_err(), INVALID_ANSWER);
+    assert!(extract_list(&wrapper, "resources").unwrap().is_empty());
 }
 
 /// A refused connection reads like Go's url.Error, with the URL redacted: neither a
@@ -73,6 +53,8 @@ async fn config_import_preserves_its_condition_and_never_turns_a_redirect_into_s
             "/admin/v0/config/import",
             axum::routing::post(|headers: axum::http::HeaderMap| async move {
                 assert_eq!(headers.get("if-match").unwrap(), "\"7\"");
+                assert_eq!(headers.get("content-type").unwrap(), "application/json");
+                assert!(headers.contains_key(API_VERSION_HEADER));
                 axum::response::Redirect::to("/not-an-import")
             }),
         )
@@ -108,13 +90,13 @@ async fn login_snapshot_failures_do_not_echo_the_owner_body() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let client = Client::new(&base, "fake-echoed-management-key");
     assert_eq!(client.credential_sources().await.err().as_deref(), Some("HTTP 401"));
-    assert_eq!(client.login_config().await.err().as_deref(), Some("HTTP 401"));
+    assert_eq!(client.login_config(false).await.err().as_deref(), Some("HTTP 401"));
     server.abort();
     let _ = server.await;
 }
 
 #[tokio::test]
-async fn login_config_reads_only_two_settings_and_tolerates_only_structured_absence() {
+async fn siwc_login_config_reads_only_two_settings_and_tolerates_only_structured_absence() {
     let seen = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
     let record = seen.clone();
     let app = axum::Router::new()
@@ -145,7 +127,10 @@ async fn login_config_reads_only_two_settings_and_tolerates_only_structured_abse
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let config = Client::new(&base, "fake-management-key").login_config().await.unwrap();
+    let config = Client::new(&base, "fake-management-key")
+        .login_config(true)
+        .await
+        .unwrap();
     assert_eq!(ck_provider::codex_siwc::identifier(&config), "fixture-id");
     assert!(config.document.get("requests").is_none());
     assert_eq!(
@@ -157,7 +142,7 @@ async fn login_config_reads_only_two_settings_and_tolerates_only_structured_abse
     );
     // A plain 404 (a wrong base URL) is an error, not an absent proxy.
     let error = Client::new(&format!("{base}/wrong"), "fake-management-key")
-        .login_config()
+        .login_config(false)
         .await
         .unwrap_err();
     assert!(error.contains("HTTP 404"), "{error}");
@@ -194,7 +179,14 @@ async fn credential_batches_reject_redirects_and_incomplete_acknowledgements() {
             .unwrap()
             .contains("without redirects")
     );
-    assert!(client.login_config().await.err().unwrap().contains("without redirects"));
+    assert!(
+        client
+            .login_config(false)
+            .await
+            .err()
+            .unwrap()
+            .contains("without redirects")
+    );
     assert_eq!(followed.load(std::sync::atomic::Ordering::SeqCst), 0);
     let error = Client::new(&format!("{base}/wrong"), "fake-management-key")
         .save_credentials(&documents, &BTreeMap::new())

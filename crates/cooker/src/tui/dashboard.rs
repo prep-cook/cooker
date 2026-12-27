@@ -25,10 +25,6 @@ pub struct Dashboard {
     pub vp: Viewport,
     width: usize,
     last: Option<Data>,
-    /// Sizes the cards to fit the screen. Go's `(width-2)/2` makes the pair three
-    /// columns wider than the terminal, which cuts the right card's border; the golden
-    /// test turns this off to compare with Go's exact layout.
-    pub(super) fit_cards: bool,
 }
 
 impl Dashboard {
@@ -38,7 +34,6 @@ impl Dashboard {
             vp: Viewport::default(),
             width: 0,
             last: None,
-            fit_cards: true,
         }
     }
 
@@ -116,9 +111,9 @@ impl Dashboard {
         ]);
         doc.blank();
 
-        let spare = if self.fit_cards { 5 } else { 2 };
+        // Two borders on each card and the space between them.
         let card_width = if self.width > 0 {
-            ((self.width as i64 - spare) / 2).max(18) as usize
+            (self.width.saturating_sub(5) / 2).max(18)
         } else {
             25
         };
@@ -127,7 +122,7 @@ impl Dashboard {
             (
                 format!("🔑 {}", keys.len()),
                 Color::Indexed(111),
-                t("mgmt_keys").to_owned(),
+                t("client_keys").to_owned(),
             ),
             (
                 format!("📄 {}", files.len()),
@@ -197,11 +192,10 @@ impl Dashboard {
                 ),
                 (
                     t("retry_count"),
-                    s::int_text(
-                        super::client::value_at(cfg, "routing/retry/request-retry")
-                            .and_then(serde_json::Value::as_f64)
-                            .unwrap_or(0.0),
-                    ),
+                    super::client::value_at(cfg, "routing/retry/request-retry")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or(0)
+                        .to_string(),
                 ),
             ];
             let proxy = super::client::value_at(cfg, "requests/proxy-url")
@@ -245,6 +239,34 @@ mod tests {
             let used = s::width(&cards);
             assert!(used <= width && used + 2 >= width, "{width}: {used}");
         }
+    }
+
+    #[test]
+    fn chinese_dashboard_renders_at_thirty_columns() {
+        use super::super::i18n;
+        let _locale = i18n::LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let was_chinese = i18n::current_locale() == "zh";
+        i18n::set_chinese(true);
+        let area = Rect::new(0, 0, 30, 20);
+        let mut screen = Buffer::empty(area);
+        let mut tab = Dashboard::new(Arc::new(Client::new("", "")));
+        tab.set_size(30, 20);
+        tab.data(Data {
+            config: None,
+            auth_files: Vec::new(),
+            api_keys: Vec::new(),
+            err: None,
+        });
+        tab.render_into(area, &mut screen);
+        i18n::set_chinese(was_chinese);
+
+        let row = |y| (0..area.width).map(|x| screen[(x, y)].symbol()).collect::<String>();
+        assert!(row(0).replace(' ', "").contains("仪表盘"));
+        assert_eq!(row(6), "╭──────────────────╮ ╭────────");
+        assert!(row(8).replace(' ', "").contains("客户端访问密钥"));
+        assert!((0..area.height).any(|y| row(y).replace(' ', "").starts_with("当前配置")));
     }
 
     #[test]

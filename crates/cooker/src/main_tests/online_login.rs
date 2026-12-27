@@ -230,7 +230,7 @@ async fn siwc_login_config(owner: &Owner<'_>) {
         .unwrap();
     // A built-in login reads only the proxy and the SIWC identifier, never the
     // complete secret-bearing configuration (the compiler adds `config-version`).
-    let minimal = client.login_config().await.unwrap();
+    let minimal = client.login_config(true).await.unwrap();
     let sections: Vec<_> = minimal.document.as_mapping().unwrap().keys().cloned().collect();
     assert!(
         sections
@@ -257,7 +257,7 @@ async fn siwc_case(owner: &Owner<'_>, target: &Path, case: &str) {
     let siwc_seed = br#"{"type":"codex","access_token":"outer-at","refresh_token":"outer-rt","opaque":{"keep":true},"siwc":{"device_id":"E61BBE28-07EF-466D-8E5D-A344F94AB305"}}"#;
     db.save(target, siwc_seed).unwrap();
     client.credential_admission().await.unwrap();
-    let mut config = client.login_config().await.unwrap();
+    let mut config = client.login_config(true).await.unwrap();
     assert_eq!(ck_provider::codex_siwc::identifier(&config), "owned-fixture");
     assert_eq!(
         config.document["requests"]["proxy-url"].as_str().unwrap(),

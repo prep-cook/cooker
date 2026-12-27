@@ -449,6 +449,19 @@ async fn an_oversized_token_answer_is_cut() {
     assert_eq!(error.body, "invalid Claude OAuth response");
 }
 
+/// Read off the client, not sent: without a proxy this transport dials the provider itself.
+#[test]
+fn the_cli_login_uses_the_configured_proxy() {
+    let proxy = |yaml: &str| crate::claude_login::cli_oauth(&ck_config::Config::parse(yaml).unwrap()).proxy;
+    let url = "http://127.0.0.1:9";
+    assert_eq!(
+        proxy(&format!("requests:\n  proxy-url: {url}\n")),
+        Proxy::Url(url.into())
+    );
+    assert_eq!(proxy("requests:\n  proxy-url: direct\n"), Proxy::Direct);
+    assert_eq!(proxy(""), Proxy::Inherit);
+}
+
 #[test]
 fn pkce_and_authorize_url() {
     let (verifier, challenge) = pkce().unwrap();

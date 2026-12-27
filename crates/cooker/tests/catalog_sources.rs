@@ -203,7 +203,7 @@ async fn service_catalog_sources_publish_in_order_and_stop_at_shutdown() {
     wait_for(|| registered(FIRST)).await;
     wait_for(|| devin::lookup(DEVIN).is_some()).await;
     wait_for(|| String::from_utf8_lossy(&codex_client_models::snapshot().0).contains(CODEX_INSTRUCTIONS)).await;
-    let catalog = codex_models(cooker::app(&rt, management.clone())).await;
+    let catalog = codex_models(ck_server::http_service(&rt, management.clone())).await;
     assert!(
         catalog["models"]
             .as_array()

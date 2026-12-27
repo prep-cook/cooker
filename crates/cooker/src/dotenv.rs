@@ -1,229 +1,121 @@
-//! `.env` loading as Go's `godotenv.Load` (joho/godotenv v1.5.1) does it: the whole file
-//! parses or nothing is set, existing variables win, `$VAR` expands from keys earlier
-//! in the same file only.
-use std::collections::HashMap;
+//! `.env` loading. The file is UTF-8 and holds `NAME=VALUE` lines, each optionally led by
+//! `export`; blank lines and lines that start with `#` are skipped. A name is ASCII letters,
+//! digits and `_`, not starting with a digit. A bare value is trimmed, and a `#` after a
+//! space or tab starts a comment. A single-quoted value is literal; a double-quoted one has
+//! the escapes `\n`, `\r`, `\t`, `\"` and `\\`. A quoted value may span lines. `$` is an
+//! ordinary character. The whole file parses or nothing is set, and existing variables win.
+use std::collections::BTreeMap;
 
-/// godotenv `isSpace`: spaces without line breaks.
-fn is_space(c: char) -> bool {
-    matches!(c, '\t' | '\x0B' | '\x0C' | '\r' | ' ' | '\u{85}' | '\u{A0}')
-}
+const BLANK: [char; 2] = [' ', '\t'];
 
-/// godotenv `parseBytes`; keys keep file order.
-pub fn parse(src: &str) -> Result<Vec<(String, String)>, String> {
+/// The assignments of a `.env` file; the last one of a name wins. An error names the line
+/// and never quotes the input, which may hold secrets.
+pub fn parse(src: &str) -> Result<BTreeMap<String, String>, String> {
     let src = src.replace("\r\n", "\n");
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut vars: HashMap<String, String> = HashMap::new();
-    let mut rest: &str = &src;
-    let mut line = 1;
+    let mut vars = BTreeMap::new();
+    let mut rest = src.as_str();
     loop {
-        // getStatementStart: skip whitespace and comment lines.
-        loop {
-            match rest.find(|c: char| !c.is_whitespace()) {
-                None => return Ok(out),
-                Some(pos) => {
-                    line += rest[..pos].bytes().filter(|&b| b == b'\n').count();
-                    rest = &rest[pos..];
-                }
-            }
-            if !rest.starts_with('#') {
-                break;
-            }
-            match rest.find('\n') {
-                None => return Ok(out),
-                Some(pos) => {
-                    line += rest[..pos].bytes().filter(|&b| b == b'\n').count();
-                    rest = &rest[pos..];
-                }
-            }
+        rest = rest.trim_start_matches([' ', '\t', '\n']);
+        if rest.is_empty() {
+            return Ok(vars);
         }
-        let (key, after) = locate_key(rest).map_err(|reason| format!("line {line}: {reason}"))?;
-        let (value, after) = extract_value(after, &vars).map_err(|reason| format!("line {line}: {reason}"))?;
-        line += rest[..rest.len() - after.len()].bytes().filter(|&b| b == b'\n').count();
-        vars.insert(key.clone(), value.clone());
-        match out.iter_mut().find(|(k, _)| *k == key) {
-            Some(slot) => slot.1 = value,
-            None => out.push((key, value)),
+        if rest.starts_with('#') {
+            rest = rest.find('\n').map_or("", |end| &rest[end..]);
+            continue;
         }
+        let at = src.len() - rest.len();
+        let (name, value, after) = assignment(rest)
+            .and_then(|(name, value, after)| {
+                if value.contains('\0') {
+                    return Err("NUL in variable value");
+                }
+                Ok((name, value, after))
+            })
+            .map_err(|reason| {
+                let line = src[..at].matches('\n').count() + 1;
+                format!("line {line}: {reason}")
+            })?;
+        vars.insert(name.to_owned(), value);
         rest = after;
     }
 }
 
-/// godotenv `locateKeyName`: bytes are judged one at a time as Latin-1 runes, as Go's
-/// byte loop does.
-fn locate_key(src: &str) -> Result<(String, &str), &'static str> {
-    let mut src = src.trim_start_matches(is_space);
-    if let Some(trimmed) = src.strip_prefix("export")
-        && trimmed.starts_with(is_space)
+/// The statement at the start of `src`: its name, its value and what follows it.
+fn assignment(src: &str) -> Result<(&str, String, &str), &'static str> {
+    let src = match src.strip_prefix("export") {
+        Some(after) if after.starts_with(BLANK) => after.trim_start_matches(BLANK),
+        _ => src,
+    };
+    let end = src.find('\n').unwrap_or(src.len());
+    let (name, value) = src[..end].split_once('=').ok_or("expected NAME=VALUE")?;
+    let start = end - value.len();
+    let name = name.trim_end_matches(BLANK);
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     {
-        src = trimmed.trim_start_matches(is_space);
+        return Err("invalid variable name");
     }
-    let mut key = "";
-    let mut offset = 0;
-    for (i, &b) in src.as_bytes().iter().enumerate() {
-        let c = char::from(b);
-        if is_space(c) {
-            continue;
-        }
-        match b {
-            b'=' | b':' => {
-                key = &src[..i];
-                offset = i + 1;
-                break;
-            }
-            b'_' => {}
-            _ if c.is_alphabetic() || c.is_numeric() || b == b'.' => {}
-            _ => return Err("invalid variable name"),
-        }
+    let opened = src[start..].trim_start_matches(BLANK);
+    let Some(quote @ ('"' | '\'')) = opened.chars().next() else {
+        let value = &src[start..end];
+        let comment = value
+            .match_indices('#')
+            .find(|(i, _)| value[..*i].ends_with(BLANK))
+            .map_or(value.len(), |(i, _)| i);
+        return Ok((name, value[..comment].trim_matches(BLANK).to_owned(), &src[end..]));
+    };
+    let (value, after) = quoted(&opened[1..], quote)?;
+    let end = after.find('\n').unwrap_or(after.len());
+    let trailing = after[..end].trim_start_matches(BLANK);
+    if !trailing.is_empty() && !trailing.starts_with('#') {
+        return Err("text after a quoted value");
     }
-    if src.is_empty() {
-        return Err("empty assignment");
-    }
-    let key = key.trim_end_matches(char::is_whitespace).to_owned();
-    // `offset` follows an ASCII byte, so it is a character boundary.
-    Ok((key, src[offset..].trim_start_matches(is_space)))
+    Ok((name, value, &after[end..]))
 }
 
-/// godotenv `extractVarValue`.
-fn extract_value<'a>(src: &'a str, vars: &HashMap<String, String>) -> Result<(String, &'a str), &'static str> {
-    let quote = match src.as_bytes().first() {
-        Some(&q @ (b'"' | b'\'')) => q,
-        _ => {
-            let end = src.find(['\n', '\r']).unwrap_or(src.len());
-            let line: Vec<char> = src[..end].chars().collect();
-            let mut end_of_var = line.len();
-            for i in (1..line.len()).rev() {
-                if line[i] == '#' && is_space(line[i - 1]) {
-                    end_of_var = i;
-                    break;
-                }
-            }
-            let value: String = line[..end_of_var].iter().collect();
-            return Ok((expand_variables(value.trim_matches(is_space), vars), &src[end..]));
+/// The text up to the closing `quote`, and what follows it. A backslash that starts no
+/// escape stays.
+fn quoted(src: &str, quote: char) -> Result<(String, &str), &'static str> {
+    let mut text = String::new();
+    let mut chars = src.char_indices();
+    while let Some((at, c)) = chars.next() {
+        if c == quote {
+            return Ok((text, &src[at + 1..]));
         }
-    };
-    let bytes = src.as_bytes();
-    for i in 1..bytes.len() {
-        if bytes[i] != quote || bytes[i - 1] == b'\\' {
+        if c != '\\' || quote == '\'' {
+            text.push(c);
             continue;
         }
-        let q = char::from(quote);
-        let value = src[..i].trim_end_matches(q).trim_start_matches(q);
-        let value = if quote == b'"' {
-            expand_variables(&expand_escapes(value), vars)
-        } else {
-            value.to_owned()
-        };
-        return Ok((value, &src[i + 1..]));
+        match chars.next() {
+            Some((_, 'n')) => text.push('\n'),
+            Some((_, 'r')) => text.push('\r'),
+            Some((_, 't')) => text.push('\t'),
+            Some((_, c @ ('"' | '\\'))) => text.push(c),
+            Some((_, c)) => text.extend(['\\', c]),
+            None => break,
+        }
     }
     Err("unterminated quoted value")
 }
 
-/// godotenv `expandEscapes`: `\n` and `\r` become line breaks, then a backslash is
-/// dropped before any character but `$`.
-fn expand_escapes(s: &str) -> String {
-    let mut first = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        match (c, chars.peek()) {
-            ('\\', Some(&n)) if n != '\n' => {
-                chars.next();
-                match n {
-                    'n' => first.push('\n'),
-                    'r' => first.push('\r'),
-                    n => {
-                        first.push('\\');
-                        first.push(n);
-                    }
-                }
-            }
-            (c, _) => first.push(c),
-        }
-    }
-    let mut out = String::with_capacity(first.len());
-    let mut chars = first.chars().peekable();
-    while let Some(c) = chars.next() {
-        match (c, chars.peek()) {
-            ('\\', Some(&n)) if n != '$' => {
-                chars.next();
-                out.push(n);
-            }
-            (c, _) => out.push(c),
-        }
-    }
-    out
-}
-
-/// godotenv `expandVariables`: `(\\)?(\$)(\()?\{?([A-Z0-9_]+)?\}?`. Go tests
-/// submatch 2 (always `$`) for `(`, so a `$(` prefix still expands the name.
-fn expand_variables(v: &str, vars: &HashMap<String, String>) -> String {
-    let c: Vec<char> = v.chars().collect();
-    let mut out = String::with_capacity(v.len());
-    let mut i = 0;
-    while i < c.len() {
-        let escaped = c[i] == '\\' && c.get(i + 1) == Some(&'$');
-        let dollar = if escaped { i + 1 } else { i };
-        if c[dollar] != '$' {
-            out.push(c[i]);
-            i += 1;
-            continue;
-        }
-        let mut j = dollar + 1;
-        let paren = c.get(j) == Some(&'(');
-        if paren {
-            j += 1;
-        }
-        if c.get(j) == Some(&'{') {
-            j += 1;
-        }
-        let name_start = j;
-        while c
-            .get(j)
-            .is_some_and(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || *ch == '_')
-        {
-            j += 1;
-        }
-        let name: String = c[name_start..j].iter().collect();
-        if c.get(j) == Some(&'}') {
-            j += 1;
-        }
-        let matched: String = c[i..j].iter().collect();
-        if escaped {
-            out.push_str(&matched[matched.chars().next().map_or(0, char::len_utf8)..]);
-        } else if !name.is_empty() {
-            out.push_str(vars.get(&name).map_or("", String::as_str));
-        } else {
-            out.push_str(&matched);
-        }
-        i = j;
-    }
-    out
-}
-
-/// `godotenv.Load(<cwd>/.env)` as Go's main calls it: a missing file is silent, any
-/// other failure warns and sets nothing. Must run before other threads start.
+/// Loads `<cwd>/.env`: a missing file is silent, any other failure warns and sets nothing.
+/// Must run before other threads start.
 pub fn load_from_working_dir() {
     let Ok(wd) = std::env::current_dir() else { return };
-    let path = wd.join(".env");
-    // ponytail: the file is decoded as UTF-8 (lossy); Go keeps raw non-UTF-8 bytes in
-    // quoted values. Upgrade: a byte-level parser that sets OsString values.
-    let text = match std::fs::read(&path) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+    let vars = match std::fs::read_to_string(wd.join(".env")) {
+        Ok(text) => parse(&text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-        Err(e) => {
-            tracing::warn!(error = %e, "failed to load .env file");
-            return;
-        }
+        Err(e) => Err(e.to_string()),
     };
-    let vars = match parse(&text) {
-        Ok(v) => v,
+    let vars = match vars {
+        Ok(vars) => vars,
         Err(e) => {
             tracing::warn!(error = %e, "failed to load .env file");
             return;
         }
     };
     for (key, value) in vars {
-        // Go's os.Setenv rejects these silently; Rust's set_var would panic.
-        if key.is_empty() || key.contains(['=', '\0']) || value.contains('\0') || std::env::var_os(&key).is_some() {
+        if std::env::var_os(&key).is_some() {
             continue;
         }
         // SAFETY: called from `main` before the Tokio runtime or any other thread starts.
@@ -235,39 +127,39 @@ pub fn load_from_working_dir() {
 mod tests {
     use super::*;
 
-    /// Inputs and results recorded from godotenv.Unmarshal (main_fixture_test.go).
     #[test]
-    fn parses_like_godotenv() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/discovery_main_go.json")).unwrap();
-        let cases = fixture["dotenv"].as_array().unwrap();
-        assert!(cases.len() > 20);
-        for case in cases {
-            let input = case["in"].as_str().unwrap();
-            match parse(input) {
-                Ok(vars) => {
-                    let got: std::collections::BTreeMap<_, _> = vars.into_iter().collect();
-                    let want: std::collections::BTreeMap<String, String> =
-                        serde_json::from_value(case["out"].clone()).unwrap_or_default();
-                    assert_eq!(
-                        case["err"].as_str(),
-                        Some(""),
-                        "{input:?}: Go failed, Rust parsed {got:?}"
-                    );
-                    assert_eq!(got, want, "{input:?}");
-                }
-                Err(e) => {
-                    // Keep Go's rejection behavior, but never echo its source-bearing wording.
-                    let expected = case["err"].as_str().unwrap();
-                    let reason = if expected.starts_with("unterminated quoted value") {
-                        "unterminated quoted value"
-                    } else {
-                        assert!(expected.contains("in variable name"), "unexpected Go error");
-                        "invalid variable name"
-                    };
-                    assert_eq!(e, format!("line 1: {reason}"));
-                }
-            }
+    fn parses_the_documented_grammar() {
+        let input = "# note\r\nexport A=1\n\n  B = two words # note\nC=#x\nD= #x\nE='$A \\n'\n\
+                     F=\"a\\tb\\\"c\\\\d\\q\\n\" # note\nG=\"one\ntwo\"\nexported=${A}\nA=3\n";
+        let want = [
+            ("A", "3"),
+            ("B", "two words"),
+            ("C", "#x"),
+            ("D", ""),
+            ("E", "$A \\n"),
+            ("F", "a\tb\"c\\d\\q\n"),
+            ("G", "one\ntwo"),
+            ("exported", "${A}"),
+        ];
+        let want: BTreeMap<_, _> = want.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        assert_eq!(parse(input), Ok(want));
+    }
+
+    #[test]
+    fn errors_name_the_line_and_never_quote_the_input() {
+        for (input, error) in [
+            ("A=1\nfake-secret\n", "line 2: expected NAME=VALUE"),
+            ("A=1\nB=fake-secret\0\nC=2", "line 2: NUL in variable value"),
+            ("A=1\nB=\"fake\nsecret\0\"\nB=3", "line 2: NUL in variable value"),
+            ("1A=fake-secret", "line 1: invalid variable name"),
+            ("A-B=fake-secret", "line 1: invalid variable name"),
+            ("=fake-secret", "line 1: invalid variable name"),
+            ("A=1\nB=\"fake-secret\n\nC=2", "line 2: unterminated quoted value"),
+            ("B='fake-secret", "line 1: unterminated quoted value"),
+            ("A='fake' secret", "line 1: text after a quoted value"),
+            ("A=\"two\nlines\" fake-secret", "line 1: text after a quoted value"),
+        ] {
+            assert_eq!(parse(input), Err(error.to_owned()), "{input:?}");
         }
     }
 }

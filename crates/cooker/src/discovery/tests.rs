@@ -1,9 +1,7 @@
 //! Replays outputs recorded from Go's discovery code at 6fecc6e
 //! (tests/reference/discovery -> tests/fixtures/discovery_*.json), with Go's product id
 //! `cliproxyapi` replaced by `cooker` and its `CPA-` instance prefix by `Cooker-` in the
-//! recordings. Go's scan read interface filters from the top-level `discovery` key; cooker
-//! reads `server.discovery`, so the replay moves each recorded `discovery:` section under
-//! `server:` (`under_server`).
+//! recordings, and with cooker's own first tip after an empty scan.
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::time::Duration;
@@ -17,30 +15,19 @@ use super::*;
 fn fixture(name: &str) -> Value {
     let text = match name {
         "discovery" => include_str!("../../tests/fixtures/discovery_go.json"),
-        "cmd" => include_str!("../../tests/fixtures/discovery_cmd_go.json"),
-        _ => include_str!("../../tests/fixtures/discovery_main_go.json"),
+        _ => include_str!("../../tests/fixtures/discovery_cmd_go.json"),
     };
     // The recordings name the product and the default instance prefix by their earlier ids.
     let text = text
         .replace("cook-router", PRODUCT)
         .replace("CPA-", DEFAULT_INSTANCE_PREFIX)
-        .replace("cpa-", &DEFAULT_INSTANCE_PREFIX.to_ascii_lowercase());
+        .replace("cpa-", &DEFAULT_INSTANCE_PREFIX.to_ascii_lowercase())
+        .replace(
+            "Ensure the target CPA instance has 'discovery.enabled: true' in its config.yaml.",
+            "Turn on server.discovery.enabled in the target cooker's active configuration\\n     \
+             (editing config.yaml after its first start changes nothing).",
+        );
     serde_json::from_str(&text).expect("fixture JSON")
-}
-
-/// A recorded scan config with its top-level `discovery:` section (always the last key)
-/// moved under `server:`.
-fn under_server(yaml: &str) -> String {
-    match yaml
-        .find("discovery:")
-        .filter(|&at| at == 0 || yaml[..at].ends_with('\n'))
-    {
-        Some(at) => {
-            let moved: String = yaml[at..].lines().map(|line| format!("  {line}\n")).collect();
-            format!("{}server:\n{moved}", &yaml[..at])
-        }
-        None => yaml.to_owned(),
-    }
 }
 
 fn s(v: &Value) -> String {
@@ -397,7 +384,7 @@ async fn discover_output_matches_go_byte_for_byte() {
 }
 
 #[test]
-fn terminal_sanitizing_and_filters_match_go() {
+fn terminal_sanitizing_and_interface_lists_match_go() {
     let f = fixture("cmd");
     for case in f["sanitize"].as_array().unwrap() {
         assert_eq!(cli::sanitize_terminal(&s(&case["in"])), s(&case["out"]), "{case}");
@@ -406,79 +393,6 @@ fn terminal_sanitizing_and_filters_match_go() {
     for case in f["interface_lists"].as_array().unwrap() {
         assert_eq!(cli::parse_interface_list(&list(&case["in"])), list(&case["out"]));
     }
-    let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path();
-    let path = dir.join("config.yaml");
-    for case in f["config_filters"].as_array().unwrap() {
-        let yaml = under_server(&s(&case["yaml"]));
-        std::fs::write(&path, &yaml).unwrap();
-        let got = cli::load_scan_filters(path.to_str().unwrap());
-        // Go ignored `server.discovery`; it is the only place cooker reads.
-        if s(&case["yaml"]).starts_with("server:") {
-            assert_eq!(got, Ok((vec!["eth0".to_owned()], vec![])), "{case}");
-            continue;
-        }
-        // cooker refuses a tag anywhere in the file, where Go decodes `!!binary`.
-        if let Some(index) = yaml.lines().position(|line| line.contains("!!binary")) {
-            let e = got.unwrap_err();
-            let line = index + 1;
-            assert!(
-                e.ends_with(&format!(
-                    "a YAML tag in the config file is not supported at line {line}"
-                )),
-                "{e}"
-            );
-            continue;
-        }
-        // A quoted `<<` (a plain key to Go) and an aliased list of mappings (no filters in
-        // Go) merge like any other.
-        if ["'<<'", "<<: *s"].iter().any(|merge| s(&case["yaml"]).contains(merge)) {
-            assert_eq!(got, Ok((vec!["wl*".to_owned()], vec!["eth0".to_owned()])), "{case}");
-            continue;
-        }
-        assert_eq!(got, Ok((list(&case["include"]), list(&case["exclude"]))), "{case}");
-    }
-    assert_eq!(
-        cli::load_scan_filters(dir.join("missing.yaml").to_str().unwrap()),
-        Ok(Default::default())
-    );
-    // A name that YAML reads as a number must not become an unfiltered scan.
-    std::fs::write(
-        &path,
-        "server:\n  discovery:\n    interfaces:\n      exclude: [eth0, 7]\n",
-    )
-    .unwrap();
-    let refused = cli::load_scan_filters(path.to_str().unwrap()).unwrap_err();
-    assert!(
-        refused.ends_with("an interface name is text: put its value in quotes"),
-        "{refused}"
-    );
-    let cli_filters = (vec!["docker0".to_owned()], vec![]);
-    let cfg_filters = (vec!["en0".to_owned()], vec!["awdl0".to_owned()]);
-    assert_eq!(
-        cli::resolve_filters(cli_filters.clone(), cfg_filters.clone()),
-        cli_filters
-    );
-    assert_eq!(
-        cli::resolve_filters(Default::default(), cfg_filters.clone()),
-        cfg_filters
-    );
-}
-
-#[test]
-fn scan_filters_refuse_repeated_anchors() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("config.yaml");
-    std::fs::write(
-        &path,
-        "a: &x 1\nb: &x 2\nserver:\n  discovery:\n    interfaces:\n      exclude: [eth0]\n",
-    )
-    .unwrap();
-    let refused = cli::load_scan_filters(path.to_str().unwrap()).unwrap_err();
-    assert!(
-        refused.ends_with("a YAML anchor name is defined more than once in the config file at line 2"),
-        "{refused}"
-    );
 }
 
 #[test]

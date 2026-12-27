@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::claude_login::{open_browser, print_ssh_tunnel_instructions};
+use crate::proxy::{GoClients, Proxy};
 
 /// `GenerateRandomState`: 16 random bytes, hex.
 pub(super) fn random_state() -> Result<String, ExecError> {
@@ -57,9 +58,15 @@ fn show_url(url: &str, port: u16, no_browser: bool) {
     println!("Waiting for Codex authentication callback...");
 }
 
+/// The OAuth client of a CLI login, through `requests.proxy-url`.
+fn login_oauth(cfg: &ck_config::Config) -> CodexOAuth {
+    let proxy = Proxy::parse(cfg.proxy_url());
+    CodexOAuth::new(GoClients::new(Default::default()).get(&proxy))
+}
+
 /// Browser PKCE login (`-codex-login`). Only the explicit CLI flag calls this.
 pub async fn login(
-    auth_dir: &Path,
+    cfg: &ck_config::Config,
     options: &LoginOptions,
     save: Option<crate::login_store::LoginSave>,
 ) -> Result<PathBuf, ExecError> {
@@ -100,11 +107,10 @@ pub async fn login(
     if callback.state != state {
         return Err(oauth_error(400, "state mismatch"));
     }
-    let client = plain_client()?;
-    let tokens = CodexOAuth::new(client)
+    let tokens = login_oauth(cfg)
         .exchange(&callback.code, &redirect_uri(port), &verifier)
         .await?;
-    let dir = auth_dir.to_owned();
+    let dir = cfg.auth_dir.clone();
     tokio::task::spawn_blocking(move || write_login(&dir, &tokens, save.as_ref()))
         .await
         .map_err(|_| oauth_error(500, "credential publication failed"))?
@@ -130,12 +136,11 @@ pub(super) async fn prompt_line(
 
 /// Device-code login (`-codex-device-login`).
 pub async fn device_login(
-    auth_dir: &Path,
+    cfg: &ck_config::Config,
     options: &LoginOptions,
     save: Option<crate::login_store::LoginSave>,
 ) -> Result<PathBuf, ExecError> {
-    let oauth = CodexOAuth::new(plain_client()?);
-    device_login_with(auth_dir, options, save, oauth).await
+    device_login_with(&cfg.auth_dir, options, save, login_oauth(cfg)).await
 }
 
 /// Device login through an explicit OAuth client; local mocks use its endpoint port.
@@ -157,13 +162,6 @@ pub async fn device_login_with(
     tokio::task::spawn_blocking(move || write_login(&dir, &tokens, save.as_ref()))
         .await
         .map_err(|_| oauth_error(500, "credential publication failed"))?
-}
-
-pub(crate) fn plain_client() -> Result<wreq::Client, ExecError> {
-    wreq::Client::builder()
-        .redirect(wreq::redirect::Policy::none())
-        .build()
-        .map_err(|_| oauth_error(500, "cannot create OAuth transport"))
 }
 
 #[derive(PartialEq, Eq)]

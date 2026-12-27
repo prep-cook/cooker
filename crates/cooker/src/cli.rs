@@ -6,39 +6,16 @@ use super::{
 };
 use crate::login::{command_mode, online_command};
 use anyhow::Context;
-use clap::Parser;
 use cooker::{db_path, load_config};
 
-fn csv_flags(values: &[String]) -> Vec<String> {
-    values
-        .iter()
-        .flat_map(|v| discovery::cli::parse_interface_list(std::slice::from_ref(v)))
-        .collect()
-}
-
-fn discover_options(
-    timeout: i64,
-    json: bool,
-    service_type: String,
-    config: &str,
-    cli: (Vec<String>, Vec<String>),
-) -> discovery::cli::Options {
-    // CLI filters replace the file's, as in Go, so only an unfiltered scan needs them.
-    let file = if cli.0.is_empty() && cli.1.is_empty() {
-        discovery::cli::load_scan_filters(config).unwrap_or_else(|e| {
-            eprintln!("{e}");
-            std::process::exit(1)
-        })
-    } else {
-        Default::default()
-    };
-    let (include, exclude) = discovery::cli::resolve_filters(cli, file);
+fn scan_options(scan: DiscoverArgs) -> discovery::cli::Options {
+    use discovery::cli::parse_interface_list;
     discovery::cli::Options {
-        timeout: Duration::from_secs(timeout.clamp(0, 3600) as u64),
-        json,
-        service_type,
-        include,
-        exclude,
+        timeout: Duration::from_secs(scan.timeout.clamp(0, 3600) as u64),
+        json: scan.json,
+        service_type: scan.service_type,
+        include: parse_interface_list(&scan.include),
+        exclude: parse_interface_list(&scan.exclude),
     }
 }
 
@@ -67,22 +44,11 @@ pub(super) fn parse_args(
 }
 
 pub(super) fn cli() -> anyhow::Result<()> {
-    let raw: Vec<String> = std::env::args().collect();
-    if raw.get(1).map(String::as_str) == Some("discover") {
-        let args = DiscoverArgs::parse_from(raw.into_iter().skip(1));
-        let cli = (csv_flags(&args.include), csv_flags(&args.exclude));
-        let opts = discover_options(args.timeout, args.json, args.service_type, &args.config, cli);
-        std::process::exit(runtime(None)?.block_on(discovery::cli::discover(&opts)));
-    }
     // Parse errors, help and version exit here, before any database opens.
-    let mut args = parse_args(raw).unwrap_or_else(|error| error.exit());
-    let ClientModes {
-        login,
-        tui_client,
-        discover_mode,
-    } = client_modes(&mut args)?;
+    let mut args = parse_args(std::env::args_os()).unwrap_or_else(|error| error.exit());
+    let (login, tui_client) = client_modes(&mut args)?;
     // An explicit online command must be selected before opening any local store.
-    if args.management_base_url.is_some() && login && !discover_mode {
+    if args.management_base_url.is_some() && login {
         return runtime(None)?.block_on(online_command(&args));
     }
     let config_file = if args.config.is_empty() {
@@ -102,6 +68,10 @@ pub(super) fn cli() -> anyhow::Result<()> {
         Some(Command::Config { command }) => {
             return config_cli::run(&db, command, args.management_base_url.as_deref(), &args.password);
         }
+        Some(Command::Discover(scan)) => {
+            let options = scan_options(scan);
+            std::process::exit(runtime(None)?.block_on(discovery::cli::discover(&options)));
+        }
         None => {}
     }
     if tui_client {
@@ -110,9 +80,6 @@ pub(super) fn cli() -> anyhow::Result<()> {
             None => tui_client_base_url(&db, &config_file, first)?,
         };
         return runtime(None)?.block_on(remote_tui(base, args.password));
-    }
-    if discover_mode {
-        return discover_from_flags(&args);
     }
     let file_log = args.log_file.is_some();
     let loaded = load_config(&db, &config_file, first);
@@ -130,13 +97,9 @@ pub(super) fn cli() -> anyhow::Result<()> {
     result
 }
 
-struct ClientModes {
-    login: bool,
-    tui_client: bool,
-    discover_mode: bool,
-}
-
-fn client_modes(args: &mut Args) -> anyhow::Result<ClientModes> {
+/// Applies the working directory, `.env` and the log file, then returns whether this is a
+/// login and whether it is the remote terminal UI.
+fn client_modes(args: &mut Args) -> anyhow::Result<(bool, bool)> {
     // First, so .env, the default config and relative paths resolve there.
     if let Some(dir) = &args.working_dir {
         std::env::set_current_dir(dir).with_context(|| format!("change to working directory {}", dir.display()))?;
@@ -150,10 +113,9 @@ fn client_modes(args: &mut Args) -> anyhow::Result<ClientModes> {
     if let Some(path) = &args.log_file {
         ck_server::observability::logging::set_log_file(path.clone()).context("open process log")?;
     }
-    // Discovery does not read .env.
-    let discover_mode = args.discover || args.discover_json;
-    // Before the runtime starts: setting variables is only sound single-threaded.
-    if !discover_mode && !config_command {
+    // Before the runtime starts: setting variables is only sound single-threaded. A scan
+    // reads no .env, so nothing is added to its output.
+    if args.command.is_none() {
         dotenv::load_from_working_dir();
     }
     if let Some(base) = &mut args.management_base_url {
@@ -161,7 +123,7 @@ fn client_modes(args: &mut Args) -> anyhow::Result<ClientModes> {
         anyhow::ensure!(!base.is_empty(), "invalid management URL");
     }
     let login = command_mode(args);
-    let tui_client = args.tui && !args.standalone && !login && !discover_mode;
+    let tui_client = args.tui && !args.standalone && !login;
     anyhow::ensure!(!args.standalone || args.tui, "--standalone requires --tui");
     if args.management_base_url.is_some() {
         match &args.command {
@@ -169,27 +131,11 @@ fn client_modes(args: &mut Args) -> anyhow::Result<ClientModes> {
                 command: config_cli::Command::Import { .. },
             }) => {}
             Some(Command::Config { .. }) => anyhow::bail!("online config commands currently support import only"),
-            None if tui_client || (login && !discover_mode) => {}
+            None if tui_client || login => {}
             _ => anyhow::bail!(
                 "--management-base-url requires a client operation (config import, provider login, or remote TUI)"
             ),
         }
     }
-    Ok(ClientModes {
-        login,
-        tui_client,
-        discover_mode,
-    })
-}
-
-fn discover_from_flags(args: &Args) -> anyhow::Result<()> {
-    let cli = (csv_flags(&args.discover_include), csv_flags(&args.discover_exclude));
-    let opts = discover_options(
-        args.discover_timeout,
-        args.discover_json,
-        args.discover_service_type.clone(),
-        &args.config,
-        cli,
-    );
-    std::process::exit(runtime(None)?.block_on(discovery::cli::discover(&opts)));
+    Ok((login, tui_client))
 }

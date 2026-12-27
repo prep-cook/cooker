@@ -39,7 +39,7 @@ impl Server {
                 ..Default::default()
             },
         );
-        let app = cooker::app(&runtime, management.clone());
+        let app = ck_server::http_service(&runtime, management.clone());
         Self {
             app,
             runtime,

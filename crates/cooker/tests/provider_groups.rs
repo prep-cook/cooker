@@ -100,7 +100,7 @@ impl Server {
         };
         let management = Management::with_options(runtime.clone(), store, options);
         Self {
-            app: cooker::app(&runtime, management.clone()),
+            app: ck_server::http_service(&runtime, management.clone()),
             runtime,
             management,
             assembly,
