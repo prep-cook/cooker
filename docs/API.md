@@ -17,7 +17,7 @@ The management remote-access policy and host-name check apply to both. A request
 
 | Status and code | Cause |
 |---|---|
-| `401 unauthorized` | The key is missing or wrong, or the session is unknown or expired. Five failed keys from one address ban it for 30 minutes; a bad session does not count. |
+| `401 unauthorized` | The key is missing or wrong, or the session is unknown or expired. Five wrong keys from one address ban it for 30 minutes; a bad session or a request without a key does not count. IPv6 addresses count together with the others of their /64, here and for passkeys. |
 | `403 forbidden` | The address is banned, remote management is off, no management key is set, the host name or web site is not allowed, or a cookie request is cross-origin or lacks `X-Ck-Dashboard`. |
 | `406 api.version_mismatch` | The request sends a `Ck-API-Version` other than the server's. The header is optional. |
 | `413 body_too_large` | The body is over the limit. |
@@ -55,7 +55,7 @@ Every route except the list needs `X-Ck-Dashboard`, and every `POST` comes from 
 | `POST /admin/v0/passkeys/register/finish` | The session that asked for the options. | `{"ceremony_id": "...", "credential": {...}}` | `201` with the passkey, and `Location` | `401`, `403`, `409 passkey_exists` or `passkey_limit`, `503` |
 | `DELETE /admin/v0/passkeys/{id}` | A live session that sends the management key again. | `If-Match` with the passkey's `rev`. | `204`; every dashboard session has ended, the caller's too. | `401`, `403`, `404`, `412`, `428`, `503` |
 
-The answer to the options is due within 5 minutes, is at most 32 KiB, and counts once, right or wrong. A refused passkey does not count towards the ban of an address. One address may have 8 answers outstanding and send 30 sign-in requests a minute; all addresses together may have 256 outstanding and send 300. A `429` says in `Retry-After` when to try again. After a `503` the change is not confirmed and may still appear with the next write: read the list before repeating it.
+The answer to the options is due within 5 minutes, is at most 32 KiB, and counts once, right or wrong. A refused passkey does not count towards the ban of an address. One address may have 8 answers outstanding and send 30 sign-in requests a minute; all addresses together may have 256 outstanding and send 300. When 256 are outstanding, a new request replaces the oldest one of the address that has the most, whose browser then has to start again. Answers for new passkeys are counted apart from those for sign-ins. A `429` says in `Retry-After` when to try again. After a `503` the change is not confirmed and may still appear with the next write: read the list before repeating it.
 
 ## Configuration and credential sources
 

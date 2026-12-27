@@ -52,7 +52,8 @@ async fn a_flood_is_refused_and_leaves_the_key_usable() {
         other.address = IpAddr::from([198, 51, high, low]);
         let reply = other.post(SIGN_IN_OPTIONS, Value::Null).await;
         assert!(
-            if address < 248 {
+            // The 300 requests of a minute are the limit: a full pool still takes a new address.
+            if address < 270 {
                 reply.status == 200
             } else {
                 is_busy(&reply)
@@ -64,6 +65,9 @@ async fn a_flood_is_refused_and_leaves_the_key_usable() {
 
     flood.key = Some(KEY);
     assert_eq!(flood.post(SESSION, json!({})).await.status, 204);
+    // Nor do the sign-ins that wait, of this address and of all, keep the owner from enrolling.
+    let begun = flood.post(ENROL_OPTIONS, json!({"label": "Laptop"})).await;
+    assert_eq!(begun.status, 200, "{}", begun.body);
 }
 
 #[tokio::test]
@@ -418,16 +422,13 @@ async fn a_revocation_during_the_write_wins() {
     let server = &disk.server;
     let (mut owner, mut device, _) = enrolled(server).await;
     let path = server.state.config.path().unwrap().to_owned();
-    let revoke = || {
-        let state = server.state.clone();
-        installation::once(&path, Stage::BeforeReplace, move || {
-            state.access.sessions.end_all();
-            Ok(())
-        })
-    };
     let mut browser = Browser::new(server);
     let answer = browser.asserted(&mut device).await;
-    let during = revoke();
+    let state = server.state.clone();
+    let during = installation::once(&path, Stage::BeforeReplace, move || {
+        state.access.sessions.end_all();
+        Ok(())
+    });
     let refused = browser.post(SIGN_IN_FINISH, answer).await;
     drop(during);
     assert_eq!(refused.refusal(), REFUSED);
@@ -435,11 +436,51 @@ async fn a_revocation_during_the_write_wins() {
 
     assert_eq!(owner.post(SESSION, json!({})).await.status, 204);
     let creation = owner.created(&mut Authenticator::new(2)).await;
-    let during = revoke();
+    // Stands for a session that the new passkey opens before it is taken back.
+    let (state, (opened, session)) = (server.state.clone(), std::sync::mpsc::channel());
+    let during = installation::once(&path, Stage::BeforeReplace, move || {
+        let sessions = &state.access.sessions;
+        sessions.end_all();
+        let id = sessions.issue(&state.rt.config(), LIFETIME, "/".into(), Instant::now());
+        opened.send(id.unwrap()).unwrap();
+        Ok(())
+    });
     let refused = owner.post(ENROL_FINISH, creation).await;
     drop(during);
     assert_eq!(refused.refusal(), REFUSED);
     assert_eq!(server.state.config.passkeys().len(), 1, "the new passkey is gone again");
+    owner.cookies.insert("cooker_session".into(), session.recv().unwrap());
+    assert_eq!(owner.session().await, 401, "its session too");
+}
+
+#[tokio::test]
+async fn a_passkey_that_cannot_be_taken_back_stays_and_its_sessions_end() {
+    let disk = server_on_disk();
+    let server = &disk.server;
+    let (mut owner, _, _) = enrolled(server).await;
+    let path = server.state.config.path().unwrap().to_owned();
+    let creation = owner.created(&mut Authenticator::new(2)).await;
+    let (state, destination) = (server.state.clone(), path.clone());
+    let (opened, left) = std::sync::mpsc::channel();
+    let during = installation::once(&path, Stage::BeforeReplace, move || {
+        let sessions = &state.access.sessions;
+        sessions.end_all();
+        // Stands for a session that the new passkey opens.
+        let id = sessions.issue(&state.rt.config(), LIFETIME, "/".into(), Instant::now());
+        // The next write is the one that takes the passkey back.
+        let fault = installation::once(&destination, Stage::BeforeReplace, || {
+            Err(std::io::Error::other("fixture storage fault"))
+        });
+        opened.send((id.unwrap(), fault)).unwrap();
+        Ok(())
+    });
+    let refused = owner.post(ENROL_FINISH, creation).await;
+    drop(during);
+    let (session, _fault) = left.recv().unwrap();
+    assert_eq!(refused.refusal(), (503, "store_failed"));
+    assert_eq!(server.state.config.passkeys().len(), 2, "the new passkey stays");
+    owner.cookies.insert("cooker_session".into(), session);
+    assert_eq!(owner.session().await, 401, "its session ended");
 }
 
 #[tokio::test]

@@ -224,13 +224,15 @@ async fn wrong_keys_count_with_the_guard_and_a_correct_one_resets_them() {
             assert_eq!(status(&server, Method::GET, SESSION, headers).await, 401);
         }
     }
-    // Four failures, on either route and with no key at all, then a correct key: twice.
+    // Four failures, on either route, then a correct key: twice. No key at all is no guess.
     for _ in 0..2 {
         for (method, path, headers) in [
             (Method::POST, SESSION, &wrong[..]),
             (Method::GET, CREDENTIALS, &wrong),
             (Method::POST, SESSION, &[]),
+            (Method::GET, CREDENTIALS, &[]),
             (Method::POST, SESSION, &wrong),
+            (Method::GET, CREDENTIALS, &wrong),
         ] {
             assert_eq!(status(&server, method, path, headers).await, 401, "{path}");
         }

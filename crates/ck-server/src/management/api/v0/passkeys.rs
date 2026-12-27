@@ -171,6 +171,19 @@ fn unsaved(state: &Management, e: &CommitError) -> AdminError {
     AdminError::new(state, 503, "store_failed", detail)
 }
 
+/// Deletes a passkey, and with it every session and every ceremony, because one of them may have
+/// come from it.
+fn remove(state: &Management, id: &str, rev: u64) -> Result<(), AdminError> {
+    let deleted = state.config.delete_passkey(id, rev);
+    // After the deletion, so that a sign-in under way finds either no passkey or no session. A
+    // write that failed may still take effect.
+    if deleted.as_ref().err().is_none_or(|e| e.status >= 500) {
+        state.access.sessions.end_all();
+        state.passkeys.ceremonies.end_all();
+    }
+    deleted.map_err(|e| unsaved(state, &e))
+}
+
 /// 403 unless the dashboard's own script sent the request to a host name that management
 /// answers to.
 fn from_the_dashboard(state: &Management, cfg: &Config, parts: &Parts, from: &Caller) -> Result<(), AdminError> {
@@ -416,10 +429,9 @@ async fn finish(state: &Arc<Management>, req: Request) -> Result<Response, Admin
         };
         let added = state.config.add_passkey(new).map_err(|e| unsaved(state, &e))?;
         // A sign-out, another key or a deletion ended the session while the passkey was stored:
-        // whoever did that must not find it afterwards.
+        // whoever did that must not find it afterwards, nor a session that it opened meanwhile.
         if !state.access.sessions.holds(&session) {
-            let undone = state.config.delete_passkey(&added.id, added.rev);
-            undone.map_err(|e| unsaved(state, &e))?;
+            remove(state, &added.id, added.rev)?;
             return Err(not_accepted(state));
         }
         let location = HeaderValue::try_from(format!("../{}", added.id)).expect("a UUID");
@@ -478,13 +490,7 @@ async fn delete(state: &Arc<Management>, req: Request) -> Result<Response, Admin
             let detail = "If-Match does not name the passkey's revision";
             return Err(AdminError::new(state, 412, "precondition_failed", detail));
         }
-        let deleted = state.config.delete_passkey(&held.id, held.rev);
-        // After the deletion, so that a sign-in under way finds either no passkey or no session.
-        if deleted.as_ref().err().is_none_or(|e| e.status >= 500) {
-            state.access.sessions.end_all();
-            state.passkeys.ceremonies.end_all();
-        }
-        deleted.map_err(|e| unsaved(state, &e))?;
+        remove(state, &held.id, held.rev)?;
         let no_store = [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))];
         Ok((StatusCode::NO_CONTENT, no_store).into_response())
     })

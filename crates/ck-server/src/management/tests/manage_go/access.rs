@@ -94,6 +94,16 @@ async fn every_go_access_scenario_replays_through_the_router() {
                 }
             }
             assert_eq!(version, step["x_cpa_version"] != "", "{name}[{i}] version header");
+            // Go counts a request without a key as a failure and cooker does not, a deliberate
+            // divergence. Where the recorded ban needs that failure, a wrong key makes up for it;
+            // this request is no recorded step.
+            if name == "ban_after_five_failures_including_missing" && body.contains("missing management key") {
+                let wrong = client
+                    .get(format!("{base}/admin/v0/config/effective"))
+                    .header("X-Test-Peer", step["remote"].as_str().unwrap())
+                    .header("Authorization", "Bearer fake-wrong");
+                assert_eq!(wrong.send().await.unwrap().status(), 401, "{name}[{i}]");
+            }
             steps += 1;
         }
         server.abort();
