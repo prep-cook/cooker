@@ -7,7 +7,7 @@
 //! registers its provider's channel (or its configured `models`), minus exclusions, plus
 //! OAuth aliases and forks, plus `prefix/` copies. Selection admits a credential only
 //! when it registered the route model, and route-time provider lookup uses
-//! the registered providers, so a model nobody serves is Go's 400 `unknown provider`.
+//! the registered providers, so a model nobody serves is refused as `unknown provider`.
 //!
 //! Execution-model resolution (aliases back to upstream names, force mapping) lives
 //! here too, so listing and routing read one definition.

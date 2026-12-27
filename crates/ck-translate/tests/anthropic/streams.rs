@@ -150,10 +150,12 @@ fn close_block(block: &mut Value, arguments: Option<String>) -> Option<()> {
 fn every_recorded_native_sse_stream_obeys_lifecycle_and_preserves_payloads() {
     for (stem, corpus) in RESPONSES {
         let corpus: Value = serde_json::from_str(corpus).unwrap();
+        let mut exercised = 0;
         for (index, fixture) in corpus["fixtures"].as_array().unwrap().iter().enumerate() {
             if fixture["path"] != "stream" {
                 continue;
             }
+            exercised += 1;
             let id = format!("{stem}.json / {} / occurrence {index}", fixture["name"]);
             let mut input = Vec::new();
             for line in fixture["lines"].as_array().unwrap() {
@@ -182,6 +184,7 @@ fn every_recorded_native_sse_stream_obeys_lifecycle_and_preserves_payloads() {
                 assert_invalid_stream(&input, &rows, &id);
             }
         }
+        assert!(exercised > 0, "{stem} has no streaming recordings");
     }
 }
 

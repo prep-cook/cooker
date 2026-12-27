@@ -8,7 +8,6 @@ pub mod dispatch;
 pub mod errors;
 pub mod gemini;
 pub(crate) mod images;
-pub mod keepalive;
 pub(crate) mod model_router;
 pub(crate) mod models;
 pub(crate) mod openai;

@@ -259,6 +259,10 @@ fn model_router_is_discoverable_without_registering_a_provider() {
             assert_eq!(json_body(&reply)["owned_by"], "cooker");
         }
     }
+    let listed = json_body(&get(&service, "/v1beta/models", ""));
+    let smart = json_body(&get(&service, "/v1beta/models/smart", ""));
+    assert_eq!(smart["name"], "models/smart", "{smart}");
+    assert!(listed["models"].as_array().unwrap().contains(&smart), "{listed}");
     let reply = get(
         &service,
         "/v1/models?limit=1&after_id=cheap",

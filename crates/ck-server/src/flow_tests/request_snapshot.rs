@@ -164,7 +164,7 @@ async fn a_publication_changing_the_prefix_mapping_leaves_the_running_request_on
         .unwrap();
     let status = status_line(&mut later).await;
     assert!(
-        status.contains(" 400 "),
+        status.contains(" 404 "),
         "the next request resolves under the published registry: {status}"
     );
     assert_eq!(upstream.requests(), 1);
@@ -190,7 +190,7 @@ async fn a_credential_reload_during_upload_does_not_expand_the_admitted_registry
     assert!(!rt.registry().providers("up-model").is_empty());
     let status = finish(early).await;
     assert!(
-        status.contains(" 400 "),
+        status.contains(" 404 "),
         "upload picked up a later model registration: {status}"
     );
     assert_eq!(upstream.requests(), 0);

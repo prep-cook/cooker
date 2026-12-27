@@ -295,12 +295,10 @@ func main() {
 			"SplitGeminiFunctionResponseTurns", "SetGeminiFunctionResponseResult", "AlignOpenAIToolCallMessages"},
 		"internal/util":                                           {"NormalizeClaudeToolInputSchema", "HasUnsupportedUnicodePropertyEscape", "GeminiClaudeToolUseID", "IsClaudeCodeAttributionSystemText", "CleanClaudeToolArgumentsWithTranslated"},
 		"internal/translator/antigravity/gemini":                  {"fixCLIToolResponse", "removeEmptyGeminiFunctionTools", "rewriteGeminiFunctionNames", "restoreUsageMetadata"},
-		"internal/translator/antigravity/interactions":            {"rewriteInteractionsFunctionNames"},
 		"internal/translator/antigravity/openai/chat-completions": {"normalizeAntigravityOpenAIThinkingConfig"},
 		"internal/translator/claude/gemini":                       {"normalizeClaudeToolSchema", "lowercaseClaudeToolSchemaTypes"},
 		"internal/translator/codex/claude":                        {"normalizeToolParameters"},
 		"internal/translator/codex/gemini":                        {"cleanGeminiCodexToolParameters"},
-		"internal/translator/codex/interactions":                  {"cleanedCodexToolParameters", "setInteractionsCodexRawIfDifferent"},
 	}
 	valued := map[string]bool{}
 	for rel, names := range values {

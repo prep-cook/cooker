@@ -346,17 +346,6 @@ async fn f35_foreign_clients_keep_explicit_controls_without_reasoning_defaults()
 }
 
 #[tokio::test]
-async fn f35_preserves_the_separate_legacy_interactions_converter() {
-    let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
-    let body = br#"{"model":"m","input":"hi","generation_config":{"max_output_tokens":96,"temperature":0.25}}"#;
-    legacy(&exchange(&upstream), body, Format::Interactions).await.unwrap();
-    let actual = json_body(&upstream.captured()[0]);
-    assert_eq!(actual["max_output_tokens"], 96);
-    assert_eq!(actual["temperature"], 0.25);
-    assert!(actual.get("reasoning").is_none());
-}
-
-#[tokio::test]
 async fn f35_legal_chat_controls_old_and_new() {
     for old in [true, false] {
         let actual = sent(old, "chat", json!({"n":1,"logprobs":false,"max_completion_tokens":64})).await;

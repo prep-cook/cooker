@@ -1,46 +1,29 @@
-//! Gemini Interactions <-> Gemini generateContent, and the Interactions passthrough
-//! (internal/translator/gemini/interactions): ConvertInteractionsRequestToGemini,
-//! ConvertGeminiRequestToInteractions, ConvertInteractionsRequestToInteractions and the
-//! shared conversions in interactions_gemini_common.go. The response sides live in
+//! Gemini client, Interactions upstream, and the Interactions passthrough
+//! (internal/translator/gemini/interactions): ConvertGeminiRequestToInteractions,
+//! ConvertInteractionsRequestToInteractions and the shared conversions in
+//! interactions_gemini_common.go. The response side lives in
 //! [`crate::xlate::gemini_interactions_response`].
 
 use std::collections::BTreeMap;
 
-use crate::json::{self as gj, GoValue, Kind, Res};
+use crate::json::{self as gj, Kind, Res};
 
-use crate::xlate::common::{
-    UserRun, UserTurnDrops, gemini_part_is_sendable, go_lower, go_runes, go_upper, interactions_attachment_type,
-    is_interactions_instruction_step, normalize_openai_file_data, trim_space,
-};
-use crate::xlate::gemini_chat_request::content_node;
-use crate::xlate::gemini_gemini::{reorder_user_parts, set_function_response_result};
+use crate::xlate::common::{UserTurnDrops, go_lower, go_runes, normalize_openai_file_data, trim_space};
 use crate::xlate::gemini_interactions_response as response;
 use crate::xlate::{Registered, stream};
 
-mod input;
-mod to_gemini;
+mod shared;
 
-pub(crate) use input::input_contents;
-use to_gemini::*;
-pub(crate) use to_gemini::{
-    content_part_to_gemini, copy_generation_config, copy_response_modalities, copy_system_instruction,
-};
+pub(crate) use shared::content_part_to_gemini;
+use shared::*;
 
-/// Interactions client, Interactions upstream: everything passes through.
+/// Interactions client, Interactions upstream: everything passes through. No Interactions
+/// client is served, but the native Interactions executors run through this identity.
 pub static PASSTHROUGH: Registered = registered!(
     Interactions -> Interactions,
     request: |_, body| Ok(body.to_vec()),
     non_stream: |_, body| Ok(body.to_vec()),
     go_stream: passthrough_stream,
-    token_count: None,
-);
-
-/// Interactions client, Gemini upstream.
-pub static INTERACTIONS_TO_GEMINI: Registered = registered!(
-    Interactions -> Gemini,
-    request: |ctx, body| interactions_to_gemini(ctx.model, body),
-    non_stream: response::gemini_to_interactions_non_stream,
-    go_stream: response::gemini_to_interactions_stream,
     token_count: None,
 );
 
@@ -467,14 +450,9 @@ fn part_file_data<'a>(part: &Res<'a>) -> Res<'a> {
 mod tests {
     use super::*;
 
-    // Expected values from Go 1.26 (toCamelCase, toSnakeCase).
+    // Expected values from Go 1.26 (toSnakeCase).
     #[test]
     fn key_case_conversion_matches_go() {
-        assert_eq!(to_camel(b"thinking_level"), b"thinkingLevel");
-        assert_eq!(to_camel(b"a__b_"), b"aB");
-        assert_eq!(to_camel(b"_x"), b"X");
-        assert_eq!(to_camel("a_\u{e9}t".as_bytes()), b"a\xef\xbf\xbd\xa9t");
-        assert_eq!(to_camel(b"x_\xff"), "x\u{fffd}".as_bytes());
         assert_eq!(to_snake(b"thinkingConfig"), b"thinking_config");
         assert_eq!(to_snake(b"ABc"), b"a_bc");
         assert_eq!(to_snake(b"a\xffB"), "a\u{fffd}_b".as_bytes());

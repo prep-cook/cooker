@@ -288,7 +288,7 @@ fn deferred_image_poll_distinguishes_unknown_model_and_disabled_images() {
     }
     let mut missing = deferred_service(&a, &b, None, "");
     let reply = poll_get(&missing, POLL, CLIENT_KEY);
-    assert_eq!(reply.status, 400);
+    assert_eq!(reply.status, 404);
     assert_eq!(
         reply.body,
         r#"{"error":{"message":"unknown provider for model grok-imagine-image","type":"invalid_request_error","param":null,"code":"model_not_found"}}"#

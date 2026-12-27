@@ -73,5 +73,8 @@ async fn par_http2_a_browser_session_serves_until_it_leaves() {
         r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
     )
     .await;
-    assert_eq!(got.status, 400, "{}", got.text);
+    assert_eq!(got.status, 404, "{}", got.text);
+    let error = got.json();
+    assert_eq!(error["error"]["code"], 404, "{error}");
+    assert_eq!(error["error"]["status"], "NOT_FOUND", "{error}");
 }

@@ -233,7 +233,7 @@ async fn redirect_host(
 struct WebSearchModels;
 
 impl crate::registry::Overlay for WebSearchModels {
-    /// `go_stream_interactions` was recorded with 6fecc6e's catalog, which listed
+    /// Some scenarios were recorded with 6fecc6e's catalog, which listed
     /// `gemini-3.1-pro-low` for Antigravity; Go v8.0.35 (f62d4d28) drops it. This is its
     /// definition from that catalog.
     fn lookup(&self, id: &str, provider: Option<&str>) -> Option<crate::registry::ModelInfo> {

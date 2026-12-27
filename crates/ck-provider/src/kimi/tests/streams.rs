@@ -85,7 +85,6 @@ async fn usage_reports_match_go_records() {
         "responses-stream-tier-merge",
         "chat-stream-usage-then-model",
         "chat-stream-read-error",
-        "chat-stream-read-error-interactions-client",
         "responses-stream-data-only-frames",
         "chat-payload-rules",
         "responses-payload-rules",

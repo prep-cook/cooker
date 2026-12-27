@@ -21,7 +21,6 @@ pub fn translate_request(from: Format, ctx: &RequestCtx<'_>, body: &[u8], compat
             body,
             Policy::Meta,
         )),
-        Format::Interactions => (crate::xlate::codex_interactions::PAIR.pair.request)(ctx, body),
         _ => Err(Error("Meta request translation is not registered".into())),
     })
 }

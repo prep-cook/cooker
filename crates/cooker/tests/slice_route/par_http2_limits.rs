@@ -215,7 +215,7 @@ fn par_http2_the_limit_is_inclusive_and_a_negative_one_is_off() {
     let body = br#"{"model":"gpt-5","input":"ok"}"#;
     let service = start(body.len() as i64);
     let reply = whole(service.port, "/v1/responses", "", body);
-    assert_eq!(reply.status, 400, "the model lookup answers: {}", reply.body);
+    assert_eq!(reply.status, 404, "the model lookup answers: {}", reply.body);
     let reply = whole(service.port, "/v1/responses", "", br#"{"model":"gpt-5","input":"ok!"}"#);
     assert_eq!(reply.status, 413, "{}", reply.body);
     let reply = chunked(service.port, "/v1/responses", br#"{"model":"gpt-5","input":"ok!"}"#);
@@ -223,7 +223,7 @@ fn par_http2_the_limit_is_inclusive_and_a_negative_one_is_off() {
     let service = start(-1);
     let long = format!(r#"{{"model":"gpt-5","input":"{}"}}"#, "a".repeat(4096));
     let reply = whole(service.port, "/v1/responses", "", long.as_bytes());
-    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert_eq!(reply.status, 404, "{}", reply.body);
 }
 
 /// Publishes `limit` through the management API.
@@ -251,7 +251,7 @@ fn par_http2_a_published_limit_applies_to_the_next_request() {
     let service = start(0);
     let body = br#"{"model":"gpt-5","input":"ok"}"#;
     let reply = whole(service.port, "/v1/responses", "", body);
-    assert_eq!(reply.status, 400, "no limit: the model lookup answers: {}", reply.body);
+    assert_eq!(reply.status, 404, "no limit: the model lookup answers: {}", reply.body);
     publish(&service, 29);
     let reply = whole(service.port, "/v1/responses", "", body);
     assert_eq!(reply.status, 413, "{}", reply.body);
@@ -281,7 +281,7 @@ fn par_http2_a_reload_during_a_request_keeps_its_limit() {
     assert!(refusal_fits("/v1/responses", &reply), "{} {}", reply.status, reply.body);
     // The same body is past the limit layer now.
     let reply = whole(service.port, "/v1/responses", "Content-Encoding: zstd\r\n", &compressed);
-    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert_eq!(reply.status, 404, "{}", reply.body);
 }
 
 /// Management routes and the body each answers over the limit.

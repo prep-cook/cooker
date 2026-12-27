@@ -38,10 +38,7 @@ pub use tool_schema::{
     claude_structured_output_instruction, generate_claude_tool_call_id, normalize_claude_tool_input_schema, sanitize,
     sanitize_claude_function_name, sanitize_claude_tool_id,
 };
-pub use user_turns::{
-    UserRun, UserTurnDrops, gemini_part_is_sendable, interactions_attachment_type, is_http_url,
-    is_interactions_instruction_step,
-};
+pub use user_turns::{UserRun, UserTurnDrops, gemini_part_is_sendable, is_http_url};
 
 /// strings.TrimSpace on bytes: Unicode whitespace from both ends; invalid UTF-8 is not
 /// whitespace.

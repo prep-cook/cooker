@@ -405,44 +405,6 @@
    ]
   },
   {
-   "name": "TestRewriteInteractionsFunctionNamesReusesNormalizedPayload:12",
-   "fn": "internal/translator/antigravity/interactions.rewriteInteractionsFunctionNames",
-   "args": [
-    {
-     "b": "eyJyZXF1ZXN0Ijp7ImNvbnRlbnRzIjpbeyJyb2xlIjoibW9kZWwiLCJwYXJ0cyI6W3siZnVuY3Rpb25DYWxsIjp7Im5hbWUiOiJsb29rdXAiLCJhcmdzIjp7fX19XX0seyJyb2xlIjoidXNlciIsInBhcnRzIjpbeyJmdW5jdGlvblJlc3BvbnNlIjp7Im5hbWUiOiJsb29rdXAiLCJyZXNwb25zZSI6eyJyZXN1bHQiOiJvayJ9fX1dfV0sInRvb2xDb25maWciOnsiZnVuY3Rpb25DYWxsaW5nQ29uZmlnIjp7ImFsbG93ZWRGdW5jdGlvbk5hbWVzIjpbImxvb2t1cCJdfX19fQ==",
-     "nil": false
-    },
-    {
-     "map": null
-    }
-   ],
-   "results": [
-    {
-     "b": "eyJyZXF1ZXN0Ijp7ImNvbnRlbnRzIjpbeyJyb2xlIjoibW9kZWwiLCJwYXJ0cyI6W3siZnVuY3Rpb25DYWxsIjp7Im5hbWUiOiJsb29rdXAiLCJhcmdzIjp7fX19XX0seyJyb2xlIjoidXNlciIsInBhcnRzIjpbeyJmdW5jdGlvblJlc3BvbnNlIjp7Im5hbWUiOiJsb29rdXAiLCJyZXNwb25zZSI6eyJyZXN1bHQiOiJvayJ9fX1dfV0sInRvb2xDb25maWciOnsiZnVuY3Rpb25DYWxsaW5nQ29uZmlnIjp7ImFsbG93ZWRGdW5jdGlvbk5hbWVzIjpbImxvb2t1cCJdfX19fQ==",
-     "nil": false
-    }
-   ]
-  },
-  {
-   "name": "TestRewriteInteractionsFunctionNamesNormalizesNonStringNames:22",
-   "fn": "internal/translator/antigravity/interactions.rewriteInteractionsFunctionNames",
-   "args": [
-    {
-     "b": "eyJyZXF1ZXN0Ijp7ImNvbnRlbnRzIjpbeyJyb2xlIjoibW9kZWwiLCJwYXJ0cyI6W3siZnVuY3Rpb25DYWxsIjp7Im5hbWUiOnRydWUsImFyZ3MiOnt9fX1dfV0sInRvb2xDb25maWciOnsiZnVuY3Rpb25DYWxsaW5nQ29uZmlnIjp7ImFsbG93ZWRGdW5jdGlvbk5hbWVzIjpbdHJ1ZV19fX19",
-     "nil": false
-    },
-    {
-     "map": null
-    }
-   ],
-   "results": [
-    {
-     "b": "eyJyZXF1ZXN0Ijp7ImNvbnRlbnRzIjpbeyJyb2xlIjoibW9kZWwiLCJwYXJ0cyI6W3siZnVuY3Rpb25DYWxsIjp7Im5hbWUiOiJ0cnVlIiwiYXJncyI6e319fV19XSwidG9vbENvbmZpZyI6eyJmdW5jdGlvbkNhbGxpbmdDb25maWciOnsiYWxsb3dlZEZ1bmN0aW9uTmFtZXMiOlsidHJ1ZSJdfX19fQ==",
-     "nil": false
-    }
-   ]
-  },
-  {
    "name": "TestNormalizeAntigravityOpenAIThinkingConfigReusesCanonicalConfig:8",
    "fn": "internal/translator/antigravity/openai/chat-completions.normalizeAntigravityOpenAIThinkingConfig",
    "args": [
@@ -644,49 +606,6 @@
    "results": [
     {
      "b": "eyJ0eXBlIjoib2JqZWN0IiwiYWRkaXRpb25hbFByb3BlcnRpZXMiOmZhbHNlfQ==",
-     "nil": false
-    }
-   ]
-  },
-  {
-   "name": "TestCleanedCodexToolParametersPreservesCanonicalSchema:12",
-   "fn": "internal/translator/codex/interactions.cleanedCodexToolParameters",
-   "args": [
-    {
-     "exists": true,
-     "jb": "eyJ0eXBlIjoib2JqZWN0IiwicHJvcGVydGllcyI6eyJ2YWx1ZSI6eyJ0eXBlIjoic3RyaW5nIn19LCJhZGRpdGlvbmFsUHJvcGVydGllcyI6ZmFsc2V9",
-     "json": "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}},\"additionalProperties\":false}",
-     "valid": true
-    }
-   ],
-   "results": [
-    {
-     "b": "eyJ0eXBlIjoib2JqZWN0IiwicHJvcGVydGllcyI6eyJ2YWx1ZSI6eyJ0eXBlIjoic3RyaW5nIn19LCJhZGRpdGlvbmFsUHJvcGVydGllcyI6ZmFsc2V9",
-     "nil": false
-    }
-   ]
-  },
-  {
-   "name": "TestSetInteractionsCodexRawIfDifferentReusesMatchingValue:23",
-   "fn": "internal/translator/codex/interactions.setInteractionsCodexRawIfDifferent",
-   "args": [
-    {
-     "b": "eyJ0b29sX2Nob2ljZSI6ImF1dG8iLCJpbnB1dCI6W119",
-     "nil": false
-    },
-    {
-     "s": "tool_choice"
-    },
-    {
-     "exists": true,
-     "jb": "ImF1dG8i",
-     "json": "\"auto\"",
-     "valid": true
-    }
-   ],
-   "results": [
-    {
-     "b": "eyJ0b29sX2Nob2ljZSI6ImF1dG8iLCJpbnB1dCI6W119",
      "nil": false
     }
    ]

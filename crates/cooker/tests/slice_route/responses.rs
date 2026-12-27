@@ -72,6 +72,13 @@ fn responses_history_is_published_and_deleted_under_its_owner() {
         resource_with_header(&service, "GET", id, "X-Api-Key", CLIENT_KEY).status,
         200
     );
+    for (query, parameter) in [("stream=true", "stream"), ("starting_after=3", "starting_after")] {
+        let refused = resource(&service, "GET", &format!("{id}?{query}"), CLIENT_KEY);
+        assert_eq!(refused.status, 400, "{query}: {}", refused.body);
+        assert_eq!(refused.json()["error"]["param"], parameter, "{query}");
+    }
+    let buffered = format!("{id}?stream=false");
+    assert_eq!(resource(&service, "GET", &buffered, CLIENT_KEY).status, 200);
     assert_eq!(
         resource(&service, "POST", &format!("{id}/cancel"), CLIENT_KEY).status,
         400

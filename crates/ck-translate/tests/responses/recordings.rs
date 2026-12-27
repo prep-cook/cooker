@@ -1,6 +1,6 @@
 use super::*;
 
-const RECORDING: &str = include_str!("../fixtures/pairs/interactions-openai-response.json");
+const RECORDING: &str = include_str!("../fixtures/recorded_responses_answers.json");
 
 #[test]
 fn recorded_buffered_responses_preserve_items_usage_and_terminal_status() {
@@ -105,6 +105,7 @@ fn annotated(mut body: Value) -> Value {
 #[test]
 fn recorded_streams_without_native_terminal_snapshots_never_succeed() {
     let corpus: Value = serde_json::from_str(RECORDING).unwrap();
+    let mut exercised = 0;
     for fixture in corpus["fixtures"]
         .as_array()
         .unwrap()
@@ -117,9 +118,7 @@ fn recorded_streams_without_native_terminal_snapshots_never_succeed() {
             serde_json::from_str::<Value>(raw)
                 .is_ok_and(|event| event["type"] == "response.completed" || event["type"] == "response.incomplete")
         });
-        if has_terminal {
-            continue;
-        }
+        assert!(!has_terminal, "{} contains a terminal snapshot", fixture["name"]);
         let mut wire = String::new();
         for line in lines.iter().filter_map(Value::as_str) {
             if !line.is_empty() && !line.starts_with("data:") && !line.starts_with("event:") && !line.starts_with(':') {
@@ -129,7 +128,9 @@ fn recorded_streams_without_native_terminal_snapshots_never_succeed() {
             wire.push_str("\n\n");
         }
         assert_rejected(wire.as_bytes(), BodyMode::Streaming, fixture["name"].as_str().unwrap());
+        exercised += 1;
     }
+    assert!(exercised > 0, "no recorded streams were checked");
 }
 
 fn assert_rejected(input: &[u8], mode: BodyMode, name: &str) {

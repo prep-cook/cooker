@@ -16,27 +16,32 @@ use crate::codex_request::{self as request, Settings};
 const MAIN_MODEL: &str = "gpt-5.4-mini";
 /// `codexDefaultImageToolModel`.
 const DEFAULT_TOOL_MODEL: &str = "gpt-image-2";
-/// Models the backend serves on its own Images endpoints (`codexIsDirectOpenAIImageModel`).
-const DIRECT_MODELS: [&str; 8] = [
-    "gpt-image-1.5",
-    "gpt-image-2",
-    "gpt-image-2.5-flare",
-    "gpt-image-2.5-sunburst",
-    "gpt-image-2.5",
-    "gpt-image-2.6-flare",
-    "gpt-image-2.6-sunburst",
-    "gpt-image-2.6",
+/// The image models the backend serves on its own Images endpoints
+/// (`codexIsDirectOpenAIImageModel`), each with its display name, in the order catalogs and
+/// messages name them.
+pub const MODELS: [(&str, &str); 8] = [
+    ("gpt-image-1.5", "GPT Image 1.5"),
+    ("gpt-image-2", "GPT Image 2"),
+    ("gpt-image-2.5-flare", "GPT Image 2.5 Flare"),
+    ("gpt-image-2.5-sunburst", "GPT Image 2.5 Sunburst"),
+    ("gpt-image-2.5", "GPT Image 2.5"),
+    ("gpt-image-2.6-flare", "GPT Image 2.6 Flare"),
+    ("gpt-image-2.6-sunburst", "GPT Image 2.6 Sunburst"),
+    ("gpt-image-2.6", "GPT Image 2.6"),
 ];
+
+/// Whether `model`, a base model in lower case, is one of [`MODELS`].
+pub fn is_model(model: &str) -> bool {
+    MODELS.iter().any(|(id, _)| *id == model)
+}
+
 /// The Images API's source format name in payload rules and thinking.
 pub(crate) const SOURCE: &str = "openai-image";
 
 /// The first of `models` that names a gpt-image-* model the backend serves directly, as its
 /// base model.
 pub(crate) fn direct_route<'a>(models: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    models
-        .into_iter()
-        .map(image_base_model)
-        .find(|m| DIRECT_MODELS.contains(&m.as_str()))
+    models.into_iter().map(image_base_model).find(|m| is_model(m))
 }
 
 /// `directOpenAIImageModel`: the upstream model of a direct route `route`, the gpt-image-* model
@@ -58,11 +63,7 @@ pub(crate) fn resolve_direct(route: String, model: &str, settings: &Settings) ->
         return model;
     }
     let base = image_base_model(&model);
-    if DIRECT_MODELS.contains(&base.as_str()) {
-        base
-    } else {
-        model
-    }
+    if is_model(&base) { base } else { model }
 }
 
 /// `codexOpenAIImageBaseModel`: no thinking suffix, no `provider/` prefix, lower case.

@@ -175,11 +175,6 @@ func TestRSFixKimi(t *testing.T) {
 			responses: []rsfixResponse{sseResp("data: {\"id\":\"g1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"k2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"he\"}}]}\n\ndata: {\"id\":\"g1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"k2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"y\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":2,\"total_tokens\":4}}\n\n")},
 		},
 		{
-			name: "chat-stream-interactions-client", source: sdktranslator.FormatInteractions, model: "kimi-k2", stream: true, meta: kimiMeta,
-			body:      `{"model":"kimi-k2","input":"hi"}`,
-			responses: []rsfixResponse{sseResp("data: {\"id\":\"i1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"k2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"yo\"},\"finish_reason\":\"stop\"}]}\n\n")},
-		},
-		{
 			name: "chat-nonstream-gemini-client", source: sdktranslator.FormatGemini, model: "kimi-k2", meta: kimiMeta,
 			body:      `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`,
 			responses: []rsfixResponse{jsonResp(200, `{"id":"g2","object":"chat.completion","created":2,"model":"k2","choices":[{"index":0,"message":{"role":"assistant","content":"hey"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}`)},
@@ -272,12 +267,6 @@ func TestRSFixKimi(t *testing.T) {
 			body: `{"model":"kimi-k2","stream":true,"messages":[{"role":"user","content":"hi"}]}`,
 			responses: []rsfixResponse{{Status: 200, Headers: [][2]string{{"Content-Type", "text/event-stream"}}, Missing: 40,
 				Body: `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"k2-r","choices":[{"index":0,"delta":{"role":"assistant","content":"he"}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}` + "\n\n"}},
-		},
-		{
-			name: "chat-stream-read-error-interactions-client", source: sdktranslator.FormatInteractions, model: "kimi-k2", stream: true, meta: kimiMeta,
-			body: `{"model":"kimi-k2","input":"hi"}`,
-			responses: []rsfixResponse{{Status: 200, Headers: [][2]string{{"Content-Type", "text/event-stream"}}, Missing: 40,
-				Body: `data: {"id":"i1","object":"chat.completion.chunk","created":1,"model":"k2","choices":[{"index":0,"delta":{"role":"assistant","content":"yo"},"finish_reason":"stop"}]}` + "\n\n"}},
 		},
 		{
 			name: "responses-compact-rejected", source: sdktranslator.FormatOpenAIResponse, model: "kimi-k3", alt: "responses/compact", meta: kimiMeta,

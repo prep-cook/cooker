@@ -6,18 +6,14 @@ use ck_provider::json;
 use super::*;
 use crate::net::access;
 
-/// The `Retry-After` of a refusal, for the error event of a socket, which has no HTTP headers.
-#[derive(Clone, Default)]
-pub(super) struct RetryAfter(pub(super) HeaderMap);
-
 /// The refusal of a request whose key has no free place.
 pub(super) fn full(protocol: Protocol, full: Full) -> Response {
     let (message, seconds) = access::full(full);
     let mut response = refusal(protocol, 429, message);
     if let Some(seconds) = seconds {
-        let retry = HeaderMap::from_iter([(header::RETRY_AFTER, HeaderValue::from(seconds))]);
-        response.headers_mut().extend(retry.clone());
-        response.extensions_mut().insert(RetryAfter(retry));
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
     }
     response
 }

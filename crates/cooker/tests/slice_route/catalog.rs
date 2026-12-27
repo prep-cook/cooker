@@ -108,7 +108,7 @@ fn explicit_zero_and_empty_are_not_filled_and_model_overrides_win() {
 #[test]
 fn dialects_keep_negotiation_and_gemini_get_shares_the_existing_post_path() {
     let service = start("metadata: {chain: []}", "");
-    let decode = |path, request_headers: &[(&str, &str)]| -> serde_json::Value {
+    let decode = |path: &str, request_headers: &[(&str, &str)]| -> serde_json::Value {
         let reply = get(&service, path, request_headers);
         assert_eq!(reply.status, 200, "{}", reply.body);
         serde_json::from_str(&reply.body).unwrap()
@@ -123,6 +123,8 @@ fn dialects_keep_negotiation_and_gemini_get_shares_the_existing_post_path() {
     );
     assert_eq!(grok["data"][0]["api_backend"], "responses");
     assert_eq!(grok["data"][0]["model"], MODEL);
+    let one = decode(&format!("/v1/models/{MODEL}"), &[("User-Agent", "Grok-Shell")]);
+    assert_eq!(one, grok["data"][0]);
     let gemini = decode("/v1beta/models", &[]);
     assert_eq!(
         gemini["models"][0]["supportedGenerationMethods"],
@@ -130,7 +132,84 @@ fn dialects_keep_negotiation_and_gemini_get_shares_the_existing_post_path() {
     );
     let detail = decode(&format!("/v1beta/models/{MODEL}"), &[]);
     assert_eq!(detail["name"], format!("models/{MODEL}"));
-    assert_eq!(get(&service, "/v1beta/models/absent", &[]).status, 404);
+    assert_eq!(detail, gemini["models"][0]);
+    let missing = get(&service, "/v1beta/models/absent", &[]);
+    assert_eq!(missing.status, 404);
+    let missing: serde_json::Value = serde_json::from_str(&missing.body).unwrap();
+    assert_eq!(
+        missing,
+        json!({"error": {"code": 404, "message": "Not Found", "status": "NOT_FOUND"}})
+    );
+}
+
+#[test]
+fn catalogs_show_the_router_when_it_shadows_a_registered_model() {
+    let service = start(
+        &format!("metadata: {{chain: []}}\nmodel-routers: [{{name: smart, judge: {MODEL}, models: [{MODEL}]}}]"),
+        "        - {name: direct-upstream, alias: smart, display-name: Direct}",
+    );
+    for (base, entries, id_key, id, label, client) in [
+        ("/v1/models", "data", "id", "smart", "owned_by", &[][..]),
+        (
+            "/v1/models",
+            "data",
+            "id",
+            "claude-fable-5-dd-trams",
+            "owned_by",
+            &[("Anthropic-Version", "2023-06-01")][..],
+        ),
+        (
+            "/v1beta/models",
+            "models",
+            "name",
+            "models/smart",
+            "displayName",
+            &[][..],
+        ),
+    ] {
+        let get_json = |path: &str| {
+            let reply = get(&service, path, client);
+            assert_eq!(reply.status, 200, "{path}: {}", reply.body);
+            serde_json::from_str::<serde_json::Value>(&reply.body).unwrap()
+        };
+        let list = get_json(base);
+        let detail = get_json(&format!("{base}/{}", id.strip_prefix("models/").unwrap_or(id)));
+        let mut matching = list[entries].as_array().unwrap().iter().filter(|row| row[id_key] == id);
+        assert_eq!(matching.next(), Some(&detail), "{list}");
+        assert!(matching.next().is_none(), "{list}");
+        assert_eq!(detail[label], if label == "displayName" { "smart" } else { "cooker" });
+    }
+}
+
+#[test]
+fn an_anthropic_client_reads_the_configured_limits_and_its_own_not_found_error() {
+    let service = start(
+        &format!(
+            "metadata:\n  models:\n    - match: {MODEL}\n      overrides: {{context_window: 500000, max_output_tokens: 73}}"
+        ),
+        "",
+    );
+    let client = [("Anthropic-Version", "2023-06-01")];
+    let read = |path: &str| {
+        let reply = get(&service, path, &client);
+        let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+        (reply.status, body)
+    };
+    let (_, list) = read("/v1/models");
+    assert_eq!(list["data"][0]["max_input_tokens"], 500_000);
+    assert_eq!(list["data"][0]["max_tokens"], 73);
+    let (status, mut one) = read(&format!("/v1/models/{MODEL}"));
+    assert_eq!(status, 200, "{one}");
+    // `created_at` is when the model registry was built, which startup can do twice.
+    one["created_at"] = list["data"][0]["created_at"].clone();
+    assert_eq!(one, list["data"][0]);
+    let (status, missing) = read("/v1/models/nope");
+    assert_eq!((status, missing["type"].as_str()), (404, Some("error")), "{missing}");
+    assert_eq!(
+        missing["error"],
+        json!({"type": "not_found_error", "message": "Model not found"})
+    );
+    assert!(missing["request_id"].is_string(), "{missing}");
 }
 
 #[test]

@@ -4,14 +4,13 @@
 `6fecc6e`, built with Go 1.26 (the toolchain upstream releases use; Go 1.27 changes how
 encoding/json writes invalid UTF-8). A file with a `reference` field was generated from
 that commit instead: the pairs translating to and from Claude
-(`openai-claude`, `openai-response-claude`, `gemini-claude`, `interactions-claude`,
+(`openai-claude`, `openai-response-claude`, `gemini-claude`,
 `claude-openai`, `claude-codex`, `claude-gemini`, `claude-interactions`) follow v8.0.35
 (`ae3ee3be`) and say so, as do `openai-gemini`, re-recorded for the v8.0.35 schema cleaner,
 `openai-response-gemini`, `openai-response-antigravity` and
 `openai-response-interactions`, re-recorded for the v8.0.35 Gemini Responses translator,
-and `interactions-gemini`, `gemini-interactions`, `interactions-interactions`,
-`openai-interactions`, `openai-codex`, `openai-response-openai` and
-`interactions-antigravity`, re-recorded for the v8.0.35 refusal of emptied user turns.
+and `gemini-interactions`, `interactions-interactions`,
+`openai-interactions`, `openai-codex` and `openai-response-openai`, re-recorded for the v8.0.35 refusal of emptied user turns.
 `claude-antigravity` and `openai-antigravity` are `6fecc6e` files with fixtures recorded at
 `ae3ee3be` appended: the request fixtures of v8.0.35's new f51624aa tests, plus three
 `TestConvertAntigravityResponseToClaude_StripsExecutorInjectedUnderscore` fixtures (Go
@@ -118,7 +117,10 @@ rm -rf "$tmp"
 ```
 
 The pair list (`client:upstream`, Go format names) is every registered pair; the generator
-panics on a pair Go does not register.
+panics on a pair Go does not register. The codec tests also read `recorded_anthropic_answers.json`,
+`recorded_gemini_answers.json` and `recorded_responses_answers.json` in `../fixtures/`.
+The Anthropic and Responses fixtures keep upstream response inputs only, including streams.
+No script rewrites these files.
 
 ## Harvested inputs
 

@@ -64,8 +64,6 @@ mod antigravity_claude_response;
 mod antigravity_gemini;
 mod antigravity_gemini_contents;
 pub(crate) use antigravity_gemini::translate_count as translate_antigravity_count;
-mod antigravity_interactions;
-mod antigravity_interactions_response;
 mod antigravity_responses;
 mod antigravity_support;
 pub(crate) mod apply_patch;
@@ -73,7 +71,6 @@ pub mod apply_patch_responses;
 mod claude_chat_request;
 mod claude_chat_response;
 mod claude_gemini;
-mod claude_interactions;
 pub(crate) mod claude_responses;
 mod claude_responses_response;
 mod claude_tool_args;
@@ -83,7 +80,6 @@ mod codex_chat_response;
 mod codex_claude;
 mod codex_claude_response;
 mod codex_gemini;
-mod codex_interactions;
 mod codex_responses;
 mod common;
 
@@ -308,23 +304,17 @@ fn registered(client: Format, upstream: Format) -> Option<&'static Registered> {
         (Format::OpenAIResponse, Format::Gemini) => Some(&gemini_responses_response::PAIR),
         (Format::Claude, Format::Codex) => Some(&codex_claude::PAIR),
         (Format::Gemini, Format::Codex) => Some(&codex_gemini::PAIR),
-        (Format::Interactions, Format::Codex) => Some(&codex_interactions::PAIR),
         (Format::OpenAIResponse, Format::OpenAI) => Some(&openai_responses_response::PAIR),
         (Format::Gemini, Format::OpenAI) => Some(&openai_gemini::PAIR),
         (Format::Interactions, Format::Interactions) => Some(&gemini_interactions::PASSTHROUGH),
-        (Format::Interactions, Format::Gemini) => Some(&gemini_interactions::INTERACTIONS_TO_GEMINI),
         (Format::Gemini, Format::Interactions) => Some(&gemini_interactions::GEMINI_TO_INTERACTIONS),
         (Format::OpenAI, Format::Interactions) => Some(&openai_interactions::OPENAI_TO_INTERACTIONS),
-        (Format::Interactions, Format::OpenAI) => Some(&openai_interactions::INTERACTIONS_TO_OPENAI),
         (Format::OpenAIResponse, Format::Interactions) => Some(&responses_interactions::RESPONSES_TO_INTERACTIONS),
-        (Format::Interactions, Format::OpenAIResponse) => Some(&responses_interactions::INTERACTIONS_TO_RESPONSES),
-        (Format::Interactions, Format::Claude) => Some(&claude_interactions::PAIR),
         (Format::Claude, Format::Interactions) => Some(&interactions_claude::PAIR),
         (Format::Gemini, Format::Claude) => Some(&claude_gemini::PAIR),
         (Format::Gemini, Format::Antigravity) => Some(&antigravity_gemini::PAIR),
         (Format::OpenAI, Format::Antigravity) => Some(&antigravity_chat::PAIR),
         (Format::OpenAIResponse, Format::Antigravity) => Some(&antigravity_responses::PAIR),
-        (Format::Interactions, Format::Antigravity) => Some(&antigravity_interactions::PAIR),
         (Format::Claude, Format::Antigravity) => Some(&antigravity_claude::PAIR),
         _ => None,
     }

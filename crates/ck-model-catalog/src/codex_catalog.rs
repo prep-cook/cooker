@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use ck_provider::registry::ThinkingSupport;
 use ck_provider::registry::codex_client_models::snapshot;
+use ck_provider::{codex_images, xai_media};
 
 use ck_provider::gostr::GoStr;
 use ck_provider::json::GoValue;
@@ -392,20 +393,12 @@ fn thinking_support(model: &Map) -> Option<ThinkingSupport> {
 /// `isCodexClientImageOrVideoModel` IDs (image, video and speech models), always hidden.
 fn image_or_video(id: &str) -> bool {
     let target = base_of(id).unwrap_or(id.trim());
+    if codex_images::is_model(target) || xai_media::IMAGE_MODELS.contains(&target) {
+        return true;
+    }
     matches!(
         target,
-        "grok-imagine-image-quality"
-            | "gpt-image-1.5"
-            | "gpt-image-2"
-            | "gpt-image-2.5-flare"
-            | "gpt-image-2.5-sunburst"
-            | "gpt-image-2.5"
-            | "gpt-image-2.6-flare"
-            | "gpt-image-2.6-sunburst"
-            | "gpt-image-2.6"
-            | "grok-imagine-image"
-            | "grok-imagine-image-2.0"
-            | "grok-imagine-video"
+        "grok-imagine-video"
             | "grok-imagine-video-1.5"
             | "grok-imagine-video-1.5-lite"
             | "grok-imagine-video-1.5-preview"

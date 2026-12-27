@@ -18,8 +18,8 @@ const RESPONSE_FILES: &[(&str, &str)] = &[
         include_str!("../fixtures/pairs/openai-response-gemini.json"),
     ),
     (
-        "interactions-gemini.json",
-        include_str!("../fixtures/pairs/interactions-gemini.json"),
+        "recorded_gemini_answers.json",
+        include_str!("../fixtures/recorded_gemini_answers.json"),
     ),
     (
         "gemini-gemini.json",

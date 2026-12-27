@@ -5,14 +5,13 @@
 
 use std::collections::BTreeMap;
 
-use axum::response::Response;
 use ck_config::Config;
 use ck_model_catalog::codex_catalog::{self, ModelFacts};
 use ck_provider::json::GoValue;
 use ck_provider::registry::ModelInfo;
 
 use super::models::Catalog;
-use crate::{Runtime, http::respond};
+use crate::Runtime;
 use ck_provider::registry::dynamic::{self, Registry, Spec};
 
 /// Providers whose Go executor implements `SupportsApplyPatch` (AI Studio and Gemini CLI
@@ -37,8 +36,8 @@ fn flag(cfg: &Config, path: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
-/// The catalog response, written like Go's `WriteModelListResponse`.
-pub(super) fn response(rt: &Runtime, catalog: &Catalog, client_version: &str) -> Response {
+/// The catalog as sent, or with `detail` the entry with that slug; `None` when there is none.
+pub(super) fn body(rt: &Runtime, catalog: &Catalog, client_version: &str, detail: Option<&str>) -> Option<String> {
     let cfg = &catalog.config;
     let registry = &catalog.registry;
     let models: Vec<_> = catalog.available(rt).collect();
@@ -105,10 +104,20 @@ pub(super) fn response(rt: &Runtime, catalog: &Catalog, client_version: &str) ->
         client_version,
     );
     codex_catalog::project_metadata(&mut body, cfg, &models, client_version);
-    respond::gin_json(
-        200,
-        String::from_utf8_lossy(&codex_catalog::marshal_compact(&body)).into_owned(),
-    )
+    let shown = match detail {
+        None => body,
+        Some(slug) => with_slug(body, slug)?,
+    };
+    Some(String::from_utf8_lossy(&codex_catalog::marshal_compact(&shown)).into_owned())
+}
+
+/// The entry of `{"models": [...]}` whose slug is `slug`.
+fn with_slug(catalog: GoValue, slug: &str) -> Option<GoValue> {
+    let models = catalog.into_object().ok()?.remove("models")?.into_array().ok()?;
+    models.into_iter().find(|model| {
+        matches!(model, GoValue::Object(entry)
+            if matches!(entry.get("slug"), Some(GoValue::String(found)) if found == slug))
+    })
 }
 
 /// `convertModelToMap(model, "openai")`.

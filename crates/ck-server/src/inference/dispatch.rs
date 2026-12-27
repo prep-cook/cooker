@@ -12,6 +12,7 @@ use std::time::Duration;
 use ck_config::gostr::GoStr;
 use ck_provider::classify;
 use ck_provider::exec::ExecError;
+use ck_provider::{codex_images, xai_media};
 
 use crate::http::gojson;
 
@@ -58,8 +59,10 @@ impl Failure {
     pub fn status(&self) -> u16 {
         match self {
             Failure::Exec(e) => classify::response_status(e),
-            Failure::UnknownModel(_) | Failure::SpeechOnly(_) => 400,
-            Failure::ImageOnly(_) | Failure::Unavailable { .. } => 503,
+            // A request that names no model is malformed rather than a miss.
+            Failure::UnknownModel(model) if !gojson::trim(model).is_empty() => 404,
+            Failure::UnknownModel(_) | Failure::ImageOnly(_) | Failure::SpeechOnly(_) => 400,
+            Failure::Unavailable { .. } => 503,
             Failure::Cooldown { .. } => 429,
         }
     }
@@ -70,9 +73,8 @@ impl Failure {
             Failure::Exec(e) => classify::error_text(e),
             Failure::UnknownModel(model) => {
                 let message = gojson::sjson_string(&format!("unknown provider for model {model}"));
-                format!(
-                    r#"{{"error":{{"message":{message},"type":"invalid_request_error","code":"model_not_found","param":null}}}}"#
-                )
+                // No `type`: each client's envelope names it after the status.
+                format!(r#"{{"error":{{"message":{message},"code":"model_not_found","param":null}}}}"#)
             }
             Failure::ImageOnly(model) => format!(
                 "model {} is only supported on /v1/images/generations and /v1/images/edits",
@@ -236,7 +238,8 @@ fn route_base_name(model: &str) -> &str {
 /// routes.
 pub(crate) fn check_route_only(base: &str, kind: Option<MediaKind>) -> Result<(), Failure> {
     let name = route_base_name(base).go_lower();
-    if IMAGE_ONLY.contains(&name.as_str()) && kind != Some(MediaKind::Images) {
+    let image = codex_images::is_model(&name) || xai_media::IMAGE_MODELS.contains(&name.as_str());
+    if image && kind != Some(MediaKind::Images) {
         return Err(Failure::ImageOnly(base.to_owned()));
     }
     if SPEECH_ONLY.contains(&name.as_str()) && kind != Some(MediaKind::Speech) {
@@ -247,20 +250,6 @@ pub(crate) fn check_route_only(base: &str, kind: Option<MediaKind>) -> Result<()
 
 /// Go `isXAISpeechOnlyModel`.
 const SPEECH_ONLY: [&str; 2] = ["grok-tts", "grok-voice-tts-1.0"];
-
-const IMAGE_ONLY: [&str; 11] = [
-    "gpt-image-1.5",
-    "gpt-image-2",
-    "gpt-image-2.5-flare",
-    "gpt-image-2.5-sunburst",
-    "gpt-image-2.5",
-    "gpt-image-2.6-flare",
-    "gpt-image-2.6-sunburst",
-    "gpt-image-2.6",
-    "grok-imagine-image",
-    "grok-imagine-image-quality",
-    "grok-imagine-image-2.0",
-];
 
 /// `thinking.ParseSuffix(model).ModelName` without trimming.
 pub(crate) fn canonical_model_raw(model: &str) -> &str {
@@ -342,7 +331,7 @@ mod tests {
     fn failure_texts_preserve_error_details() {
         assert_eq!(
             Failure::UnknownModel("claude-sonnet-4-6".into()).text(),
-            r#"{"error":{"message":"unknown provider for model claude-sonnet-4-6","type":"invalid_request_error","code":"model_not_found","param":null}}"#
+            r#"{"error":{"message":"unknown provider for model claude-sonnet-4-6","code":"model_not_found","param":null}}"#
         );
         let cooldown = Failure::Cooldown {
             model: "m".into(),
@@ -355,10 +344,10 @@ mod tests {
             r#"{"error":{"code":"model_cooldown","last_upstream_error":"rate_limit_error: slow down","message":"All credentials for model m are cooling down via provider claude (last error: rate_limit_error: slow down)","model":"m","provider":"claude","reset_seconds":60,"reset_time":"59s"}}"#
         );
         assert_eq!(cooldown.retry_after(), Some(60));
-        assert_eq!(
-            (cooldown.status(), Failure::UnknownModel(String::new()).status()),
-            (429, 400)
-        );
+        assert_eq!(cooldown.status(), 429);
+        for (model, status) in [("nope", 404), ("", 400), (" ", 400)] {
+            assert_eq!(Failure::UnknownModel(model.into()).status(), status, "{model:?}");
+        }
         let none = Failure::Unavailable {
             code: "auth_not_found",
             providers: vec!["claude".into()],
@@ -404,11 +393,13 @@ mod tests {
     }
 
     #[test]
-    fn image_26_models_route_as_images_only() {
-        for model in ["gpt-image-2.6", "gpt-image-2.6-flare", "codex/gpt-image-2.6-sunburst"] {
-            assert!(crate::inference::images::is_codex_tool_model(model), "{model}");
-            assert!(check_route_only(model, None).is_err(), "{model}");
-            assert!(check_route_only(model, Some(MediaKind::Images)).is_ok(), "{model}");
+    fn built_in_image_models_route_as_images_only() {
+        let codex = codex_images::MODELS.iter().map(|(id, _)| *id);
+        for id in codex.chain(xai_media::IMAGE_MODELS) {
+            for model in [id.to_owned(), format!("team/{id}")] {
+                assert!(check_route_only(&model, None).is_err(), "{model}");
+                assert!(check_route_only(&model, Some(MediaKind::Images)).is_ok(), "{model}");
+            }
         }
     }
 }

@@ -165,11 +165,11 @@ async fn par_http2_an_alias_hides_the_upstream_name() {
     assert_eq!(ids, ["friendly", "team/friendly"]);
     let body = format!(r#"{{"model":"{MODEL}","max_tokens":5,"messages":[{{"role":"user","content":"x"}}]}}"#);
     let got = post(&service, "/v1/messages", &body).await;
-    assert_eq!(got.status, 400, "{}", got.text);
+    assert_eq!(got.status, 404, "{}", got.text);
     assert!(up.sent().is_empty());
 }
 
-/// An unknown name, and a name only a disabled credential serves, are a 400 before any
+/// An unknown name, and a name only a disabled credential serves, are a 404 before any
 /// upstream request.
 #[tokio::test(flavor = "multi_thread")]
 async fn par_http2_an_unserved_model_is_a_claude_error() {
@@ -183,8 +183,8 @@ async fn par_http2_an_unserved_model_is_a_claude_error() {
     for model in ["claude-opus-99", "only-on-the-disabled-key"] {
         let body = format!(r#"{{"model":"{model}","max_tokens":5,"messages":[]}}"#);
         let got = post(&service, "/v1/messages", &body).await;
-        assert_eq!(got.status, 400, "{}", got.text);
-        let error = claude_error(&got, "invalid_request_error");
+        assert_eq!(got.status, 404, "{}", got.text);
+        let error = claude_error(&got, "not_found_error");
         assert_eq!(
             error["error"]["message"],
             format!("unknown provider for model {model}"),
@@ -193,6 +193,18 @@ async fn par_http2_an_unserved_model_is_a_claude_error() {
         );
     }
     assert!(up.sent().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn par_http2_a_blank_chat_model_is_a_malformed_request() {
+    let service = serve("", 1000);
+    let got = post(
+        &service,
+        "/v1/chat/completions",
+        r#"{"model":" ","messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .await;
+    assert_eq!(got.status, 400, "{}", got.text);
 }
 
 /// Usage records name the route as gin spells its template.

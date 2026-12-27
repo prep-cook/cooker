@@ -62,43 +62,6 @@ impl UserRun {
     }
 }
 
-/// `IsInteractionsInstructionStep`: a developer or system step (or one inside such a
-/// wrapper, `inherited`) is sent as user content but is not the user's own turn.
-pub fn is_interactions_instruction_step(step: &Res<'_>, inherited: bool) -> bool {
-    let mut name = go_lower(trim_space(&step.get("role").bytes()));
-    if name.is_empty() {
-        name = go_lower(trim_space(&step.get("type").bytes()));
-    }
-    match name.as_slice() {
-        b"developer" | b"system" => true,
-        b"user" | b"assistant" | b"model" | b"model_output" | b"thought" => false,
-        _ => inherited,
-    }
-}
-
-/// `InteractionsAttachmentType`: the type reported when an Interactions attachment
-/// cannot be sent, or empty for text and parts that name nothing.
-pub fn interactions_attachment_type(part: &Res<'_>) -> String {
-    if !part.is_object() {
-        return String::new();
-    }
-    let kind = go_lower(trim_space(&part.get("type").bytes()));
-    if !kind.is_empty() {
-        return if kind == b"text" {
-            String::new()
-        } else {
-            String::from_utf8_lossy(&kind).into_owned()
-        };
-    }
-    if part.get("inlineData").exists() || part.get("inline_data").exists() {
-        return "inlineData".into();
-    }
-    if part.get("fileData").exists() || part.get("file_data").exists() {
-        return "fileData".into();
-    }
-    String::new()
-}
-
 /// GeminiPartIsSendable: blank text is forwarded but gives the model nothing to read.
 pub fn gemini_part_is_sendable(part: &[u8]) -> bool {
     let part = gj::parse(part);
