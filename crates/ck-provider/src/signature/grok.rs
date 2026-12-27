@@ -84,11 +84,6 @@ pub fn inspect_grok_encrypted_content(raw: impl AsRef<[u8]>) -> Result<GrokConte
     })
 }
 
-/// `IsValidGrokEncryptedContent`.
-pub fn is_valid_grok_encrypted_content(raw: impl AsRef<[u8]>) -> bool {
-    inspect_grok_encrypted_content(raw).is_ok()
-}
-
 /// Shannon entropy normalised by the most a buffer of this length can carry.
 pub(crate) fn byte_entropy_ratio(buf: &[u8]) -> f64 {
     if buf.is_empty() {

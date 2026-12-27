@@ -523,7 +523,8 @@ fn thought_signature(
         doc.write(signature, e)?;
     } else if first_call && !foreign::gemini_source(doc)? {
         comma(first, e)?;
-        e.bytes(b"\"thoughtSignature\":\"skip_thought_signature_validator\"")?;
+        e.bytes(b"\"thoughtSignature\":")?;
+        e.string(crate::signature::GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR)?;
     }
     Ok(())
 }

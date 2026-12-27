@@ -18,15 +18,6 @@ pub enum KimiSignatureMode {
     Streaming,
 }
 
-impl KimiSignatureMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::NonStreaming => "non_streaming",
-            Self::Streaming => "streaming",
-        }
-    }
-}
-
 /// `KimiThinkingSignatureInfo`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KimiSignatureInfo {

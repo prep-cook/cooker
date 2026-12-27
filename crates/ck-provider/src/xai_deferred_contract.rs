@@ -88,7 +88,7 @@ impl XaiExecutor {
                 binding.credential == credential.id && binding.model == model.trim()
             })
             .ok_or_else(|| unknown_job(JobKind::Chat, &id))?;
-        let path = format!("/{}/{}", crate::DEFERRED_CHAT_POLL, path_escape(&id));
+        let path = format!("/{}/{}", crate::executors::DEFERRED_CHAT_POLL, path_escape(&id));
         Ok((path, (id, admission)))
     }
 

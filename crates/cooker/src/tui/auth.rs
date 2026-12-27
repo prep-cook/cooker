@@ -307,7 +307,7 @@ impl AuthTab {
         doc.text(t("auth_help2"), s::help());
         doc.text("─".repeat(self.width), Style::new());
         if let Some(err) = &self.err {
-            doc.text(format!("⚠ Error: {err}"), s::error());
+            doc.text(format!("{}{err}", t("error_prefix")), s::error());
         } else {
             self.render_files(&mut doc);
         }
@@ -434,6 +434,9 @@ mod tests {
     /// next action or `r`.
     #[test]
     fn an_action_result_outlives_the_list_reload() {
+        let _locale = super::super::i18n::LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut tab = AuthTab::new(Arc::new(Client::new("http://127.0.0.1:1", "")));
         tab.set_size(80, 100);
         let shown = |tab: &AuthTab| tab.vp.text().join("\n").contains("✓ Deleted a.json");

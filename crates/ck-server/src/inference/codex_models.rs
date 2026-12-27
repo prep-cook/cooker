@@ -101,7 +101,7 @@ pub(super) fn body(rt: &Runtime, catalog: &Catalog, client_version: &str, detail
         &facts,
         capability,
         tool_search,
-        flag(cfg, &["client", "codex", "optimize-multi-agent-v2"]),
+        ck_provider::wire_codex_client::Settings::from_config(cfg).optimize_multi_agent_v2,
         client_version,
         &codex_catalog::metadata(cfg, &models),
     );

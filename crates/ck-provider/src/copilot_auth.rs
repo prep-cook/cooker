@@ -345,12 +345,7 @@ pub fn save_login(auth_dir: &Path, bundle: &Bundle, save: Option<&LoginSave>) ->
 /// `--copilot-login`: device flow through `requests.proxy-url`, then the credential file
 /// in `auth-dir`.
 pub async fn login(cfg: &ck_config::Config, no_browser: bool, save: Option<LoginSave>) -> Result<PathBuf, String> {
-    let proxy = cfg
-        .document
-        .get("requests")
-        .and_then(|r| r.get("proxy-url"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
+    let proxy = cfg.proxy_url();
     let client = crate::proxy::GoClients::new(crate::proxy::Hooks::default()).get(&crate::proxy::Proxy::parse(proxy));
     let auth = CopilotAuth::new(client);
     println!("Starting GitHub Copilot authentication...");

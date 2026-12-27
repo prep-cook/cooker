@@ -93,8 +93,8 @@ class Paths(unittest.TestCase):
         self.assertEqual(lanes("tools/test_dashboard.py"), {"check"})
 
     def test_rust(self):
-        for path in ("crates/ck-server/src/main.rs", "crates/ck-server/build.rs",
-                     "crates/ck-server/LICENSE", ".config/nextest.toml", "clippy.toml",
+        for path in ("crates/cooker/src/main.rs", "crates/ck-server/build.rs",
+                     "crates/cooker/LICENSE", ".config/nextest.toml", "clippy.toml",
                      "rustfmt.toml", "rust-toolchain.toml", "crates/cooker/Cargo.toml",
                      "Cargo.toml", "Cargo.lock", "vendor/gjson.patch", "vendor/gjson/src/lib.rs"):
             with self.subTest(path=path):

@@ -132,14 +132,9 @@ impl TextInput {
         self.value.iter().collect()
     }
 
-    /// `SetValue`: cut to the character limit; the cursor moves to the end only from an
-    /// empty field or when it would be past the end (Go keeps it otherwise).
     pub fn set_value(&mut self, value: &str) {
-        let was_empty = self.value.is_empty();
         self.value = value.chars().take(self.limit_or_max()).collect();
-        if (self.pos == 0 && was_empty) || self.pos > self.value.len() {
-            self.pos = self.value.len();
-        }
+        self.pos = self.value.len();
     }
 
     fn limit_or_max(&self) -> usize {
@@ -320,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn text_input_edits_like_bubbles() {
+    fn text_input_edits_and_replaces_values() {
         let mut input = TextInput::new(5);
         input.focus();
         input.insert("ab\tcdef");
@@ -336,22 +331,21 @@ mod tests {
         input.set_value("hello world");
         assert_eq!(input.value(), "hello");
         input.password = true;
-        // The cursor stayed after the first character (Go SetValue), on the second star.
+        assert_eq!(input.pos, 5);
         let text: String = input.view().spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(text, "> *****");
+        assert_eq!(text, "> ***** ");
         // Masked: ctrl+w clears everything before the cursor.
         input.limit = 0;
         input.set_value("foo bar");
         input.key("end");
         input.key("ctrl+w");
         assert_eq!(input.value(), "");
-        // Go's SetValue keeps a cursor that is still inside the new value.
         let mut edit = TextInput::new(0);
         edit.focus();
         edit.set_value("abcd");
         edit.key("home");
         edit.set_value("abcd");
         edit.key("x");
-        assert_eq!(edit.value(), "xabcd");
+        assert_eq!(edit.value(), "abcdx");
     }
 }

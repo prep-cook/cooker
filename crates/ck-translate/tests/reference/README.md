@@ -30,7 +30,7 @@ ingress and egress of each protocol.
 
 The Antigravity fixtures include corrections to the recorded outputs: Chat finish reasons
 and native reason metadata, stop sequences in Chat and Messages requests, and Responses
-content-filter status. Keep these protocol expectations when recording again.
+content-filter status.
 
 A request Go refuses (v8.0.35's `UserTurnDrops`: a user turn left empty because its
 attachments cannot be sent) is recorded as `request_error`, and `golden.rs` requires the

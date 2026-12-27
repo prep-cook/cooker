@@ -102,9 +102,6 @@ fn check_scalar(value: &Value, kind: &str, path: &str) -> anyhow::Result<()> {
         "bool" => value.is_bool(),
         "int" | "port" => value.as_i64().is_some(), // Config bounds listener ports separately.
         "version" => value.as_i64() == Some(8),
-        "duration" => value
-            .as_str()
-            .is_some_and(|s| super::validate::parse_duration(s).is_some()),
         "image-mode" => value.is_bool() || matches!(value.as_str(), Some("chat" | "passthrough")),
         _ => false,
     };
@@ -251,7 +248,6 @@ fn zero_of(kind: &str) -> Option<Value> {
         "bool" | "image-mode" => Some(Value::Bool(false)),
         "int" | "port" => Some(Value::from(0)),
         "string" | "seconds" => Some(Value::from("")),
-        "duration" => Some(Value::from("0s")),
         _ => None,
     }
 }

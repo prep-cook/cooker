@@ -67,7 +67,7 @@ impl Dashboard {
         match data.err {
             Some(err) => {
                 let mut doc = Doc::default();
-                doc.text(format!("⚠ Error: {err}"), s::error());
+                doc.text(format!("{}{err}", t("error_prefix")), s::error());
                 self.vp.set_content(doc);
             }
             None => {
@@ -267,6 +267,27 @@ mod tests {
         assert_eq!(row(6), "╭──────────────────╮ ╭────────");
         assert!(row(8).replace(' ', "").contains("客户端访问密钥"));
         assert!((0..area.height).any(|y| row(y).replace(' ', "").starts_with("当前配置")));
+    }
+
+    #[test]
+    fn dashboard_renders_errors_in_chinese() {
+        use super::super::i18n;
+        let _locale = i18n::LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let was_chinese = i18n::current_locale() == "zh";
+        i18n::set_chinese(true);
+        let mut tab = Dashboard::new(Arc::new(Client::new("", "")));
+        tab.set_size(80, 20);
+        tab.data(Data {
+            config: None,
+            auth_files: Vec::new(),
+            api_keys: Vec::new(),
+            err: Some("offline".into()),
+        });
+        let text = tab.vp.text();
+        i18n::set_chinese(was_chinese);
+        assert!(text.iter().any(|line| line.contains("⚠ 错误: offline")), "{text:?}");
     }
 
     #[test]

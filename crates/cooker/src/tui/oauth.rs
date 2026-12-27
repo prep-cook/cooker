@@ -33,14 +33,6 @@ const DEVICE_POLL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MAX_POLL_ERRORS: u32 = 5;
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Go `shouldFailOAuthStatusPoll`.
-fn should_fail_poll(consecutive_errors: u32, max_errors: u32) -> bool {
-    if max_errors == 0 {
-        return consecutive_errors > 0;
-    }
-    consecutive_errors >= max_errors
-}
-
 /// When polling gives up: `expires_in` seconds from the server, else Go's default for
 /// the flow. A value too large for `Instant` (Go's `Time.Add` cannot overflow) falls
 /// back to the device timeout instead of panicking.
@@ -81,9 +73,7 @@ pub struct Start {
 pub struct Poll {
     pub(super) id: String,
     pub(super) generation: u64,
-    pub(super) done: bool,
-    pub(super) message: String,
-    pub(super) err: Option<String>,
+    result: Result<String, String>,
 }
 
 pub struct OAuthTab {
@@ -109,7 +99,7 @@ impl OAuthTab {
     pub fn new(client: Option<Arc<Client>>) -> Self {
         let mut input = TextInput::new(2048);
         input.placeholder = "http://localhost:.../auth/callback?code=...&state=...".into();
-        input.prompt = "  回调 URL: ".into();
+        input.prompt = format!("{} ", t("oauth_callback_url"));
         OAuthTab {
             client,
             vp: Viewport::default(),
@@ -142,6 +132,7 @@ impl OAuthTab {
     }
 
     pub fn locale(&mut self) {
+        self.input.prompt = format!("{} ", t("oauth_callback_url"));
         self.refresh();
     }
 
@@ -188,19 +179,18 @@ impl OAuthTab {
         {
             return;
         }
-        if let Some(err) = msg.err {
-            self.state = State::Error;
-            self.message = Some((format!("✗ {err}"), s::error()));
-            self.input_active = false;
-            self.input.blur();
-        } else if msg.done {
-            self.state = State::Success;
-            self.message = Some((format!("✓ {}", msg.message), s::success()));
-            self.input_active = false;
-            self.input.blur();
-        } else {
-            self.message = Some((format!("⏳ {}", msg.message), s::warning()));
-        }
+        self.message = Some(match msg.result {
+            Ok(message) => {
+                self.state = State::Success;
+                (format!("✓ {message}"), s::success())
+            }
+            Err(err) => {
+                self.state = State::Error;
+                (format!("✗ {err}"), s::error())
+            }
+        });
+        self.input_active = false;
+        self.input.blur();
         self.refresh();
     }
 
@@ -377,36 +367,34 @@ impl OAuthTab {
         cmd(async move {
             let deadline = poll_deadline(Instant::now(), expires_in, device);
             let mut errors = 0;
-            let poll = |done: bool, message: String, err: Option<String>| {
+            let poll = |result| {
                 Msg::OAuthPoll(Poll {
                     id: id.clone(),
                     generation,
-                    done,
-                    message,
-                    err,
+                    result,
                 })
             };
             loop {
                 if Instant::now() > deadline {
-                    return poll(false, String::new(), Some(t("oauth_timeout").to_owned()));
+                    return poll(Err(t("oauth_timeout").to_owned()));
                 }
                 tokio::time::sleep(POLL_INTERVAL).await;
                 let (status, message) = match client.sign_in_status(&id).await {
                     Ok(r) => r,
                     Err(e) => {
                         errors += 1;
-                        if should_fail_poll(errors, MAX_POLL_ERRORS) {
-                            return poll(false, String::new(), Some(format!("{}: {e}", t("oauth_status_error"))));
+                        if errors >= MAX_POLL_ERRORS {
+                            return poll(Err(format!("{}: {e}", t("oauth_status_error"))));
                         }
                         continue;
                     }
                 };
                 errors = 0;
                 match status.as_str() {
-                    "completed" => return poll(true, t("oauth_success").to_owned(), None),
-                    "failed" => return poll(false, String::new(), Some(format!("{}: {message}", t("oauth_failed")))),
+                    "completed" => return poll(Ok(t("oauth_success").to_owned())),
+                    "failed" => return poll(Err(format!("{}: {message}", t("oauth_failed")))),
                     "pending" => {}
-                    _ => return poll(true, t("oauth_completed").to_owned(), None),
+                    _ => return poll(Ok(t("oauth_completed").to_owned())),
                 }
             }
         })
@@ -507,13 +495,11 @@ mod tests {
         tab
     }
 
-    fn poll(id: &str, generation: u64, done: bool) -> Poll {
+    fn poll(id: &str, generation: u64, result: Result<String, String>) -> Poll {
         Poll {
             id: id.into(),
             generation,
-            done,
-            message: "ok".into(),
-            err: None,
+            result,
         }
     }
 
@@ -521,18 +507,18 @@ mod tests {
     #[test]
     fn stale_polls_are_ignored() {
         let mut tab = remote(4, "st");
-        tab.polled(poll("st", 3, true));
+        tab.polled(poll("st", 3, Ok("ok".into())));
         assert_eq!(tab.state, State::Remote);
-        tab.polled(poll("other", 4, true));
+        tab.polled(poll("other", 4, Ok("ok".into())));
         assert_eq!(tab.state, State::Remote);
-        tab.polled(poll("", 4, true));
+        tab.polled(poll("", 4, Ok("ok".into())));
         assert_eq!(tab.state, State::Remote);
         // Not waiting on a remote flow: ignored.
         tab.state = State::Idle;
-        tab.polled(poll("st", 4, true));
+        tab.polled(poll("st", 4, Ok("ok".into())));
         assert_eq!(tab.state, State::Idle);
         tab.state = State::Remote;
-        tab.polled(poll("st", 4, true));
+        tab.polled(poll("st", 4, Ok("ok".into())));
         assert_eq!(tab.state, State::Success);
     }
 
@@ -545,12 +531,39 @@ mod tests {
         assert_eq!(poll_deadline(now, i64::MAX, false), now + DEVICE_POLL_TIMEOUT);
     }
 
-    // Go TestShouldFailOAuthStatusPoll.
     #[test]
-    fn poll_errors_fail_like_go() {
-        assert!(!should_fail_poll(4, 5));
-        assert!(should_fail_poll(5, 5));
-        assert!(should_fail_poll(1, 0));
+    fn accepted_poll_failure_ends_the_remote_flow() {
+        let mut tab = remote(4, "st");
+        tab.input_active = true;
+        tab.input.focus();
+        tab.polled(poll("st", 4, Err("refused".into())));
+        assert_eq!(tab.state, State::Error);
+        assert!(!tab.input_active);
+        assert_eq!(tab.message.unwrap().0, "✗ refused");
+    }
+
+    #[test]
+    fn callback_prompt_follows_locale() {
+        use super::super::i18n;
+        let _locale = i18n::LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let was_chinese = i18n::current_locale() == "zh";
+        i18n::set_chinese(false);
+        let mut tab = remote(4, "st");
+        tab.input_active = true;
+        tab.set_size(100, 100);
+        let english = tab.vp.text();
+        i18n::set_chinese(true);
+        tab.locale();
+        let chinese = tab.vp.text();
+        i18n::set_chinese(was_chinese);
+        assert!(
+            english
+                .iter()
+                .any(|line| line.contains("Callback URL: http://localhost:"))
+        );
+        assert!(chinese.iter().any(|line| line.contains("回调 URL: http://localhost:")));
     }
 
     #[test]

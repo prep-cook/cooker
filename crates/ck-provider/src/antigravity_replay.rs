@@ -46,7 +46,7 @@ pub(crate) use apply::{clear_on_invalid_signature, prepare};
 mod accumulate;
 pub(crate) use accumulate::{Accumulator, StreamCommit, observe_stream};
 
-const BYPASS: &[u8] = b"skip_thought_signature_validator";
+const BYPASS: &[u8] = crate::signature::GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.as_bytes();
 const SIGNATURE_FIELDS: [&str; 3] = [
     "thoughtSignature",
     "thought_signature",

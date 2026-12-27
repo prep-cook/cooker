@@ -339,7 +339,7 @@ impl ConfigTab {
         doc.text(t("config_help2"), s::help());
         doc.blank();
         if let Some(err) = &self.err {
-            doc.text(format!("  ⚠ Error: {err}"), s::error());
+            doc.text(format!("  {}{err}", t("error_prefix")), s::error());
             return doc;
         }
         if self.fields.is_empty() {
@@ -421,6 +421,26 @@ mod tests {
             ck_config::validate_config_fields(&doc, true)
                 .unwrap_or_else(|e| panic!("{} is not a setting: {e}", field.path));
         }
+    }
+
+    #[test]
+    fn opening_another_field_after_escape_places_cursor_at_end() {
+        let mut tab = ConfigTab::new(Arc::new(Client::new("", "")));
+        let cfg = serde_json::json!({"routing": {"retry": {"request-retry": 3, "max-retry-interval": 30}}});
+        tab.fields = parse_config(cfg.as_object().unwrap());
+        tab.revision = Some(1);
+        tab.cursor = tab
+            .fields
+            .iter()
+            .position(|field| field.label == "Request Retry")
+            .unwrap();
+        tab.key("enter");
+        tab.key("esc");
+        tab.key("down");
+        tab.key("enter");
+        assert_eq!(tab.input.value(), "30");
+        tab.key("backspace");
+        assert_eq!(tab.input.value(), "3");
     }
 
     #[test]
