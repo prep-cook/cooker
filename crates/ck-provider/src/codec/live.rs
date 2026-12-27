@@ -65,6 +65,15 @@ pub trait Route {
     /// Response `id` ended (Realtime `response.done`). Unknown ids are ignored.
     fn done(&mut self, id: &str);
 
+    /// An admitted client message asks for one more response. `Err` refuses the message; the
+    /// projector returns it from `admit`.
+    fn response(&mut self) -> std::result::Result<(), Refusal> {
+        Ok(())
+    }
+
+    /// The usage of a response or transcription, whose record is now in the session stream.
+    fn usage(&mut self, _scope: Option<&str>, _snapshot: &CanonicalUsage) {}
+
     /// A parsed usage snapshot whose own record could not be stored for lack of capacity.
     /// A caller draining a received frame can settle it instead of retrying the projection.
     fn unpublished_usage(&mut self, _scope: Option<String>, _snapshot: CanonicalUsage) {}

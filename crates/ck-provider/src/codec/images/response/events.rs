@@ -219,7 +219,15 @@ impl State {
         match self.job.as_ref().map(|job| job.phase) {
             Some(Deferred::Accepted) => return self.job(owner, doc, "queued"),
             Some(Deferred::Pending) => return self.job(owner, doc, "running"),
-            Some(Deferred::Polled) if failed => return self.job(owner, doc, "failed"),
+            Some(Deferred::Polled) if failed => {
+                // What the job used before it failed was spent. The client still reads the report
+                // where xAI wrote it, among the members `job` keeps.
+                self.start(owner, None, None)?;
+                if let Some(usage) = present(doc, root, "usage")? {
+                    self.usage(owner, doc, usage)?;
+                }
+                return self.job(owner, doc, "failed");
+            }
             _ if failed => return Err(Error::Schema),
             _ => {}
         }

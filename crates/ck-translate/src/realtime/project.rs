@@ -135,7 +135,9 @@ impl Record<'_> {
                 |e| self.usage(e, scope.as_deref(), &snapshot, derived),
                 source,
             );
-            if matches!(published, Err(Error::Storage(ck_stream::Error::StorageExhausted))) {
+            if published.is_ok() {
+                route.usage(scope.as_deref(), &snapshot);
+            } else if matches!(published, Err(Error::Storage(ck_stream::Error::StorageExhausted))) {
                 route.unpublished_usage(scope, snapshot);
             }
             published?;

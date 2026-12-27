@@ -264,9 +264,14 @@ impl Projector for Session {
     /// `the_final_counters_fit_the_room_held_for_them` measures the largest reachable record.
     const FINAL_RECORD_BYTES: usize = 8 * 1024;
 
-    fn admit(&mut self, _: &mut impl Route, opcode: Opcode, payload: &[u8]) -> std::result::Result<(), Refusal> {
+    fn admit(&mut self, route: &mut impl Route, opcode: Opcode, payload: &[u8]) -> std::result::Result<(), Refusal> {
         self.admitted = None;
-        let checked = self.check(opcode, payload);
+        let checked = self
+            .check(opcode, payload)
+            .and_then(|()| match self.client.envelope.text(T::Type).get() {
+                Some("response.create") => route.response(),
+                _ => Ok(()),
+            });
         match checked {
             Ok(()) => self.admitted = Some(payload.len()),
             Err(_) => self.counts[Sender::Client as usize].refused += 1,

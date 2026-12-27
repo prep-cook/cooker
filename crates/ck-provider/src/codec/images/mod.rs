@@ -7,7 +7,8 @@
 //! members reach only a destination of their own protocol.
 //!
 //! Responses publish one media lifetime per image and one `image.result` operation per finished
-//! image, with the response's single usage snapshot first. [`Ingress`] reads buffered JSON (OpenAI,
+//! image, with the response's usage snapshot first; of the reports an event stream repeats with
+//! its images, only a larger one is published again. [`Ingress`] reads buffered JSON (OpenAI,
 //! xAI) and SSE (OpenAI streaming, Codex tool events); [`Egress`] writes buffered JSON or SSE, so
 //! one canonical stream serves both client forms. Executors, routes and credentials are outside
 //! this module.

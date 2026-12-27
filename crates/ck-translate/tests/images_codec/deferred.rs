@@ -49,7 +49,8 @@ type Case = (
 #[test]
 fn deferred_image_jobs_reach_the_client_as_xai_answers_and_charge_once() {
     let mut cases = accepted_and_pending_jobs();
-    cases.extend(finished_and_failed_jobs());
+    cases.extend(finished_jobs());
+    cases.extend(failed_jobs());
     for case in cases {
         assert_deferred_job(case);
     }
@@ -108,10 +109,9 @@ fn accepted_and_pending_jobs() -> Vec<Case> {
     ]
 }
 
-fn finished_and_failed_jobs() -> Vec<Case> {
+fn finished_jobs() -> Vec<Case> {
     let done = json!({"data":[{"url":"https://x/1.png","mime_type":"image/png"}],
         "usage":{"cost_in_usd_ticks":7,"input_tokens":1,"output_tokens":2,"total_tokens":3}});
-    let error = json!({"error":{"code":"internal_error","message":"failed"}});
     vec![
         (
             "a finished poll is the Images response and the job's charge",
@@ -151,6 +151,13 @@ fn finished_and_failed_jobs() -> Vec<Case> {
             vec![],
             false,
         ),
+    ]
+}
+
+fn failed_jobs() -> Vec<Case> {
+    let error = json!({"error":{"code":"internal_error","message":"failed"}});
+    let billed = json!({"error":error["error"].clone(),"usage":{"cost_in_usd_ticks":7,"total_tokens":3}});
+    vec![
         (
             "a failed job is 200 with xAI's error body",
             Polled,
@@ -158,10 +165,34 @@ fn finished_and_failed_jobs() -> Vec<Case> {
             error.clone(),
             false,
             200,
-            Some(error.clone()),
+            Some(error),
             0,
             vec![],
             false,
+        ),
+        (
+            "a failed job that reports usage is charged for it",
+            Polled,
+            Some("img_1"),
+            billed.clone(),
+            false,
+            200,
+            Some(billed.clone()),
+            1,
+            vec![],
+            true,
+        ),
+        (
+            "a failed job is charged once",
+            Polled,
+            Some("img_1"),
+            billed.clone(),
+            true,
+            200,
+            Some(billed),
+            0,
+            vec![],
+            true,
         ),
     ]
 }

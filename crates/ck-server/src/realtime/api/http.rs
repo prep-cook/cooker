@@ -222,7 +222,7 @@ async fn dispatch_call(
     };
     let trace = trace(&credential);
     let traced = |response| with_trace(response, &trace);
-    let (media, upstream_offer) = match setup_media(&relay, &mut held, &credential, cfg, call).await {
+    let (media, upstream_offer) = match setup_media(&relay, &mut held, &credential, principal, call).await {
         Ok(setup) => setup,
         Err(error) => return traced(fail(error.status, &error.message)),
     };
@@ -281,7 +281,7 @@ async fn setup_media(
     relay: &Arc<dyn super::relay::MediaRelay>,
     held: &mut Held,
     credential: &ck_provider::credential::Credential,
-    cfg: &ck_config::Config,
+    principal: &Principal,
     call: &live::Call,
 ) -> super::relay::NewSession {
     let offer = match live::request_sdp(&call.body, &call.content_type) {
@@ -289,9 +289,10 @@ async fn setup_media(
         Err(message) => return Err(super::relay::RelayError { status: 400, message }),
     };
     let route = super::relay::Route {
-        proxy_url: ck_provider::proxy::Proxy::effective_url(credential, cfg),
+        proxy_url: ck_provider::proxy::Proxy::effective_url(credential, principal.routing.view.config()),
         credential: media_credential_name(credential),
         auth_index: ck_provider::credentials::auth_index(credential),
+        client_key: principal.issuer.id.clone(),
     };
     // Setup shares the lease: if this request goes away mid-setup, the relay keeps it
     // until the half-built session finished closing.
@@ -455,6 +456,7 @@ fn start_call_channel(
             credential: credential.clone(),
             call_id: Some(id.clone()),
             facts: principal.facts(headers, axum::http::Method::POST, uri.path(), requested, selection),
+            meter: principal.meter(rt, true),
             hangup: stored.ended.clone(),
         };
 

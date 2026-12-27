@@ -232,9 +232,9 @@ access:
 | `max-concurrent-requests` | How many requests the key may have under way at once, from 1. |
 | `requests-per-minute` | How many requests the key may begin in any 60 seconds, from 1. |
 
-A changed entry applies to the next request, and to the next turn of an open WebSocket. A key that is enabled again, or gets a later expiry or a higher limit, works at once.
+A changed entry applies to the next request, and to the next turn of an open Responses WebSocket. An open Realtime session, socket or call, ends when its key is removed, disabled or expired, or gets another value. A key that is enabled again, or gets a later expiry or a higher limit, works at once.
 
-The count is the usage that upstream reports, charged when the request ends, in the period of that moment. The tokens of the image tool that draws a Codex image count beside those of the model, also when the image fails after its usage was reported. At the limit a new request gets 429 `insufficient_quota`. Nothing is estimated or reserved, so requests under way finish and can pass the limit. While a count cannot be saved, keys with a limit get 503 `quota_storage_unavailable`. A key without a limit is not counted.
+The count is the usage that upstream reports, charged when the request ends, in the period of that moment. In a Realtime session each finished response is charged at once, and each `response.create` counts as a new request: at the limit it gets an `error` event with the code `insufficient_quota`, and the session stays open. The tokens of the image tool that draws a Codex image count beside those of the model, also when the image fails after its usage was reported. At the limit a new request gets 429 `insufficient_quota`. Nothing is estimated or reserved, so requests under way finish and can pass the limit. While a count cannot be saved, keys with a limit get 503 `quota_storage_unavailable`. A key without a limit is not counted.
 
 Counts are saved a few seconds after they change, and a normal stop saves them. A crash loses what was counted since the last save.
 
@@ -242,7 +242,7 @@ The count belongs to the entry, not to the value of the key: a new `key` or anot
 
 `models` is compared with the name the client asks for, without a thinking suffix such as `(high)`. For an alias or a model router that is its own name, not the names of the models behind it. An image, video or speech request that names no model asks for the default one of its route. The models named by a request's tools and by the `fallbacks` of a Messages request count as well. Any other model gets 403 `API key may not use model X` and nothing is sent upstream. Model lists leave such models out. A Realtime session is checked when it starts and when it changes its model; reading a job or a stored response is not checked again.
 
-A request takes a place of `max-concurrent-requests` until it is over, however it ends. An open Realtime session is one request; a Responses WebSocket is none, but each of its turns is one. After a client disconnects, a request that is still read for its usage keeps its place until then. One request more gets 429 `API key has too many requests at once`. Past `requests-per-minute` a request gets 429 `API key has too many requests per minute`, with the seconds to wait in `Retry-After`. Refused requests do not count, nor do token counts, model lists, and reads of a job or a stored response.
+A request takes a place of `max-concurrent-requests` until it is over, however it ends. An open Realtime session is one request; a Responses WebSocket is none, but each of its turns is one. After a client disconnects, a request that is still read for its usage keeps its place until then. One request more gets 429 `API key has too many requests at once`. Past `requests-per-minute` a request gets 429 `API key has too many requests per minute`, with the seconds to wait in `Retry-After`. Starting a Realtime session counts as one request of the minute and each `response.create` in it as one more: past the number it gets an `error` event with the code `rate_limit_exceeded`, and the session stays open. Refused requests do not count, nor do token counts, model lists, and reads of a job or a stored response.
 
 These places are held in memory: a restart forgets them. A lower number ends nothing under way. Requests that began before the key had either number are not counted.
 
@@ -266,7 +266,7 @@ These places are held in memory: a restart forgets them. A lower number ends not
 | `providers.codex.chatgpt-keep-alive` | `false` by default. `true` keeps up to 2 idle connections to `chatgpt.com` per proxy for 90 seconds, so Codex HTTP requests skip the TCP and TLS handshake. When off, every Codex request opens its own connection. A published change applies from the next request, without a restart. |
 | `providers.codex.header-defaults.user-agent`, `.beta-features` | For Codex sign-ins: the User-Agent cooker sends, and the beta features it sends when the client names none. |
 | `providers.codex.live-media-relay.enabled` | `false` by default. `true` makes cooker relay the media of Codex live calls itself. The settings below are checked only when it is `true`. |
-| `providers.codex.live-media-relay.max-sessions` | Calls relayed at once, 32 when unset or `0`. |
+| `providers.codex.live-media-relay.max-sessions` | Calls relayed at once, 32 when unset or `0`. One client key may hold a quarter of them, and at least one; its next call gets 429. |
 | `providers.codex.live-media-relay.public-ip` | The IP address the relay announces. |
 | `providers.codex.live-media-relay.udp-port-min`, `.udp-port-max` | The UDP port range. Set both or neither; the range needs two ports per session. |
 | `providers.codex.live-media-relay.disable-private-remote-ips` | `true` ignores the private addresses in the client's offer. It does not block every private peer: an address learned from the peer's own packets during the call is not filtered. |

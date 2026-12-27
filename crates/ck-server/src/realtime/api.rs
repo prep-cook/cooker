@@ -23,6 +23,7 @@ use crate::observability::capture::dispatcher::realtime::OfferRoute;
 mod calls;
 #[cfg(test)]
 mod capture_tests;
+mod client_key;
 #[cfg(feature = "media-relay")]
 mod dialer;
 mod hangup;
@@ -57,7 +58,6 @@ use ck_data_control::{
     select::{AcquireError, Candidate, RouteMatch, Routed, SessionKeys},
 };
 use ck_provider::candidate::ProviderCandidate;
-use sha2::{Digest, Sha256};
 
 use crate::flow::Lease;
 use crate::runtime::{config_publication::RoutingSnapshot, state::Runtime};
@@ -221,17 +221,11 @@ pub(crate) struct Principal {
     key: String,
     provider: String,
     secret: Option<Arc<secrets::Grant>>,
+    /// The client key behind `key`: the caller's own, or the one that issued its ephemeral key.
+    issuer: client_key::Issuer,
     request: Arc<RequestContext>,
     routing: RoutingSnapshot,
     clock: Arc<crate::observability::api::Clock>,
-}
-
-fn key_fingerprint(key: &str) -> String {
-    if key.is_empty() {
-        String::new()
-    } else {
-        format!("{:x}", Sha256::digest(key.as_bytes()))
-    }
 }
 
 impl Principal {
@@ -262,6 +256,11 @@ impl Principal {
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect(),
         }
+    }
+
+    /// The meter of a session this caller opens; `charges` is false for a call's sideband.
+    fn meter(&self, rt: &Arc<Runtime>, charges: bool) -> Arc<session::Meter> {
+        session::Meter::new(rt, self.issuer.clone(), self.request.clone(), charges)
     }
 
     /// `liveSelectionHeaders`: a local ephemeral key never reaches session affinity.
@@ -331,16 +330,13 @@ fn admit(rt: &Runtime, live: &Live, mode: Mode, req: &Request) -> Result<Princip
     // Ephemeral keys too: one made under open access names no client key.
     let peer = crate::net::access::peer(req.extensions());
     crate::net::access::accept_peer(view.config(), peer).map_err(refused)?;
-    let (key, provider, record) = if matches!(mode, Mode::Realtime) && token.starts_with(secrets::PREFIX) {
+    let (key, provider, issuer, record) = if matches!(mode, Mode::Realtime) && token.starts_with(secrets::PREFIX) {
         let grant = live.secrets.authenticate(token).ok_or_else(invalid_secret)?;
-        let record = if grant.issuer_key.is_empty() {
-            (!view.requires_key()).then_some(KeyRecord::Open)
-        } else {
-            let mut keys = view.config().client_keys.iter();
-            keys.find(|key| key.id == grant.issuer_key && key_fingerprint(&key.key) == grant.issuer_value)
-                .filter(|key| ck_data_control::denied(key, chrono::Utc::now()).is_none())
-                .map(|key| KeyRecord::Key(&key.id))
+        let issuer = client_key::Issuer {
+            id: grant.issuer_key.clone(),
+            value: grant.issuer_value.clone(),
         };
+        let record = issuer.record(view.config());
         let request = policy::admit_record(rt, record.ok_or_else(invalid_secret)?, req)?;
         let key = record.and_then(KeyRecord::id).unwrap_or(&grant.principal).to_owned();
         let provider = if grant.issuer_provider.is_empty() {
@@ -352,6 +348,7 @@ fn admit(rt: &Runtime, live: &Live, mode: Mode, req: &Request) -> Result<Princip
             key,
             provider,
             secret: Some(grant),
+            issuer,
             request,
             routing,
             clock: crate::observability::api::current_clock(),
@@ -362,12 +359,18 @@ fn admit(rt: &Runtime, live: &Live, mode: Mode, req: &Request) -> Result<Princip
         let record = view
             .resolve(caller.principal.as_bytes())
             .map_err(|denied| refused(crate::net::access::refusal(denied)))?;
-        (record.id().unwrap_or_default().to_owned(), caller.provider, record)
+        let issuer = record.id().map(|id| client_key::Issuer {
+            id: id.to_owned(),
+            value: client_key::fingerprint(&caller.principal),
+        });
+        let issuer = issuer.unwrap_or_default();
+        (issuer.id.clone(), caller.provider, issuer, record)
     };
     Ok(Principal {
         key,
         provider,
         secret: None,
+        issuer,
         request: policy::admit_record(rt, record, req)?,
         routing,
         clock: crate::observability::api::current_clock(),

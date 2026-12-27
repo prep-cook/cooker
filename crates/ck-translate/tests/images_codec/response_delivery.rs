@@ -304,3 +304,44 @@ fn a_failed_codex_image_publishes_both_reports_before_its_error() {
         }
     }
 }
+
+/// A later snapshot replaces an earlier one, so the last one published is what the stream is charged.
+#[test]
+fn the_largest_usage_report_of_an_image_stream_counts() {
+    let total = |tokens: u64| json!({"input_tokens":1,"output_tokens":tokens - 1,"total_tokens":tokens});
+    let parts = json!({"input_tokens":15,"output_tokens":25});
+    for (case, reports, published) in [
+        (
+            "one total for each image",
+            [total(30), total(30), total(30)],
+            vec![total(30)],
+        ),
+        (
+            "a total that grows, once without its sum",
+            [total(30), parts.clone(), total(70)],
+            vec![total(30), parts, total(70)],
+        ),
+        (
+            "smaller ones after the largest",
+            [total(70), total(30), total(40)],
+            vec![total(70)],
+        ),
+    ] {
+        let events = reports.map(|usage| json!({"type":"image_generation.completed","b64_json":"AAEC","usage":usage}));
+        let result = run(
+            Wire::OpenAi,
+            BodyMode::Streaming,
+            &sse(&events),
+            4,
+            Format::Json,
+            Delivery::Url,
+        );
+        result.ingress.unwrap_or_else(|e| panic!("{case}: {e}"));
+        let snapshots: Vec<_> = records(&result.canonical)
+            .into_iter()
+            .filter(|(name, _)| name == "x_ck.usage")
+            .map(|(_, record)| record["usage"]["native"]["value"].clone())
+            .collect();
+        assert_eq!(snapshots, published, "{case}");
+    }
+}

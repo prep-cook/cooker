@@ -33,13 +33,18 @@ const DETAILS: &[(&str, &[&str])] = &[
 ];
 
 impl State {
-    /// The response's own usage. One snapshot per response: a repeated source copy, such as each
-    /// streamed completion carrying the same `usage`, is read once and never added again.
+    /// The response's own usage. The reports of one response are never added: each streamed
+    /// completion may carry the same total, so only a report larger than those before it is
+    /// published, and that snapshot replaces the earlier one.
     pub(super) fn usage(&mut self, owner: &mut Writer, doc: &Document, node: usize) -> Result<()> {
-        if self.usage || matches!(doc.node(node)?.value, Value::Null) {
+        if matches!(doc.node(node)?.value, Value::Null) {
             return Ok(());
         }
-        self.usage = true;
+        let tokens = tokens(doc, node)?;
+        if self.usage.is_some_and(|largest| tokens <= largest) {
+            return Ok(());
+        }
+        self.usage = Some(tokens);
         let protocol = self.wire.protocol();
         let Some(job) = self.job.as_mut() else {
             return snapshot(&mut self.emitter, protocol, owner, doc, node, None, None);
@@ -163,6 +168,18 @@ fn reports(doc: &Document, node: usize) -> Result<bool> {
         }
     }
     Ok(count(doc, node, &["cost_in_usd_ticks"])?.is_some())
+}
+
+/// The tokens a report is charged as.
+fn tokens(doc: &Document, report: usize) -> Result<u64> {
+    let read =
+        |name: &str| -> Result<Option<u64>> { count(doc, report, &[name])?.map(|node| doc.unsigned(node)).transpose() };
+    let usage = ck_quota::Usage {
+        total: read("total_tokens")?,
+        input: read("input_tokens")?,
+        output: read("output_tokens")?,
+    };
+    Ok(ck_quota::Charge::of(Some(usage)).tokens())
 }
 
 /// Whether a report counts any token. One of another shape counts none.

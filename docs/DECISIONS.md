@@ -38,5 +38,6 @@ Decisions that govern the code and that neither the code nor another document ex
 ## Open
 
 - Which request content may an explicitly enabled capture keep, so that it helps an operator and never stores a credential or a private continuation reference, not even in a temporary file?
+- Should a deferred xAI image with `output.upload_urls` be refused, or polled by the service itself? xAI can deliver it to the client's storage without a poll, and its usage is charged only when a client polls (`ck-provider/src/xai_media/jobs.rs`).
 - Should CI build and test the `ck-server/pprof` feature? It does neither now, so the CPU profiler and symbol resolver are unchecked there.
 - How are three things to be verified: requests to real upstreams, a load test that compares reported usage with the total charge, and recovery when the process stops during a save?

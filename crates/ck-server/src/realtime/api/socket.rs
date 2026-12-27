@@ -204,7 +204,6 @@ async fn sideband(inbound: Inbound, realtime: bool, style: Sideband, call_id: St
     let Some(slot) = live.sockets.take(&principal.key) else {
         return socket_limit(&live, Some(&call_id));
     };
-    let cfg = principal.routing.view.config();
     let selection_headers = principal.selection_headers(&headers);
     // Go: a pick pinned to the call's credential that lasts as long as this relay.
     let lease = match select_oauth(
@@ -222,7 +221,7 @@ async fn sideband(inbound: Inbound, realtime: bool, style: Sideband, call_id: St
     let trace = trace(&credential);
     let target = LiveTarget {
         credential: &credential,
-        cfg,
+        cfg: principal.routing.view.config(),
         client: &selection_headers,
         session: header_session(&selection_headers, &[], Some(&call_id), &call.session_id),
         capture: Default::default(),
@@ -253,6 +252,7 @@ async fn sideband(inbound: Inbound, realtime: bool, style: Sideband, call_id: St
         credential: credential.clone(),
         call_id: Some(call_id.clone()),
         facts: socket_facts(&principal, &headers, "", &lease),
+        meter: principal.meter(&rt, false),
         hangup: call.ended.clone(),
     };
     upgrade(ws, upstream, opened, move || end_sideband(guard, slot, lease))
@@ -387,6 +387,7 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         credential: credential.clone(),
         call_id: None,
         facts: socket_facts(&principal, &headers, &requested, &lease),
+        meter: principal.meter(&rt, true),
         hangup: CancellationToken::new(),
     };
     // Go `selection.Retain()` until the session closes.

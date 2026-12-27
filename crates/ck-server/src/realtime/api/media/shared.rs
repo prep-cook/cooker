@@ -6,9 +6,11 @@ impl Shared {
         let (up_tx, up_rx) = mpsc::channel(QUEUE);
         let (from_client_tx, from_client) = mpsc::channel(QUEUE);
         let (from_upstream_tx, from_upstream) = mpsc::channel(QUEUE);
+        let client_open = Arc::new(AtomicBool::new(false));
         let events = Events {
             from_client,
             to_client: down_tx,
+            client_open: client_open.clone(),
             from_upstream,
             to_upstream: up_tx,
         };
@@ -27,6 +29,7 @@ impl Shared {
             channels: [OnceLock::new(), OnceLock::new()],
             receivers: [Mutex::new(Some(down_rx)), Mutex::new(Some(up_rx))],
             inbox: [Mutex::new(Some(from_client_tx)), Mutex::new(Some(from_upstream_tx))],
+            client_open,
             events: Mutex::new(Some(events)),
             rtp: Default::default(),
             tasks: Mutex::default(),
@@ -170,6 +173,7 @@ impl Shared {
             .clone();
         let (open_tx, mut open_rx) = watch::channel(false);
         let me = Arc::downgrade(self);
+        let client_open = self.client_open.clone();
         let reader = channel.clone();
         let name = side.name();
         self.spawn(async move {
@@ -177,6 +181,7 @@ impl Shared {
                 match event {
                     DataChannelEvent::OnOpen => {
                         let _ = open_tx.send_replace(true);
+                        client_open.fetch_or(side == Side::Down, Ordering::Release);
                     }
                     DataChannelEvent::OnMessage(message) => {
                         if message.data.len() > MAX_MESSAGE {

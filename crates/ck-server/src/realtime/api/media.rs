@@ -53,6 +53,10 @@ const LABEL: &str = "oai-events";
 const QUEUE: usize = 64;
 const MAX_MESSAGE: usize = 256 << 10;
 const BUFFERED_MAX: usize = 1 << 20;
+/// The most ICE candidates a client's offer may list. A host lists a few per network interface;
+/// the relay sends connectivity checks to every address listed, so a longer list would aim
+/// them at hosts of the client's choosing.
+const MAX_OFFER_CANDIDATES: usize = 32;
 /// Opus as Go registers it (payload type 111).
 const OPUS_FMTP: &str = "minptime=10;useinbandfec=1";
 /// How long gathering may run before the session goes on with the candidates it has.
@@ -272,6 +276,14 @@ impl Relay {
 impl MediaRelay for Relay {
     fn new_session(&self, offer: String, route: Route, hold: Hold) -> BoxFuture<'_, NewSession> {
         Box::pin(async move {
+            // A lone carriage return ends a line too: the SDP parser skips one before a line.
+            let lines = offer.split(['\r', '\n']);
+            if lines.filter(|line| line.starts_with("a=candidate:")).count() > MAX_OFFER_CANDIDATES {
+                return Err(RelayError {
+                    status: 400,
+                    message: format!("WebRTC offer exceeds the {MAX_OFFER_CANDIDATES} candidate limit"),
+                });
+            }
             // `proxyutil.BuildDialer` before taking a slot.
             let proxy = dialer::build(&route.proxy_url)
                 .map_err(|e| RelayError::new(format!("configure Codex live remote TCP proxy: {e}")))?
@@ -279,10 +291,7 @@ impl MediaRelay for Relay {
                     dialer: Arc::new(dialer),
                     scheme: proxy_scheme(&route.proxy_url),
                 });
-            let slot = self
-                .limiter
-                .acquire()
-                .ok_or_else(|| RelayError::new("Codex live media relay capacity exhausted"))?;
+            let slot = self.limiter.acquire(&route.client_key)?;
             let shared = Shared::new(slot, route, proxy, self.config.public_ip.clone());
             match &shared.proxy {
                 Some(proxy) => tracing::info!(
@@ -365,6 +374,8 @@ struct Shared {
     /// Where each side's channel delivers its messages; dropped when that side fails, which
     /// ends its receiver in [`Events`] while the other side's stays open.
     inbox: [Mutex<Option<mpsc::Sender<Frame>>>; 2],
+    /// [`Events::client_open`].
+    client_open: Arc<AtomicBool>,
     /// The live session's ends of both channels, until it takes them.
     events: Mutex<Option<Events>>,
     /// RTP forwarded from each side: packets, payload bytes.

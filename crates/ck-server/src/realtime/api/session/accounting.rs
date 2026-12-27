@@ -1,8 +1,7 @@
-//! Settlement reads the projected metadata stream and the buffered drain's unpublished usage, if any.
-use super::{Facts, sessions};
+//! Settlement reads the projected metadata stream and the usage that could not be stored in it, if any.
+use super::{Facts, Meter, sessions};
 use crate::Runtime;
 use crate::observability::usage_record::{self, AttemptReport};
-use ck_data_control::{DataKind, DataRef, Purpose};
 use ck_provider::codec::document::{Document, Value};
 use ck_provider::codec::event::Kind;
 use ck_provider::codec::internal;
@@ -25,8 +24,9 @@ pub(super) struct Counts {
 pub(super) async fn settle(
     rt: &Arc<Runtime>,
     record: Option<(&Facts, &Credential, &str, Instant)>,
+    meter: &Meter,
     held: sessions::Held,
-    buffered_usage: Option<sessions::BufferedUsage>,
+    unpublished_usage: Option<sessions::UnpublishedUsage>,
 ) -> Counts {
     let mut stream = held.stream();
     let mut usage = Usage::default();
@@ -48,10 +48,10 @@ pub(super) async fn settle(
         Err(error) => tracing::warn!(%error, "live session stream unreadable for usage"),
     }
     if let Some(record) = record {
-        if let Some((scope, snapshot)) = buffered_usage {
+        if let Some((scope, snapshot)) = unpublished_usage {
             usage.replace(scope, snapshot);
         }
-        publish(rt, record, held, usage);
+        publish(rt, record, meter, held, usage);
     }
     counts
 }
@@ -59,6 +59,7 @@ pub(super) async fn settle(
 fn publish(
     rt: &Runtime,
     (facts, credential, upstream_model, began): (&Facts, &Credential, &str, Instant),
+    meter: &Meter,
     held: sessions::Held,
     usage: Usage,
 ) {
@@ -67,40 +68,9 @@ fn publish(
     if !upstream_model.is_empty() {
         response.model = Some(upstream_model.to_owned());
     }
-    // The metadata reader keeps the last report per scope. Charge their total once;
-    // the call's sideband is a duplicate view of its media channel and never bills.
-    let total = usage
-        .attempt()
-        .into_iter()
-        .chain(usage.scoped().map(|(_, report)| report))
-        .map(|report| {
-            ck_quota::Charge::of(Some(ck_quota::Usage {
-                total: report.total_tokens,
-                input: report.input_tokens,
-                output: report.output_tokens,
-            }))
-        })
-        .filter_map(|charge| match charge {
-            ck_quota::Charge::Reported(tokens) => Some(tokens),
-            ck_quota::Charge::Unreported => None,
-        })
-        .reduce(u64::saturating_add);
-    let output = DataRef {
-        kind: DataKind::LiveSessionMetadata,
-        purpose: Purpose::AttemptOutput,
-        source: stream_id,
-        after: 0,
-        generation: stream_id,
-    };
-    let attempt = rt.control.attempt(&facts.request, 1, (), output);
     drop(held);
-    let outcome = rt.control.complete(
-        attempt.completion,
-        total.map(|total| ck_quota::Usage {
-            total: Some(total),
-            ..Default::default()
-        }),
-    );
+    // The reader keeps the last report per scope; what was charged as it arrived is not again.
+    let outcome = meter.settle(&facts.request, stream_id, &usage);
     let line = session_line(facts, began);
     usage_record::publish(
         rt.usage_queue(),

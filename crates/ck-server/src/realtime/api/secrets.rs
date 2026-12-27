@@ -15,7 +15,7 @@ use base64::Engine;
 use ck_provider::codex_live::{self as live, SessionError};
 use ck_provider::json::GoValue;
 
-use super::{Live, Principal, key_fingerprint, realtime_error};
+use super::{Live, Principal, realtime_error};
 
 /// `clientSecretPrefix`.
 pub(super) const PREFIX: &str = "ek_";
@@ -31,7 +31,7 @@ pub(crate) struct Grant {
     pub principal: String,
     /// The id of the client key that asked for it; empty under open access.
     pub issuer_key: String,
-    /// [`key_fingerprint`] of the value that key had: with another one the grant is void.
+    /// The [`super::client_key::fingerprint`] of the value that key had: with another one the grant is void.
     pub issuer_value: String,
     pub issuer_provider: String,
     /// The upstream (Codex model) session config.
@@ -204,14 +204,12 @@ fn issue(
     if let Some(refusal) = principal.refuse_model(true, &asked) {
         return refusal;
     }
-    let keys = &principal.routing.view.config().client_keys;
-    let issuer = keys.iter().find(|key| key.id == principal.key);
     let Some(created) = live.secrets.create(
         upstream,
         asked,
         lifetime,
-        &principal.key,
-        issuer.map_or_else(String::new, |key| key_fingerprint(&key.key)),
+        &principal.issuer.id,
+        principal.issuer.value.clone(),
         &principal.provider,
     ) else {
         let mut response = realtime_error(
