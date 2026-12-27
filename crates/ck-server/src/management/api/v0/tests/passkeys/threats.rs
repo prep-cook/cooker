@@ -64,7 +64,7 @@ async fn a_flood_is_refused_and_leaves_the_key_usable() {
     assert_eq!(server.state.passkeys.ceremonies.len(), 256);
 
     flood.key = Some(KEY);
-    assert_eq!(flood.post(SESSION, json!({})).await.status, 204);
+    assert_eq!(flood.post(SESSION, json!({})).await.status, 200);
     // Nor do the sign-ins that wait, of this address and of all, keep the owner from enrolling.
     let begun = flood.post(ENROL_OPTIONS, json!({"label": "Laptop"})).await;
     assert_eq!(begun.status, 200, "{}", begun.body);
@@ -114,7 +114,7 @@ async fn nobody_learns_whether_a_passkey_exists() {
     assert_eq!(refusals[0].0, 401);
     assert_eq!(refusals[0].1["errors"][0]["code"], "passkey_refused");
     assert!(refusals.iter().all(|refusal| *refusal == refusals[0]), "{refusals:?}");
-    assert_eq!(Browser::new(&many).sign_in(&mut device).await.status, 204);
+    assert_eq!(Browser::new(&many).sign_in(&mut device).await.status, 200);
 }
 
 /// What replaces the headers of the dashboard's page; an empty value leaves one out.
@@ -233,6 +233,12 @@ async fn a_stolen_session_neither_adds_nor_deletes_a_passkey() {
     let mut thief = Browser::new(&server);
     thief.address = IpAddr::from([192, 0, 2, 66]);
     thief.cookies = owner.cookies.clone();
+    // The cookie alone is not enough beside the right key either.
+    thief.key = Some(KEY);
+    let refused = thief.post(ENROL_OPTIONS, json!({"label": "Thief"})).await;
+    assert_eq!(refused.refusal(), (401, "unauthorized"));
+    assert_eq!(thief.delete(&id, "\"1\"").await.refusal(), (401, "unauthorized"));
+    thief.token = owner.token.clone();
     for key in [None, Some("wrong")] {
         thief.key = key;
         let refused = thief.post(ENROL_OPTIONS, json!({"label": "Thief"})).await;
@@ -244,6 +250,9 @@ async fn a_stolen_session_neither_adds_nor_deletes_a_passkey() {
 
     // An enrolment that the owner began belongs to the owner's session, and is spent by a try.
     let answer = owner.created(&mut Authenticator::new(2)).await;
+    (thief.key, thief.token) = (None, "1".into());
+    let refused = thief.post(ENROL_FINISH, answer.clone()).await;
+    assert_eq!(refused.refusal(), (401, "unauthorized"), "the cookie alone");
     let mut other = Browser::signed_in(&server).await;
     assert_eq!(other.post(ENROL_FINISH, answer.clone()).await.refusal(), REFUSED);
     assert_eq!(owner.post(ENROL_FINISH, answer).await.refusal(), REFUSED);
@@ -266,7 +275,7 @@ async fn of_two_equal_answers_one_is_accepted() {
         let answer = browser.asserted(&mut device).await;
         let creation = owner.created(&mut Authenticator::new(2)).await;
         for (sender, path, body, accepted) in [
-            (&browser, SIGN_IN_FINISH, &answer, 204),
+            (&browser, SIGN_IN_FINISH, &answer, 200),
             (&owner, ENROL_FINISH, &creation, 201),
         ] {
             let send = || {
@@ -316,10 +325,10 @@ async fn an_answer_counts_once_in_time_in_its_browser_and_for_its_purpose() {
 
     // A copy of the authenticator that is behind the original.
     let behind = device.counter;
-    assert_eq!(browser.sign_in(&mut device).await.status, 204);
+    assert_eq!(browser.sign_in(&mut device).await.status, 200);
     device.counter = behind;
     assert_eq!(browser.sign_in(&mut device).await.refusal(), REFUSED);
-    assert_eq!(browser.sign_in(&mut device).await.status, 204);
+    assert_eq!(browser.sign_in(&mut device).await.status, 200);
     assert_eq!(server.state.config.passkeys().len(), 1);
 }
 
@@ -413,7 +422,7 @@ async fn a_slow_request_keeps_no_place_for_an_ended_session() {
     assert_eq!(begun.status, 200, "{}", begun.body);
     let credential = device.get(&begun.body["public_key"], ORIGIN);
     let answer = json!({"ceremony_id": begun.body["ceremony_id"], "credential": credential});
-    assert_eq!(browser.post(SIGN_IN_FINISH, answer).await.status, 204);
+    assert_eq!(browser.post(SIGN_IN_FINISH, answer).await.status, 200);
 }
 
 #[tokio::test]
@@ -434,22 +443,24 @@ async fn a_revocation_during_the_write_wins() {
     assert_eq!(refused.refusal(), REFUSED);
     assert!(!refused.headers.contains_key(header::SET_COOKIE));
 
-    assert_eq!(owner.post(SESSION, json!({})).await.status, 204);
+    assert_eq!(owner.post(SESSION, json!({})).await.status, 200);
     let creation = owner.created(&mut Authenticator::new(2)).await;
     // Stands for a session that the new passkey opens before it is taken back.
     let (state, (opened, session)) = (server.state.clone(), std::sync::mpsc::channel());
     let during = installation::once(&path, Stage::BeforeReplace, move || {
         let sessions = &state.access.sessions;
         sessions.end_all();
-        let id = sessions.issue(&state.rt.config(), LIFETIME, "/".into(), Instant::now());
-        opened.send(id.unwrap()).unwrap();
+        let session = sessions.issue(&state.rt.config(), LIFETIME, "/".into(), Instant::now());
+        opened.send(session.unwrap()).unwrap();
         Ok(())
     });
     let refused = owner.post(ENROL_FINISH, creation).await;
     drop(during);
     assert_eq!(refused.refusal(), REFUSED);
     assert_eq!(server.state.config.passkeys().len(), 1, "the new passkey is gone again");
-    owner.cookies.insert("cooker_session".into(), session.recv().unwrap());
+    let session = session.recv().unwrap();
+    owner.cookies.insert("cooker_session".into(), session.id);
+    owner.token = session.token;
     assert_eq!(owner.session().await, 401, "its session too");
 }
 
@@ -466,12 +477,12 @@ async fn a_passkey_that_cannot_be_taken_back_stays_and_its_sessions_end() {
         let sessions = &state.access.sessions;
         sessions.end_all();
         // Stands for a session that the new passkey opens.
-        let id = sessions.issue(&state.rt.config(), LIFETIME, "/".into(), Instant::now());
+        let session = sessions.issue(&state.rt.config(), LIFETIME, "/".into(), Instant::now());
         // The next write is the one that takes the passkey back.
         let fault = installation::once(&destination, Stage::BeforeReplace, || {
             Err(std::io::Error::other("fixture storage fault"))
         });
-        opened.send((id.unwrap(), fault)).unwrap();
+        opened.send((session.unwrap(), fault)).unwrap();
         Ok(())
     });
     let refused = owner.post(ENROL_FINISH, creation).await;
@@ -479,7 +490,8 @@ async fn a_passkey_that_cannot_be_taken_back_stays_and_its_sessions_end() {
     let (session, _fault) = left.recv().unwrap();
     assert_eq!(refused.refusal(), (503, "store_failed"));
     assert_eq!(server.state.config.passkeys().len(), 2, "the new passkey stays");
-    owner.cookies.insert("cooker_session".into(), session);
+    owner.cookies.insert("cooker_session".into(), session.id);
+    owner.token = session.token;
     assert_eq!(owner.session().await, 401, "its session ended");
 }
 
@@ -498,7 +510,7 @@ async fn a_store_that_cannot_write_opens_no_session() {
     assert!(!refused.headers.contains_key(header::SET_COOKIE));
     assert_eq!(owner.post(ENROL_FINISH, creation).await.refusal(), failed);
     // The key is as good as before, and a deletion that may yet happen ends the sessions.
-    assert_eq!(owner.post(SESSION, json!({})).await.status, 204);
+    assert_eq!(owner.post(SESSION, json!({})).await.status, 200);
     assert_eq!(owner.delete(&id, "\"1\"").await.refusal(), failed);
     assert_eq!(owner.session().await, 401);
     drop(blocked);
@@ -517,7 +529,7 @@ async fn a_passkey_never_stands_in_the_way_of_the_key_nor_for_it() {
         assert_eq!(browser.sign_in(&mut forged).await.refusal(), REFUSED);
         assert_eq!(browser.session().await, 401);
     }
-    assert_eq!(browser.post(SESSION, json!({})).await.status, 204);
+    assert_eq!(browser.post(SESSION, json!({})).await.status, 200);
     assert_eq!(browser.session().await, 204);
 
     let off = configured("config-version: 8\nmanagement: {allowed-hosts: [router.example]}\n");

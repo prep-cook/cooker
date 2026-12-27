@@ -3,7 +3,8 @@
 use super::*;
 
 #[test]
-fn a_planted_passkey_label_is_refused_and_leaves_no_trace() {
+fn a_planted_passkey_label_and_the_secrets_of_a_session_leave_no_trace() {
+    let mut session = Vec::new();
     let log = logged(async {
         let f = Fixture::new("sensitive-passkey", false).await;
         let setting = f
@@ -15,15 +16,18 @@ fn a_planted_passkey_label_is_refused_and_leaves_no_trace() {
             f.request(Method::POST, path)
                 .header("host", "localhost")
                 .header("origin", "http://localhost")
-                .header("x-ck-dashboard", "1")
         };
         let opened = from_page("/admin/v0/session").send().await.unwrap();
-        assert_eq!(opened.status(), 204);
+        assert_eq!(opened.status(), 200);
         let cookie = opened.headers()["set-cookie"].to_str().unwrap();
         let cookie = cookie.split(';').next().unwrap().to_owned();
+        let body: Value = opened.json().await.unwrap();
+        let token = body["dashboard_token"].as_str().unwrap().to_owned();
+        session.extend([cookie.split_once('=').unwrap().1.to_owned(), token.clone()]);
         let enrol = |label: &str| {
             from_page("/admin/v0/passkeys/register/options")
                 .header("cookie", cookie.as_str())
+                .header("x-ck-dashboard", token.as_str())
                 .json(&json!({ "label": label }))
         };
         // The same request with honest text passes, so a refusal means something.
@@ -37,10 +41,18 @@ fn a_planted_passkey_label_is_refused_and_leaves_no_trace() {
         for planted in planted() {
             assert!(!holds(&bytes, &planted.trace), "a file holds {}", planted.text);
         }
+        assert!(
+            !session.iter().any(|secret| holds(&bytes, secret)),
+            "a file holds a session"
+        );
     });
     assert!(log.contains("/admin/v0/passkeys/register/options"), "{log}");
     for planted in planted() {
         let line = log.lines().find(|line| line.contains(&planted.trace));
         assert_eq!(line, None, "the log holds a refused text");
     }
+    assert!(
+        !session.iter().any(|secret| log.contains(secret)),
+        "the log holds a session"
+    );
 }

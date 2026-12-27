@@ -1,7 +1,7 @@
 //! The cases of the passkeys. The harness calls `localhost` over plain HTTP, which is an origin
 //! that browsers accept for passkeys.
 
-use super::session::SESSION;
+use super::session::{SESSION, dashboard, token};
 use super::sign_ins::case;
 use super::*;
 use crate::management::api::v0::tests::passkeys::authenticator::Authenticator;
@@ -19,10 +19,9 @@ const LABEL: &str = r#"{"label":"Laptop"}"#;
 /// Stands for the answer of the authenticator that the setup sends instead.
 const DEVICE: &str = "the answer of an authenticator";
 
-/// What the dashboard's script and the browser add to each request.
-fn dashboard() -> Vec<(header::HeaderName, String)> {
-    let dashboard = header::HeaderName::from_static("x-ck-dashboard");
-    vec![(dashboard, "1".to_owned()), (header::ORIGIN, ORIGIN.to_owned())]
+/// What the dashboard's script, with this value of its header, and the browser add to each request.
+fn from_page(value: &str) -> Vec<(header::HeaderName, String)> {
+    vec![dashboard(value), (header::ORIGIN, ORIGIN.to_owned())]
 }
 
 /// The dashboard's page of a server whose passkey origin is `origin`.
@@ -34,7 +33,7 @@ fn page(origin: &str) -> Served {
     };
     let config = format!("config-version: 8\nmanagement: {{passkey-origin: '{origin}'}}\n");
     let mut server = served_with(&config, options, |_| {});
-    server.headers = dashboard();
+    server.headers = from_page("1");
     server
 }
 
@@ -42,7 +41,8 @@ fn page(origin: &str) -> Served {
 async fn owned(origin: &str) -> Served {
     let mut server = page(origin);
     let (status, headers, body) = server.call(Method::POST, SESSION, Some(KEY)).await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(status, StatusCode::OK);
+    server.headers = from_page(&token(&body));
     keep_cookie(&mut server, &headers);
     server.headers.push((header::AUTHORIZATION, format!("Bearer {KEY}")));
     server
@@ -202,7 +202,7 @@ async fn signing_in(enrolled: bool) -> Served {
     } else {
         device.user = vec![7; 16];
     }
-    owner.headers = dashboard();
+    owner.headers = from_page("1");
     let (headers, begun) = post(&owner, SIGN_IN, String::new()).await;
     keep_cookie(&mut owner, &headers);
     let credential = device.get(&begun["public_key"], ORIGIN);
@@ -233,7 +233,7 @@ pub(super) const PASSKEYS: &[Case] = &[
     case("startPasskeySignIn", 400, SIGN_IN, r#"{"path":"router"}"#, sign_in_page),
     case("startPasskeySignIn", 404, SIGN_IN, "", sign_in_off),
     case("startPasskeySignIn", 429, SIGN_IN, "", flooded),
-    case("finishPasskeySignIn", 204, SIGNED_IN, DEVICE, || {
+    case("finishPasskeySignIn", 200, SIGNED_IN, DEVICE, || {
         signing_in(true).boxed()
     }),
     case("finishPasskeySignIn", 400, SIGNED_IN, "{}", sign_in_page),

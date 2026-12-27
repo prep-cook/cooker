@@ -1,6 +1,6 @@
 //! `/admin/v0/passkeys`: the passkeys that open the dashboard, and [`sign_in`] with one.
 //!
-//! Adding or deleting one needs the management key again beside the session: a stolen cookie is
+//! Adding or deleting one needs the management key again beside the session: a stolen session is
 //! not enough to plant a way back in, nor to lock the owner's out. The guard takes a key in
 //! place of a cookie, so these operations check both themselves.
 
@@ -22,7 +22,7 @@ use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
 use utoipa_axum::routes;
 use webauthn_rs::prelude::{RegisterPublicKeyCredential, Uuid};
 
-use super::session::{Caller, answer, caller};
+use super::session::{Caller, answer, caller, foreign};
 use super::{Errors, Link, config_page, denied};
 use crate::management::api::Management;
 use crate::management::api::access::provided_key;
@@ -30,11 +30,10 @@ use crate::management::api::admin::extract::{self, AdminQuery, Conditions, Limit
 use crate::management::api::admin::{
     AdminError, PASSKEY_EXISTS, PASSKEY_LIMIT, SENSITIVE, blocking, error, error_at, fail, send,
 };
-use crate::management::api::origin::unlisted_host;
 use crate::management::api::passkeys::ceremonies::{Ceremony, Purpose};
 use crate::management::api::passkeys::verifier::Verifier;
 use crate::management::api::passkeys::{RECORD_VERSION, from_its_page};
-use crate::management::api::session::{EXPIRED, cookie_ids, refusal};
+use crate::management::api::session::EXPIRED;
 use crate::store::config_store::{CommitError, MAX_PASSKEYS, NewPasskey, Passkey, Precondition};
 
 mod sign_in;
@@ -184,12 +183,10 @@ fn remove(state: &Management, id: &str, rev: u64) -> Result<(), AdminError> {
     deleted.map_err(|e| unsaved(state, &e))
 }
 
-/// 403 unless the dashboard's own script sent the request to a host name that management
-/// answers to.
-fn from_the_dashboard(state: &Management, cfg: &Config, parts: &Parts, from: &Caller) -> Result<(), AdminError> {
-    let problem = unlisted_host(cfg, &parts.headers, &parts.uri, from.trusted_proxy)
-        .or_else(|| refusal(&parts.headers, &parts.uri, from.trusted_proxy));
-    match problem {
+/// 403 when the request comes from another origin, or to a host name that management does not
+/// answer to.
+fn from_its_origin(state: &Management, cfg: &Config, parts: &Parts, from: &Caller) -> Result<(), AdminError> {
+    match foreign(cfg, parts, from) {
         Some(problem) => Err(refused(state, StatusCode::FORBIDDEN, problem)),
         None => Ok(()),
     }
@@ -208,22 +205,22 @@ fn at_the_origin(state: &Management, cfg: &Config, parts: &Parts, from: &Caller)
     Ok(verifier)
 }
 
-/// The management key, sent again, and a live session beside it. Returns the session's digest.
+/// The management key, sent again, and beside it a live session with its secret. Returns the
+/// digest of the session.
 async fn key_and_session(
     state: &Management,
     cfg: &Config,
     parts: &Parts,
     from: &Caller,
 ) -> Result<[u8; 32], AdminError> {
-    from_the_dashboard(state, cfg, parts, from)?;
+    from_its_origin(state, cfg, parts, from)?;
     let key = provided_key(&parts.headers);
     state
         .access
         .authenticate(cfg, &from.ip, from.local, key, &state.work)
         .await
         .map_err(|(status, message)| refused(state, status, &message))?;
-    let ids = cookie_ids(&parts.headers);
-    let session = state.access.sessions.live(cfg, &ids, Instant::now());
+    let session = state.access.sessions.live(cfg, &parts.headers, Instant::now());
     session.ok_or_else(|| refused(state, StatusCode::UNAUTHORIZED, EXPIRED))
 }
 
@@ -287,10 +284,11 @@ pub(super) async fn list_passkeys(
 /// Start adding a passkey
 ///
 /// Answers the options with which the browser creates a passkey. Needs a live session and, beside
-/// it, the management key again as `Authorization: Bearer <key>`; a wrong or missing key counts
-/// toward the ban of the address. Only the page at `management.passkey-origin` may ask, and 404
-/// `passkeys_disabled` says that the setting is empty. An address may have 8 attempts under way.
-/// No precondition applies: nothing is stored yet.
+/// it, the management key again as `Authorization: Bearer <key>`. A wrong key counts toward the
+/// ban of the address; a request without a key answers 401 and is not counted. Only the page at
+/// `management.passkey-origin` may ask, and 404 `passkeys_disabled` says that the setting is
+/// empty. An address may have 8 attempts under way. No precondition applies: nothing is stored
+/// yet.
 #[utoipa::path(
     post,
     path = "/admin/v0/passkeys/register/options",
@@ -382,10 +380,11 @@ async fn finish(state: &Arc<Management>, req: Request) -> Result<Response, Admin
     let (parts, body) = req.into_parts();
     let from = caller(state, &parts);
     let cfg = state.rt.config();
-    from_the_dashboard(state, &cfg, &parts, &from)?;
-    let ids = cookie_ids(&parts.headers);
-    (state.access.authenticate_session(&cfg, &from.ip, from.local, &ids))
-        .map_err(|(status, message)| refused(state, status, &message))?;
+    from_its_origin(state, &cfg, &parts, &from)?;
+    (state
+        .access
+        .authenticate_session(&cfg, &from.ip, from.local, &parts.headers))
+    .map_err(|(status, message)| refused(state, status, &message))?;
     let verifier = at_the_origin(state, &cfg, &parts, &from)?;
     let sent: PasskeyCreation = read(state, body).await?;
     let now = Instant::now();
@@ -402,9 +401,8 @@ async fn finish(state: &Arc<Management>, req: Request) -> Result<Response, Admin
     else {
         return Err(not_accepted(state));
     };
-    let sessions = &state.access.sessions;
-    let same_session = ids.iter().any(|id| sessions.live(&cfg, &[*id], now) == Some(session));
-    if origin != verifier.origin || !same_session {
+    let held = state.access.sessions.live(&cfg, &parts.headers, now);
+    if origin != verifier.origin || held != Some(session) {
         return Err(not_accepted(state));
     }
     blocking(state.clone(), move |state| {

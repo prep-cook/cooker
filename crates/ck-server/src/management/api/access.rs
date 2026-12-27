@@ -14,8 +14,8 @@
 //! Before any of these but availability, and never counted, come the request's host name and the
 //! web site that started it ([`super::origin`], 403).
 //! A request without a key may carry a dashboard session cookie instead ([`super::session`]):
-//! a same-origin check and the dashboard's own header (403 for any method), then the same
-//! checks up to the missing secret and the session record in place of the key, never counted
+//! a same-origin check (403 for any method), then the same checks up to the missing secret, and
+//! the session record with the secret of its sign-in in place of the key (401), never counted
 //! as a failure. Every answer past either check is `Cache-Control: no-store`.
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -32,6 +32,7 @@ use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 
 use super::origin::{unlisted_host, unlisted_site};
+use super::session::{CROSS_SITE, cookie_ids, cross_site};
 use super::v0::denied;
 use super::{Management, json_error};
 use connections::Connections;
@@ -387,18 +388,18 @@ impl Access {
         Ok(())
     }
 
-    /// A dashboard session cookie in place of the key. An unknown, expired or revoked id is a
-    /// 401 that counts no failure: ids are unguessable, and a stale cookie must not ban the
-    /// operator's address.
+    /// A dashboard session in place of the key: its cookie and its secret. An unknown, expired or
+    /// revoked id is a 401 that counts no failure, and so is a missing or wrong secret: both are
+    /// unguessable, and a stale cookie must not ban the operator's address.
     pub(crate) fn authenticate_session(
         &self,
         cfg: &Config,
         ip: &str,
         local: bool,
-        ids: &[&str],
+        headers: &HeaderMap,
     ) -> Result<(), (StatusCode, String)> {
         self.admit(cfg, ip, local)?;
-        if self.sessions.valid(cfg, ids, Instant::now()) {
+        if self.sessions.live(cfg, headers, Instant::now()).is_some() {
             Ok(())
         } else {
             Err((StatusCode::UNAUTHORIZED, super::session::EXPIRED.into()))
@@ -490,32 +491,24 @@ pub(crate) async fn guard(State(state): State<Arc<Management>>, req: Request, ne
     let provided = provided_key(req.headers()).to_vec();
     let cfg = state.rt.config();
     // A key decides on its own, as before sessions existed; the cookie counts only without one.
-    let ids: Vec<String> = if provided.is_empty() {
-        super::session::cookie_ids(req.headers())
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let by_session = provided.is_empty() && !cookie_ids(req.headers()).is_empty();
     let trusted_proxy = state.access.trusts(peer);
     let refused = unlisted_host(&cfg, req.headers(), req.uri(), trusted_proxy).or_else(|| {
-        if ids.is_empty() {
-            unlisted_site(&cfg, req.headers(), req.uri(), trusted_proxy)
+        if by_session {
+            cross_site(req.headers(), req.uri(), trusted_proxy).then_some(CROSS_SITE)
         } else {
-            super::session::refusal(req.headers(), req.uri(), trusted_proxy)
+            unlisted_site(&cfg, req.headers(), req.uri(), trusted_proxy)
         }
     });
     let checked = if let Some(refused) = refused {
         Err((StatusCode::FORBIDDEN, refused.into()))
-    } else if ids.is_empty() {
+    } else if by_session {
+        state.access.authenticate_session(&cfg, &ip, local, req.headers())
+    } else {
         state
             .access
             .authenticate(&cfg, &ip, local, &provided, &state.work)
             .await
-    } else {
-        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        state.access.authenticate_session(&cfg, &ip, local, &ids)
     };
     let mut response = match checked {
         Ok(()) => {

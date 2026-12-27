@@ -20,18 +20,18 @@ use serde::Deserialize;
 use utoipa::ToSchema;
 use webauthn_rs::prelude::PublicKeyCredential;
 
-use super::{
-    BODY_LIMIT, PasskeyCeremony, at_the_origin, busy, from_the_dashboard, not_accepted, read, refused, unsaved,
-};
+use super::{BODY_LIMIT, PasskeyCeremony, at_the_origin, busy, not_accepted, read, refused, unsaved};
 use crate::management::api::Management;
 use crate::management::api::admin::extract::LimitedBody;
 use crate::management::api::admin::{AdminError, blocking, send};
 use crate::management::api::passkeys::RECORD_VERSION;
 use crate::management::api::passkeys::ceremonies::{Ceremony, LIFETIME, Purpose};
 use crate::management::api::passkeys::verifier::Verifier;
-use crate::management::api::session::{cookie_values, digest, https, named_cookie, random_id, set_cookie};
+use crate::management::api::session::{cookie_values, digest, https, named_cookie, random_id};
 use crate::management::api::v0::Errors;
-use crate::management::api::v0::session::{Caller, SignIn, answer, caller, end, signed};
+use crate::management::api::v0::session::{
+    Caller, SignIn, SignedIn, answer, caller, end, not_the_dashboard, signed_in,
+};
 
 /// Holds a random value that ties a sign-in to the browser that began it.
 const BROWSER: &str = "cooker_passkey";
@@ -48,7 +48,9 @@ pub(crate) struct PasskeyAssertion {
 
 /// What both requests of a sign-in pass before their body is read.
 fn admitted(state: &Management, cfg: &Config, parts: &Parts, from: &Caller) -> Result<Verifier, AdminError> {
-    from_the_dashboard(state, cfg, parts, from)?;
+    if let Some(problem) = not_the_dashboard(cfg, parts, from) {
+        return Err(refused(state, StatusCode::FORBIDDEN, problem));
+    }
     (state.access.admit(cfg, &from.ip, from.local)).map_err(|(status, message)| refused(state, status, &message))?;
     let verifier = at_the_origin(state, cfg, parts, from)?;
     let counted = state.passkeys.budget.admit(&from.ip, Instant::now());
@@ -139,11 +141,11 @@ async fn start(state: &Arc<Management>, req: Request) -> Result<Response, AdminE
 
 /// Sign in with a passkey
 ///
-/// Checks the browser's answer and sets the session cookie, as `POST /admin/v0/session` does. It
-/// replaces the session whose cookie the request carries. An attempt is spent by its first
-/// answer, right or wrong. 401 `passkey_refused` is the one refusal, for an unknown passkey as for
-/// a wrong signature; it counts toward no ban, and the management key signs in as before. After a
-/// 503 no session is open. No precondition applies.
+/// Checks the browser's answer and opens a session, as `POST /admin/v0/session` does: it sets the
+/// cookie, answers the `dashboard_token`, and replaces the session whose cookie the request
+/// carries. An attempt is spent by its first answer, right or wrong. 401 `passkey_refused` is the
+/// one refusal, for an unknown passkey as for a wrong signature; it counts toward no ban, and the
+/// management key signs in as before. After a 503 no session is open. No precondition applies.
 #[utoipa::path(
     post,
     path = "/admin/v0/session/passkey/finish",
@@ -151,7 +153,7 @@ async fn start(state: &Arc<Management>, req: Request) -> Result<Response, AdminE
     tag = "session",
     request_body(content = PasskeyAssertion, description = "The browser's answer, at most 32 KiB."),
     responses(
-        (status = 204, description = "Signed in.", headers(
+        (status = 200, description = "Signed in.", body = SignedIn, headers(
             ("X-Request-Id" = String, description = "Id of this request, also in the access log."),
             ("Set-Cookie" = String, description = "The session cookie, `cooker_session`. `cooker_passkey` is cleared \
                 unless another sign-in of the browser waits."),
@@ -220,11 +222,11 @@ async fn finish(state: &Arc<Management>, req: Request) -> Result<Response, Admin
     .await?;
     let sessions = &state.access.sessions;
     let opened = sessions.issue_since(generation, lifetime, path.clone(), Instant::now());
-    let id = opened.ok_or_else(|| not_accepted(state))?;
+    let opened = opened.ok_or_else(|| not_accepted(state))?;
     end(state, &parts);
-    let secure = https(&parts, from.trusted_proxy);
-    let mut response = signed(set_cookie(&id, &path, lifetime, secure));
+    let mut response = signed_in(state, &parts, &from, opened, lifetime, &path);
     if !state.passkeys.ceremonies.waits_for(&browser, Instant::now()) {
+        let secure = https(&parts, from.trusted_proxy);
         let spent = named_cookie(BROWSER, "", &path, Duration::ZERO, secure);
         response.headers_mut().append(header::SET_COOKIE, spent);
     }
