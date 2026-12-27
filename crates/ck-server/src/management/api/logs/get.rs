@@ -29,38 +29,59 @@ fn listing(lines: Vec<String>, count: usize, latest: i64, next: String, reset: b
     }
 }
 
-fn parse_cutoff(raw: &str) -> i64 {
-    raw.trim().parse::<i64>().ok().filter(|v| *v > 0).unwrap_or(0)
+/// `after` as given: Unix seconds, 0 for every line.
+fn parse_cutoff(raw: &str) -> Result<i64, Refusal> {
+    match raw.trim().parse::<i64>() {
+        Ok(seconds) if seconds >= 0 => Ok(seconds),
+        _ => Err(Refusal::query("invalid after: must be Unix seconds, 0 or more")),
+    }
+}
+
+/// `limit` as given: 0, for every line, when empty.
+fn parse_limit(limit: &str) -> Result<usize, Refusal> {
+    if limit.is_empty() {
+        return Ok(0);
+    }
+    match limit.parse::<i64>() {
+        Ok(n) if n > 0 => Ok(usize::try_from(n).unwrap_or(usize::MAX)),
+        Ok(_) => Err(Refusal::query("invalid limit: must be greater than zero")),
+        Err(_) => Err(Refusal::query("invalid limit: must be a positive integer")),
+    }
 }
 
 /// Go `GetLogs`.
-pub(crate) async fn read_logs(state: &Management, cursor: &str, after: &str, limit: &str) -> Result<Listing, Refusal> {
+pub(crate) async fn read_logs(
+    state: &Management,
+    cursor: &str,
+    after: Option<&str>,
+    limit: &str,
+) -> Result<Listing, Refusal> {
     if !setting(state, "logging-to-file") {
         return Err(Refusal::logging_disabled());
     }
-    let (cursor, after, limit) = (cursor.trim().to_owned(), after.to_owned(), limit.trim().to_owned());
-    let (dir, zone) = (state.log_dir.clone(), state.log_zone);
+    let (cursor, limit) = (cursor.trim().to_owned(), limit.trim().to_owned());
+    let after = after.map(str::to_owned);
+    let dir = state.log_dir.clone();
+    #[cfg(test)]
+    let zone = state.log_zone;
+    #[cfg(not(test))]
+    let zone = None;
     state
         .work
-        .spawn_blocking(move || get_logs_sync(&dir, &cursor, &after, &limit, zone))
+        .spawn_blocking(move || get_logs_sync(&dir, &cursor, after.as_deref(), &limit, zone))
         .await
         .unwrap_or_else(|_| Err(Refusal::failed("internal error")))
 }
 
-fn get_logs_sync(dir: &Path, cursor: &str, after: &str, limit: &str, zone: Zone) -> Result<Listing, Refusal> {
-    let limit = if limit.is_empty() {
-        0
-    } else {
-        match limit.parse::<i64>() {
-            Ok(n) if n > 0 => usize::try_from(n).unwrap_or(usize::MAX),
-            Ok(_) => return Err(Refusal::query("invalid limit: must be greater than zero")),
-            Err(_) => return Err(Refusal::query("invalid limit: must be a positive integer")),
-        }
-    };
+fn get_logs_sync(dir: &Path, cursor: &str, after: Option<&str>, limit: &str, zone: Zone) -> Result<Listing, Refusal> {
+    let limit = parse_limit(limit)?;
+    // A marker says where to go on, so `after` is not read with one.
+    let cutoff = after.filter(|_| cursor.is_empty()).map(parse_cutoff);
+    let cutoff = cutoff.transpose()?.unwrap_or(0);
     let files = match collect_log_files(dir) {
         Ok(f) => f,
         Err(e) if not_found(&e) => {
-            let mut latest = parse_cutoff(after);
+            let mut latest = cutoff;
             if let Some(c) = (!cursor.is_empty()).then(|| decode_cursor(cursor)).flatten() {
                 latest = latest.max(c.latest_timestamp);
             }
@@ -68,10 +89,9 @@ fn get_logs_sync(dir: &Path, cursor: &str, after: &str, limit: &str, zone: Zone)
         }
         Err(e) => return Err(Refusal::failed(format!("failed to list log files: {e}"))),
     };
-    let cutoff = parse_cutoff(after);
     let read_error = |e: std::io::Error| Err(Refusal::failed(format!("failed to read log files: {e}")));
     if !cursor.is_empty() {
-        return match read_from_cursor(dir, &files, cursor, limit, zone) {
+        return match read_from_cursor(&files, cursor, limit, zone) {
             Err(e) => read_error(e),
             Ok((out, true)) => match tail(&files, limit, out.latest, zone) {
                 Ok(t) => {
@@ -135,5 +155,21 @@ fn get_logs_sync(dir: &Path, cursor: &str, after: &str, limit: &str, zone: Zone)
     match cursor_for_latest(&files, latest) {
         Ok(next) => Ok(listing(lines.into(), total, latest, next, false)),
         Err(e) => Err(Refusal::failed(format!("failed to prepare log cursor: {e}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn after_is_seconds_or_refused_and_a_marker_sets_it_aside() {
+        let dir = std::env::temp_dir().join(format!("cooker-no-logs-{}", uuid::Uuid::new_v4()));
+        for bad in ["", "-1", "2026-12-27", "1.5", "99999999999999999999"] {
+            let refused = get_logs_sync(&dir, "", Some(bad), "", None).err().unwrap();
+            assert_eq!((refused.0, refused.1), (400, "invalid_query"), "{bad:?}");
+        }
+        assert!(get_logs_sync(&dir, "", Some("0"), "", None).is_ok());
+        assert!(get_logs_sync(&dir, "stale", Some("bad"), "", None).is_ok());
     }
 }

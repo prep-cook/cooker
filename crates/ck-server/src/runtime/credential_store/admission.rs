@@ -26,19 +26,10 @@ pub(super) fn codex_patched(
         Ok(Value::Object(target)) if !(refresh_write && target.is_empty()) => target,
         _ => return None,
     };
-    let mut doc = GoValue::parse_f64(bytes)?.into_object().ok()?;
+    let mut doc = ck_provider::credentials::parse_document(bytes)?.into_object().ok()?;
     patch.apply(&target, &mut doc);
     if !refresh_write {
-        let hyphenated: Vec<String> = doc
-            .keys()
-            .filter(|k| ck_provider::credential::canonical_metadata_key(k) != k.as_str())
-            .cloned()
-            .collect();
-        for key in hyphenated {
-            let value = doc.remove(&key).expect("listed above");
-            doc.entry(ck_provider::credential::canonical_metadata_key(&key).to_owned())
-                .or_insert(value);
-        }
+        ck_provider::credentials::normalize_document(&mut doc);
     }
     Some(GoValue::Object(doc).marshal())
 }
@@ -157,7 +148,7 @@ impl CredentialStore {
                     inner.generation += 1;
                     next.revision = inner.generation;
                     let stored = sha256(bytes);
-                    self.note_provenance(&next.id, next.revision, stored, None);
+                    self.note_provenance(&next.id, next.revision, stored);
                     let next = Arc::new(next);
                     self.register(std::slice::from_ref(&inner.creds[index]), std::slice::from_ref(&next));
                     if credentials_changed(original, &next) {

@@ -12,24 +12,17 @@ const CURSOR_VERSION: i64 = 1;
 
 const FINGERPRINT_MAX: u64 = 4 * 1024;
 
-#[derive(Serialize, Deserialize, Default, Clone)]
-#[serde(default)]
+#[derive(Serialize, Deserialize, Default)]
 pub(super) struct Cursor {
     v: i64,
     file: String,
     offset: i64,
     size: i64,
-    #[serde(rename = "modTime")]
-    mod_time: i64,
-    #[serde(rename = "modTimeUnixNano", skip_serializing_if = "is_zero")]
-    mod_time_unix_nano: i64,
+    #[serde(rename = "modTimeUnixNano")]
+    mod_nanos: i64,
     #[serde(rename = "latestTimestamp")]
     pub(super) latest_timestamp: i64,
     fingerprint: String,
-}
-
-fn is_zero(v: &i64) -> bool {
-    *v == 0
 }
 
 impl Cursor {
@@ -40,14 +33,6 @@ impl Cursor {
             self.offset
         }
     }
-
-    fn mod_nanos(&self) -> i64 {
-        if self.mod_time_unix_nano > 0 {
-            self.mod_time_unix_nano
-        } else {
-            self.mod_time.saturating_mul(1_000_000_000)
-        }
-    }
 }
 
 pub(super) fn decode_cursor(raw: &str) -> Option<Cursor> {
@@ -55,16 +40,13 @@ pub(super) fn decode_cursor(raw: &str) -> Option<Cursor> {
     if raw.is_empty() {
         return None;
     }
-    let data = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(raw)
-        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(raw))
-        .ok()?;
+    let data = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(raw).ok()?;
     let c: Cursor = serde_json::from_slice(&data).ok()?;
     let valid = c.v == CURSOR_VERSION
         && allowed_cursor_file(&c.file)
         && c.offset >= 0
         && c.size >= 0
-        && c.mod_time >= 0
+        && c.mod_nanos >= 0
         && c.latest_timestamp >= 0
         && !c.fingerprint.trim().is_empty();
     valid.then_some(c)
@@ -114,14 +96,12 @@ fn new_cursor(path: &Path, offset: i64, latest: i64) -> IoResult<String> {
         ..Cursor::default()
     };
     let fingerprint = fingerprint(path, probe.boundary())?;
-    let nanos = mod_nanos(&meta);
     let cursor = Cursor {
         v: CURSOR_VERSION,
         file: base_name(path),
         offset,
         size,
-        mod_time: nanos.div_euclid(1_000_000_000),
-        mod_time_unix_nano: nanos,
+        mod_nanos: mod_nanos(&meta),
         latest_timestamp: latest,
         fingerprint,
     };
@@ -143,7 +123,7 @@ fn matches_cursor(path: &Path, c: &Cursor) -> IoResult<(bool, bool)> {
 }
 
 fn changed_after(path: &Path, c: &Cursor) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| !m.is_dir() && m.len() > 0 && mod_nanos(&m) > c.mod_nanos())
+    std::fs::metadata(path).is_ok_and(|m| !m.is_dir() && m.len() > 0 && mod_nanos(&m) > c.mod_nanos)
 }
 
 fn empty_main(c: &Cursor) -> bool {
@@ -212,7 +192,7 @@ fn reset_ambiguous_empty_main(files: &[PathBuf], main: usize, c: &Cursor) -> boo
     let Ok(meta) = std::fs::metadata(&files[main]) else {
         return false;
     };
-    if meta.is_dir() || (meta.len() as i64 == c.size && mod_nanos(&meta) == c.mod_nanos()) {
+    if meta.is_dir() || (meta.len() as i64 == c.size && mod_nanos(&meta) == c.mod_nanos) {
         return false;
     }
     files.iter().enumerate().any(|(i, p)| {
@@ -236,13 +216,7 @@ pub(super) fn cursor_for_latest(files: &[PathBuf], latest: i64) -> IoResult<Stri
 }
 
 /// Go `readLogFilesFromCursor`: `(output, reset)`.
-pub(super) fn read_from_cursor(
-    dir: &Path,
-    files: &[PathBuf],
-    raw: &str,
-    limit: usize,
-    zone: Zone,
-) -> IoResult<(Output, bool)> {
+pub(super) fn read_from_cursor(files: &[PathBuf], raw: &str, limit: usize, zone: Zone) -> IoResult<(Output, bool)> {
     let Some(c) = decode_cursor(raw) else {
         return Ok((Output::default(), true));
     };
@@ -251,9 +225,6 @@ pub(super) fn read_from_cursor(
         next: raw.to_owned(),
         ..Output::default()
     };
-    if !allowed_cursor_file(&c.file) || std::path::absolute(dir).is_err() {
-        return Ok((out, true));
-    }
     let Some(start) = locate(files, &c)? else {
         return Ok((out, true));
     };

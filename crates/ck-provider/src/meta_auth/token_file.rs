@@ -1,6 +1,8 @@
 //! The stored token file: encoding, merging and saving.
 
 use super::*;
+use crate::credential::canonical_metadata_key;
+use crate::credentials::document_number;
 
 /// Persisted credential fields (MetaTokenStorage). `type` and `auth_kind` are forced on
 /// write and have no field.
@@ -133,10 +135,8 @@ const CREDENTIAL_FIELDS: [&str; 11] = [
 /// A Go `map[string]any` as the custom writer sees it.
 pub(crate) type GoMap = BTreeMap<String, GoValue>;
 
-/// Go `json.Unmarshal` into `map[string]any`: numbers become float64, so they re-encode
-/// in Go's float form (`1.0` -> `1`, `1e21` -> `1e+21`). A number that overflows float64
-/// becomes `null` and marks the decode as failed (Go keeps the partial map and returns an
-/// error). `None` when Go leaves the map nil: invalid JSON or a non-object.
+/// An overflowing number becomes `null` and marks the decode as failed. The partial
+/// map is still usable. Invalid JSON and non-objects yield no map.
 pub(crate) fn go_map_from_json(raw: &[u8]) -> Option<(GoMap, bool)> {
     check_valid(raw).ok()?;
     match GoValue::parse(raw)?.into_object() {
@@ -147,7 +147,7 @@ pub(crate) fn go_map_from_json(raw: &[u8]) -> Option<(GoMap, bool)> {
             let mut value = GoValue::Object(map);
             value.visit_mut(|v| {
                 if let GoValue::Number(literal) = v {
-                    *v = match go_float(literal) {
+                    *v = match document_number(literal.as_bytes()) {
                         Some(number) => GoValue::Number(number),
                         None => {
                             clean = false;
@@ -185,7 +185,7 @@ fn all_numbers_finite(raw: &[u8]) -> bool {
                 {
                     i += 1;
                 }
-                if go_float(&String::from_utf8_lossy(&raw[start..i])).is_none() {
+                if document_number(&raw[start..i]).is_none() {
                     return false;
                 }
             }
@@ -193,12 +193,6 @@ fn all_numbers_finite(raw: &[u8]) -> bool {
         }
     }
     true
-}
-
-/// Go's encoding of a float64 decoded from `literal`, or `None` when the literal
-/// overflows float64 (Go: UnmarshalTypeError).
-fn go_float(literal: &str) -> Option<String> {
-    gj::json_float(literal.parse::<f64>().ok()?)
 }
 
 /// SaveTokenToFile's content. With a `snapshot` (managed saves) its non-credential keys
@@ -283,25 +277,6 @@ fn is_token_payload_key(key: &str) -> bool {
     )
 }
 
-/// `CanonicalCredentialMetadataKey`.
-fn canonical_key(key: &str) -> &str {
-    match key {
-        "api-key" => "api_key",
-        "base-url" => "base_url",
-        "disable-cooling" => "disable_cooling",
-        "excluded-models" => "excluded_models",
-        "fingerprint-profile" => "fingerprint_profile",
-        "model-aliases" => "model_aliases",
-        "openapi-location" => "openapi_location",
-        "openapi-models" => "openapi_models",
-        "proxy-url" => "proxy_url",
-        "request-retry" => "request_retry",
-        "request-scoped-errors" => "request_scoped_errors",
-        "tool-prefix-disabled" => "tool_prefix_disabled",
-        other => other,
-    }
-}
-
 /// `MergeExistingAuthMetadata` for a login that lands on an existing file: user settings
 /// survive, token payload (and Meta's key material) does not. Returns the disabled flag
 /// the file carried, unless the new metadata sets one.
@@ -317,7 +292,7 @@ pub(crate) fn merge_existing(metadata: &mut GoMap, existing: &GoMap, provider: &
         }
         if meta
             && matches!(
-                canonical_key(key),
+                canonical_metadata_key(key),
                 "api_key" | "dca_token" | "dca_expired" | "dca_expires_at"
             )
         {
@@ -328,27 +303,11 @@ pub(crate) fn merge_existing(metadata: &mut GoMap, existing: &GoMap, provider: &
     disabled
 }
 
-/// `NormalizeCredentialMetadata`: alias keys become canonical; an explicit canonical key wins.
-pub(crate) fn normalize_metadata(metadata: &mut GoMap) {
-    let aliases: Vec<String> = metadata
-        .keys()
-        .filter(|k| canonical_key(k) != k.as_str())
-        .cloned()
-        .collect();
-    for alias in aliases {
-        let canonical = canonical_key(&alias).to_owned();
-        if let Some(value) = metadata.remove(&alias) {
-            metadata.entry(canonical).or_insert(value);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// An existing credential at encoding/json's depth limit converts its numbers to
-    /// float64 on a 2 MiB stack; an overflowing literal anywhere marks it unclean.
+    /// Even at the depth limit, an overflowing literal anywhere marks the map unclean.
     #[test]
     fn go_map_from_json_handles_the_depth_limit() {
         std::thread::Builder::new()
@@ -373,9 +332,8 @@ mod tests {
     }
 
     #[test]
-    fn go_float_matches_strconv() {
-        // Expected strings from Go: json.Marshal(float64(x)).
-        for (literal, go) in [
+    fn document_numbers_keep_integers_and_normalize_decimals() {
+        for (literal, expected) in [
             ("1", "1"),
             ("1.0", "1"),
             ("0.10", "0.1"),
@@ -385,12 +343,16 @@ mod tests {
             ("1e-10", "1e-10"),
             ("0.000001", "0.000001"),
             ("-2.50", "-2.5"),
-            ("9007199254740993", "9007199254740992"),
+            ("9007199254740993", "9007199254740993"),
             ("123456789012345678901", "123456789012345680000"),
         ] {
-            assert_eq!(go_float(literal).as_deref(), Some(go), "{literal}");
+            assert_eq!(
+                document_number(literal.as_bytes()).as_deref(),
+                Some(expected),
+                "{literal}"
+            );
         }
-        assert_eq!(go_float("1e400"), None, "float64 overflow is a decode error");
+        assert_eq!(document_number(b"1e400"), None, "float64 overflow is a decode error");
     }
 
     #[test]

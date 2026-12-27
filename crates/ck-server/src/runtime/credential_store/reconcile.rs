@@ -6,7 +6,6 @@ use std::sync::{Arc, PoisonError};
 use ck_config::Config;
 use ck_provider::candidate::Rules;
 use ck_provider::credential::{Credential, Source};
-use ck_provider::json::GoValue;
 
 use super::{CredentialStore, Inner, Provenance, registration::unchanged};
 
@@ -30,21 +29,16 @@ impl CredentialStore {
             .cloned()
     }
 
-    pub(super) fn note_provenance(&self, id: &str, revision: u64, sha256: [u8; 32], doc: Option<Arc<GoValue>>) {
-        self.provenance.lock().unwrap_or_else(PoisonError::into_inner).insert(
-            id.to_owned(),
-            Provenance {
-                revision,
-                sha256,
-                doc,
-                loaded: false,
-            },
-        );
+    pub(super) fn note_provenance(&self, id: &str, revision: u64, sha256: [u8; 32]) {
+        let provenance = Provenance { revision, sha256 };
+        self.provenance
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.to_owned(), provenance);
     }
 
     /// Records that the current file credentials were loaded from the bytes `read`
-    /// hashed (an auth-folder scan's [`AuthScan::read`]). A credential whose recorded
-    /// save already holds those bytes at its revision keeps that save's document.
+    /// hashed (an auth-folder scan's [`AuthScan::read`]).
     ///
     /// [`AuthScan::read`]: ck_provider::credentials::AuthScan
     pub fn note_loaded(&self, read: &std::collections::BTreeMap<std::path::PathBuf, [u8; 32]>) {
@@ -54,20 +48,11 @@ impl CredentialStore {
         for c in creds.iter() {
             let Source::File(path) = &c.source else { continue };
             let Some(&hash) = read.get(path) else { continue };
-            let same = provenance
-                .get(&c.id)
-                .is_some_and(|p| p.revision == c.revision && p.sha256 == hash);
-            if !same {
-                provenance.insert(
-                    c.id.clone(),
-                    Provenance {
-                        revision: c.revision,
-                        sha256: hash,
-                        doc: None,
-                        loaded: false,
-                    },
-                );
-            }
+            let source = Provenance {
+                revision: c.revision,
+                sha256: hash,
+            };
+            provenance.insert(c.id.clone(), source);
         }
     }
 

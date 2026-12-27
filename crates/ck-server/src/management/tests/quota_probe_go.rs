@@ -233,6 +233,19 @@ async fn http_step(client: &wreq::Client, base: &str, dirs: &Dirs, args: &Value,
     })
 }
 
+/// The recording writes some probe settings under a second spelling, which cooker does not
+/// read. Go took `tier_id` when it was set, else `tierId`.
+fn current_spelling(body: &str) -> String {
+    [
+        (r#""headers":"#, r#""header":"#),
+        (r#""tier_name":"","tierName":"#, r#""tier_name":"#),
+        (r#","tierId":"account.tier_id""#, ""),
+        (r#""displayName":"#, r#""display_name":"#),
+    ]
+    .iter()
+    .fold(body.to_owned(), |body, (old, new)| body.replace(old, new))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quota_probe_fetch_matches_go() {
     let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/quota_probe_go.json")).unwrap();
@@ -257,9 +270,10 @@ async fn quota_probe_fetch_matches_go() {
             "auths" => {
                 use std::os::unix::fs::PermissionsExt as _;
                 assert!(base.is_empty(), "credentials are staged before the server starts");
+                stage_obsolete_probe(&dirs);
                 for (name, body) in args.as_object().unwrap() {
                     let path = dirs.auths.join(name);
-                    std::fs::write(&path, dirs.placeholders(body.as_str().unwrap())).unwrap();
+                    std::fs::write(&path, dirs.placeholders(&current_spelling(body.as_str().unwrap()))).unwrap();
                     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
                 }
                 Value::Null
@@ -286,6 +300,7 @@ async fn quota_probe_fetch_matches_go() {
             ));
         }
     }
+    assert_obsolete_settings_ignored(&client, &base, &dirs).await;
     let _ = std::fs::remove_dir_all(&work);
     assert!(
         failures.is_empty(),
@@ -293,4 +308,35 @@ async fn quota_probe_fetch_matches_go() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+fn stage_obsolete_probe(dirs: &Dirs) {
+    let body = serde_json::json!({
+        "type": "codex", "access_token": "local-test",
+        "quota_probe": {
+            "url": "UPSTREAM/mapped", "headers": {"X-Obsolete": "ignored"},
+            "mapping": {
+                "plan": "account.plan", "tierName": "account.tier", "tierId": "account.tier_id",
+                "groups": [{"displayName": "usage.label", "buckets": [{"remaining_fraction": "fixed.frac"}]}]
+            }
+        }
+    });
+    std::fs::write(dirs.auths.join("obsolete.json"), dirs.placeholders(&body.to_string())).unwrap();
+}
+
+async fn assert_obsolete_settings_ignored(client: &wreq::Client, base: &str, dirs: &Dirs) {
+    let args = serde_json::json!({"method":"POST", "path":"/admin/v0/credentials/obsolete.json/quota/fetch"});
+    let before = dirs.upstream.seen.lock().unwrap().len();
+    let response = http_step(client, base, dirs, &args, 0).await;
+    assert_eq!(response["status"], 200);
+    let body: Value = serde_json::from_str(response["body"].as_str().unwrap()).unwrap();
+    assert_eq!(body["subscription"]["plan"], "team");
+    assert_eq!(body["subscription"]["tier_name"], "");
+    assert_eq!(body["subscription"]["tier_id"], "");
+    assert_eq!(body["groups"][0]["display_name"], "");
+    let seen = dirs.upstream.seen.lock().unwrap();
+    let seen = &seen[before..];
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["uri"], "/mapped");
+    assert!(seen[0]["header"].get("X-Obsolete").is_none());
 }

@@ -1,5 +1,4 @@
 //! Credential file upload.
-use super::go_doc::{ALIASES, normalize_go};
 use super::record::{ends_json, unsafe_name};
 use super::reply::{Refusal, blocking};
 use super::save::codex_record;
@@ -187,11 +186,7 @@ pub(in crate::management::api) fn prepare_upload(
     // Loading tolerates invalid exclusion rules, so they are rejected here (Go 1a28c61e),
     // after Go's `NormalizeCredentialMetadata`, so an error names the canonical key.
     let mut canonical = meta.clone();
-    for (alias, canon) in ALIASES {
-        if let Some(v) = canonical.remove(*alias) {
-            canonical.entry(*canon).or_insert(v);
-        }
-    }
+    credentials::normalize_metadata(&mut canonical);
     if let (_, Some(e)) = credentials::excluded_models_from_metadata(&canonical) {
         return Err((true, format!("invalid auth file: {e}")));
     }
@@ -199,13 +194,10 @@ pub(in crate::management::api) fn prepare_upload(
         .map_err(|e| (true, format!("invalid auth file: invalid weight in {base}: {e}")))?;
     // Preserve uploaded bytes when their metadata is already canonical; otherwise
     // persist canonical keys and the synthesized disabled flag.
+    let provider = synthesized.as_ref().map_or("", |c| c.provider.as_str());
+    let codex = codex_record(provider, &canonical);
     let uploaded: BTreeMap<String, Value> = meta.into_iter().collect();
-    let mut persisted = uploaded.clone();
-    for (alias, canon) in ALIASES {
-        if let Some(v) = persisted.remove(*alias) {
-            persisted.entry((*canon).to_owned()).or_insert(v);
-        }
-    }
+    let mut persisted: BTreeMap<String, Value> = canonical.into_iter().collect();
     // Go's fallback auth (no synthesizer claims the file) is registered enabled.
     let disabled = synthesized.as_ref().is_some_and(|c| c.disabled);
     persisted.insert("disabled".into(), disabled.into());
@@ -214,13 +206,11 @@ pub(in crate::management::api) fn prepare_upload(
     } else {
         serde_json::to_vec(&persisted).map_err(|e| (false, e.to_string()))?
     };
-    let provider = synthesized.as_ref().map_or("", |c| c.provider.as_str());
-    let codex = codex_record(provider, &canonical);
     Ok((dst, bytes, synthesized, codex))
 }
 
-/// The bytes Go's store writes for the upload `data`: a Codex login goes through
-/// `PersistCodexAuthFile`, without merging tokens from the previous document.
+/// The bytes to store for the upload `data`: a Codex login is encoded as
+/// `PersistCodexAuthFile` does, without merging tokens from the previous document.
 fn stored_bytes(state: &Management, name: &str, data: &[u8]) -> Result<Vec<u8>, Refusal> {
     let prepared = prepare_upload(state, name, data);
     let (_, bytes, synthesized, codex) = prepared.map_err(|(invalid, detail)| match invalid {
@@ -231,11 +221,11 @@ fn stored_bytes(state: &Management, name: &str, data: &[u8]) -> Result<Vec<u8>, 
         return Ok(bytes);
     }
     let disabled = synthesized.is_some_and(|c| c.disabled);
-    let mut doc = GoValue::parse_f64(data)
+    let mut doc = GoValue::parse(data)
         .and_then(|v| v.into_object().ok())
         .unwrap_or_default();
     doc.insert("disabled".into(), GoValue::Bool(disabled));
-    normalize_go(&mut doc);
+    credentials::normalize_document(&mut doc);
     Ok(GoValue::Object(doc).marshal())
 }
 

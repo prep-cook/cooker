@@ -3,7 +3,6 @@
 use std::sync::{Arc, PoisonError};
 
 use ck_provider::credential::{Credential, Source};
-use ck_provider::json::GoValue;
 
 use super::{Commit, CredentialStore, Inner, PatchError, Saved, reconcile::removed_ids, sha256};
 use crate::store::credential_store::CredentialCommand;
@@ -64,7 +63,6 @@ impl CredentialStore {
             bytes: bytes.to_vec(),
             write: true,
             disk: None,
-            doc: None,
         };
         self.commit_file_backed(id, expected_revision, commit, next).map(drop)
     }
@@ -96,12 +94,7 @@ impl CredentialStore {
         commit: Commit,
         next: Option<Credential>,
     ) -> Result<Option<Saved>, PatchError> {
-        let Commit {
-            bytes,
-            write,
-            disk,
-            doc,
-        } = commit;
+        let Commit { bytes, write, disk } = commit;
         // A new ID can replace another credential, whose own write lock is not held here.
         let exclusive = next.as_ref().is_some_and(|n| n.id != id);
         let written = self.write_admitted(
@@ -115,7 +108,7 @@ impl CredentialStore {
                 // The SQL acknowledgement already happened, even for write=false.
                 Ok(Some((None, bytes, (next, held))))
             },
-            |inner, index, _, (next, held)| self.publish_file_commit(inner, index, next, held, doc),
+            |inner, index, _, (next, held)| self.publish_file_commit(inner, index, next, held),
         )?;
         let (removed, saved) = written.unwrap_or_default();
         self.close_sessions(removed);
@@ -176,7 +169,6 @@ impl CredentialStore {
         index: usize,
         next: Option<Credential>,
         held: [u8; 32],
-        doc: Option<Arc<GoValue>>,
     ) -> (Vec<String>, Option<Saved>) {
         let before = inner.creds.clone();
         let previous = Arc::make_mut(&mut inner.creds).remove(index);
@@ -188,7 +180,7 @@ impl CredentialStore {
         if let Some(mut next) = next {
             inner.generation += 1;
             next.revision = inner.generation;
-            self.note_provenance(&next.id, next.revision, held, doc);
+            self.note_provenance(&next.id, next.revision, held);
             Arc::make_mut(&mut inner.creds).retain(|c| c.id != next.id);
             let at = index.min(inner.creds.len());
             let next = Arc::new(next);

@@ -125,6 +125,7 @@ fn accounts_of_one_project_keep_their_own_documents() {
     let dir = std::env::temp_dir().join(format!("cooker-vertex-accounts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut account: Value = serde_json::from_str(fixture()["import"][0]["input"].as_str().unwrap()).unwrap();
+    account["opaque"] = u64::MAX.into();
     let mut key_of = |email: &str, id: &str| {
         account["client_email"] = email.into();
         account["private_key_id"] = id.into();
@@ -137,6 +138,7 @@ fn accounts_of_one_project_keep_their_own_documents() {
     };
     let stored = |path: &std::path::Path| {
         let document: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(document["service_account"]["opaque"], u64::MAX);
         document["service_account"]["private_key_id"].clone()
     };
     let first = import(key_of("one@proj-1.example", "one-old"));

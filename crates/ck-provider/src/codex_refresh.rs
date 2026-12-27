@@ -290,14 +290,13 @@ impl Partition {
         (!self.after.is_empty() && same_version(target, &self.after)).then_some(&self.after)
     }
 
-    /// Go `applyCredentialFields`: the fields the refresh changed against `base`, as Go
-    /// holds them (its maps decode numbers as float64).
+    /// Apply only the fields the refresh changed against `base`.
     fn apply(&self, base: &Map<String, Value>, doc: &mut BTreeMap<String, GoValue>) {
         for (key, value) in &self.after {
             if base.get(key) != Some(value) {
                 let go = serde_json::to_vec(value)
                     .ok()
-                    .and_then(|text| GoValue::parse_f64(&text))
+                    .and_then(|text| crate::credentials::parse_document(&text))
                     .unwrap_or_else(|| GoValue::from_json(value));
                 doc.insert(key.clone(), go);
             }

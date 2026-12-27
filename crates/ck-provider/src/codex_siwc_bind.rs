@@ -32,10 +32,9 @@ pub enum BindError {
 
 type GoMap = BTreeMap<String, GoValue>;
 
-/// Go `json.Unmarshal(data, &map[string]any)`: `Ok(None)` for `null` (a nil map),
-/// numbers through float64. The error is the cause Go wraps.
+/// JSON `null` leaves the map empty.
 fn decode(data: &[u8]) -> Result<Option<GoMap>, String> {
-    match GoValue::parse_f64(data).map(GoValue::into_object) {
+    match crate::credentials::parse_document(data).map(GoValue::into_object) {
         Some(Ok(map)) => Ok(Some(map)),
         Some(Err(GoValue::Null)) => Ok(None),
         Some(Err(_)) => Err("json: cannot unmarshal into Go value of type map[string]interface {}".into()),
@@ -123,7 +122,7 @@ pub fn device_id(path: &Path) -> Result<String, String> {
 
 /// Go `saveSIWCToCodexCredentialFile` after its log line: under the credential lock, the
 /// current file with `use_siwc` set and `siwc` replaced, encoded as Go's `json.Marshal`
-/// of the decoded map (sorted keys, numbers through float64), written atomically.
+/// of the decoded map with sorted keys, written atomically.
 /// Blocking.
 pub fn save(path: &Path, tokens: &Tokens) -> Result<(), String> {
     with_file_lock(path, || save_unlocked(path, tokens))

@@ -295,6 +295,7 @@ async fn a_codex_refresh_lands_over_the_snapshot_tokens_restored_while_it_ran() 
     f.granted().await;
     let mut restored = file_a.clone();
     restored["openapi-location"] = "x".into();
+    restored["opaque"] = u64::MAX.into();
     f.save("codex.json", &restored);
     f.mock.gate.add_permits(1);
     joined(refresh).await.unwrap();
@@ -306,7 +307,8 @@ async fn a_codex_refresh_lands_over_the_snapshot_tokens_restored_while_it_ran() 
     );
     let written = std::fs::read_to_string(f.dir.join("codex.json")).unwrap();
     for want in [
-        r#""expired":9007199254740992,"#,
+        r#""expired":9007199254740993,"#,
+        r#""opaque":18446744073709551615,"#,
         r#""last_refresh":2000000000,"#,
         r#""openapi_location":"x""#,
     ] {

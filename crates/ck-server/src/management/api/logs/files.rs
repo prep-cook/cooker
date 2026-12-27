@@ -1,5 +1,6 @@
 //! Log file names, rotation order and line timestamps.
 use super::shared::{IoResult, Zone};
+use crate::observability::logging::rotated_at;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -34,33 +35,13 @@ pub(crate) fn parse_timestamp(line: &str, zone: Zone) -> i64 {
     parsed.unwrap_or(0)
 }
 
-/// Go `rotationOrder`: `main.log.N` orders by N; lumberjack's
-/// `main-2006-01-02T15-04-05.000.log` newest first.
-fn rotation_order(name: &str) -> Option<i64> {
-    if let Some(suffix) = name.strip_prefix("main.log.") {
-        return suffix.parse::<i64>().ok();
-    }
-    let clean = name.strip_prefix("main-")?;
-    let clean = clean.strip_suffix(".gz").unwrap_or(clean);
-    let clean = clean.strip_suffix(".log")?;
-    let clean = clean.split('.').next().unwrap_or_default();
-    let b = clean.as_bytes();
-    if b.len() != 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b'-' || b[16] != b'-' {
-        return None;
-    }
-    let t = chrono::NaiveDateTime::parse_from_str(clean, "%Y-%m-%dT%H-%M-%S").ok()?;
-    use chrono::TimeZone;
-    let local = chrono::Local.from_local_datetime(&t).earliest()?;
-    Some(i64::MAX - local.timestamp())
-}
-
 pub(super) fn is_rotated(name: &str) -> bool {
-    rotation_order(name).is_some()
+    rotated_at(name, MAIN_LOG).is_some()
 }
 
-/// Go `collectLogFiles`: `main.log` and its rotations, oldest first.
+/// `main.log` and its rotations, oldest first.
 pub(super) fn collect_log_files(dir: &Path) -> IoResult<Vec<PathBuf>> {
-    let mut found: Vec<(i64, PathBuf)> = Vec::new();
+    let (mut rotations, mut main) = (Vec::new(), None);
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_type().is_ok_and(|t| t.is_dir()) {
@@ -68,13 +49,14 @@ pub(super) fn collect_log_files(dir: &Path) -> IoResult<Vec<PathBuf>> {
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         if name == MAIN_LOG {
-            found.push((0, dir.join(name)));
-        } else if let Some(order) = rotation_order(&name) {
-            found.push((order, dir.join(name)));
+            main = Some(dir.join(name));
+        } else if let Some(at) = rotated_at(&name, MAIN_LOG) {
+            rotations.push((at, dir.join(name)));
         }
     }
-    found.sort_by_key(|(order, _)| *order);
-    Ok(found.into_iter().rev().map(|(_, p)| p).collect())
+    rotations.sort();
+    let older = rotations.into_iter().map(|(_, path)| path);
+    Ok(older.chain(main).collect())
 }
 
 pub(super) fn base_name(path: &Path) -> String {
@@ -95,13 +77,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rotation_names_and_timestamps_follow_go() {
-        assert_eq!(rotation_order("main.log.3"), Some(3));
-        assert_eq!(rotation_order("main.log.x"), None);
-        assert!(rotation_order("main-2026-10-02T10-20-30.123.log").is_some());
-        assert!(rotation_order("main-2026-10-02T10-20-30.log.gz").is_some());
-        assert_eq!(rotation_order("main-2026-13-02T10-20-30.log"), None);
-        assert_eq!(rotation_order("other.log"), None);
+    fn only_the_writers_rotations_are_read_in_the_order_it_made_them() {
+        let dir = std::env::temp_dir().join(format!("cooker-log-files-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let written = [
+            "main-2026-10-02T10-20-30.200.log",
+            "main-2026-10-02T10-20-31.000.log",
+            "main-2026-10-02T10-20-30.100.log",
+            "main.log",
+        ];
+        let others = [
+            "main.log.1",
+            "main-2026-10-02T10-20-30.log",
+            "main-2026-10-02T10-20-30.1.log",
+            "main-2026-10-02T10-20-30.1234.log",
+            "main-2026-1-02T10-20-30.000.log",
+            "main-2026-10-02T10-20-30.000.log.gz",
+            "main-2026-13-02T10-20-30.000.log",
+            "other.log",
+        ];
+        for name in written.iter().chain(&others) {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        let files = collect_log_files(&dir).unwrap();
+        let read: Vec<String> = files.iter().map(|p| base_name(p)).collect();
+        assert_eq!(read, [written[2], written[0], written[1], written[3]]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn line_timestamps_follow_go() {
         assert!(parse_timestamp("[2026-10-02 10:20:30] [--------] [info ] x", None) > 0);
         assert_eq!(parse_timestamp("[2026-02-30 10:20:30] x", None), 0);
         assert_eq!(parse_timestamp("short", None), 0);

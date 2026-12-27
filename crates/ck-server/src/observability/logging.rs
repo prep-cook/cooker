@@ -35,6 +35,7 @@ use cleaner::{Cleaner, start_cleaner};
 use format::GoFormat;
 #[cfg(test)]
 use rotation::backup_name;
+pub(crate) use rotation::rotated_at;
 use rotation::{RotatingFile, create_dir, prune_process_rotations};
 
 /// lumberjack `MaxSize: 10` (megabytes of 1024 * 1024 bytes).

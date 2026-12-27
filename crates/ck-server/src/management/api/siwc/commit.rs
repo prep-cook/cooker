@@ -13,13 +13,7 @@ use super::{Flow, Management, eligible, has_outer};
 pub(super) fn fail_session(state: &Management, sid: &str, flow: &Flow, message: &str) {
     state.oauth.set_error(sid, message);
     flow.cancel();
-    settled(state, sid);
-}
-
-fn settled(state: &Management, sid: &str) {
-    if let Some(settled) = &state.login_settled {
-        let _ = settled.send(sid.to_owned());
-    }
+    state.login_finished(sid);
 }
 
 /// Go `siwcBindSession.exchange` after the token response. Holds `disk` from the
@@ -37,7 +31,7 @@ pub(super) fn commit(
 ) -> Result<(), PathBuf> {
     let _guard = state.disk.lock().unwrap_or_else(PoisonError::into_inner);
     if !state.oauth.siwc_is_pending(sid, flow) {
-        settled(state, sid);
+        state.login_finished(sid);
         return Ok(());
     }
     let Some(tokens) = tokens else {
@@ -50,14 +44,14 @@ pub(super) fn commit(
         return Ok(());
     };
     let Some(_saving) = state.oauth.claim_siwc_commit(sid, flow) else {
-        settled(state, sid);
+        state.login_finished(sid);
         return Ok(());
     };
     match write_binding(state, flow, tokens, lock) {
         Ok(()) => {
             state.rt.store().recover_unauthorized(&flow.target_id);
             state.oauth.complete(sid);
-            settled(state, sid);
+            state.login_finished(sid);
         }
         Err(crate::runtime::credential_store::PatchError::LockBusy(path)) => {
             return Err(path);

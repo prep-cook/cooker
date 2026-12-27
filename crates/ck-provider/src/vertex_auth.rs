@@ -380,8 +380,7 @@ pub fn import(
 
 /// `json.Unmarshal` into `map[string]any` with Go's error text; `None` for `null`.
 fn decode_service_account(data: &[u8]) -> Result<Option<BTreeMap<String, GoValue>>, String> {
-    // Numbers become float64.
-    match GoValue::parse_f64(data).map(GoValue::into_object) {
+    match crate::credentials::parse_document(data).map(GoValue::into_object) {
         Some(Ok(sa)) => Ok(Some(sa)),
         // `null` leaves the map nil.
         Some(Err(GoValue::Null)) => Ok(None),
@@ -450,7 +449,7 @@ impl Upload {
             .and_then(|raw| crate::meta_auth::go_map_from_json(&raw))
             .and_then(|(existing, _)| crate::meta_auth::merge_existing(&mut self.metadata, &existing, "vertex"))
             .unwrap_or(false);
-        crate::meta_auth::normalize_metadata(&mut self.metadata);
+        crate::credentials::normalize_document(&mut self.metadata);
         if let Some(weight) = self.metadata.get("weight") {
             let json: Value = serde_json::from_slice(&weight.marshal()).unwrap_or(Value::Null);
             crate::credentials::parse_weight(&json)

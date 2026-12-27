@@ -107,7 +107,10 @@ fn login_renderer<T: Clone + Send + Sync + 'static>(
     value: T,
     write: impl Fn(PathBuf, T, LoginSave) -> Result<PathBuf, String> + Send + Sync + 'static,
 ) -> Box<LoginRenderer> {
+    #[cfg(test)]
     let owner = Arc::downgrade(state);
+    #[cfg(not(test))]
+    let _ = state;
     let db = Arc::downgrade(backend);
     let expected = Sources::default();
     Box::new(move |current| {
@@ -127,6 +130,7 @@ fn login_renderer<T: Clone + Send + Sync + 'static>(
             output.clone(),
             render_error.clone(),
         );
+        #[cfg(test)]
         assert!(!owner.upgrade().is_some_and(|s| s.login_panic), "injected login panic");
         if let Err(error) = write(render_dir.0.clone(), value.clone(), save) {
             return Err(render_error
@@ -282,17 +286,13 @@ pub(super) async fn settle(state: &Arc<Management>, sid: &str, outcome: Outcome)
         Outcome::Cancelled => {}
         Outcome::Failed(message) => return fail_session(state, sid, &message),
     }
-    if let Some(settled) = &state.login_settled {
-        let _ = settled.send(sid.to_owned());
-    }
+    state.login_finished(sid);
 }
 
 /// [`settle`] for a failed login, which publishes nothing.
 pub(super) fn fail_session(state: &Management, sid: &str, message: &str) {
     state.oauth.set_error(sid, message);
-    if let Some(settled) = &state.login_settled {
-        let _ = settled.send(sid.to_owned());
-    }
+    state.login_finished(sid);
 }
 
 pub(super) fn save_xai_login(

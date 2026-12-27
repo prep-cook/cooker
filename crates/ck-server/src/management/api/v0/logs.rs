@@ -125,8 +125,8 @@ pub(super) async fn read_logs(
     AdminQuery(query): AdminQuery<LogQuery>,
 ) -> Result<Json<LogLines>, AdminError> {
     let text = |value: &Option<String>| value.clone().unwrap_or_default();
-    let (marker, after, limit) = (text(&query.marker), text(&query.after), text(&query.limit));
-    let read = logs::read_logs(&state, &marker, &after, &limit).await;
+    let (marker, limit) = (text(&query.marker), text(&query.limit));
+    let read = logs::read_logs(&state, &marker, query.after.as_deref(), &limit).await;
     let Listing {
         lines,
         count,

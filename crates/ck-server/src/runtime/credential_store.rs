@@ -29,7 +29,6 @@ use ck_config::Config;
 use ck_data_control::DataControl;
 use ck_provider::candidate::Rules;
 use ck_provider::credential::{Credential, Source};
-use ck_provider::json::GoValue;
 use ck_utils::cooldown;
 
 #[cfg(test)]
@@ -185,21 +184,12 @@ impl QueuedRefresh {
     }
 }
 
-/// What a file credential's metadata was built from at one revision. Go holds a loaded
-/// file's numbers as float64 read from its text, and a saved record's numbers as that
-/// save held them; a management save reproduces them only from this, never from the
-/// file as it is now, which may have changed since without a reload.
+/// The document that a file credential's metadata was built from at one revision.
 #[derive(Clone)]
 pub struct Provenance {
     pub revision: u64,
     /// SHA-256 of the file bytes the revision was loaded from or committed as.
     pub sha256: [u8; 32],
-    /// The document a management save committed (Go's metadata after that save); `None`
-    /// for a load, where Go's metadata is the float64 reading of those bytes.
-    pub doc: Option<Arc<GoValue>>,
-    /// `doc` is the text of the bytes the record was loaded from (numbers as written,
-    /// read as float64 by a save) with a refresh's values in place, not Go's metadata.
-    pub loaded: bool,
 }
 
 /// How [`CredentialStore::commit_file_backed`] commits a management save.
@@ -212,8 +202,6 @@ pub struct Commit {
     /// What SQLite must still hold under the write lock, else `Stale`: `Some(None)`
     /// for no document, `Some(Some(hash))` for those bytes; `None` skips the check.
     pub disk: Option<Option<[u8; 32]>>,
-    /// Go's metadata after the save, recorded as the new revision's [`Provenance`].
-    pub doc: Option<Arc<GoValue>>,
 }
 
 /// A credential as a write published it, and the SHA-256 of the document that the write stored.

@@ -29,13 +29,14 @@ mod synthesize;
 use synthesize::*;
 pub use synthesize::{
     KeyLocation, config_key_location, entry_names, excluded_models_from_metadata, from_config, openai_compat_provider,
+    synthesize,
 };
 mod compat;
 use compat::*;
 pub use compat::{ApiKeyEntry, api_key_config_proxy, api_key_entries, openai_compat_names, resolve_api_key_entry};
 mod file;
 use file::*;
-pub use file::{from_file, parse_weight, upload_fallback};
+pub use file::{from_file, normalize_document, normalize_metadata, parse_weight, upload_fallback};
 mod oauth_meta;
 pub use oauth_meta::oauth_excluded;
 use oauth_meta::*;
@@ -45,6 +46,19 @@ pub use auth_dir::{
 };
 
 const WEIGHT_MAX: i64 = 1_000_000;
+
+/// Credential writers normalize decimals, but a 64-bit integer must never pass through a float.
+pub fn parse_document(bytes: &[u8]) -> Option<crate::json::GoValue> {
+    crate::json::GoValue::decode(bytes, document_number)
+}
+
+pub(crate) fn document_number(raw: &[u8]) -> Option<String> {
+    let literal = std::str::from_utf8(raw).ok()?;
+    if literal.parse::<u64>().is_ok() || literal.parse::<i64>().is_ok() {
+        return Some(literal.to_owned());
+    }
+    crate::json::json_float(literal.parse().ok()?)
+}
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()

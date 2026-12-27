@@ -2,25 +2,34 @@
 
 use super::*;
 
-/// Go `NormalizeCredentialMetadata`: config-style aliases become snake_case unless the
-/// canonical key is present.
-fn normalize_metadata(meta: &mut Map<String, Json>) {
-    for (alias, canonical) in [
-        ("api-key", "api_key"),
-        ("base-url", "base_url"),
-        ("disable-cooling", "disable_cooling"),
-        ("excluded-models", "excluded_models"),
-        ("fingerprint-profile", "fingerprint_profile"),
-        ("model-aliases", "model_aliases"),
-        ("openapi-location", "openapi_location"),
-        ("openapi-models", "openapi_models"),
-        ("proxy-url", "proxy_url"),
-        ("request-retry", "request_retry"),
-        ("request-scoped-errors", "request_scoped_errors"),
-        ("tool-prefix-disabled", "tool_prefix_disabled"),
-    ] {
-        if let Some(value) = meta.remove(alias) {
-            meta.entry(canonical).or_insert(value);
+/// Moves each key that account files of other tools spell with hyphens to its canonical
+/// name ([`canonical_metadata_key`](crate::credential::canonical_metadata_key)), unless that
+/// is set. Whatever reads credential metadata gets it through here.
+pub fn normalize_metadata(meta: &mut Map<String, Json>) {
+    use crate::credential::canonical_metadata_key;
+    let hyphenated: Vec<String> = meta
+        .keys()
+        .filter(|key| canonical_metadata_key(key) != key.as_str())
+        .cloned()
+        .collect();
+    for key in hyphenated {
+        if let Some(value) = meta.remove(&key) {
+            meta.entry(canonical_metadata_key(&key)).or_insert(value);
+        }
+    }
+}
+
+/// [`normalize_metadata`] on a document whose numbers keep their text.
+pub fn normalize_document(doc: &mut BTreeMap<String, crate::json::GoValue>) {
+    use crate::credential::canonical_metadata_key;
+    let hyphenated: Vec<String> = doc
+        .keys()
+        .filter(|key| canonical_metadata_key(key) != key.as_str())
+        .cloned()
+        .collect();
+    for key in hyphenated {
+        if let Some(value) = doc.remove(&key) {
+            doc.entry(canonical_metadata_key(&key).to_owned()).or_insert(value);
         }
     }
 }

@@ -86,7 +86,7 @@ fn normalization_leaves_a_document_saved_since_the_load() {
 }
 
 /// Go `Manager.persist` after `MarkResult`: the auth file gains `"disabled": false`
-/// in `json.Marshal` form (sorted keys, float64 numbers, HTML escaping, no newline)
+/// in `json.Marshal` form (sorted keys, exact integers, HTML escaping, no newline)
 /// once, and is not rewritten while it already holds that JSON.
 #[test]
 fn first_use_persists_disabled_in_go_marshal_form() {
@@ -100,7 +100,7 @@ fn first_use_persists_disabled_in_go_marshal_form() {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("a.json");
-    let original = "{\"type\":\"claude\",\"email\":\"a<b>@x.invalid\",\"n\":1.50,\"big\":1e3,\"nested\":{\"z\":1,\"a\":[true,null]}}\n";
+    let original = "{\"type\":\"claude\",\"email\":\"a<b>@x.invalid\",\"n\":1.50,\"big\":1e3,\"nested\":{\"z\":9007199254740993,\"a\":[true,null]}}\n";
     std::fs::write(&path, original).unwrap();
     let metadata: Map<String, Value> = serde_json::from_str(original).unwrap();
     let store = test_store(vec![Credential::from_file(&dir, &path, metadata).unwrap()]);
@@ -111,7 +111,7 @@ fn first_use_persists_disabled_in_go_marshal_form() {
     let written = std::fs::read_to_string(&path).unwrap();
     assert_eq!(
         written,
-        r#"{"big":1000,"disabled":false,"email":"a\u003cb\u003e@x.invalid","n":1.5,"nested":{"a":[true,null],"z":1},"type":"claude"}"#
+        r#"{"big":1000,"disabled":false,"email":"a\u003cb\u003e@x.invalid","n":1.5,"nested":{"a":[true,null],"z":9007199254740993},"type":"claude"}"#
     );
     let current = store.get("a.json").unwrap();
     assert_eq!(current.revision, revision, "a neutral write keeps the revision");

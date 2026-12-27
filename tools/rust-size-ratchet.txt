@@ -55,7 +55,7 @@ fn crates/ck-provider/src/json/object_path.rs::parse_object 146
 fn crates/ck-provider/src/json/query.rs::Query::matches 86
 fn crates/ck-provider/src/json/set.rs::append_raw_paths 117
 fn crates/ck-provider/src/json/valid.rs::valid 179
-fn crates/ck-provider/src/json/value.rs::GoValue::decode 118
+fn crates/ck-provider/src/json/value.rs::GoValue::decode 113
 fn crates/ck-provider/src/kimi_fixture/mock.rs::Mock::start_replacing 116
 fn crates/ck-provider/src/meta_auth.rs::MetaAuth::wait_for_authorization 100
 fn crates/ck-provider/src/meta_wire.rs::Scanner::step 124
@@ -164,10 +164,9 @@ fn crates/ck-provider/src/xlate/responses_interactions_response/calls.rs::ToResp
 fn crates/ck-provider/src/xlate/responses_interactions_response/tests.rs::fallback_item_ids_differ_across_responses 85
 fn crates/ck-provider/src/xlate/responses_tools.rs::descriptors_with 124
 fn crates/ck-server/src/management/api/auth_files/fields.rs::sync_patched_attributes 86
-fn crates/ck-server/src/management/api/auth_index.rs::inject 139
-fn crates/ck-server/src/management/api/logs/get.rs::get_logs_sync 90
+fn crates/ck-server/src/management/api/logs/get.rs::get_logs_sync 84
 fn crates/ck-server/src/management/api/oauth/tests/retained.rs::completed_builtin_login_survives_failures_before_complete_bytes_exist 90
-fn crates/ck-server/src/management/api/quota_probe.rs::map_response 114
+fn crates/ck-server/src/management/api/quota_probe.rs::map_response 108
 fn crates/ck-server/src/management/api/quota_probe/gojson/node.rs::parse_value 111
 fn crates/ck-server/src/management/api/siwc/commit.rs::tests::a_late_exchange_lands_nothing_after_a_v8_mutation 84
 fn crates/ck-server/src/management/tests/admin_contract/configuration.rs::strong_resource_conditions_include_wildcards_lists_and_absence 107

@@ -97,9 +97,10 @@ impl Management {
         self.published.lock().unwrap_or_else(PoisonError::into_inner).0
     }
 
-    /// Checks canonical configuration validity for the legacy reload adapter and
-    /// supplies the already accepted runtime view. The caller holds `disk`.
-    pub(crate) fn stored_config(&self) -> Result<Config, crate::store::config_store::Fault> {
+    /// The config that credentials reconcile against: the runtime's, once the stored one
+    /// loads and is not older than it. Nothing is installed here; an accepted revision
+    /// reaches the runtime through its subscription alone. The caller holds `disk`.
+    pub(crate) fn checked_runtime_config(&self) -> Result<Config, crate::store::config_store::Fault> {
         let loaded = self.config.load()?;
         let published = self.published.lock().unwrap_or_else(PoisonError::into_inner);
         if loaded.rev < published.0 {
@@ -108,7 +109,6 @@ impl Management {
                 "stored revision is older than the running revision",
             ));
         }
-        // Credential reconciliation is not a configuration publication owner.
         Ok((*self.rt.config()).clone())
     }
 

@@ -1,14 +1,13 @@
 //! Editing a credential.
 use super::codex_lock::{CodexLock, with_codex_lock};
 use super::document::{Committed, memory_hash};
-use super::go_doc::{ALIASES, canonical};
 use super::reply::Refusal;
 use super::save::{committed, note_disabled, patch_error, save_file_backed};
 use super::secrets::{SENSITIVE_NOTE, UNUSABLE_PROXY, note_holds_secret, unusable_proxy};
 use super::values::{go_bool, int_value};
 use crate::management::api::Management;
 use crate::runtime::credential_store::PatchError;
-use ck_provider::credential::{Credential, MetadataPatch, Source};
+use ck_provider::credential::{Credential, Source, canonical_metadata_key};
 use ck_provider::credentials;
 use ck_provider::gostr::GoStr;
 use ck_provider::json::GoValue;
@@ -146,11 +145,11 @@ fn named(req: &BTreeMap<String, GoValue>) -> Result<Vec<Field>, Refusal> {
     for (key, raw) in req {
         let mut parts: Vec<String> = key.trim().split('.').map(|p| p.trim().to_owned()).collect();
         let original_root = parts[0].clone();
-        parts[0] = canonical(&original_root).to_owned();
+        parts[0] = canonical_metadata_key(&original_root).to_owned();
         let path = parts.join(".");
         let is_canonical = original_root == parts[0];
         // ponytail: serde holds the value the handlers check, so a number past f64
-        // (`1e400`) or nesting past serde's 128 levels is refused; Go writes both.
+        // (`1e400`) or nesting past serde's 128 levels, which no load reads, is refused.
         let Some(value) = serde_value(raw, parts.len()) else {
             return Err(Refusal::invalid(format!("invalid field {path}")));
         };
@@ -182,14 +181,6 @@ fn named(req: &BTreeMap<String, GoValue>) -> Result<Vec<Field>, Refusal> {
 fn take_retry(fields: &mut Vec<Field>) -> Result<Option<Option<i64>>, Refusal> {
     let mut retry: Option<Option<i64>> = None;
     for Field { path, raw, .. } in &*fields {
-        // Go keeps a `use_siwc` number as its `json.Number`, which `parseBoolAny` reads
-        // only through `Int64`: a fraction, an exponent or a value past i64 counts as no
-        // flag until the file is loaded again (a float, true when non-zero). Credentials
-        // here keep no number literal, so such a write would move the credential version
-        // where Go's does not, and the reverse.
-        if path == "use_siwc" && matches!(raw, GoValue::Number(n) if n.parse::<i64>().is_err()) {
-            return Err(Refusal::invalid("use_siwc must be an integer when it is a number"));
-        }
         if root(path) == "request_retry" && path != "request_retry" {
             return Err(Refusal::invalid("request_retry does not support nested fields"));
         }
@@ -253,21 +244,15 @@ pub(in crate::management::api) async fn patch(
 /// The metadata of a credential after an edit.
 struct Edit {
     meta: Map<String, Value>,
-    /// Values Go keeps as decoded (`json.Number` literals), written over the converted
-    /// metadata when the file is saved.
+    /// Values as the request wrote them, written over the converted metadata when the file
+    /// is saved.
     literals: Vec<(Vec<String>, GoValue)>,
 }
 
 impl Edit {
     /// `metadata` with `fields` and `retry` applied.
     fn of(metadata: &Map<String, Value>, fields: &[Field], retry: Option<Option<i64>>) -> Result<Self, Refusal> {
-        // Start from Go's normalized metadata so aliases persist under canonical names.
-        let mut meta = metadata.clone();
-        for (alias, canon) in ALIASES {
-            if let Some(v) = meta.remove(*alias) {
-                meta.entry(*canon).or_insert(v);
-            }
-        }
+        let meta = metadata.clone();
         let literals = Vec::new();
         let mut edit = Edit { meta, literals };
         for field in fields {
@@ -302,6 +287,11 @@ impl Edit {
             if !value.is_null() && !strings {
                 return refuse("excluded_models must be a string array or null");
             }
+        }
+        // A flag that every reader of it understands.
+        let flag = value.is_null() || go_bool(Some(value)).is_some();
+        if root(path) == "use_siwc" && !(path == "use_siwc" && flag) {
+            return refuse("use_siwc must be a boolean or null");
         }
         if path == "weight" {
             if value.is_null() {
@@ -378,20 +368,7 @@ fn apply_fields(
     // `disabled` field updates that flag when it parses as a bool.
     let disabled = go_bool(meta.get("disabled")).unwrap_or(target.disabled);
     meta.insert("disabled".into(), disabled.into());
-    let mut patch = MetadataPatch::default();
-    for key in target.metadata.keys() {
-        if !meta.contains_key(key) {
-            patch.remove.push(key.clone());
-        }
-    }
-    for (key, value) in meta {
-        if target.metadata.get(&key) != Some(&value) {
-            patch.set.insert(key, value);
-        }
-    }
-    let mut next = target.metadata.clone();
-    patch.apply(&mut next);
-    let saved = save_file_backed(state, &target, &next, &literals, Some(expected), lock)?;
+    let saved = save_file_backed(state, &target, &meta, &literals, Some(expected), lock)?;
     note_disabled(state, id, disabled_note);
     Ok(committed(saved))
 }
@@ -464,45 +441,43 @@ fn merge_headers(meta: &mut Map<String, Value>, value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::{edit, management};
+    use super::super::fixtures::{edit, management, on_disk};
+    use crate::runtime::credential_store::{RefreshAdmission, RefreshFence, refresh::commit_refresh};
     use ck_provider::credential::MetadataPatch;
     use serde_json::Value;
 
-    /// A refresh that started before management edits only the credential's `use_siwc`
-    /// commits, as in Go, whose credential version stays put: a number Go would hold
-    /// unparsed (`json.Number` past `Int64`) is refused before anything is written, and
-    /// clearing an absent flag changes nothing Go compares.
     #[tokio::test]
-    async fn a_use_siwc_edit_go_cannot_parse_leaves_a_refresh_in_flight_alone() {
-        use crate::runtime::credential_store::{RefreshFence, refresh::commit_refresh};
-        let body = r#"{"type":"pp","access_token":"q","refresh_token":"r"}"#;
-        let (state, dir) = management("use-siwc-number", &[("a.json", body)]);
+    async fn use_siwc_takes_only_a_flag_or_null() {
+        let body = r#"{"type":"claude","access_token":"q"}"#;
+        let (state, dir) = management("use-siwc-flag", &[("a.json", body)]);
         let store = state.rt.store();
         let (current, registered) = store.get_registered("a.json").unwrap();
-        let mut codes = Vec::new();
-        for value in ["1.5", "1e0", "10000000000000000000", "null"] {
-            let r = edit(&state, "a.json", &format!(r#"{{"use_siwc":{value}}}"#)).await;
-            codes.push((value, r.map_err(|e| e.status)));
-        }
-        let mut patch = MetadataPatch::default();
-        patch.set.insert("access_token".into(), "p2".into());
-        patch.set.insert("refresh_token".into(), "r2".into());
         let fence = RefreshFence { registered };
-        let committed = commit_refresh(store, "a.json", &current, fence, &patch).unwrap();
-        assert!(committed.credential().metadata["refresh_token"] == "r2");
-        let on_disk: Value = serde_json::from_slice(&std::fs::read(dir.join("a.json")).unwrap()).unwrap();
-        assert_eq!(on_disk["refresh_token"], "r2");
-        assert_eq!(
-            codes,
-            [
-                ("1.5", Err(400)),
-                ("1e0", Err(400)),
-                ("10000000000000000000", Err(400)),
-                ("null", Ok(())),
-            ]
-        );
-        // An integer parses in Go as in the file it is loaded from.
-        edit(&state, "a.json", r#"{"use_siwc":-0}"#).await.unwrap();
+        for fields in [
+            r#"{"use_siwc":1}"#,
+            r#"{"use_siwc":1.5}"#,
+            r#"{"use_siwc":"yes"}"#,
+            r#"{"use_siwc":{}}"#,
+            r#"{"use_siwc.on":true}"#,
+        ] {
+            let refused = edit(&state, "a.json", fields).await.unwrap_err();
+            assert_eq!((refused.status, refused.code), (400, "invalid_credential"), "{fields}");
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("a.json")).unwrap(), body);
+        edit(&state, "a.json", r#"{"use_siwc":null}"#).await.unwrap();
+        let mut patch = MetadataPatch::default();
+        patch.set.insert("access_token".into(), "renewed".into());
+        let result = commit_refresh(store, "a.json", &current, fence, &patch).unwrap();
+        assert!(matches!(result, RefreshAdmission::Committed(..)));
+        let saved = on_disk(&dir, "a.json");
+        assert_eq!(saved["access_token"], "renewed");
+        assert_eq!(saved.get("use_siwc"), Some(&Value::Null));
+        for value in ["true", r#""false""#, "null"] {
+            edit(&state, "a.json", &format!(r#"{{"use_siwc":{value}}}"#))
+                .await
+                .unwrap();
+        }
+        assert_eq!(on_disk(&dir, "a.json").get("use_siwc"), Some(&Value::Null));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

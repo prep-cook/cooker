@@ -64,7 +64,7 @@ fn check(
         let reason = "credential source requires recovery adoption before editing";
         return Err(PatchError::Io(reason.into()));
     }
-    let commit = edited(state, &target, &metadata, &[], &existing)?;
+    let commit = edited(&target, &metadata, &[], &existing)?;
     let bytes = if commit.write { commit.bytes } else { existing };
     let (loaded, fallback) = synthesized(state, &path, &bytes)?;
     let fallback = fallback && loaded.is_some();
