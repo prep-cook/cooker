@@ -2,7 +2,7 @@ use std::sync::{Arc, atomic::Ordering};
 
 use parking_lot::MutexGuard;
 
-use super::{Frame, Index, State, Stream, reserve_metadata};
+use super::{ChargeError, Frame, Index, State, Stream, reserve_metadata};
 use crate::{Error, FRAME_BYTES, Position, Record, Terminal, cache::Inner};
 
 /// Most frames a reservation takes per release of the stream lock, which bounds one batch
@@ -141,7 +141,9 @@ impl Writer {
         kind: u32,
         correlation: u32,
     ) -> Result<(Record, Index, usize, MutexGuard<'_, State>), Error> {
-        let result = self.reserve_locked(len, kind, correlation);
+        let result = self
+            .stream
+            .with_metadata(|| self.reserve_locked(len, kind, correlation));
         if matches!(result, Err(Error::StorageExhausted | Error::Io(_))) {
             self.stream.exhausted();
         }
@@ -153,16 +155,16 @@ impl Writer {
         len: usize,
         kind: u32,
         correlation: u32,
-    ) -> Result<(Record, Index, usize, MutexGuard<'_, State>), Error> {
+    ) -> Result<(Record, Index, usize, MutexGuard<'_, State>), ChargeError> {
         if len == 0 || len > self.inner.limits.max_event_bytes {
-            return Err(Error::InvalidRecord);
+            return Err(Error::InvalidRecord.into());
         }
         let mut state = self.stream.state.lock();
         if self.stream.invalidated.load(Ordering::Acquire) {
-            return Err(Error::Gone);
+            return Err(Error::Gone.into());
         }
         if state.terminal.is_some() {
-            return Err(Error::Closed);
+            return Err(Error::Closed.into());
         }
         // The final record goes into the room held for it, from a frame boundary.
         let into_room = state.final_next && state.final_room.as_ref().is_some_and(|room| len <= room.len);
@@ -201,42 +203,19 @@ impl Writer {
         let extends = state.records.back().is_some_and(|last| last.extends(&index));
         let records = state.records.len() + usize::from(!extends);
         let pinned = if into_room {
-            self.take_final_room(&mut state, extra)
+            self.take_final_room(&mut state, extra, records)?
         } else {
+            // Charge before releasing the lock to allocate frames. Other handles on
+            // the exchange cannot spend that room while the allocation runs.
+            self.stream.charge_frames(extra)?;
+            if let Err(error) = reserve_metadata(&self.stream, &mut state, needed, records) {
+                self.stream.release_frames(extra);
+                return Err(error);
+            }
             Box::default()
         };
-        let held = pinned.len();
-        let give_back = |frames: &[u32]| {
-            for &frame in frames {
-                self.inner.pool.release(frame);
-            }
-            self.stream.release_frames(frames.len());
-        };
-        // Charge every new frame before the lock is released to allocate them, so another
-        // handle on the exchange cannot pass the quota meanwhile.
-        if let Err(error) = self.stream.charge_frames(extra - held) {
-            give_back(&pinned);
-            return Err(error);
-        }
-        if let Err(error) = self.grow_tables(&mut state, needed, records) {
-            self.stream.release_frames(extra - held);
-            give_back(&pinned);
-            return Err(error);
-        }
         let state = self.take_frames(state, old_count, extra, start, end, &pinned)?;
         Ok((record, index, old_count, state))
-    }
-
-    /// Grow the frame table and run index to `frames` and `records` entries within the
-    /// exchange's metadata ceiling.
-    fn grow_tables(&self, state: &mut State, frames: usize, records: usize) -> Result<(), Error> {
-        let before = Stream::tables(state);
-        // What the tables may hold: what the exchange has left, plus what they hold now.
-        let budget = self.stream.metadata_available() + before;
-        let frame_budget = budget.saturating_sub(state.records.capacity().max(records) * std::mem::size_of::<Index>());
-        reserve_metadata(&mut state.frames, frames, frame_budget, Some(&self.stream))?;
-        let record_budget = budget.saturating_sub(state.frames.capacity() * std::mem::size_of::<Frame>());
-        reserve_metadata(&mut state.records, records, record_budget, Some(&self.stream))
     }
 
     /// Back the bytes `start..end` of a reservation: prefault the pages it reaches in the

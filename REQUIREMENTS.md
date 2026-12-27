@@ -63,11 +63,12 @@ Set `XDG_RUNTIME_DIR` to a private runtime directory before starting cooker. The
 
 | Limit | Value |
 | --- | --- |
-| Pool capacity | The smallest of 4 GiB, half the backing filesystem's capacity and any cgroup memory limit minus 64 MiB, rounded down to whole 16 KiB frames |
+| Pool capacity | The smallest of 4 GiB, half the backing filesystem's capacity and four fifths of the cgroup memory limit after setting aside 64 MiB, rounded down to whole 16 KiB frames |
 | Startup reserve | None |
 | Frames per exchange | The smaller of 16,384 and the pool's frame count |
 | Event size | 1 MiB |
-| Metadata per stream | 8 MiB |
+| Metadata per exchange | 8 MiB |
+| Metadata across exchanges | The cgroup memory limit minus the pool and the 64 MiB reserve. Without a cgroup limit, the larger of 8 MiB and a quarter of the pool |
 | Cache expiry | One hour since the last read |
 
 Codec and pipeline tolerances allow at most 5% regression per pipeline metric and 0% for memory/storage; codec CPU and allocation-count rows are reported against absolute per-event budgets instead. They do not change the existing budgets above or the storage gate in `bench/stream/`.

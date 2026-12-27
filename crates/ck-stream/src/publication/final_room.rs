@@ -112,19 +112,26 @@ impl Writer {
 
     /// Take the final room for the final record, which needs `extra` new frames, and return
     /// the frames it uses first.
-    pub(super) fn take_final_room(&self, state: &mut State, extra: usize) -> Box<[u32]> {
+    pub(super) fn take_final_room(&self, state: &mut State, extra: usize, records: usize) -> Result<Box<[u32]>, Error> {
+        // Transfer the charge directly. Releasing it first would let another exchange
+        // take the space needed for the promised final record.
+        let before = Stream::tables(state);
+        let reserved = state
+            .frames
+            .try_reserve_exact(extra)
+            .and_then(|()| state.records.try_reserve_exact(records - state.records.len()));
+        let room = state.final_room.take().unwrap();
         state.final_next = false;
-        let pinned = state.final_room.take().map_or_else(Box::default, |room| room.frames);
-        // The room's frames are already charged; its table room returns for the tables to take.
-        if !pinned.is_empty() {
-            self.stream.release_metadata(final_metadata(pinned.len()));
-        }
-        // A final record shorter than its room leaves the room's last frames unused.
-        let held = pinned.len().min(extra);
-        for &frame in &pinned[held..] {
+        let retained = Stream::tables(state) - before;
+        self.stream
+            .release_metadata(final_metadata(room.frames.len()) - retained);
+        // Return unused frames, or all of them if either table allocation failed.
+        let held = if reserved.is_ok() { extra } else { 0 };
+        for &frame in &room.frames[held..] {
             self.inner.pool.release(frame);
         }
-        self.stream.release_frames(pinned.len() - held);
-        pinned[..held].into()
+        self.stream.release_frames(room.frames.len() - held);
+        reserved.map_err(|_| Error::StorageExhausted)?;
+        Ok(room.frames[..held].into())
     }
 }

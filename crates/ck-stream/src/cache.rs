@@ -5,8 +5,8 @@ use std::{
     ops::Bound::{Excluded, Unbounded},
     panic::AssertUnwindSafe,
     sync::{
-        Arc, RwLock, RwLockReadGuard, RwLockWriteGuard,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -25,6 +25,7 @@ mod evict;
 pub(crate) mod schedule;
 use clock::checked_add;
 pub use clock::{Clock, ManualClock, MonotonicClock};
+use evict::Need;
 use schedule::{DECAY_INTERVAL, Schedule};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -105,6 +106,9 @@ pub(crate) struct Inner {
 }
 
 pub(crate) struct Retention {
+    // A reader or permit can outlive the store. It still returns its charge, but cannot evict.
+    owner: Weak<Inner>,
+    pub(crate) metadata: AtomicUsize,
     clock: Arc<dyn Clock>,
     /// The instant at which `clock` reads zero.
     epoch: Instant,
@@ -115,6 +119,12 @@ pub(crate) struct Retention {
 }
 
 impl Retention {
+    pub(crate) fn make_room(&self, exclude: u64, bytes: usize) -> bool {
+        self.owner
+            .upgrade()
+            .is_some_and(|inner| inner.evict(Some(exclude), Need::Metadata(bytes)))
+    }
+
     fn retain(&self) -> RetentionGuard<'_> {
         let lock = self.fence.write().unwrap();
         self.active.store(true, Ordering::Release);
@@ -291,7 +301,7 @@ impl Inner {
             match self.pool.allocate_run(needed, remaining) {
                 Ok(frame) => return Ok(frame),
                 Err(error) if error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none() => {
-                    if !self.evict(Some(exclude), remaining, Stream::reclaimable) {
+                    if !self.evict(Some(exclude), Need::Frames(remaining)) {
                         return Err(Error::StorageExhausted);
                     }
                 }
@@ -300,7 +310,7 @@ impl Inner {
                 Err(error)
                     if !evicted_for_tmpfs
                         && matches!(error.raw_os_error(), Some(libc::ENOSPC | libc::EFAULT))
-                        && self.evict(Some(exclude), remaining, Stream::reclaimable) =>
+                        && self.evict(Some(exclude), Need::Frames(remaining)) =>
                 {
                     evicted_for_tmpfs = true;
                 }
@@ -321,16 +331,22 @@ pub struct Store {
 impl Store {
     pub fn open(config: Config) -> io::Result<Self> {
         let epoch = Instant::now();
-        Self::start(config, Arc::new(MonotonicClock(epoch)), epoch, true)
+        Self::start(&config, config.resolve()?, Arc::new(MonotonicClock(epoch)), epoch, true)
     }
 
     /// [`Writer::now`] then reads `clock` from the time of this call.
     pub fn with_clock(config: Config, clock: Arc<dyn Clock>) -> io::Result<Self> {
-        Self::start(config, clock, Instant::now(), false)
+        let epoch = Instant::now();
+        Self::start(&config, config.resolve()?, clock, epoch, false)
     }
 
-    fn start(config: Config, clock: Arc<dyn Clock>, epoch: Instant, real_clock: bool) -> io::Result<Self> {
-        let limits = config.resolve()?;
+    pub(crate) fn start(
+        config: &Config,
+        limits: Limits,
+        clock: Arc<dyn Clock>,
+        epoch: Instant,
+        real_clock: bool,
+    ) -> io::Result<Self> {
         let pool = Arc::new(Pool::open(
             &config.directory,
             limits.pool_frames,
@@ -339,11 +355,13 @@ impl Store {
             limits.startup_reserve_frames,
         )?);
         let schedule = pool.schedule.clone();
-        let inner = Arc::new(Inner {
+        let inner = Arc::new_cyclic(|owner| Inner {
             pool,
             limits,
             cache: parking_lot::Mutex::new(Cache::default()),
             retention: Arc::new(Retention {
+                owner: owner.clone(),
+                metadata: AtomicUsize::new(0),
                 clock,
                 epoch,
                 real_clock,
@@ -420,10 +438,7 @@ impl Store {
             if let Some(slot) = self.inner.pool.claim_slot() {
                 break slot;
             }
-            if !self
-                .inner
-                .evict(request.map(|request| request.id), 1, State::slot_count)
-            {
+            if !self.inner.evict(request.map(|request| request.id), Need::Slot) {
                 return Err(Error::StorageExhausted);
             }
         };

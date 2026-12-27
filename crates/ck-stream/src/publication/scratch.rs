@@ -1,4 +1,4 @@
-use super::{Error, FRAME_BYTES, Ordering, Stream, Writer};
+use super::{ChargeError, Error, FRAME_BYTES, Ordering, Stream, Writer};
 use std::sync::Arc;
 
 /// Owns a reservation for external metadata capacity, not payload storage.
@@ -33,20 +33,23 @@ impl MetadataPermit {
     /// does not refuse growth. Quota failure terminates a running
     /// stream with `StorageExhausted`; after the terminal it fails only this call.
     pub fn resize(&mut self, bytes: usize) -> Result<(), Error> {
-        let mut state = self.stream.state.lock();
         if bytes > self.bytes {
-            if self.stream.invalidated.load(Ordering::Acquire) {
-                return Err(Error::Gone);
-            }
             let extra = bytes - self.bytes;
-            if let Err(error) = self.stream.charge_metadata(extra) {
-                drop(state);
+            let result = self.stream.with_metadata(|| {
+                let mut state = self.stream.state.lock();
+                if self.stream.is_invalidated() {
+                    return Err(Error::Gone.into());
+                }
+                self.stream.try_charge_metadata(extra)?;
+                state.external_metadata += extra;
+                Ok(())
+            });
+            if matches!(result, Err(Error::StorageExhausted)) {
                 self.stream.exhausted();
-                return Err(error);
             }
-            state.external_metadata += extra;
+            result?;
         } else {
-            state.external_metadata -= self.bytes - bytes;
+            self.stream.state.lock().external_metadata -= self.bytes - bytes;
             self.stream.release_metadata(self.bytes - bytes);
         }
         self.bytes = bytes;
@@ -91,23 +94,23 @@ impl Writer {
     /// Pool/quota failures roll back frames and terminate a running stream with
     /// `StorageExhausted`; after the terminal they fail only this call.
     pub fn begin_scratch(&mut self, len: usize) -> Result<ScratchReservation, Error> {
-        let result = self.reserve_scratch(len);
+        let result = self.stream.with_metadata(|| self.reserve_scratch(len));
         if matches!(result, Err(Error::StorageExhausted | Error::Io(_))) {
             self.stream.exhausted();
         }
         result
     }
 
-    fn reserve_scratch(&mut self, len: usize) -> Result<ScratchReservation, Error> {
+    fn reserve_scratch(&self, len: usize) -> Result<ScratchReservation, ChargeError> {
         if len == 0 {
-            return Err(Error::InvalidRecord);
+            return Err(Error::InvalidRecord.into());
         }
         let mut state = self.stream.state.lock();
         if self.stream.invalidated.load(Ordering::Acquire) {
-            return Err(Error::Gone);
+            return Err(Error::Gone.into());
         }
         if state.terminal.is_some() && self.producer {
-            return Err(Error::Closed);
+            return Err(Error::Closed.into());
         }
         let shared = state
             .scratch_open
@@ -150,10 +153,10 @@ impl Writer {
             lease.frames.push(frame);
             let mut state = self.stream.state.lock();
             if self.stream.invalidated.load(Ordering::Acquire) {
-                return Err(Error::Gone);
+                return Err(Error::Gone.into());
             }
             if state.terminal.is_some() && self.producer {
-                return Err(Error::Closed);
+                return Err(Error::Closed.into());
             }
             if len < FRAME_BYTES {
                 // The previous open frame stays allocated while its own leases hold it.
@@ -165,7 +168,7 @@ impl Writer {
 
     /// Charge `count` more frames and one lease's bookkeeping to the exchange quotas, and
     /// allocate the lease's frame list. On failure nothing stays charged.
-    fn scratch_quota(&self, count: usize) -> Result<(Vec<u32>, usize), Error> {
+    fn scratch_quota(&self, count: usize) -> Result<(Vec<u32>, usize), ChargeError> {
         self.stream.charge_frames(count)?;
         let charged = self.lease_bookkeeping(count);
         if charged.is_err() {
@@ -174,7 +177,7 @@ impl Writer {
         charged
     }
 
-    fn lease_bookkeeping(&self, count: usize) -> Result<(Vec<u32>, usize), Error> {
+    fn lease_bookkeeping(&self, count: usize) -> Result<(Vec<u32>, usize), ChargeError> {
         let available = self.stream.metadata_available();
         let overhead = std::mem::size_of::<ScratchReservation>();
         // A shared lease takes no new frame but still lists the one it packs into.
@@ -184,12 +187,12 @@ impl Writer {
             .and_then(|bytes| bytes.checked_add(overhead))
             .ok_or(Error::StorageExhausted)?;
         if bytes > available {
-            return Err(Error::StorageExhausted);
+            return Err(Error::StorageExhausted.into());
         }
         let mut frames = Vec::new();
         frames.try_reserve_exact(listed).map_err(|_| Error::StorageExhausted)?;
         let bytes = frames.capacity() * std::mem::size_of::<u32>() + overhead;
-        self.stream.charge_metadata(bytes)?;
+        self.stream.try_charge_metadata(bytes)?;
         Ok((frames, bytes))
     }
 }
