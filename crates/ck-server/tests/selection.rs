@@ -28,8 +28,7 @@ struct World {
 impl World {
     fn new(text: &str) -> Self {
         let cfg = ck_config::Config::parse(text).unwrap();
-        let (routing, lbs) = ck_config::routing(text).unwrap();
-        Self::with(routing, lbs, &cfg)
+        Self::with(cfg.routing.clone(), cfg.load_balancers.clone(), &cfg)
     }
 
     fn with(routing: Routing, lbs: Vec<LoadBalancer>, cfg: &ck_config::Config) -> Self {

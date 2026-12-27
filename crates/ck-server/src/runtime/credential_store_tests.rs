@@ -59,7 +59,7 @@ fn store_over(
     backend: Arc<crate::store::credential_store::CredentialDb>,
 ) -> Arc<CredentialStore> {
     let cfg = Config::parse("").unwrap();
-    CredentialStore::new(credentials, backend, control(), Rules::new(cfg.routing(), &cfg))
+    CredentialStore::new(credentials, backend, control(), Rules::new(&cfg.routing, &cfg))
 }
 
 /// A file credential of `provider` in a private directory.

@@ -59,14 +59,7 @@ pub(crate) async fn latest_version(State(state): State<Arc<Management>>) -> Resu
     }
     // Fresh headers and no cookie jar: only proxy authentication belongs to the
     // transport. Never copy incoming headers or read token environment variables.
-    let cfg = state.rt.config();
-    let proxy = Proxy::parse(
-        cfg.document
-            .get("requests")
-            .and_then(|r| r.get("proxy-url"))
-            .and_then(serde_yaml_ng::Value::as_str)
-            .unwrap_or_default(),
-    );
+    let proxy = Proxy::parse(state.rt.config().proxy_url());
     let client = match proxy
         .apply(wreq::Client::builder().redirect(wreq::redirect::Policy::none()), true)
         .and_then(wreq::ClientBuilder::build)
@@ -137,7 +130,7 @@ mod tests {
         let state = Management::with_options(
             rt.clone(),
             Arc::new(crate::store::config_store::ConfigStore::memory_with(
-                &ck_config::yaml_string(&rt.config().document).unwrap(),
+                &serde_yaml_ng::to_string(&rt.config().document).unwrap(),
             )),
             super::super::Options {
                 latest_release_url: Some("http://127.0.0.1:0/latest".into()),

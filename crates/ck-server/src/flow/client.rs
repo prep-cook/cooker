@@ -109,7 +109,7 @@ impl Protocol {
             registry,
             &snapshot.credentials,
             model,
-            snapshot.view.config().load_balancers(),
+            &snapshot.view.config().load_balancers,
         );
         if route.providers.is_empty() && route.load_balancer.is_none() {
             Failure::UnknownModel(model.to_owned())

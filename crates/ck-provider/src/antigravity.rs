@@ -161,7 +161,7 @@ fn disable_cooling_override(credential: &Credential) -> Option<bool> {
 /// `antigravityCoolingDisabled` (QuotaCooldownDisabledForAuthWithConfig): the
 /// credential's override, then `disable-cooling`.
 fn cooling_disabled(credential: &Credential, cfg: &Config) -> bool {
-    disable_cooling_override(credential).unwrap_or(cfg.routing.cooldown.disable_cooling)
+    disable_cooling_override(credential).unwrap_or(cfg.routing.disable_cooling)
 }
 
 /// `antigravityShortCooldownKey`: empty when the credential or model has no name.

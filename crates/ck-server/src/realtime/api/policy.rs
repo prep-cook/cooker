@@ -59,7 +59,7 @@ pub(crate) fn can_select_live(
         return false;
     };
     let selection = Selection {
-        routing: snapshot.view.config().routing(),
+        routing: &snapshot.view.config().routing,
         route: &oauth_route(),
         session: &SessionKeys::default(),
         lcp: None,

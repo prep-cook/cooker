@@ -13,7 +13,7 @@ fn shared_window_429_follows_model_level_cooling() {
         ("upstream: {claude: {model-level-cooling: true}}\n", FailureScope::Model),
     ] {
         let cfg = Config::parse(yaml).unwrap();
-        let settings = settings::Settings::from_config(&cfg.for_api_key());
+        let settings = settings::Settings::from_config(cfg.for_api_key());
         let mut headers = http::HeaderMap::new();
         headers.insert("anthropic-ratelimit-unified-5h-status", "rejected".parse().unwrap());
         let error = upstream_error(

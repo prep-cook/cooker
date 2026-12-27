@@ -34,7 +34,7 @@ pub(crate) struct Attempt {
 /// Install inside access logging, which assigns the request ID and the clock. Commercial
 /// mode writes no request logs and is a startup choice.
 pub fn router(management: &Arc<Management>, app: axum::Router) -> axum::Router {
-    if management.rt.config().document["server"]["commercial-mode"].as_bool() == Some(true) {
+    if management.rt.config().commercial_mode() {
         return app;
     }
     app.layer(axum::middleware::from_fn_with_state(management.clone(), record))
@@ -62,11 +62,7 @@ async fn record(State(management): State<Arc<Management>>, request: Request, nex
     let Some(id) = current_request_id() else {
         return response;
     };
-    let config = management.rt.config();
-    let max = config.document["observability"]["logs"]["error-logs-max-files"]
-        .as_i64()
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(ck_config::DEFAULT_ERROR_LOG_FILES);
+    let max = management.rt.config().logs().error_files_max;
     if max == 0 {
         return response;
     }
@@ -141,4 +137,45 @@ fn retain(dir: &Path, max: usize) -> io::Result<()> {
         let _ = std::fs::remove_file(path);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{Router, body::Body, http::StatusCode, routing::post};
+    use tower::ServiceExt as _;
+
+    use super::*;
+    use crate::management::api::Options;
+    use crate::store::config_store::ConfigStore;
+
+    #[tokio::test]
+    async fn failed_requests_write_error_logs_with_request_logging_on_unless_the_limit_is_zero() {
+        for max in [0, 1] {
+            let config = format!("observability: {{logs: {{request-log: true, error-logs-max-files: {max}}}}}\n");
+            let rt = crate::testing::runtime(&config).await;
+            let dir = tempfile::tempdir().unwrap();
+            let management = Management::with_options(
+                rt.clone(),
+                Arc::new(ConfigStore::memory_with(&config)),
+                Options {
+                    log_dir: Some(dir.path().to_owned()),
+                    ..Options::default()
+                },
+            );
+            let app = Router::new().route("/v1/chat/completions", post(|| async { StatusCode::BAD_REQUEST }));
+            let app = crate::observability::api::router(&rt, router(&management, app));
+            let request = Request::post("/v1/chat/completions").body(Body::empty()).unwrap();
+            assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::BAD_REQUEST);
+            management.shutdown().await;
+            let files = std::fs::read_dir(dir.path())
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(files.len(), max);
+            if let Some(file) = files.first() {
+                let facts: Value = serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+                assert_eq!(facts["status"], 400);
+            }
+        }
+    }
 }

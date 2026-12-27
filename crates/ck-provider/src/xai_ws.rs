@@ -449,7 +449,7 @@ impl Turns for XaiExecutor {
         let frame = request_frame(std::mem::take(&mut prepared.body), |body| {
             call.rules(Format::Codex, &upload, body)
         })?;
-        let (target, headers) = self.handshake_target(credential, &prepared.session_id, &call.cfg, &request.client)?;
+        let (target, headers) = self.handshake_target(credential, &prepared.session_id, call.cfg, &request.client)?;
         let usage = request.client.usage.clone();
         let capture = WsCapture::new(&usage, credential, &target.url, &headers, &frame);
         let warmup = generate_false(&frame);
@@ -467,7 +467,7 @@ impl Turns for XaiExecutor {
         let guard = session.turn.clone().lock_owned().await;
         capture.request();
         let (conn, handshake) = self
-            .socket(&session, (&target, &headers), (credential, &call.cfg), &capture)
+            .socket(&session, (&target, &headers), (credential, call.cfg), &capture)
             .await?;
         if let Some(handshake) = &handshake {
             capture.handshake(handshake);

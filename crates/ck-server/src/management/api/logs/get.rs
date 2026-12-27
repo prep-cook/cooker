@@ -2,7 +2,7 @@
 use super::cursor::{cursor_for_latest, decode_cursor, read_from_cursor};
 use super::files::{collect_log_files, parse_timestamp};
 use super::read::{MAX_LINE, tail};
-use super::shared::{Refusal, Zone, not_found, setting};
+use super::shared::{Refusal, Zone, not_found};
 use crate::management::api::Management;
 use std::path::Path;
 
@@ -56,7 +56,7 @@ pub(crate) async fn read_logs(
     after: Option<&str>,
     limit: &str,
 ) -> Result<Listing, Refusal> {
-    if !setting(state, "logging-to-file") {
+    if !state.rt.config().logs().logging_to_file {
         return Err(Refusal::logging_disabled());
     }
     let (cursor, limit) = (cursor.trim().to_owned(), limit.trim().to_owned());

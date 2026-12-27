@@ -9,7 +9,7 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::gostr::GoStr;
 use crate::validate::parse_duration;
-use crate::{ValidationPath, go_bool, go_int, go_string, lookup};
+use crate::{ValidationPath, go_string, lookup};
 
 /// The configured in-tier strategy (old `Strategy` plus `Random`). ck-data-control maps it
 /// exhaustively onto ck-quota's own `Strategy`.
@@ -238,24 +238,18 @@ pub fn eq_fold(a: &str, b: &str) -> bool {
     a.go_eq_fold(b)
 }
 
-/// A routing boolean: a YAML bool, or one of yaml.v3's YAML 1.1 spellings (ck-config
-/// `go_bool`); anything else is refused.
 fn bool_at(root: &Mapping, path: &str) -> anyhow::Result<Option<bool>> {
     match lookup(root, path) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),
-        Some(v) => v
-            .as_str()
-            .and_then(go_bool)
-            .map(Some)
-            .with_context(|| format!("{path} must be a boolean")),
+        Some(_) => bail!("{path} must be a boolean"),
     }
 }
 
 fn int_at(root: &Mapping, path: &str) -> anyhow::Result<i64> {
     match lookup(root, path) {
         None | Some(Value::Null) => Ok(0),
-        Some(v) => go_int(v).with_context(|| format!("{path} must be an integer")),
+        Some(v) => v.as_i64().with_context(|| format!("{path} must be an integer")),
     }
 }
 
@@ -263,11 +257,9 @@ fn string_at(root: &Mapping, path: &str) -> String {
     lookup(root, path).map(go_string).unwrap_or_default()
 }
 
-/// Reads `routing` (old `From<&RoutingConfig> for Policy`) from the decoded document,
-/// which the schema has already type-checked and whose YAML 1.1 booleans
-/// `coerce_typed_scalars` has already turned into booleans. `session-affinity` and
-/// `session-affinity-subagents` are read with their presence: unset affinity means on
-/// (2026-11-19), which the typed `RoutingConfig` cannot tell from false.
+/// Reads `routing` from the decoded document, which the schema has already type-checked.
+/// `session-affinity` and `session-affinity-subagents` are read with their presence: unset
+/// means on.
 pub(crate) fn read(document: &Value) -> anyhow::Result<Routing> {
     let root = document.as_mapping().expect("the document is a mapping");
     let strategy = strategy(&string_at(root, "routing.strategy"))?;

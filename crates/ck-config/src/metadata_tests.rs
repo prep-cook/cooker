@@ -57,10 +57,9 @@ fn invalid_blocks_fail_with_the_field_path() {
             "metadata: {chain: [\"@upstream\"]}",
             "metadata.chain[0]: unknown record source; available: @self",
         ),
-        // String fields decode scalar spellings as strings, as Go does.
         (
             "metadata: {chain: [5]}",
-            "metadata.chain[0]: invalid site; available: models.dev, modelparams.dev",
+            "metadata.chain[0] is text: put its value in quotes",
         ),
         ("metadata: {chain: [[a]]}", "metadata.chain[0] has an invalid type"),
         ("metadata: {models: {a: 1}}", "config.metadata.models must be a list"),
@@ -78,7 +77,7 @@ fn invalid_blocks_fail_with_the_field_path() {
         ),
         (
             "metadata: {models: [{match: m, overrides: {id: x}}]}",
-            "metadata.models[0].overrides.id: overrides may not set id; supported fields: context_window, max_input_tokens, max_output_tokens, input_modalities, output_modalities, supported_reasoning_levels",
+            "metadata.models[0].overrides.id: overrides may not set id; supported fields: context_window, max_input_tokens, max_output_tokens, input_modalities, output_modalities, supported_reasoning_levels (max_input_tokens sets only Gemini's inputTokenLimit; use context_window for other models)",
         ),
         (
             "metadata: {models: [{match: m, overrides: {context_window: 0}}]}",

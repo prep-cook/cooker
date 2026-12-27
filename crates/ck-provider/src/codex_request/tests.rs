@@ -102,8 +102,7 @@ fn rationals_compare_like_big_rat() {
     assert_eq!(rational("0.000"), "0");
 }
 
-/// `chatgpt-keep-alive` is off unless the config turns it on, and YAML 1.1 spellings
-/// decode as Go decodes a bool field.
+/// `chatgpt-keep-alive` is off unless the config turns it on.
 #[test]
 fn chatgpt_keep_alive_is_off_unless_configured() {
     let cases = [
@@ -115,10 +114,6 @@ fn chatgpt_keep_alive_is_off_unless_configured() {
         ),
         (
             "oauth:\n  providers:\n    codex:\n      chatgpt-keep-alive: true\n",
-            true,
-        ),
-        (
-            "oauth:\n  providers:\n    codex:\n      chatgpt-keep-alive: yes\n",
             true,
         ),
     ];

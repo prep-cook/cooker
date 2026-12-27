@@ -118,18 +118,8 @@ async fn readers_keep_the_previous_complete_view_during_a_slow_mutation() {
     let (new_tag, current) = f.export().await;
     assert_eq!(new_tag, format!("\"{}\"", committed.rev));
     assert_eq!(current["revision"], committed.rev);
-    assert_eq!(
-        f.state
-            .config_store()
-            .load()
-            .unwrap()
-            .config
-            .routing
-            .retry
-            .request_retry,
-        9
-    );
-    assert_eq!(retained.config.routing.retry.request_retry, 3);
+    assert_eq!(f.state.config_store().load().unwrap().config.routing.request_retry, 9);
+    assert_eq!(retained.config.routing.request_retry, 3);
     assert_eq!(retained.rev + 1, committed.rev);
     assert_ne!(new_tag, tag);
 }
@@ -215,7 +205,7 @@ fn assert_copy_holds_restored_config(f: &Fixture, name: &str, startup_port: u16)
     let db = crate::store::credential_store::CredentialDb::initialize(restored.clone()).unwrap();
     assert!(db.read(&db.auth_dir().join(name)).unwrap().is_none());
     assert_eq!(restored.load().unwrap().config.port, startup_port);
-    assert_eq!(restored.load().unwrap().config.routing.retry.request_retry, 8);
+    assert_eq!(restored.load().unwrap().config.routing.request_retry, 8);
     drop(db);
     drop(restored);
 }
@@ -263,7 +253,7 @@ async fn successful_config_restore_reports_restart_without_restoring_revoked_cre
     assert_eq!(body["restart_required"], false);
     assert_eq!(body["revision"], f.head());
     assert_eq!(f.rt.config().port, startup_port);
-    assert_eq!(f.rt.config().routing.retry.request_retry, 8);
+    assert_eq!(f.rt.config().routing.request_retry, 8);
     assert_eq!(
         f.request(wreq::Method::GET, &format!("/admin/v0/credentials/{name}/download"))
             .send()
@@ -382,7 +372,7 @@ async fn committed_configuration_reaches_access_and_runtime_and_credential_commi
     assert_eq!(published, revision, "success follows runtime publication");
     // Access and the runtime view observe the committed version, not a later reload.
     assert_eq!(client("consumer-new-client-key").await.unwrap().status(), 400);
-    assert_eq!(f.rt.config().routing.retry.request_retry, 7);
+    assert_eq!(f.rt.config().routing.request_retry, 7);
     let before = f.rt.config();
     let mut watch = f.rt.subscribe_config();
     // A credential commit is a different domain: no configuration view is reinstalled.

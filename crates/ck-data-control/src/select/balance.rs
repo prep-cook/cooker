@@ -132,12 +132,8 @@ mod tests {
     // Selectors match by simple folding, never through Rust's full case expansions.
     #[test]
     fn selectors_match_by_simple_folding() {
-        let (_, providers) = {
-            let (r, _) =
-                ck_config::routing("routing:\n  providers:\n    exclude: [s, i, I]\n    order: [\"\u{212A}\"]\n")
-                    .unwrap();
-            ((), r.providers)
-        };
+        let text = "routing:\n  providers:\n    exclude: [s, i, I]\n    order: [\"\u{212A}\"]\n";
+        let providers = ck_config::Config::parse(text).unwrap().routing.providers;
         for name in ["ß", "İ", "ı"] {
             let c = Named(vec![name.to_owned()]);
             assert!(!excludes(&providers, &c), "{name}");

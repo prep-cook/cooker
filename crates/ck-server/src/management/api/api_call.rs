@@ -132,13 +132,7 @@ pub(super) fn client_for(
             candidates.push(credentials::api_key_config_proxy(&cfg, c));
         }
     }
-    let global = cfg
-        .document
-        .get("requests")
-        .and_then(|r| r.get("proxy-url"))
-        .and_then(serde_yaml_ng::Value::as_str)
-        .unwrap_or_default();
-    candidates.push(global.trim().to_owned());
+    candidates.push(cfg.proxy_url().to_owned());
     match candidates.iter().find(|p| !p.is_empty()) {
         Some(proxy) => Some(build(proxy)),
         None => state.clients.try_get(&Proxy::Direct),

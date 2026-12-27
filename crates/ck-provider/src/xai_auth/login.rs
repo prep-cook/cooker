@@ -8,13 +8,7 @@ pub async fn login(
     no_browser: bool,
     save: Option<crate::login_store::LoginSave>,
 ) -> Result<PathBuf, ExecError> {
-    let proxy = cfg
-        .document
-        .get("requests")
-        .and_then(|r| r.get("proxy-url"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let client = GoClients::new(Default::default()).get(&Proxy::parse(proxy));
+    let client = GoClients::new(Default::default()).get(&Proxy::parse(cfg.proxy_url()));
     login_with(XaiAuth::new(client), &cfg.auth_dir, no_browser, save).await
 }
 

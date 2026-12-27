@@ -456,7 +456,7 @@ fn enabling_saving_during_publication_restores_quota_but_not_the_replaced_tokens
     let mut replaced = credential;
     replaced.metadata.insert("access_token".into(), "new-test-token".into());
     let config = Config::parse("routing: {cooldown: {save-cooldown-status: true}}").unwrap();
-    let rules = Arc::new(Rules::new(config.routing(), &config));
+    let rules = Arc::new(Rules::new(&config.routing, &config));
     store.reconcile_publication(vec![replaced], &Default::default(), Some((Arc::new(config), rules)));
     assert!(
         select_model(&store, "claude", "m2", &[]).is_some(),
@@ -482,7 +482,7 @@ fn a_publication_that_stops_saving_cooldowns_saves_them_a_last_time() {
     store.flush_cooldowns();
     let saved = backend.saves.load(Ordering::SeqCst);
     let config = Config::parse("").unwrap();
-    let rules = Arc::new(Rules::new(config.routing(), &config));
+    let rules = Arc::new(Rules::new(&config.routing, &config));
     let credentials = vec![cred("a.json", "claude", false)];
     store.reconcile_publication(credentials, &Default::default(), Some((Arc::new(config), rules)));
     store.flush_cooldowns();

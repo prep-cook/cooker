@@ -8,8 +8,6 @@
 //! (`xai_shape`), with the payload rules last. Compaction triggers are sent to xAI as
 //! ordinary generation input; only xAI performs compaction.
 
-use std::borrow::Cow;
-
 use crate::codec::document::{Document, Value};
 use crate::codec::event::Identity;
 use crate::codec::responses::request::{Egress, validate_xai};
@@ -247,7 +245,7 @@ impl XaiExecutor {
         if let Some(error) = crate::xai_url::transport_refusal(&url) {
             return Err(error);
         }
-        let client = self.clients.for_credential(call.attempt.credential, &call.cfg);
+        let client = self.clients.for_credential(call.attempt.credential, call.cfg);
         let usage = call.request.client.usage;
         let (credential, pairs) = (call.attempt.credential, headers.pairs());
         let capture = wire::Capture::on(
@@ -282,7 +280,7 @@ pub(crate) struct Call<'r> {
     pub(crate) attempt: &'r Attempt<'r>,
     request: &'r Request<'r>,
     /// The attempt's config, as Go binds it for the credential (`cfg.ForAPIKey()`).
-    pub(crate) cfg: Cow<'r, Config>,
+    pub(crate) cfg: &'r Config,
     /// The client's protocol.
     source: Format,
     /// The model the client asked for, as payload rules match it.
@@ -325,7 +323,7 @@ impl<'r> Call<'r> {
             credential: Some(&self.attempt.credential.id),
             downstream_websocket: false,
         };
-        shape::shape(&inbound, &self.cfg, store, stream, to, required_members(upload), upload)
+        shape::shape(&inbound, self.cfg, store, stream, to, required_members(upload), upload)
     }
 
     /// The current request's implicit id was derived before local history expansion.
@@ -349,7 +347,7 @@ impl<'r> Call<'r> {
                 .attributes
                 .keys()
                 .any(|key| key.eq_ignore_ascii_case("header:x-grok-conv-id"))
-            || crate::payload::Rules::of(&self.cfg).has_rules()
+            || crate::payload::Rules::of(self.cfg).has_rules()
         {
             return None;
         }
@@ -377,7 +375,7 @@ impl<'r> Call<'r> {
 
     /// The configured payload rules, the last change to the body (Go `finalizePayload`).
     pub(crate) fn rules(&self, protocol: Format, original: &[u8], body: Vec<u8>) -> Result<Vec<u8>, ExecError> {
-        let rules = crate::payload::Rules::of(&self.cfg);
+        let rules = crate::payload::Rules::of(self.cfg);
         crate::payload::apply(
             &rules,
             &crate::payload::Request {

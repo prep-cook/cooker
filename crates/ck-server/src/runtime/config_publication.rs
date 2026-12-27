@@ -100,7 +100,7 @@ pub(crate) fn warn_problems(config: &Config, previous: Option<&Config>, credenti
             "observability.pprof.enable is on, but this build lacks the profiler (cargo feature `pprof`); no debug listener is opened"
         );
     }
-    for warning in &config.routing().warnings {
+    for warning in &config.routing.warnings {
         tracing::warn!("{warning}");
     }
     for problem in ck_provider::candidate::problems(config, credentials) {
@@ -228,7 +228,7 @@ impl Runtime {
         warn_problems(&config, Some(&previous), &self.store.snapshot());
         apply_signature_cache_config(&config);
         let relay_changed = crate::aistudio_relay::relay_keys(&previous) != crate::aistudio_relay::relay_keys(&config);
-        let rules = Arc::new(Rules::new(config.routing(), &config));
+        let rules = Arc::new(Rules::new(&config.routing, &config));
         let config = Arc::new(config);
         // The persistent owner's projection publishes policy and credentials together;
         // the standalone publisher only changes the policy of its existing credential set.
@@ -253,7 +253,7 @@ impl Runtime {
             crate::testing::installation_effects::Stage::RuntimeDerivedTail,
         )
         .expect("private derived-install fault");
-        self.store.set_save_cooldowns(config.routing().save_cooldown_status);
+        self.store.set_save_cooldowns(config.routing.save_cooldown_status);
         if service {
             // Announced only by the owner's ordinary notification, after every
             // required adapter installed this commit.

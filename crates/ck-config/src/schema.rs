@@ -1,13 +1,12 @@
-//! Field shapes generated from Go structs at ae3ee3be. Runtime defaults and provider
-//! sanitizers are separate; this does not claim to replace those normalizers.
-use crate::gostr::GoStr;
+//! The fields of a config and the type of each. `schema.json` is their source, edited by hand;
+//! defaults and limits stand with the code that reads a setting.
 use anyhow::{Context, bail};
 use serde_json::Value as Schema;
 use serde_yaml_ng::Value;
 use std::sync::LazyLock;
 
 static SCHEMA: LazyLock<Schema> =
-    LazyLock::new(|| serde_json::from_str(include_str!("schema.json")).expect("generated schema"));
+    LazyLock::new(|| serde_json::from_str(include_str!("schema.json")).expect("schema.json is JSON"));
 
 /// The failing schema position, independent of diagnostic text or submitted values.
 #[derive(Debug)]
@@ -37,106 +36,9 @@ pub fn validate(value: &Value, reject_unknown: bool) -> anyhow::Result<()> {
     walk(value, &SCHEMA, "config", "", reject_unknown)
 }
 
-/// yaml.v3's YAML 1.1 compatibility for typed bool fields: these strings (plain,
-/// quoted or `!!str`) decode into a Go `bool`. String fields keep them verbatim, and
-/// other spellings (`yEs`, a quoted `"true"`, `1`) are type errors.
-pub fn go_bool(text: &str) -> Option<bool> {
-    match text {
-        "y" | "Y" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" => Some(true),
-        "n" | "N" | "no" | "No" | "NO" | "off" | "Off" | "OFF" => Some(false),
-        _ => None,
-    }
-}
-
-/// The child schema of a mapping entry: the map's value schema or the named field.
-fn child<'a>(schema: &'a Schema, key: &Value) -> Option<&'a Schema> {
-    schema.get("map").or_else(|| schema.get("fields")?.get(key.as_str()?))
-}
-
-/// yaml.v3 decoding a number into a Go `int`: integers as they are, floats truncated
-/// toward zero when they fit (`decode.go`, reflect.Int). Strings are not numbers.
-///
-/// Known difference: yaml.v3 only checks `f <= MaxInt64`, so on amd64 floats at or
-/// beyond the range (2^63, -1e20, `-.inf`) decode to MinInt64 through the platform's
-/// float-to-int conversion. That result is platform-dependent, so these are rejected
-/// here instead of copied.
-pub fn go_int(value: &Value) -> Option<i64> {
-    value.as_i64().or_else(|| {
-        value
-            .as_f64()
-            .filter(|f| f.is_finite() && *f >= i64::MIN as f64 && *f < i64::MAX as f64)
-            .map(|f| f.trunc() as i64)
-    })
-}
-
-/// Rewrites scalars of a canonical v8 document the way yaml.v3 decodes them into the
-/// Go config: YAML 1.1 bool spellings in typed bool fields become booleans, floats in
-/// int fields are truncated.
-pub fn coerce_typed_scalars(value: &mut Value) {
-    fn walk(value: &mut Value, schema: &Schema) {
-        let schema = schema.get("optional").unwrap_or(schema);
-        match schema.as_str() {
-            Some("bool") => {
-                if let Some(b) = value.as_str().and_then(go_bool) {
-                    *value = Value::Bool(b);
-                }
-                return;
-            }
-            Some("image-mode") => {
-                if let Ok(mode) = image_mode(value) {
-                    *value = mode;
-                }
-                return;
-            }
-            Some("int" | "port") => {
-                if value.as_i64().is_none()
-                    && let Some(n) = go_int(value)
-                {
-                    *value = Value::from(n);
-                }
-                return;
-            }
-            Some(_) => return,
-            None => {}
-        }
-        match value {
-            Value::Mapping(map) => {
-                for (key, item) in map.iter_mut() {
-                    if let Some(field) = child(schema, key) {
-                        walk(item, field);
-                    }
-                }
-            }
-            Value::Sequence(items) => {
-                if let Some(inner) = schema.get("list") {
-                    items.iter_mut().for_each(|item| walk(item, inner));
-                }
-            }
-            _ => {}
-        }
-    }
-    walk(value, &SCHEMA);
-}
-
 /// The scalar `schema` takes, on its own or in place of a mapping (`"or"`).
 fn scalar(schema: &Schema) -> Option<&str> {
     schema.as_str().or_else(|| schema.get("or")?.as_str())
-}
-
-/// Whether the v8 path `keys` (a field or map key, or `None` for a list item, per step)
-/// is a Go `string`, which yaml.v3 decodes any plain scalar into as its text.
-pub(super) fn is_string(keys: &[Option<&str>]) -> bool {
-    let mut schema = &*SCHEMA;
-    for key in keys {
-        schema = schema.get("optional").unwrap_or(schema);
-        let next = match key {
-            None => schema.get("list"),
-            Some(key) => schema.get("map").or_else(|| schema.get("fields")?.get(*key)),
-        };
-        let Some(next) = next else { return false };
-        schema = next;
-    }
-    scalar(schema.get("optional").unwrap_or(schema)) == Some("string")
 }
 
 /// Every struct section reached through fields alone, as a dotted path, parents first.
@@ -171,7 +73,7 @@ pub(super) fn api_key_families() -> impl Iterator<Item = &'static str> {
     SCHEMA
         .pointer("/fields/api-keys/fields")
         .and_then(Schema::as_object)
-        .expect("generated schema has api-keys")
+        .expect("schema.json has api-keys")
         .keys()
         .map(String::as_str)
 }
@@ -186,9 +88,38 @@ fn walk(value: &Value, schema: &Schema, path: &str, pointer: &str, strict: bool)
     })
 }
 
+/// Text that YAML reads as a number or a boolean is refused rather than turned back into
+/// text: `12345` or `1e3` would not come back as it was written.
+fn check_scalar(value: &Value, kind: &str, path: &str) -> anyhow::Result<()> {
+    let valid = match kind {
+        "opaque" => true,
+        "string" if value.is_number() || value.is_bool() => {
+            bail!("{path} is text: put its value in quotes")
+        }
+        "string" => value.is_string(),
+        // A duration, or a whole number of seconds.
+        "seconds" => value.is_string() || value.as_i64().is_some(),
+        "bool" => value.is_bool(),
+        "int" | "port" => value.as_i64().is_some(), // Config bounds listener ports separately.
+        "version" => value.as_i64() == Some(8),
+        "duration" => value
+            .as_str()
+            .is_some_and(|s| super::validate::parse_duration(s).is_some()),
+        "image-mode" => value.is_bool() || matches!(value.as_str(), Some("chat" | "passthrough")),
+        _ => false,
+    };
+    if !valid && kind == "image-mode" {
+        bail!("{path} must be true, false, chat or passthrough");
+    }
+    if !valid {
+        bail!("{path} has an invalid type");
+    }
+    Ok(())
+}
+
 fn walk_at(value: &Value, schema: &Schema, path: &str, pointer: &str, strict: bool) -> anyhow::Result<()> {
     if value.is_null() {
-        // `routing` and `models` may be null: Go decodes null into their zero structs.
+        // `routing` and `models` may be null, which leaves all their settings unset.
         if schema.get("fields").is_some() && !matches!(path, "config.routing" | "config.models") {
             bail!("{path} must be a mapping");
         }
@@ -198,30 +129,7 @@ fn walk_at(value: &Value, schema: &Schema, path: &str, pointer: &str, strict: bo
         return Ok(());
     }
     if let Some(kind) = scalar(schema).filter(|_| schema.is_string() || !value.is_mapping()) {
-        if kind == "image-mode" && !value.is_number() {
-            return image_mode(value).map(drop).map_err(anyhow::Error::msg);
-        }
-        let valid = match kind {
-            "opaque" => true,
-            // yaml.v3 decodes numeric/bool scalar spellings into Go string fields.
-            "string" => value.is_string() || value.is_number() || value.is_bool(),
-            "bool" => value.is_bool() || value.as_str().and_then(go_bool).is_some(),
-            "int" => go_int(value).is_some(),
-            "port" => go_int(value).is_some(), // Config bounds listener ports separately.
-            "version" => value.as_i64() == Some(8),
-            // yaml.v3 decodes a time.Duration from a string through time.ParseDuration
-            // and rejects integers.
-            "duration" => value
-                .as_str()
-                .is_some_and(|s| super::validate::parse_duration(s).is_some()),
-            // yaml.v3 hands the number's own text to the mode parser.
-            "image-mode" => false,
-            _ => false,
-        };
-        if !valid {
-            bail!("{path} has an invalid type");
-        }
-        return Ok(());
+        return check_scalar(value, kind, path);
     }
     if let Some(inner) = schema.get("optional") {
         return walk(value, inner, path, pointer, strict);
@@ -299,7 +207,7 @@ pub(super) fn oauth_only_paths(source: &Value) -> std::collections::BTreeSet<Str
     let providers = source.get("oauth").and_then(|o| o.get("providers"));
     let schema = SCHEMA
         .pointer("/fields/oauth/fields/providers")
-        .expect("generated schema has oauth.providers");
+        .expect("schema.json has oauth.providers");
     if let Some(node) = providers {
         walk(node, schema, &mut vec!["oauth".into(), "providers".into()], &mut out);
     }
@@ -338,40 +246,11 @@ pub(super) fn zero_at(doc: &mut Value, path: &str) {
     }
 }
 
-/// Go `parseDisableImageGenerationNode`: the mode a `disable-image-generation` value
-/// selects, as `false`, `true`, `"chat"` or `"passthrough"`, or Go's error. Null is
-/// off; any other scalar is read as text, lowercased and trimmed.
-///
-/// ponytail: the validator refuses a number (`has an invalid type`): Go parses its
-/// source text, so `1` is `true` but `0x1` and `1.0` are errors, and the parsed value
-/// no longer tells those apart.
-fn image_mode(value: &Value) -> Result<Value, String> {
-    let text = match value {
-        Value::Null => return Ok(Value::Bool(false)),
-        Value::Bool(b) => return Ok(Value::Bool(*b)),
-        Value::String(s) => s.go_lower(),
-        _ => return Err("invalid disable-image-generation value".to_owned()),
-    };
-    let text = String::from_utf8_lossy(super::go_trim_space(text.as_bytes()));
-    Ok(match &*text {
-        "" | "false" | "0" | "off" | "no" => Value::Bool(false),
-        "true" | "1" | "on" | "yes" => Value::Bool(true),
-        "chat" | "passthrough" => Value::from(&*text),
-        _ => {
-            return Err(format!(
-                "invalid disable-image-generation value {} (allowed: true, false, chat, passthrough)",
-                crate::gostr::quote(&*text)
-            ));
-        }
-    })
-}
-
 fn zero_of(kind: &str) -> Option<Value> {
     match kind {
         "bool" | "image-mode" => Some(Value::Bool(false)),
         "int" | "port" => Some(Value::from(0)),
-        "string" => Some(Value::from("")),
-        // Go marshals a zero time.Duration as "0s".
+        "string" | "seconds" => Some(Value::from("")),
         "duration" => Some(Value::from("0s")),
         _ => None,
     }

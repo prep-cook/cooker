@@ -71,8 +71,8 @@ fn explicit_round_robin_rotates_and_unset_is_random() {
         picks,
         [order[0].clone(), order[1].clone(), order[0].clone(), order[1].clone()]
     );
-    let (routing, _) = ck_config::routing(TWO_KEYS).unwrap();
-    assert_eq!(routing.strategy, Configured::Random);
+    let cfg = ck_config::Config::parse(TWO_KEYS).unwrap();
+    assert_eq!(cfg.routing.strategy, Configured::Random);
 }
 
 /// Old `ready`'s failure shape: every account quota-cooling answers like a cooldown.

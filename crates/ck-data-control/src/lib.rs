@@ -234,10 +234,10 @@ fn limits(config: &Config) -> impl Iterator<Item = (String, Limit)> + '_ {
 impl DataControl {
     pub fn new(config: Arc<Config>, quota: Quota, ids: RequestIds) -> DataControl {
         let upstream = Arc::new(Upstream::new(
-            select::cooling_rules(config.routing()),
+            select::cooling_rules(&config.routing),
             fastrand::Rng::new(),
         ));
-        let selector = select::Selector::new(config.routing().clone(), upstream);
+        let selector = select::Selector::new(config.routing.clone(), upstream);
         quota.configure(limits(&config));
         let places = places::Places::default();
         places.configure(&config);
@@ -265,8 +265,8 @@ impl DataControl {
         let mut current = self.view.write().unwrap_or_else(PoisonError::into_inner);
         self.selector
             .upstream()
-            .set_rules(select::cooling_rules(view.config.routing()));
-        self.selector.configure(view.config.routing().clone());
+            .set_rules(select::cooling_rules(&view.config.routing));
+        self.selector.configure(view.config.routing.clone());
         self.quota.configure(limits(&view.config));
         self.places.configure(&view.config);
         *current = view;

@@ -65,7 +65,7 @@ pub(super) struct KeyGroup {
 
 /// The group of `document` that holds the API key `id`, `None` when there is no such key.
 pub(super) fn key_group(document: &ConfigDocument, id: &str) -> Result<Option<KeyGroup>, String> {
-    let json = serde_json::to_value(ck_config::AsJson(document.value())).map_err(|e| e.to_string())?;
+    let json = serde_json::to_value(document.value()).map_err(|e| e.to_string())?;
     let resources = ck_config::resources::split(&json, &[]).map_err(|e| e.to_string())?;
     let (config, _) = config_store::resources::config(&resources).map_err(|e| e.to_string())?;
     let Some(at) = credentials::config_key_location(&config, id) else {

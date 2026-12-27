@@ -1,8 +1,7 @@
 //! `config.yaml` in the current (v8) layout (`server.port`, `access.api-keys`,
-//! `oauth.auth-auto-refresh-workers`), decoded the way CLIProxyAPI v8 decodes it
-//! (internal/config/config_v8.go, config_load.go). A root section the schema does not
-//! know is an error, and so is a present section that is not a mapping, so
-//! `access: null` is rejected instead of silently opening the proxy.
+//! `oauth.auth-auto-refresh-workers`). A root section the schema does not know is an error,
+//! and so is a present section that is not a mapping, so `access: null` is rejected instead
+//! of silently opening the proxy.
 
 use std::path::PathBuf;
 
@@ -12,7 +11,6 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::gostr::GoStr;
 
-mod binary;
 mod client_keys;
 pub mod config_diff;
 mod document;
@@ -28,11 +26,12 @@ pub mod resources;
 pub mod routing;
 mod schema;
 pub mod sensitive;
-mod timestamp;
+mod settings;
 mod trusted;
 mod upstream_timeouts;
 mod validate;
 pub mod wildcard;
+mod yaml;
 pub use client_keys::{ClientKey, Reset, TokenLimit};
 pub use document::ConfigDocument;
 pub use duration::format_duration;
@@ -40,18 +39,13 @@ pub use native_continuation::entry_native_continuation;
 pub use realtime::Realtime;
 pub use schema::ValidationPath;
 pub use schema::validate as validate_config_fields;
-pub use schema::{coerce_typed_scalars, go_bool, go_int};
-pub use timestamp::{AsJson, TAG as TIMESTAMP_TAG};
-pub use upstream_timeouts::UpstreamTimeouts;
-
-mod yaml;
-use yaml::MERGE_NOT_MAPS;
-pub use yaml::{config_value, expand_merges, parse_yaml, yaml_string, yaml_value};
-
+pub use settings::Logs;
 pub use trusted::{TrustedProxies, go_trim_space};
+pub use upstream_timeouts::UpstreamTimeouts;
 pub use validate::{
     catalog_sources as validate_catalog_sources, go_is_abs, parse_duration, stream_bootstrap_timeout, usable_proxy,
 };
+pub use yaml::read_yaml;
 
 /// The listen port when `server.port` is omitted.
 pub const DEFAULT_PORT: u16 = 8317;
@@ -72,7 +66,8 @@ pub struct Config {
     /// Empty after parsing. A server or CLI command sets it to the credential working
     /// directory of its database.
     pub auth_dir: PathBuf,
-    pub routing: RoutingConfig,
+    /// `routing`, with its defaults and limits applied.
+    pub routing: routing::Routing,
     pub management: ManagementConfig,
     /// Presence-preserving v8 view, including fields not yet wired into executors.
     pub document: Value,
@@ -82,8 +77,6 @@ pub struct Config {
     pub oauth_only: std::collections::BTreeSet<String>,
     /// Values derived from this snapshot, built on first use ([`Config::derived`]).
     pub derived: Derived,
-    /// The routing policy normalized from `routing` ([`routing`]).
-    pub policy: routing::Routing,
     /// `load-balancers`, validated against the entries.
     pub load_balancers: Vec<routing::LoadBalancer>,
     /// `responses.native-continuation-exclude`, lowercased; see
@@ -92,11 +85,15 @@ pub struct Config {
 }
 
 /// A per-snapshot cache of values computed from a [`Config`] (for example parsed payload
-/// rules), one per type. Everyone holding the same snapshot shares them. A clone starts
-/// empty and the cache never affects equality. Derive from configs that will not be
-/// mutated afterwards; the runtime's published snapshots are immutable.
+/// rules), one per type, and the view of [`Config::for_api_key`]. Everyone holding the same
+/// snapshot shares them. A clone starts empty and the cache never affects equality. Derive
+/// from configs that will not be mutated afterwards; the runtime's published snapshots are
+/// immutable.
 #[derive(Default)]
-pub struct Derived(std::sync::Mutex<Vec<std::sync::Arc<dyn std::any::Any + Send + Sync>>>);
+pub struct Derived {
+    values: std::sync::Mutex<Vec<std::sync::Arc<dyn std::any::Any + Send + Sync>>>,
+    api_key_view: std::sync::OnceLock<Box<Config>>,
+}
 
 impl Clone for Derived {
     fn clone(&self) -> Self {
@@ -132,7 +129,12 @@ impl Config {
         let find = |slots: &[std::sync::Arc<dyn std::any::Any + Send + Sync>]| {
             slots.iter().find_map(|v| v.clone().downcast::<T>().ok())
         };
-        let lock = || self.derived.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lock = || {
+            self.derived
+                .values
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
         if let Some(found) = find(&lock()) {
             return found;
         }
@@ -157,45 +159,6 @@ impl std::fmt::Debug for Config {
     }
 }
 
-/// yaml.v3 decodes any scalar into a Go `string` field; serde would reject numbers.
-fn de_go_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    Ok(go_string(&Value::deserialize(d)?))
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default, rename_all = "kebab-case")]
-pub struct RoutingConfig {
-    #[serde(deserialize_with = "de_go_string")]
-    pub strategy: String,
-    pub force_model_prefix: bool,
-    pub session_affinity: bool,
-    #[serde(deserialize_with = "de_go_string")]
-    pub session_affinity_ttl: String,
-    pub session_affinity_subagents: Option<bool>,
-    pub retry: RetryConfig,
-    pub cooldown: CooldownConfig,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default, rename_all = "kebab-case")]
-pub struct RetryConfig {
-    pub request_retry: i64,
-    pub max_retry_credentials: i64,
-    pub max_retry_interval: i64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default, rename_all = "kebab-case")]
-pub struct CooldownConfig {
-    pub disable_cooling: bool,
-    pub save_cooldown_status: bool,
-    pub transient_error_cooldown_seconds: i64,
-    /// cooker only: the longest quota reset trusted at first, as a duration
-    /// (`"1h"`) or seconds; empty means one hour, `0` trusts every reset (Go).
-    #[serde(deserialize_with = "de_go_string", skip_serializing_if = "String::is_empty")]
-    pub max_trusted_cooldown: String,
-}
-
 // Do not derive Debug: the key must never appear in diagnostic output.
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "kebab-case")]
@@ -207,9 +170,8 @@ pub struct ManagementConfig {
     pub allowed_hosts: Vec<String>,
     /// cooker only: the one address on which the dashboard signs in with passkeys, as a browser
     /// writes it in `Origin`. Empty turns them off.
-    #[serde(deserialize_with = "de_go_string", skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub passkey_origin: String,
-    #[serde(deserialize_with = "de_go_string")]
     pub secret_key: String,
     pub disable_control_panel: bool,
 }
@@ -229,25 +191,10 @@ impl Default for Config {
     }
 }
 
-/// Which Go entry point [`decode`] follows.
-#[derive(Clone, Copy, PartialEq)]
-enum Decode {
-    /// `LoadConfig`: the credential preflight (`validateCredentialWeightYAML`), then the
-    /// typed decode.
-    Load,
-    /// `ParseConfigBytes`: as `Load`, with typed-decode errors wrapped as
-    /// `parse config payload: ...` (Go wraps its `yaml.Unmarshal`).
-    Payload,
-}
-
 /// The decoding part of [`Config::parse`]: the YAML, its layout and the setting types,
-/// before the validators. Its errors name settings, not their values. The layout checks
-/// come first, unwrapped, as in Go.
-fn decode(text: &str, mode: Decode) -> anyhow::Result<(Mapping, ConfigDocument)> {
-    let mut parsed = config_value(text)?;
-    // Before the shape checks, as Go expands aliases first.
-    expand_merges(&mut parsed)?;
-    let root = match parsed {
+/// before the validators. Its errors name settings, not their values.
+fn decode(text: &str) -> anyhow::Result<ConfigDocument> {
+    let root = match read_yaml(text)? {
         Value::Null if text.trim().is_empty() => Mapping::new(),
         Value::Mapping(m) => m,
         _ => bail!("config must be a mapping"),
@@ -256,47 +203,26 @@ fn decode(text: &str, mode: Decode) -> anyhow::Result<(Mapping, ConfigDocument)>
     if let Some(e) = document::group_error(&root) {
         bail!(e);
     }
-    let mut document = ConfigDocument::from_mapping(root.clone())?;
-    document.coerce_typed_scalars();
-    schema::validate(document.value(), false)
-        .and_then(|()| validate::decoded(document.value()))
-        .map_err(|e| {
-            if mode == Decode::Payload {
-                anyhow::anyhow!("parse config payload: {e}")
-            } else {
-                e
-            }
-        })?;
-    Ok((root, document))
+    let document = ConfigDocument::from_mapping(root)?;
+    schema::validate(document.value(), false)?;
+    validate::decoded(document.value())?;
+    Ok(document)
 }
 
 impl Config {
-    /// Go `ParseConfigBytes`, as the v8 config writer reports it: [`Config::parse`] with
-    /// typed-decode errors wrapped as `parse config payload: ...` (see [`decode`]).
-    pub fn parse_payload(text: &str) -> anyhow::Result<Self> {
-        Self::parse_as(text, Decode::Payload)
-    }
-
     pub fn parse(text: &str) -> anyhow::Result<Self> {
-        Self::parse_as(text, Decode::Load)
-    }
-
-    fn parse_as(text: &str, mode: Decode) -> anyhow::Result<Self> {
-        let (root, document) = decode(text, mode)?;
+        let document = decode(text)?;
         let canonical = document.value().as_mapping().expect("document is a mapping");
-        let routing = decode_section::<RoutingConfig>(canonical, "routing")?;
-        let mut routing = routing;
-        routing.retry.max_retry_credentials = routing.retry.max_retry_credentials.max(0);
         validate::allowed_hosts(canonical.get("management"))?;
         validate::requests_proxy(canonical.get("requests"))?;
         validate::passkey_origin(canonical.get("management"))?;
         validate::codex_bootstrap_timeout(canonical.get("upstream"))?;
         let management = decode_section::<ManagementConfig>(canonical, "management")?;
-        let host = string_or_empty(lookup(&root, "server.host"), "server.host")?;
-        let port = match lookup(&root, "server.port") {
+        let host = lookup(canonical, "server.host").map(go_string).unwrap_or_default();
+        let port = match lookup(canonical, "server.port") {
             None | Some(Value::Null) => DEFAULT_PORT,
-            // yaml.v3 truncates a float into Go's int port.
-            Some(v) => go_int(v)
+            Some(v) => v
+                .as_i64()
                 .and_then(|p| u16::try_from(p).ok())
                 .context("server.port must be an integer port number")?,
         };
@@ -308,9 +234,9 @@ impl Config {
         validate::go_custom(document.value())?;
         realtime::Realtime::read(document.value().get("realtime"))?;
         upstream_timeouts::UpstreamTimeouts::read(document.value())?;
-        let oauth_only = schema::oauth_only_paths(&Value::Mapping(root.clone()));
+        let oauth_only = schema::oauth_only_paths(document.value());
         let client_keys = client_keys::client_keys(canonical)?;
-        let policy = routing::read(document.value())?;
+        let routing = routing::read(document.value())?;
         let load_balancers = routing::load_balancers(document.value())?;
         let native_continuation_exclude = native_continuation::native_continuation_exclude(document.value())?;
         Ok(Config {
@@ -324,7 +250,6 @@ impl Config {
             document: document.into_value(),
             oauth_only,
             derived: Derived::default(),
-            policy,
             load_balancers,
             native_continuation_exclude,
         })
@@ -335,22 +260,24 @@ impl Config {
     /// omitted or not positive, which disables it (Go's default 0).
     pub fn max_request_body_bytes(&self) -> Option<u64> {
         let value = self.document.get("server")?.get("max-request-body-bytes")?;
-        u64::try_from(go_int(value)?).ok().filter(|&n| n > 0)
+        u64::try_from(value.as_i64()?).ok().filter(|&n| n > 0)
     }
 
-    /// Go `Config.ForAPIKey`: the view an API-key credential sees, with the v8
-    /// OAuth-only provider settings set to their typed zero. Borrowed when there are
-    /// none.
-    pub fn for_api_key(&self) -> std::borrow::Cow<'_, Config> {
+    /// The view an API-key credential sees, with the OAuth-only provider settings set to
+    /// their typed zero: this config when there are none, else one view kept with the
+    /// snapshot, which holds derived values of its own.
+    pub fn for_api_key(&self) -> &Config {
         if self.oauth_only.is_empty() {
-            return std::borrow::Cow::Borrowed(self);
+            return self;
         }
-        let mut view = self.clone();
-        for path in &self.oauth_only {
-            schema::zero_at(&mut view.document, path);
-        }
-        view.oauth_only.clear();
-        std::borrow::Cow::Owned(view)
+        self.derived.api_key_view.get_or_init(|| {
+            let mut view = self.clone();
+            for path in &self.oauth_only {
+                schema::zero_at(&mut view.document, path);
+            }
+            view.oauth_only.clear();
+            Box::new(view)
+        })
     }
 }
 
@@ -391,42 +318,6 @@ impl Config {
     }
 }
 
-// The accessors below are the older view that ck-data-control, ck-server's flow,
-// ck-provider's candidates and cooker still read. A follow-up moves those callers to the
-// fields above and deletes this block and the fragment reader.
-
-/// `server` ([`Config::server`]).
-#[derive(Clone, Debug)]
-pub struct Server {
-    pub host: String,
-    pub port: u16,
-    pub max_request_body_bytes: Option<u64>,
-}
-
-impl Config {
-    pub fn server(&self) -> Server {
-        Server {
-            host: self.host.clone(),
-            port: self.port,
-            max_request_body_bytes: self.max_request_body_bytes(),
-        }
-    }
-
-    pub fn routing(&self) -> &routing::Routing {
-        &self.policy
-    }
-
-    pub fn load_balancers(&self) -> &[routing::LoadBalancer] {
-        &self.load_balancers
-    }
-}
-
-/// `routing` and `load-balancers` of a config text.
-pub fn routing(text: &str) -> anyhow::Result<(routing::Routing, Vec<routing::LoadBalancer>)> {
-    let cfg = Config::parse(text)?;
-    Ok((cfg.policy, cfg.load_balancers))
-}
-
 /// Go `looksLikeBcrypt`.
 pub fn is_bcrypt(key: &str) -> bool {
     looks_like_bcrypt(key.as_bytes())
@@ -443,8 +334,7 @@ fn decode_section<T: serde::de::DeserializeOwned + Default>(root: &Mapping, name
     }
 }
 
-// Go YAML decoding null into a non-pointer field leaves its zero/default value.
-// Omit nulls when decoding the typed runtime view; the document keeps them intact.
+// A null setting is an unset one in the typed view; the document keeps the null.
 fn null_scalars_to_zero(mut value: Value) -> Value {
     if let Value::Mapping(ref mut map) = value {
         map.retain(|_, v| !v.is_null());
@@ -478,23 +368,14 @@ fn lookup<'a>(root: &'a Mapping, path: &str) -> Option<&'a Value> {
     Some(cur)
 }
 
-/// A YAML scalar decoded into a Go `string` field (yaml.v3 accepts numbers/bools).
+/// The text of a scalar, such as a setting that takes a duration or a number of seconds;
+/// empty for null, a list or a mapping.
 pub fn go_string(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
         Value::Bool(b) => b.to_string(),
         _ => String::new(),
-    }
-}
-
-fn string_or_empty(value: Option<&Value>, name: &str) -> anyhow::Result<String> {
-    match value {
-        None | Some(Value::Null) => Ok(String::new()),
-        Some(Value::String(s)) => Ok(s.clone()),
-        // yaml.v3 decodes any scalar into a Go string field as its text.
-        Some(v @ (Value::Number(_) | Value::Bool(_))) => Ok(go_string(v)),
-        Some(_) => bail!("{name} must be a string"),
     }
 }
 

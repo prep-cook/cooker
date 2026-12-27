@@ -90,7 +90,7 @@ fn required_projection_failure_retains_recovery_and_withholds_ordinary_success()
         let cold_path = f.dir.join("required-failure-cold-copy.db");
         std::fs::copy(f.store.path().unwrap(), &cold_path).unwrap();
         let cold = crate::testing::config_store(&cold_path).unwrap();
-        assert_eq!(cold.load().unwrap().config.routing.strategy, "fill-first");
+        assert_eq!(cold.load().unwrap().config.routing.strategy, Strategy::FillFirst);
         drop(cold);
         fail.store(false, Ordering::SeqCst);
         let retried = f
@@ -169,7 +169,11 @@ fn management_retries_an_interrupted_projection_before_success_notifications() {
         let yaml = "routing: {strategy: fill-first}\napi-keys: {claude: [{keys: [{api-key: private-fixture-key}]}]}\n";
         assert!(f.store.import_yaml(yaml, "test", "").is_err());
         let interrupted = f.rt.routing_snapshot();
-        let expected = if tail { "fill-first" } else { "round-robin" };
+        let expected = if tail {
+            Strategy::FillFirst
+        } else {
+            Strategy::RoundRobin
+        };
         assert_eq!(interrupted.view.config().routing.strategy, expected);
         assert_eq!(!interrupted.credentials.is_empty(), tail);
         assert!(changes.try_next().is_none());
@@ -178,8 +182,8 @@ fn management_retries_an_interrupted_projection_before_success_notifications() {
         let retried = f.store.load().unwrap();
         assert_eq!(f.management.published_rev(), retried.rev);
         assert_eq!(
-            f.store.load().unwrap().config.routing().strategy,
-            f.rt.request_snapshot().0.config().routing().strategy
+            f.store.load().unwrap().config.routing.strategy,
+            f.rt.request_snapshot().0.config().routing.strategy
         );
         assert!(!f.rt.store().snapshot().is_empty(), "credential projection must finish");
         assert!(changes.try_next().is_some());

@@ -39,7 +39,7 @@ impl Realtime {
         let value = |key: &str, default: u64| -> Result<i64> {
             match section.and_then(|s| s.get(key)).filter(|v| !v.is_null()) {
                 None => Ok(default as i64),
-                Some(v) => match super::go_int(v) {
+                Some(v) => match v.as_i64() {
                     Some(n) => Ok(n),
                     None => bail!("realtime.{key} must be an integer"),
                 },

@@ -2,7 +2,7 @@
 
 SQLite is the sole durable authority for configuration and OAuth credentials. Select the database with `--db PATH`, then with `CK_DB`. If neither is set, the database is `cooker.db` beside the `--config` path, whose default is `config.yaml`. What client keys with a limit have used is kept in the same database; see [Back up and restore](BACKUP-RESTORE.md). Use the same database path for the server, login commands and config commands. While the server runs, it owns that database. Change the database through the dashboard, the management API or `--management-base-url`, not through an offline command.
 
-YAML is a first-import format, not a watched runtime file. A first start imports the selected `--config` file, or `./config.yaml` when the flag is absent. Later starts do not read it. Only the current layout is accepted: `config-version`, when written, is `8`. Pre-v8 keys such as `port`, `auth-dir` or `claude-api-key` are rejected as unknown settings. Import the configuration explicitly before starting the server:
+YAML is a first-import format, not a watched runtime file. A first start imports the selected `--config` file, or `./config.yaml` when the flag is absent. Later starts do not read it. Only the current layout is accepted: `config-version`, when written, is `8`. Pre-v8 keys such as `port`, `auth-dir` or `claude-api-key` are rejected as unknown settings. Put quotes around text that YAML reads as a number or a boolean, such as `api-key: "12345"`: without them the import is refused. A switch is `true` or `false`, not `yes` or `on`, and YAML tags such as `!!binary` are refused. Import the configuration explicitly before starting the server:
 
 ```sh
 cooker --db ~/.cooker/cooker.db config validate config.yaml
@@ -463,7 +463,7 @@ metadata:
       overrides: {output_modalities: [image]}
 ```
 
-`chain` lists the sources in order; when it is absent cooker uses its own list, and `[]` turns the fallback off. A `models` rule matches the model name that clients see, with the glob of `model-catalog`. Its `chain` replaces the chain, where `@default` stands for the top-level one, and its `overrides` is an RFC 7396 patch of the listed fields.
+`chain` lists the sources in order; when it is absent cooker uses its own list, and `[]` turns the fallback off. A `models` rule matches the model name that clients see, with the glob of `model-catalog`. Its `chain` replaces the chain, where `@default` stands for the top-level one, and its `overrides` is an RFC 7396 patch of the listed fields: `context_window`, `max_input_tokens`, `max_output_tokens`, `input_modalities`, `output_modalities` and `supported_reasoning_levels`. `max_input_tokens` sets only the `inputTokenLimit` of the Gemini model list; use `context_window` for other models.
 
 ## worker-threads
 

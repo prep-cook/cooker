@@ -1,5 +1,4 @@
 //! What the log handlers share.
-use crate::management::api::Management;
 
 pub(super) type IoResult<T> = std::io::Result<T>;
 
@@ -40,14 +39,4 @@ pub(crate) type Zone = Option<chrono::FixedOffset>;
 
 pub(super) fn not_found(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::NotFound
-}
-
-pub(super) fn setting(state: &Management, key: &str) -> bool {
-    let cfg = state.rt.config();
-    cfg.document
-        .get("observability")
-        .and_then(|o| o.get("logs"))
-        .and_then(|l| l.get(key))
-        .and_then(serde_yaml_ng::Value::as_bool)
-        .unwrap_or(false)
 }

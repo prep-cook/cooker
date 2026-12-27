@@ -162,12 +162,11 @@ pub fn configure(cfg: &Config) {
     if !INSTALLED.load(Ordering::SeqCst) {
         return;
     }
+    let logs = cfg.logs();
     let next = Applied {
-        logging_to_file: logs_setting(cfg, "logging-to-file").and_then(serde_yaml_ng::Value::as_bool) == Some(true),
-        max_total_mb: logs_setting(cfg, "logs-max-total-size-mb")
-            .and_then(serde_yaml_ng::Value::as_i64)
-            .unwrap_or(0),
-        debug: logs_setting(cfg, "debug").and_then(serde_yaml_ng::Value::as_bool) == Some(true),
+        logging_to_file: logs.logging_to_file,
+        max_total_mb: logs.max_total_size_mb,
+        debug: logs.debug,
     };
     let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     let previous = *state;
@@ -181,10 +180,6 @@ pub fn configure(cfg: &Config) {
     if previous.is_none_or(|p| p.debug != next.debug) {
         set_level(next.debug);
     }
-}
-
-fn logs_setting<'a>(cfg: &'a Config, key: &str) -> Option<&'a serde_yaml_ng::Value> {
-    cfg.document.get("observability")?.get("logs")?.get(key)
 }
 
 /// Opt-in replacement for stdout, kept across config reloads: lines that would go

@@ -108,24 +108,18 @@ async fn a_request_selects_under_its_own_routing() {
     let candidates: [&dyn select::Candidate; 1] = [&a];
     let session = select::SessionKeys::default();
     for round in [0, 1] {
-        let picked = pick(
-            &control,
-            before.config().routing(),
-            &route(round),
-            &session,
-            &candidates,
-        );
+        let picked = pick(&control, &before.config().routing, &route(round), &session, &candidates);
         assert_eq!(picked.map(|p| p.id).as_deref(), Ok("a"), "round {round}");
     }
     assert!(
-        pick(&control, after.config().routing(), &route(0), &session, &candidates).is_err(),
+        pick(&control, &after.config().routing, &route(0), &session, &candidates).is_err(),
         "the new view excludes mock"
     );
     control.configure(with_routing(""));
     assert!(
         pick(
             &control,
-            control.view().config().routing(),
+            &control.view().config().routing,
             &route(1),
             &session,
             &candidates
@@ -156,9 +150,9 @@ async fn a_request_keeps_its_strategy() {
             .map(|_| pick(&control, routing, &route(0), &session, &candidates).unwrap().id)
             .collect()
     };
-    let old = ids(before.config().routing());
+    let old = ids(&before.config().routing);
     assert!(old.iter().all(|id| *id == old[0]), "fill-first stays: {old:?}");
-    let new = ids(after.config().routing());
+    let new = ids(&after.config().routing);
     assert!(new.iter().any(|id| *id != new[0]), "round-robin rotates: {new:?}");
 }
 
@@ -176,14 +170,14 @@ async fn turning_affinity_off_stops_bindings_of_running_requests() {
         session: Some("s1".into()),
         ..Default::default()
     };
-    pick(&control, before.config().routing(), &route(0), &session, &candidates).unwrap();
+    pick(&control, &before.config().routing, &route(0), &session, &candidates).unwrap();
     assert!(!control.selector().affinity_is_empty(), "bound under affinity");
     control.configure(with_routing("routing:\n  session-affinity: false\n"));
     assert!(
         control.selector().affinity_is_empty(),
         "the change cleared the bindings"
     );
-    let picked = pick(&control, before.config().routing(), &route(0), &session, &candidates).unwrap();
+    let picked = pick(&control, &before.config().routing, &route(0), &session, &candidates).unwrap();
     assert_eq!(picked.pick, select::Pick::Fresh);
     assert!(control.selector().affinity_is_empty(), "no new binding");
 }
@@ -209,7 +203,7 @@ async fn affinity_pick_and_result_use_the_requests_ttl() {
             ..Default::default()
         };
         let selection = select::Selection {
-            routing: before.config().routing(),
+            routing: &before.config().routing,
             route: &route,
             session: &session,
             lcp: None,
@@ -259,7 +253,7 @@ async fn a_result_cools_under_its_own_routing() {
     for (id, view, cools) in [("a", &before, true), ("b", &after, false)] {
         let m = member(id);
         let candidates: [&dyn select::Candidate; 1] = [&m];
-        let routing = view.config().routing();
+        let routing = &view.config().routing;
         let picked = pick(&control, routing, &route(0), &session, &candidates).unwrap();
         let route = route(0);
         let selection = select::Selection {
@@ -291,7 +285,7 @@ async fn the_retry_wait_reads_the_requests_routing() {
     let candidates: [&dyn select::Candidate; 1] = [&a];
     let wait = |view: &View| {
         control.selector().retry_wait(
-            view.config().routing(),
+            &view.config().routing,
             &route(0),
             &candidates,
             500,
@@ -313,7 +307,7 @@ async fn the_retry_wait_ignores_an_excluded_candidate() {
         "routing:\n  retry: {request-retry: 1, max-retry-interval: 30}\n  providers: {exclude: [other]}\n",
     ));
     let view = control.view();
-    let routing = view.config().routing();
+    let routing = &view.config().routing;
     let a = member("a");
     let excluded = Member {
         names: vec!["other".into()],
@@ -366,7 +360,7 @@ async fn a_bound_session_and_its_subagent_keep_the_credential() {
         ..Default::default()
     };
     let take =
-        |keys: &select::SessionKeys| pick(&control, view.config().routing(), &route(0), keys, &candidates).unwrap();
+        |keys: &select::SessionKeys| pick(&control, &view.config().routing, &route(0), keys, &candidates).unwrap();
     let first = take(&session("s1", None));
     let again = take(&session("s1", None));
     assert_eq!(
@@ -398,7 +392,7 @@ async fn callers_with_the_same_session_id_do_not_share_a_binding() {
         ..Default::default()
     };
     let take = |keys: &select::SessionKeys, candidates: &[&dyn select::Candidate]| {
-        pick(&control, view.config().routing(), &route(0), keys, candidates).unwrap()
+        pick(&control, &view.config().routing, &route(0), keys, candidates).unwrap()
     };
     let victim = keys("victim", "conv:1", None);
     assert_eq!(take(&victim, &[&a]).id, "a");
@@ -432,5 +426,5 @@ async fn a_disabled_candidate_is_not_picked() {
     a.off = true;
     let candidates: [&dyn select::Candidate; 1] = [&a];
     let session = select::SessionKeys::default();
-    assert!(pick(&control, view.config().routing(), &route(0), &session, &candidates).is_err());
+    assert!(pick(&control, &view.config().routing, &route(0), &session, &candidates).is_err());
 }

@@ -22,13 +22,8 @@ pub struct ConfigDocument(Value);
 impl ConfigDocument {
     #[cfg(test)]
     pub(super) fn parse(text: &str) -> anyhow::Result<Self> {
-        let mut root = super::config_value(text)?;
-        // Merge keys expand first (Go `expandConfigAliases`): an edit next to an
-        // inherited setting must keep it rather than shadow the whole mapping.
-        super::expand_merges(&mut root)?;
-        let root = match root {
+        let root = match super::read_yaml(text)? {
             Value::Mapping(root) => root,
-            // Go accepts an empty file on load, but management rejects empty writes.
             Value::Null if text.trim().is_empty() => Mapping::new(),
             _ => bail!("config must be a mapping"),
         };
@@ -49,10 +44,6 @@ impl ConfigDocument {
     pub fn value(&self) -> &Value {
         &self.0
     }
-    /// yaml.v3's decoding of typed scalars (see [`super::coerce_typed_scalars`]).
-    pub(super) fn coerce_typed_scalars(&mut self) {
-        super::schema::coerce_typed_scalars(&mut self.0);
-    }
     pub fn into_value(self) -> Value {
         self.0
     }
@@ -64,9 +55,8 @@ impl ConfigDocument {
         Some(node)
     }
 
-    /// Paths identify mapping keys, never sequence indexes. PATCH recursively merges
-    /// mappings and replaces scalars/lists; null is a value, not a deletion.
-    pub fn update(&mut self, parts: &[&str], value: Value, patch: bool) -> anyhow::Result<()> {
+    /// Replaces the value at `parts`: mapping keys, never sequence indexes.
+    pub fn update(&mut self, parts: &[&str], value: Value) -> anyhow::Result<()> {
         let mut dst = &mut self.0;
         for part in parts {
             if part.is_empty() {
@@ -77,49 +67,8 @@ impl ConfigDocument {
                 .entry(Value::from(*part))
                 .or_insert_with(|| Value::Mapping(Mapping::new()));
         }
-        if patch {
-            merge(dst, value);
-        } else {
-            *dst = value;
-        }
+        *dst = value;
         Ok(())
-    }
-
-    /// Go `deleteConfigV8Path`: removes the field, then any ancestor mapping that this
-    /// removal left empty. Other explicit empty mappings stay.
-    pub fn delete(&mut self, parts: &[&str]) -> bool {
-        fn remove(node: &mut Value, parts: &[&str]) -> bool {
-            let Some(map) = node.as_mapping_mut() else {
-                return false;
-            };
-            let Some((first, rest)) = parts.split_first() else {
-                return false;
-            };
-            if rest.is_empty() {
-                return map.remove(*first).is_some();
-            }
-            let Some(child) = map.get_mut(*first) else {
-                return false;
-            };
-            if !remove(child, rest) {
-                return false;
-            }
-            if child.as_mapping().is_some_and(serde_yaml_ng::Mapping::is_empty) {
-                map.remove(*first);
-            }
-            true
-        }
-        remove(&mut self.0, parts)
-    }
-}
-
-fn merge(dst: &mut Value, src: Value) {
-    if let (Value::Mapping(a), Value::Mapping(b)) = (&mut *dst, &src) {
-        for (key, value) in b {
-            merge(a.entry(key.clone()).or_insert(Value::Null), value.clone());
-        }
-    } else {
-        *dst = src;
     }
 }
 
@@ -202,13 +151,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn paths_are_mapping_keys_and_patch_null_is_not_deletion() {
-        let mut d = ConfigDocument::parse("access: {api-keys: [old]}\n").unwrap();
-        assert!(d.update(&["access", "api-keys", "0"], Value::from("x"), false).is_err());
-        d.update(&["access"], serde_yaml_ng::from_str("{api-keys: null}").unwrap(), true)
+    fn an_update_replaces_the_value_at_a_path_of_mapping_keys() {
+        let mut d = ConfigDocument::parse("access: {api-keys: [old], other: 1}\n").unwrap();
+        assert!(d.update(&["access", "api-keys", "0"], Value::from("x")).is_err());
+        d.update(&["access"], serde_yaml_ng::from_str("{api-keys: null}").unwrap())
             .unwrap();
         assert!(d.get(&["access", "api-keys"]).unwrap().is_null());
-        assert!(d.delete(&["access", "api-keys"]));
-        assert!(!d.delete(&["access", "api-keys"]));
+        assert!(d.get(&["access", "other"]).is_none());
     }
 }

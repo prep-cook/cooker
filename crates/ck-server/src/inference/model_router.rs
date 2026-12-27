@@ -165,7 +165,7 @@ fn parse_router(config: &Config, raw: &Value, name: &str, judge: &str) -> Router
             (!model.is_empty()).then_some(Entry { model, aa, price })
         })
         .collect();
-    let mut routing = config.routing().clone();
+    let mut routing = config.routing.clone();
     let (exclude, order, _) = parse_providers(&raw["providers"]);
     routing.providers.exclude.extend(exclude);
     if !order.is_empty() {

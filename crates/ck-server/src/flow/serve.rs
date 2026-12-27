@@ -187,7 +187,7 @@ async fn run(
     if unknown(&route) && model_router.is_none() {
         return refuse(Failure::UnknownModel(call.model.clone()));
     }
-    let routed = Arc::new(routed(&call, config.routing(), route, &session));
+    let routed = Arc::new(routed(&call, &config.routing, route, &session));
     let run = Run {
         rt,
         request: &request,
@@ -286,7 +286,7 @@ fn route(
             None,
         )
     } else {
-        candidate::route_match(registry, credentials, &call.model, config.load_balancers())
+        candidate::route_match(registry, credentials, &call.model, &config.load_balancers)
     };
     if unknown(&route) && canonical_model(&call.model) != call.model {
         route.providers = registry.providers(&call.model);

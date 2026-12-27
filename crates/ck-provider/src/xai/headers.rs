@@ -8,11 +8,11 @@ pub(crate) fn endpoint(base: &str, path: &str) -> String {
 }
 
 /// Go binds `cfg.ForAPIKey()` for API-key credentials (`executorForAuth`).
-pub(crate) fn scoped<'a>(credential: &Credential, cfg: &'a Config) -> Cow<'a, Config> {
+pub(crate) fn scoped<'a>(credential: &Credential, cfg: &'a Config) -> &'a Config {
     if compat::auth_kind(credential) == "apikey" {
         cfg.for_api_key()
     } else {
-        Cow::Borrowed(cfg)
+        cfg
     }
 }
 

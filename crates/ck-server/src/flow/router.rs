@@ -125,7 +125,7 @@ impl Run<'_> {
         let now = Instant::now();
         for (model, entry) in settings.targets(router, &self.registry) {
             let (route, targets) =
-                candidate::route_match(&self.registry, credentials, model, self.config.load_balancers());
+                candidate::route_match(&self.registry, credentials, model, &self.config.load_balancers);
             let members = build_candidates(
                 &self.registry,
                 self.aliases,
@@ -214,7 +214,7 @@ impl Run<'_> {
                 &self.registry,
                 &credentials,
                 &decision.model,
-                self.config.load_balancers(),
+                &self.config.load_balancers,
             );
             self.bind_route(&route, targets);
             let routed = Arc::new(Routed {
@@ -324,10 +324,9 @@ impl Run<'_> {
         // A client that leaves drops this future.
         let _client = cancel.clone().drop_guard();
         let (epoch, credentials) = self.rt.store.epoch_snapshot();
-        let (route, targets) =
-            candidate::route_match(&self.registry, &credentials, model, self.config.load_balancers());
+        let (route, targets) = candidate::route_match(&self.registry, &credentials, model, &self.config.load_balancers);
         let routed = Arc::new(Routed {
-            routing: Arc::new(self.config.routing().clone()),
+            routing: Arc::new(self.config.routing.clone()),
             route,
             session: SessionKeys::default(),
             lcp: None,

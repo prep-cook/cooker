@@ -34,7 +34,7 @@ fn configuration_and_public_credential_patch_complete_coherently() {
         .subscribe_configuration(move |view| {
             let rt = rt.upgrade().unwrap();
             let (snapshot, _) = rt.request_snapshot();
-            assert_eq!(view.config.routing().strategy, snapshot.config().routing().strategy);
+            assert_eq!(view.config.routing.strategy, snapshot.config().routing.strategy);
             events.send(view.revision).unwrap();
             Ok(())
         })
@@ -68,7 +68,7 @@ fn configuration_and_public_credential_patch_complete_coherently() {
     patch.join().unwrap().unwrap();
     assert_eq!(receive(&received), committed.rev);
     assert!(received.try_recv().is_err());
-    assert_eq!(f.rt.config().routing.strategy, "fill-first");
+    assert_eq!(f.rt.config().routing.strategy, Strategy::FillFirst);
     let scan = f.db.scan(&f.rt.config()).unwrap();
     assert_eq!(scan.credentials[0].str("access_token"), Some("T1"));
     assert_eq!(f.rt.store().snapshot()[0].str("access_token"), Some("T1"));
@@ -105,11 +105,11 @@ fn pending_configuration_recovers_inside_public_credential_patch() {
         rx.try_recv().is_err(),
         "credential persistence is not a configuration event"
     );
-    assert_eq!(f.rt.config().routing.strategy, "fill-first");
+    assert_eq!(f.rt.config().routing.strategy, Strategy::FillFirst);
     let copy = f.dir.join("protocol-cold-copy.db");
     std::fs::copy(f.store.path().unwrap(), &copy).unwrap();
     let cold = crate::testing::config_store(&copy).unwrap();
-    assert_eq!(cold.load().unwrap().config.routing.strategy, "fill-first");
+    assert_eq!(cold.load().unwrap().config.routing.strategy, Strategy::FillFirst);
     drop(cold);
     assert_eq!(
         f.db.scan(&f.rt.config()).unwrap().credentials[0].str("access_token"),
@@ -138,7 +138,7 @@ fn grant_merge_preserves_the_original_incomplete_configuration_event_once() {
     let subscription = f
         .store
         .subscribe_configuration(move |view| {
-            tx.send((view.revision, view.digest.clone(), view.config.routing.strategy.clone()))
+            tx.send((view.revision, view.digest.clone(), view.config.routing.strategy))
                 .unwrap();
             Ok(())
         })
@@ -164,7 +164,7 @@ fn grant_merge_preserves_the_original_incomplete_configuration_event_once() {
     assert!(changes.try_next().is_none());
     fail.store(false, Ordering::Release);
     f.db.admit_work().unwrap();
-    assert_eq!(receive(&rx), (advanced.rev, advanced.digest, "fill-first".into()));
+    assert_eq!(receive(&rx), (advanced.rev, advanced.digest, Strategy::FillFirst));
     assert!(rx.try_recv().is_err());
     assert!(changes.try_next().is_some());
     assert_eq!(
