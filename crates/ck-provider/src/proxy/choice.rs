@@ -74,7 +74,7 @@ impl Proxy {
 
     /// The setting `effective` parses, trimmed (Go `proxyURLForAuth`).
     pub fn effective_url(credential: &Credential, cfg: &Config) -> String {
-        Self::own_url(credential).map_or_else(|| Self::global_url(cfg), str::to_owned)
+        Self::own_url(credential).unwrap_or_else(|| cfg.proxy_url()).to_owned()
     }
 
     /// The credential's own proxy setting, trimmed, when it has one.
@@ -87,17 +87,6 @@ impl Proxy {
             .or_else(|| credential.str("proxy_url"))
             .map(str::trim)
             .filter(|s| !s.is_empty())
-    }
-
-    /// `requests.proxy-url`, trimmed.
-    pub(crate) fn global_url(cfg: &Config) -> String {
-        cfg.document
-            .get("requests")
-            .and_then(|r| r.get("proxy-url"))
-            .and_then(serde_yaml_ng::Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
     }
 
     /// Applies this proxy to a client. `inherit_env` mirrors Go's standard transport,

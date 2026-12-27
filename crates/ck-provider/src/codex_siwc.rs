@@ -36,9 +36,7 @@ pub fn identifier(cfg: &Config) -> String {
     ["oauth", "providers", "codex", "signin-with-chatgpt-identifier"]
         .iter()
         .try_fold(&cfg.document, |node, key| node.get(*key))
-        // A Go string field: yaml.v3 takes a number or bool as its text.
-        .map(ck_config::go_string)
-        .map(|v| v.trim().to_owned())
+        .and_then(|v| Some(v.as_str()?.trim().to_owned()))
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| DEFAULT_IDENTIFIER.to_owned())
 }

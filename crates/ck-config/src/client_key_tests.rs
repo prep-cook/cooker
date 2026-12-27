@@ -119,7 +119,7 @@ fn whether_a_key_sees_the_account_quota_is_a_boolean_beside_the_keys() {
 #[test]
 fn a_key_is_plain_text_or_a_mapping_with_what_limits_it() {
     let read = keys(
-        "[' plain ', {key: bare}, {key: off, disabled: yes}, \
+        "[' plain ', {key: bare}, {key: off, disabled: true}, \
          {key: until, expires-at: 2027-01-31T08:30:00+08:00}, \
          {key: capped, limit: {tokens: 5, reset: week}}, {key: on, disabled: false, expires-at: null}, \
          {key: held, models: [' Claude-Sonnet-* ', gpt-6-luna], max-concurrent-requests: 2, requests-per-minute: 30}]",
@@ -343,8 +343,7 @@ fn native_continuation_is_on_unless_excluded() {
     ] {
         assert_eq!(some.native_allowed(provider, model, true), want, "{provider}/{model}");
     }
-    // yaml.v3 (and the config reader that follows it) reads an unquoted `no` or `off` as
-    // text, not as a boolean: these are patterns.
+    // An unquoted `no` or `off` is text, not a boolean: these are patterns.
     assert_eq!(exclude("[no, Off]").native_continuation_exclude, ["no", "off"]);
     // An entry that turns it off wins over an empty list.
     assert!(!with_upstream("").unwrap().native_allowed("up-a", "m", false));
@@ -363,21 +362,16 @@ fn native_continuation_is_on_unless_excluded() {
         )));
         assert_eq!(got, want, "{list}");
     }
-    // The entry flag: a boolean (YAML 1.1 spellings as the schema reads them), refused otherwise.
-    for (value, want) in [
-        ("false", false),
-        ("'off'", false),
-        ("NO", false),
-        ("true", true),
-        ("yes", true),
-    ] {
-        assert_eq!(native_flag(value).unwrap(), want, "{value}");
-    }
+    assert!(!native_flag("false").unwrap());
+    assert!(native_flag("true").unwrap());
     assert!(entry_native_continuation(&Mapping::new()));
-    assert_eq!(
-        native_flag("maybe").unwrap_err().to_string(),
-        "config.api-keys.openai-compatibility[0].native-continuation has an invalid type"
-    );
+    for value in ["maybe", "'off'", "NO", "yes"] {
+        assert_eq!(
+            native_flag(value).unwrap_err().to_string(),
+            "config.api-keys.openai-compatibility[0].native-continuation has an invalid type",
+            "{value}"
+        );
+    }
     let xai = "api-keys:\n  xai:\n    - native-continuation: false\n      keys: [{api-key: k}]\n";
     let cfg = parse(xai).unwrap();
     assert!(!entry_native_continuation(
@@ -390,7 +384,7 @@ fn native_continuation_is_on_unless_excluded() {
     );
 }
 
-/// `responses.ignore-client-store-false` is outside the Go-generated schema: only a YAML
+/// `responses.ignore-client-store-false` has no type in the schema: only a YAML
 /// boolean counts, anything else reads as false, and the load does not refuse it. The strict
 /// check (import and management writes) accepts it too.
 #[test]
@@ -410,10 +404,10 @@ fn ignore_client_store_false_keeps_its_old_reading() {
     validate_config_fields(&doc, true).unwrap();
 }
 
-/// `routing.cooldown.save-cooldown-status` reaches the policy.
+/// `routing.cooldown.save-cooldown-status` reaches the routing view.
 #[test]
-fn save_cooldown_status_reaches_the_policy() {
-    assert!(!with_upstream("").unwrap().policy.save_cooldown_status);
-    let cfg = with_upstream("routing: {cooldown: {save-cooldown-status: 'on'}}\n").unwrap();
-    assert!(cfg.policy.save_cooldown_status);
+fn save_cooldown_status_reaches_the_routing_view() {
+    assert!(!with_upstream("").unwrap().routing.save_cooldown_status);
+    let cfg = with_upstream("routing: {cooldown: {save-cooldown-status: true}}\n").unwrap();
+    assert!(cfg.routing.save_cooldown_status);
 }

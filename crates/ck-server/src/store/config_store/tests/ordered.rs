@@ -4,6 +4,7 @@ use super::*;
 use crate::store::cooldowns::Backend;
 use crate::store::credential_store::CredentialDb;
 use crate::testing::installation_effects::{self, Stage};
+use ck_config::routing::Strategy;
 use ck_quota::upstream::Record;
 use ck_utils::config_db::installation;
 use std::sync::mpsc;
@@ -89,8 +90,8 @@ fn service_commit_updates_bound_runtime_before_returning() {
             assert_eq!(current.digest, view.digest);
             assert_eq!(rt.config().routing.strategy, view.config.routing.strategy);
             let (snapshot, _) = rt.request_snapshot();
-            assert_eq!(view.config.routing().strategy, snapshot.config().routing().strategy);
-            tx.send((view.revision, view.config.routing.strategy.clone())).unwrap();
+            assert_eq!(view.config.routing.strategy, snapshot.config().routing.strategy);
+            tx.send((view.revision, view.config.routing.strategy)).unwrap();
             Ok(())
         })
         .unwrap();
@@ -100,11 +101,11 @@ fn service_commit_updates_bound_runtime_before_returning() {
         .store
         .import_yaml("routing: {strategy: fill-first}\n", "test", "")
         .unwrap();
-    assert_eq!(receive(&rx), (committed.rev, "fill-first".into()));
+    assert_eq!(receive(&rx), (committed.rev, Strategy::FillFirst));
     assert!(committed.rev > initial.0);
     assert_eq!(f.management.published_rev(), committed.rev);
     let delivered = changes.try_next().expect("the commit reaches runtime consumers");
-    assert_eq!(delivered.config.routing.strategy, "fill-first");
+    assert_eq!(delivered.config.routing.strategy, Strategy::FillFirst);
     assert!(changes.try_next().is_none(), "one commit is one runtime delivery");
     drop(subscription);
     f.finish();
@@ -128,12 +129,12 @@ fn runtime_consumers_receive_each_owner_commit_in_order_with_its_view() {
     let a = changes.try_next().expect("the first commit");
     let b = changes.try_next().expect("the second commit");
     assert_eq!(
-        (a.sequence, a.config.routing.strategy.as_str()),
-        (start + 1, "fill-first")
+        (a.sequence, a.config.routing.strategy),
+        (start + 1, Strategy::FillFirst)
     );
     assert_eq!(
-        (b.sequence, b.config.routing.strategy.as_str()),
-        (start + 2, "round-robin")
+        (b.sequence, b.config.routing.strategy),
+        (start + 2, Strategy::RoundRobin)
     );
     assert!(changes.try_next().is_none());
     // A consumer computing from the view it holds is unaffected by a later commit.
@@ -141,9 +142,9 @@ fn runtime_consumers_receive_each_owner_commit_in_order_with_its_view() {
     f.store
         .import_yaml("routing: {strategy: fill-first}\n", "test", "")
         .unwrap();
-    assert_eq!(held.config.routing.strategy, "fill-first");
-    assert_eq!(b.config.routing.strategy, "round-robin");
-    assert_eq!(changes.try_next().unwrap().config.routing.strategy, "fill-first");
+    assert_eq!(held.config.routing.strategy, Strategy::FillFirst);
+    assert_eq!(b.config.routing.strategy, Strategy::RoundRobin);
+    assert_eq!(changes.try_next().unwrap().config.routing.strategy, Strategy::FillFirst);
     // Credential commits are another domain: no runtime configuration delivery.
     f.db.save(&f.db.auth_dir().join("ordered.json"), b"{}").unwrap();
     assert!(changes.try_next().is_none());
@@ -222,7 +223,7 @@ fn storage_faults_do_not_publish_and_retained_configuration_retries_once() {
         let subscription = f
             .store
             .subscribe_configuration(move |view| {
-                tx.send((view.revision, view.config.routing.strategy.clone())).unwrap();
+                tx.send((view.revision, view.config.routing.strategy)).unwrap();
                 Ok(())
             })
             .unwrap();
@@ -242,7 +243,7 @@ fn storage_faults_do_not_publish_and_retained_configuration_retries_once() {
                 .is_err()
         );
         assert_eq!(f.store.load().unwrap().rev, initial.0);
-        assert_eq!(f.rt.config().routing.strategy, "round-robin");
+        assert_eq!(f.rt.config().routing.strategy, Strategy::RoundRobin);
         assert_eq!(f.management.published_rev(), initial.0);
         assert!(watch.try_next().is_none());
         assert!(rx.try_recv().is_err());
@@ -252,18 +253,18 @@ fn storage_faults_do_not_publish_and_retained_configuration_retries_once() {
             .import_yaml("routing: {strategy: fill-first}\n", "test", "")
             .unwrap();
         assert_eq!(retry.written, checkpoint && stage == installation::Stage::BeforeReplace);
-        assert_eq!(receive(&rx), (retry.rev, "fill-first".into()));
+        assert_eq!(receive(&rx), (retry.rev, Strategy::FillFirst));
         assert!(
             rx.try_recv().is_err(),
             "pending reconciliation must dispatch once, even for a no-op retry"
         );
-        assert_eq!(f.rt.config().routing.strategy, "fill-first");
+        assert_eq!(f.rt.config().routing.strategy, Strategy::FillFirst);
         assert_eq!(f.management.published_rev(), retry.rev);
         let copy = f.dir.join("only-copy.db");
         std::fs::copy(f.store.path().unwrap(), &copy).unwrap();
         let recovered = crate::testing::config_store(&copy).unwrap();
         assert_eq!(recovered.load().unwrap().rev, retry.rev);
-        assert_eq!(recovered.load().unwrap().config.routing.strategy, "fill-first");
+        assert_eq!(recovered.load().unwrap().config.routing.strategy, Strategy::FillFirst);
         drop((recovered, subscription));
         f.finish();
     }
@@ -287,17 +288,14 @@ fn readers_keep_complete_old_views_while_storage_is_blocked() {
     let store = f.store.clone();
     let rt = f.rt.clone();
     let (read, completed) = mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        read.send((store.snapshot(), rt.config().routing.strategy.clone()))
-            .unwrap()
-    });
+    let reader = std::thread::spawn(move || read.send((store.snapshot(), rt.config().routing.strategy)).unwrap());
     let observed = completed.recv_timeout(Duration::from_secs(2));
     // Always release/join storage, including on an oracle failure.
     release.send(()).unwrap();
     let committed = writer.join().unwrap().unwrap();
     reader.join().unwrap();
-    assert_eq!(observed.unwrap(), (before, "round-robin".into()));
-    assert_eq!(held.routing.strategy, "round-robin");
+    assert_eq!(observed.unwrap(), (before, Strategy::RoundRobin));
+    assert_eq!(held.routing.strategy, Strategy::RoundRobin);
     assert_eq!(f.rt.config().routing.strategy, committed.config.routing.strategy);
     drop(barrier);
     f.finish();
@@ -410,7 +408,7 @@ fn binding_refuses_volatile_ports_without_effects_but_preserves_standalone_ports
     let (standalone_dir, standalone_store) = disk_config("routing: {strategy: round-robin}\n");
     let standalone = runtime("routing: {strategy: round-robin}\n", &standalone_store);
     assert!(standalone.publish_config(next));
-    assert_eq!(standalone.config().routing.strategy, "fill-first");
+    assert_eq!(standalone.config().routing.strategy, Strategy::FillFirst);
     drop((standalone, standalone_store));
     std::fs::remove_dir_all(standalone_dir).unwrap();
     f.finish();
@@ -422,7 +420,7 @@ fn initial_binding_wins_over_a_racing_volatile_publication() {
         let (dir, store) = disk_config("routing: {strategy: fill-first}\n");
         let rt = runtime("routing: {strategy: round-robin}\n", &store);
         let mut before = rt.subscribe_config();
-        assert_eq!(before.current().config.routing.strategy, "round-robin");
+        assert_eq!(before.current().config.routing.strategy, Strategy::RoundRobin);
         let race = rt.clone();
         let start = Arc::new(std::sync::Barrier::new(2));
         let publishing = start.clone();
@@ -433,18 +431,21 @@ fn initial_binding_wins_over_a_racing_volatile_publication() {
         start.wait();
         let management = crate::management::api::Management::new(rt.clone(), store.clone());
         publisher.join().unwrap();
-        assert_eq!(rt.config().routing.strategy, "fill-first");
+        assert_eq!(rt.config().routing.strategy, Strategy::FillFirst);
         // Subscribers follow the bound view, whether the racing publication landed
         // before binding or was refused after it.
         let mut last = None;
         while let Some(change) = before.try_next() {
-            last = Some(change.config.routing.strategy.clone());
+            last = Some(change.config.routing.strategy);
         }
-        assert_eq!(last.as_deref(), Some("fill-first"));
-        assert_eq!(rt.subscribe_config().current().config.routing.strategy, "fill-first");
+        assert_eq!(last, Some(Strategy::FillFirst));
         assert_eq!(
-            rt.request_snapshot().0.config().routing().strategy,
-            store.load().unwrap().config.routing().strategy
+            rt.subscribe_config().current().config.routing.strategy,
+            Strategy::FillFirst
+        );
+        assert_eq!(
+            rt.request_snapshot().0.config().routing.strategy,
+            store.load().unwrap().config.routing.strategy
         );
         assert!(!rt.publish_config(Config::default()));
         drop((management, rt, store));
@@ -492,19 +493,19 @@ fn resume_publishes_an_unacknowledged_checkpoint_before_initial_delivery() {
     let recovered_subscription = resumed
         .subscribe_configuration(move |view| {
             initial
-                .send((view.change, view.revision, view.config.routing.strategy.clone()))
+                .send((view.change, view.revision, view.config.routing.strategy))
                 .unwrap();
             Ok(())
         })
         .unwrap();
     assert_eq!(
         receive(&delivered),
-        (ConfigurationChange::Initial, old_revision + 1, "fill-first".into())
+        (ConfigurationChange::Initial, old_revision + 1, Strategy::FillFirst)
     );
     let copy = dir.join("resumed-copy.db");
     std::fs::copy(&path, &copy).unwrap();
     let cold = crate::testing::config_store(&copy).unwrap();
-    assert_eq!(cold.load().unwrap().config.routing.strategy, "fill-first");
+    assert_eq!(cold.load().unwrap().config.routing.strategy, Strategy::FillFirst);
     assert!(rx.try_recv().is_err(), "failed original command never reports success");
     drop((cold, recovered_subscription, resumed));
     std::fs::remove_dir_all(dir).unwrap();
@@ -522,8 +523,8 @@ fn required_runtime_views_precede_even_preexisting_change_subscribers() {
                 let rt = weak.upgrade().unwrap();
                 assert_eq!(rt.config().routing.strategy, view.config.routing.strategy);
                 assert_eq!(
-                    rt.request_snapshot().0.config().routing().strategy,
-                    view.config.routing().strategy
+                    rt.request_snapshot().0.config().routing.strategy,
+                    view.config.routing.strategy
                 );
                 tx.send(view.revision).unwrap();
             }

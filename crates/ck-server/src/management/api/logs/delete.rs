@@ -1,12 +1,12 @@
 //! Log deletion.
 use super::files::{MAIN_LOG, is_rotated};
-use super::shared::{Refusal, not_found, setting};
+use super::shared::{Refusal, not_found};
 use crate::management::api::Management;
 
 /// Go `DeleteLogs`: truncates `main.log`, removes its rotations.
 /// Answers how many rotations were removed.
 pub(crate) fn clear(state: &Management) -> Result<usize, Refusal> {
-    if !setting(state, "logging-to-file") {
+    if !state.rt.config().logs().logging_to_file {
         return Err(Refusal::logging_disabled());
     }
     let dir = state.log_dir.clone();

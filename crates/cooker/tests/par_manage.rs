@@ -423,7 +423,7 @@ fn oauth_request_scoped_error_rules_from_the_config_apply() {
         "oauth:\n  request-scoped-errors:\n    aistudio:\n      - {status: 400, match: [overloaded], action: continue}\n",
     )
     .unwrap();
-    let rules = ck_provider::candidate::Rules::new(config.routing(), &config);
+    let rules = ck_provider::candidate::Rules::new(&config.routing, &config);
     let account = ck_provider::credential::Credential::relay_session("aistudio");
     let error = ck_provider::exec::ExecError::local(400, ck_provider::exec::FailureScope::Credential, "overloaded");
     let action = rules.error_action(&account, &error);

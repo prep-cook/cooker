@@ -42,7 +42,8 @@ fn affinity_beats_recovered_priority_until_unusable_or_expired() {
 
 #[test]
 fn provider_order_ranks_unbound_picks_and_never_moves_a_bound_session() {
-    let (cfg, _) = ck_config::routing("routing:\n  providers:\n    order: [claude/a, [claude/b, claude/c]]\n").unwrap();
+    let text = "routing:\n  providers:\n    order: [claude/a, [claude/b, claude/c]]\n";
+    let cfg = ck_config::Config::parse(text).unwrap();
     // `b`'s priority does not lift it over the first tier.
     let (a, b, c) = (
         cred("a", serde_json::json!({})),
@@ -52,7 +53,7 @@ fn provider_order_ranks_unbound_picks_and_never_moves_a_bound_session() {
     let p = Policy {
         strategy: Strategy::RoundRobin,
         session_affinity: true,
-        providers: cfg.providers.clone(),
+        providers: cfg.routing.providers.clone(),
         ..Default::default()
     };
     let session = |id: &str| Selection {

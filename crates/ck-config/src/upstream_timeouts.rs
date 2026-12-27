@@ -42,7 +42,7 @@ impl UpstreamTimeouts {
         let seconds = |key: &str, default: Duration| -> Result<Duration> {
             match section.and_then(|s| s.get(key)).filter(|v| !v.is_null()) {
                 None => Ok(default),
-                Some(v) => match super::go_int(v) {
+                Some(v) => match v.as_i64() {
                     Some(n) if n > 0 => Ok(Duration::from_secs(n as u64)),
                     Some(_) => bail!("requests.upstream-timeouts.{key} must be greater than 0"),
                     None => bail!("requests.upstream-timeouts.{key} must be an integer"),

@@ -198,7 +198,7 @@ pub async fn serve(
     runtime.store().note_loaded(&read);
     use ck_server::net::listener;
     let host = listener::host(config);
-    let port = config.server().port;
+    let port = config.port;
     let socket = listener::bind(host, port).with_context(|| format!("listen on {host}:{port}"))?;
     let socket = tokio::net::TcpListener::from_std(socket)?;
     let tls = listener::tls_acceptor(config)?;

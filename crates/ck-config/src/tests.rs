@@ -102,20 +102,18 @@ fn null_or_scalar_parents_are_rejected() {
 }
 
 #[test]
-fn image_generation_mode_reads_go_spellings() {
-    let mode = |yaml: &str| {
-        Config::parse(&format!("multimedia:\n  disable-image-generation: {yaml}\n"))
-            .map(|c| c.document["multimedia"]["disable-image-generation"].clone())
-            .map_err(|e| e.to_string())
-    };
-    assert_eq!(mode("' Off '"), Ok(Value::Bool(false)));
-    assert_eq!(mode("~"), Ok(Value::Bool(false)));
-    assert_eq!(mode("YES"), Ok(Value::Bool(true)));
-    assert_eq!(mode("' Chat'"), Ok(Value::from("chat")));
-    assert_eq!(
-        mode("\"\\u00dc\\u0001\""),
-        Err("invalid disable-image-generation value \"\u{fc}\\x01\" (allowed: true, false, chat, passthrough)".into())
-    );
+fn image_generation_mode_is_a_switch_or_one_of_two_words() {
+    let mode = |yaml: &str| Config::parse(&format!("multimedia:\n  disable-image-generation: {yaml}\n"));
+    for good in ["true", "false", "~", "chat", "passthrough"] {
+        assert!(mode(good).is_ok(), "{good}");
+    }
+    for bad in ["off", "'true'", "Chat", "1", "[chat]"] {
+        assert_eq!(
+            mode(bad).unwrap_err().to_string(),
+            "config.multimedia.disable-image-generation must be true, false, chat or passthrough",
+            "{bad}"
+        );
+    }
 }
 
 #[test]
@@ -144,29 +142,28 @@ fn routing_settings_decode_into_one_typed_view() {
              \x20 cooldown: {disable-cooling: false, save-cooldown-status: true, transient-error-cooldown-seconds: -3}\n",
         )
         .unwrap();
-    assert_eq!(cfg.routing.strategy, "fill-first");
-    assert!(cfg.routing.force_model_prefix && cfg.routing.session_affinity);
-    assert_eq!(cfg.routing.session_affinity_ttl, "37m");
-    assert_eq!(cfg.routing.session_affinity_subagents, Some(false));
-    assert_eq!(cfg.routing.retry.request_retry, 0);
-    assert_eq!(cfg.routing.retry.max_retry_credentials, 0);
-    assert_eq!(cfg.routing.retry.max_retry_interval, 41);
-    assert!(!cfg.routing.cooldown.disable_cooling);
-    assert!(cfg.routing.cooldown.save_cooldown_status);
-    assert_eq!(cfg.routing.cooldown.transient_error_cooldown_seconds, -3);
-    // cooker's own cooldown key: an int or a duration, kept as written, and
-    // part of the schema so management writes do not archive it.
-    for (yaml, expect) in [("0", "0"), ("90m", "90m")] {
+    let routing = &cfg.routing;
+    assert_eq!(routing.strategy, routing::Strategy::FillFirst);
+    assert!(routing.force_model_prefix && routing.session_affinity);
+    assert_eq!(routing.session_affinity_ttl, Duration::from_secs(37 * 60));
+    assert!(!routing.session_affinity_subagents);
+    assert_eq!((routing.request_retry, routing.max_retry_credentials), (0, 0));
+    assert_eq!(routing.max_retry_interval, Duration::from_secs(41));
+    assert!(!routing.disable_cooling && routing.save_cooldown_status);
+    assert_eq!(routing.transient_error_cooldown_seconds, -3);
+    // A duration or a number of seconds.
+    for (yaml, seconds) in [("0", 0), ("120", 120), ("90m", 5400)] {
         let text = format!("routing:\n  cooldown:\n    max-trusted-cooldown: {yaml}\n");
         let cfg = Config::parse(&text).unwrap();
-        assert_eq!(cfg.routing.cooldown.max_trusted_cooldown, expect);
+        assert_eq!(cfg.routing.max_trusted_cooldown, Duration::from_secs(seconds), "{yaml}");
     }
-    assert!(Config::parse("routing: {cooldown: {max-trusted-cooldown: [1]}}").is_err());
-    let empty = Config::default();
-    assert_eq!(empty.routing, RoutingConfig::default());
-    assert_eq!(empty.routing.session_affinity_subagents, None);
+    for bad in ["[1]", "1.5", "true"] {
+        let text = format!("routing: {{cooldown: {{max-trusted-cooldown: {bad}}}}}\n");
+        assert!(Config::parse(&text).is_err(), "{bad}");
+    }
+    assert_eq!(Config::default().routing, routing::Routing::default());
     let null = Config::parse("routing: {retry: {request-retry: null}}\n").unwrap();
-    assert_eq!(null.routing.retry.request_retry, 0);
+    assert_eq!(null.routing, routing::Routing::default());
 }
 
 /// Go `shared_upstream_test.go` (52d5507d): the shared `upstream` settings load the
@@ -187,9 +184,9 @@ fn shared_upstream_settings_reach_both_views() {
         expected["upstream"]["claude"]["header-defaults"]["timezone"],
         "Asia/Shanghai"
     );
-    for text in [raw.clone(), yaml_string(doc.value()).unwrap()] {
+    for text in [raw.clone(), serde_yaml_ng::to_string(doc.value()).unwrap()] {
         let cfg = Config::parse(&text).unwrap();
-        for view in [&cfg, &*cfg.for_api_key()] {
+        for view in [&cfg, cfg.for_api_key()] {
             assert_eq!(view.document["upstream"], expected["upstream"], "{text}");
             assert_eq!(view.document["oauth"]["auth-auto-refresh-workers"], 3);
             let key = &view.document["api-keys"]["codex"][0]["keys"][0];
@@ -198,7 +195,7 @@ fn shared_upstream_settings_reach_both_views() {
         let user_agent =
             |c: &Config| c.document["oauth"]["providers"]["codex"]["header-defaults"]["user-agent"].clone();
         assert_eq!(user_agent(&cfg), "oauth-agent");
-        assert_eq!(user_agent(&cfg.for_api_key()), "");
+        assert_eq!(user_agent(cfg.for_api_key()), "");
     }
 }
 
@@ -213,31 +210,60 @@ fn defaults_match_go_loader() {
     assert_eq!(cfg.auth_dir, PathBuf::new());
 }
 
-/// yaml.v3 reads a plain scalar into any Go string setting as its text, so a setting
-/// written as a number or boolean (`0x1F`, `1.50`, `007`, `true`) keeps it, in the v8
-/// and legacy layouts and through an anchored key (tests/reference/scalar_settings).
 #[test]
-fn scalar_settings_keep_their_yaml_text() {
-    let go: serde_json::Value =
-        serde_json::from_str(include_str!("../tests/fixtures/scalar_settings_go.json")).unwrap();
-    for case in go["cases"].as_array().unwrap() {
-        let cfg = Config::parse(case["yaml"].as_str().unwrap()).unwrap();
-        for check in case["checks"].as_array().unwrap() {
-            let path = check["rust"].as_str().unwrap();
-            // The recording predates the removal of `oauth.auth-dir` and of plugins.
-            if path == "oauth.auth-dir" || path.starts_with("plugins.") {
-                continue;
-            }
-            let mut node = &cfg.document;
-            for part in path.split('.') {
-                node = match part.parse::<usize>() {
-                    Ok(i) => &node[i],
-                    Err(_) => &node[part],
-                };
-            }
-            assert_eq!(node.as_str(), check["value"].as_str(), "{}: {path}", case["name"]);
+fn the_api_key_view_is_built_once_per_snapshot() {
+    let plain = Config::parse("routing: {strategy: fill-first}\n").unwrap();
+    assert!(std::ptr::eq(plain.for_api_key(), &plain));
+
+    let agent = |c: &Config| c.document["oauth"]["providers"]["codex"]["header-defaults"]["user-agent"].clone();
+    let cfg = Config::parse("oauth: {providers: {codex: {header-defaults: {user-agent: first}}}}\n").unwrap();
+    let view = cfg.for_api_key();
+    assert!(std::ptr::eq(view, cfg.for_api_key()));
+    assert!(std::ptr::eq(view, view.for_api_key()));
+    // Each keeps the values derived from its own settings.
+    assert_eq!((*cfg.derived(agent)).clone(), "first");
+    assert_eq!((*cfg.for_api_key().derived(agent)).clone(), "");
+
+    // An edited copy builds its own view.
+    let mut edited = cfg.clone();
+    edited.document["server"] = Value::from("edited");
+    assert_eq!(edited.for_api_key().document["server"], "edited");
+}
+
+#[test]
+fn shared_settings_have_one_reading() {
+    let logs = |text: &str| Config::parse(text).unwrap().logs();
+    let unset = Logs {
+        debug: false,
+        logging_to_file: false,
+        max_total_size_mb: 0,
+        request_log: false,
+        error_files_max: DEFAULT_ERROR_LOG_FILES,
+    };
+    assert_eq!(logs(""), unset);
+    assert_eq!(
+        logs("observability: {logs: {error-logs-max-files: -1, debug: null}}\n"),
+        unset
+    );
+    assert_eq!(
+        logs(
+            "observability: {logs: {debug: true, logging-to-file: true, logs-max-total-size-mb: 7, request-log: true, error-logs-max-files: 0}}\n"
+        ),
+        Logs {
+            debug: true,
+            logging_to_file: true,
+            max_total_size_mb: 7,
+            request_log: true,
+            error_files_max: 0,
         }
-    }
+    );
+    let cfg = Config::parse("server: {commercial-mode: true}\nrequests: {proxy-url: ' direct '}\n").unwrap();
+    assert!(cfg.commercial_mode());
+    assert_eq!(cfg.proxy_url(), "direct");
+    assert_eq!(
+        (Config::default().commercial_mode(), Config::default().proxy_url()),
+        (false, "")
+    );
 }
 
 #[test]

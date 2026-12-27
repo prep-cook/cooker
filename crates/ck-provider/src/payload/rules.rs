@@ -78,9 +78,6 @@ impl Param {
                 _ => Param::Null,
             },
             Yaml::String(s) => Param::Str(s.clone()),
-            // A `time.Time`, which Go marshals as its RFC 3339 text, raw rules too.
-            Yaml::Tagged(t) if t.tag == ck_config::TIMESTAMP_TAG => Param::Json(go_value(&t.value)),
-            Yaml::Tagged(t) => Param::from_yaml(&t.value),
             other => Param::Json(go_value(other)),
         }
     }
@@ -108,7 +105,7 @@ impl Param {
     }
 }
 
-/// Go yaml.v3 into `any`, then the `json.Marshal` model.
+/// A YAML value as the `json.Marshal` model.
 fn go_value(v: &Yaml) -> GoValue {
     match v {
         Yaml::Null => GoValue::Null,
@@ -126,6 +123,7 @@ fn go_value(v: &Yaml) -> GoValue {
                 .map(|(k, v)| (yaml_key(k), go_value(v)))
                 .collect::<BTreeMap<_, _>>(),
         ),
+        // The config reader refuses tags.
         Yaml::Tagged(t) => go_value(&t.value),
     }
 }
@@ -286,12 +284,8 @@ impl Rules {
             .collect();
         let image_generation = match doc.get("multimedia").and_then(|m| m.get("disable-image-generation")) {
             Some(Yaml::Bool(true)) => ImageGeneration::All,
-            Some(Yaml::String(s)) => match s.trim().go_lower().as_str() {
-                "true" | "1" | "on" | "yes" => ImageGeneration::All,
-                "chat" => ImageGeneration::Chat,
-                "passthrough" => ImageGeneration::Passthrough,
-                _ => ImageGeneration::Off,
-            },
+            Some(mode) if mode == "chat" => ImageGeneration::Chat,
+            Some(mode) if mode == "passthrough" => ImageGeneration::Passthrough,
             _ => ImageGeneration::Off,
         };
         Self {

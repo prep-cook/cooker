@@ -182,7 +182,7 @@ async fn assert_recovered_checkpoint(
         ConfigStore::open(&root.join("restored.db")).unwrap()
     };
     assert_eq!(
-        restored.load().unwrap().config.routing.retry.request_retry,
+        restored.load().unwrap().config.routing.request_retry,
         if publication_unavailable { 11 } else { 9 }
     );
     drop(restored);

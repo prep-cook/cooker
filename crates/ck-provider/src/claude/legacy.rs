@@ -28,12 +28,11 @@ impl ClaudeExecutor {
         tracing::trace!(target: "cpa_latency", stage = "executor");
         // Go executorForAuth: an API-key credential runs with cfg.ForAPIKey(), which
         // zeroes the v8 OAuth-only provider settings.
-        let scoped = if crate::registry::dynamic::auth_kind(credential) == Some("apikey") {
+        let cfg = if crate::registry::dynamic::auth_kind(credential) == Some("apikey") {
             cfg.for_api_key()
         } else {
-            std::borrow::Cow::Borrowed(cfg)
+            cfg
         };
-        let cfg = &*scoped;
         // Go never checks for a token here: an empty key counts locally, or reaches the
         // upstream unauthenticated and gets its answer.
         let mut req = req;

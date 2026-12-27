@@ -34,12 +34,11 @@ fn authorize_url_matches_go() {
 }
 
 #[test]
-fn identifier_reads_scalars_as_go_strings() {
+fn identifier_is_trimmed_text_with_a_default() {
     let id = |yaml: &str| identifier(&Config::parse(yaml).unwrap());
     let v8 = |v: &str| format!("oauth:\n  providers:\n    codex:\n      signin-with-chatgpt-identifier: {v}\n");
     assert_eq!(id(&v8("'  Agent X  '")), "Agent X");
-    assert_eq!(id(&v8("123")), "123");
-    assert_eq!(id(&v8("true")), "true");
+    assert_eq!(id(&v8("'123'")), "123");
     assert_eq!(id(&v8("'  '")), "CLIProxyAPI");
     assert_eq!(id(&v8("null")), "CLIProxyAPI");
     assert_eq!(id("server:\n  port: 1\n"), "CLIProxyAPI");

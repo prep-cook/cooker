@@ -69,14 +69,7 @@ fn random_state() -> Option<String> {
 
 /// `requests.proxy-url`, which Go's auth services use.
 fn global_proxy(state: &Management) -> Proxy {
-    let cfg = state.rt.config();
-    let global = cfg
-        .document
-        .get("requests")
-        .and_then(|r| r.get("proxy-url"))
-        .and_then(serde_yaml_ng::Value::as_str)
-        .unwrap_or_default();
-    Proxy::parse(global)
+    Proxy::parse(state.rt.config().proxy_url())
 }
 
 /// The client for login traffic: the global proxy (else the environment's proxies);

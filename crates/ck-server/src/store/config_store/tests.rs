@@ -63,7 +63,7 @@ fn a_commit_is_one_revision_and_an_invalid_one_changes_nothing() {
         )
         .unwrap();
     assert_eq!((first.rev, first.written, first.changes.len()), (1, true, 2));
-    assert_eq!(first.config.routing.strategy, "fill-first");
+    assert_eq!(first.config.routing.strategy, ck_config::routing::Strategy::FillFirst);
     // The second op fails validation: neither is applied.
     let err = store
         .commit(
@@ -78,7 +78,10 @@ fn a_commit_is_one_revision_and_an_invalid_one_changes_nothing() {
         .unwrap_err();
     assert_eq!(err.status, 422);
     assert_eq!(store.head().unwrap(), 1);
-    assert_eq!(store.load().unwrap().config.routing.strategy, "fill-first");
+    assert_eq!(
+        store.load().unwrap().config.routing.strategy,
+        ck_config::routing::Strategy::FillFirst
+    );
     // Writing the same content again makes no revision.
     let same = store
         .commit(
@@ -201,7 +204,10 @@ fn a_path_set_keeps_ids_and_checks_what_was_read() {
         expect: Some(Json::Null),
     };
     store.commit(&[first], "t", "", false).unwrap();
-    assert_eq!(store.load().unwrap().config.routing.strategy, "fill-first");
+    assert_eq!(
+        store.load().unwrap().config.routing.strategy,
+        ck_config::routing::Strategy::FillFirst
+    );
 }
 
 #[test]

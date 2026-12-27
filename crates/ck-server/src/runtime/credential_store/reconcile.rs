@@ -93,7 +93,7 @@ impl CredentialStore {
         let rejected = self.keep_superseded(&mut credentials, read);
         let cooldown_saving = config
             .as_ref()
-            .and_then(|(config, rules)| self.prepare_cooldown_saving(config.routing().save_cooldown_status, rules));
+            .and_then(|(config, rules)| self.prepare_cooldown_saving(config.routing.save_cooldown_status, rules));
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         let inner = &mut *guard;
         // Install under the epoch fence. Restore against the old registrations, so

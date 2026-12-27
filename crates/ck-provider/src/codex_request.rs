@@ -81,7 +81,7 @@ pub(crate) struct Settings {
 }
 
 /// `oauth.providers.codex.chatgpt-keep-alive`, a cooker addition: off unless set to
-/// true (YAML 1.1 spellings such as `yes` are normalised by the config schema).
+/// true.
 pub(crate) fn chatgpt_keep_alive(cfg: &Config) -> bool {
     setting(cfg, &["oauth", "providers", "codex", "chatgpt-keep-alive"])
         .and_then(serde_yaml_ng::Value::as_bool)
@@ -98,7 +98,7 @@ impl Settings {
     /// apply.
     pub fn scoped(cfg: &Config, view: &View<'_>) -> Self {
         let mut settings = if view.api_key {
-            Self::from(&cfg.for_api_key())
+            Self::from(cfg.for_api_key())
         } else {
             Self::from(cfg)
         };
@@ -145,10 +145,8 @@ impl Settings {
                 .trim()
                 .to_owned()
         };
-        let image_off = match setting(cfg, &["multimedia", "disable-image-generation"]) {
-            None => true,
-            Some(v) => v.as_bool() == Some(false) || v.as_str().is_some_and(|s| matches!(s.trim(), "" | "false")),
-        };
+        let image_generation = setting(cfg, &["multimedia", "disable-image-generation"])
+            .is_none_or(|v| v.is_null() || v.as_bool() == Some(false));
         Self {
             disable_cloaking: flag("disable-codex-cloaking"),
             bootstrap_buffering: flag("stream-bootstrap-buffering"),
@@ -163,7 +161,7 @@ impl Settings {
             model_level_cooling: flag("model-level-cooling"),
             default_user_agent: text(&["oauth", "providers", "codex", "header-defaults", "user-agent"]),
             default_beta_features: text(&["oauth", "providers", "codex", "header-defaults", "beta-features"]),
-            image_generation: image_off,
+            image_generation,
             payload: crate::payload::Rules::from_config(cfg),
             client: crate::wire_codex_client::Settings::from_config(cfg),
             key_models: Vec::new(),

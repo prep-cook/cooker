@@ -275,14 +275,7 @@ async fn stale_config_editor_cannot_overwrite_a_newer_edit() {
     keys(&mut a, &["enter"]).await;
     type_text(&mut b, "9").await;
     keys(&mut b, &["enter"]).await;
-    let value = management
-        .config_store()
-        .load()
-        .unwrap()
-        .config
-        .routing
-        .retry
-        .request_retry;
+    let value = management.config_store().load().unwrap().config.routing.request_retry;
     assert_eq!(value, 7, "stale setting overwrote the first editor");
     assert_eq!(
         b.config.fields[b.config.cursor].value, "7",
@@ -293,14 +286,7 @@ async fn stale_config_editor_cannot_overwrite_a_newer_edit() {
     type_text(&mut b, "11").await;
     keys(&mut b, &["enter"]).await;
     assert_eq!(
-        management
-            .config_store()
-            .load()
-            .unwrap()
-            .config
-            .routing
-            .retry
-            .request_retry,
+        management.config_store().load().unwrap().config.routing.request_retry,
         11
     );
 

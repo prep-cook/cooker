@@ -543,8 +543,6 @@ fn member_and_candidate_values_come_from_the_credential() {
 #[test]
 fn a_load_balancer_target_reaches_a_prefixed_entry_under_force_model_prefix() {
     let text = "routing: {force-model-prefix: true}\nload-balancers:\n  - name: fast\n    targets: [up-a/*, up-b/fast]\napi-keys:\n  openai-compatibility:\n  - name: up-a\n    base-url: http://a\n    keys: [{api-key: ka}]\n    models: [{name: model-a, alias: fast}]\n  - name: up-b\n    prefix: team-b\n    base-url: http://b\n    keys: [{api-key: kb}]\n    models: [{name: model-b, alias: fast}]\n";
-    let entries = ck_config::Config::parse(text).unwrap();
-    let (routing, lbs) = ck_config::routing(text).unwrap();
     let cfg = ck_config::Config::parse(text).unwrap();
     let creds: Vec<Arc<Credential>> = crate::credentials::from_config(&cfg)
         .into_iter()
@@ -556,8 +554,8 @@ fn a_load_balancer_target_reaches_a_prefixed_entry_under_force_model_prefix() {
         !registry.client_supports(&creds[1].id, "fast"),
         "the bare name is hidden"
     );
-    let (route, targets) = route_match(&registry, &creds, "fast", &lbs);
-    let rules = Rules::new(&routing, &entries);
+    let (route, targets) = route_match(&registry, &creds, "fast", &cfg.load_balancers);
+    let rules = Rules::new(&cfg.routing, &cfg);
     let got = candidates(&registry, &aliases, &creds, &route, targets.as_deref(), &rules, &|_| {
         Windows::default()
     });

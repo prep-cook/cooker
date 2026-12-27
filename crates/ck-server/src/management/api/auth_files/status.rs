@@ -67,7 +67,7 @@ fn toggle_config_key(
         if let Some(grp) = groups.get_mut(g).and_then(serde_yaml_ng::Value::as_mapping_mut) {
             grp.insert("keys".into(), serde_yaml_ng::Value::Sequence(keys));
         }
-        doc.update(&["api-keys", family], serde_yaml_ng::Value::Sequence(groups), false)
+        doc.update(&["api-keys", family], serde_yaml_ng::Value::Sequence(groups))
             .map_err(|e| KeyRefusal::Failed(e.to_string()))?;
         stored = key_group(doc, id)
             .map_err(KeyRefusal::Failed)?

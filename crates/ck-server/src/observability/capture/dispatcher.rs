@@ -148,13 +148,13 @@ impl Dispatcher {
             slots: Arc::new(Semaphore::new(IN_FLIGHT)),
             #[cfg(test)]
             joining: Default::default(),
-            commercial: cfg.document["server"]["commercial-mode"].as_bool() == Some(true),
+            commercial: cfg.commercial_mode(),
         });
         this.configure(cfg);
         this
     }
     pub(crate) fn enabled(&self, cfg: &ck_config::Config) -> bool {
-        !self.commercial && cfg.document["observability"]["logs"]["request-log"].as_bool() == Some(true)
+        !self.commercial && cfg.logs().request_log
     }
     pub(crate) fn configure(&self, cfg: &ck_config::Config) {
         let enabled = self.enabled(cfg);
@@ -361,8 +361,8 @@ impl Exchange {
     }
 }
 fn retention_limit(cfg: &ck_config::Config) -> usize {
-    cfg.document["observability"]["logs"]["logs-max-total-size-mb"]
-        .as_u64()
+    u64::try_from(cfg.logs().max_total_size_mb)
+        .ok()
         .filter(|n| *n > 0)
         .unwrap_or(32)
         .saturating_mul(1 << 20)

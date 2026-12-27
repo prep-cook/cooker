@@ -133,12 +133,12 @@ impl Runtime {
             google: Default::default(),
         };
         let config = control.config();
-        let rules = Rules::new(config.routing(), &config);
+        let rules = Rules::new(&config.routing, &config);
         let store = CredentialStore::new(credentials, db.clone(), control.clone(), rules);
         warn_problems(&config, None, &store.snapshot());
         apply_signature_cache_config(&config);
         store.set_cooldown_backend(db);
-        store.set_save_cooldowns(config.routing().save_cooldown_status);
+        store.set_save_cooldowns(config.routing.save_cooldown_status);
         // Failed attempts publish Go's error events on the RESP `errors` channel.
         let usage_queue = Arc::new(UsageQueue::default());
         let _ = store.error_events.set(usage_queue.clone());

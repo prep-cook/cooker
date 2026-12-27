@@ -375,13 +375,8 @@ pub async fn bind(
         show_url: Box::new(move |url| show_url(url, port, no_browser)),
     };
     // Go `NewCodexAuth(cfg)`: `requests.proxy-url` on a standard client.
-    let proxy = cfg
-        .document
-        .get("requests")
-        .and_then(|r| r.get("proxy-url"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let client = crate::proxy::GoClients::new(Default::default()).get(&crate::proxy::Proxy::parse(proxy));
+    let proxy = crate::proxy::Proxy::parse(cfg.proxy_url());
+    let client = crate::proxy::GoClients::new(Default::default()).get(&proxy);
     bind_with(cfg, target, port, CodexOAuth::new(client), interaction, save).await
 }
 

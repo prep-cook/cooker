@@ -65,7 +65,7 @@ fn read_yaml(text: &str, current: &[Resource], file: bool) -> anyhow::Result<Vec
         // The reader refuses some of these itself, without naming the resource.
         Err(error) => return Err(refused_in(text).map_or(error, anyhow::Error::new)),
     };
-    let json = strip_read_annotations_at(serde_json::to_value(crate::AsJson(&cfg.document))?, &[]);
+    let json = strip_read_annotations_at(serde_json::to_value(&cfg.document)?, &[]);
     crate::validate_config_fields(&serde_yaml_ng::to_value(&json)?, true)?;
     let keys: Vec<Resource> = (current.iter().filter(|r| r.kind == Kind::ClientKey).cloned()).collect();
     let mut resources = split(&json, &keys).map_err(|e| anyhow::anyhow!("{e}"))?;

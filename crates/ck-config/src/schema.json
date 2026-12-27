@@ -28,7 +28,7 @@
             "disable-cooling": "bool",
             "save-cooldown-status": "bool",
             "transient-error-cooldown-seconds": "int",
-            "max-trusted-cooldown": "string"
+            "max-trusted-cooldown": "seconds"
           }
         },
         "providers": {
@@ -457,7 +457,7 @@
           "fields": {
             "disable-codex-cloaking": "bool",
             "stream-bootstrap-buffering": "bool",
-            "stream-bootstrap-timeout": "string",
+            "stream-bootstrap-timeout": "seconds",
             "orphan-delegation-compatibility": "bool",
             "model-level-cooling": "bool"
           }

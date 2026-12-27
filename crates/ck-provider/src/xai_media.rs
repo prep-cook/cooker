@@ -86,11 +86,10 @@ impl XaiExecutor {
         streams: Streams<'_>,
         media: Media,
     ) -> Result<Upstream<XaiIngress>, ExecError> {
-        let cfg = scoped(attempt.credential, attempt.cfg);
         let call = MediaCall {
             attempt,
             request,
-            cfg: cfg.as_ref(),
+            cfg: scoped(attempt.credential, attempt.cfg),
         };
         if matches!(media, Media::ChatDeferredCreate | Media::ChatDeferredRetrieve) {
             return self.serve_deferred_chat(&call, streams, media).await;

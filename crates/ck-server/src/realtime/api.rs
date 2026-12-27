@@ -444,7 +444,7 @@ fn select_oauth(
     let (primary, parent, fork) = session_hierarchy(headers, body, execution_session);
     let bound = |s: String| (!s.is_empty()).then(|| ck_provider::session::bound_session_identity(&s));
     let routed = Arc::new(Routed {
-        routing: Arc::new(snapshot.view.config().routing().clone()),
+        routing: Arc::new(snapshot.view.config().routing.clone()),
         route: oauth_route(),
         session: SessionKeys {
             caller: ck_provider::session::caller_scope(&principal.key),

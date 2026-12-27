@@ -25,8 +25,8 @@ impl Run<'_> {
     // Apply pinned provider policy before recognizing the protocol, but do not let
     // live unavailability turn a registered Jev judge into a Chat request.
     fn jev_routes(&self, model: &str, pinned: &[Arc<ck_provider::credential::Credential>]) -> Vec<JevRoute> {
-        let policy = &self.config.routing().providers;
-        let (route, targets) = candidate::route_match(&self.registry, pinned, model, self.config.load_balancers());
+        let policy = &self.config.routing.providers;
+        let (route, targets) = candidate::route_match(&self.registry, pinned, model, &self.config.load_balancers);
         build_candidates(
             &self.registry,
             self.aliases,
@@ -70,7 +70,7 @@ impl Run<'_> {
     }
 
     async fn judge_system_one(&self, task: &str, mut jev: Vec<JevRoute>) -> Option<f64> {
-        let policy = &self.config.routing().providers;
+        let policy = &self.config.routing.providers;
         jev.retain(|route| {
             route
                 .candidate

@@ -43,11 +43,10 @@ pub fn resolve_filters(cli: (Vec<String>, Vec<String>), cfg: (Vec<String>, Vec<S
 }
 
 /// The scan's interface filters: `server.discovery.interfaces` of the config file (Go
-/// `LoadDiscoveryScanFilters` read the old top-level `discovery` key instead), `!!binary`
-/// names decoded and merge keys expanded. A missing file, a YAML syntax error and a
-/// wrong-kind node on the path give no filters, as in Go. Anything else the config decoder refuses (invalid
-/// `!!binary` data anywhere in the file, a scalar merge, the documented restrictions)
-/// is an error, where Go scans with no filters or with the file's filters.
+/// `LoadDiscoveryScanFilters` read the old top-level `discovery` key instead), merge keys
+/// expanded. A missing file, a YAML syntax error and a wrong-kind node on the path give no
+/// filters, as in Go. Anything else the config reader refuses (a tag, a scalar merge) and an
+/// interface name that is no text are errors: they must not become an unfiltered scan.
 pub fn load_scan_filters(path: &str) -> Result<(Vec<String>, Vec<String>), String> {
     let path = match go_trim(path) {
         "" => std::env::current_dir()
@@ -58,34 +57,24 @@ pub fn load_scan_filters(path: &str) -> Result<(Vec<String>, Vec<String>), Strin
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Ok(Default::default());
     };
-    if ck_config::parse_yaml(&text).is_err() {
+    let refused = |e: &dyn std::fmt::Display| format!("discovery interface filters in {}: {e}", path.display());
+    let doc = match ck_config::read_yaml(&text) {
+        Ok(doc) => doc,
+        Err(e) if e.is::<serde_yaml_ng::Error>() => return Ok(Default::default()),
+        Err(e) => return Err(refused(&e)),
+    };
+    let on_path = ["server", "discovery", "interfaces"];
+    let Some(interfaces) = on_path.iter().try_fold(&doc, |node, key| node.get(*key)) else {
         return Ok(Default::default());
+    };
+    let named = |k: &str| interfaces.get(k).and_then(Yaml::as_sequence).into_iter().flatten();
+    if named("include")
+        .chain(named("exclude"))
+        .any(|name| !name.is_string() && !name.is_null())
+    {
+        return Err(refused(&"an interface name is text: put its value in quotes"));
     }
-    let refused = |e: anyhow::Error| format!("discovery interface filters in {}: {e}", path.display());
-    let mut doc = ck_config::config_value(&text).map_err(refused)?;
-    ck_config::expand_merges(&mut doc).map_err(refused)?;
-    // yaml.v3 decodes null into zero values and fails on a wrong-kind node anywhere
-    // on the path, which drops both lists.
-    let mapping = |v: Option<&Yaml>| -> Option<Option<Yaml>> {
-        match v {
-            None | Some(Yaml::Null) => Some(None),
-            Some(m @ Yaml::Mapping(_)) => Some(Some(m.clone())),
-            Some(_) => None,
-        }
-    };
-    let Some(root) = mapping(Some(&doc)) else {
-        return Ok(Default::default());
-    };
-    let Some(server) = mapping(root.as_ref().and_then(|r| r.get("server"))) else {
-        return Ok(Default::default());
-    };
-    let Some(discovery) = mapping(server.as_ref().and_then(|s| s.get("discovery"))) else {
-        return Ok(Default::default());
-    };
-    let Some(interfaces) = mapping(discovery.as_ref().and_then(|d| d.get("interfaces"))) else {
-        return Ok(Default::default());
-    };
-    let list = |k: &str| super::string_list(interfaces.as_ref().and_then(|i| i.get(k)));
+    let list = |k: &str| super::string_list(interfaces.get(k));
     match (list("include"), list("exclude")) {
         (Some(include), Some(exclude)) => Ok((parse_interface_list(&include), parse_interface_list(&exclude))),
         _ => Ok(Default::default()),

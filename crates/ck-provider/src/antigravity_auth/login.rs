@@ -204,13 +204,7 @@ pub async fn login(
             return Err("antigravity: missing authorization code".to_owned());
         }
         // NewAntigravityAuth(cfg, nil): the global proxy (util.SetProxy).
-        let proxy = Proxy::parse(
-            cfg.document
-                .get("requests")
-                .and_then(|r| r.get("proxy-url"))
-                .and_then(serde_yaml_ng::Value::as_str)
-                .unwrap_or_default(),
-        );
+        let proxy = Proxy::parse(cfg.proxy_url());
         let oauth = OAuth::new(GoClients::new(Default::default()).get(&proxy));
         let (file_name, metadata) = complete(&oauth, &callback.code, &redirect, Utc::now())
             .await

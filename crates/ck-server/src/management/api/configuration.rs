@@ -53,7 +53,7 @@ impl Management {
                     failed = Some(e);
                     return Err(crate::store::config_store::CommitError::invalid("edit refused"));
                 }
-                *json = serde_json::to_value(ck_config::AsJson(doc.value())).map_err(|e| invalid(&e))?;
+                *json = serde_json::to_value(doc.value()).map_err(|e| invalid(&e))?;
                 Ok(())
             })
         });
@@ -189,12 +189,11 @@ impl Management {
 /// override it.
 fn startup_changed(before: &Config, after: &Config) -> bool {
     let tls = |c: &Config| c.document.get("server").and_then(|s| s.get("tls")).cloned();
-    let commercial = |c: &Config| c.document["server"]["commercial-mode"].as_bool() == Some(true);
     listener::host(before) != listener::host(after)
         || before.port != after.port
         || before.trusted_proxies != after.trusted_proxies
         || tls(before) != tls(after)
-        || commercial(before) != commercial(after)
+        || before.commercial_mode() != after.commercial_mode()
         || before.realtime() != after.realtime()
         || (std::env::var_os("TOKIO_WORKER_THREADS").is_none()
             && before.document.get("worker-threads") != after.document.get("worker-threads"))

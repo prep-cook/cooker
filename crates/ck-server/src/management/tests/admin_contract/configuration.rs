@@ -280,17 +280,7 @@ async fn collection_replacements_refuse_a_stale_precondition_and_change_nothing(
         )
         .await;
         assert_eq!(f.head(), current);
-        assert_eq!(
-            f.state
-                .config_store()
-                .load()
-                .unwrap()
-                .config
-                .routing
-                .retry
-                .request_retry,
-            8
-        );
+        assert_eq!(f.state.config_store().load().unwrap().config.routing.request_retry, 8);
     }
     rejected(
         f.request(wreq::Method::POST, "/admin/v0/config/apply")
@@ -358,7 +348,7 @@ async fn collection_replacements_apply_under_the_current_precondition() {
     let body = response.json::<Value>().await.unwrap();
     assert_eq!(body["revision"], head);
     assert_eq!(head, current + 1);
-    assert_eq!(f.rt.config().routing.retry.request_retry, 3);
+    assert_eq!(f.rt.config().routing.request_retry, 3);
 }
 
 #[tokio::test]
@@ -443,18 +433,8 @@ async fn query_dry_runs_do_not_write_publish_or_contact_an_upstream() {
         assert_eq!(response.json::<Value>().await.unwrap()["written"], false);
     }
     assert_eq!(f.head(), head);
-    assert_eq!(f.rt.config().routing.retry.request_retry, 3);
-    assert_eq!(
-        f.state
-            .config_store()
-            .load()
-            .unwrap()
-            .config
-            .routing
-            .retry
-            .request_retry,
-        3
-    );
+    assert_eq!(f.rt.config().routing.request_retry, 3);
+    assert_eq!(f.state.config_store().load().unwrap().config.routing.request_retry, 3);
     let (_, stored) = f.state.config_store().snapshot();
     assert!(!stored.iter().any(|r| r.kind == Kind::Provider && r.id == "dry-only"));
     assert!(!stored.iter().any(|r| r.kind == Kind::ClientKey && r.id == "dry-only"));

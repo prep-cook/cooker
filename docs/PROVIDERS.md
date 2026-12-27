@@ -178,6 +178,8 @@ A rule has `models` and `params`. `params` maps a JSON path to a value; in `filt
 | `match`, `not-match` | Fields that equal, or do not equal, a value. |
 | `exist`, `not-exist` | Paths that are present and not null, or absent. |
 
+In untyped rule values, YAML reads `1_000`, numbers with leading zeros such as `0100`, and unquoted dates such as `2001-1-2` as text. Write `1000` for a number.
+
 ```yaml
 requests:
   payload:

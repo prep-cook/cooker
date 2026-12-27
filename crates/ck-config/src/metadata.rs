@@ -199,7 +199,9 @@ pub fn expand_chain(tokens: &[String], root: &[String], path: &str) -> Result<Ve
     Ok(out)
 }
 
-/// The listing fields an override may set, in pi's names.
+/// The listing fields an override may set, in pi's names. `max_input_tokens` supplies only
+/// the `inputTokenLimit` of a Gemini row: an input limit is not the context window that the
+/// other lists show, which `context_window` sets.
 pub const OVERRIDE_FIELDS: [&str; 6] = [
     "context_window",
     "max_input_tokens",
@@ -296,7 +298,8 @@ fn check_override(key: &str, value: &Json, path: &str) -> Result<(), ChainError>
             return Err(chain_error(
                 path,
                 format!(
-                    "overrides may not set {key}; supported fields: {}",
+                    "overrides may not set {key}; supported fields: {} (max_input_tokens sets only Gemini's \
+                     inputTokenLimit; use context_window for other models)",
                     OVERRIDE_FIELDS.join(", ")
                 ),
             ));

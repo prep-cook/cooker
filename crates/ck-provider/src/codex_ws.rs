@@ -120,15 +120,15 @@ impl std::fmt::Debug for Target {
 impl Target {
     pub(crate) fn new(credential: &Credential, url: String, cfg: &Config) -> Self {
         let own = Proxy::own_url(credential);
-        let global = Proxy::global_url(cfg);
-        let setting = own.map_or_else(|| global.clone(), str::to_owned);
+        let global = cfg.proxy_url();
+        let setting = own.unwrap_or(global).to_owned();
         Self {
             credential: credential.id.clone(),
             account: AccountId::of(credential),
             url,
             proxy: Proxy::parse(&setting),
             setting,
-            global,
+            global: global.to_owned(),
             inherited: own.is_none(),
             accepts_done: credential.provider == "xai",
         }

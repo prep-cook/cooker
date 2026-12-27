@@ -410,31 +410,30 @@ fn terminal_sanitizing_and_filters_match_go() {
     let dir = temp.path();
     let path = dir.join("config.yaml");
     for case in f["config_filters"].as_array().unwrap() {
-        std::fs::write(&path, under_server(&s(&case["yaml"]))).unwrap();
+        let yaml = under_server(&s(&case["yaml"]));
+        std::fs::write(&path, &yaml).unwrap();
         let got = cli::load_scan_filters(path.to_str().unwrap());
         // Go ignored `server.discovery`; it is the only place cooker reads.
         if s(&case["yaml"]).starts_with("server:") {
             assert_eq!(got, Ok((vec!["eth0".to_owned()], vec![])), "{case}");
             continue;
         }
-        // cooker refuses invalid `!!binary` data anywhere in the file, where Go
-        // scans with no filters (on the path) or the file's (elsewhere).
-        if s(&case["yaml"]).contains("!!binary '!!!'") {
+        // cooker refuses a tag anywhere in the file, where Go decodes `!!binary`.
+        if let Some(index) = yaml.lines().position(|line| line.contains("!!binary")) {
             let e = got.unwrap_err();
-            assert!(e.ends_with("yaml: !!binary value contains invalid base64 data"), "{e}");
+            let line = index + 1;
+            assert!(
+                e.ends_with(&format!(
+                    "a YAML tag in the config file is not supported at line {line}"
+                )),
+                "{e}"
+            );
             continue;
         }
-        // A quoted `<<` (a plain key to Go) and an aliased sequence as a merge operand
-        // (Go scans with no filters) are refused too.
-        let refusal = [
-            ("'<<'", "a quoted << mapping key in the config file is not supported"),
-            ("<<: *s", "map merge requires map or sequence of maps as the value"),
-        ]
-        .into_iter()
-        .find(|(marker, _)| s(&case["yaml"]).contains(marker));
-        if let Some((_, refusal)) = refusal {
-            let e = got.unwrap_err();
-            assert!(e.ends_with(refusal), "{e}");
+        // A quoted `<<` (a plain key to Go) and an aliased list of mappings (no filters in
+        // Go) merge like any other.
+        if ["'<<'", "<<: *s"].iter().any(|merge| s(&case["yaml"]).contains(merge)) {
+            assert_eq!(got, Ok((vec!["wl*".to_owned()], vec!["eth0".to_owned()])), "{case}");
             continue;
         }
         assert_eq!(got, Ok((list(&case["include"]), list(&case["exclude"]))), "{case}");
@@ -443,15 +442,17 @@ fn terminal_sanitizing_and_filters_match_go() {
         cli::load_scan_filters(dir.join("missing.yaml").to_str().unwrap()),
         Ok(Default::default())
     );
-    // Go reads a redefined anchor; the config decoder refuses the file, which must not
-    // become an unfiltered scan.
+    // A name that YAML reads as a number must not become an unfiltered scan.
     std::fs::write(
         &path,
-        "a: &x 1\nb: &x 2\nserver:\n  discovery:\n    interfaces:\n      exclude: [eth0]\n",
+        "server:\n  discovery:\n    interfaces:\n      exclude: [eth0, 7]\n",
     )
     .unwrap();
     let refused = cli::load_scan_filters(path.to_str().unwrap()).unwrap_err();
-    assert!(refused.contains("anchor name is defined more than once"), "{refused}");
+    assert!(
+        refused.ends_with("an interface name is text: put its value in quotes"),
+        "{refused}"
+    );
     let cli_filters = (vec!["docker0".to_owned()], vec![]);
     let cfg_filters = (vec!["en0".to_owned()], vec!["awdl0".to_owned()]);
     assert_eq!(
@@ -461,6 +462,22 @@ fn terminal_sanitizing_and_filters_match_go() {
     assert_eq!(
         cli::resolve_filters(Default::default(), cfg_filters.clone()),
         cfg_filters
+    );
+}
+
+#[test]
+fn scan_filters_refuse_repeated_anchors() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    std::fs::write(
+        &path,
+        "a: &x 1\nb: &x 2\nserver:\n  discovery:\n    interfaces:\n      exclude: [eth0]\n",
+    )
+    .unwrap();
+    let refused = cli::load_scan_filters(path.to_str().unwrap()).unwrap_err();
+    assert!(
+        refused.ends_with("a YAML anchor name is defined more than once in the config file at line 2"),
+        "{refused}"
     );
 }
 

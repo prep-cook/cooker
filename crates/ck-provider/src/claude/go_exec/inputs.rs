@@ -148,9 +148,8 @@ pub(super) fn sends_as_cooker(
     delegation: Delegation,
     kind: &str,
 ) -> bool {
-    let scoped = cfg.for_api_key();
     let config = if crate::registry::dynamic::auth_kind(credential) == Some("apikey") {
-        &scoped
+        cfg.for_api_key()
     } else {
         cfg
     };

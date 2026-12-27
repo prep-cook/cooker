@@ -89,7 +89,7 @@ fn orphan_delegation_is_shared_with_api_keys() {
     )
     .unwrap();
     assert!(Settings::from_config(&cfg).orphan_delegation);
-    let api_key = Settings::from_config(&cfg.for_api_key());
+    let api_key = Settings::from_config(cfg.for_api_key());
     assert!(api_key.orphan_delegation && api_key.optimize_multi_agent_v2);
 }
 

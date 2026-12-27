@@ -482,13 +482,8 @@ pub async fn login(
     save: Option<LoginSave>,
 ) -> Result<PathBuf, ExecError> {
     let domain = if provider == "kimi" { DOMAIN_COM } else { DOMAIN_AI };
-    let proxy = cfg
-        .document
-        .get("requests")
-        .and_then(|r| r.get("proxy-url"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let client = crate::proxy::GoClients::new(crate::proxy::Hooks::default()).get(&crate::proxy::Proxy::parse(proxy));
+    let proxy = crate::proxy::Proxy::parse(cfg.proxy_url());
+    let client = crate::proxy::GoClients::new(crate::proxy::Hooks::default()).get(&proxy);
     let flow = DeviceFlow::new(client, domain, "");
     login_with(flow, provider, &cfg.auth_dir, no_browser, save).await
 }

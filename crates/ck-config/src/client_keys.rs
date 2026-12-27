@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::gostr::GoStr;
-use crate::{ValidationPath, go_bool, lookup};
+use crate::{ValidationPath, lookup};
 
 /// One `access.api-keys` entry.
 #[derive(Clone, PartialEq, Eq)]
@@ -136,7 +136,7 @@ fn refused(i: usize, at: &str, problem: &str) -> anyhow::Error {
 
 /// The schema already refused what is no boolean.
 fn on(value: &Value) -> bool {
-    value.as_bool().or_else(|| go_bool(value.as_str()?)).unwrap_or(false)
+    value.as_bool() == Some(true)
 }
 
 fn expiry(i: usize, value: Option<&Value>) -> anyhow::Result<Option<DateTime<Utc>>> {

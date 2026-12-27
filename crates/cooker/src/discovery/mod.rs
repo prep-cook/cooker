@@ -359,19 +359,16 @@ pub struct DiscoveryConfig {
     pub advertise_management: bool,
 }
 
-/// A YAML scalar as yaml.v3 decodes it into a Go string (null is empty).
+/// A text setting; null is empty.
 fn scalar(v: &Yaml) -> Option<String> {
     match v {
         Yaml::Null => Some(String::new()),
         Yaml::String(s) => Some(s.clone()),
-        Yaml::Bool(b) => Some(b.to_string()),
-        Yaml::Number(n) => Some(n.to_string()),
-        Yaml::Tagged(t) => scalar(&t.value),
         _ => None,
     }
 }
 
-/// A YAML list of strings; `None` when yaml.v3 would fail to decode it.
+/// A list of text settings; `None` when it is anything else.
 fn string_list(v: Option<&Yaml>) -> Option<Vec<String>> {
     match v {
         None | Some(Yaml::Null) => Some(Vec::new()),

@@ -19,6 +19,7 @@ const GO_ONLY: &[(&str, &str, &str)] = &[
     ("vertex models carry no is-compat", "\n  vertex:\n", "is-compat:"),
     ("the AI Studio relay has no ws-auth switch", "aistudio:", "ws-auth:"),
     ("a client key is listed once", "access:", "[fixture-one, fixture-one]"),
+    ("a number is no text", "payload: {filter:", "params: [42]"),
 ];
 
 fn go_only(text: &str) -> Option<&'static str> {
@@ -118,12 +119,8 @@ fn an_imported_config_compiles_to_what_the_file_loads_to() {
         assert_eq!(got.routing, want.routing, "{text}");
         assert_eq!((got.host.clone(), got.port), (want.host.clone(), want.port), "{text}");
         assert_eq!(got.auth_dir, want.auth_dir, "{text}");
-        let known = serde_json::to_value(crate::AsJson(&want.document)).unwrap();
-        assert_eq!(
-            serde_json::to_value(crate::AsJson(&got.document)).unwrap(),
-            known,
-            "{text}"
-        );
+        let known = serde_json::to_value(&want.document).unwrap();
+        assert_eq!(serde_json::to_value(&got.document).unwrap(), known, "{text}");
     }
     eprintln!("compiled and compared {} corpus documents", corpus.len());
     assert!(corpus.len() > 100, "the corpus lost its fixture documents");

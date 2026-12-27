@@ -110,8 +110,8 @@ pub fn config(resources: &[Resource]) -> Result<(Config, String), Fault> {
     let yaml: serde_yaml_ng::Value =
         serde_yaml_ng::to_value(&doc).map_err(|e| Fault::new(None, format!("config is not YAML: {e}")))?;
     crate::validate_config_fields(&yaml, true).map_err(|error| validation_fault(resources, error))?;
-    let text = crate::yaml_string(&yaml).map_err(|e| Fault::new(None, e.to_string()))?;
-    let mut cfg = Config::parse_payload(&text).map_err(|error| validation_fault(resources, error))?;
+    let text = serde_yaml_ng::to_string(&yaml).map_err(|e| Fault::new(None, e.to_string()))?;
+    let mut cfg = Config::parse(&text).map_err(|error| validation_fault(resources, error))?;
     // One entry each: `check` refused a blank key, which the reader would drop.
     let keys = in_order(resources).into_iter().filter(|r| r.kind == Kind::ClientKey);
     for (key, r) in cfg.client_keys.iter_mut().zip(keys) {

@@ -354,38 +354,22 @@ fn load_balancer_targets_match_entry_names_by_simple_folding() {
     assert!(lbs("load-balancers: [{name: fast, targets: [ß/fast, İ/fast, ı/fast]}]\n").is_ok());
 }
 
-// Review fixes: routing booleans take yaml.v3's YAML 1.1 spellings (ck-config `go_bool`)
-// and refuse anything else.
 #[test]
-fn routing_booleans_take_the_yaml_1_1_spellings() {
+fn routing_booleans_are_true_or_false() {
     let read_text = |text: &str| read(&serde_yaml_ng::from_str::<Value>(text).unwrap());
-    for (yes, no) in [
-        ("yes", "no"),
-        ("On", "Off"),
-        ("Y", "n"),
-        ("YES", "NO"),
-        ("true", "false"),
-    ] {
-        let text = format!(
-            "routing:\n  force-model-prefix: {yes}\n  session-affinity: {no}\n  session-affinity-subagents: {no}\n  cooldown:\n    disable-cooling: {yes}\n"
-        );
-        let r = read_text(&text).unwrap();
-        assert!(
-            r.force_model_prefix && !r.session_affinity && r.disable_cooling,
-            "{yes}/{no}"
-        );
-        assert!(!r.session_affinity_subagents, "{yes}/{no}");
-        let text = format!("routing:\n  session-affinity: {yes}\n  session-affinity-subagents: {yes}\n");
-        let r = read_text(&text).unwrap();
-        assert!(r.session_affinity && r.session_affinity_subagents, "{yes}");
-    }
+    let r = read_text(
+        "routing:\n  force-model-prefix: true\n  session-affinity: false\n  session-affinity-subagents: false\n  cooldown:\n    disable-cooling: true\n",
+    )
+    .unwrap();
+    assert!(r.force_model_prefix && !r.session_affinity && r.disable_cooling);
+    assert!(!r.session_affinity_subagents);
     for field in [
         "force-model-prefix",
         "session-affinity",
         "session-affinity-subagents",
         "cooldown.disable-cooling",
     ] {
-        for bad in ["yEs", "'true'", "1", "[]"] {
+        for bad in ["yes", "off", "'true'", "1", "[]"] {
             let text = match field.split_once('.') {
                 Some((section, key)) => format!("routing:\n  {section}:\n    {key}: {bad}\n"),
                 None => format!("routing:\n  {field}: {bad}\n"),

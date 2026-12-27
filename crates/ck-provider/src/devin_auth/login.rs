@@ -326,13 +326,8 @@ pub async fn login(
     callback_port: u16,
     save: Option<crate::login_store::LoginSave>,
 ) -> Option<PathBuf> {
-    let proxy = cfg
-        .document
-        .get("requests")
-        .and_then(|r| r.get("proxy-url"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let client = crate::proxy::GoClients::new(crate::proxy::Hooks::default()).get(&crate::proxy::Proxy::parse(proxy));
+    let proxy = crate::proxy::Proxy::parse(cfg.proxy_url());
+    let client = crate::proxy::GoClients::new(crate::proxy::Hooks::default()).get(&proxy);
     let auth = DevinAuth::new(client);
     let record = match login_with(&auth, no_browser, callback_port).await {
         Ok(record) => record,

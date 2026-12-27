@@ -6,7 +6,6 @@
 //! client gets the translated terminal event. Request shaping lives in xai_request,
 //! response rewrites in xai_response and reasoning replay in xai_replay.
 
-use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -351,7 +350,6 @@ impl XaiExecutor {
         downstream_websocket: bool,
     ) -> Result<ExecResponse, ExecError> {
         let cfg = scoped(credential, cfg);
-        let cfg = cfg.as_ref();
         if req.operation == Operation::CountTokens {
             return self.count_tokens(&req, cfg).await;
         }

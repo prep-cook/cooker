@@ -209,7 +209,7 @@ impl ClaudeExecutor {
             self,
             attempt,
             request,
-            &cfg,
+            cfg,
             kimi.map_or_else(Delegation::default, |(delegation, _)| delegation),
         );
         let compaction = crate::codec::anthropic::compaction::requested(request.validated().view()).unwrap_or(false);
@@ -335,11 +335,11 @@ fn report(usage: &UsageSink, ctx: &Ctx<'_>, input: &Input<'_>, prepared: &Prepar
 }
 
 /// Go `executorForAuth`: an API-key credential runs with the config's API-key view.
-fn scoped<'a>(attempt: &Attempt<'a>) -> Cow<'a, ck_config::Config> {
+fn scoped<'a>(attempt: &Attempt<'a>) -> &'a ck_config::Config {
     if crate::registry::dynamic::auth_kind(attempt.credential) == Some("apikey") {
         attempt.cfg.for_api_key()
     } else {
-        Cow::Borrowed(attempt.cfg)
+        attempt.cfg
     }
 }
 

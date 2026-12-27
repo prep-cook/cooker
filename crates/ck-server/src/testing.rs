@@ -222,7 +222,7 @@ pub(crate) fn select(
     let session = SessionKeys::default();
     let config = control.config();
     let selection = Selection {
-        routing: config.routing(),
+        routing: &config.routing,
         route: &route,
         session: &session,
         lcp: None,
@@ -280,7 +280,7 @@ impl Lease {
         let now = std::time::Instant::now();
         let session = ck_data_control::select::SessionKeys::default();
         let selection = ck_data_control::select::Selection {
-            routing: self.config.routing(),
+            routing: &self.config.routing,
             route: &self.route,
             session: &session,
             lcp: None,

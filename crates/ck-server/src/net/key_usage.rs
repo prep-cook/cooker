@@ -206,7 +206,7 @@ fn serves(
     let config = snapshot.view.config();
     let session = SessionKeys::default();
     let can_serve = |model, router: Option<&ModelRouter>| {
-        let (route, targets) = route_match(registry, &snapshot.credentials, model, config.load_balancers());
+        let (route, targets) = route_match(registry, &snapshot.credentials, model, &config.load_balancers);
         let found = candidates(
             registry,
             aliases,
@@ -233,7 +233,7 @@ fn serves(
             .map(|c| c as &dyn Candidate)
             .collect();
         let selection = Selection {
-            routing: router.map_or_else(|| config.routing(), |router| router.routing.as_ref()),
+            routing: router.map_or_else(|| &config.routing, |router| router.routing.as_ref()),
             route: &route,
             session: &session,
             lcp: None,
