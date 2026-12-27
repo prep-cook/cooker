@@ -1,7 +1,8 @@
 //! `server.trusted-proxies` and client-IP resolution with Go's exact semantics:
 //! config validation (internal/config/trusted_proxies.go), gin v1.10.1
-//! `SetTrustedProxies` parsing and `Context.ClientIP` (X-Forwarded-For, then X-Real-IP),
-//! except that all lines of X-Forwarded-For are one chain, where gin reads the first line.
+//! `SetTrustedProxies` parsing and `Context.ClientIP`, except that all lines of
+//! X-Forwarded-For are one chain, where gin reads the first line, and that forwarding data
+//! which names no address yields no client instead of X-Real-IP or the proxy's address.
 //!
 //! Go keeps IPv4 as 4 bytes and everything else as 16 bytes when matching, and a
 //! bare IPv4-mapped IPv6 entry becomes a `/32` IPv6 prefix. Both are reproduced.
@@ -153,11 +154,12 @@ impl TrustedProxies {
     }
 
     /// gin `Context.ClientIP`. `header` returns the raw bytes of each value of a request
-    /// header, in the order received; only the first X-Real-IP counts. The result is the
-    /// peer's canonical text, or a validated forwarded entry verbatim (after trimming),
-    /// exactly as Go compares it against "127.0.0.1" and "::1". A zoned peer
-    /// (`fe80::1%eth0`) fails Go's `ParseIP` and yields an empty client IP without
-    /// consulting forwarded headers.
+    /// header, in the order received; only the first X-Real-IP counts, and only when no
+    /// X-Forwarded-For was sent. The result is the peer's canonical text, or a validated
+    /// forwarded entry verbatim (after trimming), exactly as Go compares it against
+    /// "127.0.0.1" and "::1". It is empty, which is never local, for a zoned peer
+    /// (`fe80::1%eth0`, as Go's `ParseIP` fails) and for a trusted peer whose forwarding
+    /// header names no address. A trusted peer that sends neither header is the client.
     pub fn client_ip<'a, V>(&self, peer: Option<SocketAddr>, header: impl Fn(&str) -> V) -> String
     where
         V: DoubleEndedIterator<Item = &'a [u8]>,
@@ -168,11 +170,12 @@ impl TrustedProxies {
             None => return String::new(),
         };
         if self.contains(peer) {
-            let forwarded = self
-                .forwarded(header("X-Forwarded-For"))
-                .or_else(|| self.forwarded(header("X-Real-IP").next().into_iter()));
-            if let Some(ip) = forwarded {
-                return ip;
+            let mut chain = header("X-Forwarded-For").peekable();
+            if chain.peek().is_some() {
+                return self.forwarded(chain).unwrap_or_default();
+            }
+            if let Some(real) = header("X-Real-IP").next() {
+                return self.forwarded(std::iter::once(real)).unwrap_or_default();
             }
         }
         peer.to_string()
@@ -229,9 +232,10 @@ mod tests {
         assert_eq!(from(&["junk", "203.0.113.9, 10.0.0.3", "10.0.0.2"]), "203.0.113.9");
         // Trusted hops only: the first entry of the first line.
         assert_eq!(from(&["10.0.0.4, 10.0.0.3", "10.0.0.2"]), "10.0.0.4");
-        // No address at the trusted end: the peer.
-        assert_eq!(from(&["203.0.113.9", "junk"]), "10.0.0.1");
-        assert_eq!(from(&["203.0.113.9", ""]), "10.0.0.1");
+        // No address at the trusted end: no client.
+        assert_eq!(from(&["203.0.113.9", "junk"]), "");
+        assert_eq!(from(&["203.0.113.9", ""]), "");
+        // No forwarding header: the peer itself.
         assert_eq!(from(&[]), "10.0.0.1");
     }
 
@@ -246,5 +250,22 @@ mod tests {
             lines.iter().map(|line| line.as_bytes())
         });
         assert_eq!(ip, "203.0.113.9");
+    }
+
+    #[test]
+    fn unusable_forwarding_data_is_never_a_local_client() {
+        let trusted = TrustedProxies::new(&["127.0.0.1".into()]);
+        let from = |peer: &str, chain: Option<&'static str>, real: Option<&'static str>| {
+            trusted.client_ip(Some(peer.parse().unwrap()), |name| {
+                let value = if name == "X-Forwarded-For" { chain } else { real };
+                value.map(str::as_bytes).into_iter()
+            })
+        };
+        assert_eq!(from("127.0.0.1:1", Some("junk"), None), "");
+        assert_eq!(from("127.0.0.1:1", None, Some("junk")), "");
+        // A broken chain does not hand the choice to X-Real-IP.
+        assert_eq!(from("127.0.0.1:1", Some("junk"), Some("127.0.0.1")), "");
+        // An untrusted peer's headers never count.
+        assert_eq!(from("192.0.2.1:1", None, Some("127.0.0.1")), "192.0.2.1");
     }
 }

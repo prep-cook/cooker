@@ -2,7 +2,7 @@
 //! refresh commits share `config_commit`; HTTP and cache reads never hold it.
 
 use std::future::pending;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -286,6 +286,7 @@ pub(crate) async fn finish_round(
                 if let Some((path, bytes)) = generation.source.cache.as_ref().zip(bytes)
                     && !bytes.is_ok_and(|bytes| {
                         bytes.len() as u64 <= CACHE_LIMIT
+                            && may_replace(path)
                             && crate::store::credential_store::atomic_write(path, &bytes).is_ok()
                     })
                 {
@@ -306,6 +307,16 @@ pub(crate) async fn finish_round(
         tracing::warn!("Artificial Analysis refresh commit task failed");
         Some(RETRY)
     })
+}
+
+/// The management API sets the path, so the refresh only creates a `.json` file or
+/// replaces an earlier benchmark cache: never the database, a shell file or another program's.
+fn may_replace(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "json")
+        && match std::fs::symlink_metadata(path) {
+            Ok(_) => load(path).is_some(),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
 }
 
 fn now_ms() -> u64 {
