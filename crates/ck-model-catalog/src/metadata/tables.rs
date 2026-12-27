@@ -13,17 +13,8 @@ use std::io::Read;
 
 use serde_json::Value;
 
-use super::Site;
-
 /// The reduced, gzip-compressed SourceTables JSON.
 const BUNDLED: &[u8] = include_bytes!("../../data/source-tables.json.gz");
-
-/// One degraded data shape (`DegradedSource`); `scope: None` means the whole site.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DegradedSource {
-    pub site: Site,
-    pub reason: String,
-}
 
 /// `SourceTables`.
 #[derive(Debug, Default)]
@@ -37,39 +28,15 @@ pub struct SourceTables {
     pub models_dev_version: Option<String>,
     pub models_dev_generated_at: Option<String>,
     pub modelparams_version: Option<String>,
-    pub degraded: Vec<DegradedSource>,
 }
 
 impl SourceTables {
-    /// The bundled tables. A bundle that cannot be decoded degrades both sites instead of
-    /// failing, so external chain entries resolve to nothing and the registered rows stand.
     pub fn bundled() -> Self {
-        Self::decode(BUNDLED)
-    }
-
-    pub(crate) fn decode(gz: &[u8]) -> Self {
         let mut text = Vec::new();
-        let parsed = flate2::read::GzDecoder::new(gz)
+        flate2::read::GzDecoder::new(BUNDLED)
             .read_to_end(&mut text)
-            .map_err(|e| e.to_string())
-            .and_then(|_| serde_json::from_slice::<Value>(&text).map_err(|e| e.to_string()));
-        match parsed {
-            Ok(value) => Self::from_value(value),
-            Err(reason) => Self::degraded(&reason),
-        }
-    }
-
-    fn degraded(reason: &str) -> Self {
-        Self {
-            degraded: [Site::ModelsDev, Site::Modelparams]
-                .into_iter()
-                .map(|site| DegradedSource {
-                    site,
-                    reason: format!("bundled source tables unreadable: {reason}"),
-                })
-                .collect(),
-            ..Self::default()
-        }
+            .expect("the bundled source tables decompress");
+        Self::from_value(serde_json::from_slice(&text).expect("the bundled source tables are JSON"))
     }
 
     /// Tables from a SourceTables JSON value (the generator's output shape).
@@ -98,7 +65,6 @@ impl SourceTables {
             models_dev_version,
             models_dev_generated_at,
             modelparams_version,
-            degraded: Vec::new(),
         }
     }
 }

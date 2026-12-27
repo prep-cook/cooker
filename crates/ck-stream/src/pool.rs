@@ -8,8 +8,9 @@ use std::io;
 use std::ops::{Deref, DerefMut, Range};
 use std::path::Path;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 mod cold;
 mod os;
@@ -30,11 +31,6 @@ const WARM: usize = 25;
 static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
     static THREAD_SHARD: Cell<Option<usize>> = const { Cell::new(None) };
-}
-
-#[repr(C, align(128))]
-pub(crate) struct Header {
-    pub committed: AtomicU64,
 }
 
 #[repr(align(128))]
@@ -120,9 +116,8 @@ struct Mapping {
 }
 
 impl Mapping {
-    /// Map `len` bytes of the file, populate the first `populated` and initialize the
-    /// header slots at the start.
-    fn new(file: &os::Backing, len: usize, populated: usize, slots: u32) -> io::Result<Self> {
+    /// Map `len` bytes of the file and populate the first `populated`.
+    fn new(file: &os::Backing, len: usize, populated: usize) -> io::Result<Self> {
         // SAFETY: fd owns a writable regular file. The entire VA range is reserved
         // once; only fallocate-backed extents are accessed before later growth.
         let base = unsafe {
@@ -143,20 +138,6 @@ impl Mapping {
             len,
         };
         os::populate(mapping.base.as_ptr(), populated)?;
-        // SAFETY: fallocate/populate succeeded; the page-aligned header is private
-        // during construction. Initialize atomic objects, not references to zero bytes.
-        unsafe {
-            for slot in 0..slots {
-                mapping
-                    .base
-                    .as_ptr()
-                    .add(slot as usize * 128)
-                    .cast::<Header>()
-                    .write(Header {
-                        committed: AtomicU64::new(0),
-                    });
-            }
-        }
         Ok(mapping)
     }
 }
@@ -173,12 +154,11 @@ impl Drop for Mapping {
 pub(crate) struct Pool {
     mapping: Mapping,
     file: os::Backing,
-    header_bytes: usize,
     page: usize,
     capacity: u32,
     reserve_frames: u32,
-    slots: u32,
-    free_slots: Mutex<Vec<u32>>,
+    /// One permit for each stream that may be live at once.
+    slots: Arc<Semaphore>,
     states: FrameStates,
     shards: Box<[Padded<Shard>]>,
     slow: Padded<Mutex<Slow>>,
@@ -189,7 +169,7 @@ pub(crate) struct Pool {
 
 // SAFETY: mapping address/lifetime never change. Locks exclusively own free frames;
 // streams enforce exclusive unpublished writes and pin immutable spans with leases.
-// All shared mapped metadata consists of initialized atomics.
+// The mapping holds frame bytes only.
 unsafe impl Send for Pool {}
 // SAFETY: the same ownership and publication contracts apply across shared references.
 unsafe impl Sync for Pool {}
@@ -223,22 +203,15 @@ impl Pool {
             return Err(io::Error::last_os_error());
         }
         let page = page as usize;
-        let header_bytes = round_up((slots as usize).checked_mul(128).ok_or_else(invalid)?, page)?;
-        let len = round_up(
-            (frames as usize)
-                .checked_mul(FRAME_BYTES)
-                .and_then(|n| n.checked_add(header_bytes))
-                .ok_or_else(invalid)?,
-            page,
-        )?;
+        let len = round_up((frames as usize).checked_mul(FRAME_BYTES).ok_or_else(invalid)?, page)?;
         if len > isize::MAX as usize || len > i64::MAX as usize {
             return Err(invalid());
         }
         let file = os::Backing::open(directory)?;
         let initial = frames.min(EXTENT).max(reserve_frames);
-        let initial_bytes = round_up(header_bytes + initial as usize * FRAME_BYTES, page)?;
+        let initial_bytes = round_up(initial as usize * FRAME_BYTES, page)?;
         file.grow(0, initial_bytes)?;
-        let mapping = Mapping::new(&file, len, initial_bytes, slots)?;
+        let mapping = Mapping::new(&file, len, initial_bytes)?;
         let mut shards = Vec::with_capacity(workers);
         for _ in 0..workers {
             shards.push(Padded(Shard::new()));
@@ -249,12 +222,10 @@ impl Pool {
         Ok(Self {
             mapping,
             file,
-            header_bytes,
             page,
             capacity: frames,
             reserve_frames,
-            slots,
-            free_slots: Mutex::new((0..slots).rev().collect()),
+            slots: Arc::new(Semaphore::new(slots as usize)),
             states: FrameStates::new(frames as usize, initial)?,
             shards: shards.into_boxed_slice(),
             slow: Padded(Mutex::new(Slow {
@@ -339,8 +310,8 @@ impl Pool {
         }
         let old = slow.backed;
         let new = old.saturating_add(EXTENT).min(self.capacity);
-        let old_end = round_up(self.header_bytes + old as usize * FRAME_BYTES, self.page)?;
-        let new_end = round_up(self.header_bytes + new as usize * FRAME_BYTES, self.page)?;
+        let old_end = round_up(self.frame_start(old), self.page)?;
+        let new_end = round_up(self.frame_start(new), self.page)?;
         self.file.grow(old_end, new_end - old_end)?;
         os::populate(self.address(old_end), new_end - old_end)?;
         for frame in old..new {
@@ -451,7 +422,7 @@ impl Pool {
     }
 
     fn frame_start(&self, frame: u32) -> usize {
-        self.header_bytes + frame as usize * FRAME_BYTES
+        frame as usize * FRAME_BYTES
     }
 
     fn address(&self, offset: usize) -> *mut u8 {
@@ -485,25 +456,9 @@ impl Pool {
         unsafe { std::slice::from_raw_parts(source, len) }
     }
 
-    pub(crate) fn claim_slot(&self) -> Option<u32> {
-        let slot = lock(&self.free_slots).pop()?;
-        let header = self.header(slot);
-        header.committed.store(0, Ordering::Relaxed);
-        Some(slot)
-    }
-
-    /// Caller returns a slot exactly once, at invalidation or drop of its stream; the stream
-    /// never loads or stores that header afterwards.
-    pub(crate) fn release_slot(&self, slot: u32) {
-        assert!(slot < self.slots);
-        lock(&self.free_slots).push(slot);
-    }
-
-    pub(crate) fn header(&self, slot: u32) -> &Header {
-        assert!(slot < self.slots);
-        // SAFETY: construction initialized each aligned slot; it remains mapped
-        // for self's lifetime, and shared access touches atomic fields only.
-        unsafe { &*self.address(slot as usize * 128).cast::<Header>() }
+    /// A live stream's place in the store; dropping it frees the place.
+    pub(crate) fn claim_slot(&self) -> Option<OwnedSemaphorePermit> {
+        self.slots.clone().try_acquire_owned().ok()
     }
 
     /// Called once per externally scheduled second. Returns reclamation failures.

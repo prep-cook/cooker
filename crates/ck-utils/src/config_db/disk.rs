@@ -2,55 +2,20 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{MutexGuard, PoisonError};
 
 use anyhow::{Context as _, bail};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
-use super::schema::{check_schema, configure, delete_journal, private_files, user_version};
+use super::schema::{check_schema, delete_journal, private_files, user_version};
 use crate::fs::{owned, private_file, try_lock, unlock};
 
 // A store owns the working directory even while no SQLite connection is open.
 pub struct Disk {
     directory: PathBuf,
     unresolved: AtomicBool,
-    // Exclusive ownership already keeps other processes out of this workspace;
-    // in process, an open working connection must not see its inode replaced.
-    storage: std::sync::Mutex<()>,
     // Released only after Drop has finished checkpoint/workspace cleanup.
     _ownership: File,
-}
-
-/// A connection to the store's database: the in-memory one, or the working copy on disk
-/// while the checkpoint may not be replaced.
-pub enum StoreConnection<'a> {
-    Memory(MutexGuard<'a, Connection>),
-    Disk {
-        conn: Connection,
-        // The live connection closes before the checkpoint may be replaced.
-        _storage: MutexGuard<'a, ()>,
-    },
-}
-
-impl std::ops::Deref for StoreConnection<'_> {
-    type Target = Connection;
-
-    fn deref(&self) -> &Connection {
-        match self {
-            Self::Memory(conn) => conn,
-            Self::Disk { conn, .. } => conn,
-        }
-    }
-}
-
-impl std::ops::DerefMut for StoreConnection<'_> {
-    fn deref_mut(&mut self) -> &mut Connection {
-        match self {
-            Self::Memory(conn) => conn,
-            Self::Disk { conn, .. } => conn,
-        }
-    }
 }
 
 impl Disk {
@@ -60,7 +25,6 @@ impl Disk {
         Disk {
             directory: workspace.directory,
             unresolved: AtomicBool::new(false),
-            storage: std::sync::Mutex::new(()),
             _ownership: workspace.ownership,
         }
     }
@@ -72,27 +36,6 @@ impl Disk {
     /// The private working directory (holds `live.db`, the recovery checkpoint).
     pub fn directory(&self) -> &Path {
         &self.directory
-    }
-
-    /// The storage gate: held while a working connection is open or the checkpoint is replaced.
-    pub fn storage(&self) -> MutexGuard<'_, ()> {
-        self.storage.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub fn connection(&self, _writing: bool) -> anyhow::Result<StoreConnection<'_>> {
-        // Publication never replaces the checkpoint while this connection is open.
-        let storage = self.storage();
-        let path = self.directory.join("live.db");
-        let metadata = std::fs::symlink_metadata(&path)?;
-        anyhow::ensure!(metadata.is_file() && owned(&metadata), "unsafe temporary database file");
-        // Recovery/seeding belongs to startup or the validated copy above, never
-        // silently create a blank database after a failed ordinary reopen.
-        let conn = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        configure(&conn, true)?;
-        Ok(StoreConnection::Disk {
-            conn,
-            _storage: storage,
-        })
     }
 }
 
@@ -118,7 +61,7 @@ pub fn open_workspace(path: &Path, create: bool, root: PathBuf) -> anyhow::Resul
     // Other namespaces may contain valid unacknowledged grants. Only their own
     // resumed owner can decide that recovery is settled and clean them up.
     private_dir(&directory)?;
-    // The native guard already proves exclusive ownership; PID markers can be stale.
+    // Ownership depends on the native lock alone, never on what the directory holds.
     let live = directory.join("live.db");
     let existing = match std::fs::metadata(&live) {
         Ok(metadata) if metadata.len() > 0 => match open_live(&live) {
@@ -223,7 +166,7 @@ fn ownership(path: &Path) -> anyhow::Result<File> {
         // The owner check (`metadata.is_file() && owned(..)`) is in `open_lock_file`.
         let file = crate::fs::open_lock_file(Path::new(&lock), "configuration ownership guard")
             .context("open configuration ownership guard")?;
-        if !try_lock(&file).context("failed to acquire credential lock")? {
+        if !try_lock(&file).context("failed to lock the config database")? {
             return Err(AlreadyOwned(path.to_owned()).into());
         }
         Ok(file)
@@ -257,18 +200,38 @@ fn open_live(path: &Path) -> anyhow::Result<Connection> {
     let conn = open_database(path)?;
     delete_journal(&conn)?;
     let integrity: String = conn.pragma_query_value(None, "quick_check", |row| row.get(0))?;
-    anyhow::ensure!(
-        integrity == "ok",
-        "temporary config database failed its integrity check"
-    );
+    if integrity != "ok" {
+        return Err(FailedCheck.into());
+    }
     Ok(conn)
 }
 
+/// Damage `quick_check` reports in its result rather than as an SQLite error.
+#[derive(Debug)]
+struct FailedCheck;
+
+impl std::fmt::Display for FailedCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("temporary config database failed its integrity check")
+    }
+}
+
+impl std::error::Error for FailedCheck {}
+
 fn corrupt(error: &anyhow::Error) -> bool {
-    error.downcast_ref::<rusqlite::Error>().is_some_and(|error| {
-        matches!(error, rusqlite::Error::SqliteFailure(code, _) if matches!(code.code,
-            rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase))
-    }) || error.to_string() == "temporary config database failed its integrity check"
+    error.is::<FailedCheck>()
+        || error.downcast_ref::<rusqlite::Error>().is_some_and(|error| {
+            matches!(error, rusqlite::Error::SqliteFailure(code, _) if matches!(code.code,
+                rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase))
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn integrity_check_text_alone_does_not_indicate_corruption() {
+    let failed_check = FailedCheck.to_string();
+    assert!(corrupt(&FailedCheck.into()));
+    assert!(!corrupt(&anyhow::Error::msg(failed_check)));
 }
 
 /// Publishes the bootstrap snapshot of `conn` at `destination`.

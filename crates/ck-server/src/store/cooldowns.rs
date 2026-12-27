@@ -1,7 +1,7 @@
 //! The saving of cooldown snapshots, one behind another and off the request path.
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use ck_quota::upstream::Record;
 
@@ -12,7 +12,12 @@ pub trait Backend: Send + Sync {
     fn save(&self, records: Vec<Record>, now: SystemTime) -> Result<(), String>;
 }
 
+/// The rest after a save. A save holds the store's owner gate across several syncs, so
+/// saving again at once would starve every other writer.
+const SAVE_PAUSE: Duration = Duration::from_secs(1);
+
 /// One in-flight save and one replaceable snapshot; disk I/O never holds the queue lock.
+/// Saves are at least [`SAVE_PAUSE`] apart, except the last one at shutdown.
 pub struct Writer {
     state: Arc<(Mutex<WriteState>, Condvar)>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -51,6 +56,8 @@ impl Writer {
                 state.failed = result.err();
                 state.writing = false;
                 ready.notify_all();
+                // Snapshots queued meanwhile replace one another; stopping ends the rest.
+                drop(ready.wait_timeout_while(state, SAVE_PAUSE, |state| !state.stopping));
             }
         });
         Self {
@@ -107,7 +114,6 @@ impl Drop for Writer {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
-    use std::time::Duration;
 
     use ck_quota::upstream::Quota;
 
@@ -157,6 +163,33 @@ mod tests {
         writer.save(snapshot("on-drop"), SystemTime::now());
         drop(writer);
         assert_eq!(*backend.saved.lock().unwrap(), ["first", "latest", "on-drop"]);
+    }
+
+    #[test]
+    fn saves_are_spaced_and_stopping_cuts_the_pause_short() {
+        use std::time::Instant;
+        struct Timed(mpsc::Sender<Instant>);
+        impl Backend for Timed {
+            fn load(&self) -> Result<Vec<Record>, String> {
+                Ok(Vec::new())
+            }
+            fn save(&self, _: Vec<Record>, _: SystemTime) -> Result<(), String> {
+                self.0.send(Instant::now()).map_err(|e| e.to_string())
+            }
+        }
+        let (saved, saves) = mpsc::channel();
+        let writer = Writer::new(Arc::new(Timed(saved)));
+        let save = || writer.save(Vec::new(), SystemTime::now());
+        let next = || saves.recv_timeout(Duration::from_secs(5)).unwrap();
+        save();
+        let first = next();
+        save();
+        assert!(next() - first >= SAVE_PAUSE);
+        save();
+        let stopping = Instant::now();
+        writer.stop().unwrap();
+        assert!(stopping.elapsed() < SAVE_PAUSE, "stop waited out the pause");
+        assert!(saves.try_recv().is_ok(), "the queued snapshot was saved");
     }
 
     #[test]

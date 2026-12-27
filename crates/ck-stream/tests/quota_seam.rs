@@ -357,7 +357,7 @@ fn listed_leases_stay_charged_after_their_reader_drops() {
 }
 
 #[test]
-fn lease_metadata_exhaustion_fails_the_stream_once() {
+fn lease_metadata_exhaustion_fails_the_stream() {
     let (_dir, store) = store(4, 4);
     let (mut writer, _other) = scattered(&store);
     let mut spare = store.reader(writer.id(), 1).unwrap();
@@ -374,12 +374,6 @@ fn lease_metadata_exhaustion_fails_the_stream_once() {
         }
     };
     assert!(matches!(writer.append(b"after"), Err(Error::Closed)));
-    assert_eq!(writer.storage_failure_frames(), Some(2));
-    // A second reader meeting the same ceiling does not count the failure again.
+    // A second reader meets the same end.
     terminal(&mut spare, Terminal::StorageExhausted);
-    let stats = store.stats();
-    assert_eq!(
-        (stats.allocation_failures, stats.last_storage_exhausted_frames),
-        (1, Some(2))
-    );
 }

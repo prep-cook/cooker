@@ -64,21 +64,9 @@ impl Writer {
     pub fn now(&self) -> std::time::Instant {
         self.stream.retention.instant()
     }
-    /// The published end. It stays valid after invalidation, when the header slot may be reused.
+    /// The published end. It stays valid after invalidation.
     pub fn committed(&self) -> Position {
         Position::at(self.id(), self.stream.state.lock().end)
-    }
-
-    /// Frames charged to this stream when it ended with `StorageExhausted`, for the producer's
-    /// failure log; `None` for any other end or while it runs.
-    pub fn storage_failure_frames(&self) -> Option<u32> {
-        self.stream.state.lock().failure_frames
-    }
-
-    /// Metadata bytes charged against `max_metadata_bytes`, for the codec benchmark harness only.
-    #[cfg(feature = "bench-hooks")]
-    pub fn metadata_bytes(&self) -> usize {
-        self.stream.metadata(&self.stream.state.lock())
     }
 
     /// Wait for the producer to stop, including expiry, eviction, cancellation and shutdown.

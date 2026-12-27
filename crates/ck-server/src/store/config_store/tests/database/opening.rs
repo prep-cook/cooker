@@ -24,8 +24,8 @@ fn opening_fresh_databases_serializes_schema_creation() {
         }
     }
     assert_eq!(stores.len(), 1, "only the admitted owner creates the schema");
-    let conn = stores[0].conn().unwrap();
-    assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
+    let conn = crate::testing::database_connection(&stores[0]);
+    assert_eq!(user_version(&conn).unwrap(), 8);
     assert!(
         conn.prepare("SELECT kind, id, rev FROM change INDEXED BY change_resource_rev")
             .is_ok()
@@ -72,7 +72,7 @@ fn a_new_database_below_a_link_works_beside_the_resolved_path() {
 
 #[test]
 fn other_schema_versions_are_refused_and_left_unchanged() {
-    for version in [0, 1, 3, SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
+    for version in [0, 1, 3, 7, SCHEMA_VERSION + 1] {
         let (dir, path) = database_path("other-schema");
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(SCHEMA).unwrap();
@@ -194,9 +194,9 @@ fn opening_tightens_snapshot_and_temporary_database_permissions() {
         std::fs::metadata(live.parent().unwrap()).unwrap().permissions().mode() & 0o777,
         0o700
     );
-    let mut conn = store.conn().unwrap();
+    let mut conn = crate::testing::database_connection(&store);
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
-    tx.execute("INSERT INTO credential_meta VALUES ('permission-test', '1')", [])
+    tx.execute("INSERT INTO credential_cooldown VALUES ('permission-test', '{}')", [])
         .unwrap();
     let journal = live.with_file_name("live.db-journal");
     assert_eq!(std::fs::metadata(journal).unwrap().permissions().mode() & 0o777, 0o600);

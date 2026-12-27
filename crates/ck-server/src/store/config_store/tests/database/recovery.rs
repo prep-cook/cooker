@@ -46,7 +46,9 @@ fn schema_empty_nonzero_live_file_falls_back_to_the_snapshot() {
     );
     assert_eq!(head(&Connection::open(&path).unwrap()).unwrap(), 1);
     // An active handle must fail closed, never be unlinked and re-seeded.
-    resumed.conn().unwrap().pragma_update(None, "user_version", 0).unwrap();
+    crate::testing::database_connection(&resumed)
+        .pragma_update(None, "user_version", 0)
+        .unwrap();
     assert!(crate::testing::config_store(&path).is_err());
     assert!(live.exists());
     drop(resumed);
@@ -55,7 +57,7 @@ fn schema_empty_nonzero_live_file_falls_back_to_the_snapshot() {
 
 #[test]
 fn recovery_uses_native_ownership_not_stale_process_markers() {
-    for kind in ["missing", "empty", "corrupt", "schema-empty"] {
+    for kind in ["missing", "empty", "corrupt", "failed-check", "schema-empty"] {
         let (dir, path) = database_path(kind);
         let store = Arc::new(crate::testing::config_store(&path).unwrap());
         store
@@ -76,6 +78,17 @@ fn recovery_uses_native_ownership_not_stale_process_markers() {
             "missing" => {}
             "empty" => std::fs::write(&live, b"").unwrap(),
             "corrupt" => std::fs::write(&live, b"not a SQLite database").unwrap(),
+            // A newer version would be refused if the failed check did not come first.
+            "failed-check" => {
+                let damaged = Connection::open(&live).unwrap();
+                damaged
+                    .execute_batch(
+                        "PRAGMA ignore_check_constraints=ON; CREATE TABLE t(x CHECK(x > 0)); INSERT INTO t VALUES (0);",
+                    )
+                    .unwrap();
+                damaged.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
+                damaged.close().unwrap();
+            }
             _ => {
                 let empty = Connection::open(&live).unwrap();
                 empty.pragma_update(None, "user_version", SCHEMA_VERSION).unwrap();
@@ -197,14 +210,14 @@ fn databases_sharing_a_temporary_namespace_publish_independently() {
         .expect("a second owner of the same database");
     assert!(error.to_string().contains("already owned"), "{error}");
 
-    // Holding the first database's working connection must not stall the second's
-    // publication: no lock spans databases.
+    // Holding the first database's owner gate must not stall the second's publication:
+    // no lock spans databases.
     let (held, ready) = std::sync::mpsc::channel();
     let (release, gate) = std::sync::mpsc::channel::<()>();
     let holder = std::thread::spawn({
         let first = first.clone();
         move || {
-            let _conn = first.conn().unwrap();
+            let _gate = first.writer().unwrap();
             held.send(()).unwrap();
             let _ = gate.recv_timeout(std::time::Duration::from_secs(60));
         }
@@ -221,7 +234,7 @@ fn databases_sharing_a_temporary_namespace_publish_independently() {
     holder.join().unwrap();
     let second = writer.join().unwrap();
     assert_eq!(
-        outcome.expect("another database's open connection stalled this publication"),
+        outcome.expect("another database's owner gate stalled this publication"),
         Ok(1)
     );
     let published = crate::testing::existing_config_store(&dir.join("copy.db"));

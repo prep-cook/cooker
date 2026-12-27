@@ -27,15 +27,18 @@ fn dependents_that_free_nothing_do_not_pin_their_request() {
     let mut request = store.create().unwrap();
     request.append(&[1; 4 * FRAME_BYTES]).unwrap();
     request.finish(Terminal::Done);
-    for _ in 0..2 {
-        store.create_dependent(&request).unwrap().finish(Terminal::Done);
-    }
+    let dependents = [(); 2].map(|()| {
+        let mut dependent = store.create_dependent(&request).unwrap();
+        dependent.finish(Terminal::Done);
+        dependent.id()
+    });
     clock.advance(Duration::from_secs(1));
 
     let mut other = store.create().unwrap();
     other.append(b"x").unwrap();
-    assert!(matches!(store.reader(request.id(), 0), Err(Error::Gone)));
-    assert_eq!(store.stats().evictions, 3);
+    for id in [request.id(), dependents[0], dependents[1]] {
+        assert!(matches!(store.reader(id, 0), Err(Error::Gone)));
+    }
 }
 
 #[test]
@@ -50,7 +53,6 @@ fn a_dependent_that_cannot_be_charged_evicts_nothing() {
     clock.advance(Duration::from_secs(1));
 
     assert!(matches!(store.create_dependent(&request), Err(Error::StorageExhausted)));
-    assert_eq!(store.stats().evictions, 0);
     assert!(store.reader(unrelated.id(), 0).is_ok());
 }
 
@@ -60,5 +62,4 @@ fn a_request_from_another_store_takes_no_dependent() {
     let (_other_dir, other, _other_clock) = open(8, 8);
     let request = other.create().unwrap();
     assert!(matches!(store.create_dependent(&request), Err(Error::InvalidRecord)));
-    assert_eq!(store.stats().cached_streams, 0);
 }

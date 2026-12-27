@@ -334,8 +334,8 @@ pub fn database_execute(store: &crate::store::config_store::ConfigStore, sql: &s
 /// Keep `store` alive until this connection is closed; `store.path()` names the
 /// immutable published backup, not the database the runtime writes.
 pub fn database_connection(store: &crate::store::config_store::ConfigStore) -> rusqlite::Connection {
-    let path = store.conn().unwrap().path().expect("on-disk test database").to_owned();
-    rusqlite::Connection::open(path).expect("test database connection")
+    let working = store.working_directory().expect("on-disk test database");
+    rusqlite::Connection::open(working.join("live.db")).expect("test database connection")
 }
 
 pub(crate) struct BlockedPublication {

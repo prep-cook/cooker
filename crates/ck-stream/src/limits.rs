@@ -21,7 +21,7 @@ pub struct Config {
     pub max_event_bytes: usize,
     pub max_metadata_bytes: usize,
     pub cache_ttl: Duration,
-    /// Mapped header slots. Not a cache limit: creating a stream with none free evicts the
+    /// Streams live at once. Not a cache limit: creating a stream with none free evicts the
     /// least recently read stream.
     pub header_slots: u32,
     pub workers: usize,
@@ -130,7 +130,7 @@ pub struct Limits {
     pub max_event_bytes: usize,
     pub max_metadata_bytes: usize,
     pub cache_ttl: Duration,
-    /// Stream headers the pool holds at once: the most streams that can be live together.
+    /// The most streams that can be live together.
     pub header_slots: u32,
 }
 

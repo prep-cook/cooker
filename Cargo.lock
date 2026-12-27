@@ -900,6 +900,7 @@ dependencies = [
  "parking_lot",
  "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

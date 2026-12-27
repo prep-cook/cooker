@@ -70,7 +70,7 @@ pub(super) fn apply_capabilities(
 }
 
 pub(super) fn apply_max_tokens(entry: &mut Map, model: &Map) {
-    let max = int(model, "max_completion_tokens");
+    let max = limit(model, ["max_completion_tokens", "outputTokenLimit"]);
     if max > 0 {
         entry.insert("max_tokens".into(), number(max));
     }

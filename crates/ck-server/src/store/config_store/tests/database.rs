@@ -12,7 +12,7 @@ fn database_path(name: &str) -> (PathBuf, PathBuf) {
 }
 
 fn live_path(store: &ConfigStore) -> PathBuf {
-    PathBuf::from(store.conn().unwrap().path().unwrap())
+    store.working_directory().unwrap().join("live.db")
 }
 
 #[test]
@@ -233,12 +233,6 @@ fn wal_conflict_preserves_sidecars_and_recovers_opaque_state_after_close() {
             [raw.as_slice()],
         )
         .unwrap();
-    writer
-        .execute(
-            "INSERT INTO credential_meta VALUES ('opaque-writer-meta','preserve')",
-            [],
-        )
-        .unwrap();
     writer.execute_batch("COMMIT; BEGIN;").unwrap();
     assert_eq!(head(&writer).unwrap(), 1); // Keep the real WAL reader transaction open.
     let wal = dir.join("cooker.db-wal");
@@ -271,16 +265,7 @@ fn wal_conflict_preserves_sidecars_and_recovers_opaque_state_after_close() {
     let restored = Arc::new(crate::testing::config_store(&copy).unwrap());
     let db = crate::store::credential_store::CredentialDb::initialize(restored.clone()).unwrap();
     assert_eq!(db.read(&db.auth_dir().join("private.json")).unwrap().unwrap(), raw);
-    let conn = restored.conn().unwrap();
-    assert_eq!(
-        conn.query_row(
-            "SELECT value FROM credential_meta WHERE name='opaque-writer-meta'",
-            [],
-            |row| row.get::<_, String>(0)
-        )
-        .unwrap(),
-        "preserve"
-    );
+    let conn = crate::testing::database_connection(&restored);
     assert_eq!(
         conn.query_row(
             "SELECT rev FROM credential_document WHERE name='local:private.json'",

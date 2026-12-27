@@ -1,28 +1,34 @@
 //! Client presentation over a borrowed set of registered models.
 
-use crate::metadata::{ListingEdit, fallback};
+use crate::metadata::{Fallback, ListingEdit, fallback};
 use ck_config::Config;
+use ck_provider::registry::ModelInfo;
 use ck_provider::registry::dynamic::Spec;
 use serde_json::{Map, Value, json};
 
-pub(crate) fn metadata_edits(cfg: &Config, models: &[&Spec]) -> Vec<Vec<ListingEdit>> {
-    let fallback = fallback(cfg);
-    if fallback.disabled() {
-        return (0..models.len()).map(|_| Vec::new()).collect();
-    }
-    let info: Vec<_> = models.iter().map(|model| model.listing_info()).collect();
-    let rows: Vec<_> = models
-        .iter()
-        .zip(&info)
-        .map(|(model, info)| (model.id.as_str(), info))
-        .collect();
+/// The registry fields a list entry shows. The rest of a row is internal.
+const LISTED: [&str; 6] = [
+    "context_length",
+    "inputTokenLimit",
+    "max_completion_tokens",
+    "outputTokenLimit",
+    "supportedInputModalities",
+    "supportedOutputModalities",
+];
+
+pub(crate) fn metadata_edits<'a>(
+    fallback: &Fallback,
+    info: impl Iterator<Item = &'a ModelInfo>,
+) -> Vec<Vec<ListingEdit>> {
+    let rows: Vec<_> = info.map(|row| (row.id.as_str(), row)).collect();
     fallback.listing_edits(&rows)
 }
 
 /// The context and output token limits to list for each model: the configured `metadata`
 /// decision where there is one, else the registry's. 0 where neither says.
 pub fn token_limits(cfg: &Config, models: &[&Spec]) -> Vec<(i64, i64)> {
-    metadata_edits(cfg, models)
+    let rows: Vec<_> = models.iter().map(|model| model.listing_info()).collect();
+    metadata_edits(&fallback(cfg), rows.iter())
         .iter()
         .zip(models)
         .map(|(edits, model)| {
@@ -42,14 +48,18 @@ pub fn token_limits(cfg: &Config, models: &[&Spec]) -> Vec<(i64, i64)> {
         .collect()
 }
 
-/// Go `OpenAIModels`, plus presentation-only additions for the configured metadata chain.
+/// The OpenAI list: each model's identity and registry facts, then what the configured
+/// metadata chain and overrides set or clear.
 pub fn openai_list<'a>(models: impl Iterator<Item = &'a Spec>, cfg: Option<&Config>) -> Value {
-    let models: Vec<_> = models.collect();
-    let edits = cfg.map(|cfg| metadata_edits(cfg, &models));
+    let models: Vec<_> = models.map(|model| (model, model.listing_info())).collect();
+    let edits = cfg
+        .map(fallback)
+        .filter(|fallback| !fallback.disabled())
+        .map(|fallback| metadata_edits(&fallback, models.iter().map(|(_, row)| row)));
     let data: Vec<Value> = models
         .into_iter()
         .enumerate()
-        .map(|(i, m)| {
+        .map(|(i, (m, row))| {
             let mut entry = Map::new();
             entry.insert("id".into(), m.id.clone().into());
             entry.insert("object".into(), "model".into());
@@ -57,20 +67,40 @@ pub fn openai_list<'a>(models: impl Iterator<Item = &'a Spec>, cfg: Option<&Conf
             if m.created > 0 {
                 entry.insert("created".into(), m.created.into());
             }
-            if let Some(edits) = &edits {
-                for edit in &edits[i] {
-                    if let Some(value) = &edit.value {
-                        let value = if edit.key == "thinking" {
-                            json!({ "levels": value })
-                        } else {
-                            value.clone()
-                        };
-                        entry.insert(edit.key.into(), value);
-                    }
+            for key in LISTED {
+                // Zero and empty say the model has none, which the list leaves out.
+                if let Some(value) = row.raw.get(key).filter(|value| {
+                    value.as_i64().is_some_and(|n| n > 0) || value.as_array().is_some_and(|list| !list.is_empty())
+                }) {
+                    entry.insert(key.into(), value.clone());
                 }
+            }
+            for edit in edits.iter().flat_map(|edits| &edits[i]) {
+                apply(&mut entry, edit);
             }
             Value::Object(entry)
         })
         .collect();
     json!({ "object": "list", "data": data })
+}
+
+/// Sets or clears one field, under every name the entry carries it by.
+fn apply(entry: &mut Map<String, Value>, edit: &ListingEdit) {
+    let Some(value) = &edit.value else {
+        for key in edit.known {
+            entry.shift_remove(*key);
+        }
+        return;
+    };
+    let value = if edit.key == "thinking" {
+        json!({ "levels": value })
+    } else {
+        value.clone()
+    };
+    for key in edit.known {
+        if let Some(present) = entry.get_mut(*key) {
+            *present = value.clone();
+        }
+    }
+    entry.insert(edit.key.into(), value);
 }

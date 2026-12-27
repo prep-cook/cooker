@@ -334,15 +334,14 @@ fn unified_entry(entry: &External<'_>, unified: Record<'_>, id: &str) -> Compile
 }
 
 /// `compileCatalog`. `rule_matches[i]` holds the 0-based indexes of the rules whose glob
-/// matches `public_ids[i]`, in rule order; `degraded` sites resolve no external entry.
-/// Chain syntax errors fail the whole compile; an ambiguous `@creator` fails only its model.
+/// matches `public_ids[i]`, in rule order. Chain syntax errors fail the whole compile; an
+/// ambiguous `@creator` fails only its model.
 pub fn compile(
     root_chain: &[String],
     rules: &[Rule],
     public_ids: &[&str],
     rule_matches: &[Vec<usize>],
     index: Index<'_>,
-    degraded: &[Site],
 ) -> Result<Compiled, ChainError> {
     if !rules.is_empty() && rule_matches.len() != public_ids.len() {
         return Err(chain_error(
@@ -381,7 +380,7 @@ pub fn compile(
             skipped_entries: Vec::new(),
             override_patches,
         };
-        let conflicts = compile_plan(&mut model, &parsed, hits, &canonical, index, degraded);
+        let conflicts = compile_plan(&mut model, &parsed, hits, &canonical, index);
         if !conflicts.is_empty() {
             out.errors.push(ModelError {
                 error: creator_conflict(public_id, conflicts),
@@ -421,7 +420,6 @@ fn compile_plan(
     hits: &[Hit<'_>],
     canonical: &Canonical,
     index: Index<'_>,
-    degraded: &[Site],
 ) -> Vec<String> {
     let mut conflicts: Vec<String> = Vec::new();
     for entry in parsed {
@@ -445,16 +443,6 @@ fn compile_plan(
             },
         };
         let (site, access) = (external.site, external.access);
-        if degraded.contains(&site) {
-            model.unresolved.push(format!(
-                "{}/{}/{}/{}",
-                site.as_str(),
-                external.provider,
-                access.as_str(),
-                external.model
-            ));
-            continue;
-        }
         if external.provider == "@creator" {
             if let Some(creators) = &canonical.conflicting_creators {
                 conflicts.extend(creators.iter().cloned());

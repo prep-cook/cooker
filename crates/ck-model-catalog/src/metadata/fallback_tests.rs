@@ -1,133 +1,151 @@
-use ck_provider::registry::{ModelInfo, pinned};
-use serde_json::{Map, Value, json};
+use ck_provider::registry::dynamic::Spec;
+use ck_provider::registry::{ThinkingSupport, pinned};
+use serde_json::{Value, json};
 
 use super::*;
+use crate::listing::openai_list;
 
-fn fallback_for(yaml: &str) -> Arc<Fallback> {
-    fallback(&Config::parse(yaml).unwrap())
+fn config(yaml: &str) -> Config {
+    Config::parse(yaml).unwrap()
 }
 
-fn model(kind: &str, raw: Value) -> ModelInfo {
-    let mut raw = raw.as_object().unwrap().clone();
-    raw.insert("type".into(), kind.into());
-    let info = ModelInfo::from_raw(raw).unwrap();
-    assert_eq!(info.kind, kind);
-    info
+/// A registered model with the given fields; `id` is the public one.
+fn model(kind: &str, id: &str, fields: Value) -> Spec {
+    let mut fields = fields;
+    fields["id"] = id.into();
+    fields["type"] = kind.into();
+    serde_json::from_value(fields).unwrap()
 }
 
-fn obj(v: Value) -> Map<String, Value> {
-    v.as_object().unwrap().clone()
+/// The rows of the OpenAI list, without the identity every one carries.
+fn rows(cfg: &Config, models: &[&Spec]) -> Vec<Value> {
+    let list = openai_list(models.iter().copied(), Some(cfg));
+    let mut rows = list["data"].as_array().unwrap().clone();
+    for row in &mut rows {
+        for key in ["id", "object", "owned_by", "created"] {
+            row.as_object_mut().unwrap().shift_remove(key);
+        }
+    }
+    rows
 }
 
-/// Every static registry model with its public id.
-fn registry() -> Vec<(String, ModelInfo)> {
-    let channels: Map<String, Value> =
+fn row(cfg: &Config, model: &Spec) -> Value {
+    rows(cfg, &[model]).remove(0)
+}
+
+/// Every static registry model.
+fn registry() -> Vec<Spec> {
+    let channels: serde_json::Map<String, Value> =
         serde_json::from_str(include_str!("../../../ck-provider/src/registry/models.json")).unwrap();
     channels
         .keys()
-        .flat_map(|name| pinned().channel(name).iter().map(|m| (m.id.clone(), m.clone())))
+        .flat_map(|name| pinned().channel(name))
+        .map(|info| {
+            let mut raw = info.raw.clone();
+            raw.insert("type".into(), info.kind.clone().into());
+            serde_json::from_value(Value::Object(raw)).unwrap()
+        })
         .collect()
 }
 
 #[test]
-fn an_empty_root_chain_lists_every_registry_row_byte_identically() {
-    let fb = fallback_for("metadata: {chain: []}\n");
+fn an_empty_root_chain_lists_the_registry_facts_alone() {
     let models = registry();
     assert!(models.len() >= 90);
-    let pairs: Vec<(&str, &ModelInfo)> = models.iter().map(|(id, m)| (id.as_str(), m)).collect();
-    let filled = fb.fill_many(&pairs);
-    assert_eq!(filled.len(), models.len());
-    for ((id, m), row) in models.iter().zip(&filled) {
-        assert_eq!(
-            Value::Object(row.clone()).to_string(),
-            Value::Object(m.raw.clone()).to_string(),
-            "{id}"
-        );
-    }
-}
-
-#[test]
-fn the_default_chain_only_adds_fields_the_registry_lacks() {
-    let fb = fallback_for("");
-    let models = registry();
-    let pairs: Vec<(&str, &ModelInfo)> = models.iter().map(|(id, m)| (id.as_str(), m)).collect();
-    let filled = fb.fill_many(&pairs);
-    // No model is added or dropped, and every registry key keeps its value and position.
-    assert_eq!(filled.len(), models.len());
-    let mut added = 0;
-    for ((id, m), row) in models.iter().zip(&filled) {
-        let original: Vec<(&String, &Value)> = m.raw.iter().collect();
-        let kept: Vec<(&String, &Value)> = row.iter().take(original.len()).collect();
-        assert_eq!(kept, original, "{id}");
-        for key in row.keys().skip(original.len()) {
-            assert!(
-                [
-                    "context_length",
-                    "inputTokenLimit",
-                    "max_completion_tokens",
-                    "outputTokenLimit",
-                    "supportedInputModalities",
-                    "supportedOutputModalities",
-                    "thinking"
-                ]
-                .contains(&key.as_str()),
-                "{id} {key}"
-            );
-            added += 1;
-        }
-    }
-    assert!(added > 0, "the bundled data fills at least one registry gap");
-    // A model the sources know, with nothing registered beyond its id.
-    let bare = model("claude", json!({"id": "claude-haiku-4-5-20251001"}));
-    let row = fb.fill("claude-haiku-4-5-20251001", &bare);
+    let listed = openai_list(models.iter(), Some(&config("metadata: {chain: []}\n")));
+    assert_eq!(listed, openai_list(models.iter(), None));
+    let known = model(
+        "openai",
+        "m",
+        json!({"context_length": 128_000, "supportedInputModalities": ["text"]}),
+    );
     assert_eq!(
-        Value::Object(row).to_string(),
-        r#"{"id":"claude-haiku-4-5-20251001","type":"claude","context_length":200000,"max_completion_tokens":64000,"supportedInputModalities":["text","image","pdf"],"supportedOutputModalities":["text"]}"#
+        row(&config("metadata: {chain: []}\n"), &known),
+        json!({"context_length": 128_000, "supportedInputModalities": ["text"]})
     );
 }
 
 #[test]
-fn present_values_stay_known_even_when_zero_false_or_empty() {
-    let fb = fallback_for("");
-    let raw = json!({"id": "claude-haiku-4-5-20251001", "context_length": 0, "max_completion_tokens": false, "supportedInputModalities": [], "supportedOutputModalities": null, "thinking": {}});
-    let info = model("claude", raw.clone());
-    let mut want = obj(raw);
-    want.insert("type".into(), "claude".into());
-    assert_eq!(fb.fill("claude-haiku-4-5-20251001", &info), want);
+fn the_default_chain_only_adds_fields_the_registry_lacks() {
+    let models = registry();
+    let models: Vec<&Spec> = models.iter().collect();
+    let filled = rows(&config(""), &models);
+    let registered = rows(&config("metadata: {chain: []}\n"), &models);
+    // No model is added or dropped, and every registry fact keeps its value.
+    assert_eq!(filled.len(), models.len());
+    let mut added = 0;
+    for ((model, row), registered) in models.iter().zip(&filled).zip(&registered) {
+        for (key, value) in row.as_object().unwrap() {
+            match registered.get(key) {
+                Some(known) => assert_eq!(value, known, "{} {key}", model.id),
+                None => added += 1,
+            }
+        }
+        for key in registered.as_object().unwrap().keys() {
+            assert!(row.get(key).is_some(), "{} {key}", model.id);
+        }
+    }
+    assert!(added > 0, "the bundled data fills at least one registry gap");
+    // A model the sources know, with nothing registered beyond its id.
+    let bare = model("claude", "claude-haiku-4-5-20251001", json!({}));
+    assert_eq!(
+        row(&config(""), &bare).to_string(),
+        r#"{"context_length":200000,"max_completion_tokens":64000,"supportedInputModalities":["text","image","pdf"],"supportedOutputModalities":["text"]}"#
+    );
+    // A registered context length is shown, not replaced.
+    let known = model(
+        "claude",
+        "claude-haiku-4-5-20251001",
+        json!({"context_length": 128_000}),
+    );
+    assert_eq!(row(&config(""), &known)["context_length"], json!(128_000));
+}
+
+#[test]
+fn declared_zero_and_empty_are_neither_shown_nor_filled() {
+    let mut declared = model("claude", "claude-haiku-4-5-20251001", json!({"thinking": {}}));
+    // Every numeric and modality field was declared, as 0 or [].
+    declared.listing_presence = 0b11_1111;
+    assert_eq!(row(&config(""), &declared), json!({}));
     // An unknown model gains nothing.
-    let unknown = model("claude", json!({"id": "unknown-model-xyz"}));
-    assert_eq!(fb.fill("unknown-model-xyz", &unknown), unknown.raw);
+    let unknown = model("claude", "unknown-model-xyz", json!({}));
+    assert_eq!(row(&config(""), &unknown), json!({}));
 }
 
 #[test]
 fn gemini_rows_take_gemini_names_and_prefer_the_input_limit() {
-    let fb = fallback_for("");
-    let info = model("gemini", json!({"id": "gemini-2.5-pro"}));
-    let row = fb.fill("gemini-2.5-pro", &info);
-    assert_eq!(row["inputTokenLimit"], json!(1048576));
-    assert_eq!(row["outputTokenLimit"], json!(65536));
-    assert!(!row.contains_key("context_length"));
+    let filled = row(&config(""), &model("gemini", "gemini-2.5-pro", json!({})));
+    assert_eq!(filled["inputTokenLimit"], json!(1048576));
+    assert_eq!(filled["outputTokenLimit"], json!(65536));
+    assert!(filled.get("context_length").is_none());
     // `context_length` on a Gemini row already makes the context known.
-    let info = model("gemini", json!({"id": "gemini-2.5-pro", "context_length": 5}));
-    let row = fb.fill("gemini-2.5-pro", &info);
-    assert!(!row.contains_key("inputTokenLimit"));
+    let known = model("gemini", "gemini-2.5-pro", json!({"context_length": 5}));
+    let shown = row(&config(""), &known);
+    assert!(shown.get("inputTokenLimit").is_none());
+    // An override reaches both names of one field.
+    let cfg = config("metadata: {models: [{match: '*', overrides: {context_window: 9}}]}\n");
+    let overridden = row(&cfg, &known);
+    assert_eq!(
+        (&overridden["context_length"], &overridden["inputTokenLimit"]),
+        (&json!(9), &json!(9))
+    );
 }
 
 /// Reasoning levels from a fixture-free path: a user chain naming a literal source record
-/// with effort levels fills `thinking.levels` only when the row has no `thinking` key.
+/// with effort levels lists `thinking.levels` only when the model has no thinking.
 #[test]
-fn thinking_levels_fill_only_a_row_without_thinking() {
+fn thinking_levels_fill_only_a_model_without_thinking() {
     let index = bundled::index();
     // Any bundled modelparams record with reasoning levels.
     let mut picked = None;
-    for row in index.modelparams.iter() {
-        let fields = index.record(row[2]).fields();
+    for record in index.modelparams.iter() {
+        let fields = index.record(record[2]).fields();
         if fields
             .get("supported_reasoning_levels")
             .and_then(Value::as_array)
             .is_some_and(|l| !l.is_empty())
         {
-            picked = Some((index.str(row[0]).to_owned(), index.str(row[1]).to_owned(), fields));
+            picked = Some((index.str(record[0]).to_owned(), index.str(record[1]).to_owned(), fields));
             break;
         }
     }
@@ -139,86 +157,87 @@ fn thinking_levels_fill_only_a_row_without_thinking() {
         .iter()
         .map(|l| l.get("effort").cloned().unwrap_or_else(|| l.clone()))
         .collect();
-    let yaml = format!("metadata: {{chain: [\"modelparams.dev/{provider}/{auth}/{model_id}\"]}}\n");
-    let fb = fallback_for(&yaml);
-    let row = fb.fill("m", &model("openai", json!({"id": "m"})));
-    assert_eq!(row["thinking"], json!({ "levels": levels }));
-    let with = model("openai", json!({"id": "m", "thinking": {"min": 1}}));
-    assert_eq!(fb.fill("m", &with)["thinking"], json!({"min": 1}));
+    let cfg = config(&format!(
+        "metadata: {{chain: [\"modelparams.dev/{provider}/{auth}/{model_id}\"]}}\n"
+    ));
+    let without = model("openai", "m", json!({}));
+    assert_eq!(row(&cfg, &without)["thinking"], json!({ "levels": levels }));
+    let mut with = without;
+    with.thinking = Some(ThinkingSupport {
+        min: 1,
+        ..ThinkingSupport::default()
+    });
+    assert!(row(&cfg, &with).get("thinking").is_none());
 }
 
 #[test]
 fn user_config_ranks_highest() {
     // A user chain is honoured as written: an external source ahead of @self replaces the
     // registry value.
-    let fb = fallback_for("metadata: {chain: [\"models.dev/anthropic/api_key\", \"@self\"]}\n");
-    let info = model(
+    let cfg = config("metadata: {chain: [\"models.dev/anthropic/api_key\", \"@self\"]}\n");
+    let registered = model(
         "claude",
-        json!({"id": "claude-haiku-4-5-20251001", "context_length": 7, "thinking": {"min": 1}}),
+        "claude-haiku-4-5-20251001",
+        json!({"context_length": 7, "thinking": {"min": 1}}),
     );
-    let row = fb.fill("claude-haiku-4-5-20251001", &info);
-    assert_eq!(row["context_length"], json!(200000));
-    assert_eq!(
-        row["thinking"],
-        json!({"min": 1}),
+    let shown = row(&cfg, &registered);
+    assert_eq!(shown["context_length"], json!(200000));
+    assert!(
+        shown.get("thinking").is_none(),
         "external data never replaces a thinking key"
     );
     // Overrides beat everything, in rule order; null clears; levels may be set to [].
-    let fb = fallback_for(
+    let cfg = config(
         "metadata:\n  models:\n    - match: \"team/**\"\n      overrides: {context_window: 9, output_modalities: [image], supported_reasoning_levels: []}\n    - match: \"team/claude-*\"\n      overrides: {context_window: 10, max_output_tokens: null}\n",
     );
-    let info = model(
-        "claude",
-        json!({"id": "x", "context_length": 7, "max_completion_tokens": 8, "thinking": {"min": 1, "levels": ["low"]}}),
-    );
-    let row = fb.fill("team/claude-haiku-4-5-20251001", &info);
-    assert_eq!(row["context_length"], json!(10));
-    assert!(!row.contains_key("max_completion_tokens"));
-    assert_eq!(row["supportedOutputModalities"], json!(["image"]));
-    assert_eq!(row["thinking"], json!({"min": 1, "levels": []}));
+    let fields = json!({"context_length": 7, "max_completion_tokens": 8, "thinking": {"min": 1, "levels": ["low"]}});
+    let shown = row(&cfg, &model("claude", "team/claude-haiku-4-5-20251001", fields));
+    assert_eq!(shown["context_length"], json!(10));
+    assert!(shown.get("max_completion_tokens").is_none());
+    assert_eq!(shown["supportedOutputModalities"], json!(["image"]));
+    assert_eq!(shown["thinking"], json!({ "levels": [] }));
     // The default chain still fills what the overrides leave alone.
-    assert_eq!(row["supportedInputModalities"], json!(["text", "image", "pdf"]));
+    assert_eq!(shown["supportedInputModalities"], json!(["text", "image", "pdf"]));
     // A rule that does not match changes nothing.
-    let other = fb.fill(
-        "solo/claude-x",
-        &model("claude", json!({"id": "claude-x", "context_length": 7})),
-    );
-    assert_eq!(other["context_length"], json!(7));
+    let other = model("claude", "solo/claude-x", json!({"context_length": 7}));
+    assert_eq!(row(&cfg, &other)["context_length"], json!(7));
 }
 
 #[test]
 fn plans_are_cached_per_config_snapshot() {
-    let cfg = Config::parse("").unwrap();
+    let cfg = config("");
     let a = fallback(&cfg);
     let b = fallback(&cfg);
     assert!(Arc::ptr_eq(&a, &b));
-    let info = model("claude", json!({"id": "claude-haiku-4-5-20251001"}));
-    let first = a.fill("claude-haiku-4-5-20251001", &info);
+    let spec = model("claude", "claude-haiku-4-5-20251001", json!({}));
+    let first = row(&cfg, &spec);
     assert_eq!(a.plans.lock().unwrap().len(), 1);
-    assert_eq!(b.fill("claude-haiku-4-5-20251001", &info), first);
+    assert_eq!(row(&cfg, &spec), first);
     assert_eq!(a.plans.lock().unwrap().len(), 1);
 }
 
 #[test]
 fn a_large_listing_compiles_each_id_once_in_order() {
-    let fb = fallback_for("metadata: {chain: [], models: [{match: '*', overrides: {context_window: 7}}]}\n");
-    let row = model("openai", json!({"id": "m"}));
+    let fb = fallback(&config(
+        "metadata: {chain: [], models: [{match: '*', overrides: {context_window: 7}}]}\n",
+    ));
+    let info = model("openai", "m", json!({})).listing_info();
     let ids: Vec<String> = (0..200_000).map(|i| format!("m{}", i % 100_000)).collect();
-    let rows: Vec<(&str, &ModelInfo)> = ids.iter().map(|id| (id.as_str(), &row)).collect();
-    let filled = fb.fill_many(&rows);
-    assert_eq!(filled.len(), 200_000);
-    assert!(filled.iter().all(|r| r["context_length"] == json!(7)));
+    let models: Vec<(&str, &ModelInfo)> = ids.iter().map(|id| (id.as_str(), &info)).collect();
+    let edits = fb.listing_edits(&models);
+    assert_eq!(edits.len(), 200_000);
+    assert!(edits.iter().all(|e| e[0].value == Some(json!(7))));
     assert_eq!(fb.plans.lock().unwrap().len(), 100_000);
 }
 
 #[test]
 fn ids_a_refresh_replaced_leave_the_plan_cache_at_its_limit() {
-    let fb = fallback_for("");
-    let row = model("openai", json!({"id": "m"}));
+    let fb = fallback(&config(""));
+    let info = model("openai", "m", json!({})).listing_info();
     let long = |tag: &str| tag.repeat(MAX_CACHED_ID_BYTES / 2);
     let (old, kept, new) = (long("o"), "kept".to_owned(), long("n"));
-    fb.fill_many(&[(&old, &row), (&kept, &row)]);
-    fb.fill_many(&[(&new, &row), (&kept, &row)]);
+    fb.listing_edits(&[(&old, &info), (&kept, &info)]);
+    fb.listing_edits(&[(&new, &info), (&kept, &info)]);
     let plans = fb.plans.lock().unwrap();
     assert_eq!(plans.len(), 2);
     assert!(plans.contains_key(&new) && plans.contains_key(&kept));

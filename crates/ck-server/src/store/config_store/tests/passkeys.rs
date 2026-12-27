@@ -142,7 +142,7 @@ fn a_failed_publication_leaves_the_old_state() {
         let held = store.passkeys();
         let published = std::fs::read(&path).unwrap();
         let destination = if checkpoint {
-            PathBuf::from(store.conn().unwrap().path().unwrap())
+            store.working_directory().unwrap().join("live.db")
         } else {
             store.path().unwrap().to_owned()
         };

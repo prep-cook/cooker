@@ -114,7 +114,7 @@ async fn a_client_disconnect_releases_its_request_id_and_pool_expiry_reclaims_th
     let clock = Arc::new(ck_stream::ManualClock::default());
     let streams = ck_stream::Store::with_clock(stream_config, clock.clone()).unwrap();
     let runtime = ck_server::Runtime::new(assembly.control.clone(), streams, credentials, backend).unwrap();
-    let before = runtime.streams().stats().used_frames;
+    let before = runtime.streams().used_frames();
     assert_eq!(assembly.control.request_ids().live(), 0);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -142,18 +142,14 @@ async fn a_client_disconnect_releases_its_request_id_and_pool_expiry_reclaims_th
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
-        runtime.streams().stats().used_frames > before,
+        runtime.streams().used_frames() > before,
         "the exchange remains retained"
     );
     clock.advance(ttl + Duration::from_secs(1));
     runtime.streams().tick().unwrap();
     // The request precedes its dependent in the cache; it is eligible next pass.
     runtime.streams().tick().unwrap();
-    assert_eq!(
-        runtime.streams().stats().used_frames,
-        before,
-        "TTL releases the exchange"
-    );
+    assert_eq!(runtime.streams().used_frames(), before, "TTL releases the exchange");
 
     assert_stream_gone(addr, id).await;
     server.abort();

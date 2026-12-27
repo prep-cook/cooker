@@ -14,7 +14,6 @@ fn artifact_rows(path: &Path) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
         "SELECT rev,at,actor,message,digest FROM revision ORDER BY rev",
         "SELECT rev,kind,id,before,after FROM change ORDER BY rev,kind,id",
         "SELECT name,bytes,rev FROM credential_document ORDER BY name",
-        "SELECT name,value FROM credential_meta ORDER BY name",
         "SELECT id,record FROM credential_cooldown ORDER BY id",
         "SELECT id,record FROM client_key_usage ORDER BY id",
         "SELECT day,record FROM usage_day ORDER BY day",
@@ -125,14 +124,9 @@ fn complete_state_exports_without_any_previous_database_or_credential_cache() {
     db.save(&external, b"{ \"type\": \"private\", \"external\": true }\n")
         .unwrap();
     save_cooldown_and_counts(&store, &db);
-    crate::testing::database_execute(
-        &store,
-        "INSERT INTO credential_meta(name,value) VALUES ('opaque-fixture-metadata','  exact metadata  ');",
-    )
-    .unwrap();
 
     // Observe the supported portable artifact, not a private Rust struct. Include
-    // raw bytes/document revisions, metadata and exact historical strings here.
+    // raw bytes, document revisions and exact historical strings here.
     let expected_rows = artifact_rows(&source);
     let checkpoint = PathBuf::from(crate::testing::database_connection(&store).path().unwrap());
     assert_standalone_private(&checkpoint);
@@ -251,7 +245,6 @@ fn ordinary_publication_encodes_only_the_admitted_candidate() {
             "INSERT INTO resource(kind,id,ord,spec,description,rev,created_rev)
          VALUES ('setting','unadmitted',7,'{\"opaque\":true}','bypass',1,1);
          INSERT INTO credential_document(name,bytes,rev) VALUES ('local:unadmitted.json',X'7B7D',19);
-         INSERT INTO credential_meta(name,value) VALUES ('unadmitted','bypass');
          INSERT INTO credential_cooldown(id,record) VALUES ('unadmitted','{}');",
         )
         .unwrap();

@@ -176,6 +176,8 @@ impl Plan {
         cleared.then_some(Decision::Clear)
     }
 
+    /// What the overrides, else the chain, decide per slot, and whether that replaces
+    /// what a listing already shows.
     fn edits(&self, info: &ModelInfo) -> impl Iterator<Item = (Slot, Decision, bool)> {
         let gemini = info.kind == "gemini";
         SLOTS.into_iter().map(move |slot| {
@@ -188,51 +190,13 @@ impl Plan {
             )
         })
     }
-
-    /// `raw` with the plan applied.
-    fn apply(&self, info: &ModelInfo) -> Map<String, Value> {
-        let mut raw = info.raw.clone();
-        let gemini = info.kind == "gemini";
-        for (slot, decision, _) in self.edits(info) {
-            match (decision, slot) {
-                (Decision::Keep, _) => {}
-                (Decision::Set(levels), Slot::Thinking) => match raw.get_mut("thinking") {
-                    Some(Value::Object(thinking)) => {
-                        thinking.insert("levels".to_owned(), levels);
-                    }
-                    _ => {
-                        let mut thinking = Map::new();
-                        thinking.insert("levels".to_owned(), levels);
-                        raw.insert("thinking".to_owned(), Value::Object(thinking));
-                    }
-                },
-                (Decision::Clear, Slot::Thinking) => {
-                    if let Some(Value::Object(thinking)) = raw.get_mut("thinking") {
-                        thinking.shift_remove("levels");
-                    }
-                }
-                (Decision::Set(value), _) => {
-                    for key in slot.known() {
-                        if let Some(slot_value) = raw.get_mut(*key) {
-                            *slot_value = value.clone();
-                        }
-                    }
-                    raw.insert(slot.key(gemini).to_owned(), value);
-                }
-                (Decision::Clear, _) => {
-                    for key in slot.known() {
-                        raw.shift_remove(*key);
-                    }
-                }
-            }
-        }
-        raw
-    }
 }
 
 /// A presentation edit keyed by the registry spelling, not an execution capability.
 pub struct ListingEdit {
     pub key: &'static str,
+    /// Every registry key that holds the same field.
+    pub known: &'static [&'static str],
     pub value: Option<Value>,
     /// A user override (or a literal chain replacing a known provider value).
     pub replace: bool,
@@ -272,22 +236,6 @@ impl Fallback {
         self.metadata.chain.is_empty() && self.metadata.rules.is_empty()
     }
 
-    /// The listing row of one registered model: `info.raw` with unknown fields filled and
-    /// the user overrides applied.
-    pub fn fill(&self, public_id: &str, info: &ModelInfo) -> Map<String, Value> {
-        self.plans(&[public_id]).remove(0).apply(info)
-    }
-
-    /// [`Fallback::fill`] for a whole listing, compiling the uncached models together.
-    pub fn fill_many(&self, models: &[(&str, &ModelInfo)]) -> Vec<Map<String, Value>> {
-        let ids: Vec<&str> = models.iter().map(|(id, _)| *id).collect();
-        self.plans(&ids)
-            .iter()
-            .zip(models)
-            .map(|(plan, (_, info))| plan.apply(info))
-            .collect()
-    }
-
     /// Changes from the provider's listing row. Preserve existing client-template fields
     /// for fallback additions; config may deliberately replace or clear a known value.
     pub fn listing_edits(&self, models: &[(&str, &ModelInfo)]) -> Vec<Vec<ListingEdit>> {
@@ -305,6 +253,7 @@ impl Fallback {
                         };
                         Some(ListingEdit {
                             key: slot.key(info.kind == "gemini"),
+                            known: slot.known(),
                             value,
                             replace,
                         })
@@ -329,14 +278,7 @@ impl Fallback {
                 plans.retain(|id, _| wanted.contains(id.as_str()));
             }
             let matches: Vec<Vec<usize>> = missing.iter().map(|id| self.metadata.matching(id)).collect();
-            match compile(
-                &self.metadata.chain,
-                &self.rules,
-                &missing,
-                &matches,
-                bundled::index(),
-                &[],
-            ) {
+            match compile(&self.metadata.chain, &self.rules, &missing, &matches, bundled::index()) {
                 Ok(compiled) => {
                     for model in compiled.models {
                         plans.insert(model.public_id.clone(), Arc::new(Plan::from_model(model)));

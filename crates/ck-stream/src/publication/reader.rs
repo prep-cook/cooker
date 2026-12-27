@@ -1,4 +1,5 @@
 use std::{
+    ops::Range,
     sync::{Arc, atomic::Ordering},
     task::Poll,
 };
@@ -15,8 +16,6 @@ pub enum Read {
 pub struct Reader {
     stream: Arc<Stream>,
     next: u64,
-    available: u64,
-    committed: u64,
     terminal_seen: bool,
     /// A client egress reader: waiting in `next` at the published end is demand
     /// (`Writer::demand`). Runtime readers, such as usage readers, wait without it.
@@ -45,8 +44,6 @@ impl Reader {
         Ok(Self {
             stream,
             next: after,
-            available: 0,
-            committed: 0,
             terminal_seen: false,
             egress,
         })
@@ -63,19 +60,12 @@ impl Reader {
             if stream.invalidated.load(Ordering::Acquire) || self.next < state.base_sequence {
                 return (Step::Terminal(Terminal::Gone), false);
             }
-            // Cache only a prefix acquired from the mapped publication header under this lock.
-            if self.next >= self.available
-                && let Some(slot) = state.slot
-            {
-                self.committed = stream.pool.header(slot).committed.load(Ordering::Acquire);
-                self.available = state.next_sequence;
-            }
+            // The index holds published records only.
             let index = state.records.partition_point(|run| run.next_sequence <= self.next);
             if let Some(record) = state
                 .records
                 .get(index)
                 .and_then(|run| run.record(stream.id, self.next))
-                && record.end.byte(stream.id).is_ok_and(|end| end <= self.committed)
             {
                 return match stream.pin(state, record) {
                     Ok(pinned) => (Step::Record(record, pinned), true),
@@ -94,7 +84,6 @@ impl Reader {
                     stream: stream.clone(),
                     record,
                     pinned,
-                    acknowledged: false,
                 })))
             }
             Step::Terminal(terminal) => {
@@ -111,12 +100,8 @@ impl Reader {
     }
 
     pub async fn next(&mut self) -> Option<Read> {
-        if self.terminal_seen {
-            return None;
-        }
-        if self.next < self.available
-            && let Poll::Ready(value) = self.try_next()
-        {
+        // A record already published costs no wakeup registration.
+        if let Poll::Ready(value) = self.try_next() {
             return value;
         }
         loop {
@@ -192,12 +177,27 @@ pub struct Lease {
     stream: Arc<Stream>,
     record: Record,
     pinned: Pinned,
-    acknowledged: bool,
 }
 
 impl Lease {
     pub fn record(&self) -> Record {
         self.record
+    }
+
+    /// The length of an end-exclusive byte span of this record, which may be empty anywhere
+    /// through the record's end. `InvalidPosition` for a foreign or non-canonical position, a
+    /// reversed range or one outside the record; `Gone` after invalidation.
+    pub fn span_len(&self, range: Range<Position>) -> Result<u64, Error> {
+        let id = self.stream.id;
+        let start = range.start.byte(id)?;
+        let end = range.end.byte(id)?;
+        if start > end || start < self.record.start.byte(id)? || end > self.record.end.byte(id)? {
+            return Err(Error::InvalidPosition);
+        }
+        if self.stream.invalidated.load(Ordering::Acquire) {
+            return Err(Error::Gone);
+        }
+        Ok(end - start)
     }
 
     /// Borrow one frame span at a checked position. The borrow cannot outlive this lease.
@@ -235,17 +235,10 @@ impl Lease {
         }
         Ok(())
     }
-
-    pub fn acknowledge(mut self) {
-        self.acknowledged = true;
-    }
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if self.acknowledged {
-            self.stream.touch(self.stream.retention.now());
-        }
         // Releasing a reference only raises the stream's reclaimable count, so eviction's
         // counted gain stays valid without the state lock or the retention fence.
         for frame in self.pinned.iter() {

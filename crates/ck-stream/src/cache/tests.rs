@@ -33,8 +33,32 @@ fn empty_store_stops_running_maintenance_after_startup() {
     );
 }
 
+/// The level and fields of every event logged while this is the subscriber.
+#[derive(Clone, Default)]
+struct Events(Arc<parking_lot::Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for Events {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut line = event.metadata().level().to_string();
+        event.record(&mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+            line.push_str(&format!(" {field}={value:?}"));
+        });
+        self.0.lock().push(line);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
 #[test]
-fn a_panicking_tick_is_counted_and_the_next_tick_expires_and_decays() {
+fn a_panicking_tick_is_logged_and_the_next_tick_expires_and_decays() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = Config::new(dir.path().join("pool"));
     // More frames than decay keeps warm, so the tick has some to punch.
@@ -52,21 +76,18 @@ fn a_panicking_tick_is_counted_and_the_next_tick_expires_and_decays() {
     store.schedule.stop();
     store.worker.take().unwrap().join().unwrap();
     *store.inner.tick_hook.lock() = Some(Box::new(|| panic!("injected maintenance panic")));
-    store.inner.maintain(true, true);
-    assert_eq!(
-        store.maintenance_failures(),
-        MaintenanceFailures { errors: 0, panics: 1 }
-    );
+    let events = Events::default();
+    tracing::subscriber::with_default(events.clone(), || store.inner.maintain(true, true));
+    let logged = events.0.lock().clone();
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(logged[0].starts_with("ERROR ") && logged[0].contains("phase=\"expiry\""));
+    assert!(!logged[0].contains("injected"), "the payload stays out of the log");
     clock.advance(Duration::from_secs(3601));
     for _ in 0..3 {
         store.inner.maintain(true, true);
     }
     assert!(matches!(store.reader(expiring.id(), 0), Err(Error::Gone)));
     assert!(store.inner.pool.cold_frames() > 0, "decay ran after the panic");
-    assert_eq!(
-        store.maintenance_failures(),
-        MaintenanceFailures { errors: 0, panics: 1 }
-    );
     let error = store.shutdown().unwrap_err();
     assert_eq!(error.to_string(), "stream maintenance tick panicked");
 }
@@ -152,7 +173,7 @@ fn a_late_detached_lease_rearms_physical_decay_from_park() {
     let bytes = pinned.chunk(first.start).unwrap();
     drop(reader);
     writer.finish(Terminal::Gone);
-    assert_eq!(store.stats().cached_streams, 0);
+    assert!(store.inner.cache.lock().streams.is_empty());
     wait_until_parked(&store);
 
     let pool = &store.inner.pool;
@@ -191,9 +212,9 @@ fn an_interrupted_first_decay_observation_still_reclaims_a_late_detached_lease()
     let bytes = pinned.chunk(middle.start).unwrap();
     drop(reader);
     writer.finish(Terminal::Gone);
-    assert_eq!(store.stats().cached_streams, 0);
+    assert!(store.inner.cache.lock().streams.is_empty());
     wait_until_parked(&store);
-    assert_eq!(store.maintenance_failures(), MaintenanceFailures::default());
+    assert!(store.take_reclaim_error().is_none());
 
     let pool = &store.inner.pool;
     let before = pool.backing_blocks();
@@ -209,10 +230,10 @@ fn an_interrupted_first_decay_observation_still_reclaims_a_late_detached_lease()
         .recv_timeout(Duration::from_secs(6))
         .expect("decay did not return to park after panic");
 
-    let failures = store.maintenance_failures();
+    let failure = store.take_reclaim_error();
     let after = pool.backing_blocks();
-    eprintln!("parked after recovery: {failures:?}; tmpfs backing blocks: {before} -> {after}");
-    assert_eq!(failures, MaintenanceFailures { errors: 0, panics: 1 });
+    eprintln!("parked after recovery: {failure:?}; tmpfs backing blocks: {before} -> {after}");
+    assert_eq!(failure.unwrap().to_string(), "stream maintenance tick panicked");
     assert_eq!(bytes, &[0x5a; FRAME_BYTES]);
     assert!((0..4).all(|frame| pool.is_ready(frame, FRAME_BYTES)));
     assert!(
@@ -348,23 +369,18 @@ fn victims_cannot_move_frames_between_count_and_invalidation() {
 }
 
 #[test]
-fn maintenance_keeps_the_first_error_and_counts_later_ones() {
+fn maintenance_keeps_the_first_error_until_it_is_taken() {
     let (_dir, store) = store();
-    store.inner.record_failure(io::Error::other("first"), false);
-    store.inner.record_failure(io::Error::other("second"), false);
-    store.inner.record_failure(io::Error::other("third"), true);
-    assert_eq!(
-        store.maintenance_failures(),
-        MaintenanceFailures { errors: 2, panics: 1 }
-    );
+    store.inner.record_failure(io::Error::other("first"));
+    store.inner.record_failure(io::Error::other("second"));
     assert_eq!(store.take_reclaim_error().unwrap().to_string(), "first");
     assert!(store.take_reclaim_error().is_none());
-    store.inner.record_failure(io::Error::other("fourth"), false);
-    assert_eq!(store.take_reclaim_error().unwrap().to_string(), "fourth");
+    store.inner.record_failure(io::Error::other("third"));
+    assert_eq!(store.take_reclaim_error().unwrap().to_string(), "third");
 }
 
 #[test]
-fn refused_admission_counts_as_an_allocation_failure() {
+fn admission_is_refused_while_every_slot_is_claimed() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = Config::new(dir.path().join("pool"));
     config.pool_bytes = Some(4 * FRAME_BYTES);
@@ -375,133 +391,8 @@ fn refused_admission_counts_as_an_allocation_failure() {
     // A racing admission holds the only slot and has not entered the cache yet.
     let slot = store.inner.pool.claim_slot().unwrap();
     assert!(matches!(store.create(), Err(Error::StorageExhausted)));
-    let stats = store.stats();
-    assert_eq!(
-        (stats.allocation_failures, stats.last_storage_exhausted_frames),
-        (1, None)
-    );
-    store.inner.pool.release_slot(slot);
-}
-
-#[test]
-fn retired_streams_are_pruned_once_their_handles_drop() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut config = Config::new(dir.path().join("pool"));
-    config.pool_bytes = Some(4 * FRAME_BYTES);
-    config.max_event_bytes = FRAME_BYTES;
-    config.header_slots = 1;
-    config.workers = 1;
-    let store = Store::open(config).unwrap();
-    let mut previous = store.create().unwrap();
-    for _ in 0..64 {
-        // Admission evicts the previous stream while its writer still holds it.
-        let next = store.create().unwrap();
-        drop(std::mem::replace(&mut previous, next));
-    }
-    // Checked before `stats`, which prunes too.
-    assert!(store.inner.cache.lock().orphans.len() <= 4);
-    assert_eq!(store.stats().evictions, 64);
-}
-
-#[test]
-fn orphan_pruning_stays_amortized_when_one_orphan_dies_per_retirement() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut config = Config::new(dir.path().join("pool"));
-    config.pool_bytes = Some(4 * FRAME_BYTES);
-    config.max_event_bytes = FRAME_BYTES;
-    config.header_slots = 1;
-    config.workers = 1;
-    let store = Store::open(config).unwrap();
-    let orphans = || store.inner.cache.lock().orphans.len();
-    let (mut retirements, mut scanned) = (0, 0);
-    let mut admit = || {
-        let before = orphans();
-        let writer = store.create().unwrap();
-        // Each admission retires one stream; a list no longer than before means it pruned.
-        if orphans() <= before {
-            scanned += before;
-        }
-        retirements += 1;
-        writer
-    };
-    // 4,095 retired streams stay referenced, filling a 4,096-entry list but one; from then
-    // on each retired stream dies before the next retirement.
-    let live: Vec<Writer> = (0..4095).map(|_| admit()).collect();
-    let mut previous = admit();
-    for _ in 0..1000 {
-        let next = admit();
-        drop(std::mem::replace(&mut previous, next));
-    }
-    drop(admit);
-    assert!(
-        scanned <= 4 * retirements,
-        "{scanned} orphan checks for {retirements} retirements"
-    );
-    drop(live);
-}
-
-#[test]
-fn stats_waits_for_a_stream_without_holding_the_cache_lock() {
-    let (_dir, store) = store();
-    let writer = store.create().unwrap();
-    let mut ending = store.create().unwrap();
-    ending.append(b"leased").unwrap();
-    let Poll::Ready(Some(Read::Record(lease))) = store.reader(ending.id(), 0).unwrap().try_next() else {
-        panic!("expected a record");
-    };
-    let stream = store.inner.cache.lock().get(writer.id()).unwrap();
-    let state = stream.state.lock();
-    std::thread::scope(|scope| {
-        let scrape = scope.spawn(|| store.stats());
-        std::thread::sleep(Duration::from_millis(100));
-        // Admission and attachment proceed while the scrape waits for one stream's state.
-        let free = store.inner.cache.try_lock_for(Duration::from_secs(1)).is_some();
-        // A stream retired meanwhile joins the retired list the scrape puts back. Ending it
-        // takes the cache lock, so it runs only if the scrape left that lock free.
-        if free {
-            ending.finish(Terminal::Gone);
-        }
-        drop(state);
-        assert_eq!(scrape.join().unwrap().cached_streams, 2);
-        assert!(free, "stats held the cache lock while waiting for stream state");
-    });
-    assert_eq!(store.stats().leased_frames, 1);
-    drop(lease);
-}
-
-#[test]
-fn overlapping_scrapes_all_see_leases_on_forgotten_streams() {
-    const STREAMS: u64 = 32;
-    let dir = tempfile::tempdir().unwrap();
-    let mut config = Config::new(dir.path().join("pool"));
-    config.pool_bytes = Some(2 * STREAMS as usize * FRAME_BYTES);
-    config.max_event_bytes = FRAME_BYTES;
-    config.header_slots = STREAMS as u32;
-    config.workers = 1;
-    let store = Store::open(config).unwrap();
-    // One single-frame lease per stream, held after its writer ends it `Gone`.
-    let leases: Vec<_> = (0..STREAMS)
-        .map(|_| {
-            let mut writer = store.create().unwrap();
-            writer.append(b"leased").unwrap();
-            let Poll::Ready(Some(Read::Record(lease))) = store.reader(writer.id(), 0).unwrap().try_next() else {
-                panic!("expected a record");
-            };
-            writer.finish(Terminal::Gone);
-            lease
-        })
-        .collect();
-    assert_eq!(store.stats().cached_streams, 0);
-    // No lease changes hands while the scrapes run, so every snapshot must count them all.
-    let wrong: usize = std::thread::scope(|scope| {
-        let scrapes: Vec<_> = (0..8)
-            .map(|_| scope.spawn(|| (0..500).filter(|_| store.stats().leased_frames != STREAMS).count()))
-            .collect();
-        scrapes.into_iter().map(|scrape| scrape.join().unwrap()).sum()
-    });
-    assert_eq!(wrong, 0, "{wrong} of 4000 overlapping snapshots missed retired leases");
-    drop(leases);
-    assert_eq!(store.stats().leased_frames, 0);
+    drop(slot);
+    assert!(store.create().is_ok());
 }
 
 /// The final record goes into the frame its room pins, so another exchange allocating while
