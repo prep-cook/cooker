@@ -255,6 +255,7 @@ pub fn app(rt: &Arc<ck_server::Runtime>, management: Arc<ck_server::management::
     let app = ck_server::app(rt.clone(), api::router(management.clone()));
     let app = ck_server::net::safe_mode::router(rt, app);
     let app = app.layer(axum::middleware::from_fn(api::cors));
+    let app = api::keyless_guard(rt, app);
     let app = ck_server::observability::error_log::router(&management, app);
     let app = ck_server::http::body_limit::layer(rt, app);
     ck_server::observability::api::router(rt, app)

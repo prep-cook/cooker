@@ -6,17 +6,29 @@
 //! have one as its own name. Any other name may be a page's own domain pointed at this server
 //! (DNS rebinding), which the browser then treats as the same origin, so it needs an entry in
 //! `management.allowed-hosts`. The same list names the web sites whose pages may send the key.
-use std::net::Ipv4Addr;
+//!
+//! The client API has no such list of sites: its client key is what keeps other pages out. While
+//! none is configured, [`keyless_guard`] refuses what a web page could have caused.
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, Uri, header};
-use ck_config::Config;
+use axum::middleware::Next;
+use axum::response::Response;
+use ck_config::{Config, TrustedProxies};
 
 use super::session::{differs, forwarded, host, origin_host};
+use crate::Runtime;
 
 pub(super) const HOST: &str = "management does not answer to this host name: open it by IP address or localhost, or add \
 the name to management.allowed-hosts (behind a trusted proxy, the names in both Host and X-Forwarded-Host)";
 pub(super) const SITE: &str = "request from another web site refused: to let that site use management, add its host to \
 management.allowed-hosts";
+const KEYLESS_HOST: &str = "this server has no client key, so it does not answer to this host name: use an IP address or \
+localhost, add the name to management.allowed-hosts, or configure a client key (access.api-keys)";
+const KEYLESS_SITE: &str = "request from another web site refused: this server has no client key; configure one \
+(access.api-keys) and send it";
 
 /// `name` of `name` or `name:port`; an IPv6 address keeps its brackets.
 fn name(authority: &str) -> &str {
@@ -74,4 +86,48 @@ pub(super) fn unlisted_site(cfg: &Config, headers: &HeaderMap, uri: &Uri, truste
     };
     let known = origin.and_then(origin_host);
     (foreign && !known.is_some_and(|authority| listed(cfg, authority, omitted))).then_some(SITE)
+}
+
+/// Refuses with 403, while no client key is configured, a client API request from another web
+/// site or to a host name that is not listed. It goes outside [`super::cors`], so that a
+/// preflight is refused too and the refusal carries no CORS header.
+pub fn keyless_guard(rt: &Arc<Runtime>, app: axum::Router) -> axum::Router {
+    // Startup-only, as management's trusted proxies are.
+    let proxies = Arc::new(TrustedProxies::new(&rt.config().trusted_proxies));
+    app.layer(axum::middleware::from_fn_with_state((rt.clone(), proxies), keyless))
+}
+
+async fn keyless(
+    State((rt, proxies)): State<(Arc<Runtime>, Arc<TrustedProxies>)>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
+    let trusted = peer.is_some_and(|peer| proxies.contains(peer.0.ip().to_canonical()));
+    // Read for each request: adding or removing a key applies at once.
+    let refused = crate::observability::api::is_ai_path(request.uri().path())
+        .then(|| keyless_refusal(&rt.config(), request.headers(), request.uri(), trusted))
+        .flatten();
+    match refused {
+        Some(message) => crate::http::errors::local(&request, 403, message),
+        None => next.run(request).await,
+    }
+}
+
+/// Why a request is refused while no client key is configured. `Sec-Fetch-Site` decides where a
+/// browser sends it; a browser that does not send it still sends `Origin` from another site.
+/// Command line tools and SDKs send neither.
+fn keyless_refusal(cfg: &Config, headers: &HeaderMap, uri: &Uri, trusted_proxy: bool) -> Option<&'static str> {
+    if !cfg.open_access() {
+        return None;
+    }
+    let foreign = match headers.get("Sec-Fetch-Site") {
+        Some(site) => !matches!(site.as_bytes(), b"same-origin" | b"none"),
+        None => differs(headers, uri, trusted_proxy),
+    };
+    if foreign {
+        Some(KEYLESS_SITE)
+    } else {
+        unlisted_host(cfg, headers, uri, trusted_proxy).and(Some(KEYLESS_HOST))
+    }
 }

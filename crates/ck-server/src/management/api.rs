@@ -46,6 +46,7 @@ mod siwc;
 mod streams_stats;
 pub(crate) mod v0;
 pub use access::cors;
+pub use origin::keyless_guard;
 #[cfg(test)]
 pub(crate) use reconcile::BEFORE_RECONCILE;
 pub use v0::{API_VERSION, API_VERSION_HEADER};

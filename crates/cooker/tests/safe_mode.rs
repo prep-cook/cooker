@@ -159,6 +159,33 @@ async fn safe_mode_keeps_health_and_management_access_and_cors() {
     server.stop().await;
 }
 
+/// The binary's own layering: once the last client key is gone, another web site's preflight is
+/// refused before CORS answers it.
+#[tokio::test]
+async fn removing_the_last_client_key_refuses_other_web_sites() {
+    let server = Server::start("replacement-key").await;
+    let preflight = || {
+        let request = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/v1/chat/completions")
+            .header(header::HOST, "127.0.0.1:8317")
+            .header(header::ORIGIN, "http://other.invalid");
+        server.app.clone().oneshot(request.body(Body::empty()).unwrap())
+    };
+    let response = preflight().await.unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    server
+        .management
+        .config_store()
+        .import_yaml("access: {api-keys: []}\n", "test", "remove the client keys")
+        .unwrap();
+    assert!(server.runtime.config().open_access());
+    let response = preflight().await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(!response.headers().contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn safe_mode_follows_the_keys_of_a_running_server() {
     for startup in [TEMPLATE_KEY, "replacement-key"] {
