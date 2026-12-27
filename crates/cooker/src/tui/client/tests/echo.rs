@@ -78,3 +78,18 @@ fn a_key_spelled_in_two_ways_is_withheld() {
     let text = r#"{"error":"fake-key"}"#;
     assert_eq!(client.without_key(text, text), r#"{"error":"***"}"#);
 }
+
+/// An online login starts with this check, and its error goes to the terminal.
+#[tokio::test]
+async fn an_online_login_prints_no_control_characters_of_the_server() {
+    let app = axum::Router::new().fallback(|| async {
+        let body = serde_json::json!({"errors": [{"detail": "bad\u{1b}]52;c;x\u{7}\r\u{9b}2J"}]});
+        (axum::http::StatusCode::UNAUTHORIZED, axum::Json(body))
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = Client::new(&format!("http://{}", listener.local_addr().unwrap()), KEY);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let error = client.credential_admission().await.unwrap_err();
+    assert_eq!(error, "HTTP 401: bad ]52;c;x   2J");
+    server.abort();
+}

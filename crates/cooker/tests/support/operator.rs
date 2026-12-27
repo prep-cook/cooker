@@ -39,7 +39,7 @@ pub async fn runtime_with_db(
 pub fn working_directory(store: &ConfigStore) -> PathBuf {
     let path = store.path().unwrap().canonicalize().unwrap();
     let hash = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
-    std::env::temp_dir().join("cooker").join(hash)
+    path.parent().unwrap().join(".cooker-work").join(hash)
 }
 
 pub struct BlockedCheckpoint {

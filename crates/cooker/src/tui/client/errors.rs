@@ -14,7 +14,9 @@ impl Client {
             None => String::from_utf8_lossy(ck_provider::gostr::trim_space(data)),
         };
         let shown = ck_provider::redact::urls_in(&text);
-        format!("HTTP {code}: {}", self.without_key(&text, &shown))
+        // A terminal would obey escape sequences in the server's text.
+        let shown = self.without_key(&text, &shown).replace(char::is_control, " ");
+        format!("HTTP {code}: {shown}")
     }
 
     /// `shown`, what may be printed of the server's `text`, without the management key.

@@ -12,7 +12,7 @@ fn opening_fresh_databases_serializes_schema_creation() {
             let start = start.clone();
             std::thread::spawn(move || {
                 start.wait();
-                crate::testing::config_store(&path)
+                ConfigStore::open(&path)
             })
         })
         .collect();
@@ -31,7 +31,7 @@ fn opening_fresh_databases_serializes_schema_creation() {
             .is_ok()
     );
     let live = PathBuf::from(conn.path().unwrap());
-    assert!(live.starts_with(std::env::temp_dir()));
+    assert!(live.starts_with(path.parent().unwrap().canonicalize().unwrap().join(".cooker-work")));
     assert_ne!(live, path);
     assert_eq!(live.file_name().unwrap(), "live.db");
     assert_eq!(
@@ -51,6 +51,22 @@ fn opening_fresh_databases_serializes_schema_creation() {
     assert!(!working_dir.parent().unwrap().join("coordination.db").exists());
     assert!(!dir.join("cooker.db-wal").exists());
     assert!(!dir.join("cooker.db-shm").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_database_below_a_link_works_beside_the_resolved_path() {
+    let (dir, _) = database_path("linked");
+    let real = dir.join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, dir.join("link")).unwrap();
+    let store = ConfigStore::open(&dir.join("link/cooker.db")).unwrap();
+    // The store's own record: SQLite resolves links in the paths it reports.
+    let working = store.working_directory().unwrap();
+    let beside = real.canonicalize().unwrap().join(".cooker-work");
+    assert!(working.starts_with(beside), "{}", working.display());
+    drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

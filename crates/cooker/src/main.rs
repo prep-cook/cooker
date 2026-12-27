@@ -134,7 +134,8 @@ struct Args {
     /// In TUI mode, start an embedded local server
     #[arg(long)]
     standalone: bool,
-    /// Base URL of remote management API for TUI/config clients (e.g. https://proxy.example.com)
+    /// Base URL of remote management API for TUI/config clients (e.g. https://proxy.example.com).
+    /// Without a scheme: http for localhost and loopback addresses, https for any other host
     #[arg(long, global = true)]
     management_base_url: Option<String>,
     /// Use embedded model catalogs for empty model catalog sources, skipping their remote updates

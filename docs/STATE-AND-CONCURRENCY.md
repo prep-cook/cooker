@@ -15,7 +15,7 @@ For someone who changes the server: who owns each piece of state, where it lives
 - One process owns a database. It holds a file lock in `.cooker-owners/` beside the database (`config_db/disk.rs`).
 - Readers clone an `Arc<State>` from an `RwLock`. A `State` never changes.
 - Writers take one mutex, the **owner gate** (`ConfigStore::writer`). Configuration commits, credential writes, cooldowns, key counts and passkeys all pass through it.
-- A save writes a new image to the private checkpoint `<TMPDIR>/cooker/<hash>/live.db`, then to `--db`. Each file is built beside its target, synced and renamed over it (`config_store/published.rs`).
+- A save writes a new image to the private checkpoint `<db-parent>/.cooker-work/<hash>/live.db`, then to `--db`. Each file is built beside its target, synced and renamed over it (`config_store/published.rs`).
 - Then the new `State` replaces the old one in memory and subscribers are told (`config_store/state.rs`, `notifications.rs`). A subscriber cannot submit a command from its callback.
 - A save that replaced the checkpoint and then failed is kept as pending. The next writer finishes it first; until it succeeds, ordinary writes fail.
 

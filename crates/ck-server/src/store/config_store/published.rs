@@ -1,9 +1,10 @@
 // `open_workspace`, `Disk` and its effect functions are ck-utils'. The store takes the
 // workspace's working copy before `ConfigStore::init`, and `Disk::new` takes the workspace
 // after the bootstrap publication.
-//! Immutable snapshots at `--db`, with a private recoverable checkpoint in OS tmp.
+//! Immutable snapshots at `--db`, with a private recoverable checkpoint beside it.
 use super::*;
-use ck_utils::config_db::{Disk, install, open_workspace, publish_bootstrap};
+use anyhow::Context as _;
+use ck_utils::config_db::{Disk, canonical_path, install, open_workspace, publish_bootstrap};
 use std::fs::OpenOptions;
 
 impl ConfigStore {
@@ -55,7 +56,12 @@ impl ConfigStore {
 }
 
 pub(super) fn open(path: &Path, create: bool) -> anyhow::Result<ConfigStore> {
-    open_in(path, create, std::env::temp_dir().join("cooker"))
+    // Beside the database: another local user can take any fixed name in a shared directory
+    // first, and that would stop the start. Named from the same path as the ownership lock,
+    // which also resolves the links above a database that does not exist yet.
+    let database = canonical_path(path, create)?;
+    let directory = database.parent().context("config database needs a parent")?;
+    open_in(path, create, directory.join(".cooker-work"))
 }
 
 pub(super) fn open_in(path: &Path, create: bool, root: PathBuf) -> anyhow::Result<ConfigStore> {
