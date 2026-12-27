@@ -58,7 +58,6 @@ async fn a_producer_panic_is_producer_lost() {
     assert!(joined.unwrap_err().is_panic());
     let (_, terminal) = fixture.records(id).await;
     assert_eq!(terminal, Terminal::ProducerLost);
-    assert_eq!(terminal.error_code(), Some("stream.producer_lost"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

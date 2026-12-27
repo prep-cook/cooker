@@ -176,7 +176,7 @@ fn disconnect_preserves_complete_prefix_and_terminal_for_resume() {
     let mut writer = store.create().unwrap();
     writer.append(b"first").unwrap();
     let mut reader = store.reader(writer.id(), 0).unwrap();
-    lease(&mut reader).acknowledge();
+    drop(lease(&mut reader));
     drop(reader);
     writer.append(b"second").unwrap();
     writer.finish(Terminal::UpstreamError);
@@ -197,7 +197,7 @@ fn attached_readers_refresh_ttl_but_writes_do_not_and_disconnected_streams_expir
     clock.advance(Duration::from_secs(3599));
     store.tick().unwrap();
     let mut reader = store.reader(read_writer.id(), 0).unwrap();
-    lease(&mut reader).acknowledge();
+    drop(lease(&mut reader));
     unread.append(b"write is not read").unwrap();
     clock.advance(Duration::from_secs(2));
     store.tick().unwrap();
@@ -235,7 +235,7 @@ fn pressure_evicts_oldest_read_not_oldest_created_and_never_reuses_a_lease() {
     let borrowed = pinned.chunk(pinned.record().start).unwrap();
     clock.advance(Duration::from_secs(1));
     let mut first_reader = store.reader(first.id(), 0).unwrap();
-    lease(&mut first_reader).acknowledge();
+    drop(lease(&mut first_reader));
     let mut allocating = store.create().unwrap();
     allocating.append(&vec![3; 3 * FRAME_BYTES]).unwrap();
     // second was read least recently, but its lease means eviction would return nothing.

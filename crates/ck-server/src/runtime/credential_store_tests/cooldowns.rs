@@ -260,7 +260,7 @@ async fn record_outcomes_while_storage_is_held(
     let held = {
         let database = database.clone();
         std::thread::spawn(move || {
-            let _conn = database.conn().unwrap();
+            let _gate = database.grant_writer().unwrap();
             entered.send(()).unwrap();
             let _ = gate.recv_timeout(Duration::from_secs(5));
         })

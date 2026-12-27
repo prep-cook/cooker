@@ -3,19 +3,15 @@
 //! Codecs own record syntax. This crate publishes only fully written reservations.
 
 mod cache;
-mod grammar;
 mod limits;
 mod pool;
 mod position;
 mod publication;
-mod request;
 
-pub use cache::{Clock, MaintenanceFailures, ManualClock, MonotonicClock, Store, StoreStats};
-pub use grammar::{ByteSpan, EventView};
+pub use cache::{Clock, ManualClock, MonotonicClock, Store};
 pub use limits::{Config, Limits, MAX_POOL_BYTES, MAX_STREAM_FRAMES};
 pub use position::{Position, Record};
 pub use publication::{Lease, MetadataPermit, Read, Reader, Reservation, ScratchLease, ScratchReservation, Writer};
-pub use request::RequestFieldView;
 
 /// Logical frame size (Settled 81): four pages on 4 KiB-page hosts, one on 16 KiB-page hosts.
 // ponytail: on 64 KiB-page hosts a frame is sub-page; the pool maps, backs and punches by
@@ -36,29 +32,6 @@ pub enum Terminal {
     Gone,
     /// The writer was dropped without a terminal, e.g. its producer task aborted or panicked.
     ProducerLost,
-}
-
-impl Terminal {
-    /// Code of the `error` event for the registered codes. An upstream
-    /// error carries the producer's own sanitized code, so it has none here.
-    pub fn error_code(self) -> Option<&'static str> {
-        match self {
-            Self::StorageExhausted => Some("stream.storage_exhausted"),
-            Self::Gone => Some("stream.gone"),
-            Self::ProducerLost => Some("stream.producer_lost"),
-            Self::Done | Self::Cancelled | Self::ClientDisconnected | Self::Shutdown | Self::UpstreamError => None,
-        }
-    }
-
-    /// `reason` of the `cancelled` event; cancellation is not an error code.
-    pub fn cancel_reason(self) -> Option<&'static str> {
-        match self {
-            Self::Cancelled => Some("client_cancel"),
-            Self::ClientDisconnected => Some("client_disconnect"),
-            Self::Shutdown => Some("shutdown"),
-            Self::Done | Self::UpstreamError | Self::StorageExhausted | Self::Gone | Self::ProducerLost => None,
-        }
-    }
 }
 
 #[derive(Debug)]

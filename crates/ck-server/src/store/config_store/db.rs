@@ -18,11 +18,11 @@ impl ConfigStore {
     /// the open file is one complete image; no ownership, workspace or companion file is
     /// used, and nothing is written back.
     pub fn open_published(path: &Path) -> anyhow::Result<Self> {
-        let conn = Connection::open_with_flags(
+        let mut conn = Connection::open_with_flags(
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        Self::init(conn, None, false)
+        Self::init(&mut conn, None, false)
     }
 
     fn open_mode(path: &Path, create: bool) -> anyhow::Result<Self> {
@@ -37,7 +37,8 @@ impl ConfigStore {
 
     /// A private in-memory store (tests, and the CLI's dry runs).
     pub fn memory() -> Self {
-        Self::init(Connection::open_in_memory().expect("in-memory SQLite"), None, true).expect("in-memory schema")
+        let mut conn = Connection::open_in_memory().expect("in-memory SQLite");
+        Self::init(&mut conn, None, true).expect("in-memory schema")
     }
 
     /// An in-memory store holding the config file `text` (tests).
@@ -47,9 +48,10 @@ impl ConfigStore {
         store
     }
 
-    pub(super) fn init(mut conn: Connection, path: Option<PathBuf>, create: bool) -> anyhow::Result<Self> {
-        initialize(&mut conn, path.is_some(), create)?;
-        let state = State::decode(&conn)?;
+    /// Loads the whole state from `conn`; the store serves it from memory.
+    pub(super) fn init(conn: &mut Connection, path: Option<PathBuf>, create: bool) -> anyhow::Result<Self> {
+        initialize(conn, path.is_some(), create)?;
+        let state = State::decode(conn)?;
         Ok(Self {
             state: RwLock::new(Arc::new(state)),
             writer: Mutex::new(None),
@@ -59,7 +61,6 @@ impl ConfigStore {
             rejected_login_sources: RwLock::default(),
             admission_pins: Mutex::default(),
             subscriptions: Arc::default(),
-            conn: Some(Mutex::new(conn)),
             path,
             disk: None,
         })

@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use ck_stream::{ByteSpan, FRAME_BYTES, Lease, MetadataPermit, Position, ScratchLease, ScratchReservation, Writer};
+use ck_stream::{FRAME_BYTES, Lease, MetadataPermit, Position, ScratchLease, ScratchReservation, Writer};
 
 use super::{Error, Result};
 
@@ -118,7 +118,7 @@ impl Source {
         if range.start.generation != self.stream_id() {
             return Err(Error::Position);
         }
-        let bytes = ByteSpan::new(&lease, range.clone())?.len();
+        let bytes = lease.span_len(range.clone())?;
         self.insert(Storage::Canonical { span: range, lease }, bytes)
     }
 

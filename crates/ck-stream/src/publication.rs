@@ -8,6 +8,7 @@ use std::{
 };
 
 use parking_lot::Mutex;
+use tokio::sync::OwnedSemaphorePermit;
 
 use crate::{Error, FRAME_BYTES, Limits, Position, Record, Terminal, cache::Retention, pool::Pool};
 
@@ -127,10 +128,8 @@ pub(crate) struct State {
     /// reference it; the lease drop that frees it clears this under the same lock.
     scratch_open: Option<(u32, usize)>,
     external_metadata: usize,
-    // Taken at invalidation, so an evicted stream frees its header before its last handle drops.
-    slot: Option<u32>,
-    /// Frames charged when the stream ended with `StorageExhausted`.
-    failure_frames: Option<u32>,
+    // Dropped at invalidation, so an evicted stream frees its slot before its last handle drops.
+    slot: Option<OwnedSemaphorePermit>,
     /// Whether this dependent stream still holds its request (`Stream::request`); released
     /// when it is invalidated or dropped.
     holding: bool,
@@ -156,7 +155,6 @@ impl State {
             scratch_open: None,
             external_metadata: 0,
             slot: None,
-            failure_frames: None,
             holding: false,
             final_room: None,
             final_next: false,
@@ -208,7 +206,7 @@ pub(crate) struct Stream {
     invalidated: AtomicBool,
     /// Neither evicted nor expired; `Writer::finish(Gone)` removes it (`Writer::keep_cached`).
     kept: AtomicBool,
-    /// Clock milliseconds of the last read. Acknowledgements raise it without the state lock.
+    /// Clock milliseconds of the last read.
     last_read: AtomicU64,
     /// Frames the stream gave up while leases still pin them; they still count as live.
     detached: AtomicU64,
@@ -230,7 +228,7 @@ pub(crate) struct Stream {
 impl Stream {
     pub(crate) fn new(
         id: u64,
-        slot: u32,
+        slot: OwnedSemaphorePermit,
         pool: Arc<Pool>,
         retention: Arc<Retention>,
         limits: Limits,
@@ -361,9 +359,10 @@ impl Stream {
         Duration::from_millis(self.last_read.load(Ordering::Relaxed))
     }
 
-    /// Raise the last-read time. An unlocked acknowledgement may store a sample older than a
-    /// read that finished meanwhile, so the time never moves backwards. The time is kept in
-    /// whole milliseconds, so reads within one millisecond skip the locked update.
+    /// Raise the last-read time. Expiry samples its time before it locks a stream, so the
+    /// sample may be older than a read that finished meanwhile: the time never moves
+    /// backwards. It is kept in whole milliseconds, so reads within one millisecond skip the
+    /// locked update.
     pub(crate) fn touch(&self, now: Duration) {
         let now = millis(now);
         if now > self.last_read.load(Ordering::Relaxed) {
@@ -475,10 +474,6 @@ impl Stream {
         }
         state.next_sequence = index.next_sequence;
         state.end = index.start + index.len;
-        // Callers publish only after checking invalidation under this lock, so the slot is held.
-        if let Some(slot) = state.slot {
-            self.pool.header(slot).committed.store(state.end, Ordering::Release);
-        }
     }
 
     pub(crate) fn finish(&self, terminal: Terminal) {
@@ -493,14 +488,6 @@ impl Stream {
         }
         state.terminal = Some(terminal);
         self.free_final(&mut state);
-        if terminal == Terminal::StorageExhausted {
-            // Every failing path rolls back its partial reservation before it gets here, so this
-            // is what the stream still holds, by the formula its frame limit uses. Frame counts
-            // are bounded by the pool's u32 capacity.
-            let frames = self.live_frames(&state) as u32;
-            state.failure_frames = Some(frames);
-            self.retention.failures.record(Some(frames));
-        }
         drop(state);
         self.notify.wake();
         self.stopped.wake();
@@ -519,9 +506,7 @@ impl Stream {
             self.detach(frame);
         }
         state.records.clear();
-        if let Some(slot) = state.slot.take() {
-            self.pool.release_slot(slot);
-        }
+        state.slot = None;
         self.release_request(state);
         self.notify.wake();
         self.stopped.wake();
@@ -548,9 +533,6 @@ impl Drop for Stream {
             if let Some(index) = frame.pool.take() {
                 self.pool.release(index);
             }
-        }
-        if let Some(slot) = state.slot.take() {
-            self.pool.release_slot(slot);
         }
         self.release_request(&mut state);
         self.release_frames(frames);

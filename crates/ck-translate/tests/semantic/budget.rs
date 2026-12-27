@@ -65,6 +65,6 @@ fn snapshot_index_table_quota_lasts_until_suffix_edits_apply() {
         (Some((step, error)), _) => panic!("step {step} failed with {error:?}"),
         (None, records) => (None, records),
     };
-    assert_eq!(outcome(308_803), (Some(1), 70));
-    assert_eq!(outcome(308_804), (Some(2), 87));
+    assert_eq!(outcome(308_787), (Some(1), 70));
+    assert_eq!(outcome(308_788), (Some(2), 87));
 }

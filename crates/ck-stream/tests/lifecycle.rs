@@ -1,9 +1,8 @@
-use ck_stream::{Clock, Config, Error, FRAME_BYTES, ManualClock, Read, Store, Terminal};
+use ck_stream::{Config, Error, FRAME_BYTES, ManualClock, Read, Store, Terminal};
 use std::{
     future::poll_fn,
-    sync::{Arc, Barrier, Mutex, mpsc},
+    sync::{Arc, Barrier, mpsc},
     task::Poll,
-    thread::{self, ThreadId},
     time::Duration,
 };
 
@@ -117,9 +116,10 @@ fn a_kept_stream_is_neither_evicted_nor_expired_until_it_is_gone() {
             used - u32::from(survives),
             "{label}: Gone frees it"
         );
-        clock.advance(Duration::from_secs(3601));
-        store.tick().unwrap();
-        assert_eq!(store.stats().cached_streams, 0, "{label}: then it expires");
+        assert!(
+            matches!(store.reader(writer.id(), 0), Err(Error::Gone)),
+            "{label}: and it leaves the cache"
+        );
     }
 }
 
@@ -289,94 +289,6 @@ fn attach_and_each_pending_wait_refresh_eviction_recency() {
     }
 }
 
-/// Work that runs on one thread between its clock sample and the sample's use.
-type Pause = (ThreadId, Box<dyn FnOnce() + Send>);
-
-/// A clock whose armed thread runs `pause` after one sample, as if preempted before using it.
-#[derive(Default)]
-struct PreemptedClock {
-    time: ManualClock,
-    pause: Mutex<Option<Pause>>,
-}
-
-impl Clock for PreemptedClock {
-    fn now(&self) -> Duration {
-        let sampled = self.time.now();
-        let mut pause = self.pause.lock().unwrap();
-        if pause
-            .as_ref()
-            .is_some_and(|(owner, _)| *owner == thread::current().id())
-        {
-            let (_, resume) = pause.take().unwrap();
-            drop(pause);
-            resume();
-        }
-        sampled
-    }
-}
-
-#[test]
-fn a_delayed_acknowledgement_cannot_make_a_newer_read_look_older() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut config = Config::new(dir.path().join("pool"));
-    config.pool_bytes = Some(4 * FRAME_BYTES);
-    config.max_event_bytes = 4 * FRAME_BYTES;
-    config.workers = 2;
-    let clock = Arc::new(PreemptedClock::default());
-    let store = Arc::new(Store::with_clock(config, clock.clone()).unwrap());
-    let mut first = store.create().unwrap();
-    first.append(&[1; FRAME_BYTES]).unwrap();
-    let mut second = store.create().unwrap();
-    second.append(&[2; 3 * FRAME_BYTES]).unwrap();
-    clock.time.advance(Duration::from_secs(20));
-    let acknowledged = lease(&mut store.reader(first.id(), 0).unwrap());
-    // The acknowledgement samples 20; second is read at 30 and first again at 40 before it stores.
-    let (reads, time, ids) = (store.clone(), clock.clone(), (first.id(), second.id()));
-    let resume = move || {
-        time.time.advance(Duration::from_secs(10));
-        drop(lease(&mut reads.reader(ids.1, 0).unwrap()));
-        time.time.advance(Duration::from_secs(10));
-        drop(lease(&mut reads.reader(ids.0, 0).unwrap()));
-    };
-    *clock.pause.lock().unwrap() = Some((thread::current().id(), Box::new(resume)));
-    acknowledged.acknowledge();
-    let mut allocating = store.create().unwrap();
-    allocating.append(&[3; FRAME_BYTES]).unwrap();
-    assert!(matches!(store.reader(second.id(), 0), Err(Error::Gone)));
-    assert!(store.reader(first.id(), 0).is_ok());
-}
-
-#[test]
-fn terminals_render_only_registered_codes_and_reasons() {
-    use Terminal::*;
-    let rendered: Vec<_> = [
-        Done,
-        Cancelled,
-        ClientDisconnected,
-        Shutdown,
-        UpstreamError,
-        StorageExhausted,
-        Gone,
-        ProducerLost,
-    ]
-    .into_iter()
-    .map(|terminal| (terminal.error_code(), terminal.cancel_reason()))
-    .collect();
-    assert_eq!(
-        rendered,
-        [
-            (None, None),
-            (None, Some("client_cancel")),
-            (None, Some("client_disconnect")),
-            (None, Some("shutdown")),
-            (None, None),
-            (Some("stream.storage_exhausted"), None),
-            (Some("stream.gone"), None),
-            (Some("stream.producer_lost"), None),
-        ]
-    );
-}
-
 #[test]
 fn dropped_writer_ends_readers_with_producer_lost_not_client_cancel() {
     let (_dir, store, _) = store(4);
@@ -392,8 +304,6 @@ fn dropped_writer_ends_readers_with_producer_lost_not_client_cancel() {
             Poll::Ready(Some(Read::Terminal(Terminal::ProducerLost)))
         ));
     }
-    assert_eq!(Terminal::ProducerLost.error_code(), Some("stream.producer_lost"));
-    assert_eq!(Terminal::ProducerLost.cancel_reason(), None);
     // An explicit client cancel stays a cancellation after the writer drops.
     let mut cancelled = store.create().unwrap();
     cancelled.finish(Terminal::Cancelled);
@@ -418,7 +328,7 @@ async fn waiting_readers_see_every_record_without_lost_wake_ups() {
                     while let Some(read) = reader.next().await {
                         match read {
                             Read::Record(lease) => {
-                                lease.acknowledge();
+                                drop(lease);
                                 seen += 1;
                             }
                             Read::Terminal(terminal) => assert_eq!(terminal, Terminal::Done),

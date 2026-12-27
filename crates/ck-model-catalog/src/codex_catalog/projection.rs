@@ -1,42 +1,59 @@
 //! Metadata additions over the baseline Codex client templates.
 
-use super::{Map, apply_thinking, filter_modalities, set_modalities, string};
+use std::collections::HashMap;
+
+use super::{Map, apply_thinking, filter_modalities, set_modalities};
+use crate::metadata::ListingEdit;
 use ck_provider::json::GoValue;
 use ck_provider::registry::ThinkingSupport;
 
-/// Apply the shared listing metadata to the finished client template, without changing
-/// membership, capabilities used for inference, or existing fields on the default chain.
-pub fn project_metadata(
-    body: &mut GoValue,
-    cfg: &ck_config::Config,
-    models: &[&ck_provider::registry::dynamic::Spec],
-    version: &str,
-) {
-    let GoValue::Object(body) = body else { return };
-    let Some(GoValue::Array(entries)) = body.get_mut("models") else {
-        return;
-    };
-    let edits = crate::listing::metadata_edits(cfg, models);
-    let by_slug: std::collections::HashMap<_, _> = models.iter().map(|m| m.id.as_str()).zip(edits).collect();
-    for entry in entries {
-        let GoValue::Object(entry) = entry else { continue };
-        if let Some(edits) = by_slug.get(string(entry, "slug").as_str()) {
-            for edit in edits {
-                project_field(entry, edit, version);
-            }
-        }
+/// The shared listing metadata of each served model, by slug.
+pub type Metadata = HashMap<String, Vec<ListingEdit>>;
+
+/// The configured metadata chain's edits for `models`.
+pub fn metadata(cfg: &ck_config::Config, models: &[&ck_provider::registry::dynamic::Spec]) -> Metadata {
+    let fallback = crate::metadata::fallback(cfg);
+    if fallback.disabled() {
+        return Metadata::new();
     }
+    let info: Vec<_> = models.iter().map(|model| model.listing_info()).collect();
+    let edits = crate::listing::metadata_edits(&fallback, info.iter());
+    info.into_iter().map(|row| row.id).zip(edits).collect()
 }
 
-fn project_field(entry: &mut Map, edit: &crate::metadata::ListingEdit, version: &str) {
-    let keys: &[&str] = match edit.key {
+/// The entry fields a listing edit speaks about.
+fn entry_keys(edit: &ListingEdit) -> &'static [&'static str] {
+    match edit.key {
         "context_length" | "inputTokenLimit" => &["context_window", "max_context_window"],
         "max_completion_tokens" | "outputTokenLimit" => &["max_tokens"],
         "supportedInputModalities" => &["input_modalities"],
         "supportedOutputModalities" => &["output_modalities"],
         "thinking" => &["supported_reasoning_levels", "default_reasoning_level"],
-        _ => return,
-    };
+        _ => &[],
+    }
+}
+
+/// Removes from a copy of the generic template the fields the metadata has a value for:
+/// they describe the template's own model. Applied before the listed model's facts are
+/// written, so those still rank above the metadata.
+pub(super) fn drop_template_fields(entry: &mut Map, edits: &[ListingEdit]) {
+    for edit in edits.iter().filter(|edit| edit.value.is_some()) {
+        for key in entry_keys(edit) {
+            entry.remove(*key);
+        }
+    }
+}
+
+/// Applies the metadata to a finished entry, without changing membership, capabilities
+/// used for inference, or existing fields on the default chain.
+pub(super) fn project_metadata(entry: &mut Map, edits: &[ListingEdit], version: &str) {
+    for edit in edits {
+        project_field(entry, edit, version);
+    }
+}
+
+fn project_field(entry: &mut Map, edit: &ListingEdit, version: &str) {
+    let keys = entry_keys(edit);
     if !edit.replace && keys.iter().any(|key| entry.contains_key(*key)) {
         return;
     }

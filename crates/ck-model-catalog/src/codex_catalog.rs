@@ -124,7 +124,8 @@ pub trait Registry {
 /// `BuildResponseForClientWithToolCapabilities`: `{"models": [...]}` for `available`
 /// (Go's `GetAvailableModels("openai")` maps). `apply_patch` is set when the
 /// `client.codex.enable-apply-patch` capability check applies, `tool_search` while
-/// `upstream.claude.tool-search` is on (`SupportsNativeToolSearchForModel`).
+/// `upstream.claude.tool-search` is on (`SupportsNativeToolSearchForModel`). `metadata` is
+/// the configured catalog fallback ([`metadata()`]).
 pub fn build_response(
     available: &[Map],
     registry: &dyn Registry,
@@ -132,6 +133,7 @@ pub fn build_response(
     tool_search: Option<&dyn Fn(&str) -> bool>,
     optimize_multi_agent_v2: bool,
     client_version: &str,
+    metadata: &Metadata,
 ) -> GoValue {
     let models = build_models(
         available,
@@ -140,6 +142,7 @@ pub fn build_response(
         tool_search,
         optimize_multi_agent_v2,
         client_version,
+        metadata,
     )
     .map_or(GoValue::Null, |models| {
         GoValue::Array(models.into_iter().map(GoValue::Object).collect())
@@ -148,7 +151,8 @@ pub fn build_response(
 }
 
 mod projection;
-pub use projection::project_metadata;
+pub use projection::{Metadata, metadata};
+use projection::{drop_template_fields, project_metadata};
 
 /// `MarshalCompact`: one JSON line without HTML escaping.
 pub fn marshal_compact(payload: &GoValue) -> Vec<u8> {
@@ -162,6 +166,7 @@ fn build_models(
     tool_search: Option<&dyn Fn(&str) -> bool>,
     optimize: bool,
     version: &str,
+    metadata: &Metadata,
 ) -> Option<Vec<Map>> {
     let templates = templates()?;
     let mut result = Vec::with_capacity(available.len());
@@ -171,6 +176,7 @@ fn build_models(
             continue;
         }
         let metadata_id = metadata_model_id(&id, registry);
+        let edits = metadata.get(&id).map_or(&[][..], Vec::as_slice);
         if let Some(template) = templates.by_slug.get(&metadata_id) {
             let mut entry = template.clone();
             entry.insert("slug".into(), GoValue::String(id.clone()));
@@ -202,10 +208,12 @@ fn build_models(
             }
             apply_devin_display_name(&mut entry, &id, model, registry);
             apply_patch_capability(&mut entry, &id, apply_patch);
+            project_metadata(&mut entry, edits, version);
             result.push(entry);
             continue;
         }
         let mut entry = templates.default.clone();
+        drop_template_fields(&mut entry, edits);
         apply_model_metadata(&mut entry, &id, model, optimize, version, registry);
         apply_verbosity(&mut entry, &id, registry);
         apply_max_tokens(&mut entry, model);
@@ -215,6 +223,7 @@ fn build_models(
         apply_visibility(&mut entry, &id);
         apply_devin_display_name(&mut entry, &id, model, registry);
         apply_patch_capability(&mut entry, &id, apply_patch);
+        project_metadata(&mut entry, edits, version);
         result.push(entry);
     }
     apply_non_template_priorities(&mut result, &templates, registry);
@@ -236,6 +245,13 @@ fn int(model: &Map, key: &str) -> i64 {
         Some(GoValue::Number(n)) => n.parse::<f64>().map_or(0, |f| f as i64),
         _ => 0,
     }
+}
+
+fn limit(model: &Map, keys: [&str; 2]) -> i64 {
+    keys.into_iter()
+        .map(|key| int(model, key))
+        .find(|&n| n > 0)
+        .unwrap_or(0)
 }
 
 fn number(n: i64) -> GoValue {
@@ -324,7 +340,7 @@ fn apply_model_metadata(
     let info = registry.lookup(id, None);
     let mut display_name = string(model, "display_name");
     let mut description = string(model, "description");
-    let mut context = int(model, "context_length");
+    let mut context = limit(model, ["context_length", "inputTokenLimit"]);
     let mut thinking = thinking_support(model);
     if let Some(info) = &info {
         if !info.display_name.is_empty() {

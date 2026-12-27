@@ -13,9 +13,22 @@ fn get(s: &Service, path: &str, extra: &[(&str, &str)]) -> Response {
 }
 
 fn start(metadata: &str, model_fields: &str) -> Service {
+    start_model(MODEL, metadata, model_fields)
+}
+
+fn start_model(model: &str, metadata: &str, model_fields: &str) -> Service {
+    start_catalog(
+        metadata,
+        &format!(
+            "  openai-compatibility:\n    - name: test\n      base-url: http://127.0.0.1:9/v1\n      keys:\n        - api-key: {UPSTREAM_KEY}\n      models:\n        - name: {model}\n{model_fields}"
+        ),
+    )
+}
+
+fn start_catalog(metadata: &str, upstream: &str) -> Service {
     let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\naccess: {{api-keys: [{LEGACY_KEY}]}}\napi-keys:\n  openai-compatibility:\n    - name: test\n      base-url: http://127.0.0.1:9/v1\n      keys:\n        - api-key: {UPSTREAM_KEY}\n      models:\n        - name: {MODEL}\n{model_fields}\n{metadata}\n"
+            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\naccess: {{api-keys: [{LEGACY_KEY}]}}\napi-keys:\n{upstream}\n{metadata}\n"
         )
     });
     service.start();
@@ -58,26 +71,61 @@ fn row(s: &Service, path: &str) -> serde_json::Value {
 
 #[test]
 fn catalog_metadata_fills_only_missing_fields_and_never_adds_membership() {
-    let service = start("", "");
+    const TEXT_MODEL: &str = "MiniMax-M1";
+    let service = start_model(TEXT_MODEL, "", "");
     let list = row(&service, "/v1/models");
     assert_eq!(list["data"].as_array().unwrap().len(), 1);
     let entry = &list["data"][0];
-    assert_eq!(entry["id"], MODEL);
-    assert_eq!(entry["context_length"], 200000);
-    assert_eq!(entry["max_completion_tokens"], 64000);
-    assert_eq!(entry["supportedInputModalities"], json!(["text", "image", "pdf"]));
+    assert_eq!(entry["id"], TEXT_MODEL);
+    assert_eq!(entry["context_length"], 1000000);
+    assert_eq!(entry["max_completion_tokens"], 80000);
+    assert_eq!(entry["supportedInputModalities"], json!(["text"]));
     assert_eq!(entry["supportedOutputModalities"], json!(["text"]));
-    // Same model, stable Codex template shape and existing context fields. A missing
-    // advertised output cap is filled without overriding the context window template.
     let codex = row(&service, "/v1/models?client_version=0.150.0");
-    let old = start("metadata: {chain: []}", "");
+    let old = start_model(TEXT_MODEL, "metadata: {chain: []}", "");
     let old = row(&old, "/v1/models?client_version=0.150.0");
     assert_eq!(codex["models"].as_array().unwrap().len(), 1);
-    assert_eq!(codex["models"][0]["slug"], MODEL);
-    assert_eq!(codex["models"][0]["max_tokens"], 64000);
+    let entry = &codex["models"][0];
+    assert_eq!(entry["slug"], TEXT_MODEL);
+    assert_eq!(entry["max_tokens"], 80000);
+    assert_eq!(old["models"][0]["input_modalities"], json!(["text", "image"]));
+    assert_eq!(entry["input_modalities"], json!(["text"]));
+    assert!(entry.get("supports_image_detail_original").is_none());
     for (key, value) in old["models"][0].as_object().unwrap() {
-        assert_eq!(codex["models"][0][key], *value, "changed existing field {key}");
+        let want = match key.as_str() {
+            "context_window" | "max_context_window" => &json!(1000000),
+            "input_modalities" | "supports_image_detail_original" => continue,
+            _ => value,
+        };
+        assert_eq!(entry[key], *want, "field {key}");
     }
+}
+
+#[test]
+fn codex_catalog_uses_registered_gemini_limits_without_a_metadata_chain() {
+    let service = start_catalog(
+        "metadata: {chain: []}",
+        &format!("  gemini:\n    - base-url: http://127.0.0.1:9\n      keys: [{{api-key: {UPSTREAM_KEY}}}]"),
+    );
+    let catalog = row(&service, "/v1/models?client_version=0.150.0");
+    let entry = catalog["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["slug"] == "gemini-2.5-pro")
+        .unwrap();
+    assert_eq!(entry["context_window"], 1048576);
+    assert_eq!(entry["max_context_window"], 1048576);
+    assert_eq!(entry["max_tokens"], 65536);
+}
+
+#[test]
+fn a_configured_context_length_is_listed() {
+    let service = start("", "          max-context-length: 128000");
+    let list = row(&service, "/v1/models");
+    assert_eq!(list["data"][0]["context_length"], 128000);
+    let codex = row(&service, "/v1/models?client_version=0.150.0");
+    assert_eq!(codex["models"][0]["context_window"], 128000);
 }
 
 #[test]

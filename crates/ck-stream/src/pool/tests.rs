@@ -81,30 +81,19 @@ fn growth_reuse_and_exact_cap() {
     assert_eq!(pool.used(), 0);
     assert_eq!(
         fs::metadata(format!("/proc/self/fd/{}", pool.file.fd())).unwrap().len() as usize,
-        round_up(pool.header_bytes + capacity as usize * FRAME_BYTES, pool.page).unwrap()
+        round_up(capacity as usize * FRAME_BYTES, pool.page).unwrap()
     );
 }
 
 #[test]
-fn slots_are_aligned_exclusive_and_reset() {
+fn slots_are_capped_and_return_when_dropped() {
     let directory = Directory::new();
     let pool = Pool::open(&directory.0, 4, 40, 1, 0).unwrap();
     assert_eq!(std::mem::align_of::<Pool>(), 128);
-    assert_eq!(std::mem::size_of::<Header>(), 128);
-    let mut slots = Vec::new();
-    for _ in 0..40 {
-        let slot = pool.claim_slot().unwrap();
-        assert!(!slots.contains(&slot));
-        let header = pool.header(slot);
-        assert_eq!(header as *const Header as usize % 128, 0);
-        header.committed.store(1234, Ordering::Release);
-        slots.push(slot);
-    }
+    let mut slots: Vec<_> = (0..40).map(|_| pool.claim_slot().unwrap()).collect();
     assert!(pool.claim_slot().is_none());
-    let slot = slots.pop().unwrap();
-    pool.release_slot(slot);
-    assert_eq!(pool.claim_slot(), Some(slot));
-    assert_eq!(pool.header(slot).committed.load(Ordering::Acquire), 0);
+    slots.pop();
+    assert!(pool.claim_slot().is_some());
     for shard in &pool.shards {
         assert_eq!(shard as *const _ as usize % 128, 0);
     }
@@ -568,7 +557,7 @@ fn startup_reserve_survives_decay_while_excess_is_reclaimed() {
     let directory = Directory::new();
     let reserve = 25;
     let pool = Pool::open(&directory.0, EXTENT, 1, 1, reserve).unwrap();
-    let reserved_bytes = round_up(pool.header_bytes + reserve as usize * FRAME_BYTES, pool.page).unwrap();
+    let reserved_bytes = round_up(reserve as usize * FRAME_BYTES, pool.page).unwrap();
     assert!(blocks(&pool.file) * 512 >= reserved_bytes as u64);
     let frames: Vec<_> = (0..EXTENT).map(|_| pool.allocate(FRAME_BYTES).unwrap()).collect();
     for &frame in &frames {

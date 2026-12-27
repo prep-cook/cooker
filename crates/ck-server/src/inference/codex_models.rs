@@ -95,15 +95,15 @@ pub(super) fn body(rt: &Runtime, catalog: &Catalog, client_version: &str, detail
             })
     };
     let tool_search: Option<&dyn Fn(&str) -> bool> = if native.is_some() { Some(&native_search) } else { None };
-    let mut body = codex_catalog::build_response(
+    let body = codex_catalog::build_response(
         &available,
         &facts,
         capability,
         tool_search,
         flag(cfg, &["client", "codex", "optimize-multi-agent-v2"]),
         client_version,
+        &codex_catalog::metadata(cfg, &models),
     );
-    codex_catalog::project_metadata(&mut body, cfg, &models, client_version);
     let shown = match detail {
         None => body,
         Some(slug) => with_slug(body, slug)?,
@@ -140,6 +140,8 @@ fn openai_map(m: &Spec) -> BTreeMap<String, GoValue> {
         ("context_length", m.context_length),
         ("max_context_length", m.max_context_length),
         ("max_completion_tokens", m.max_completion_tokens),
+        ("inputTokenLimit", m.input_token_limit),
+        ("outputTokenLimit", m.output_token_limit),
     ] {
         if value > 0 {
             out.insert(key.to_owned(), GoValue::Number(value.to_string()));

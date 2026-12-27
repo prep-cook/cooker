@@ -144,6 +144,17 @@ fn codex_builtins_match_go_models_list() {
         LATER
     );
     assert!(want.iter().any(|m| m["id"] == "gpt-image-2"), "Go lists the built-ins");
+    let gpt = got.iter().find(|m| m["id"] == "gpt-5.5").unwrap();
+    assert_eq!(gpt["context_length"], 272000);
+    // The Go list shows none of the registry's limits and modalities.
+    for entry in &mut got {
+        entry.as_object_mut().unwrap().retain(|key, _| {
+            !matches!(
+                key.as_str(),
+                "context_length" | "max_completion_tokens" | "supportedInputModalities" | "supportedOutputModalities"
+            )
+        });
+    }
     assert_eq!(got, want);
 
     // The Codex client's own catalog hides the image models.

@@ -34,10 +34,6 @@ CREATE TABLE credential_document (
   bytes BLOB    NOT NULL,
   rev   INTEGER NOT NULL DEFAULT 1
 ) STRICT;
-CREATE TABLE credential_meta (
-  name  TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-) STRICT;
 CREATE TABLE credential_cooldown (
   id     TEXT PRIMARY KEY,
   record TEXT NOT NULL CHECK (json_valid(record))
@@ -66,7 +62,7 @@ CREATE TABLE dashboard_passkey (
 
 /// The only schema this build reads, kept in `PRAGMA user_version`. There are no
 /// upgrade steps: a database with any other version is refused at open.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// Checks the schema version; with `create`, an empty database first receives the
 /// whole schema. A database that holds anything else is never changed.

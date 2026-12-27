@@ -133,7 +133,6 @@ fn mixed_leases_fail_at_the_frame_cap_and_roll_back() {
         writer.begin_scratch(FRAME_BYTES),
         Err(Error::StorageExhausted)
     ));
-    assert_eq!(writer.storage_failure_frames(), Some(4));
     assert!(matches!(writer.begin_scratch(1), Err(Error::Closed)));
     assert_eq!(store.used_frames(), 4);
     for (lease, bytes) in &leases {

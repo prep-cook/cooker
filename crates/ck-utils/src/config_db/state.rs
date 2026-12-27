@@ -31,7 +31,6 @@ pub struct State {
     pub revisions: BTreeMap<u64, Arc<Revision>>,
     pub changes: BTreeMap<u64, Arc<Vec<HistoryChange>>>,
     pub documents: BTreeMap<String, Document>,
-    pub metadata: BTreeMap<String, String>,
     pub cooldowns: BTreeMap<String, String>,
     /// What each client key with a limit has used, by its id.
     pub key_usage: BTreeMap<String, String>,
@@ -88,10 +87,6 @@ impl State {
                 ))
             })?
             .collect::<Result<_, _>>()?;
-        let mut query = conn.prepare("SELECT name, value FROM credential_meta ORDER BY name")?;
-        let metadata = query
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
         let mut query = conn.prepare("SELECT id, record FROM credential_cooldown ORDER BY id")?;
         let cooldowns = query
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -109,7 +104,6 @@ impl State {
             revisions,
             changes,
             documents,
-            metadata,
             cooldowns,
             key_usage,
             usage_days,
@@ -218,12 +212,6 @@ impl State {
             let mut insert = tx.prepare("INSERT INTO credential_document(name,bytes,rev) VALUES (?1,?2,?3)")?;
             for (name, document) in &self.documents {
                 insert.execute(params![name, document.bytes.as_slice(), document.rev])?;
-            }
-        }
-        {
-            let mut insert = tx.prepare("INSERT INTO credential_meta(name,value) VALUES (?1,?2)")?;
-            for (name, value) in &self.metadata {
-                insert.execute(params![name, value])?;
             }
         }
         {

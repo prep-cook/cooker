@@ -5,7 +5,7 @@ use std::{
     ops::Bound::{Excluded, Unbounded},
     panic::AssertUnwindSafe,
     sync::{
-        Arc, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
+        Arc, RwLock, RwLockReadGuard, RwLockWriteGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
@@ -23,12 +23,9 @@ use crate::{
 mod clock;
 mod evict;
 pub(crate) mod schedule;
-mod stats;
 use clock::checked_add;
 pub use clock::{Clock, ManualClock, MonotonicClock};
 use schedule::{DECAY_INTERVAL, Schedule};
-use stats::{Failures, Maintenance};
-pub use stats::{MaintenanceFailures, StoreStats};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -61,12 +58,6 @@ struct Entry {
 pub(crate) struct Cache {
     streams: HashMap<u64, Entry, BuildHasherDefault<IdHasher>>,
     order: BTreeSet<(Duration, u64)>,
-    evictions: u64,
-    expiries: u64,
-    /// Streams that left the cache; their readers may still hold leases.
-    orphans: Vec<Weak<Stream>>,
-    /// `orphans` length that triggers the next prune: twice the entries the last prune kept.
-    prune_at: usize,
 }
 
 impl Cache {
@@ -91,24 +82,6 @@ impl Cache {
         self.order.insert((read, key.1));
         self.streams.get_mut(&key.1).unwrap().queued = read;
     }
-
-    /// Each prune scans at most twice the entries the previous one kept, and as many
-    /// retirements pass in between, so retirement is amortized O(1). The length stays below
-    /// twice the entries alive at the last prune plus one; capacity keeps its historical peak.
-    fn retire(&mut self, stream: &Arc<Stream>) {
-        if self.orphans.len() >= self.prune_at {
-            self.orphans.retain(|orphan| orphan.strong_count() > 0);
-            self.prune_at = 2 * self.orphans.len();
-        }
-        self.orphans.push(Arc::downgrade(stream));
-    }
-
-    /// Put back the retired streams a scrape kept, ahead of those retired meanwhile.
-    fn restore(&mut self, mut kept: Vec<Weak<Stream>>) {
-        self.prune_at = 2 * kept.len();
-        kept.append(&mut self.orphans);
-        self.orphans = kept;
-    }
 }
 
 #[repr(align(128))]
@@ -118,10 +91,8 @@ pub(crate) struct Inner {
     cache: parking_lot::Mutex<Cache>,
     retention: Arc<Retention>,
     closed: AtomicBool,
-    maintenance: parking_lot::Mutex<Maintenance>,
-    /// Serializes `Store::stats`, which takes `Cache::orphans` out while it walks them, so
-    /// that no scrape misses the retired streams another scrape holds.
-    scrape: parking_lot::Mutex<()>,
+    /// The first maintenance failure no caller has taken yet.
+    first_error: parking_lot::Mutex<Option<io::Error>>,
     /// Runs once between planning victims and invalidating them.
     #[cfg(test)]
     evict_hook: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -141,7 +112,6 @@ pub(crate) struct Retention {
     pub(crate) schedule: Arc<Schedule>,
     fence: RwLock<()>,
     active: AtomicBool,
-    pub(crate) failures: Failures,
 }
 
 impl Retention {
@@ -179,10 +149,6 @@ impl Retention {
             stream.touch(self.clock.now());
         }
         result
-    }
-
-    pub(crate) fn now(&self) -> Duration {
-        self.clock.now()
     }
 
     pub(crate) fn instant(&self) -> Instant {
@@ -234,9 +200,7 @@ impl Inner {
                 continue;
             }
             cache.remove(id);
-            cache.expiries += 1;
             stream.invalidate_locked(&mut state);
-            cache.retire(&stream);
         }
     }
 
@@ -269,41 +233,47 @@ impl Inner {
     /// fence and publishes cold ownership before punching, so a later observation can retry.
     fn maintain(&self, retain: bool, decay: bool) -> (Option<Instant>, bool) {
         let mut next = None;
+        let mut phase = "expiry";
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
             if retain {
                 next = self.expire().and_then(|read| self.retention_deadline(read));
             }
             self.run_tick_hook();
+            phase = "decay";
             if decay { self.pool.decay() } else { Ok(()) }
         }));
         let panicked = result.is_err();
         match result {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => self.record_failure(error, false),
-            Err(_) => self.record_failure(io::Error::other("stream maintenance tick panicked"), true),
+            // Only decay returns an error.
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    phase,
+                    kind = ?error.kind(),
+                    os_error = error.raw_os_error(),
+                    "stream maintenance failed"
+                );
+                self.record_failure(error);
+            }
+            // The payload stays out of the log: it can quote anything.
+            Err(_) => {
+                tracing::error!(phase, "stream maintenance panicked");
+                self.record_failure(io::Error::other("stream maintenance tick panicked"));
+            }
         }
         (next, panicked)
     }
 
-    fn record_failure(&self, error: io::Error, panicked: bool) {
-        let mut maintenance = self.maintenance.lock();
-        if panicked {
-            maintenance.failures.panics += 1;
-        } else {
-            maintenance.failures.errors += 1;
-        }
-        maintenance.first_error.get_or_insert(error);
+    fn record_failure(&self, error: io::Error) {
+        self.first_error.lock().get_or_insert(error);
     }
 
     /// Remove a stream its writer ended with `Gone`. Invalidation already freed its slot and
     /// frames, so neither eviction nor expiry would remove it before the TTL. Called after
     /// invalidation released the stream's state and the fence, so the lock order holds.
     pub(crate) fn forget(&self, stream: &Arc<Stream>) {
-        let mut cache = self.cache.lock();
         // Eviction, expiry or shutdown may have removed it first.
-        if cache.remove(stream.id).is_some() {
-            cache.retire(stream);
-        }
+        self.cache.lock().remove(stream.id);
     }
 
     /// Allocate one of the `remaining` frames a pending reservation still needs, with its
@@ -380,11 +350,9 @@ impl Store {
                 schedule: schedule.clone(),
                 fence: RwLock::new(()),
                 active: AtomicBool::new(false),
-                failures: Failures::default(),
             }),
             closed: AtomicBool::new(false),
-            maintenance: parking_lot::Mutex::new(Maintenance::default()),
-            scrape: parking_lot::Mutex::new(()),
+            first_error: parking_lot::Mutex::new(None),
             #[cfg(test)]
             evict_hook: parking_lot::Mutex::new(None),
             #[cfg(test)]
@@ -443,7 +411,7 @@ impl Store {
     }
 
     fn admit(&self, request: Option<&Arc<Stream>>) -> Result<Writer, Error> {
-        // Header slots bound the mapping, not the cache: when none is free, evict the least
+        // Header slots bound the live streams, not the cache: when none is free, evict the least
         // recently read stream exactly as under frame pressure. Invalidation frees its slot.
         let slot = loop {
             if self.inner.closed.load(Ordering::Acquire) {
@@ -456,7 +424,6 @@ impl Store {
                 .inner
                 .evict(request.map(|request| request.id), 1, State::slot_count)
             {
-                self.inner.retention.failures.record(None);
                 return Err(Error::StorageExhausted);
             }
         };
@@ -470,8 +437,7 @@ impl Store {
             checked_add(&NEXT_ID, 1).ok_or(Error::StorageExhausted)
         }
         // Linked under the cache lock, which eviction and expiry hold until they invalidate.
-        .and_then(|id| request.map_or(Ok(id), |request| request.depend(&request.state.lock()).map(|()| id)))
-        .inspect_err(|_| self.inner.pool.release_slot(slot))?;
+        .and_then(|id| request.map_or(Ok(id), |request| request.depend(&request.state.lock()).map(|()| id)))?;
         let now = self.inner.retention.clock.now();
         Arc::get_mut(&mut storage)
             .expect("unshared allocation")
@@ -510,13 +476,9 @@ impl Store {
         self.inner.tick()
     }
 
-    /// The first maintenance failure since the last call; later failures only count.
+    /// The first maintenance failure since the last call; every failed round is logged.
     pub fn take_reclaim_error(&self) -> Option<io::Error> {
-        self.inner.maintenance.lock().first_error.take()
-    }
-
-    pub fn maintenance_failures(&self) -> MaintenanceFailures {
-        self.inner.maintenance.lock().failures
+        self.inner.first_error.lock().take()
     }
 
     /// Stop admission, publish cancellation, join maintenance, then release cache retention.
@@ -529,7 +491,6 @@ impl Store {
             cache.order.clear();
             for Entry { stream, .. } in std::mem::take(&mut cache.streams).into_values() {
                 stream.finish(Terminal::Shutdown);
-                cache.retire(&stream);
             }
         }
         self.schedule.stop();

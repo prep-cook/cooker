@@ -46,7 +46,6 @@ async fn stream(
             while let Some(lease) = reader.next().await? {
                 first.get_or_insert(start.elapsed().as_nanos() as u64);
                 lease.visit(|bytes| check.visit(bytes))?;
-                lease.acknowledge();
             }
             check.finish(total)?;
             first.context("reader observed no bytes")
@@ -120,7 +119,6 @@ async fn small(backend: Arc<Backend>, tasks: usize, requests: usize) -> Result<V
                         match reader.try_next()? {
                             Poll::Ready(Some(lease)) => {
                                 lease.visit(|bytes| check.visit(bytes))?;
-                                lease.acknowledge();
                             }
                             Poll::Ready(None) => break,
                             Poll::Pending => bail!("completed small stream remained pending"),
@@ -171,7 +169,6 @@ async fn latency(backend: Arc<Backend>, readers: usize, records: usize) -> Resul
                 })?;
                 ensure!(count == 64 && copied == 8, "latency record framing");
                 delays.push(observed - u64::from_le_bytes(stamp));
-                lease.acknowledge();
             }
             ensure!(delays.len() == records, "missing latency observations");
             Ok::<_, anyhow::Error>((delays, first.context("no first byte")?))

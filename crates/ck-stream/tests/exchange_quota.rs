@@ -85,7 +85,6 @@ fn an_allocation_failure_after_the_terminal_keeps_the_terminal() {
         delivery.reserve_metadata(METADATA + 1),
         Err(Error::StorageExhausted)
     ));
-    assert_eq!(producer.storage_failure_frames(), None);
 
     let mut reader = store.reader(producer.id(), 0).unwrap();
     assert!(matches!(reader.try_next(), Poll::Ready(Some(Read::Record(_)))));

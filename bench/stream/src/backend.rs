@@ -132,9 +132,4 @@ impl Lease {
         }
         Ok(())
     }
-    pub fn acknowledge(self) {
-        if let Self::Pool(lease) = self {
-            lease.acknowledge();
-        }
-    }
 }

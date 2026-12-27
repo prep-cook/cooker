@@ -1,5 +1,5 @@
 //! Replays tests/fixtures/codex_catalog_go.json.gz, written by Go's catalog builder at
-//! v8.0.35 with the registry facts it looked up (tests/reference/codex_client/README.md).
+//! v8.0.35 with the registry facts it looked up (tests/reference/codex_catalog/README.md).
 
 use super::*;
 use ck_provider::registry::codex_client_models::{CLIENT_MODELS_JSON, validate};
@@ -90,6 +90,7 @@ fn catalogs_match_go() {
             tool_search,
             v["optimize"].as_bool().unwrap(),
             v["version"].as_str().unwrap(),
+            &Metadata::new(),
         );
         let got = String::from_utf8(marshal_compact(&out)).unwrap();
         let mut want: Value = serde_json::from_str(v["out"].as_str().unwrap()).unwrap();
@@ -117,6 +118,40 @@ fn catalogs_match_go() {
             assert_eq!(got, want, "version {:?}", v["version"]);
         }
     }
+}
+
+/// Resolved metadata replaces what a synthesized entry has only from the generic
+/// template, and never what the listed model says itself.
+#[test]
+fn metadata_replaces_only_what_the_generic_template_says() {
+    let no_facts = serde_json::json!({"lookups": {"bare": null, "configured": null, "unknown": null}});
+    let available: Vec<Map> = [
+        serde_json::json!({"id": "bare"}),
+        serde_json::json!({"id": "configured", "max_context_length": 5000}),
+        serde_json::json!({"id": "unknown"}),
+    ]
+    .iter()
+    .map(|m| GoValue::from_json(m).into_object().expect("an object"))
+    .collect();
+    let fill = || {
+        vec![crate::metadata::ListingEdit {
+            key: "context_length",
+            known: &["context_length"],
+            value: Some(200_000.into()),
+            replace: false,
+        }]
+    };
+    let metadata = Metadata::from([("bare".to_owned(), fill()), ("configured".to_owned(), fill())]);
+    let out = build_response(&available, &Recorded(&no_facts), None, None, false, "", &metadata);
+    let out: Value = serde_json::from_slice(&marshal_compact(&out)).unwrap();
+    let context = |slug: &str| {
+        let models = out["models"].as_array().unwrap();
+        let entry = models.iter().find(|m| m["slug"] == slug).unwrap();
+        (entry["context_window"].clone(), entry["max_context_window"].clone())
+    };
+    assert_eq!(context("bare"), (200_000.into(), 200_000.into()));
+    assert_eq!(context("configured"), (5000.into(), 5000.into()));
+    assert_eq!(context("unknown"), (272_000.into(), 272_000.into()));
 }
 
 #[test]

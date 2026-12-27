@@ -1,5 +1,5 @@
-// `open_workspace`, `Disk` and its effect functions are ck-utils'. The store takes the
-// workspace's working copy before `ConfigStore::init`, and `Disk::new` takes the workspace
+// `open_workspace`, `Disk` and its effect functions are ck-utils'. The store loads the
+// workspace's working copy through `ConfigStore::init`, and `Disk::new` takes the workspace
 // after the bootstrap publication.
 //! Immutable snapshots at `--db`, with a private recoverable checkpoint beside it.
 use super::*;
@@ -21,7 +21,6 @@ impl ConfigStore {
         let state = &retained.state;
         let Some(disk) = &self.disk else { return Ok(()) };
         // Replace the checkpoint without ever opening the old one in SQLite.
-        let _storage = disk.storage();
         let mut image = install(
             &disk.directory().join("live.db"),
             |temporary| state.encode(temporary),
@@ -65,15 +64,13 @@ pub(super) fn open(path: &Path, create: bool) -> anyhow::Result<ConfigStore> {
 }
 
 pub(super) fn open_in(path: &Path, create: bool, root: PathBuf) -> anyhow::Result<ConfigStore> {
-    let (workspace, conn) = open_workspace(path, create, root)?;
+    let (workspace, mut conn) = open_workspace(path, create, root)?;
     let path = workspace.path.clone();
-    let mut store = ConfigStore::init(conn, Some(path.clone()), create)?;
+    let mut store = ConfigStore::init(&mut conn, Some(path.clone()), create)?;
     // Includes recovery of a committed live transaction whose earlier publication
     // failed. Readiness is never acknowledged before the snapshot catches up.
     // Ordinary publications below encode the canonical State, not this connection.
-    publish_bootstrap(&*store.conn()?, &path)?;
+    publish_bootstrap(&conn, &path)?;
     store.disk = Some(Disk::new(workspace));
-    // The runtime retains only paths/lifetime ownership, not a SQLite connection.
-    drop(store.conn.take());
     Ok(store)
 }

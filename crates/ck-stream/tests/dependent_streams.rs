@@ -38,7 +38,6 @@ fn evicting_a_dependent_frees_its_request() {
     other.append(&[3; 2 * FRAME_BYTES]).unwrap();
     assert!(matches!(store.reader(response.id(), 0), Err(Error::Gone)));
     assert!(matches!(store.reader(request.id(), 0), Err(Error::Gone)));
-    assert_eq!(store.stats().evictions, 2);
 }
 
 #[test]
@@ -86,12 +85,6 @@ fn a_request_expires_once_its_dependent_has() {
     let attached = store.reader(response.id(), 0).unwrap();
     clock.advance(Duration::from_secs(7200));
     store.tick().unwrap();
-    // Before the check below, whose reader reads the request.
-    assert_eq!(
-        store.stats().oldest_read_age,
-        Some(Duration::ZERO),
-        "a held request counts as read"
-    );
     assert!(
         store.reader(request.id(), 0).is_ok(),
         "held while its dependent is cached"
@@ -104,5 +97,4 @@ fn a_request_expires_once_its_dependent_has() {
     // The request was last read before its dependent: the next tick expires it.
     store.tick().unwrap();
     assert!(matches!(store.reader(request.id(), 0), Err(Error::Gone)));
-    assert_eq!(store.stats().cached_streams, 0);
 }

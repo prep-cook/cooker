@@ -1,12 +1,12 @@
-// The schema, `State` with its codec, `Revision`, `StoreConnection` and the disk effects are
-// ck-utils' `config_db`, and `resources` is ck-config's; this store keeps the owner gate,
+// The schema, `State` with its codec, `Revision` and the disk effects are ck-utils'
+// `config_db`, and `resources` is ck-config's; this store keeps the owner gate,
 // commits, history, notifications and the orchestration of the credential documents.
 //! The config store: every setting, provider key, client key and model router as one
 //! row of a SQLite database, written in transactions that each make one
 //! numbered revision. The runtime reads the [`Config`] the rows compile to
 //! ([`resources::config`]).
 //!
-//! Disk connections exist only for storage operations; accepted business state
+//! The working database is opened only to load it at start; accepted business state
 //! lives in immutable memory snapshots. One owner gate serializes domain mutations.
 //! A fresh complete image replaces the private checkpoint and published file;
 //! neither destination is an input to normal encoding.
@@ -44,7 +44,7 @@ use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
-pub use ck_utils::config_db::{AlreadyOwned, Passkey, Revision, StoreConnection};
+pub use ck_utils::config_db::{AlreadyOwned, Passkey, Revision};
 pub use notifications::{ConfigurationChange, ConfigurationSubscription, ConfigurationView};
 pub use passkeys::{MAX_PASSKEYS, NewPasskey};
 pub use resources::{Fault, Kind, Resource};
@@ -60,8 +60,6 @@ pub struct ConfigStore {
     // Transient dispatch upgrades are released by Writer, after admission unlocks.
     admission_pins: Mutex<Vec<Arc<dyn std::any::Any + Send + Sync>>>,
     subscriptions: Arc<Mutex<notifications::Subscriptions>>,
-    // Only in-memory stores retain a connection: closing it would discard their state.
-    conn: Option<Mutex<Connection>>,
     path: Option<PathBuf>,
     disk: Option<ck_utils::config_db::Disk>,
 }
@@ -343,23 +341,6 @@ impl std::error::Error for CommitError {}
 impl ConfigStore {
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
-    }
-
-    pub(crate) fn conn(&self) -> anyhow::Result<StoreConnection<'_>> {
-        self.connect(false)
-    }
-
-    fn connect(&self, writing: bool) -> anyhow::Result<StoreConnection<'_>> {
-        match &self.conn {
-            Some(conn) => Ok(StoreConnection::Memory(
-                conn.lock().unwrap_or_else(PoisonError::into_inner),
-            )),
-            None => self
-                .disk
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("missing working database"))?
-                .connection(writing),
-        }
     }
 
     /// Whether nothing was ever stored: a first start imports `config.yaml` then.

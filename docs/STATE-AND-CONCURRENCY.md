@@ -51,7 +51,7 @@ Modules: `ck-data-control/src/select.rs` (tiers, session affinity, message match
 
 - `Selector` has one mutex and `Upstream` has another. Take the `Selector` lock first. Neither calls out while locked.
 - Affinity and message matching are memory only. A restart forgets them.
-- With `routing.cooldown.save-cooldown-status`, one thread saves the latest cooldown snapshot through the owner gate. A newer snapshot replaces a queued one.
+- With `routing.cooldown.save-cooldown-status`, one thread saves the latest cooldown snapshot through the owner gate. A newer snapshot replaces a queued one. It rests one second after each save so that other writers get the gate; shutdown ends the rest and saves what is queued.
 
 A crash loses cooldowns not yet saved, and all of them when saving is off.
 

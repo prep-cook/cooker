@@ -43,7 +43,6 @@ impl Inner {
         let mut chosen = HashSet::new();
         let mut units = HashMap::<u64, Unit>::new();
         let mut found = 0;
-        let mut refreshed = HashSet::new();
         let mut cursor = None;
         while found < wanted {
             let next = match cursor {
@@ -64,10 +63,9 @@ impl Inner {
             }
             let state = stream.state.lock();
             // Queue timestamps are lower bounds. Once maintenance has observed a stream, the
-            // fence holds off new leases, so one requeue at the real value is exact except for
-            // an acknowledgement racing this pass, which then counts as arriving after it.
+            // fence holds off new reads, so one requeue at the real value is exact.
             let last_read = stream.last_read();
-            if last_read != key.0 && refreshed.insert(key.1) {
+            if last_read != key.0 {
                 drop(state);
                 cache.requeue(key, last_read);
                 continue;
@@ -106,11 +104,9 @@ impl Inner {
         if let Some(hook) = self.evict_hook.lock().take() {
             hook();
         }
-        cache.evictions += victims.len() as u64;
         for id in victims {
             let stream = cache.remove(id).unwrap();
             stream.invalidate_locked(&mut stream.state.lock());
-            cache.retire(&stream);
         }
         true
     }

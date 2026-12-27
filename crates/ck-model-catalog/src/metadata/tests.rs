@@ -26,6 +26,23 @@ fn strings(v: &Value) -> Vec<String> {
 
 const SELF_ROW: &str = r#"{"context_window":1,"name":"self-name","supported_reasoning_levels":[]}"#;
 
+/// The recorder's resolved fields: each takes the first plan node that provides one.
+fn resolved(model: &CompiledModel, self_row: &Map<String, Value>) -> Fields {
+    let self_row = normalize_fields(self_row);
+    let mut fields = Fields::new();
+    for node in &model.plan {
+        let source = match node {
+            PlanNode::Record { keyword } if keyword == "@self" => &self_row,
+            PlanNode::Record { .. } => continue,
+            PlanNode::External(entry) => &entry.fields,
+        };
+        for (key, value) in source.iter().filter(|(_, value)| !value.is_null()) {
+            fields.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    fields
+}
+
 /// The model as the recorder writes it.
 fn view(m: &CompiledModel, self_row: &Map<String, Value>) -> Value {
     let plan: Vec<Value> = m
@@ -36,7 +53,7 @@ fn view(m: &CompiledModel, self_row: &Map<String, Value>) -> Value {
             PlanNode::External(e) => json!({ "entry": e.entry, "fields": e.fields, "canonical": e.canonical }),
         })
         .collect();
-    let resolved = resolve_chain_fields(m, |k, _| (k == "@self").then(|| self_row.clone()));
+    let resolved = resolved(m, self_row);
     json!({
         "publicId": m.public_id,
         "matchedRules": m.matched_rules,
@@ -153,21 +170,8 @@ fn extension_test_vectors_compile_identically() {
             })
             .unwrap_or_default();
         let tables = tables::SourceTables::from_value(v["tables"].clone());
-        let degraded: Vec<Site> = v["tables"]["degraded"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|d| d.get("scope").is_none())
-            .map(|d| {
-                if d["site"] == "models.dev" {
-                    Site::ModelsDev
-                } else {
-                    Site::Modelparams
-                }
-            })
-            .collect();
         let index = IndexData::build(&tables, true);
-        let compiled = compile(&root, &rules, &ids, &matches, index.view(), &degraded);
+        let compiled = compile(&root, &rules, &ids, &matches, index.view());
         if let Some(error) = v.get("error").and_then(Value::as_str) {
             let compiled = compiled.unwrap();
             assert_eq!(compiled.errors.len(), 1, "vector {n}: {error}");
@@ -214,7 +218,7 @@ fn bundled_statics_compile_like_the_extension_over_full_tables() {
             .map(|m| m["publicId"].as_str().unwrap().to_owned())
             .collect();
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let compiled = compile(&chain, &[], &ids, &[], bundled::index(), &[]).unwrap();
+        let compiled = compile(&chain, &[], &ids, &[], bundled::index()).unwrap();
         assert!(compiled.errors.is_empty(), "{name}: {:?}", compiled.errors);
         compare(
             &compiled.models,
@@ -233,7 +237,6 @@ fn bundled_statics_compile_like_the_extension_over_full_tables() {
 #[test]
 fn bundled_index_is_generated_from_the_bundled_tables() {
     let tables = tables::SourceTables::bundled();
-    assert!(tables.degraded.is_empty(), "{:?}", tables.degraded);
     let generated = IndexData::build(&tables, false).to_rust(&tables);
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/source-index.rs");
     if std::env::var_os("CK_REGENERATE_SOURCE_INDEX").is_some() {
@@ -243,36 +246,6 @@ fn bundled_index_is_generated_from_the_bundled_tables() {
         generated == include_str!("../../data/source-index.rs"),
         "data/source-index.rs is stale; rerun with CK_REGENERATE_SOURCE_INDEX=1"
     );
-}
-
-#[test]
-fn degraded_sites_resolve_no_external_entry() {
-    let compiled = compile(
-        &pi_default_chain(),
-        &[],
-        &["gpt-5"],
-        &[],
-        bundled::index(),
-        &[Site::ModelsDev, Site::Modelparams],
-    )
-    .unwrap();
-    let m = &compiled.models[0];
-    assert_eq!(
-        m.plan,
-        [PlanNode::Record {
-            keyword: "@self".into()
-        }]
-    );
-    assert_eq!(
-        m.unresolved,
-        [
-            "models.dev/@creator/api_key/@id",
-            "modelparams.dev/@creator/api_key/@id"
-        ]
-    );
-    let tables = tables::SourceTables::decode(b"not gzip");
-    let sites: Vec<Site> = tables.degraded.iter().map(|d| d.site).collect();
-    assert_eq!(sites, [Site::ModelsDev, Site::Modelparams]);
 }
 
 #[test]
@@ -348,7 +321,7 @@ fn query_expansion_shapes() {
 }
 
 #[test]
-fn field_layer_and_merge_patch() {
+fn field_layer() {
     assert!(!field_is_valid("context_window", Some(&json!(0))));
     assert!(field_is_missing("context_window", Some(&json!(0))));
     assert!(!field_is_missing("supported_reasoning_levels", Some(&json!([]))));
@@ -359,15 +332,5 @@ fn field_layer_and_merge_patch() {
     assert_eq!(
         Value::Object(fields).to_string(),
         r#"{"context_window":5,"max_output_tokens":3,"supported_reasoning_levels":["low"],"name":"N"}"#
-    );
-    let mut target = json!({"a": {"b": 1, "c": 2}, "d": [1], "e": 1})
-        .as_object()
-        .unwrap()
-        .clone();
-    let patch = json!({"a": {"b": null, "x": 3}, "d": [2], "e": {"f": 1}, "__proto__": {"polluted": true}});
-    merge_patch(&mut target, patch.as_object().unwrap());
-    assert_eq!(
-        Value::Object(target).to_string(),
-        r#"{"a":{"c":2,"x":3},"d":[2],"e":{"f":1}}"#
     );
 }
