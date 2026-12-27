@@ -10,6 +10,7 @@
 //! Claude cache keeps up to 64 turns per session and restores each in order).
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use crate::exec::{ExecRequest, ExecStream};
 use crate::gostr::GoStr;
@@ -24,6 +25,25 @@ use crate::meta_codex::go_trim_space;
 pub(crate) const MAX_BYTES_PER_ENTRY: usize = 8 << 20;
 /// Most content blocks one turn may hold.
 pub(crate) const MAX_BLOCKS_PER_ENTRY: usize = 512;
+
+/// What a replay cache keys an entry by. The client chooses the session, and the model
+/// name, at any length, so a cache keeps a digest of the key's parts, never the parts.
+pub(crate) fn key_digest(key: &str) -> String {
+    format!("{:x}", Sha256::digest(key.as_bytes()))
+}
+
+/// `document` with each range, in ascending order and apart, replaced by its bytes.
+pub(crate) fn splice<R: AsRef<[u8]>>(document: &[u8], edits: &[(Range<usize>, R)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(document.len());
+    let mut copied = 0;
+    for (range, bytes) in edits {
+        out.extend_from_slice(&document[copied..range.start]);
+        out.extend_from_slice(bytes.as_ref());
+        copied = range.end;
+    }
+    out.extend_from_slice(&document[copied..]);
+    out
+}
 
 /// `strings.TrimSpace(r.String())`, decoded for use in a session key.
 fn text(r: &Res<'_>) -> String {
@@ -204,37 +224,86 @@ fn non_thinking_parts(content: &Res<'_>) -> Option<Vec<Vec<u8>>> {
     tool.then_some(parts)
 }
 
-/// `restoreKimiThinkingReplayContent`: puts `cached` (one assistant content array) back
-/// into the latest assistant turn whose non-thinking parts it matches. `None` when no turn
-/// matches, the turn already carries thinking, or it already equals the cached content.
+/// What restoring compares of one assistant content.
+struct Turn {
+    canonical: Option<Vec<u8>>,
+    thinking: bool,
+    /// [`non_thinking_parts`].
+    parts: Option<Vec<Vec<u8>>>,
+}
+
+impl Turn {
+    fn read(content: &Res<'_>) -> Self {
+        Turn {
+            canonical: canonical(content.raw()),
+            thinking: has_thinking(content),
+            parts: non_thinking_parts(content),
+        }
+    }
+
+    /// `kimiJSONEqual`: both sides must canonicalize.
+    fn equals(&self, other: &Turn) -> bool {
+        self.canonical.is_some() && self.canonical == other.canonical
+    }
+}
+
+/// [`restore_turns`] for one cached turn.
 pub(crate) fn restore_turn(body: &[u8], cached: &[u8]) -> Option<Vec<u8>> {
-    let cached_parts = non_thinking_parts(&gj::parse(cached))?;
+    restore_turns(body, &[cached])
+}
+
+/// `restoreKimiThinkingReplayContent` for each of `cached` (assistant content arrays) in
+/// order: each goes into the latest assistant turn whose non-thinking parts it matches,
+/// unless that turn already carries thinking or a later turn already equals it. One walk
+/// over the messages, latest first, reads each message and each cached turn once. `None`
+/// when no turn changed.
+pub(crate) fn restore_turns<T: AsRef<[u8]>>(body: &[u8], cached: &[T]) -> Option<Vec<u8>> {
+    // The cached turns still looking for their message, in cache order.
+    let mut open: Vec<(&[u8], Turn)> = cached
+        .iter()
+        .map(|content| (content.as_ref(), Turn::read(&gj::parse(content.as_ref()))))
+        .filter(|(_, turn)| turn.parts.is_some())
+        .collect();
+    if open.is_empty() {
+        return None;
+    }
     let messages = gj::get(body, "messages");
     if !messages.is_array() {
         return None;
     }
-    let items = messages.array();
-    for (index, message) in items.iter().enumerate().rev() {
+    let mut edits = Vec::new();
+    for message in messages.array().iter().rev() {
+        if open.is_empty() {
+            break;
+        }
         let role = String::from_utf8_lossy(&field(message, "role")).into_owned();
         if !role.go_eq_fold("assistant") {
             continue;
         }
         let current = message.get("content");
-        // kimiJSONEqual: both sides must canonicalize.
-        if let (Some(left), Some(right)) = (canonical(current.raw()), canonical(cached))
-            && left == right
-        {
-            return None;
+        let own = Turn::read(&current);
+        // What the message holds after the cached turns before the one looking at it.
+        let mut held: Option<(&[u8], Turn)> = None;
+        open = open
+            .into_iter()
+            .filter_map(|(content, turn)| {
+                let holds = held.as_ref().map_or(&own, |(_, restored)| restored);
+                if turn.equals(holds) {
+                    return None;
+                }
+                if holds.thinking || holds.parts.is_none() || holds.parts != turn.parts {
+                    return Some((content, turn));
+                }
+                held = Some((content, turn));
+                None
+            })
+            .collect();
+        if let Some((content, _)) = held {
+            edits.push((current.index..current.index + current.raw().len(), content));
         }
-        if has_thinking(&current) {
-            continue;
-        }
-        if non_thinking_parts(&current).is_none_or(|parts| parts != cached_parts) {
-            continue;
-        }
-        return gj::try_set_raw(body, &format!("messages.{index}.content"), cached).ok();
     }
-    None
+    edits.reverse();
+    (!edits.is_empty()).then(|| splice(body, &edits))
 }
 
 #[derive(Default)]

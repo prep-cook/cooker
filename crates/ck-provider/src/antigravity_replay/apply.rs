@@ -4,7 +4,7 @@ use super::*;
 
 /// A `functionCall` map with gjson's `args.Value()`, marshaled; `None` where Marshal
 /// fails (infinite numbers).
-fn value_call(name: &[u8], call_id: &[u8], args: &Res<'_>) -> Option<Vec<u8>> {
+pub(super) fn value_call(name: &[u8], call_id: &[u8], args: &Res<'_>) -> Option<Vec<u8>> {
     let mut members = vec![];
     if args.exists() {
         members.push(("args", AnyValue::from_res(args).marshal()?));
@@ -52,108 +52,37 @@ pub(super) fn insert_call_before(
     gj::set_raw(&mut out, "request.contents", gj::join(&items)).then_some(out)
 }
 
-/// `appendAntigravityFunctionCallToModelContent`: a parallel call appended to a model
-/// turn; the turn's first call gets the bypass signature when it has none.
-pub(super) fn append_call(
-    payload: &[u8],
-    content: usize,
-    name: &[u8],
-    call_id: &[u8],
-    signature: &[u8],
-    args: &Res<'_>,
-) -> Option<Vec<u8>> {
-    let content_path = format!("request.contents.{content}");
-    let parts_path = format!("{content_path}.parts");
-    let role = gj::get(payload, &format!("{content_path}.role"));
-    let parts = gj::get(payload, &parts_path);
-    if !String::from_utf8_lossy(trim_space(&role.bytes())).go_eq_fold("model") || !parts.is_array() {
-        return None;
-    }
-    let mut members = vec![("functionCall", value_call(name, call_id, args)?)];
-    let mut signature = signature.to_vec();
-    if signature.is_empty() {
-        let mut has_call = false;
-        parts.each(|_, part| {
-            has_call = part.get("functionCall").exists();
-            !has_call
-        });
-        if !has_call {
-            signature = BYPASS.to_vec();
-        }
-    }
-    if !signature.is_empty() {
-        members.push(("thoughtSignature", quoted(&signature)));
-    }
-    let mut out = payload.to_vec();
-    gj::set_raw(&mut out, &format!("{parts_path}.-1"), object(&members)).then_some(out)
-}
-
-/// Every function response under `current` takes the native ID and name.
-fn rewrite_response_ids(mut out: Vec<u8>, current: &[u8], native_id: &[u8], native_name: &[u8]) -> Vec<u8> {
-    let mut paths = vec![];
-    gj::get(&out, "request.contents").each(|content_key, content| {
-        content.get("parts").each(|part_key, part| {
-            let response = part.get("functionResponse");
-            if response.exists() && field(&response, "id") == current {
-                paths.push(format!(
-                    "request.contents.{}.parts.{}.functionResponse",
-                    content_key.int(),
-                    part_key.int()
-                ));
-            }
-            true
-        });
-        true
-    });
-    for path in paths {
-        set_str_go(&mut out, &format!("{path}.id"), native_id);
-        set_str_go(&mut out, &format!("{path}.name"), native_name);
-    }
-    out
-}
-
-/// `restoreAntigravityFunctionResponseReplayIdentity`.
+/// `restoreAntigravityFunctionResponseReplayIdentity`: every function response under
+/// `current` takes the native ID and name, each rewritten on its own and all put back in
+/// one pass.
 pub(super) fn restore_response_identity(
     payload: Vec<u8>,
     current: &[u8],
     native_id: &[u8],
     native_name: &[u8],
 ) -> Vec<u8> {
-    let (current, native_id, native_name) = (trim_space(current), trim_space(native_id), trim_space(native_name));
-    if current.is_empty() || native_id.is_empty() || native_name.is_empty() || current == native_id {
+    if current == native_id {
         return payload;
     }
-    rewrite_response_ids(payload, current, native_id, native_name)
-}
-
-/// `antigravityFunctionResponsesCanRestoreID`: no response under `current` names another
-/// tool.
-fn responses_can_restore_id(payload: &[u8], current: &[u8], native_name: &[u8]) -> bool {
-    if current.is_empty() {
-        return true;
-    }
-    let contents = gj::get(payload, "request.contents");
-    if !contents.is_array() {
-        return false;
-    }
-    let mut valid = true;
-    contents.each(|_, content| {
+    let mut edits = vec![];
+    gj::get(&payload, "request.contents").each(|_, content| {
         content.get("parts").each(|_, part| {
             let response = part.get("functionResponse");
-            if !response.exists() || field(&response, "id") != current {
-                return true;
+            if response.exists() && field(&response, "id") == current {
+                let mut new = response.raw().to_vec();
+                set_str_go(&mut new, "id", native_id);
+                set_str_go(&mut new, "name", native_name);
+                edits.push((response.index..response.index + response.raw().len(), new));
             }
-            let name = field(&response, "name");
-            valid = name.is_empty() || name == b"unknown" || name == native_name;
-            valid
+            true
         });
-        valid
+        true
     });
-    valid
+    crate::replay::splice(&payload, &edits)
 }
 
 /// `antigravityNativeFunctionCallJSON`.
-fn native_call(item: &Res<'_>, fallback_id: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn native_call(item: &Res<'_>, fallback_id: &[u8]) -> Option<Vec<u8>> {
     let name = field(item, "name");
     let args = item.get("args");
     if name.is_empty() || !args.exists() {
@@ -185,89 +114,60 @@ fn native_call(item: &Res<'_>, fallback_id: &[u8]) -> Option<Vec<u8>> {
     Some(call)
 }
 
-/// `restoreAntigravityNativeFunctionCallReplay`: one call back to its native identity
-/// and, when `allow_signature`, its signature. A call whose ID is neither native nor
-/// provenance (and not a schema-matched legacy ID) only gets the signature.
-pub(super) fn restore_native_call(
-    payload: &[u8],
-    content: usize,
-    part: usize,
-    item: &Res<'_>,
-    allow_legacy: bool,
-    allow_signature: bool,
-) -> Option<Vec<u8>> {
-    let part_path = format!("request.contents.{content}.parts.{part}");
-    let signature_path = format!("{part_path}.thoughtSignature");
-    let current = gj::get(payload, &format!("{part_path}.functionCall"));
-    if !current.exists() {
-        return None;
-    }
-    let current_id = field(&current, "id");
-    let native_id = field(item, "call_id");
-    let native_name = field(item, "name");
-    let signature = field(item, "thoughtSignature");
-    if !(current_id == native_id || ag::is_claude_provenance_id(&current_id) || allow_legacy) {
-        if !allow_signature || signature.is_empty() || has_native_signature(&gj::get(payload, &signature_path).bytes())
-        {
-            return None;
-        }
-        let mut out = remove_signature_elsewhere(payload.to_vec(), content as i64, &signature, &part_path);
-        return gj::set_str(&mut out, &signature_path, &signature).then_some(out);
-    }
-    if current_id != native_id && !responses_can_restore_id(payload, &current_id, &native_name) {
-        return None;
-    }
-    let call = native_call(item, &current_id)?;
-    let mut out = payload.to_vec();
-    if !gj::set_raw(&mut out, &format!("{part_path}.functionCall"), &call) {
-        return None;
-    }
-    for f in SIGNATURE_FIELDS {
-        delete_go(&mut out, &format!("{part_path}.{f}"));
-    }
-    if allow_signature && !signature.is_empty() {
-        out = remove_signature_elsewhere(out, content as i64, &signature, &part_path);
-        set_str_go(&mut out, &signature_path, &signature);
-    }
-    if !current_id.is_empty() && !native_id.is_empty() && current_id != native_id {
-        out = rewrite_response_ids(out, &current_id, &native_id, &native_name);
-    }
-    (out != payload).then_some(out)
-}
+/// The most bytes one request's replay reads and rewrites: each turn it restores into, the
+/// responses it renames and any context hashed a second time. A response is charged for the
+/// call it answers only, so parallel results of any size a request can hold stay far below
+/// the bound; only a request arranged so that item after item reworks the same large part
+/// of the history passes it.
+pub(super) const MAX_REPLAY_WORK: usize = 1 << 31;
 
-/// `applyAntigravityReasoningReplayItems` (sequential): each eligible item applied to
-/// the payload the previous one produced. `None` when nothing changed.
-// ponytail: the history is indexed again after each applied item, so restoring n items
-// walks the body n times (Go's sequential path does the same; its batch splicer, which
-// Go's tests compare with it, does one pass). Port the splicer if replay of long
-// histories shows up in request preparation time.
-pub(super) fn apply_items(payload: &[u8], items: &[Vec<u8>], schemas: &Schemas) -> Option<Vec<u8>> {
+/// `applyAntigravityReasoningReplayItems`: each eligible item applied to what the items
+/// before it left. `None` when nothing changed; `Err` past `limit` bytes of work.
+pub(super) fn replay_items(
+    payload: &[u8],
+    items: &[Vec<u8>],
+    schemas: &Schemas,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, String> {
     let mut current = payload.to_vec();
-    let mut changed = false;
-    let mut next = 0;
+    let (mut changed, mut next, mut work) = (false, 0, 0);
     while next < items.len() {
-        let index = Index::new(&current);
-        let mut updated = None;
-        while next < items.len() {
+        // One index serves every item until one adds a content.
+        let mut index = Index::new(&current);
+        let (mut edited, mut rebuilt) = (false, None);
+        while next < items.len() && rebuilt.is_none() {
             let item = gj::parse(&items[next]);
             next += 1;
             if index.eligible(&item, schemas)
-                && let Some(out) = index.insert(&current, &item, schemas)
+                && let Some(edit) = index.insert(&item, schemas)
             {
-                updated = Some(out);
-                break;
+                changed = true;
+                match edit {
+                    Edit::Parts { grown, parts } => {
+                        edited = true;
+                        index.rewrite(grown, parts);
+                    }
+                    Edit::Payload(payload) => rebuilt = Some(payload),
+                }
+            }
+            if work + index.work.get() > limit {
+                return Err("antigravity executor: this history is too large to replay".into());
             }
         }
+        work += index.work.get();
+        let updated = rebuilt.or_else(|| edited.then(|| index.payload()));
         drop(index);
-        match updated {
-            Some(out) => {
-                current = out;
-                changed = true;
-            }
-            None => break,
+        if let Some(updated) = updated {
+            current = updated;
         }
     }
-    changed.then_some(current)
+    Ok(changed.then_some(current))
+}
+
+/// [`replay_items`] within the bound, as the recorded cases call it.
+#[cfg(test)]
+pub(super) fn apply_items(payload: &[u8], items: &[Vec<u8>], schemas: &Schemas) -> Option<Vec<u8>> {
+    replay_items(payload, items, schemas, MAX_REPLAY_WORK).expect("within the work bound")
 }
 
 // ---------------------------------------------------------------------------------------
@@ -275,9 +175,9 @@ pub(super) fn apply_items(payload: &[u8], items: &[Vec<u8>], schemas: &Schemas) 
 
 /// `prepareAntigravityGeminiReasoningReplayPayload` for Gemini-family models: the
 /// ledger's signatures and native calls restored, then the cache-independent history
-/// repairs and Go's pairing check. A pairing that only replay broke clears the ledger
-/// and sends the original payload; any other broken pairing is a 400 (`Err`), except in a
-/// token count.
+/// repairs and Go's pairing check. A replay past [`MAX_REPLAY_WORK`] is refused. A pairing
+/// that only replay broke clears the ledger and sends the original payload; any other
+/// broken pairing is a 400 (`Err`), except in a token count.
 pub(crate) fn prepare(req: &ExecRequest, model: &str, payload: Vec<u8>) -> Result<(Vec<u8>, Scope), String> {
     if !ag::uses_reasoning_replay(model) {
         return Ok((payload, Scope::default()));
@@ -293,7 +193,7 @@ pub(crate) fn prepare(req: &ExecRequest, model: &str, payload: Vec<u8>) -> Resul
             } else {
                 Schemas::new()
             };
-            replayed = apply_items(&payload, &items, &schemas);
+            replayed = replay_items(&payload, &items, &schemas, MAX_REPLAY_WORK)?;
         }
     }
     let (working, original) = match replayed {

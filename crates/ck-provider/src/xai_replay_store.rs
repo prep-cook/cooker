@@ -1,5 +1,5 @@
 //! The in-process Grok reasoning replay cache (internal/cache/xai_reasoning_replay_cache.go),
-//! bounded by entry count, entry size and total size.
+//! bounded by entry count, entry size and total size of keys and items.
 //!
 //! An entry outlives the response stream it came from, so it lives on the heap; the byte
 //! bounds keep that heap bounded. Go bounds only the entry count. A turn's items are charged
@@ -19,7 +19,7 @@ const MAX_ENTRIES: usize = 10240;
 const EVICT_BATCH: usize = 128;
 /// The largest turn one entry keeps, as the shared signed-thinking replay bounds it.
 const MAX_ENTRY_BYTES: usize = crate::replay::MAX_BYTES_PER_ENTRY;
-/// The most bytes all entries keep together; the oldest entries go first beyond it.
+/// The most bytes all keys and items keep together; the oldest entries go first beyond it.
 const MAX_BYTES: usize = 256 << 20;
 
 struct Entry {
@@ -78,7 +78,8 @@ impl Default for Store {
 /// `xaiReasoningReplayCacheKey`.
 fn cache_key(scope: &ReplayScope) -> Option<String> {
     let (model, session) = (scope.model_name.trim(), scope.session_key.trim());
-    (!model.is_empty() && !session.is_empty()).then(|| format!("xai-reasoning-replay\0{model}\0{session}"))
+    (!model.is_empty() && !session.is_empty())
+        .then(|| crate::replay::key_digest(&format!("xai-reasoning-replay\0{model}\0{session}")))
 }
 
 impl Store {
@@ -109,10 +110,11 @@ impl Store {
         let Some(key) = cache_key(scope) else {
             return false;
         };
-        let bytes = items.iter().map(Vec::len).sum();
+        let bytes: usize = items.iter().map(Vec::len).sum();
         if bytes > self.limits.0 {
             return false;
         }
+        let bytes = key.len() + bytes;
         let mut entries = self.lock();
         entries.reserved -= std::mem::take(&mut held.bytes);
         entries.remove(&key);
@@ -204,6 +206,9 @@ impl Drop for Reservation<'_> {
 mod tests {
     use super::*;
 
+    /// What each entry's key takes of the total.
+    const KEY: usize = 64;
+
     fn scope(session: &str) -> ReplayScope {
         ReplayScope {
             model_name: "grok-4.3".into(),
@@ -215,19 +220,31 @@ mod tests {
     /// passes its bound; the byte count follows every insert, replacement and removal.
     #[test]
     fn entries_are_bounded_in_bytes() {
-        let store = Store::with_limits(10, 25);
-        assert!(!store.put(&scope("big"), vec![vec![b'x'; 11]], store.reserve()));
+        // One byte short of three entries.
+        let store = Store::with_limits(10_000, 3 * (10_000 + KEY) - 1);
+        assert!(!store.put(&scope("big"), vec![vec![b'x'; 10_001]], store.reserve()));
         for session in ["a", "b", "c"] {
-            assert!(store.put(&scope(session), vec![vec![b'x'; 10]], store.reserve()));
+            assert!(store.put(&scope(session), vec![vec![b'x'; 10_000]], store.reserve()));
         }
         let bytes = || store.entries.lock().unwrap().bytes;
-        assert_eq!(bytes(), 20);
+        assert_eq!(bytes(), 20_000 + 2 * KEY);
         assert!(store.get(&scope("a")).is_none(), "the oldest entry stays");
         assert!(store.get(&scope("c")).is_some());
-        assert!(store.put(&scope("c"), vec![vec![b'x'; 4]], store.reserve()));
-        assert_eq!(bytes(), 14);
+        assert!(store.put(&scope("c"), vec![vec![b'x'; 4_000]], store.reserve()));
+        assert_eq!(bytes(), 14_000 + 2 * KEY);
         store.delete(&scope("b"));
-        assert_eq!(bytes(), 4);
+        assert_eq!(bytes(), 4_000 + KEY);
+    }
+
+    /// A multi-megabyte session id is kept as a digest, which counts toward the total.
+    #[test]
+    fn a_session_of_any_length_costs_a_fixed_key() {
+        let store = Store::with_limits(10, 100);
+        let session = "s".repeat(8 << 20);
+        assert!(store.put(&scope(&session), vec![vec![b'x'; 10]], store.reserve()));
+        assert_eq!(store.entries.lock().unwrap().bytes, 10 + KEY);
+        assert!(store.get(&scope(&session)).is_some());
+        assert!(store.get(&scope(&format!("{session}t"))).is_none());
     }
 
     /// A reservation is refused past the entry bound or the cache's room, evicts the oldest
@@ -235,43 +252,50 @@ mod tests {
     /// turn evicts entries to leave room for other reservations.
     #[test]
     fn reservations_bound_turns_before_they_are_built() {
-        let store = Store::with_limits(10, 25);
-        assert!(store.put(&scope("a"), vec![vec![b'x'; 10]], store.reserve()));
-        assert!(store.put(&scope("b"), vec![vec![b'x'; 10]], store.reserve()));
+        let store = Store::with_limits(10_000, 25_000);
+        assert!(store.put(&scope("a"), vec![vec![b'x'; 10_000]], store.reserve()));
+        assert!(store.put(&scope("b"), vec![vec![b'x'; 10_000]], store.reserve()));
         let state = || {
             let entries = store.entries.lock().unwrap();
             (entries.bytes, entries.reserved)
         };
         let mut first = store.reserve();
-        assert!(first.charge(6) && !first.charge(5), "an entry holds 10 bytes");
-        assert_eq!(state(), (10, 6), "the oldest entry made room");
+        assert!(
+            first.charge(6_000) && !first.charge(4_001),
+            "an entry holds 10,000 bytes"
+        );
+        assert_eq!(state(), (10_000 + KEY, 6_000), "the oldest entry made room");
         assert!(store.get(&scope("a")).is_none());
         let mut second = store.reserve();
-        assert!(second.charge(10));
-        assert!(!store.reserve().charge(10), "reservations fill the cache");
-        assert_eq!(state(), (0, 16));
+        assert!(second.charge(10_000));
+        assert!(!store.reserve().charge(9_001), "reservations fill the cache");
+        assert_eq!(state(), (0, 16_000));
         drop(second);
-        assert_eq!(state(), (0, 6));
-        assert!(store.put(&scope("c"), vec![vec![b'x'; 4]], first));
-        assert_eq!(state(), (4, 0));
+        assert_eq!(state(), (0, 6_000));
+        assert!(store.put(&scope("c"), vec![vec![b'x'; 4_000]], first));
+        assert_eq!(state(), (4_000 + KEY, 0));
         let mut other = store.reserve();
-        assert!(other.charge(10));
-        assert!(store.put(&scope("d"), vec![vec![b'x'; 10]], store.reserve()));
-        assert!(store.put(&scope("e"), vec![vec![b'x'; 10]], store.reserve()));
-        assert_eq!(state(), (10, 10), "entries leave room for what is reserved");
+        assert!(other.charge(10_000));
+        assert!(store.put(&scope("d"), vec![vec![b'x'; 10_000]], store.reserve()));
+        assert!(store.put(&scope("e"), vec![vec![b'x'; 10_000]], store.reserve()));
+        assert_eq!(
+            state(),
+            (10_000 + KEY, 10_000),
+            "entries leave room for what is reserved"
+        );
     }
 
     /// A kept turn's reservation becomes its entry in one step, so it does not count twice
     /// and evict an entry the cache has room for.
     #[test]
     fn a_kept_turn_hands_over_its_reservation() {
-        let store = Store::with_limits(10, 25);
-        assert!(store.put(&scope("a"), vec![vec![b'x'; 10]], store.reserve()));
-        assert!(store.put(&scope("b"), vec![vec![b'x'; 10]], store.reserve()));
+        let store = Store::with_limits(10_000, 25_000 + 3 * KEY);
+        assert!(store.put(&scope("a"), vec![vec![b'x'; 10_000]], store.reserve()));
+        assert!(store.put(&scope("b"), vec![vec![b'x'; 10_000]], store.reserve()));
         let mut held = store.reserve();
-        assert!(held.charge(5));
-        assert!(store.put(&scope("c"), vec![vec![b'x'; 5]], held));
-        assert_eq!(store.entries.lock().unwrap().bytes, 25);
+        assert!(held.charge(5_000));
+        assert!(store.put(&scope("c"), vec![vec![b'x'; 5_000]], held));
+        assert_eq!(store.entries.lock().unwrap().bytes, 25_000 + 3 * KEY);
         assert!(store.get(&scope("a")).is_some());
     }
 }

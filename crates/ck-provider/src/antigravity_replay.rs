@@ -8,13 +8,13 @@
 //! signature finds its part by the part's text hash or, for legacy items, by position
 //! under an unchanged context fingerprint. A native call is found by its ID, its
 //! Claude-facing provenance ID, or its name and arguments.
-// ponytail: Go applies items through a batch splicer that falls back to this sequential
-// path; Go's differential tests assert both give identical payloads, so only the
-// sequential path is ported. Go's debug-level replay logs are not reproduced.
+// Items apply one after another to one index of the request, each rewriting only the
+// parts it touches. Go's debug-level replay logs are not reproduced.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::cache::{self, MAX_REPLAY_BYTES, MAX_REPLAY_ITEMS, ReplaySnapshot};
@@ -36,6 +36,10 @@ pub(crate) use scope::Scope;
 use scope::*;
 mod index;
 use index::*;
+mod chain;
+use chain::*;
+mod edit;
+use edit::*;
 mod apply;
 use apply::*;
 pub(crate) use apply::{clear_on_invalid_signature, prepare};
