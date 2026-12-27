@@ -72,11 +72,7 @@ pub(super) fn message_turns(
         if original == b"user" {
             blocks = align_claude_tool_results(blocks, &preceding);
         }
-        let mut parts = Parts {
-            items: vec![],
-            pending: vec![],
-            pending_kind: vec![],
-        };
+        let mut parts = Parts::default();
         for (j, block) in blocks.iter().enumerate() {
             let kind = block.get("type");
             if kind.kind != Kind::String {

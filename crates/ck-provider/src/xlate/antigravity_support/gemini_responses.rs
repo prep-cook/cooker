@@ -26,6 +26,7 @@ mod carrier;
 mod contents;
 mod items;
 mod media;
+mod pending;
 mod reasoning;
 mod tool_search;
 
@@ -37,6 +38,7 @@ pub(crate) use contents::merge_adjacent_user_contents;
 use contents::*;
 use items::*;
 use media::*;
+use pending::Pending;
 pub(crate) use reasoning::cache_text_signatures;
 use reasoning::*;
 use tool_search::*;

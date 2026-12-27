@@ -51,6 +51,129 @@ pub(super) fn str_of(r: &Res<'_>) -> Vec<u8> {
 // ---------------------------------------------------------------------------------------
 // Request normalization
 
+/// The declarations that decide what gets rewritten.
+struct Declarations<'a> {
+    all: Vec<responses_tools::Descriptor<'a>>,
+    winners: HashMap<Vec<u8>, usize>,
+    /// The names that have a custom patch declaration.
+    affected: HashSet<Vec<u8>>,
+}
+
+/// `array` with each element `edit` answers replaced, spliced in one pass so the bytes
+/// between elements stay; `None` when it replaces none.
+fn edit_elements(
+    array: &Res<'_>,
+    mut edit: impl FnMut(&Res<'_>) -> Result<Option<Vec<u8>>, String>,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut out = vec![];
+    let mut copied = 0;
+    for item in array.array() {
+        let Some(new) = edit(&item)? else { continue };
+        let start = item.index - array.index;
+        out.extend_from_slice(&array.raw[copied..start]);
+        out.extend_from_slice(&new);
+        copied = start + item.raw.len();
+    }
+    if copied == 0 {
+        return Ok(None);
+    }
+    out.extend_from_slice(&array.raw[copied..]);
+    Ok(Some(out))
+}
+
+fn normalize_tools(tools: &Res<'_>, namespace: &[u8], declarations: &Declarations<'_>) -> Vec<u8> {
+    let mut items = vec![];
+    for tool in tools.array() {
+        let mut item = tool.raw.to_vec();
+        if &*tool.get("type").bytes() == b"namespace" {
+            for key in ["tools", "children"] {
+                let children = tool.get(key);
+                if children.is_array() {
+                    let normalized = normalize_tools(&children, &tool.get("name").bytes(), declarations);
+                    gj::set_raw(&mut item, key, normalized);
+                    break;
+                }
+            }
+        } else {
+            let mut name = str_of(&tool.get("name"));
+            if name.is_empty() {
+                name = str_of(&tool.get("function.name"));
+            }
+            let qualified = qualify_namespace_name(namespace, &name);
+            if let Some(&winner) = declarations.winners.get(&qualified)
+                && declarations.affected.contains(&qualified)
+            {
+                if declarations.all[winner].tool.index != tool.index {
+                    continue;
+                }
+                if apply_patch::is_custom_tool(&tool) {
+                    gj::set_str(&mut item, "type", "function");
+                    gj::set_str(&mut item, "description", apply_patch::description(&tool));
+                    gj::set_raw(&mut item, "parameters", apply_patch::PARAMETERS);
+                    gj::delete(&mut item, "format");
+                }
+            }
+        }
+        items.push(item);
+    }
+    join_raw_array(&items)
+}
+
+/// An `input` item rewritten, `None` when it stays. `patch_history` holds the call IDs of
+/// the custom patch calls.
+fn normalize_item(
+    item: &Res<'_>,
+    patch_history: &HashSet<Vec<u8>>,
+    declarations: &Declarations<'_>,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut out;
+    match &*item.get("type").bytes() {
+        b"additional_tools" => {
+            let tools = item.get("tools");
+            if !tools.is_array() {
+                return Ok(None);
+            }
+            out = item.raw.to_vec();
+            gj::set_raw(&mut out, "tools", normalize_tools(&tools, b"", declarations));
+        }
+        b"custom_tool_call" if trim_space(&item.get("name").bytes()) == b"apply_patch" => {
+            let patch = item.get("input");
+            if patch.kind != Kind::String {
+                return Err("apply_patch history input must be a string".into());
+            }
+            out = item.raw.to_vec();
+            gj::set_str(&mut out, "type", "function_call");
+            gj::set_str(&mut out, "arguments", apply_patch::wrap_input(&patch.s));
+            gj::delete(&mut out, "input");
+        }
+        b"custom_tool_call_output" if patch_history.contains(&*item.get("call_id").bytes()) => {
+            out = item.raw.to_vec();
+            gj::set_str(&mut out, "type", "function_call_output");
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(out))
+}
+
+fn normalize_choice(choice: &Res<'_>, declarations: &Declarations<'_>) -> Result<Vec<u8>, String> {
+    let mut out = choice.raw.to_vec();
+    let qualified = qualify_namespace_name(&choice.get("namespace").bytes(), &choice.get("name").bytes());
+    if let Some(&winner) = declarations.winners.get(&qualified)
+        && apply_patch::is_custom_tool(&declarations.all[winner].tool)
+        && &*choice.get("type").bytes() == b"custom"
+    {
+        gj::set_str(&mut out, "type", "function");
+    }
+    let children = edit_elements(&choice.get("tools"), |child| {
+        let new = normalize_choice(child, declarations)?;
+        Ok((new != *child.raw).then_some(new))
+    })?;
+    if let Some(children) = children {
+        gj::set_raw(&mut out, "tools", children);
+    }
+    Ok(out)
+}
+
 /// translator/common NormalizeApplyPatchResponsesRequest: the winning custom `apply_patch`
 /// declaration (top-level, `additional_tools` or namespace child) becomes a function with
 /// an `input` string parameter, losing duplicates of a patch name are dropped, custom patch
@@ -61,132 +184,34 @@ pub fn normalize_request(raw: &[u8]) -> Result<Vec<u8>, String> {
         return Err("invalid Responses request JSON".into());
     }
     let root = gj::parse(raw);
-    let descriptors = responses_tools::descriptors(&root);
-    let winners = responses_tools::winners(&descriptors);
-    let affected: HashSet<Vec<u8>> = descriptors
+    let all = responses_tools::descriptors(&root);
+    let winners = responses_tools::winners(&all);
+    let affected = all
         .iter()
         .filter(|d| apply_patch::is_custom_tool(&d.tool))
         .map(|d| d.name.clone())
         .collect();
-    let normalize_tools = |tools: &Res<'_>, namespace: &[u8]| -> Vec<u8> {
-        fn walk(
-            tools: &Res<'_>,
-            namespace: &[u8],
-            winners: &HashMap<Vec<u8>, usize>,
-            affected: &HashSet<Vec<u8>>,
-            descriptors: &[responses_tools::Descriptor<'_>],
-        ) -> Vec<u8> {
-            let mut items = vec![];
-            for tool in tools.array() {
-                let mut item = tool.raw.to_vec();
-                if &*tool.get("type").bytes() == b"namespace" {
-                    for key in ["tools", "children"] {
-                        let children = tool.get(key);
-                        if children.is_array() {
-                            let normalized = walk(&children, &tool.get("name").bytes(), winners, affected, descriptors);
-                            gj::set_raw(&mut item, key, normalized);
-                            break;
-                        }
-                    }
-                } else {
-                    let mut name = str_of(&tool.get("name"));
-                    if name.is_empty() {
-                        name = str_of(&tool.get("function.name"));
-                    }
-                    let qualified = qualify_namespace_name(namespace, &name);
-                    if let Some(&winner) = winners.get(&qualified)
-                        && affected.contains(&qualified)
-                    {
-                        if descriptors[winner].tool.index != tool.index {
-                            continue;
-                        }
-                        if apply_patch::is_custom_tool(&tool) {
-                            gj::set_str(&mut item, "type", "function");
-                            gj::set_str(&mut item, "description", apply_patch::description(&tool));
-                            gj::set_raw(&mut item, "parameters", apply_patch::PARAMETERS);
-                            gj::delete(&mut item, "format");
-                        }
-                    }
-                }
-                items.push(item);
-            }
-            join_raw_array(&items)
-        }
-        walk(tools, namespace, &winners, &affected, &descriptors)
-    };
+    let declarations = Declarations { all, winners, affected };
     let mut out = raw.to_vec();
     let tools = root.get("tools");
     if tools.is_array() {
-        gj::set_raw(&mut out, "tools", normalize_tools(&tools, b""));
+        gj::set_raw(&mut out, "tools", normalize_tools(&tools, b"", &declarations));
     }
-    let input = root.get("input").array();
+    let input = root.get("input");
     let patch_history: HashSet<Vec<u8>> = input
+        .array()
         .iter()
         .filter(|item| {
             &*item.get("type").bytes() == b"custom_tool_call" && trim_space(&item.get("name").bytes()) == b"apply_patch"
         })
         .map(|item| str_of(&item.get("call_id")))
         .collect();
-    for (i, item) in input.iter().enumerate() {
-        let path = format!("input.{i}");
-        match &*item.get("type").bytes() {
-            b"additional_tools" => {
-                let tools = item.get("tools");
-                if tools.is_array() {
-                    gj::set_raw(&mut out, &format!("{path}.tools"), normalize_tools(&tools, b""));
-                }
-            }
-            b"custom_tool_call" => {
-                if trim_space(&item.get("name").bytes()) != b"apply_patch" {
-                    continue;
-                }
-                let patch = item.get("input");
-                if patch.kind != Kind::String {
-                    return Err("apply_patch history input must be a string".into());
-                }
-                gj::set_str(&mut out, &format!("{path}.type"), "function_call");
-                gj::set_str(
-                    &mut out,
-                    &format!("{path}.arguments"),
-                    apply_patch::wrap_input(&patch.s),
-                );
-                gj::delete(&mut out, &format!("{path}.input"));
-            }
-            b"custom_tool_call_output" if patch_history.contains(&*item.get("call_id").bytes()) => {
-                gj::set_str(&mut out, &format!("{path}.type"), "function_call_output");
-            }
-            _ => {}
-        }
-    }
-    fn normalize_choice(
-        choice: &Res<'_>,
-        winners: &HashMap<Vec<u8>, usize>,
-        descriptors: &[responses_tools::Descriptor<'_>],
-    ) -> Vec<u8> {
-        let mut out = choice.raw.to_vec();
-        let qualified = qualify_namespace_name(&choice.get("namespace").bytes(), &choice.get("name").bytes());
-        if let Some(&winner) = winners.get(&qualified)
-            && apply_patch::is_custom_tool(&descriptors[winner].tool)
-            && &*choice.get("type").bytes() == b"custom"
-        {
-            gj::set_str(&mut out, "type", "function");
-        }
-        for (i, child) in choice.get("tools").array().iter().enumerate() {
-            gj::set_raw(
-                &mut out,
-                &format!("tools.{i}"),
-                normalize_choice(child, winners, descriptors),
-            );
-        }
-        out
+    if let Some(input) = edit_elements(&input, |item| normalize_item(item, &patch_history, &declarations))? {
+        gj::set_raw(&mut out, "input", input);
     }
     let choice = root.get("tool_choice");
     if choice.is_object() {
-        gj::set_raw(
-            &mut out,
-            "tool_choice",
-            normalize_choice(&choice, &winners, &descriptors),
-        );
+        gj::set_raw(&mut out, "tool_choice", normalize_choice(&choice, &declarations)?);
     }
     Ok(out)
 }
@@ -230,4 +255,35 @@ pub(super) fn prefer_chat_function_patch_tools(original: &[u8], declarations: &[
     let mut out = declarations.to_vec();
     gj::set_raw(&mut out, "tools", join_raw_array(&tools));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_patch_histories_and_choices_are_rewritten() {
+        const ITEMS: usize = 10_000;
+        let call = format!(
+            r#"{{"type":"custom_tool_call","call_id":"c","name":"apply_patch","input":"{}"}}"#,
+            "x".repeat(500)
+        );
+        let choice = r#"{"type":"custom","name":"apply_patch"}"#;
+        let raw = format!(
+            r#"{{"tools":[{{"type":"custom","name":"apply_patch"}}],"input":[{}],"tool_choice":{{"type":"allowed_tools","tools":[{}]}}}}"#,
+            vec![call.as_str(); ITEMS].join(" , "),
+            vec![choice; ITEMS].join(" , ")
+        );
+        let out = normalize_request(raw.as_bytes()).unwrap();
+        let input = gj::get(&out, "input").array();
+        assert_eq!(input.len(), ITEMS);
+        assert_eq!(input[ITEMS - 1].get("type").str(), "function_call");
+        assert!(!input[ITEMS - 1].get("input").exists());
+        let choices = gj::get(&out, "tool_choice.tools").array();
+        assert_eq!(choices.len(), ITEMS);
+        assert_eq!(choices[ITEMS - 1].get("type").str(), "function");
+        // The space between the elements stays as sent.
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out.matches("} , {").count(), 2 * (ITEMS - 1));
+    }
 }

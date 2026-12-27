@@ -9,7 +9,6 @@ fn crates/ck-config/src/validate.rs::parse_duration 84
 fn crates/ck-data-control/src/lcp.rs::Matcher::bind_locked 93
 fn crates/ck-provider/src/antigravity_auth/login.rs::login 84
 fn crates/ck-provider/src/antigravity_replay/accumulate.rs::Accumulator::observe_part 131
-fn crates/ck-provider/src/antigravity_request/history.rs::normalize_function_response_roles 95
 fn crates/ck-provider/src/antigravity_request/merge.rs::merge_stream 111
 fn crates/ck-provider/src/antigravity_tests.rs::credits_lookup_loads_the_hint 81
 fn crates/ck-provider/src/claude/alias.rs::plan 123
@@ -97,18 +96,15 @@ fn crates/ck-provider/src/thinking/validate.rs::validate_config 127
 fn crates/ck-provider/src/vertex.rs::VertexExecutor::generate 104
 fn crates/ck-provider/src/vertex_auth/private_key.rs::pem_decode 83
 fn crates/ck-provider/src/xai_request/tools.rs::namespace_dispatcher_tool 86
-fn crates/ck-provider/src/xlate/antigravity_chat.rs::assistant 103
 fn crates/ck-provider/src/xlate/antigravity_chat.rs::convert 108
-fn crates/ck-provider/src/xlate/antigravity_claude.rs::thinking_block 109
+fn crates/ck-provider/src/xlate/antigravity_claude.rs::thinking_block 82
 fn crates/ck-provider/src/xlate/antigravity_claude/signature.rs::strip_invalid_gemini_signature_thinking_blocks 103
 fn crates/ck-provider/src/xlate/antigravity_claude_response/non_stream.rs::non_stream 175
 fn crates/ck-provider/src/xlate/antigravity_claude_response/stream.rs::Stream::part 119
 fn crates/ck-provider/src/xlate/antigravity_claude_response/stream.rs::Stream::translate 116
 fn crates/ck-provider/src/xlate/antigravity_gemini.rs::rewrite_function_names 89
 fn crates/ck-provider/src/xlate/antigravity_responses.rs::rewrite_claude_reasoning 100
-fn crates/ck-provider/src/xlate/antigravity_support/claude_responses.rs::normalize_tool_call_outputs 96
 fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses/contents.rs::part_from_block 84
-fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses/reasoning.rs::pair_reasoning_with_function_calls 102
 fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses_response.rs::EvidenceLog::record 91
 fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses_response.rs::State::finish 146
 fn crates/ck-provider/src/xlate/antigravity_support/gemini_responses_response/non_stream.rs::non_stream 397
@@ -119,7 +115,6 @@ fn crates/ck-provider/src/xlate/apply_patch_responses/dispatcher.rs::State::expa
 fn crates/ck-provider/src/xlate/apply_patch_responses/dispatcher_stream.rs::State::transform 98
 fn crates/ck-provider/src/xlate/apply_patch_responses/events.rs::Bridge::envelope 104
 fn crates/ck-provider/src/xlate/apply_patch_responses/events.rs::Bridge::patch_event 97
-fn crates/ck-provider/src/xlate/apply_patch_responses/request.rs::normalize_request 134
 fn crates/ck-provider/src/xlate/claude_chat_request.rs::convert 171
 fn crates/ck-provider/src/xlate/claude_chat_request.rs::tools 115
 fn crates/ck-provider/src/xlate/claude_chat_response.rs::State::convert 128
