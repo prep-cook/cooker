@@ -164,6 +164,25 @@ fn snake_case_gemini_members_map_like_camel_case() {
     assert_eq!(chat["tools"][0]["function"]["parameters"], schema);
     let anthropic = translate(P::Gemini, P::Anthropic, &tools).unwrap();
     assert_eq!(anthropic["tools"][0]["input_schema"], schema);
+    // Members another protocol's encoder reads from the native config.
+    let config =
+        |config: Value| json!({"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":config});
+    let penalties = config(json!({"presence_penalty":0.5,"frequency_penalty":0.25}));
+    let chat = translate(P::Gemini, P::Chat, &penalties).unwrap();
+    assert_eq!(
+        (&chat["presence_penalty"], &chat["frequency_penalty"]),
+        (&json!(0.5), &json!(0.25))
+    );
+    let text = config(json!({"responseModalities":["TEXT"]}));
+    assert_eq!(
+        translate(P::Gemini, P::Chat, &text).unwrap()["modalities"],
+        json!(["text"])
+    );
+    assert_eq!(translate(P::Gemini, P::Gemini, &text).unwrap(), text);
+    for name in ["speech_config", "image_config"] {
+        let refused = translate(P::Gemini, P::Chat, &config(json!({name: {}})));
+        assert!(matches!(refused, Err(codec::Error::Unsupported)), "{name}");
+    }
 }
 
 /// Gemini's enum mode has no Chat or Anthropic form: the fence refuses it as unsupported, not
@@ -263,6 +282,30 @@ fn chat_reasoning_object_reaches_gemini_thinking() {
         let out = translate(P::Chat, P::Gemini, &chat(reasoning.clone())).unwrap();
         assert_eq!(out["generationConfig"]["thinkingConfig"], config, "{reasoning}");
     }
+}
+
+/// A Chat client that serialises unset options as null asks for nothing by them.
+#[test]
+fn chat_null_controls_are_unset_at_gemini() {
+    let mut input = json!({"model":"gpt-x","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":16});
+    for key in [
+        "temperature",
+        "top_p",
+        "max_tokens",
+        "n",
+        "seed",
+        "tools",
+        "tool_choice",
+        "modalities",
+        "audio",
+        "response_format",
+        "stop",
+    ] {
+        input[key] = Value::Null;
+    }
+    let out = translate(P::Chat, P::Gemini, &input).unwrap();
+    assert_eq!(out["generationConfig"], json!({"maxOutputTokens":16}), "{out}");
+    assert!(out.get("tools").is_none() && out.get("toolConfig").is_none(), "{out}");
 }
 
 /// The openai SDK's accumulated assistant message carries `tool_calls: null` and

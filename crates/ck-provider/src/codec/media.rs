@@ -326,10 +326,6 @@ impl Registry {
 
     /// Streams a registered payload's decoded bytes, from retained records when the payload has
     /// them and from its string otherwise.
-    #[allow(
-        dead_code,
-        reason = "only the images codec reads parts; test crates that include this module by path do not"
-    )]
     pub fn raw_bytes(&self, doc: &Document, node: usize, emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
         let media = self.get(doc, node)?.ok_or(Error::Position)?;
         let entry = &self.entries[*self.active.get(&node).ok_or(Error::Position)?];

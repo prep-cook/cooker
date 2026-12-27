@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::codec::interactions::request::{Egress, InteractionsCapability};
 use crate::codec::interactions::response::Ingress;
-use crate::codec::{self, BodyMode, Operation};
+use crate::codec::{self, BodyMode, Capability, Operation, RequestView, document::Value};
 use crate::codex_exec::{copy, encoding, source, streaming};
 use crate::devin::DevinExecutor;
 use crate::exec::{
@@ -29,12 +29,56 @@ use crate::types::{Attempt, Body, Counted, Execute, Request, Streams, Upstream};
 use bytes::Bytes;
 use futures_util::StreamExt;
 
+/// The Interactions destination less what Devin's own request cannot say: it has no member for
+/// a forced tool choice or for structured output, so a request that asks for either is refused.
+pub struct DevinCapability;
+
+impl Capability for DevinCapability {
+    fn destination(&self) -> &'static str {
+        InteractionsCapability.destination()
+    }
+
+    fn validate(&self, view: RequestView<'_>) -> codec::Result<()> {
+        InteractionsCapability.validate(view)?;
+        let doc = view.document;
+        let root = doc.root();
+        if let Some(choice) = doc.member(root, "tool_choice")? {
+            let free = match doc.node(choice)?.value {
+                Value::Null => true,
+                Value::Object => false,
+                // With no tool declared, calling none is what happens anyway.
+                _ if doc.string_is(choice, "none")? => match doc.member(root, "tools")? {
+                    Some(tools) => doc.node(tools)?.first.is_none(),
+                    None => true,
+                },
+                _ => doc.string_is(choice, "auto")?,
+            };
+            if !free {
+                return Err(codec::Error::Unsupported);
+            }
+        }
+        if let Some(format) = doc.member(root, "response_format")?
+            && !matches!(doc.node(format)?.value, Value::Null)
+        {
+            // A Gemini client states the kind of answer as a MIME type beside `type`.
+            let text = match doc.member(format, "responseMimeType")? {
+                Some(_) => crate::boundary::is(doc, format, "responseMimeType", "text/plain")?,
+                None => crate::boundary::is(doc, format, "type", "text")?,
+            };
+            if !text {
+                return Err(codec::Error::Unsupported);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Execute for DevinExecutor {
-    type Capability = InteractionsCapability;
+    type Capability = DevinCapability;
     type Ingress = Ingress;
 
-    fn capability(&self, _attempt: &Attempt<'_>) -> InteractionsCapability {
-        InteractionsCapability
+    fn capability(&self, _attempt: &Attempt<'_>) -> DevinCapability {
+        DevinCapability
     }
 
     async fn execute(

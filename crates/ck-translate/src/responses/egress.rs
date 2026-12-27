@@ -575,7 +575,7 @@ fn restore_originals(doc: &mut Document, x: usize, target: usize) -> Result<()> 
         // their started values.
         let carrier = doc.add(None, Value::Object)?;
         doc.append(carrier, field)?;
-        super::merge(doc, target, carrier)?;
+        doc.merge(target, carrier)?;
     }
     Ok(())
 }

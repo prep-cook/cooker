@@ -98,7 +98,6 @@ const CODEX_ITEM: &[&str] = &[
     "partial_image_index",
 ];
 
-/// The usage-bearing and creation members a Codex `response.completed` is read for.
 const IMAGE_CALL: &str = "image_generation_call";
 
 /// One SSE record the canonical records of an image keep in `X.source.sse`.

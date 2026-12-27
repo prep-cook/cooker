@@ -34,7 +34,7 @@ impl Projection {
         };
         if native {
             let attrs = doc.required(attributes.ok_or(Error::Schema)?, "native")?;
-            super::merge(doc, audio, attrs)?;
+            doc.merge(audio, attrs)?;
             doc.rename(audio, "audio")?;
             doc.append(doc.root(), audio)?;
         } else {

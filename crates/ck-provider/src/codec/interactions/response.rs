@@ -8,7 +8,10 @@
 //! `event_type`, as Go did (it ignored SSE event names); a payload that is not JSON, and
 //! `[DONE]`, carry nothing.
 
-use super::{request::node_bytes, tools::Identities};
+use super::{
+    request::node_bytes,
+    tools::{EXTERNAL_PREFIX, Identities, sandbox_name},
+};
 use crate::codec::table::Table;
 use crate::codec::{
     self, BodyMode, Error, Operation, Result,
@@ -390,7 +393,6 @@ fn contains_ignore_case(doc: &Document, node: usize, needle: &str) -> Result<boo
     Ok(false)
 }
 
-/// Antigravity's sandbox tools (`antigravityIntrinsicBase`).
 fn argument_bytes(owner: &mut Writer, doc: &Document, node: usize) -> Result<Vec<u8>> {
     if matches!(doc.node(node)?.value, Value::String(_)) {
         return node_bytes(doc, node);
@@ -403,28 +405,27 @@ fn argument_bytes(owner: &mut Writer, doc: &Document, node: usize) -> Result<Vec
     Ok(bytes)
 }
 
-const SANDBOX_TOOLS: &[&str] = &["read_file", "write_file", "execute_code"];
-const EXTERNAL_PREFIX: &str = "external_";
-
 /// A call's name for the client: for an Antigravity model, one `external_` comes off a name
-/// whose prefix chain ends in a sandbox tool (`AntigravityToolNameToClient`), undoing the
-/// request side's rename.
+/// the request side added it to.
 fn tool_name(doc: &Document, name: usize, antigravity: bool, e: &mut Encoder<'_, '_>) -> Result<()> {
     if !antigravity || !matches!(doc.node(name)?.value, Value::String(_)) {
         return doc.write(name, e);
     }
-    let mut text = String::new();
     let mut chars = doc.chars(name)?;
-    while let Some(c) = chars.next_scalar()? {
-        if text.len() > 256 {
+    for expected in EXTERNAL_PREFIX.chars() {
+        if chars.next_scalar()? != Some(expected) {
             return doc.write(name, e);
         }
-        text.push(c);
     }
-    match text.strip_prefix(EXTERNAL_PREFIX) {
-        Some(base) if SANDBOX_TOOLS.contains(&base.trim_start_matches(EXTERNAL_PREFIX)) => e.string(base),
-        _ => doc.write(name, e),
+    let mut all = doc.chars(name)?;
+    if !sandbox_name(|| all.next_scalar())? {
+        return doc.write(name, e);
     }
+    e.bytes(b"\"")?;
+    while let Some(c) = chars.next_scalar()? {
+        e.escaped(c.encode_utf8(&mut [0; 4]))?;
+    }
+    e.bytes(b"\"")
 }
 
 /// A count as an unsigned integer; another kind of value counts as unreported.

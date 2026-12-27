@@ -3,8 +3,9 @@
 use super::*;
 
 const PATHS: [&str; 2] = ["/v1/alpha/search", "/backend-api/codex/alpha/search"];
-const RESULT: &str = r#"{"results":[{"title":"Rust","uri":"https://e.x/rust","text":"t"}]}"#;
-const SEARCH: &str = r#"{"id":"s-1","model":"searcher","query":"rust","prompt_cache_key":"k"}"#;
+const RESULT: &str = r#"{"output":"Rust","encrypted_output":"b3BhcXVl"}"#;
+const SEARCH: &str =
+    r#"{"id":"s-1","model":"searcher","commands":{"search_query":[{"q":"rust"}]},"prompt_cache_key":"k"}"#;
 
 /// `plain` comes first in the order but did not opt in to Alpha Search.
 fn start(plain: &Mock, admitted: &Mock) -> Service {
@@ -58,7 +59,7 @@ fn a_search_needs_a_client_key_and_is_sent_and_settled_once() {
         assert_eq!(seen[0].auth.as_deref(), Some(&*format!("Bearer {KEY_B}")));
         assert_eq!(
             upstream_body(&seen[0]),
-            json!({"id":"s-1","model":"gpt-5.5","query":"rust"})
+            json!({"id":"s-1","model":"gpt-5.5","commands":{"search_query":[{"q":"rust"}]}})
         );
         assert!(s.terminate().success());
         let log = s.log.lock().unwrap().clone();

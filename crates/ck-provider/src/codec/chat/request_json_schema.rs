@@ -23,11 +23,7 @@ const COUNTS: [&str; 6] = [
 
 /// Whether the request came from Gemini ingress, so its tool schemas are Gemini schemas.
 pub(crate) fn from_gemini(doc: &Document) -> Result<bool> {
-    let x = doc.required(doc.root(), "x_ck")?;
-    match doc.member(x, "original_protocol")? {
-        Some(protocol) => doc.string_is(protocol, "gemini"),
-        None => Ok(false),
-    }
+    crate::boundary::from_protocol(doc, "gemini")
 }
 
 /// Refuses a declaration with both `parameters` and `parametersJsonSchema`, a NON_BLOCKING

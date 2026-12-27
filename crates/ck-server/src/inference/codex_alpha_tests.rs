@@ -20,9 +20,8 @@ type Script = Arc<Mutex<Vec<(u16, &'static str)>>>;
 
 /// The search result the client gets back as the upstream sent it, native members included.
 const RESULT: &str =
-    r#"{"results":[{"title":"Rust","uri":"https://e.x/rust","text":"t","rank":1}],"next":null,"id":"s-1"}"#;
-const SEARCH: &str =
-    r#"{"id":"s-1","model":"gpt-5.5","query":"rust <ws>","prompt_cache_key":"k","prompt_cache_retention":"24h"}"#;
+    r#"{"output":"Rust","encrypted_output":"b3BhcXVl","results":[{"ref_id":"turn0search0","rank":1}],"next":null}"#;
+const SEARCH: &str = r#"{"id":"s-1","model":"gpt-5.5","commands":{"search_query":[{"q":"rust <ws>"}]},"prompt_cache_key":"k","prompt_cache_retention":"24h"}"#;
 
 struct Case {
     name: &'static str,
@@ -75,7 +74,7 @@ fn cases() -> Vec<Case> {
         // Go selects with the route model: no credential registers this one.
         case(
             "an unknown model finds no credential",
-            r#"{"id":"s-1","model":"gpt-nope","query":"q"}"#,
+            r#"{"id":"s-1","model":"gpt-nope","commands":{}}"#,
             503,
             "auth_not_found: no auth available",
         ),
@@ -90,13 +89,13 @@ fn cases() -> Vec<Case> {
         },
         case(
             "a body that is not a search request is the client's error",
-            r#"{"id":"s-1","model":"gpt-5.5","query":1}"#,
+            r#"["gpt-5.5"]"#,
             400,
             "Invalid request",
         ),
         case(
             "a duplicate member is the client's error",
-            r#"{"id":"s-1","id":"s-1","model":"gpt-5.5","query":"q"}"#,
+            r#"{"id":"s-1","id":"s-1","model":"gpt-5.5"}"#,
             400,
             "duplicate JSON key",
         ),
@@ -164,7 +163,7 @@ fn assert_sent(name: &str, seen: &[(String, HeaderMap, Bytes)]) {
         assert_eq!(path, "/backend-api/codex/alpha/search", "{name}");
         assert_eq!(
             String::from_utf8_lossy(body),
-            r#"{"id":"s-1","model":"gpt-5.5","query":"rust \u003cws\u003e"}"#,
+            r#"{"commands":{"search_query":[{"q":"rust \u003cws\u003e"}]},"id":"s-1","model":"gpt-5.5"}"#,
             "{name}: prompt cache fields stripped with Go's map re-marshal"
         );
         assert_eq!(headers["chatgpt-account-id"], "acct-FAKE", "{name}");

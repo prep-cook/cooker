@@ -198,24 +198,7 @@ fn check_parameters(doc: &Document, parameters: usize) -> Result<()> {
                 return Err(Error::Unsupported);
             }
         }
-        // Ingress leaves a calling mode here that it cannot map. `VALIDATED` alone is Chat's
-        // default; any other one, or a list of names, limits what the model may call.
-        if let Some(config) = doc.member(native, "toolConfig")?
-            && matches!(doc.node(config)?.value, Value::Object)
-        {
-            for key in ["functionCallingConfig", "function_calling_config"] {
-                if let Some(calling) = doc.member(config, key)?
-                    && matches!(doc.node(calling)?.value, Value::Object)
-                {
-                    super::request_schema::only(doc, calling, &["mode"])?;
-                    if let Some(mode) = doc.member(calling, "mode")?
-                        && !doc.string_is(mode, "VALIDATED")?
-                    {
-                        return Err(Error::Unsupported);
-                    }
-                }
-            }
-        }
+        super::request::gemini::unmapped_calling(doc, native)?;
         if let Some(config) = doc.member(native, "generationConfig")?
             && matches!(doc.node(config)?.value, Value::Object)
         {
@@ -231,15 +214,7 @@ fn check_parameters(doc: &Document, parameters: usize) -> Result<()> {
 
 /// Whether the request came from Chat ingress.
 pub(super) fn from_chat(doc: &Document) -> Result<bool> {
-    original_protocol_is(doc, "chat")
-}
-
-fn original_protocol_is(doc: &Document, protocol: &str) -> Result<bool> {
-    let x = doc.required(doc.root(), "x_ck")?;
-    match doc.member(x, "original_protocol")? {
-        Some(original) => doc.string_is(original, protocol),
-        None => Ok(false),
-    }
+    crate::boundary::from_protocol(doc, "chat")
 }
 
 pub(super) fn members(doc: &Document, parent: usize, first: &mut bool, e: &mut Encoder<'_, '_>) -> Result<()> {

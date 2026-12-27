@@ -13,6 +13,7 @@ use super::tools::{self as declarations, Identities};
 use crate::boundary::is;
 use crate::codec::{
     self, Capability, Error, Operation, RequestView, Result, ValidatedRequest,
+    chat::request::gemini,
     document::{Document, Value},
     encode::{self, Encoder},
 };
@@ -20,6 +21,7 @@ use crate::gostr::GoStr;
 use ck_stream::{ScratchLease, Writer};
 
 mod calls;
+mod choice;
 mod generation;
 mod input;
 
@@ -56,6 +58,10 @@ impl codec::RequestEgress for Egress<'_> {
 }
 
 impl Egress<'_> {
+    fn antigravity(&self) -> bool {
+        self.model.go_lower().contains("antigravity")
+    }
+
     pub(crate) fn encode_with_tools(
         &self,
         request: &ValidatedRequest<'_>,
@@ -71,7 +77,7 @@ impl Egress<'_> {
             .transpose()?;
         let tools = declarations.as_deref().map(declarations::winners);
         let identities = match &tools {
-            Some(tools) => declarations::identities(tools, self.model.go_lower().contains("antigravity"))?,
+            Some(tools) => declarations::identities(tools, self.antigravity())?,
             None => Identities::new(),
         };
         let lease = encode::scratch(owner, |e| write(view, self, tools.as_deref(), e))?;
@@ -85,6 +91,7 @@ enum Source {
     Chat,
     Anthropic,
     Gemini,
+    Responses,
     Other,
 }
 
@@ -98,6 +105,8 @@ fn source(doc: &Document) -> Result<Source> {
         Source::Anthropic
     } else if is(doc, x, "original_protocol", "gemini")? {
         Source::Gemini
+    } else if is(doc, x, "original_protocol", "responses")? {
+        Source::Responses
     } else {
         Source::Other
     })
@@ -148,6 +157,8 @@ pub fn validate(view: RequestView<'_>) -> Result<()> {
         }
     }
     check_names(doc)?;
+    choice::check(doc, src)?;
+    response_format(doc, src)?;
     view.media.validate_registrations(doc, 0)?;
     Ok(())
 }
@@ -225,12 +236,7 @@ fn is_lower(doc: &Document, parent: usize, key: &str, value: &str) -> Result<boo
     if !string_like(doc, node)? {
         return Ok(false);
     }
-    let mut text = String::new();
-    let mut chars = doc.chars(node)?;
-    while let Some(c) = chars.next_scalar()? {
-        text.push(c);
-    }
-    Ok(text.trim().go_lower() == value)
+    Ok(text(doc, node)?.trim().go_lower() == value)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -254,17 +260,23 @@ fn write(
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
     let doc = view.document;
+    let src = source(doc)?;
     doc.with_table(|table| {
         let ctx = Ctx {
             view,
             doc,
-            src: source(doc)?,
+            src,
             responses: native_tools.is_some(),
-            antigravity: egress.model.go_lower().contains("antigravity"),
+            antigravity: egress.antigravity(),
             history: History::read(doc, table)?,
         };
         body(&ctx, egress, native_tools, e)
-    })
+    })?;
+    // Schema conversion needs the scratch table that the call history just released.
+    if let Some(format) = response_format(doc, src)? {
+        format.write(doc, e)?;
+    }
+    e.bytes(b"}")
 }
 
 fn body(
@@ -291,7 +303,6 @@ fn body(
     system_instruction(ctx, e)?;
     generation_config(ctx, e)?;
     if ctx.src == Source::Chat {
-        crate::boundary::member(doc, root, "response_format", e)?;
         if let Some(modalities) = doc.member(root, "modalities")? {
             e.bytes(b",\"response_modalities\":")?;
             doc.write(modalities, e)?;
@@ -304,11 +315,49 @@ fn body(
         }
     }
     if let Some(raw) = native_tools {
-        declarations::write(raw, ctx.antigravity, e)?;
+        declarations::write(raw, ctx.antigravity, e)
     } else {
-        tools(ctx, e)?;
+        tools(ctx, e)
     }
-    e.bytes(b"}")
+}
+
+enum Format {
+    Text,
+    Json(Option<usize>),
+}
+
+fn response_format(doc: &Document, src: Source) -> Result<Option<Format>> {
+    let Some(format) = doc.member(doc.root(), "response_format")? else {
+        return Ok(None);
+    };
+    if src == Source::Other || matches!(doc.node(format)?.value, Value::Null) {
+        return Ok(None);
+    }
+    if is(doc, format, "type", "text")? || gemini::plain_text(doc, format)? {
+        return Ok(Some(Format::Text));
+    }
+    let schema = if src == Source::Gemini {
+        gemini::json_mode(doc, format)?
+    } else if let Some(nested) = doc.member(format, "json_schema")? {
+        doc.member(nested, "schema")?
+    } else {
+        None
+    };
+    Ok(Some(Format::Json(schema)))
+}
+
+impl Format {
+    fn write(self, doc: &Document, e: &mut Encoder<'_, '_>) -> Result<()> {
+        e.bytes(b",\"response_format\":{\"type\":\"text\"")?;
+        if let Self::Json(schema) = self {
+            e.bytes(b",\"mime_type\":\"application/json\"")?;
+            if let Some(schema) = schema {
+                e.bytes(b",\"schema\":")?;
+                gemini::write_schema(doc, schema, e)?;
+            }
+        }
+        e.bytes(b"}")
+    }
 }
 
 /// `stream`: a Gemini client's pair always names it; the others copy the client's member, or
@@ -452,10 +501,5 @@ fn collect_texts(doc: &Document, content: usize, out: &mut Vec<usize>) -> Result
 }
 
 pub(super) fn node_bytes(doc: &Document, node: usize) -> Result<Vec<u8>> {
-    let mut chars = doc.chars(node)?;
-    let mut text = String::new();
-    while let Some(c) = chars.next_scalar()? {
-        text.push(c);
-    }
-    Ok(text.into_bytes())
+    text(doc, node).map(String::into_bytes)
 }

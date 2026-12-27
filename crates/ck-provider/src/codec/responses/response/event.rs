@@ -548,13 +548,30 @@ impl State {
         let root = doc.root();
         let at = self.find_event(doc)?;
         let index = doc.unsigned(doc.required(root, if text.summary { "summary_index" } else { "content_index" })?)?;
+        let content = doc.required(root, if text.snapshot { text.field } else { "delta" })?;
+        let open = self.items[at]
+            .blocks
+            .iter()
+            .position(|b| b.index == index && b.summary == text.summary);
+        // A delta on an open block goes on from the event itself, with no part built around it.
+        if !text.snapshot
+            && let Some(block) = open
+        {
+            if !self.items[at].blocks[block].opaque {
+                let reasoning = text.summary || text.part == "reasoning_text";
+                let names = (text.field, block::delta_name(text.field, reasoning));
+                self.add_text(owner, (at, block), names, doc, content, false)?;
+                self.block_logprobs(owner, at, block, doc, root, false)?;
+            }
+            return Ok(());
+        }
         let part = super::super::mapped(owner, |e| {
             e.bytes(b"{\"type\":")?;
             e.string(text.part)?;
             e.bytes(b",")?;
             e.string(text.field)?;
             e.bytes(b":")?;
-            doc.write(doc.required(root, if text.snapshot { text.field } else { "delta" })?, e)?;
+            doc.write(content, e)?;
             super::super::member(doc, root, "logprobs", e)?;
             e.bytes(b"}")
         })?;

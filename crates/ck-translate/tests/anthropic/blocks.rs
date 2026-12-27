@@ -1,7 +1,7 @@
 //! Block lookups by identity: indexed lookups keep the rules the retained-block scans enforced.
 use crate::{
-    BodyMode, Direction, Mapped, Operation, ResponseEgress, ResponseIngress, Value, anthropic, codec, events, identity,
-    json, sse,
+    BodyMode, Direction, Mapped, Operation, ResponseEgress, ResponseIngress, Value, anthropic, events, identity, json,
+    sse,
 };
 use std::task::Poll;
 
@@ -86,7 +86,7 @@ fn egress(records: &[(u32, Option<String>, Value)]) -> (Vec<Value>, Option<usize
     for (seq, (kind, name, data)) in records.iter().enumerate() {
         let mut data = data.clone();
         data["x_ck"]["seq"] = json!(seq);
-        codec::encode::publish(&mut mapped.writer, *kind, 0, |e| {
+        crate::semantic::publish(&mut mapped.writer, *kind, |e| {
             if let Some(name) = name {
                 e.bytes(format!("event: {name}\n").as_bytes())?;
             }

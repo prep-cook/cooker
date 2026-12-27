@@ -159,7 +159,7 @@ pub(crate) fn speech_upload(
     owner: &mut Writer,
 ) -> Result<Vec<u8>, ExecError> {
     let view = fenced(request, destination)?;
-    copy(&audio::encode(owner, view.document, target).map_err(|f| encoding(f.error))?)
+    copy(&audio::encode(owner, view.document, target).map_err(encoding)?)
 }
 
 /// The video upload in `dialect`, encoded from `destination`'s fence, and the job a non-create

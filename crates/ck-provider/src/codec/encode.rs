@@ -2,7 +2,6 @@ use ck_stream::{Record, Reservation, Writer};
 
 use super::{
     Error, Result,
-    json::{Kind, Scanner},
     source::{Source, Span},
 };
 
@@ -43,29 +42,7 @@ impl Encoder<'_, '_> {
         }
         if self.quoted {
             self.quoted = false;
-            let result = (|| {
-                let mut start = 0;
-                for (i, &byte) in bytes.iter().enumerate() {
-                    if byte == b'"' || byte == b'\\' || byte < 0x20 {
-                        self.bytes(&bytes[start..i])?;
-                        if byte >= 0x20 {
-                            self.bytes(&[b'\\', byte])?;
-                        } else {
-                            const HEX: &[u8] = b"0123456789abcdef";
-                            self.bytes(&[
-                                b'\\',
-                                b'u',
-                                b'0',
-                                b'0',
-                                HEX[usize::from(byte >> 4)],
-                                HEX[usize::from(byte & 15)],
-                            ])?;
-                        }
-                        start = i + 1;
-                    }
-                }
-                self.bytes(&bytes[start..])
-            })();
+            let result = escape(bytes, |run| self.bytes(run));
             self.quoted = true;
             return result;
         }
@@ -118,38 +95,6 @@ impl Encoder<'_, '_> {
         source.visit(span, |bytes| self.bytes(bytes))
     }
 
-    /// Re-encode validated JSON topology, dropping only insignificant whitespace.
-    pub fn json(&mut self, source: &Source, json: &Scanner, index: usize) -> Result<()> {
-        json.validate_source(source)?;
-        self.json_value(source, json, index)
-    }
-
-    fn json_value(&mut self, source: &Source, json: &Scanner, index: usize) -> Result<()> {
-        let node = json.nodes().get(index).ok_or(Error::Position)?;
-        match node.kind {
-            Kind::Object | Kind::Array => {
-                self.bytes(if node.kind == Kind::Object { b"{" } else { b"[" })?;
-                let mut child = node.first;
-                let mut first = true;
-                while let Some(index) = child {
-                    let member = &json.nodes()[index];
-                    if !first {
-                        self.bytes(b",")?;
-                    }
-                    if node.kind == Kind::Object {
-                        self.span(source, member.key.ok_or(Error::Json)?)?;
-                        self.bytes(b":")?;
-                    }
-                    self.json_value(source, json, index)?;
-                    first = false;
-                    child = member.next;
-                }
-                self.bytes(if node.kind == Kind::Object { b"}" } else { b"]" })
-            }
-            _ => self.span(source, node.span),
-        }
-    }
-
     /// Append decoded string contents, escaping only for the destination string.
     pub fn string_fragment(&mut self, source: &Source, span: Span) -> Result<()> {
         super::json::Decoded::new(source, span)?.text(|text| self.escaped(text))
@@ -157,7 +102,7 @@ impl Encoder<'_, '_> {
 
     /// Appends string contents without quotes.
     pub fn escaped(&mut self, text: &str) -> Result<()> {
-        escape(text, |bytes| self.bytes(bytes))
+        escape(text.as_bytes(), |bytes| self.bytes(bytes))
     }
 
     pub fn string(&mut self, text: &str) -> Result<()> {
@@ -196,10 +141,10 @@ fn store(
     Ok(())
 }
 
-/// Hands `text` to `emit` as JSON string contents, the runs between escapes whole.
-pub(super) fn escape(text: &str, mut emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+/// Hands UTF-8 `bytes` to `emit` as JSON string contents, the runs between escapes whole.
+/// Only ASCII is escaped, so a character may be split across calls.
+pub(super) fn escape(bytes: &[u8], mut emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
     const HEX: &[u8] = b"0123456789abcdef";
-    let bytes = text.as_bytes();
     let mut start = 0;
     for (index, &byte) in bytes.iter().enumerate() {
         if byte >= 0x20 && byte != b'"' && byte != b'\\' {
@@ -235,15 +180,6 @@ pub fn measure(encode: impl FnOnce(&mut Encoder<'_, '_>) -> Result<()>) -> Resul
 /// Count first because ck-stream reserves complete records with a known length.
 /// The closure must be deterministic and side-effect-free across both passes.
 /// Publication occurs only after the entire second pass succeeds.
-pub fn publish(
-    output: &mut Writer,
-    kind: u32,
-    correlation: u32,
-    encode: impl Fn(&mut Encoder<'_, '_>) -> Result<()>,
-) -> Result<Record> {
-    publish_record(output, kind, correlation, false, encode)
-}
-
 pub(super) fn publish_record(
     output: &mut Writer,
     kind: u32,
@@ -348,7 +284,7 @@ mod tests {
         for (i, &size) in sizes.iter().enumerate() {
             expected.resize(expected.len() + size, b'a' + i as u8);
         }
-        expected.extend_from_slice(br#""{\"k\":\"\u000a\"}""#);
+        expected.extend_from_slice(br#""{\"k\":\"\n\"}""#);
 
         let lease = scratch(&mut writer, write).unwrap();
         let mut stored = Vec::new();
@@ -358,7 +294,7 @@ mod tests {
         assert_eq!(stored, expected);
         drop(lease);
 
-        let record = publish(&mut writer, 0, 0, write).unwrap();
+        let record = publish_record(&mut writer, 0, 0, false, write).unwrap();
         let mut reader = store.reader(writer.id(), 0).unwrap();
         let lease = super::super::internal::committed(&mut reader, record).unwrap();
         let mut published = Vec::new();

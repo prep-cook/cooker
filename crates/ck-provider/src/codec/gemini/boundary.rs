@@ -1,6 +1,5 @@
 //! Gemini generation and count boundaries over the canonical inference stream.
 
-pub mod envelope;
 pub mod request;
 pub mod request_content;
 mod request_encode;
@@ -9,6 +8,7 @@ pub mod request_schema;
 
 pub mod response;
 
+pub(in crate::codec) use request_encode::modalities;
 pub(in crate::codec) use request_foreign::reasoning_signature;
 
 use crate::boundary::{is, mapped, member, string};

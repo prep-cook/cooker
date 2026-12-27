@@ -169,7 +169,7 @@ impl Publisher {
         if utf8 {
             let text = std::str::from_utf8(bytes).map_err(|_| Error::Utf8)?;
             let room = &mut encoded[..bytes.len().div_ceil(3) * 4];
-            utf8 = escape(text, |run| {
+            utf8 = escape(text.as_bytes(), |run| {
                 let end = count + run.len();
                 room.get_mut(count..end).ok_or(Error::Limit)?.copy_from_slice(run);
                 count = end;

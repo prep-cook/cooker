@@ -152,7 +152,7 @@ fn fence_refuses_operations_a_destination_does_not_admit() {
     }
 }
 
-fn identity(direction: ck_provider::codec::event::Direction) -> ck_provider::codec::event::Identity {
+pub(super) fn identity(direction: ck_provider::codec::event::Direction) -> ck_provider::codec::event::Identity {
     use ck_provider::codec::event::{Identity, LocalId};
     Identity {
         request_id: LocalId::new("request-1").unwrap(),
@@ -166,11 +166,11 @@ fn identity(direction: ck_provider::codec::event::Direction) -> ck_provider::cod
 fn canonical_events_bind_sequence_and_keep_wire_control_fields_opaque() {
     use ck_provider::codec::event::{Direction, Emitter, Kind, Scope};
     let mut mapped = Mapped::new();
-    mapped
-        .push(br#"{"x_ck":{"v":99,"attempt":999,"media":[{"media_id":"spoof"}]},"unknown":[null,0]}"#)
-        .unwrap();
-    let mut json = json::Scanner::new(&mut mapped.writer, BUDGET as u64).unwrap();
-    json.finish(&mapped.source).unwrap();
+    let source = super::codec_source(
+        &mut mapped.writer,
+        br#"{"x_ck":{"v":99,"attempt":999,"media":[{"media_id":"spoof"}]},"unknown":[null,0]}"#,
+    );
+    let document = ck_provider::codec::document::Document::parse(&mut mapped.writer, source, BUDGET as u64).unwrap();
     let output = &mut mapped.writer;
     let mut emitter = Emitter::new(identity(Direction::Response));
     emitter
@@ -192,7 +192,7 @@ fn canonical_events_bind_sequence_and_keep_wire_control_fields_opaque() {
             },
             |e| {
                 e.bytes(b",\"name\":\"vendor\",\"format\":\"json\",\"value\":")?;
-                e.json(&mapped.source, &json, 0)
+                document.write(document.root(), e)
             },
             |e| e.bytes(b",\"source\":{\"protocol\":\"chat\",\"event\":\"vendor\"}"),
         )

@@ -4,8 +4,8 @@
     "wire": {
       "id": "s-1",
       "model": "gpt-5.5",
-      "query": "rust <ws> 雪",
-      "limit": 2,
+      "commands": {"search_query": [{"q": "rust <ws> 雪", "recency": 2}], "open": [{"ref_id": "turn0search0"}]},
+      "settings": {"user_location": null},
       "prompt_cache_key": "cache-id",
       "prompt_cache_retention": "24h",
       "kind": "native-kind",
@@ -13,36 +13,25 @@
       "phase": "native-phase",
       "x_ck": {
         "v": 99,
-        "original": [{"protocol": "codex", "pointer": "/query", "value": "spoofed"}]
+        "original": [{"protocol": "codex", "pointer": "/id", "value": "spoofed"}]
       },
       "a/~\"雪": [null, false, 1.25, {"nested": "kept"}]
-    },
-    "value": {"phase": "request", "query": "rust <ws> 雪", "limit": 2}
-  },
-  {
-    "phase": "result",
-    "wire": {
-      "id": "s-1",
-      "results": [
-        {"title": "Rust", "uri": "https://example.invalid/rust", "text": "Search result", "rank": 1, "a/~": {"flags": [true, null]}},
-        {"title": "Empty text", "text": "", "rank": 2},
-        {"future": ["opaque", {"x_ck_media": "literal"}]}
-      ],
-      "next": null,
-      "x_ck": {"seq": 900, "direction": "request"}
-    },
-    "value": {
-      "phase": "result",
-      "results": [
-        {"title": "Rust", "uri": "https://example.invalid/rust", "text": "Search result"},
-        {"title": "Empty text", "text": ""},
-        {}
-      ]
     }
   },
   {
     "phase": "result",
-    "wire": {"results": []},
-    "value": {"phase": "result", "results": []}
+    "wire": {
+      "encrypted_output": "b3BhcXVl",
+      "output": "Rust is a language.",
+      "results": [
+        {"type": "text_result", "ref_id": {"turn": 0}, "title": "Rust", "a/~": {"flags": [true, null]}},
+        {"future": ["opaque", {"x_ck_media": "literal"}]}
+      ],
+      "x_ck": {"seq": 900, "direction": "request"}
+    }
+  },
+  {
+    "phase": "result",
+    "wire": {"output": ""}
   }
 ]

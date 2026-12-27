@@ -16,15 +16,24 @@ use std::collections::{HashMap, HashSet};
 /// Writes a tool name, with the Antigravity sandbox rename when it applies.
 pub(super) fn tool_name(ctx: &Ctx<'_>, name: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
     let doc = ctx.doc;
-    if ctx.antigravity && antigravity_collides(doc, name)? {
-        e.bytes(b"\"external_")?;
-        doc.write_contents(name, e)?;
-        return e.bytes(b"\"");
+    if ctx.antigravity {
+        let mut chars = doc.chars(name)?;
+        if declarations::sandbox_name(|| chars.next_scalar())? {
+            e.bytes(b"\"")?;
+            e.escaped(declarations::EXTERNAL_PREFIX)?;
+            doc.write_contents(name, e)?;
+            return e.bytes(b"\"");
+        }
     }
     quoted(doc, name, e)
 }
 
-fn qualified_name(ctx: &Ctx<'_>, name: usize, namespace: Option<usize>, e: &mut Encoder<'_, '_>) -> Result<()> {
+pub(super) fn qualified_name(
+    ctx: &Ctx<'_>,
+    name: usize,
+    namespace: Option<usize>,
+    e: &mut Encoder<'_, '_>,
+) -> Result<()> {
     if let Some(namespace) = namespace.filter(|_| ctx.responses) {
         let name = node_bytes(ctx.doc, name)?;
         let namespace = node_bytes(ctx.doc, namespace)?;
@@ -36,23 +45,6 @@ fn qualified_name(ctx: &Ctx<'_>, name: usize, namespace: Option<usize>, e: &mut 
     } else {
         tool_name(ctx, name, e)
     }
-}
-
-/// `antigravityIntrinsicBase`: the name without every leading `external_` is a sandbox tool.
-fn antigravity_collides(doc: &Document, name: usize) -> Result<bool> {
-    let mut text = String::new();
-    let mut chars = doc.chars(name)?;
-    while let Some(c) = chars.next_scalar()? {
-        text.push(c);
-        if text.len() > 64 {
-            return Ok(false);
-        }
-    }
-    let mut base = text.as_str();
-    while let Some(rest) = base.strip_prefix("external_") {
-        base = rest;
-    }
-    Ok(matches!(base, "read_file" | "write_file" | "execute_code"))
 }
 
 /// What a message is written against, read once: searching the history or a turn for each call

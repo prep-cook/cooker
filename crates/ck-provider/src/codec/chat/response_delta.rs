@@ -14,7 +14,6 @@ impl State {
         &mut self,
         owner: &mut Writer,
         doc: &Document,
-        _choice: usize,
         body: usize,
         position: usize,
         buffered: bool,

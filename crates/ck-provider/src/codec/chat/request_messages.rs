@@ -59,32 +59,8 @@ fn validate_messages(doc: &Document, messages: usize, calls: &mut CallIndex) -> 
         }
         if let Some(content) = doc.member(message, "content")? {
             match doc.node(content)?.value {
-                Value::String(_) | Value::Text(_) | Value::Utf8Media | Value::Null => (),
-                Value::Array => {
-                    for part in doc.children(content)? {
-                        let kind = doc.required(part, "type")?;
-                        let mut supported = false;
-                        for name in [
-                            "text",
-                            "reasoning",
-                            "reasoning_summary",
-                            "refusal",
-                            "image",
-                            "audio",
-                            "video",
-                            "document",
-                            "tool_result",
-                            "opaque",
-                            "redacted",
-                            "encrypted",
-                        ] {
-                            supported |= doc.string_is(kind, name)?;
-                        }
-                        if !supported {
-                            return Err(Error::Unsupported);
-                        }
-                    }
-                }
+                // The content schema checks the parts of an array.
+                Value::String(_) | Value::Text(_) | Value::Utf8Media | Value::Null | Value::Array => (),
                 _ if structured_output(doc, message)? => (),
                 _ => return Err(Error::Schema),
             }

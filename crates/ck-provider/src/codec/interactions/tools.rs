@@ -9,6 +9,7 @@ use crate::json as gj;
 use crate::xlate::{apply_patch, responses_tools as tools};
 use ck_stream::Writer;
 use std::collections::HashMap;
+use std::convert::Infallible;
 
 pub(super) fn from_responses(doc: &Document) -> Result<bool> {
     match doc.member(doc.root(), "x_ck")? {
@@ -126,14 +127,36 @@ pub(super) fn write(descriptors: &[tools::Descriptor<'_>], antigravity: bool, e:
     Ok(())
 }
 
+/// Antigravity has sandbox tools of its own. A client tool whose name, less every leading
+/// `external_`, is one of theirs gets one more on the way up and loses it on the way down.
+pub(super) const EXTERNAL_PREFIX: &str = "external_";
+
+/// Whether the name `next` reads is such a name. Only as much as the longest of the sandbox
+/// names is held, however long the name is.
+pub(super) fn sandbox_name<E>(
+    mut next: impl FnMut() -> std::result::Result<Option<char>, E>,
+) -> std::result::Result<bool, E> {
+    const TOOLS: [&str; 3] = ["read_file", "write_file", "execute_code"];
+    let mut base = String::new();
+    let mut prefixes = true;
+    while let Some(c) = next()? {
+        base.push(c);
+        if prefixes && base == EXTERNAL_PREFIX {
+            base.clear();
+            continue;
+        }
+        prefixes = prefixes && EXTERNAL_PREFIX.starts_with(&base);
+        if !prefixes && base.len() > "execute_code".len() {
+            return Ok(false);
+        }
+    }
+    Ok(TOOLS.contains(&base.as_str()))
+}
+
 pub(super) fn wire_name(name: &str, antigravity: bool) -> String {
-    if antigravity
-        && matches!(
-            name.trim_start_matches("external_"),
-            "read_file" | "write_file" | "execute_code"
-        )
-    {
-        format!("external_{name}")
+    let mut chars = name.chars();
+    if antigravity && sandbox_name(|| Ok::<_, Infallible>(chars.next())) == Ok(true) {
+        format!("{EXTERNAL_PREFIX}{name}")
     } else {
         name.to_owned()
     }

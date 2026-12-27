@@ -2,7 +2,7 @@
 //! carry the identity the egress was built with, and every record the next `seq`.
 
 #[allow(dead_code, reason = "these tests use only the mapped store and writer")]
-#[path = "semantic/mod.rs"]
+#[path = "semantic/records.rs"]
 mod semantic;
 
 use ck_provider::codec;
@@ -158,7 +158,7 @@ fn every_egress_refuses_a_record_with_another_identity() {
         let forged = format!(
             "id: {count}\ndata: {{\"x_ck\":{{\"v\":1,\"request_id\":\"OTHER\",\"stream_id\":\"OTHER\",\"attempt\":99,\"seq\":{count},\"direction\":\"request\"}},\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"INJECTED\"}},\"finish_reason\":null}}]}}\n\n"
         );
-        codec::encode::publish(&mut m.writer, Kind::Chunk as u32, 0, |e| e.bytes(forged.as_bytes())).unwrap();
+        semantic::publish(&mut m.writer, Kind::Chunk as u32, |e| e.bytes(forged.as_bytes())).unwrap();
         let mut reader = m.store.reader(m.writer.id(), 0).unwrap();
         let mut leases = Vec::new();
         while let Poll::Ready(Some(ck_stream::Read::Record(lease))) = reader.try_next() {

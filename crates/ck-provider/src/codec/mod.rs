@@ -1,6 +1,6 @@
-//! Boundary codecs for the S1 internal stream. No provider execution or pair dispatch.
+//! Boundary codecs for the internal stream. No provider execution or pair dispatch.
 //!
-//! # Protocol-worker contract
+//! # Protocol contract
 //!
 //! Each protocol implements four independent roles: [`RequestIngress`],
 //! [`RequestEgress`], [`ResponseIngress`] and [`ResponseEgress`]. Buffered JSON is
@@ -8,7 +8,7 @@
 //! generation, count, compact, one-shot media and alpha search; a protocol without an
 //! operation rejects it. Live sessions have no operation: see [`live`].
 //! Count results never become generation usage, and compact is never a summary
-//! substitute. Keep the old pair registry untouched until integration cutover.
+//! substitute.
 //!
 //! Ingress consumes leased mapped spans through [`source::Source`]. Scanners keep
 //! coordinates and bounded metadata, not body-sized strings or JSON values.
@@ -39,8 +39,7 @@
 //! Suppressed metadata produces no bytes. Unknown data reaches this boundary;
 //! emit it at its native location/carrier or report a content-free diagnostic.
 //! Buffered output and final snapshots read retained positions, never accumulate
-//! payloads on the heap. Encoded output uses [`encode::publish`] on mapped storage.
-//! No protocol worker edits shared modules/manifests without the framework owner.
+//! payloads on the heap. Encoded output is built on mapped storage.
 //!
 //! # Storage integration
 //!

@@ -1,7 +1,7 @@
 use super::response::mapped_document;
 use crate::codec::{
     Error, Result,
-    document::{Document, Value},
+    document::Document,
     encode,
     event::{Emitter, Kind, Scope},
     usage::Usage,
@@ -24,7 +24,7 @@ impl Accounting {
         if let Some(native) = &mut self.native {
             let lease = encode::scratch(owner, |e| doc.write(value, e))?;
             let incoming = native.import_json(owner, lease)?;
-            merge(native, native.root(), incoming)?;
+            native.merge(native.root(), incoming)?;
             *native = mapped_document(owner, |e| native.write(native.root(), e))?;
         } else {
             self.native = Some(mapped_document(owner, |e| doc.write(value, e))?);
@@ -65,28 +65,4 @@ impl Accounting {
         }
         Ok(())
     }
-}
-
-fn merge(doc: &mut Document, target: usize, incoming: usize) -> Result<()> {
-    if matches!(doc.node(target)?.value, Value::Object) && matches!(doc.node(incoming)?.value, Value::Object) {
-        while let Some(child) = doc.node(incoming)?.first {
-            doc.detach(incoming, child)?;
-            let name = doc.node(child)?.name.ok_or(Error::Schema)?;
-            let mut existing = None;
-            for current in doc.children(target)? {
-                if doc.names_equal(name, doc.node(current)?.name.ok_or(Error::Schema)?)? {
-                    existing = Some(current);
-                    break;
-                }
-            }
-            if let Some(existing) = existing {
-                merge(doc, existing, child)?;
-            } else {
-                doc.append(target, child)?;
-            }
-        }
-    } else {
-        doc.transplant(target, incoming)?;
-    }
-    Ok(())
 }

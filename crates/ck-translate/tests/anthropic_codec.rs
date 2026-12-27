@@ -25,7 +25,7 @@ mod compaction;
 #[path = "anthropic_codec/harness.rs"]
 mod harness;
 
-#[path = "semantic/mod.rs"]
+#[path = "semantic/records.rs"]
 mod semantic;
 
 use ck_provider::codec;

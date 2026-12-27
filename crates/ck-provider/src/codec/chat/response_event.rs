@@ -69,4 +69,64 @@ impl State {
         }
         self.document(owner, &mut doc, false, Some((source, event)))
     }
+
+    /// The chunk that keeps a record's root extensions and source framing once, however many
+    /// choices and tool deltas the record splits into. A streamed record with neither, and no
+    /// new response metadata, needs none.
+    pub(super) fn metadata_chunk(
+        &mut self,
+        owner: &mut Writer,
+        doc: &Document,
+        wire: Option<(&Source, &sse::Event)>,
+        changed: bool,
+    ) -> Result<()> {
+        const KNOWN: [&str; 8] = [
+            "id",
+            "model",
+            "created",
+            "object",
+            "choices",
+            "usage",
+            "system_fingerprint",
+            "service_tier",
+        ];
+        if let Some((source, event)) = wire
+            && !changed
+            && !extended(doc, &KNOWN)?
+            && !sse_metadata(source, event)?
+        {
+            return Ok(());
+        }
+        self.emitter.emit(
+            owner,
+            Kind::Chunk,
+            Scope::default(),
+            |e| {
+                base(self.base.as_ref().ok_or(Error::Schema)?, e)?;
+                e.bytes(b",\"choices\":[]")
+            },
+            |e| {
+                if let Some((source, event)) = wire {
+                    sse_provenance("chat", source, event, e)?;
+                }
+                super::super::provenance::unknown(doc, doc.root(), &KNOWN, e)
+            },
+        )?;
+        Ok(())
+    }
+}
+
+/// Whether the record has a root member outside `known`.
+fn extended(doc: &Document, known: &[&str]) -> Result<bool> {
+    for member in doc.children(doc.root())? {
+        let name = doc.node(member)?.name.ok_or(Error::Schema)?;
+        let mut found = false;
+        for key in known {
+            found |= doc.name_is(name, key)?;
+        }
+        if !found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

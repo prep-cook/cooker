@@ -15,7 +15,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         let item = doc.add(None, Value::Object)?;
         doc.append(output_node, item)?;
         if let Some(attributes) = doc.member(node, "attributes")? {
-            super::super::merge(doc, item, attributes)?;
+            doc.merge(item, attributes)?;
         }
         let native = doc.member(item, "type")?.is_some();
         if !native {
@@ -169,7 +169,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         let part = doc.add(None, Value::Object)?;
         doc.append(parts, part)?;
         if let Some(attrs) = doc.member(node, "attributes")? {
-            super::super::merge(doc, part, attrs)?;
+            doc.merge(part, attrs)?;
         }
         part_type(doc, node, part, summary, thinking)?;
         if is(doc, node, "kind", "opaque")? {
@@ -487,7 +487,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         }
         let doc = &mut self.document;
         if let Some(attrs) = doc.member(node, "attributes")? {
-            super::super::merge(doc, item, attrs)?;
+            doc.merge(item, attrs)?;
         }
         if doc.member(item, "status")?.is_none() || is(doc, item, "status", "in_progress")? {
             doc.set(

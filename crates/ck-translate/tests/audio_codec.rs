@@ -83,8 +83,7 @@ fn speech_requests_preserve_fields_and_project_current_values() {
                 let error = ck_provider::codec::audio::encode(&mut mapped.writer, &doc, Destination::Xai)
                     .err()
                     .unwrap();
-                assert_eq!(error.status(), 400);
-                assert!(matches!(error.error, Error::Unsupported));
+                assert!(matches!(error, Error::Unsupported));
                 doc.remove(audio, "instructions").unwrap();
             }
             doc.set(doc.root(), "text", Value::Text("Edited")).unwrap();
@@ -210,9 +209,14 @@ fn speech_request_rejections_never_send_an_upstream_body() {
                 let doc = decoder.finish(&mut mapped.writer)?;
                 let body = ck_provider::codec::audio::encode(&mut mapped.writer, &doc, destination)?;
                 sends.push(bytes(&body));
-                Ok::<_, ck_provider::codec::audio::RequestFailure>(())
+                Ok::<_, Error>(())
             })();
-            assert_eq!(result.err().map_or(200, |error| error.status()), expected, "{raw:?}");
+            match result {
+                Ok(()) => assert_eq!(expected, 200, "{raw:?}"),
+                Err(Error::EventTooLarge) => assert_eq!(expected, 413, "{raw:?}"),
+                Err(error @ (Error::Storage(_) | Error::Limit)) => panic!("{raw:?}: {error}"),
+                Err(_) => assert_eq!(expected, 400, "{raw:?}"),
+            }
             if expected == 200 {
                 assert_eq!(
                     serde_json::from_slice::<serde_json::Value>(&sends[0]).unwrap(),

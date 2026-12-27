@@ -14,13 +14,7 @@ impl Usage {
         let incoming = super::mapped(owner, |e| doc.write(node, e))?;
         if let Some(current) = &mut self.native {
             let index = current.absorb(incoming)?;
-            if matches!(current.node(index)?.value, Value::Object)
-                && matches!(current.node(current.root())?.value, Value::Object)
-            {
-                super::merge(current, current.root(), index)?;
-            } else {
-                current.transplant(current.root(), index)?;
-            }
+            current.merge(current.root(), index)?;
         } else {
             self.native = Some(incoming);
         }

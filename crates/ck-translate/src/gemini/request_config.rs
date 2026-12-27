@@ -17,6 +17,9 @@ pub(super) fn generation_config(doc: &mut Document, config: usize, x: usize) -> 
             doc.append(root, n)?;
         }
     }
+    if let Some(list) = doc.member(root, "modalities")? {
+        canonical_modalities(doc, list)?;
+    }
     if let Some(thinking) = take(doc, config, "thinkingConfig")? {
         super::super::object(doc, thinking)?;
         let normalized = doc.set(x, "thinking", Value::Object)?;
@@ -33,6 +36,9 @@ pub(super) fn generation_config(doc: &mut Document, config: usize, x: usize) -> 
             doc.append(normalized, thinking)?;
         }
     }
+    // Kept native, but another protocol's encoder looks for them by these names.
+    let native = ["presencePenalty", "frequencyPenalty", "speechConfig", "imageConfig"];
+    json_names(doc, config, &native)?;
     const SCHEMA: [&str; 3] = ["responseMimeType", "responseSchema", "responseJsonSchema"];
     json_names(doc, config, &SCHEMA)?;
     if SCHEMA.iter().try_fold(false, |found, key| {
@@ -43,6 +49,28 @@ pub(super) fn generation_config(doc: &mut Document, config: usize, x: usize) -> 
         for key in SCHEMA {
             if let Some(n) = doc.remove(config, key)? {
                 doc.append(format, n)?;
+            }
+        }
+    }
+    Ok(())
+}
+/// Gives Gemini's upper-case modality names the canonical lowercase ones.
+fn canonical_modalities(doc: &mut Document, list: usize) -> Result<()> {
+    let mut next = doc.node(list)?.first;
+    while let Some(n) = next {
+        next = doc.node(n)?.next;
+        if !matches!(doc.node(n)?.value, Value::String(_)) {
+            continue;
+        }
+        for (wire, canonical) in [
+            ("TEXT", "text"),
+            ("IMAGE", "image"),
+            ("AUDIO", "audio"),
+            ("VIDEO", "video"),
+        ] {
+            if doc.string_is(n, wire)? {
+                doc.replace(n, Value::Text(canonical))?;
+                break;
             }
         }
     }

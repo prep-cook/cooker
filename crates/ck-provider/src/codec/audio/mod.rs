@@ -10,5 +10,5 @@
 pub mod request;
 pub mod response;
 
-pub use request::{Decoder, Destination, RequestFailure, check, encode};
+pub use request::{Decoder, Destination, check, encode};
 pub use response::Ingress;

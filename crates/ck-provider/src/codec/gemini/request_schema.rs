@@ -1,4 +1,6 @@
-use super::request_foreign::{SystemRun, following, gemini_source, has_calls, omitted, omitted_part, signed_reasoning};
+use super::request_foreign::{
+    SystemRun, control, following, gemini_source, has_calls, omitted, omitted_part, signed_reasoning,
+};
 use crate::codec::{
     Error, Operation, RequestView, Result,
     chat::request::strings::{RepeatedNames, Strings},
@@ -265,21 +267,21 @@ pub(super) fn is_media(doc: &Document, part: usize) -> Result<bool> {
 fn controls(doc: &Document) -> Result<()> {
     let root = doc.root();
     for key in ["temperature", "top_p"] {
-        if let Some(n) = doc.member(root, key)?
+        if let Some(n) = control(doc, key)?
             && !matches!(doc.node(n)?.value, Value::Number(_) | Value::Unsigned(_))
         {
             return Err(Error::Schema);
         }
     }
     for key in ["max_tokens", "max_completion_tokens", "n", "seed"] {
-        if let Some(n) = doc.member(root, key)? {
+        if let Some(n) = control(doc, key)? {
             doc.unsigned(n)?;
         }
     }
-    if let Some(modalities) = doc.member(root, "modalities")? {
+    if let Some(modalities) = control(doc, "modalities")? {
         super::array(doc, modalities)?;
         for modality in doc.children(modalities)? {
-            if !["text", "image", "audio", "video", "TEXT", "IMAGE", "AUDIO", "VIDEO"]
+            if !["text", "image", "audio", "video"]
                 .iter()
                 .try_fold(false, |yes, v| Ok::<_, Error>(yes || doc.string_is(modality, v)?))?
             {
@@ -287,7 +289,7 @@ fn controls(doc: &Document) -> Result<()> {
             }
         }
     }
-    if doc.member(root, "audio")?.is_some() {
+    if control(doc, "audio")?.is_some() {
         return Err(Error::Unsupported);
     }
     if let Some(n) = doc.member(root, "logit_bias")?
@@ -324,7 +326,7 @@ fn controls(doc: &Document) -> Result<()> {
             return Err(Error::Unsupported);
         }
     }
-    if let Some(format) = doc.member(root, "response_format")?
+    if let Some(format) = control(doc, "response_format")?
         && !["text", "json_object", "json_schema"]
             .iter()
             .try_fold(false, |yes, kind| {

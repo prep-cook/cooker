@@ -125,6 +125,7 @@ pub use codex_responses::{
 };
 /// translatorcommon.UserRun, for executors that refuse an emptied user turn (Devin).
 pub use common::UserRun;
+pub(crate) use common::parse_rfc3339_strict;
 pub use replay_cache::set_signature_cache_config as set_antigravity_signature_cache_config;
 
 /// util.GeminiClaudeToolUseID: the Claude-facing provenance ID of a native Gemini call,

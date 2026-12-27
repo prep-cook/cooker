@@ -208,7 +208,7 @@ fn rebuilt_with(input: &Json, transform: impl Fn(codec::event::Kind, &mut Docume
         let record = lease.record();
         let (kind, mut doc) = codec::internal::decode(&mut mapped.writer, lease).unwrap();
         transform(kind, &mut doc);
-        codec::encode::publish(&mut target, record.kind, 0, |e| {
+        crate::semantic::publish(&mut target, record.kind, |e| {
             if let Some(name) = kind.name() {
                 e.bytes(b"event: ")?;
                 e.bytes(name.as_bytes())?;

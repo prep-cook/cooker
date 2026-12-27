@@ -61,7 +61,7 @@ pub(super) fn project_filtered(
         }
         let x = doc.required(doc.root(), "x_ck").unwrap();
         doc.set(x, "seq", Value::Unsigned(seq)).unwrap();
-        codec::encode::publish(&mut target, record.kind, 0, |e| {
+        crate::semantic::publish(&mut target, record.kind, |e| {
             if let Some(name) = kind.name() {
                 e.bytes(b"event: ")?;
                 e.bytes(name.as_bytes())?;

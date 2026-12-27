@@ -49,9 +49,7 @@ impl Ingress {
 
     fn publish(&mut self, owner: &mut Writer, operation: &Document) -> Result<()> {
         let root = operation.root();
-        let x = operation.required(root, "x_ck")?;
         let (kind, value) = (operation.required(root, "kind")?, operation.required(root, "value")?);
-        let original = operation.required(x, "original")?;
         self.emitter.emit(
             owner,
             Kind::Operation,
@@ -62,10 +60,7 @@ impl Ingress {
                 e.bytes(b",\"value\":")?;
                 operation.write(value, e)
             },
-            |e| {
-                e.bytes(b",\"original_protocol\":\"codex\",\"original\":")?;
-                operation.write(original, e)
-            },
+            |e| e.bytes(b",\"original_protocol\":\"codex\""),
         )?;
         self.emitter
             .emit(owner, Kind::Done, Scope::default(), |_| Ok(()), |_| Ok(()))?;

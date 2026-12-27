@@ -49,31 +49,19 @@ pub const CONTROLS: &[(&str, Control)] = &[
     ("storage_options", Control::Object),
     ("output", Control::Object),
 ];
-pub(super) const KNOWN: &[&str] = &[
-    "model",
-    "prompt",
-    "n",
-    "size",
-    "quality",
-    "style",
-    "background",
-    "output_format",
-    "moderation",
-    "response_format",
-    "user",
-    "input_fidelity",
-    "aspect_ratio",
-    "resolution",
-    "output_compression",
-    "partial_images",
-    "stream",
-    "images",
-    "image",
-    "mask",
-    "deferred",
-    "storage_options",
-    "output",
-];
+/// The members the codec reads: the canonical three and every option.
+pub(super) const KNOWN: &[&str] = &known();
+
+const fn known() -> [&'static str; 3 + CONTROLS.len()] {
+    let mut names = [""; 3 + CONTROLS.len()];
+    (names[0], names[1], names[2]) = ("model", "prompt", "n");
+    let mut at = 0;
+    while at < CONTROLS.len() {
+        names[at + 3] = CONTROLS[at].0;
+        at += 1;
+    }
+    names
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {

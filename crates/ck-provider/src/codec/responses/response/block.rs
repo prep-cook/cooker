@@ -2,21 +2,17 @@ use super::*;
 use crate::codec::chat::request::strings::name_text;
 use std::collections::HashMap;
 
+/// The Chat delta member a part's `native` string streams as.
+pub(super) fn delta_name(native: &str, reasoning: bool) -> &'static str {
+    match native {
+        "refusal" => "refusal",
+        _ if reasoning => "reasoning_content",
+        _ => "content",
+    }
+}
+
 impl Item {
-    /// Adds `fragment` to string member `name` of `parent`: a delta as a piece, the rest that a
-    /// `snapshot` supplies behind the string it completed.
-    fn extend(
-        &mut self,
-        owner: &mut Writer,
-        parent: usize,
-        name: &'static str,
-        fragment: Document,
-        snapshot: bool,
-    ) -> Result<()> {
-        if !snapshot {
-            let piece = (&fragment, fragment.root());
-            return self.strings.append(owner, &mut self.doc, parent, name, piece);
-        }
+    fn append_suffix(&mut self, parent: usize, name: &'static str, fragment: Document) -> Result<()> {
         let rest = self.doc.absorb(fragment)?;
         append_fragment(&mut self.doc, parent, name, rest).map(drop)
     }
@@ -148,58 +144,71 @@ impl State {
         part: usize,
         snapshot: bool,
     ) -> Result<()> {
-        let item = &mut self.items[at];
-        let summary = item.blocks[block].summary;
-        let value = item.blocks[block].value;
-        for (native, delta) in [
-            (
-                "text",
-                if summary || is(doc, part, "type", "reasoning_text")? {
-                    "reasoning_content"
-                } else {
-                    "content"
-                },
-            ),
-            ("refusal", "refusal"),
-        ] {
+        let summary = self.items[at].blocks[block].summary;
+        let reasoning = summary || is(doc, part, "type", "reasoning_text")?;
+        for native in ["text", "refusal"] {
             if let Some(incoming) = doc.member(part, native)? {
-                string(doc, incoming)?;
-                let old = item.doc.member(value, native)?;
-                let fragment = if snapshot {
-                    item.strings.complete(owner, &mut item.doc)?;
-                    suffix(owner, &item.doc, old, doc, incoming)?
-                } else {
-                    super::super::mapped(owner, |e| doc.write(incoming, e))?
-                };
-                let empty = fragment.chars(fragment.root())?.next_scalar()?.is_none();
-                if (item.blocks[block].closed || item.closed) && !empty {
-                    return Err(Error::Schema);
-                }
-                if !empty || old.is_none() {
-                    let base = self.base.as_ref().ok_or(Error::Schema)?;
-                    self.emitter.emit(
-                        owner,
-                        Kind::Chunk,
-                        item.scope(Some(block as u64)),
-                        |e| {
-                            chunk_base(base, e)?;
-                            e.bytes(b",\"choices\":[{\"index\":0,\"delta\":{")?;
-                            e.string(delta)?;
-                            e.bytes(b":")?;
-                            fragment.write(fragment.root(), e)?;
-                            e.bytes(b"},\"finish_reason\":null")?;
-                            e.bytes(b"}]")
-                        },
-                        |e| e.bytes(b",\"source\":{\"protocol\":\"responses\"}"),
-                    )?;
-                    item.extend(owner, value, native, fragment, snapshot)?;
-                }
+                let names = (native, delta_name(native, reasoning));
+                self.add_text(owner, (at, block), names, doc, incoming, snapshot)?;
             }
         }
         Ok(())
     }
 
-    fn block_logprobs(
+    /// Publishes string `incoming` as more of the block's `native` member, which streams as
+    /// Chat's `delta` member. A `snapshot` string holds what was already published too.
+    pub(super) fn add_text(
+        &mut self,
+        owner: &mut Writer,
+        (at, block): (usize, usize),
+        (native, delta): (&'static str, &str),
+        doc: &Document,
+        incoming: usize,
+        snapshot: bool,
+    ) -> Result<()> {
+        let item = &mut self.items[at];
+        let value = item.blocks[block].value;
+        string(doc, incoming)?;
+        let old = item.doc.member(value, native)?;
+        let rest = if snapshot {
+            item.strings.complete(owner, &mut item.doc)?;
+            Some(suffix(owner, &item.doc, old, doc, incoming)?)
+        } else {
+            None
+        };
+        let (source, node) = rest.as_ref().map_or((doc, incoming), |rest| (rest, rest.root()));
+        let empty = source.chars(node)?.next_scalar()?.is_none();
+        if (item.blocks[block].closed || item.closed) && !empty {
+            return Err(Error::Schema);
+        }
+        if empty && old.is_some() {
+            return Ok(());
+        }
+        let base = self.base.as_ref().ok_or(Error::Schema)?;
+        self.emitter.emit(
+            owner,
+            Kind::Chunk,
+            item.scope(Some(block as u64)),
+            |e| {
+                chunk_base(base, e)?;
+                e.bytes(b",\"choices\":[{\"index\":0,\"delta\":{")?;
+                e.string(delta)?;
+                e.bytes(b":")?;
+                source.write(node, e)?;
+                e.bytes(b"},\"finish_reason\":null")?;
+                e.bytes(b"}]")
+            },
+            |e| e.bytes(b",\"source\":{\"protocol\":\"responses\"}"),
+        )?;
+        match rest {
+            Some(rest) => item.append_suffix(value, native, rest),
+            None => item
+                .strings
+                .append(owner, &mut item.doc, value, native, (doc, incoming)),
+        }
+    }
+
+    pub(super) fn block_logprobs(
         &mut self,
         owner: &mut Writer,
         at: usize,
@@ -210,7 +219,10 @@ impl State {
     ) -> Result<()> {
         let item = &mut self.items[at];
         let value = item.blocks[block].value;
-        if let Some(logprobs) = doc.member(part, "logprobs")? {
+        // A delta's empty array adds nothing; a snapshot's must still hold what was published.
+        if let Some(logprobs) = doc.member(part, "logprobs")?
+            && (snapshot || !matches!(doc.node(logprobs)?.value, Value::Array) || doc.node(logprobs)?.first.is_some())
+        {
             let tail = super::super::snapshot::array_tail(
                 owner,
                 &item.doc,
@@ -324,7 +336,12 @@ impl State {
                 |_| Ok(()),
             )?;
             let root = item.doc.root();
-            item.extend(owner, root, "arguments", fragment, snapshot)?;
+            if snapshot {
+                item.append_suffix(root, "arguments", fragment)?;
+            } else {
+                let piece = (&fragment, fragment.root());
+                item.strings.append(owner, &mut item.doc, root, "arguments", piece)?;
+            }
             item.arguments = item.doc.member(root, "arguments")?;
         }
         if snapshot && !item.tool_closed {

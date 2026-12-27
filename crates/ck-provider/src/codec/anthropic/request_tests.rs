@@ -210,6 +210,16 @@ fn hosted_only_requests_omit_optional_choice_but_cannot_force_it() {
 }
 
 #[test]
+fn a_none_tool_choice_carries_no_parallel_flag() {
+    let input = json!({"model":"alias","messages":[{"role":"user","content":"Question"}],
+        "tools":[{"type":"function","function":{"name":"read","parameters":{"type":"object"}}}],
+        "tool_choice":"none","parallel_tool_calls":false,
+        "x_ck":{"original_protocol":"chat"}});
+    let out = encode(input, Budget::Unknown).unwrap();
+    assert_eq!(out["tool_choice"], json!({"type":"none"}));
+}
+
+#[test]
 fn translated_format_keeps_the_schema_without_openai_wrappers() {
     let schema = json!({"type":"object","properties":{},"additionalProperties":false});
     let input = json!({"model":"claude-opus-4-7","messages":[{"role":"user","content":"Question"}],

@@ -10,7 +10,6 @@ use crate::codec::{
 
 /// Writes `,"generationConfig":{...}` when mapped controls or a native config exist.
 pub(super) fn config(doc: &Document, x: Option<usize>, native: Option<usize>, e: &mut Encoder<'_, '_>) -> Result<()> {
-    let root = doc.root();
     let mut native_config = native.map(|n| doc.member(n, "generationConfig")).transpose()?.flatten();
     // A native null config returns as null unless mapped controls now fill the config.
     let null_config = match native_config {
@@ -25,13 +24,13 @@ pub(super) fn config(doc: &Document, x: Option<usize>, native: Option<usize>, e:
     let config_present = native_config.is_some()
         || thinking.is_some()
         || top_k.is_some()
-        || doc.member(root, "response_format")?.is_some()
-        || doc.member(root, "max_completion_tokens")?.is_some()
+        || foreign::control(doc, "response_format")?.is_some()
+        || foreign::control(doc, "max_completion_tokens")?.is_some()
         || !foreign::penalties(doc)?.is_empty()
         || super::super::request::config()
             .iter()
             .try_fold(false, |yes, (_, key)| {
-                Ok::<_, Error>(yes || doc.member(root, key)?.is_some())
+                Ok::<_, Error>(yes || foreign::control(doc, key)?.is_some())
             })?;
     if config_present {
         e.bytes(b",\"generationConfig\":{")?;
@@ -57,10 +56,9 @@ fn generation_config(
     native_config: Option<usize>,
     e: &mut Encoder<'_, '_>,
 ) -> Result<()> {
-    let root = doc.root();
     let mut first = true;
     for &(wire, canonical) in super::super::request::config() {
-        if let Some(n) = doc.member(root, canonical)? {
+        if let Some(n) = foreign::control(doc, canonical)? {
             comma(&mut first, e)?;
             e.string(wire)?;
             e.bytes(b":")?;
@@ -75,8 +73,8 @@ fn generation_config(
             }
         }
     }
-    if doc.member(root, "max_tokens")?.is_none()
-        && let Some(n) = doc.member(root, "max_completion_tokens")?
+    if foreign::control(doc, "max_tokens")?.is_none()
+        && let Some(n) = foreign::control(doc, "max_completion_tokens")?
     {
         comma(&mut first, e)?;
         e.bytes(b"\"maxOutputTokens\":")?;
@@ -93,7 +91,7 @@ fn generation_config(
         e.bytes(b"\"topK\":")?;
         doc.write(n, e)?;
     }
-    if let Some(format) = doc.member(root, "response_format")? {
+    if let Some(format) = foreign::control(doc, "response_format")? {
         if super::super::is(doc, format, "type", "json_object")? {
             comma(&mut first, e)?;
             e.bytes(b"\"responseMimeType\":\"application/json\"")?;
@@ -129,7 +127,7 @@ fn generation_config(
 }
 /// Writes the modalities array in Gemini's upper-case spelling. Schema validation admits only
 /// ASCII modality names.
-fn modalities(doc: &Document, list: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
+pub(in crate::codec) fn modalities(doc: &Document, list: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
     e.bytes(b"[")?;
     let mut first = true;
     for modality in doc.children(list)? {
