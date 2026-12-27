@@ -21,12 +21,14 @@ use ck_config::gostr::GoStr;
 use ck_stream::{ScratchLease, Writer};
 
 use crate::openai_compat::{self as compat, OpenAICompatExecutor};
+use crate::openai_compat_headers::request_headers;
 use crate::openai_compat_http as wire;
 use crate::openai_compat_http::GoHeaders;
 use crate::openai_compat_payload as payload;
 use crate::types::{Attempt, Counted, Execute, NativeAttempt, Request, Streams, Upstream};
 use crate::upstream::{record_answer, record_failure, record_send};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 use crate::native_responses::{self, Target, Wire};
 
@@ -93,7 +95,7 @@ impl Execute for OpenAICompatExecutor {
         };
         let upload = copy(&egress.encode(&request.validated(), streams.request).map_err(encoding)?)?;
         let relay = Relay::new(attempt, request)?;
-        let body = relay.responses(upload, route.compat.as_ref(), Operation::Compact)?;
+        let body = relay.responses(upload, route.compat.as_deref(), Operation::Compact)?;
         let ingress = ResponsesIngress::new(
             streams.response,
             attempt.identity,
@@ -132,7 +134,7 @@ impl OpenAICompatExecutor {
         let relay = Relay::new(attempt, request)?;
         let validated = request.validated();
         let stream = streaming(validated.view().document).map_err(encoding)?;
-        let mut headers = request_headers(&route, attempt, request, "application/json");
+        let mut headers = request_headers(&route, attempt.credential, &request.client, "application/json");
         let endpoint = compat::endpoint(&route.base_url, RESPONSES_PATH);
         let identity = native_responses::identity(attempt, &endpoint, &headers);
         let known = |key: &[u8; 32]| self.chat_routes.lock().unwrap().contains(key);
@@ -147,7 +149,7 @@ impl OpenAICompatExecutor {
         let (encoded, mark) = encode_responses(request, streams.request, stream)?;
         let upload = copy(&encoded)?;
         let input_hash = mark.map(|_| Sha256::digest(gj::get(&upload, "input").raw()));
-        let mut body = relay.responses(upload, route.compat.as_ref(), Operation::Generate)?;
+        let mut body = relay.responses(upload, route.compat.as_deref(), Operation::Generate)?;
         let model = gj::get(&body, "model").str().into_owned();
         let key = default_key.unwrap_or_else(|| discovery_key(identity, &model));
         if default_key.is_none() && known(&key) {
@@ -164,7 +166,7 @@ impl OpenAICompatExecutor {
                     .as_ref()
                     .map_or(attempt.credential.provider.as_str(), |c| c.name.as_str()),
                 model: &model,
-                entry_enabled: route.compat.as_ref().is_none_or(|c| c.native_continuation),
+                entry_enabled: route.compat.as_deref().is_none_or(|c| c.native_continuation),
                 explicit_off: false,
             },
             &mut body,
@@ -228,7 +230,7 @@ pub(crate) struct Route {
     pub base_url: String,
     pub key: String,
     pub api_auth: bool,
-    pub compat: Option<payload::Compat>,
+    pub compat: Option<Arc<payload::Compat>>,
 }
 
 /// The Responses upload and, for a native continuation, where its new input starts.
@@ -394,7 +396,7 @@ pub(crate) async fn chat(
     };
     let upload = copy(&egress.encode(&request.validated(), streams.request).map_err(encoding)?)?;
     let relay = Relay::new(attempt, request)?;
-    let body = relay.chat(upload, stream, route.compat.as_ref())?;
+    let body = relay.chat(upload, stream, route.compat.as_deref())?;
     let mode = if stream {
         BodyMode::Streaming
     } else {
@@ -441,7 +443,7 @@ pub(crate) async fn send(
     body: Vec<u8>,
     stream: bool,
 ) -> Result<wire::Upstream, ExecError> {
-    let mut headers = request_headers(route, attempt, request, content_type);
+    let mut headers = request_headers(route, attempt.credential, &request.client, content_type);
     stream_headers(&mut headers, stream);
     let mut upstream = post(route, attempt, request, path, model, body, headers).await?;
     if (200..300).contains(&upstream.status) {
@@ -450,22 +452,6 @@ pub(crate) async fn send(
     upstream.body = crate::pipeline::bounded_reply(upstream.body, request.reply_limit);
     let (status, headers, body) = wire::read_error_body(upstream).await;
     Err(compat::status_error(status, headers, body))
-}
-
-fn request_headers(route: &Route, attempt: &Attempt<'_>, request: &Request<'_>, content_type: &str) -> GoHeaders {
-    let mut headers = crate::openai_compat_headers::base_headers(&route.key, content_type, route.api_auth);
-    let session = crate::session::cpa_session_id(request.client.session);
-    for (name, value) in crate::headers::custom_headers(
-        &attempt.credential.attributes,
-        request.client.headers,
-        session.as_deref(),
-    ) {
-        headers.set(&name, value);
-    }
-    if route.api_auth {
-        headers.set("User-Agent", compat::USER_AGENT);
-    }
-    headers
 }
 
 fn stream_headers(headers: &mut GoHeaders, stream: bool) {

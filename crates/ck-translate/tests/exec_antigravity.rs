@@ -1,8 +1,7 @@
-//! The Antigravity executor through the pipeline against a local upstream, checked against
-//! CLIProxyAPI's recorded behaviour (`tests/fixtures/antigravity_go.json`, owner rulings
-//! 68-70): the upstream request each client protocol makes, the refusal each failure
-//! returns, the usage the canonical stream accounts, and the signatures and text each
-//! client receives.
+//! Runs the Antigravity executor against a local upstream and checks the recording
+//! (`tests/fixtures/antigravity_go.json`): each protocol's upstream requests, failure
+//! responses, usage reported by the canonical stream, and signatures and text returned
+//! to the client.
 
 mod support;
 

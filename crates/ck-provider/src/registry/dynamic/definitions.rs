@@ -2,24 +2,15 @@
 
 use super::*;
 
-/// `native_capabilities.web_search` of a static catalog model.
-/// Go `GetStaticModelDefinitionsByChannel`: the static section a channel name selects,
-/// through Go's getters (built-ins included); unknown names select nothing.
+use std::borrow::Cow;
+
 pub(super) fn static_channel(name: &str) -> Vec<Spec> {
-    match name.trim().go_lower().as_str() {
-        "claude" => channel("claude"),
-        "gemini" | "gemini-interactions" => channel("gemini"),
-        "vertex" => channel("vertex"),
-        "aistudio" => channel("aistudio"),
-        "codex" => codex_channel("codex-pro"),
-        "kimi" | "kimi-ai" | "kimi.ai" | "kimi.com" => channel("kimi"),
-        "antigravity" => channel("antigravity"),
-        "xai" | "x-ai" | "grok" => with_xai_builtins(channel("xai")),
-        "devin" => super::super::devin::models().iter().map(Spec::from_static).collect(),
-        "meta" | "muse" => channel("meta"),
-        "copilot" => channel("copilot"),
-        _ => Vec::new(),
-    }
+    definitions(name)
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(Spec::from_static)
+        .collect()
 }
 
 /// Go `LookupStaticModelInfoByChannel` over `models`, the section of `channel`: the
@@ -61,7 +52,10 @@ pub(super) fn channel(name: &str) -> Vec<Spec> {
 
 /// Go `GetCodex*Models`: a plan catalog `WithCodexBuiltins`.
 pub(super) fn codex_channel(name: &str) -> Vec<Spec> {
-    upsert(channel(name), codex_builtins(), |m| &m.id)
+    with_builtins(name, codex_builtins())
+        .iter()
+        .map(Spec::from_static)
+        .collect()
 }
 
 /// Go `WithCodexBuiltins`' models: the Images API models every Codex catalog carries.
@@ -83,44 +77,40 @@ fn codex_builtins() -> Vec<Spec> {
 
 /// Go `upsertModelInfos`: `extras` replace same-ID models (trimmed, case-insensitive)
 /// and come last; models with an empty ID are dropped.
-fn upsert<T>(models: Vec<T>, extras: Vec<T>, id: impl Fn(&T) -> &str) -> Vec<T> {
-    let keys: Vec<String> = extras.iter().map(|e| id(e).trim().go_lower()).collect();
-    let mut out: Vec<T> = models
-        .into_iter()
+fn with_builtins(section: &str, extras: Vec<Spec>) -> Vec<ModelInfo> {
+    let keys: Vec<_> = extras.iter().map(|m| m.id.trim().go_lower()).collect();
+    let mut out: Vec<_> = pinned()
+        .channel(section)
+        .iter()
         .filter(|m| {
-            let key = id(m).trim().go_lower();
+            let key = m.id.trim().go_lower();
             !key.is_empty() && !keys.contains(&key)
         })
+        .cloned()
         .collect();
-    out.extend(extras);
+    out.extend(extras.iter().map(Spec::to_info));
     out
 }
 
 /// Go `GetStaticModelDefinitionsByChannel`: one channel of the current static catalog
 /// with Go's built-ins; `None` for an unknown channel.
 pub fn static_definitions(channel: &str) -> Option<Vec<ModelInfo>> {
-    let section = |name: &str| pinned().channel(name).to_vec();
-    let info = |specs: Vec<Spec>| specs.iter().map(Spec::to_info).collect();
-    Some(match channel.trim().go_lower().as_str() {
-        "claude" => section("claude"),
-        "gemini" | "gemini-interactions" => section("gemini"),
-        "vertex" => section("vertex"),
-        "aistudio" => section("aistudio"),
-        "codex" => upsert(section("codex-pro"), info(codex_builtins()), |m| &m.id),
-        "kimi" | "kimi-ai" | "kimi.ai" | "kimi.com" => section("kimi"),
-        "antigravity" => section("antigravity"),
-        "xai" | "x-ai" | "grok" => upsert(section("xai"), info(xai_builtins()), |m| &m.id),
-        "devin" => super::super::devin::models(),
-        "meta" | "muse" => section("meta"),
-        "copilot" => section("copilot"),
-        _ => return None,
-    })
+    definitions(channel).map(Cow::into_owned)
 }
 
-/// Go `WithXAIBuiltins`: the hard-coded image, video and speech models, appended after
-/// the channel's models and replacing any with the same ID.
-pub(super) fn with_xai_builtins(models: Vec<Spec>) -> Vec<Spec> {
-    upsert(models, xai_builtins(), |m| &m.id)
+fn definitions(channel: &str) -> Option<Cow<'static, [ModelInfo]>> {
+    let channel = channel.trim().go_lower();
+    let section = match channel.as_str() {
+        "claude" | "vertex" | "aistudio" | "antigravity" | "copilot" => &channel,
+        "gemini" | "gemini-interactions" => "gemini",
+        "kimi" | "kimi-ai" | "kimi.ai" | "kimi.com" => "kimi",
+        "meta" | "muse" => "meta",
+        "codex" => return Some(Cow::Owned(with_builtins("codex-pro", codex_builtins()))),
+        "xai" | "x-ai" | "grok" => return Some(Cow::Owned(with_builtins("xai", xai_builtins()))),
+        "devin" => return Some(Cow::Owned(super::super::devin::models())),
+        _ => return None,
+    };
+    Some(Cow::Borrowed(pinned().channel(section)))
 }
 
 fn xai_builtins() -> Vec<Spec> {

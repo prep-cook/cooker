@@ -7,6 +7,12 @@ pub(super) fn go_quote(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_default()
 }
 
+fn field<'a>(obj: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
+    obj.iter()
+        .rev()
+        .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value))
+}
+
 fn decode_list(value: &Value) -> Result<Vec<Option<Model>>, TypeError> {
     match value {
         Value::Null => Ok(Vec::new()),
@@ -53,7 +59,7 @@ fn validate_models(data: &[u8]) -> Result<Vec<Model>, String> {
 
 /// `ValidateDevinModelsJSON` for callers that only need the verdict and the models.
 pub fn validate(data: &[u8]) -> Result<Vec<ModelInfo>, String> {
-    validate_models(data).map(|models| models.iter().map(Model::info).collect())
+    validate_models(data).map(|models| models.into_iter().map(Model::info).collect())
 }
 
 /// The active catalog (`devinModelsStore`). [`global`] is the process-wide one Go keeps;
@@ -80,40 +86,30 @@ impl Store {
     /// `loadDevinModelsFromBytes`: validates and installs a catalog. `Ok(false)` when
     /// the bytes equal the current catalog; errors carry `source` like Go's.
     pub fn load(&self, data: &[u8], source: &str) -> Result<bool, String> {
-        let models = validate_models(data).map_err(|e| format!("{source}: {e}"))?;
-        let models: Vec<ModelInfo> = with_builtins(models).iter().map(Model::info).collect();
+        let models = validate(data).map_err(|e| format!("{source}: {e}"))?;
+        Ok(self.install(data, with_builtins(models)))
+    }
+
+    fn install(&self, data: &[u8], models: Vec<ModelInfo>) -> bool {
         let mut inner = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         if inner.raw == data {
-            return Ok(false);
+            return false;
         }
         inner.models = models;
         inner.raw = data.to_vec();
         inner.revision += 1;
         // Registries built from the previous Devin models are stale now.
         super::super::GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        Ok(true)
+        true
     }
 
-    fn current(&self) -> Vec<ModelInfo> {
-        self.inner
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .models
-            .clone()
-    }
-
-    /// `GetDevinModels`: the loaded catalog, else models.json's `devin` section, else
-    /// the static list; built-ins always included.
+    /// The loaded catalog, or the embedded catalog before the first load.
     pub fn models(&self) -> Vec<ModelInfo> {
-        let current = self.current();
-        if !current.is_empty() {
-            return upsert_builtins(current);
+        let inner = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if inner.models.is_empty() {
+            return static_models().to_vec();
         }
-        let section = super::super::pinned().channel("devin");
-        if !section.is_empty() {
-            return upsert_builtins(section.to_vec());
-        }
-        upsert_builtins(static_models().to_vec())
+        inner.models.clone()
     }
 
     /// `LookupDevinModel`: by namespaced or bare ID, case-insensitive; an effort variant
@@ -124,16 +120,10 @@ impl Store {
         if clean.is_empty() {
             return None;
         }
-        let mut models = self.current();
-        if models.is_empty() {
-            models = self.models();
-        }
+        let models = self.models();
         let bare = |m: &ModelInfo| m.id.strip_prefix("devin/").unwrap_or(&m.id).go_lower();
         if let Some(m) = models.iter().find(|m| bare(m) == clean) {
             return Some(m.clone());
-        }
-        if let Some(m) = upsert_builtins(Vec::new()).into_iter().find(|m| bare(m) == clean) {
-            return Some(m);
         }
         let (base, _) = split_model_id(&clean);
         if base != clean && !base.is_empty() {
@@ -149,30 +139,18 @@ impl Store {
     }
 }
 
-/// `WithDevinBuiltins` over already rendered models.
-fn upsert_builtins(models: Vec<ModelInfo>) -> Vec<ModelInfo> {
-    let builtin = builtin_swe16_slow().info();
-    let key = builtin.id.go_lower();
-    let mut out: Vec<ModelInfo> = models
-        .into_iter()
-        .filter(|m| {
-            let id = m.id.trim();
-            !id.is_empty() && id.go_lower() != key
-        })
-        .collect();
-    out.push(builtin);
-    out
+/// The immutable catalog used for static lookup even after a remote refresh.
+pub fn static_models() -> &'static [ModelInfo] {
+    static EMBEDDED_MODELS: LazyLock<Vec<ModelInfo>> =
+        LazyLock::new(|| with_builtins(validate(EMBEDDED).expect("embedded Devin catalog must be valid")));
+    &EMBEDDED_MODELS
 }
 
-/// The process-wide catalog, loaded from the embedded `devin_models.json` on first use.
+/// The process-wide catalog starts with the embedded definitions.
 pub fn global() -> &'static Store {
     static GLOBAL: LazyLock<Store> = LazyLock::new(|| {
         let store = Store::empty();
-        if let Err(e) = store.load(EMBEDDED, "embed") {
-            tracing::warn!(
-                "registry: failed to parse embedded devin_models.json (will rely on static fallback and remote refresh): {e}"
-            );
-        }
+        store.install(EMBEDDED, static_models().to_vec());
         store
     });
     &GLOBAL

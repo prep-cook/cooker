@@ -1,6 +1,6 @@
 //! Grouping model variants into one listed model.
 
-use super::*;
+use super::{store::go_quote, *};
 
 const COMPOUND_SUFFIXES: [(&str, &str, &str); 16] = [
     ("-low-fast", "low", ""),
@@ -184,6 +184,9 @@ pub(super) fn aggregate(models: Vec<Model>) -> Vec<Model> {
         push_unique(&mut entry.supported_output_modalities, &m.supported_output_modalities);
         push_unique(&mut entry.supported_generation_methods, &m.supported_generation_methods);
         if let Some(thinking) = &m.thinking {
+            if is_base || entry.thinking.is_none() {
+                entry.thinking = Some(thinking.clone());
+            }
             for l in &thinking.levels {
                 if !l.is_empty() && l != "priority" && !levels.contains(l) {
                     levels.push(l.clone());
@@ -199,10 +202,7 @@ pub(super) fn aggregate(models: Vec<Model>) -> Vec<Model> {
         .map(|(mut m, mut levels)| {
             if !levels.is_empty() {
                 levels.sort_by(|a, b| level_rank(a).cmp(&level_rank(b)).then_with(|| a.cmp(b)));
-                m.thinking = Some(Thinking {
-                    levels,
-                    ..Thinking::default()
-                });
+                m.thinking.get_or_insert_with(ThinkingSupport::default).levels = levels;
             }
             if m.kind.is_empty() {
                 m.kind = "devin".into();

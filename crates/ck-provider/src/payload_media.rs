@@ -7,28 +7,34 @@ use std::collections::BTreeMap;
 use crate::exec::ExecError;
 use crate::json as gj;
 use crate::mime::{self, MediaType};
+use crate::payload::{self, Request, Rules};
 
 use crate::multipart;
 use crate::openai_compat::plain_err;
 
-/// `ApplyMediaPayloadConfig`: the body and content type to send. `finalize` applies the
-/// rules to the view, given the client's original request in the same view. A form is
-/// rebuilt only when the rules changed its view.
+/// Rules see a form as JSON. Rebuild the form only if a rule changes that view.
 pub(crate) fn apply(
-    body: &[u8],
-    content_type: &str,
-    original: &[u8],
+    body: Vec<u8>,
+    content_type: String,
     original_content_type: &str,
-    finalize: impl FnOnce(Vec<u8>, &[u8]) -> Result<Vec<u8>, ExecError>,
+    rules: &Rules,
+    request: Request<'_>,
 ) -> Result<(Vec<u8>, String), ExecError> {
-    let (view, form) = form_view(body, content_type).map_err(plain_err)?;
-    let (original, _) = form_view(original, original_content_type).map_err(plain_err)?;
-    let out = finalize(view.clone(), &original)?;
-    if !form {
-        return Ok((out, content_type.to_owned()));
+    if !payload::may_edit(rules, &request) {
+        return Ok((body, content_type));
     }
+    let (view, form) = form_view(&body, &content_type).map_err(plain_err)?;
+    let (original, _) = form_view(request.original, original_content_type).map_err(plain_err)?;
+    let request = Request {
+        original: &original,
+        ..request
+    };
+    if !form {
+        return Ok((payload::apply(rules, &request, view)?, content_type));
+    }
+    let out = payload::apply(rules, &request, view.clone())?;
     if out == view {
-        return Ok((body.to_vec(), content_type.to_owned()));
+        return Ok((body, content_type));
     }
     // Go ranges over a map here, so its part order is random; document order is one of
     // the orders it produces.
@@ -154,6 +160,42 @@ mod tests {
     }
 
     #[test]
+    fn media_without_rules_reuses_prepared_form_but_runs_builtin_transforms() {
+        let mut headers = http::HeaderMap::new();
+        let request = |headers| Request {
+            target_executor: "openai",
+            model: "image",
+            requested_model: "image",
+            protocol: "openai",
+            from_protocol: "openai",
+            root: "",
+            original: b"",
+            request_path: "/v1/images/edits",
+            headers,
+        };
+        let mut writer = multipart::Writer::new();
+        writer.field("model", b"image");
+        let (body, content_type) = writer.finish();
+        let ptr = body.as_ptr();
+        let (out, _) = apply(body, content_type, "", &Rules::default(), request(None)).unwrap();
+        assert_eq!(out.as_ptr(), ptr);
+
+        headers.insert(http::header::USER_AGENT, "codex".parse().unwrap());
+        let mut rules = Rules::default();
+        rules.image_generation = payload::ImageGeneration::All;
+        let json = br#"{"tools":[{"type":"image_generation"},{"type":"function","name":"sleep","parameters":{"properties":{"duration_ms":{"type":"number"}}}}]}"#;
+        let (out, _) = apply(
+            json.to_vec(),
+            "application/json".into(),
+            "",
+            &rules,
+            request(Some(&headers)),
+        )
+        .unwrap();
+        assert_eq!(&out, br#"{"tools":[{"type":"function","name":"sleep","parameters":{"properties":{"duration_ms":{"type":"integer"}}}}]}"#);
+    }
+
+    #[test]
     fn media_payload_rules_match_go() {
         let go: Value = serde_json::from_str(include_str!("../tests/fixtures/payload_media_go.json")).unwrap();
         for case in go["cases"].as_array().unwrap() {
@@ -172,20 +214,18 @@ mod tests {
             let rules = crate::payload::Rules::of(&cfg);
             let mut headers = http::HeaderMap::new();
             headers.insert(http::header::CONTENT_TYPE, content_type.parse().unwrap());
-            let got = apply(&body, content_type, &original, content_type, |view, original| {
-                let request = crate::payload::Request {
-                    target_executor: "openai",
-                    model: "gpt-image-2",
-                    requested_model: "gpt-image-2",
-                    protocol: "openai",
-                    from_protocol: "",
-                    root: "",
-                    original,
-                    request_path: "",
-                    headers: Some(&headers),
-                };
-                crate::payload::apply(&rules, &request, view)
-            });
+            let request = Request {
+                target_executor: "openai",
+                model: "gpt-image-2",
+                requested_model: "gpt-image-2",
+                protocol: "openai",
+                from_protocol: "",
+                root: "",
+                original: &original,
+                request_path: "",
+                headers: Some(&headers),
+            };
+            let got = apply(body.clone(), content_type.to_owned(), content_type, &rules, request);
             match (got, case["error"].as_str()) {
                 (Err(e), Some(want)) => assert_eq!(e.body, want, "{name}"),
                 (Err(e), None) => panic!("{name}: {e:?}"),

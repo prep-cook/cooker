@@ -182,7 +182,7 @@ fn an_effort_on_no_scale_is_left_to_the_model() {
     };
     let effort = |level: &str| {
         let body = json!({"model": "m", "reasoning_effort": level}).to_string();
-        let sent = reasoning("m", Some(&caps), body.into(), Format::OpenAI.as_str());
+        let sent = reasoning("m", Some(&caps), body.into(), Format::OpenAI.as_str()).unwrap();
         serde_json::from_slice::<Value>(&sent).unwrap()["reasoning_effort"].take()
     };
     assert_eq!(effort("medium"), "medium");

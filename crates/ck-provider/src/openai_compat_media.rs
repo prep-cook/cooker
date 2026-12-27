@@ -55,13 +55,7 @@ pub(crate) async fn images(
     let model = parse_suffix(attempt.model).model_name.trim().to_owned();
     let upload_type = content_type;
     let (body, content_type) = compat::prepare_images_payload(&upload, &model, &upload_type, stream)?;
-    let (body, content_type) = rules(
-        attempt,
-        request,
-        &model,
-        (&body, &content_type),
-        (&upload, &upload_type),
-    )?;
+    let (body, content_type) = rules(attempt, request, &model, (body, content_type), (&upload, &upload_type))?;
     let path = if media == Media::ImageEdit {
         "/images/edits"
     } else {
@@ -96,7 +90,7 @@ fn rules(
     attempt: &Attempt<'_>,
     request: &Request<'_>,
     model: &str,
-    (body, content_type): (&[u8], &str),
+    (body, content_type): (bytes::Bytes, String),
     (upload, upload_type): (&[u8], &str),
 ) -> Result<(Vec<u8>, String), ExecError> {
     let requested = media_exec::requested_model(request.validated().view().document).map_err(encoding)?;
@@ -106,21 +100,21 @@ fn rules(
         requested.as_str()
     };
     let client = &request.client;
-    crate::payload_media::apply(body, content_type, upload, upload_type, |view, original| {
-        crate::payload::apply(
-            &crate::payload::Rules::of(attempt.cfg),
-            &crate::payload::Request {
-                target_executor: &attempt.credential.provider,
-                model,
-                requested_model: requested,
-                protocol: "openai",
-                from_protocol: "openai",
-                root: "",
-                original,
-                request_path: client.route,
-                headers: Some(client.headers),
-            },
-            view,
-        )
-    })
+    crate::payload_media::apply(
+        body.into(),
+        content_type,
+        upload_type,
+        &crate::payload::Rules::of(attempt.cfg),
+        crate::payload::Request {
+            target_executor: &attempt.credential.provider,
+            model,
+            requested_model: requested,
+            protocol: "openai",
+            from_protocol: "openai",
+            root: "",
+            original: upload,
+            request_path: client.route,
+            headers: Some(client.headers),
+        },
+    )
 }

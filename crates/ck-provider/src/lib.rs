@@ -101,7 +101,8 @@ pub(crate) mod codex_client;
 pub(crate) mod codex_events;
 pub mod codex_exec;
 pub mod codex_images;
-pub(crate) mod codex_json;
+#[doc(hidden)]
+pub mod codex_json;
 pub mod codex_live;
 pub(crate) mod codex_media;
 pub mod codex_oauth;

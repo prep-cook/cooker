@@ -87,6 +87,22 @@ async fn an_unsupported_profiler_enable_is_reported_at_startup_and_reload() {
     assert_eq!(warnings(), 2 * per_enable);
 }
 
+#[tokio::test]
+async fn refused_payload_rule_is_not_published() {
+    let _logging = LOGGING.lock().await;
+    let rt = crate::testing::runtime("").await;
+    let before = rt.config();
+    let mut changes = rt.subscribe_config();
+    let mut next = Config::parse(
+        "requests:\n  payload:\n    filter:\n      - models: [{name: '*'}]\n        params: ['@reverse']\n",
+    )
+    .unwrap();
+    next.auth_dir = before.auth_dir.clone();
+    assert!(!rt.publish_config(next));
+    assert!(Arc::ptr_eq(&before, &rt.config()));
+    assert!(changes.try_next().is_none());
+}
+
 /// Old `publish_config`: a request's snapshot taken before a publication keeps its view and
 /// rules; subscribers get every publication in order; a runtime bound to a persistent owner
 /// refuses the volatile port without effects.

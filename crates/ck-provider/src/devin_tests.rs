@@ -41,22 +41,6 @@ fn catalog_matches_go_get_devin_models() {
         let found = crate::registry::devin::lookup(id).map(|m| m.id);
         assert_eq!(found.as_deref(), case["found"].as_str(), "LookupDevinModel({id:?})");
     }
-    for case in v["static_lookup"].as_array().unwrap() {
-        let id = case["id"].as_str().unwrap();
-        let found = crate::registry::pinned().lookup(id);
-        assert_eq!(
-            found.map(|m| m.kind.clone()).as_deref(),
-            case["type"].as_str(),
-            "LookupStaticModelInfo({id:?}) type"
-        );
-        if let Some(m) = found {
-            assert_eq!(
-                m.raw.get("max_completion_tokens"),
-                Some(&case["max_completion_tokens"]),
-                "{id}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -78,6 +62,12 @@ fn catalog_store_loads_like_go() {
     let store = crate::registry::devin::Store::empty();
     let raw = br#"{"devin":[{"id":"x-1"},{"id":"x-1-high"}]}"#;
     assert_eq!(store.load(raw, "test"), Ok(true));
+    assert!(store.lookup("swe-2").is_none());
+    assert!(
+        crate::registry::devin::static_models()
+            .iter()
+            .any(|m| m.id == "devin/swe-2")
+    );
     assert_eq!(store.load(raw, "test"), Ok(false), "same bytes are no change");
     assert_eq!(store.snapshot().1, 1);
     let ids: Vec<String> = store.models().into_iter().map(|m| m.id).collect();

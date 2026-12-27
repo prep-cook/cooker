@@ -100,7 +100,7 @@ impl ConfigStore {
         state: &State,
         change: ConfigurationChange,
     ) -> anyhow::Result<Arc<ConfigurationView>> {
-        let (config, _) = resources::config(&state.resources).map_err(|fault| anyhow::anyhow!("{fault}"))?;
+        let (config, _) = validated_config(&state.resources).map_err(|fault| anyhow::anyhow!("{fault}"))?;
         Ok(Arc::new(ConfigurationView {
             change,
             revision: state.rev(),

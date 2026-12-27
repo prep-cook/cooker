@@ -141,3 +141,92 @@ fn a_multi_resource_write_reports_the_whole_config_error() {
         assert_eq!(error.fault.pointer.as_deref(), pointer);
     }
 }
+
+#[test]
+fn invalid_payload_rules_are_rejected_before_config_publication() {
+    let store = ConfigStore::memory();
+    let models = json!([{"name":"*"}]);
+    for (payload, pointer) in [
+        (
+            json!({"override-raw":[{"models":models,"params":{"a/~b":"private-invalid-json","ok":42}}]}),
+            "/payload/override-raw/0/params/a~1~0b",
+        ),
+        (
+            json!({"filter":[{"models":models,"params":["@reverse"]}]}),
+            "/payload/filter/0/params/0",
+        ),
+        (
+            json!({"default":[{"models":[{"name":"*","match":[{"[@/x~]":true}]}],"params":{"ok":42}}]}),
+            "/payload/default/0/models/0/match/0/[@~1x~0]",
+        ),
+    ] {
+        let op = put("setting", "requests", json!({"payload":payload}));
+        let error = store.commit(&[op], "test", "", false).unwrap_err();
+        assert_eq!(error.status, 422);
+        assert_eq!(error.fault.resource.as_deref(), Some("setting/requests"));
+        assert_eq!(error.fault.pointer.as_deref(), Some(pointer));
+        assert!(!error.fault.message.contains("private-invalid-json"));
+        assert_eq!(store.snapshot().0, 0);
+    }
+
+    for path in [
+        "@this:{}",
+        "[a].#(k==1)#.x",
+        "{a}",
+        "a|!true",
+        "a|..#",
+        "a.#(k==1)|@reverse",
+        "a.#(@keys)",
+        "a.#[k==1]",
+        "a|#(k==1)",
+        "a(|@reverse",
+        "a.#([k])",
+    ] {
+        let op = put(
+            "setting",
+            "requests",
+            json!({"payload":{"override":[
+                {"models":[{"name":"*","not-exist":[path]}],"params":{"ok":true}}
+            ]}}),
+        );
+        let error = store.commit(&[op], "test", "", false).unwrap_err();
+        assert_eq!(error.status, 422, "{path}");
+        assert_eq!(error.fault.resource.as_deref(), Some("setting/requests"), "{path}");
+        assert_eq!(
+            error.fault.pointer.as_deref(),
+            Some("/payload/override/0/models/0/not-exist/0"),
+            "{path}"
+        );
+        assert_eq!(store.snapshot().0, 0);
+    }
+
+    let op = put(
+        "setting",
+        "requests",
+        json!({"payload":{"override-raw":[
+            {"models":models,"params":{"ok":42,"obj":{"flag":true}}}
+        ]}}),
+    );
+    store.commit(&[op], "test", "", false).unwrap();
+    assert_eq!(store.load().unwrap().rev, 1);
+}
+
+#[test]
+fn invalid_payload_rules_are_rejected_at_config_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.db");
+    let store = ConfigStore::open(&path).unwrap();
+    let op = put("setting", "requests", json!({"proxy-url": "direct"}));
+    store.commit(&[op], "test", "", false).unwrap();
+    drop(store);
+    rewrite(
+        &path,
+        "requests",
+        json!({"payload":{"override":[
+            {"models":[{"name":"*"}],"params":{"[@reverse]":true}}
+        ]}}),
+    );
+    let fault = ConfigStore::open(&path).unwrap().load().err().unwrap();
+    assert_eq!(fault.resource.as_deref(), Some("setting/requests"));
+    assert_eq!(fault.pointer.as_deref(), Some("/payload/override/0/params/[@reverse]"));
+}

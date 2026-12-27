@@ -118,7 +118,7 @@ pub fn account_models(
             })
         }
         "kimi" | "kimi-ai" | "kimi.ai" | "kimi.com" => channel("kimi"),
-        "xai" => with_config(with_xai_builtins(channel("xai")), "xai", "xai", "xai"),
+        "xai" => with_config(static_channel("xai"), "xai", "xai", "xai"),
         "meta" => with_config(channel("meta"), "meta", "meta", "meta"),
         // Some presets need the account to name an endpoint before they can be offered.
         "copilot" => catalogs.get(c).unwrap_or_else(|| {
@@ -127,7 +127,7 @@ pub fn account_models(
             models
         }),
         // Go `registry.GetDevinModels()`: the live Devin catalog, never config models.
-        "devin" => super::super::devin::models().iter().map(Spec::from_static).collect(),
+        "devin" => static_channel("devin"),
         _ => Vec::new(),
     };
     let models = apply_excluded(models, &excluded);

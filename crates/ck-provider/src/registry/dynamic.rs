@@ -100,6 +100,36 @@ mod tests {
         Arc::new(c)
     }
 
+    #[test]
+    fn model_entries_read_only_kebab_case_fields() {
+        let entries = serde_json::json!([
+            {"name":"old","display_name":"ignored","force_mapping":true,"input_modalities":["image"]},
+            {"name":"current","display-name":"shown","force-mapping":true,"input-modalities":["image"]}
+        ]);
+        let aliases = r#"[{"name":"old","alias":"a","display_name":"ignored","force_mapping":true},{"name":"current","alias":"b","display-name":"shown","force-mapping":true}]"#;
+        let c = file(
+            "c.json",
+            serde_json::json!({"type":"codex", "models":entries}),
+            &[("model_aliases", aliases)],
+        );
+        let aliases = attribute_aliases(&c);
+        assert_eq!(aliases.len(), 2);
+        assert!(aliases[0].display_name.is_empty() && !aliases[0].force_mapping);
+        assert_eq!(aliases[1].display_name, "shown");
+        assert!(aliases[1].force_mapping);
+        let mut c = (*c).clone();
+        c.source = Source::Config {
+            section: "codex".into(),
+            index: 0,
+        };
+        let models = config_models(&c);
+        assert_eq!(models.len(), 2);
+        assert!(models[0].display_name.is_empty() && !models[0].force_mapping && models[0].input_modalities.is_empty());
+        assert_eq!(models[1].display_name, "shown");
+        assert!(models[1].force_mapping);
+        assert_eq!(models[1].input_modalities, ["image"]);
+    }
+
     /// Go `GetStaticModelDefinitionsByChannel` and `LookupStaticModelInfoByChannel`: Go's
     /// channel names (folded with Unicode case rules), its getters' built-ins, trimmed
     /// IDs and Claude family entries; raw catalog sections are not channels.
@@ -108,6 +138,7 @@ mod tests {
         let ids = |name: &str| static_channel(name).into_iter().map(|m| m.id).collect::<Vec<_>>();
         for (name, same_as) in [
             (" Claude ", "claude"),
+            (" Copilot ", "copilot"),
             ("gemini-interactions", "gemini"),
             ("x-ai", "xai"),
             ("GROK", "xai"),
@@ -118,6 +149,11 @@ mod tests {
         ] {
             assert!(!ids(same_as).is_empty(), "{same_as}");
             assert_eq!(ids(name), ids(same_as), "{name}");
+            let definitions = static_definitions(name).unwrap();
+            assert_eq!(
+                definitions.iter().map(|m| m.id.clone()).collect::<Vec<_>>(),
+                ids(same_as)
+            );
         }
         for raw in [
             "codex-pro",

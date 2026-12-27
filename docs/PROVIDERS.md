@@ -185,6 +185,19 @@ A rule has `models` and `params`. `params` maps a JSON path to a value; in `filt
 | `match`, `not-match` | Fields that equal, or do not equal, a value. |
 | `exist`, `not-exist` | Paths that are present and not null, or absent. |
 
+Protocol selectors are case-insensitive. The names are `openai` (Chat Completions
+and some Images routes), `responses` (Responses), `claude`, `gemini`, `interactions`, `codex`,
+`antigravity`, `devin` and `meta`. Use `openai-image` for the client protocol on
+Codex Images routes and `openai-speech` for the client protocol on xAI speech
+routes. Both selectors also accept `response`, `openai-response` and
+`openai-responses` for Responses.
+
+Use plain keys and indexes, with `\` to escape path separators. Rules also
+support wildcards and simple `#(query)` array selectors. Unsupported paths and
+invalid JSON strings in raw rules cause configuration validation to fail at the
+reported JSON pointer. Raw rules also accept non-string values such as numbers,
+booleans, objects and arrays.
+
 In untyped rule values, YAML reads `1_000`, numbers with leading zeros such as `0100`, and unquoted dates such as `2001-1-2` as text. Write `1000` for a number.
 
 ```yaml

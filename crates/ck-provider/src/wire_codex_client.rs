@@ -42,10 +42,6 @@ const MESSAGE_TOOLS: [&str; 3] = ["spawn_agent", "send_message", "followup_task"
 /// declares one.
 const MAX_LISTED_SPAWN_TOOLS: usize = 16;
 
-/// The embedded Codex client model catalog (Go embeds `models/codex_client_models.json`);
-/// [`crate::registry::codex_client_models`] serves it until a remote refresh replaces it.
-pub static CLIENT_MODELS_JSON: &str = include_str!("codex_client_models.json");
-
 /// The two settings these rewrites read from one config snapshot.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Settings {

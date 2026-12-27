@@ -1,32 +1,10 @@
-//! Request edits and error frames for the Responses WebSocket.
-//!
-//! An edit replaces only the member it names, so the other request bytes reach request ingress
-//! exactly as the client sent them.
+//! Error frames for the Responses WebSocket.
 
 use axum::http::HeaderMap;
-use ck_provider::json as gj;
 use serde_json::Value;
 
 use crate::http::gojson::{self, Obj};
 use crate::inference::errors::openai_error;
-
-/// Sets `path` to the JSON `raw`. An edit the editor rejects keeps the input.
-pub(super) fn set_raw(json: &str, path: &str, raw: &str) -> String {
-    edited(json, |out| gj::set_raw(out, path, raw))
-}
-
-/// Removes `path`.
-pub(super) fn delete(json: &str, path: &str) -> String {
-    edited(json, |out| gj::delete(out, path))
-}
-
-fn edited(json: &str, edit: impl FnOnce(&mut Vec<u8>) -> bool) -> String {
-    let mut out = json.as_bytes().to_vec();
-    if !edit(&mut out) {
-        return json.to_owned();
-    }
-    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
-}
 
 /// The error frame of a refused request: `{"type":"error","status":S,"error":{...}}`, with the
 /// first value of each `addon` header under `headers`. `message` is a text or an error body.

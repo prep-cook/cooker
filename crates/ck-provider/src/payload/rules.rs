@@ -214,11 +214,21 @@ pub struct Rules {
 }
 
 impl Rules {
-    /// The rules of one config snapshot, parsed once per snapshot and shared (cached in
-    /// `Config::derived`). Executors call this per request with the `cfg` they were
-    /// given.
+    /// The rules of a configuration that passed [`Self::validate_config`].
     pub fn of(cfg: &Config) -> std::sync::Arc<Rules> {
-        cfg.derived(Rules::from_config)
+        Self::parsed(cfg)
+            .as_ref()
+            .as_ref()
+            .expect("validated payload rules")
+            .clone()
+    }
+
+    pub fn validate_config(cfg: &Config) -> Result<(), RuleError> {
+        Self::parsed(cfg).as_ref().as_ref().map(|_| ()).map_err(Clone::clone)
+    }
+
+    fn parsed(cfg: &Config) -> std::sync::Arc<Result<std::sync::Arc<Rules>, RuleError>> {
+        cfg.derived(|cfg| Self::parse(cfg).map(std::sync::Arc::new))
     }
 
     /// Whether any default rule is configured: only defaults read the request's baseline.
@@ -227,75 +237,58 @@ impl Rules {
     }
 
     pub fn from_config(cfg: &Config) -> Self {
+        Self::of(cfg).as_ref().clone()
+    }
+
+    fn parse(cfg: &Config) -> Result<Self, RuleError> {
         let doc = &cfg.document;
         let payload = doc.get("requests").and_then(|r| r.get("payload"));
-        let section = |name: &str| -> Vec<&Yaml> {
-            payload
-                .and_then(|p| p.get(name))
-                .and_then(Yaml::as_sequence)
-                .map(|s| s.iter().collect())
-                .unwrap_or_default()
-        };
-        let rules = |name: &str, raw: bool| -> Vec<Rule> {
+        let section = |name: &str| sequence(payload.and_then(|p| p.get(name)));
+        let rules = |name: &str, raw| {
             section(name)
-                .into_iter()
-                .map(|r| Rule {
-                    models: model_rules(r.get("models")),
-                    params: r
-                        .get("params")
-                        .and_then(Yaml::as_mapping)
-                        .into_iter()
-                        .flatten()
-                        .map(|(k, v)| (yaml_key(k), Param::from_yaml(v)))
-                        .collect(),
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let at = || format!("/payload/{name}/{i}");
+                    let params = values(r.get("params"), raw, || format!("{}/params", at()))?;
+                    if raw && params.is_empty() {
+                        return Err(RuleError {
+                            pointer: format!("{}/params", at()),
+                            message: "raw payload rule must specify at least one parameter",
+                        });
+                    }
+                    Ok(Rule {
+                        params,
+                        models: model_rules(r.get("models"), at)?,
+                    })
                 })
-                // Go `SanitizePayloadRules`: a raw rule with no params or an invalid raw
-                // JSON string param is dropped whole.
-                .filter(|r| {
-                    !raw || (!r.params.is_empty()
-                        && r.params.iter().all(|(_, v)| match v {
-                            Param::Str(s) => {
-                                let t = s.trim().as_bytes();
-                                !t.is_empty() && json::valid(t)
-                            }
-                            _ => true,
-                        }))
-                })
-                // After Go's whole-rule check, which sees every parameter.
-                .map(|mut r| {
-                    r.params.retain(|(path, _)| !unported(path));
-                    r
-                })
-                .collect()
+                .collect::<Result<Vec<_>, RuleError>>()
         };
         let filter = section("filter")
-            .into_iter()
-            .map(|r| FilterRule {
-                models: model_rules(r.get("models")),
-                params: r
-                    .get("params")
-                    .and_then(Yaml::as_sequence)
-                    .into_iter()
-                    .flatten()
-                    .map(|p| yaml_str(Some(p)))
-                    .filter(|path| !unported(path))
-                    .collect(),
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let at = || format!("/payload/filter/{i}");
+                Ok(FilterRule {
+                    params: paths(r.get("params"), || format!("{}/params", at()))?,
+                    models: model_rules(r.get("models"), at)?,
+                })
             })
-            .collect();
+            .collect::<Result<_, RuleError>>()?;
         let image_generation = match doc.get("multimedia").and_then(|m| m.get("disable-image-generation")) {
             Some(Yaml::Bool(true)) => ImageGeneration::All,
             Some(mode) if mode == "chat" => ImageGeneration::Chat,
             Some(mode) if mode == "passthrough" => ImageGeneration::Passthrough,
             _ => ImageGeneration::Off,
         };
-        Self {
-            default: rules("default", false),
-            default_raw: rules("default-raw", true),
-            overrides: rules("override", false),
-            override_raw: rules("override-raw", true),
+        Ok(Self {
+            default: rules("default", false)?,
+            default_raw: rules("default-raw", true)?,
+            overrides: rules("override", false)?,
+            override_raw: rules("override-raw", true)?,
             filter,
             image_generation,
-        }
+        })
     }
 
     pub(crate) fn has_rules(&self) -> bool {
@@ -307,54 +300,101 @@ impl Rules {
     }
 }
 
-fn model_rules(v: Option<&Yaml>) -> Vec<ModelRule> {
-    let conditions = |m: &Yaml, key: &str| -> Vec<Vec<(String, Param)>> {
-        m.get(key)
-            .and_then(Yaml::as_sequence)
-            .into_iter()
-            .flatten()
-            .map(|c| {
-                c.as_mapping()
-                    .into_iter()
-                    .flatten()
-                    .map(|(k, v)| (yaml_key(k), Param::from_yaml(v)))
-                    .collect()
-            })
-            .collect()
-    };
-    let strings = |m: &Yaml, key: &str| -> Vec<String> {
-        m.get(key)
-            .and_then(Yaml::as_sequence)
-            .into_iter()
-            .flatten()
-            .map(|s| yaml_str(Some(s)))
-            .collect()
-    };
-    v.and_then(Yaml::as_sequence)
+/// The invalid value's JSON pointer relative to the `requests` setting.
+#[derive(Clone, Debug)]
+pub struct RuleError {
+    pub pointer: String,
+    message: &'static str,
+}
+
+impl std::fmt::Display for RuleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "/requests{}: {}", self.pointer, self.message)
+    }
+}
+
+impl std::error::Error for RuleError {}
+
+fn sequence(v: Option<&Yaml>) -> &[Yaml] {
+    v.and_then(Yaml::as_sequence).map(Vec::as_slice).unwrap_or_default()
+}
+
+fn values(v: Option<&Yaml>, raw: bool, at: impl Fn() -> String) -> Result<Vec<(String, Param)>, RuleError> {
+    v.and_then(Yaml::as_mapping)
         .into_iter()
         .flatten()
-        .map(|m| ModelRule {
-            name: yaml_str(m.get("name")),
-            protocol: yaml_str(m.get("protocol")),
-            from_protocol: yaml_str(m.get("from-protocol")),
-            headers: m
-                .get("headers")
-                .and_then(Yaml::as_mapping)
-                .into_iter()
-                .flatten()
-                .map(|(k, v)| (yaml_key(k), yaml_str(Some(v))))
-                .collect(),
-            matches: conditions(m, "match"),
-            not_matches: conditions(m, "not-match"),
-            exist: strings(m, "exist"),
-            not_exist: strings(m, "not-exist"),
+        .map(|(key, value)| {
+            let path = yaml_key(key);
+            let value = Param::from_yaml(value);
+            let message = if unported(&path) {
+                "unsupported payload rule path"
+            } else if raw && !valid_raw(&value) {
+                "raw payload rule value must be valid JSON"
+            } else {
+                return Ok((path, value));
+            };
+            Err(RuleError {
+                pointer: format!("{}/{}", at(), path.replace('~', "~0").replace('/', "~1")),
+                message,
+            })
         })
-        // A condition the port cannot read never holds, so its model entry never matches.
-        .filter(|m| {
-            let mut paths = (m.matches.iter().chain(&m.not_matches).flatten().map(|(p, _)| p))
-                .chain(&m.exist)
-                .chain(&m.not_exist);
-            !paths.any(|p| unported(p))
+        .collect()
+}
+
+fn valid_raw(value: &Param) -> bool {
+    match value {
+        Param::Str(s) => json::valid(s.trim().as_bytes()),
+        Param::Float(f) => f.is_finite(),
+        _ => true,
+    }
+}
+
+fn paths(v: Option<&Yaml>, at: impl Fn() -> String) -> Result<Vec<String>, RuleError> {
+    sequence(v)
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let path = yaml_str(Some(p));
+            if unported(&path) {
+                return Err(RuleError {
+                    pointer: format!("{}/{i}", at()),
+                    message: "unsupported payload rule path",
+                });
+            }
+            Ok(path)
+        })
+        .collect()
+}
+
+fn model_rules(v: Option<&Yaml>, parent: impl Fn() -> String) -> Result<Vec<ModelRule>, RuleError> {
+    sequence(v)
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let at = || format!("{}/models/{i}", parent());
+            let conditions = |key: &str| {
+                sequence(m.get(key))
+                    .iter()
+                    .enumerate()
+                    .map(|(j, c)| values(Some(c), false, || format!("{}/{key}/{j}", at())))
+                    .collect::<Result<_, _>>()
+            };
+            Ok(ModelRule {
+                name: yaml_str(m.get("name")),
+                protocol: yaml_str(m.get("protocol")),
+                from_protocol: yaml_str(m.get("from-protocol")),
+                headers: m
+                    .get("headers")
+                    .and_then(Yaml::as_mapping)
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, v)| (yaml_key(k), yaml_str(Some(v))))
+                    .collect(),
+                matches: conditions("match")?,
+                not_matches: conditions("not-match")?,
+                exist: paths(m.get("exist"), || format!("{}/exist", at()))?,
+                not_exist: paths(m.get("not-exist"), || format!("{}/not-exist", at()))?,
+            })
         })
         .collect()
 }
