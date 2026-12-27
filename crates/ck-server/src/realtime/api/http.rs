@@ -135,7 +135,7 @@ pub(super) async fn call(
         return no_relay(realtime);
     };
     let selection_headers = principal.selection_headers(&headers);
-    let lease = match select_oauth(&rt, &principal.routing, None, &selection_headers, &body, None) {
+    let lease = match select_oauth(&rt, &principal, None, &selection_headers, &body, None) {
         Ok(lease) => lease,
         Err(rejection) => return rejection.render(realtime),
     };

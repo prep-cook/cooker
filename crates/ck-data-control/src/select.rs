@@ -30,12 +30,12 @@ struct AffinityKeys {
 fn session_keys(route: &RouteMatch, session: &SessionKeys) -> Option<AffinityKeys> {
     let primary = session.session.as_deref().filter(|s| !s.is_empty())?;
     let scope = route.providers.join(",");
-    let model = canonical_model(&route.model).to_owned();
-    let parent = session.parent.clone().unwrap_or_default();
-    let fallback = (!parent.is_empty() && parent != primary).then(|| (scope.clone(), model.clone(), parent.clone()));
+    let model = canonical_model(&route.model);
+    let key = |id: &str| (scope.clone(), model.to_owned(), id.to_owned(), session.caller.clone());
+    let parent = session.parent.as_deref().filter(|p| !p.is_empty() && *p != primary);
     Some(AffinityKeys {
-        primary: (scope, model, primary.to_owned()),
-        fallback,
+        primary: key(primary),
+        fallback: parent.map(key),
     })
 }
 

@@ -326,6 +326,7 @@ fn routed(
         routing: Arc::new(routing.clone()),
         route,
         session: SessionKeys {
+            caller: session::caller_scope(&call.caller),
             subagent: session::is_subagent_session(
                 resolved.id.as_deref().unwrap_or_default(),
                 resolved.parent.as_deref().unwrap_or_default(),

@@ -138,6 +138,7 @@ impl Scheduler {
             sel.session_parent.clone().unwrap_or_default(),
         );
         SessionKeys {
+            caller: String::new(),
             session: sel.session.clone(),
             parent: sel.session_parent.clone(),
             fork: sel.session_fork,
@@ -251,7 +252,7 @@ type Ranks<'a> = dyn Fn(&Credential) -> Windows + 'a;
 
 /// Old `session_keys` for the probes: the primary affinity key.
 struct Keys {
-    primary: (String, String, String),
+    primary: ck_data_control::select::affinity::Key,
 }
 
 fn session_keys(sel: &Selection) -> Option<Keys> {
@@ -262,6 +263,7 @@ fn session_keys(sel: &Selection) -> Option<Keys> {
             scope,
             ck_quota::upstream::canonical_model(&sel.model).to_owned(),
             primary,
+            String::new(),
         ),
     })
 }

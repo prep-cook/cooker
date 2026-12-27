@@ -278,3 +278,155 @@ mod matcher {
         );
     }
 }
+
+/// The groups compaction matching visits, which is its work under the selector's lock.
+mod compaction_work {
+    use std::time::{Duration, Instant};
+
+    use super::super::*;
+
+    const NS: &str = "ns";
+
+    fn matcher() -> Matcher {
+        Matcher::new(Limits::default())
+    }
+
+    fn turn(name: &str) -> Fingerprint {
+        Sha256::digest(name).into()
+    }
+
+    /// A conversation of the named turns, all of them after the system turns.
+    fn turns<S: AsRef<str>>(names: &[S]) -> Prepared {
+        Prepared {
+            fingerprints: names.iter().map(|name| turn(name.as_ref())).collect(),
+            min_prefix: 1,
+            ..Prepared::default()
+        }
+    }
+
+    /// Binds `count` conversations that end with `end` after two turns of their own.
+    fn prime(m: &mut Matcher, label: &str, count: usize, end: [&str; 2], now: Instant) {
+        for i in 0..count {
+            let own = [format!("{label} {i} first"), format!("{label} {i} second")];
+            let names = [own[0].as_str(), own[1].as_str(), end[0], end[1]];
+            m.bind(NS, &turns(&names), "primed", now).unwrap();
+        }
+    }
+
+    /// The comparisons that keep the 17 candidates of a tie that is too wide: each one with
+    /// those before it.
+    const TIE: usize = 17 * 16 / 2;
+
+    fn find(m: &mut Matcher, request: &Prepared, now: Instant) -> (Option<Match>, usize) {
+        compaction::VISITED.set(0);
+        let found = m.find(NS, request, now);
+        (found, compaction::VISITED.get())
+    }
+
+    /// Every adjacent pair of the request's last turns ends 15 stored conversations, one
+    /// fewer than fill a bucket, and all of them tie.
+    #[test]
+    fn a_tie_across_many_conversations_is_refused_without_comparing_them() {
+        let now = Instant::now();
+        let names: Vec<String> = (0..33).map(|i| format!("turn {i}")).collect();
+        let request = turns(&names);
+        let mut m = matcher();
+        // The request leaves this one after 32 turns, so any position in its tail may match.
+        let mut known = names[..32].to_vec();
+        known.push("another end".into());
+        m.bind(NS, &turns(&known), "known", now).unwrap();
+        for end in 2..33 {
+            prime(&mut m, &format!("pair {end}"), 15, [&names[end - 1], &names[end]], now);
+        }
+        let (found, visited) = find(&mut m, &request, now);
+        let found = found.unwrap();
+        assert_eq!((found.auth.as_str(), found.fork), ("known", true));
+        assert_eq!(visited, 31 * 15 + TIE);
+        prime(&mut m, "unrelated", 2000, ["x", "y"], now);
+        assert_eq!(find(&mut m, &request, now).1, visited, "the others add no work");
+        // A longer overlap still wins over a tie that is too wide.
+        let longer = turns(&["before", names[1].as_str(), &names[2], &names[3]]);
+        m.bind(NS, &longer, "longer", now).unwrap();
+        let (found, visited) = find(&mut m, &request, now);
+        let found = found.unwrap();
+        assert_eq!((found.auth.as_str(), found.compaction), ("longer", true));
+        assert_eq!((found.prefix_length, visited), (3, 31 * 15 + 1 + TIE));
+    }
+
+    /// Seventeen tied sessions are refused even when they are one lineage, whose leaf would
+    /// be the answer.
+    #[test]
+    fn a_tie_that_is_too_wide_is_refused_within_one_lineage() {
+        let now = Instant::now();
+        let mut m = matcher();
+        m.bind(NS, &turns(&["a", "b", "p", "q"]), "root", now).unwrap();
+        for i in 1..16 {
+            let summary = format!("summary {i}");
+            let link = m.bind(NS, &turns(&[summary.as_str(), "p", "q"]), "link", now).unwrap();
+            assert!(link.compaction, "{i}");
+        }
+        // It continues the sixteen others and ends with a pair of its own.
+        let last = turns(&["summary 16", "p", "q", "r", "s"]);
+        assert!(m.bind(NS, &last, "last", now).unwrap().compaction);
+        let known = turns(&["later summary", "p", "q", "x", "r", "another end"]);
+        m.bind(NS, &known, "known", now).unwrap();
+        let request = turns(&["later summary", "p", "q", "x", "r", "s"]);
+        let found = find(&mut m, &request, now).0.unwrap();
+        assert_eq!((found.auth.as_str(), found.fork), ("known", true));
+    }
+
+    /// A request that continues both a conversation and its compaction belongs to the
+    /// compaction, found through the lineage alone.
+    #[test]
+    fn the_leaf_of_a_lineage_is_found_without_the_other_conversations() {
+        let now = Instant::now();
+        let mut m = matcher();
+        m.bind(NS, &turns(&["a", "b", "p", "q"]), "root", now).unwrap();
+        let leaf = m.bind(NS, &turns(&["summary", "p", "q"]), "leaf", now).unwrap();
+        assert!(leaf.compaction);
+        let request = turns(&["later summary", "p", "q", "r"]);
+        for unrelated in [0, 2000] {
+            prime(&mut m, "unrelated", unrelated, ["x", "y"], now);
+            let (found, visited) = find(&mut m, &request, now);
+            let found = found.unwrap();
+            assert_eq!((found.auth.as_str(), &found.parent), ("leaf", &leaf.session));
+            assert_eq!(visited, 4, "both candidates, their comparison and one parent");
+        }
+    }
+
+    /// A tail that too many conversations share is given up at the first one too many, and
+    /// expired ones are passed over once.
+    #[test]
+    fn a_shared_tail_is_read_up_to_its_limit() {
+        let now = Instant::now();
+        let request = turns(&["summary", "p", "q"]);
+        let mut m = matcher();
+        prime(&mut m, "shared", 2000, ["p", "q"], now);
+        assert_eq!(find(&mut m, &request, now), (None, MAX_TAILS_PER_KEY + 1));
+
+        let mut m = matcher();
+        prime(&mut m, "shared", 20, ["p", "q"], now);
+        let later = now + m.limits().ttl + Duration::from_secs(1);
+        assert_eq!(find(&mut m, &request, later), (None, 20));
+        assert_eq!(find(&mut m, &request, later), (None, 0));
+    }
+
+    /// Expired conversations count toward what one lookup reads. A tail with more entries
+    /// than that has no match, not even the live one already read; the next lookup goes on
+    /// without the expired ones that were read.
+    #[test]
+    fn expired_conversations_are_read_in_bounded_steps() {
+        let now = Instant::now();
+        let mut m = matcher();
+        let ttl = m.limits().ttl;
+        let kept = turns(&["kept first", "kept second", "p", "q"]);
+        m.bind(NS, &kept, "kept", now).unwrap();
+        prime(&mut m, "expired", 99, ["p", "q"], now);
+        assert!(m.touch(NS, &kept, "kept", now + ttl / 2));
+        let later = now + ttl + Duration::from_secs(1);
+        let request = turns(&["summary", "p", "q"]);
+        assert_eq!(find(&mut m, &request, later), (None, 64));
+        let (found, visited) = find(&mut m, &request, later);
+        assert_eq!((found.unwrap().auth.as_str(), visited), ("kept", 1 + 99 - 63));
+    }
+}

@@ -431,12 +431,13 @@ impl Rejection {
 /// identity. The lease records no outcome (Go marks none for live traffic).
 fn select_oauth(
     rt: &Arc<Runtime>,
-    snapshot: &RoutingSnapshot,
+    principal: &Principal,
     pinned: Option<&str>,
     headers: &HeaderMap,
     body: &[u8],
     execution_session: Option<&str>,
 ) -> Result<Lease, Rejection> {
+    let snapshot = &principal.routing;
     let (primary, parent, fork) = session_hierarchy(headers, body, execution_session);
     let bound = |s: String| (!s.is_empty()).then(|| ck_provider::session::bound_session_identity(&s));
     let routed = Arc::new(Routed {
@@ -447,6 +448,7 @@ fn select_oauth(
             ..RouteMatch::default()
         },
         session: SessionKeys {
+            caller: ck_provider::session::caller_scope(&principal.key),
             subagent: ck_provider::session::is_subagent_session(&primary, &parent),
             session: bound(primary),
             parent: bound(parent),

@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use super::{Inner, Picked, Selection, affinity, session_keys};
 
-/// `(provider scope, canonical model, session ID)`: Go `provider::session::model`.
-pub type Key = (String, String, String);
+/// `(provider scope, canonical model, session ID, caller scope)`. Clients choose their
+/// session IDs, so the caller keeps one from naming another's binding.
+pub type Key = (String, String, String, String);
 
 const MAX_ENTRIES: usize = 65536;
 const MAX_STABLE_ALIASES: usize = 64;
@@ -266,7 +267,7 @@ mod tests {
     use super::*;
 
     fn key(session: &str) -> Key {
-        ("claude".into(), "m".into(), session.into())
+        ("claude".into(), "m".into(), session.into(), "caller".into())
     }
 
     #[test]

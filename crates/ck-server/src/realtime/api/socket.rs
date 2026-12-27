@@ -209,7 +209,7 @@ async fn sideband(inbound: Inbound, realtime: bool, style: Sideband, call_id: St
     // Go: a pick pinned to the call's credential that lasts as long as this relay.
     let lease = match select_oauth(
         &rt,
-        &principal.routing,
+        &principal,
         Some(&call.auth_id),
         &selection_headers,
         &[],
@@ -354,7 +354,7 @@ async fn direct(inbound: Inbound, model: String) -> Response {
     };
     let cfg = principal.routing.view.config();
     let selection_headers = principal.selection_headers(&headers);
-    let lease = match select_oauth(&rt, &principal.routing, None, &selection_headers, &[], None) {
+    let lease = match select_oauth(&rt, &principal, None, &selection_headers, &[], None) {
         Ok(lease) => lease,
         Err(rejection) => return rejection.render(true),
     };
