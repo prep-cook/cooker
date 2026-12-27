@@ -65,6 +65,28 @@ async fn selector_problems_are_logged_on_construction_and_publish() {
     );
 }
 
+#[tokio::test]
+async fn an_unsupported_profiler_enable_is_reported_at_startup_and_reload() {
+    let _logging = LOGGING.lock().await;
+    let (log, _guard) = capture();
+    let on = "observability: {pprof: {enable: true}}\n";
+    let rt = crate::testing::runtime(on).await;
+    let warnings = || log.text().matches("this build lacks the profiler").count();
+    let per_enable = usize::from(!cfg!(feature = "pprof"));
+    assert_eq!(warnings(), per_enable);
+    let publish = |text| {
+        let mut next = Config::parse(text).unwrap();
+        next.auth_dir = rt.config().auth_dir.clone();
+        assert!(rt.publish_config(next));
+    };
+    publish(on);
+    assert_eq!(warnings(), per_enable);
+    publish("observability: {pprof: {enable: false}}\n");
+    assert_eq!(warnings(), per_enable);
+    publish(on);
+    assert_eq!(warnings(), 2 * per_enable);
+}
+
 /// Old `publish_config`: a request's snapshot taken before a publication keeps its view and
 /// rules; subscribers get every publication in order; a runtime bound to a persistent owner
 /// refuses the volatile port without effects.

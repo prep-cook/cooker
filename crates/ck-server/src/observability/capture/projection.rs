@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use ck_provider::codec::event::Kind;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Route {
     #[serde(rename = "/v1/live")]
@@ -19,22 +19,15 @@ pub(crate) enum Route {
     RealtimeCall,
     #[serde(rename = "/v1/realtime/calls/{call_id}/hangup")]
     RealtimeHangup,
-    #[serde(rename = "/v1/messages")]
-    Messages,
     #[serde(rename = "/v1/messages/count_tokens")]
     CountTokens,
     #[serde(rename = "/v1/chat/completions")]
     ChatCompletions,
     #[serde(rename = "/v1/responses")]
     Responses,
-    #[serde(rename = "/backend-api/codex/responses")]
-    CodexResponses,
-    #[serde(rename = "/v1beta/models/{*action}")]
-    GeminiModelAction,
-    Unmatched,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub(crate) enum HttpMethod {
     Get,
@@ -109,35 +102,14 @@ impl From<&HeaderMap> for HeaderPresence {
 pub(crate) enum Framing {
     Json,
     Sse,
-    WebSocket,
     Media,
-    Empty,
-    Other,
     Unknown,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LengthBucket {
-    Empty,
-    Bytes1To255,
-    Bytes256To4096,
-    Bytes4097To65536,
-    Over65536Bytes,
     Unknown,
-}
-
-impl From<Option<usize>> for LengthBucket {
-    fn from(observed: Option<usize>) -> Self {
-        match observed {
-            None => Self::Unknown,
-            Some(0) => Self::Empty,
-            Some(1..=255) => Self::Bytes1To255,
-            Some(256..=4096) => Self::Bytes256To4096,
-            Some(4097..=65536) => Self::Bytes4097To65536,
-            Some(_) => Self::Over65536Bytes,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -168,7 +140,6 @@ pub(crate) enum EventClass {
     ToolStart,
     ToolEnd,
     ToolResult,
-    Media,
     Usage,
     Done,
     Error,
@@ -184,7 +155,6 @@ impl From<Kind> for EventClass {
             Kind::ToolStart => Self::ToolStart,
             Kind::ToolEnd => Self::ToolEnd,
             Kind::ToolResult => Self::ToolResult,
-            Kind::MediaStart | Kind::MediaEnd | Kind::MediaTranscript => Self::Media,
             Kind::Usage | Kind::CountTokens => Self::Usage,
             Kind::Done => Self::Done,
             Kind::Error => Self::Error,
@@ -196,29 +166,9 @@ impl From<Kind> for EventClass {
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Omission {
-    OpaqueText,
-    PrivateReference,
-    Media,
-    Unsupported,
-    Invalid,
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "state")]
-pub(crate) enum Usage {
-    Unknown,
-    Known { input_tokens: u64, output_tokens: u64 },
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub(crate) enum Outcome {
     Completed,
     Failed,
-    Denied,
-    Cancelled,
-    Limited,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -296,17 +246,6 @@ pub(crate) enum Fact {
     },
     Event {
         class: EventClass,
-    },
-    Omitted {
-        reason: Omission,
-        length: LengthBucket,
-    },
-    Usage {
-        usage: Usage,
-    },
-    Terminal {
-        outcome: Outcome,
-        elapsed_ms: u64,
     },
 }
 

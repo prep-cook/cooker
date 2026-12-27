@@ -80,7 +80,7 @@ impl Owner {
         Self::from_anchor(top, "data".into(), anchor, mount)
     }
     #[cfg(test)]
-    pub(super) fn fixture(path: &Path) -> io::Result<Self> {
+    pub(super) fn fixture(path: &std::path::Path) -> io::Result<Self> {
         let top = File::open(path.parent().ok_or_else(fd::invalid)?)?;
         let name = path.file_name().and_then(|s| s.to_str()).ok_or_else(fd::invalid)?;
         let anchor = fd::directory(&top, name)?;

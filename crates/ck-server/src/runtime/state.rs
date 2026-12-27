@@ -134,7 +134,7 @@ impl Runtime {
         let config = control.config();
         let rules = Rules::new(config.routing(), &config);
         let store = CredentialStore::new(credentials, db.clone(), control.clone(), rules);
-        warn_problems(&config, &store.snapshot());
+        warn_problems(&config, None, &store.snapshot());
         apply_signature_cache_config(&config);
         store.set_cooldown_backend(db);
         store.set_save_cooldowns(config.routing().save_cooldown_status);

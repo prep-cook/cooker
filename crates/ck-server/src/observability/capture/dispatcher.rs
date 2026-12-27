@@ -2,12 +2,13 @@
 use super::{
     directory as fd,
     projection::*,
-    retention::{Artifact, Key, MAX_MEMBERS, Owner},
+    retention::{Artifact, Owner},
     *,
 };
 use std::collections::VecDeque;
 use std::os::unix::fs::FileExt;
 use std::sync::{
+    Once, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
@@ -41,7 +42,10 @@ type StagedHook = Box<dyn FnOnce(Uuid) + Send>;
 struct Shared {
     owner: Mutex<Option<Arc<Owner>>>,
     gate: Mutex<Gate>,
-    unavailable: AtomicBool,
+    /// The first failure of the store: the operation, the error's kind and the OS code.
+    /// Nothing clears it, so recording stays off until restart.
+    failure: OnceLock<(&'static str, io::ErrorKind, Option<i32>)>,
+    warned: Once,
     #[cfg(test)]
     staged: Mutex<Option<StagedHook>>,
     drops: AtomicU64,
@@ -82,6 +86,17 @@ impl Dispatcher {
         Self::with_owner(Owner::fixture(root), cfg)
     }
     pub(super) fn with_owner(owner: io::Result<Owner>, cfg: &ck_config::Config) -> Arc<Self> {
+        Self::with_publisher(owner, cfg, |shared, rx| {
+            std::thread::Builder::new()
+                .name("obs1-publisher".into())
+                .spawn(move || shared.run(rx))
+        })
+    }
+    fn with_publisher(
+        owner: io::Result<Owner>,
+        cfg: &ck_config::Config,
+        spawn: impl FnOnce(Arc<Shared>, mpsc::Receiver<Job>) -> io::Result<JoinHandle<()>>,
+    ) -> Arc<Self> {
         let limit = retention_limit(cfg);
         // A server without a usable directory keeps no record; any other error is a failure.
         let kept = !matches!(&owner, Err(e) if matches!(
@@ -91,14 +106,22 @@ impl Dispatcher {
                 | io::ErrorKind::PermissionDenied
                 | io::ErrorKind::InvalidData
         ));
-        let owner = owner.ok().map(Arc::new);
-        let recovered = owner.as_ref().ok_or_else(fd::invalid).and_then(|o| o.recover(limit));
-        let unavailable = recovered.is_err();
-        let committed = recovered.unwrap_or_default();
+        let (owner, recovered) = match owner {
+            Ok(owner) => {
+                let recovered = owner.recover(limit).map_err(|e| ("recover the stored records", e));
+                (Some(Arc::new(owner)), recovered)
+            }
+            Err(e) => (None, Err(("open the observation store", e))),
+        };
+        let (committed, failed) = match recovered {
+            Ok(committed) => (committed, None),
+            Err(failed) => (Default::default(), Some(failed)),
+        };
         let bytes = committed.iter().map(|a| a.bytes).sum();
         let shared = Arc::new(Shared {
             owner: Mutex::new(owner),
-            unavailable: AtomicBool::new(unavailable),
+            failure: Default::default(),
+            warned: Once::new(),
             #[cfg(test)]
             staged: Default::default(),
             gate: Mutex::new(Gate {
@@ -109,22 +132,14 @@ impl Dispatcher {
             }),
             drops: AtomicU64::default(),
         });
-        let (tx, rx) = mpsc::sync_channel(8);
-        let owned = shared.clone();
-        let worker = std::thread::Builder::new()
-            .name("obs1-publisher".into())
-            .spawn(move || {
-                while let Ok(job) = rx.recv() {
-                    if owned.publish(job).is_err() {
-                        owned.fail();
-                        owned.drops.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-            })
-            .ok();
-        if worker.is_none() {
-            shared.fail();
+        // Not logged yet: a store that nobody asked to record into is not worth a warning.
+        if let Some((operation, error)) = failed {
+            shared.latch(operation, &error);
         }
+        let (tx, rx) = mpsc::sync_channel(8);
+        let worker = spawn(shared.clone(), rx)
+            .inspect_err(|error| shared.latch("start the record publisher", error))
+            .ok();
         let this = Arc::new(Self {
             shared,
             kept,
@@ -142,9 +157,13 @@ impl Dispatcher {
         !self.commercial && cfg.document["observability"]["logs"]["request-log"].as_bool() == Some(true)
     }
     pub(crate) fn configure(&self, cfg: &ck_config::Config) {
+        let enabled = self.enabled(cfg);
+        if enabled {
+            self.shared.warn();
+        }
         let mut gate = self.shared.gate.lock().unwrap();
         gate.limit = retention_limit(cfg);
-        if !gate.stopped && !self.shared.unavailable.load(Ordering::Acquire) && self.enabled(cfg) {
+        if !gate.stopped && self.shared.failure.get().is_none() && enabled {
             gate.epoch.get_or_insert_with(|| Epoch(Uuid::new_v4()));
         } else {
             gate.epoch = None;
@@ -223,17 +242,17 @@ impl Dispatcher {
         Some(exchange)
     }
     pub(crate) fn read(&self, request: &str) -> io::Result<Option<(String, Vec<u8>)>> {
-        if self.shared.unavailable.load(Ordering::Acquire) {
+        if self.shared.failure.get().is_some() {
             return Err(fd::invalid());
         }
         let owner = self.shared.owner.lock().unwrap().clone().ok_or_else(fd::invalid)?;
         if let Err(e) = owner.verify() {
-            self.shared.fail();
+            self.shared.fail("verify the observation store", &e);
             return Err(e);
         }
         let admitted = {
             let gate = self.shared.gate.lock().unwrap();
-            if gate.stopped || self.shared.unavailable.load(Ordering::Acquire) {
+            if gate.stopped || self.shared.failure.get().is_some() {
                 return Err(fd::invalid());
             }
             gate.committed
@@ -349,132 +368,6 @@ fn retention_limit(cfg: &ck_config::Config) -> usize {
         .saturating_mul(1 << 20)
         .min(usize::MAX as u64) as usize
 }
-impl Shared {
-    fn fail(&self) {
-        self.unavailable.store(true, Ordering::Release);
-        let active = {
-            let mut gate = self.gate.lock().unwrap();
-            gate.epoch = None;
-            std::mem::take(&mut gate.active)
-        };
-        revoke(active);
-    }
-    fn publish(&self, job: Job) -> io::Result<()> {
-        let key = {
-            let gate = self.gate.lock().unwrap();
-            if gate.epoch != Some(job.epoch) {
-                return Ok(());
-            }
-            let key = Key {
-                ordinal: gate
-                    .committed
-                    .back()
-                    .map_or(0, |a| a.key.ordinal)
-                    .checked_add(1)
-                    .ok_or_else(fd::invalid)?,
-                capture: CaptureId::new().0,
-                request: job.request,
-            };
-            if gate
-                .committed
-                .iter()
-                .any(|a| a.key.request == key.request || a.key.capture == key.capture)
-            {
-                return Err(fd::invalid());
-            }
-            key
-        };
-        let owner = self.owner.lock().unwrap().clone().ok_or_else(fd::invalid)?;
-        owner.verify()?;
-        let name = key.name();
-        Key::parse(&name)?;
-        let mut out = fd::create(&owner.stage, &name)?;
-        let complete = object::write(&mut out, key.capture, job.route, job.records.try_iter())?;
-        if complete {
-            out.sync_all()?;
-        }
-        drop(out);
-        if !complete {
-            owner.verify()?;
-            fd::unlink(&owner.stage, &name)?;
-            owner.stage.sync_all()?;
-            self.drops.fetch_add(1, Ordering::Relaxed);
-            return Ok(());
-        }
-        let file = owner.reopen_stage(key)?;
-        let bytes = object::validate(&file, key.capture)?;
-        #[cfg(test)]
-        {
-            let hook = self.staged.lock().unwrap().take();
-            if let Some(hook) = hook {
-                hook(job.request);
-            }
-        }
-        owner.verify()?;
-        let published = {
-            let gate = self.gate.lock().unwrap();
-            if gate.epoch == Some(job.epoch) {
-                fd::publish(&owner.stage, &owner.committed, &name)?;
-                true
-            } else {
-                false
-            }
-        };
-        if !published {
-            fd::unlink(&owner.stage, &name)?;
-            owner.stage.sync_all()?;
-            return Ok(());
-        }
-        owner.stage.sync_all()?;
-        owner.committed.sync_all()?;
-        owner.verify()?;
-        self.index(
-            &owner,
-            Artifact {
-                key,
-                file: Arc::new(file),
-                bytes,
-            },
-        )
-    }
-    fn index(&self, owner: &Owner, artifact: Artifact) -> io::Result<()> {
-        let bytes = artifact.bytes;
-        // Only this worker mutates membership. Keep the old descriptor index intact
-        // during durable eviction; configuration can tighten the limit meanwhile.
-        let mut evicted = 0;
-        loop {
-            let removed = {
-                let mut gate = self.gate.lock().unwrap();
-                let mut total = gate.bytes + bytes;
-                let mut n = gate.committed.len() + 1;
-                let mut count = 0;
-                for a in &gate.committed {
-                    if total <= gate.limit && n <= MAX_MEMBERS {
-                        break;
-                    }
-                    total -= a.bytes;
-                    n -= 1;
-                    count += 1;
-                }
-                if count <= evicted {
-                    for _ in 0..evicted {
-                        let a = gate.committed.pop_front().unwrap();
-                        gate.bytes -= a.bytes;
-                    }
-                    gate.committed.push_back(artifact);
-                    gate.bytes += bytes;
-                    return Ok(());
-                }
-                gate.committed.range(evicted..count).cloned().collect::<Vec<_>>()
-            };
-            for a in &removed {
-                owner.remove(a)?;
-            }
-            owner.committed.sync_all()?;
-            evicted += removed.len();
-        }
-    }
-}
 impl Exchange {
     pub(crate) fn attempt(
         &self,
@@ -586,6 +479,7 @@ impl Exchange {
 }
 
 mod exchange;
+mod publisher;
 pub(crate) mod realtime;
 
 #[cfg(test)]

@@ -6,8 +6,6 @@ use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
 use tracing_subscriber::registry::LookupSpan;
 
-use super::{Entry, fire_hooks};
-
 /// Go `logFieldOrder`: the fields Go prints, in order.
 const FIELD_ORDER: &[&str] = &[
     "provider",
@@ -64,24 +62,12 @@ where
     fn format_event(&self, _: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> std::fmt::Result {
         let mut fields = Fields::default();
         event.record(&mut fields);
-        let now = chrono::Local::now();
-        // ponytail: Go's hook drops a non-string request_id; Rust records every
-        // request_id value as text.
-        let request_id = fields.request_id.clone();
-        let level = event.metadata().level();
-        let line = format_line(
-            now.naive_local(),
-            level,
+        writer.write_str(&format_line(
+            chrono::Local::now().naive_local(),
+            event.metadata().level(),
             event.metadata().file().zip(event.metadata().line()),
             fields,
-        );
-        fire_hooks(&Entry {
-            line: &line,
-            level: logrus_level(level),
-            time: now.fixed_offset(),
-            request_id: &request_id,
-        });
-        writer.write_str(&line)
+        ))
     }
 }
 
@@ -108,17 +94,6 @@ impl Visit for Fields {
             "request_id" => self.request_id = format!("{value:?}"),
             name => self.rest.push((name, format!("{value:?}"), false)),
         }
-    }
-}
-
-/// logrus `Level.String()`.
-fn logrus_level(level: &Level) -> &'static str {
-    match *level {
-        Level::ERROR => "error",
-        Level::WARN => "warning",
-        Level::INFO => "info",
-        Level::DEBUG => "debug",
-        Level::TRACE => "trace",
     }
 }
 

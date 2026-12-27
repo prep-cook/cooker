@@ -332,13 +332,9 @@ async fn the_limit_removes_the_oldest_error_log_and_follows_a_reload() {
         errors()
     );
 
-    // Neither 0 nor request-log writes or removes anything; the last failure proves it.
+    // 0 writes and removes nothing; the next failure proves it.
     service.reload(json!({"error-logs-max-files": 0})).await;
     assert_eq!(service.ask("m500").await, 500);
-    service
-        .reload(json!({"error-logs-max-files": 9, "request-log": true}))
-        .await;
-    service.refuse().await;
     service.reload(json!({"error-logs-max-files": 9})).await;
     let fourth = service.failure().await;
     let mut want = vec![second, third, fourth];
@@ -386,9 +382,9 @@ async fn an_empty_stream_keeps_the_status_the_upstream_answered_with() {
     assert!(attempts.iter().all(|a| a["upstream_status"] == 200), "{facts}");
 }
 
-/// `request-log` must be off both when a request arrives and when it ends.
+/// An in-flight failure leaves an error file even when request logging changes during it.
 #[tokio::test]
-async fn a_request_log_reload_during_a_request_writes_no_error_log() {
+async fn a_request_log_reload_during_a_request_keeps_the_error_log() {
     for on_arrival in [true, false] {
         let held = Arc::new(Held::default());
         let service = service_held("", held.clone()).await;
@@ -403,11 +399,25 @@ async fn a_request_log_reload_during_a_request_writes_no_error_log() {
         };
         let (status, ()) = tokio::join!(service.ask("mheld"), changed);
         assert_eq!(status, 500);
-        // A failure with `request-log` off both times is the only one written.
-        service.reload(json!({})).await;
-        let name = service.failure().await;
+        let name = service.added(&[]).await;
+        let facts = service.facts(&name);
+        assert_eq!(facts["status"], status, "on arrival: {on_arrival}");
+        assert_eq!(facts["attempts"][0]["model"], "up-held");
         assert_eq!(service.names(), [name.as_str()], "on arrival: {on_arrival}");
     }
+}
+
+/// Request observations cover only some routes, so `request-log` takes no error file away.
+#[tokio::test]
+async fn request_logging_keeps_the_error_log() {
+    let service = service("observability: {logs: {request-log: true}}\n").await;
+    assert_eq!(service.status(Method::POST, "/v1/messages", &[]).await, 401);
+    let name = service.added(&[]).await;
+    let facts = service.facts(&name);
+    assert_eq!(facts["route"], "/v1/messages");
+    let text = std::fs::read_to_string(service.logs().join(&name)).unwrap();
+    let path = format!("/admin/v0/logs/requests/{}", facts["request_id"].as_str().unwrap());
+    assert_eq!(service.read(&path).await, (200, text));
 }
 
 #[tokio::test]

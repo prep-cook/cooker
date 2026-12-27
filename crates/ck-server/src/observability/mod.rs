@@ -2,12 +2,11 @@
 //! Request identity, access and request logging, usage records.
 
 pub mod api;
-// Projections outside the covered Chat path remain inactive.
-#[allow(dead_code)]
 pub(crate) mod capture;
 pub(crate) mod error_events;
 pub mod error_log;
 pub mod logging;
+#[cfg(feature = "pprof")]
 pub mod pprof;
 pub mod usage;
 pub(crate) mod usage_record;

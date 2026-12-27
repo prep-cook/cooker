@@ -39,7 +39,6 @@ Decisions that govern the code and that neither the code nor another document ex
 
 - Which request content may an explicitly enabled capture keep, so that it helps an operator and never stores a credential or a private continuation reference, not even in a temporary file?
 - Should a deferred xAI image with `output.upload_urls` be refused, or polled by the service itself? xAI can deliver it to the client's storage without a poll, and its usage is charged only when a client polls (`ck-provider/src/xai_media/jobs.rs`).
-- Should CI build and test the `ck-server/pprof` feature? It does neither now, so the CPU profiler and symbol resolver are unchecked there.
 - How are three things to be verified: requests to real upstreams, a load test that compares reported usage with the total charge, and recovery when the process stops during a save?
 - Should Chat destinations support Responses local shell calls? Chat has no native shell tool. The fence omits optional hosted tools and refuses forced use or unrepresentable history (`ck-provider/src/codec/chat/request_tools.rs`). Revisit when a client needs a local execution bridge, including action validation, naming conflicts and streamed results.
 - Should a Muse destination accept client-supplied reasoning envelopes without stored provenance? The Codex request converter accepts GPT signatures, not Muse signatures (`ck-provider/src/xlate/codex_claude.rs`). Revisit when the destination can establish the producer of the replayed reasoning.

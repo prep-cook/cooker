@@ -444,7 +444,7 @@ fn anthropic_count_endpoint_unavailable_preserves_quota_and_has_an_observation()
     )]);
     let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: dummy-management-fixture}}\nobservability: {{logs: {{request-log: true}}}}\naccess:\n  api-keys: [{CLIENT_KEY}]\n",
+            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: dummy-management-fixture}}\nobservability: {{logs: {{request-log: true, error-logs-max-files: 0}}}}\naccess:\n  api-keys: [{CLIENT_KEY}]\n",
         )
     });
     service.limit(CLIENT_KEY, 100);

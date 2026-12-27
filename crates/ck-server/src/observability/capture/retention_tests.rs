@@ -1,5 +1,8 @@
 use super::*;
 use crate::observability::capture::{dispatcher::Dispatcher, projection::*};
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::PathBuf;
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
@@ -178,4 +181,15 @@ fn interrupted_eviction_rebuilds_bounded_members_oldest_first() {
     assert_eq!(members.len(), 1);
     assert_eq!(members[0].key.ordinal, 257);
     assert_eq!(fd::names(&owner.committed, 1).unwrap().len(), 1);
+}
+#[test]
+fn a_store_that_is_not_private_is_refused_untouched() {
+    let fixture = Fixture::new();
+    let observations = fixture.0.join("observations");
+    for mode in [0o500, 0o770] {
+        fs::set_permissions(&observations, fs::Permissions::from_mode(mode)).unwrap();
+        assert!(Owner::fixture(&fixture.0).is_err(), "{mode:o}");
+        assert!(fs::read_dir(&observations).unwrap().next().is_none(), "{mode:o}");
+    }
+    fs::set_permissions(&observations, fs::Permissions::from_mode(0o700)).unwrap();
 }

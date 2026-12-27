@@ -19,7 +19,7 @@ fn service(first: &Mock, second: &Mock, later: &Later) -> Service {
     };
     let mut service = Service::with_config_in(std::path::Path::new("/var/tmp"), |port| {
         format!(
-            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: dummy-management-fixture}}\nobservability: {{logs: {{request-log: true}}}}\naccess:\n  api-keys: [{CLIENT_KEY}]\n{google}",
+            "server:\n  host: 127.0.0.1\n  port: {port}\nmanagement: {{secret-key: dummy-management-fixture}}\nobservability: {{logs: {{request-log: true, error-logs-max-files: 0}}}}\naccess:\n  api-keys: [{CLIENT_KEY}]\n{google}",
         )
     });
     service.limit(CLIENT_KEY, 100);

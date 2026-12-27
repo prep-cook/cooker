@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -56,48 +56,6 @@ static LEVEL: OnceLock<reload::Handle<LevelFilter, Registry>> = OnceLock::new();
 static CLEANER: Mutex<Option<Cleaner>> = Mutex::new(None);
 /// Set once [`init`] installed the subscriber; [`configure`] does nothing before.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
-static HOOKS: Mutex<Vec<(u64, Hook)>> = Mutex::new(Vec::new());
-static NEXT_HOOK: AtomicU64 = AtomicU64::new(1);
-
-/// One process-log line as Go's logrus hooks see it (the Home app-log forwarder).
-pub struct Entry<'a> {
-    /// The formatted line, newline included.
-    pub line: &'a str,
-    /// logrus `Level.String()`: `warning` for WARN.
-    pub level: &'static str,
-    pub time: chrono::DateTime<chrono::FixedOffset>,
-    /// The raw `request_id` field, empty when absent.
-    pub request_id: &'a str,
-}
-
-pub type Hook = std::sync::Arc<dyn Fn(&Entry<'_>) + Send + Sync>;
-
-/// Go `log.AddHook`: `hook` sees every line written from now on, at the levels the
-/// logger writes. Returns the id for [`remove_hook`].
-pub fn add_hook(hook: Hook) -> u64 {
-    let id = NEXT_HOOK.fetch_add(1, Ordering::SeqCst);
-    HOOKS.lock().unwrap_or_else(PoisonError::into_inner).push((id, hook));
-    id
-}
-
-pub fn remove_hook(id: u64) {
-    HOOKS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .retain(|(i, _)| *i != id);
-}
-
-fn fire_hooks(entry: &Entry<'_>) {
-    let hooks: Vec<Hook> = HOOKS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .map(|(_, hook)| hook.clone())
-        .collect();
-    for hook in hooks {
-        hook(entry);
-    }
-}
 
 /// The settings last applied, compared on every [`configure`].
 #[derive(Clone, Copy, PartialEq)]
