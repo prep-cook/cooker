@@ -1,6 +1,7 @@
 //! Multipart and quoted-printable reading.
 
 use super::MediaType;
+use crate::multipart::{MAX_BOUNDARY, MAX_PARTS};
 
 pub struct Reader<'a> {
     buf: &'a [u8],
@@ -44,9 +45,8 @@ impl<'a> Reader<'a> {
     }
 
     fn is_final_boundary(&self, line: &[u8]) -> bool {
-        let mut dash_dash = self.dash_boundary.clone();
-        dash_dash.extend_from_slice(b"--");
-        line.strip_prefix(dash_dash.as_slice())
+        line.strip_prefix(self.dash_boundary.as_slice())
+            .and_then(|rest| rest.strip_prefix(b"--"))
             .map(skip_lwsp)
             .is_some_and(|rest| rest.is_empty() || rest == self.nl)
     }
@@ -63,6 +63,10 @@ impl<'a> Reader<'a> {
 
     /// `NextPart`; `None` is (a wrapped) `io.EOF`.
     pub fn next_part(&mut self) -> Result<Option<Part>, String> {
+        // The client names the boundary, and every preamble line is compared with it.
+        if self.dash_boundary.len() > "--".len() + MAX_BOUNDARY {
+            return Err(format!("multipart: boundary is longer than {MAX_BOUNDARY} characters"));
+        }
         let mut expect_new_part = false;
         loop {
             let (line, eof) = self.read_slice();
@@ -75,6 +79,9 @@ impl<'a> Reader<'a> {
                 return Ok(None);
             }
             if self.is_boundary_delimiter_line(line) {
+                if self.parts_read == MAX_PARTS {
+                    return Err(TOO_LARGE.into());
+                }
                 self.parts_read += 1;
                 return self.headers();
             }

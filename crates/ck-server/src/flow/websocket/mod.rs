@@ -33,6 +33,9 @@ use requests::{APPEND, CREATE, delete, error_payload, sanitize_error_text, set_r
 const TURN_STATE: &str = "x-codex-turn-state";
 const MAX_MESSAGE: usize = crate::MAX_REQUEST_BYTES;
 const WAITING: usize = 1;
+/// Enough of an unknown `type` to recognise it. Echoed whole, a large one would be escaped and
+/// copied into the answer at several times the size of its message.
+const MAX_ECHOED_TYPE: usize = 64;
 const CLOSE_WITHIN: Duration = Duration::from_secs(1);
 /// How long a turn, or an HTTP request of a key with a quota, may run on upstream after its client
 /// disconnected, to report its usage.
@@ -350,11 +353,7 @@ async fn read_input(
                 Err(mpsc::error::TrySendError::Full(_)) => Some(overloaded()),
                 Err(mpsc::error::TrySendError::Closed(_)) => return End::ClientGone,
             },
-            kind => Some(error_payload(
-                400,
-                &format!("unsupported websocket request type: {}", String::from_utf8_lossy(kind)),
-                None,
-            )),
+            kind => Some(unsupported_type(kind)),
         };
         if let Some(refusal) = refusal
             && !sink.text(refusal).await
@@ -362,6 +361,11 @@ async fn read_input(
             return End::ClientGone;
         }
     }
+}
+
+fn unsupported_type(kind: &[u8]) -> String {
+    let kind = String::from_utf8_lossy(&kind[..kind.len().min(MAX_ECHOED_TYPE)]);
+    error_payload(400, &format!("unsupported websocket request type: {kind}"), None)
 }
 
 fn log_end(end: End, started: Instant, counts: &Counts, cancelled: bool) {
@@ -419,4 +423,20 @@ fn overloaded() -> String {
         r#"{"error":{"type":"server_error","code":"working_set_unavailable","message":"Working capacity unavailable; retry later."}}"#,
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unsupported_type_is_echoed_only_in_part() {
+        let answer = |echoed: &str| {
+            format!(
+                r#"{{"type":"error","status":400,"error":{{"message":"unsupported websocket request type: {echoed}","type":"invalid_request_error"}}}}"#
+            )
+        };
+        assert_eq!(unsupported_type(b"response.nope"), answer("response.nope"));
+        assert_eq!(unsupported_type(&vec![b'<'; 1 << 20]), answer(&"\\u003c".repeat(64)));
+    }
 }

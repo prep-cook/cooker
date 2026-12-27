@@ -150,6 +150,11 @@ where
     Ok(out.freeze())
 }
 
+/// Codings one body may stack, of a request or an answer: a sender compresses once and a
+/// proxy may once more. Every further one adds a decoder, its buffers and a level of read
+/// recursion.
+pub const MAX_CONTENT_CODINGS: usize = 2;
+
 type Reader = Pin<Box<dyn AsyncBufRead + Send>>;
 
 /// Reads up to `n` bytes without losing them: the bytes, the reader positioned before
@@ -224,6 +229,16 @@ where
                 .boxed());
         }
         return Ok(ReaderStream::new(reader).map(|r| r.map_err(read_error)).boxed());
+    }
+    let codings = encoding
+        .split(',')
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("identity"))
+        .count();
+    if codings > MAX_CONTENT_CODINGS {
+        return Err(format!(
+            "unsupported content encoding: more than {MAX_CONTENT_CODINGS} codings"
+        ));
     }
     for coding in encoding.split(',').rev() {
         reader = match coding.trim().go_lower().as_str() {
@@ -470,6 +485,18 @@ mod tests {
         );
         let error = decoded(chunks(vec![]), &h).await.err();
         assert_eq!(error.as_deref(), Some("failed to create gzip reader: EOF"));
+    }
+
+    #[tokio::test]
+    async fn more_than_two_stacked_codings_are_refused() {
+        let listed = vec!["br"; 10_000].join(",");
+        let error = decode_body(chunks(vec![]), &listed).await.err();
+        assert_eq!(
+            error.as_deref(),
+            Some("unsupported content encoding: more than 2 codings")
+        );
+        // `identity` and empty entries are not codings.
+        assert!(decode_body(chunks(vec![]), "br, identity,, zstd").await.is_ok());
     }
 
     #[tokio::test]

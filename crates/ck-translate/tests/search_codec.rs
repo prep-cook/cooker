@@ -204,3 +204,20 @@ fn search_body_limit_refuses_extra_bytes_without_recovery() {
         assert!(decoder.finish(&mut mapped.writer).is_err());
     }
 }
+
+#[test]
+fn a_long_name_over_many_values_cannot_fill_the_stream_pool() {
+    let mut mapped = Mapped::configured(std::sync::Arc::new(ck_stream::ManualClock::default()), 2048);
+    let identity = Identity {
+        direction: Direction::Request,
+        ..identity()
+    };
+    // About 70 KB of body whose field pointers would take 240 MB.
+    let body = format!(
+        r#"{{"query":"q","extra":{{"{}":[{}]}}}}"#,
+        "k".repeat(60_000),
+        vec!["0"; 4000].join(",")
+    );
+    let result = ck_translate::search::request(&mut mapped.writer, identity, body.as_bytes());
+    assert!(matches!(result, Err(Error::Limit)));
+}

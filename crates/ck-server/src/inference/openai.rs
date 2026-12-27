@@ -5,6 +5,7 @@
 use axum::body::Bytes;
 use axum::http::HeaderMap;
 use axum::response::Response;
+use ck_provider::MAX_CONTENT_CODINGS;
 
 use crate::inference::errors;
 
@@ -22,6 +23,15 @@ pub(crate) fn decode_body(headers: &HeaderMap, raw: Bytes, limit: Option<u64>) -
         .unwrap_or_default();
     if encoding.is_empty() || encoding.eq_ignore_ascii_case("identity") {
         return Ok(raw);
+    }
+    let codings = encoding
+        .split(',')
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("identity"))
+        .count();
+    if codings > MAX_CONTENT_CODINGS {
+        let error = format!("unsupported request content encoding: more than {MAX_CONTENT_CODINGS} codings");
+        return Err((400, error));
     }
     let decode = || -> Result<Bytes, Option<String>> {
         let mut body = raw.clone();
@@ -116,6 +126,23 @@ mod tests {
             decode_body(&zstd_headers(), packed.into(), Some(10)),
             Err((413, crate::http::body_limit::MESSAGE.to_owned()))
         );
+    }
+
+    #[test]
+    fn at_most_two_codings_are_undone() {
+        let coded = |layers: usize| {
+            let mut body = b"{}".to_vec();
+            for _ in 0..layers {
+                body = zstd::encode_all(&body[..], 0).unwrap();
+            }
+            let mut headers = HeaderMap::new();
+            let value = format!("identity,{}", vec!["zstd"; layers].join(","));
+            headers.insert("content-encoding", value.parse().unwrap());
+            decode_body(&headers, body.into(), None)
+        };
+        assert_eq!(coded(2).unwrap(), Bytes::from_static(b"{}"));
+        let refused = "unsupported request content encoding: more than 2 codings".to_owned();
+        assert_eq!(coded(3), Err((400, refused)));
     }
 
     #[test]

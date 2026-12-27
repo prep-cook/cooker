@@ -7,6 +7,10 @@ use crate::codec::{
     source::{Source, Span},
 };
 
+/// The media type, its parameters and `;base64`. Real ones take tens of characters, and until
+/// the comma arrives the header is read again from its start with every piece of input.
+const MAX_HEADER_CHARS: u64 = 1024;
+
 pub enum DataUriPrefix {
     Incomplete,
     Plain,
@@ -40,7 +44,10 @@ pub fn data_uri_prefix(owner: &mut Writer, source: &Source, span: Span) -> Resul
         }
         suffix.rotate_left(1);
         suffix[6] = c;
-        count = count.checked_add(1).ok_or(Error::Limit)?;
+        count += 1;
+        if count > MAX_HEADER_CHARS {
+            return Err(Error::Limit);
+        }
     }
     if suffix != [';', 'b', 'a', 's', 'e', '6', '4'] {
         return Err(Error::Unsupported);
