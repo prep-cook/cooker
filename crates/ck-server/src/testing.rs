@@ -18,42 +18,6 @@ pub(crate) struct DispatchGate {
     pub release: tokio::sync::oneshot::Receiver<()>,
 }
 
-/// Per-runtime scheduler time, including the wall-clock conversion used by SQLite.
-/// HTTP and storage tasks keep running while cooldown time changes only explicitly.
-pub struct SchedulerClock {
-    elapsed: ck_stream::ManualClock,
-    monotonic: std::time::Instant,
-    wall: std::time::SystemTime,
-}
-
-impl Default for SchedulerClock {
-    fn default() -> Self {
-        Self {
-            elapsed: Default::default(),
-            monotonic: std::time::Instant::now(),
-            wall: std::time::SystemTime::now(),
-        }
-    }
-}
-
-impl SchedulerClock {
-    #[expect(
-        dead_code,
-        reason = "used by the quota_trust integration test, which moves with the provider executors (migration-map §8 V18)"
-    )]
-    pub fn advance(&self, duration: std::time::Duration) {
-        self.elapsed.advance(duration);
-    }
-
-    pub(crate) fn now(&self) -> std::time::Instant {
-        self.monotonic + ck_stream::Clock::now(&self.elapsed)
-    }
-
-    pub fn wall(&self) -> std::time::SystemTime {
-        self.wall + ck_stream::Clock::now(&self.elapsed)
-    }
-}
-
 use std::sync::Arc;
 
 use ck_config::Config;
@@ -222,8 +186,7 @@ pub(crate) fn management_runtime_with_db(
     Arc::get_mut(&mut rt).unwrap().executors = executors;
     rt
 }
-/// Old `CredentialStore::select(Selection { provider, model, exclude })`: the flow's pick
-/// (`Selector::pick` over the store's snapshot, flow.rs `attempts`) at the store's clock.
+/// Picks a test lease through the request flow's selector.
 pub(crate) fn select(
     control: &Arc<DataControl>,
     store: &Arc<crate::runtime::credential_store::CredentialStore>,
@@ -265,7 +228,10 @@ pub(crate) fn select(
         lcp: None,
         exclude: &exclude,
     };
-    let picked = control.selector().pick(selection, &refs, store_now(store)).ok()?;
+    let picked = control
+        .selector()
+        .pick(selection, &refs, std::time::Instant::now())
+        .ok()?;
     Some(Lease {
         control: control.clone(),
         store: store.clone(),
@@ -275,13 +241,6 @@ pub(crate) fn select(
         route,
         reported: false,
     })
-}
-
-fn store_now(store: &crate::runtime::credential_store::CredentialStore) -> std::time::Instant {
-    store
-        .clock
-        .get()
-        .map_or_else(std::time::Instant::now, |clock| clock.now())
 }
 
 /// Old store-bound `Lease`: one pick's result goes through
@@ -318,7 +277,7 @@ impl Lease {
         if std::mem::replace(&mut self.reported, true) {
             return;
         }
-        let now = store_now(&self.store);
+        let now = std::time::Instant::now();
         let session = ck_data_control::select::SessionKeys::default();
         let selection = ck_data_control::select::Selection {
             routing: self.config.routing(),
