@@ -13,13 +13,12 @@ use crate::codec::document::{Document, Value};
 use crate::codec::responses::request::{Egress as ResponsesEgress, ResponsesCapability};
 use crate::codec::responses::response::Ingress as ResponsesIngress;
 use crate::codec::{self, BodyMode, Capability, Operation, RequestEgress, RequestView};
-use crate::exec::{ExecError, FailureScope, UsageSink};
+use crate::exec::{ExecError, FailureScope, UsageSink, copy, encoding, source, streaming};
 use crate::format::Format;
 use crate::json as gj;
 use crate::thinking::{ModelCaps, RequestThinking, parse_suffix};
 use futures_util::StreamExt;
 
-use crate::exec::{copy, encoding, streaming};
 use crate::kimi::{self, KimiExecutor};
 use crate::kimi_http::{capture_chunk, capture_error};
 use crate::openai_compat_exec::RelayIngress;
@@ -56,7 +55,7 @@ impl Capability for KimiCapability {
             Operation::Compact => return Err(codec::Error::Unsupported),
             Operation::Media(_) | Operation::AlphaSearch => return Err(codec::Error::Unsupported),
         }
-        match client(view.document)? {
+        match source(view.document)? {
             Format::Claude => self.0.validate(view),
             Format::OpenAIResponse => {
                 ResponsesCapability.validate(view)?;
@@ -82,7 +81,7 @@ impl Execute for Contract<'_> {
         streams: Streams<'_>,
     ) -> Result<Upstream<RelayIngress>, ExecError> {
         let document = request.validated().view().document;
-        if client(document).map_err(encoding)? == Format::Claude {
+        if source(document).map_err(encoding)? == Format::Claude {
             let (credential, delegation) = kimi::delegated(attempt.credential, request.client.headers);
             let attempt = Attempt {
                 credential: &credential,
@@ -189,7 +188,7 @@ impl<'r> Shape<'r> {
         Ok(Self {
             attempt,
             request,
-            source: client(document).map_err(encoding)?,
+            source: source(document).map_err(encoding)?,
             base_model: parse_suffix(attempt.model).model_name,
             stream_member: document.member(document.root(), "stream").map_err(encoding)?.is_some(),
         })
@@ -297,23 +296,6 @@ impl<'r> Shape<'r> {
             body,
         )
     }
-}
-
-/// The client's protocol, as `Format` names it.
-fn client(doc: &Document) -> codec::Result<Format> {
-    let x = doc.required(doc.root(), "x_ck")?;
-    let protocol = doc.required(x, "original_protocol")?;
-    for (name, format) in [
-        ("chat", Format::OpenAI),
-        ("responses", Format::OpenAIResponse),
-        ("anthropic", Format::Claude),
-        ("gemini", Format::Gemini),
-    ] {
-        if doc.string_is(protocol, name)? {
-            return Ok(format);
-        }
-    }
-    Err(codec::Error::Schema)
 }
 
 /// The upstream body captured as it arrives, with the failure that ends it.

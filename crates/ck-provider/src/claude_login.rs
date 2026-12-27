@@ -549,45 +549,8 @@ pub(crate) fn write_login(directory: &Path, patch: MetadataPatch) -> Result<Path
     let mut bytes = Vec::new();
     go_encode(&Value::Object(metadata.into_iter().collect()), &mut bytes);
     bytes.push(b'\n');
-    publish(directory, &path, &bytes).map_err(|_| login_error("cannot publish Claude credential"))?;
+    crate::login_store::write_private(&path, &bytes).map_err(|_| login_error("cannot publish Claude credential"))?;
     Ok(path)
-}
-
-fn publish(directory: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut directory_options = std::fs::DirBuilder::new();
-    directory_options.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        directory_options.mode(0o700);
-    }
-    directory_options.create(directory)?;
-    let temporary = directory.join(format!(
-        ".claude-{}.tmp",
-        random_hex(16).map_err(std::io::Error::other)?
-    ));
-    let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, path)?;
-        // Go never syncs the folder, and Windows cannot open one as a file.
-        #[cfg(unix)]
-        std::fs::File::open(directory)?.sync_all()?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
 }
 
 #[cfg(test)]

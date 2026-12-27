@@ -186,8 +186,8 @@ fn stored_credentials_hide_secrets() {
             prefix: String::new(),
             proxy_url: url(),
             headers: headers(),
-            excluded_models: Vec::new(),
-            models: Vec::new(),
+            excluded_models: Default::default(),
+            models: Default::default(),
         }),
         Box::new(crate::vertex_auth::Upload {
             path: "vertex.json".into(),

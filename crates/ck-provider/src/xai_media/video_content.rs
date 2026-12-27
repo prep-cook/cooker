@@ -34,7 +34,7 @@ impl XaiExecutor {
             video::Dialect::Xai,
             streams.request,
         )?;
-        let job = job.ok_or_else(|| crate::exec::encoding(codec::Error::Schema))?;
+        let job = job.ok_or_else(|| encoding(codec::Error::Schema))?;
         let admission = call.admit_job(&self.jobs, JobKind::Video, &job)?;
         let path = format!("/videos/{}", path_escape(&job));
         let polled = self.media_send(call, wreq::Method::GET, &path, None, false).await?;
@@ -50,7 +50,7 @@ impl XaiExecutor {
         let download = self.download_content(call, &url).await?;
         let (mime, length) = media_exec::entity(&download.headers);
         let mut ingress = video::content::Download::new(streams.response, call.attempt.identity, &job, mime, length)
-            .map_err(crate::exec::encoding)?;
+            .map_err(encoding)?;
         charge_content(streams.response, &mut ingress, &job, &polled, admission)?;
         Ok((
             download.status,
@@ -123,7 +123,7 @@ fn charge_content(
         };
         ingress
             .charge(response, &decoded, video::Dialect::Xai, &mut ledger)
-            .map_err(crate::exec::encoding)?;
+            .map_err(encoding)?;
     }
     Ok(())
 }

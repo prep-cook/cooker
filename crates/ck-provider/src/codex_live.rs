@@ -498,11 +498,7 @@ impl CodexExecutor {
     }
 }
 
-/// Go `mime/multipart.Reader` and `textproto.readMIMEHeader` over a body already in
-/// memory, as `multipartCallRequest` walks it: `NextPart` then `io.ReadAll(part)`.
-// ponytail: based on ck-server's management multipart reader (the most Go-accurate of
-// the three in the tree) plus `NextPart`'s quoted-printable decoding and header limits.
-// Consolidate the copies when an owner is free.
+// Live calls alone decode quoted-printable SDP and session fields.
 mod form;
 
 #[cfg(test)]

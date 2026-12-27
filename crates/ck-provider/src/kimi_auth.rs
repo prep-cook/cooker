@@ -18,13 +18,12 @@ use serde_json::{Map, Value, json};
 
 use crate::json::GoValue;
 use crate::kimi_http::{BUILD_VERSION, auth_error, go_arch, go_os, hostname, rfc3339_utc};
-use crate::login_store::{LoginSave, save_login};
+use crate::login_store::{LoginSave, save_login, write_private};
 use crate::proxy::GoHeaders;
 
 mod record;
 pub(crate) use record::encode_credential;
 use record::tokens;
-pub(crate) use record::write_private;
 pub use record::{LoginRecord, login_record, refresh_patch, write_login};
 
 pub const CLIENT_ID: &str = "17e5f671-d194-4dfb-9706-5516cb48c098";

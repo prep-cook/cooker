@@ -21,7 +21,6 @@ use std::time::Duration;
 use crate::credential::{AccountId, Credential};
 use crate::exec::{ExecError, FailureScope};
 use crate::rawjson::{self, Kind};
-use bytes::Bytes;
 use ck_config::Config;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -160,11 +159,6 @@ pub(crate) struct Link {
     began: Option<tokio::time::Instant>,
     /// Why the reader stopped (`upstreamDisconnectError`); set once when it exits.
     pub(crate) lost: Option<ExecError>,
-    /// Response IDs this socket already finished (`terminalResponseIDs`): a late
-    /// `response.interrupt` for one is done, not an error and not forwarded.
-    // ponytail: grows by one ID per finished response for the socket's life, as Go's
-    // does; bound it if sockets ever outlive thousands of turns.
-    terminal: std::collections::HashSet<String>,
     /// The response live on the socket: the last `response.created` the reader read whose
     /// terminal it has not read. The reader records it before delivering the frame, so it
     /// holds whether or not a turn has consumed that frame yet.
@@ -177,17 +171,17 @@ pub(crate) struct Link {
 }
 
 /// A provider-recognized terminal with a non-empty response ID.
-fn terminal_response_id(payload: &str, accepts_done: bool) -> Option<String> {
+fn is_terminal_response(payload: &str, accepts_done: bool) -> bool {
     let kind = rawjson::get(payload, "type");
     if !matches!(
         kind.str(),
         "response.completed" | "response.incomplete" | "response.failed"
     ) && !(accepts_done && kind.str() == "response.done")
     {
-        return None;
+        return false;
     }
     let id = rawjson::get(payload, "response.id");
-    (id.kind() == Kind::String && !id.str().is_empty()).then(|| id.str().to_owned())
+    id.kind() == Kind::String && !id.str().is_empty()
 }
 
 pub(crate) struct Upstream {
@@ -405,7 +399,7 @@ pub(crate) fn ws_error(payload: &str, model_level_cooling: bool) -> Option<ExecE
 
 #[path = "codex_ws_deflate.rs"]
 pub(crate) mod deflate;
-pub use turns::{Next, Successor, TurnControl};
+pub use turns::TurnControl;
 
 #[cfg(test)]
 #[path = "codex_ws_tests.rs"]

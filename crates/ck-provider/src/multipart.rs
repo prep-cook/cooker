@@ -14,6 +14,8 @@ use crate::gostr::quote;
 use crate::mime::{MediaType, parse_media_type};
 
 mod headers;
+pub mod syntax;
+use syntax::{AfterPrefix, after_prefix, is_boundary_delimiter, is_final_boundary, skip_lwsp};
 
 /// The longest boundary a client may name (RFC 2046, section 5.1.1).
 pub const MAX_BOUNDARY: usize = 70;
@@ -126,11 +128,6 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn skip_lwsp(b: &[u8]) -> &[u8] {
-    let n = b.iter().take_while(|c| matches!(c, b' ' | b'\t')).count();
-    &b[n..]
-}
-
 /// What `partReader` makes of a delimiter prefix at the start of `rest`.
 enum Delimiter {
     Match,
@@ -144,14 +141,12 @@ enum Delimiter {
 /// fails with `ErrBufferFull`, which counts as the end of input and then fails the part.
 fn delimiter(rest: &[u8], prefix_len: usize) -> Delimiter {
     let window = &rest[..rest.len().min(PEEK_BUFFER_SIZE)];
-    match window.get(prefix_len) {
-        None | Some(b' ' | b'\t' | b'\r' | b'\n') => Delimiter::Match,
-        Some(b'-') => match window.get(prefix_len + 1) {
-            Some(b'-') => Delimiter::Match,
-            None if window.len() == PEEK_BUFFER_SIZE => Delimiter::BufferFull,
-            _ => Delimiter::Data,
-        },
-        Some(_) => Delimiter::Data,
+    match after_prefix(window, prefix_len, window.len() != PEEK_BUFFER_SIZE) {
+        AfterPrefix::Boundary => Delimiter::Match,
+        AfterPrefix::Data => Delimiter::Data,
+        // A missing byte immediately after the prefix counts as a match here.
+        AfterPrefix::NeedMore if window.get(prefix_len).is_none() => Delimiter::Match,
+        AfterPrefix::NeedMore => Delimiter::BufferFull,
     }
 }
 
@@ -209,27 +204,6 @@ impl<'a> Reader<'a> {
         Some(line.strip_suffix(b"\r").unwrap_or(line))
     }
 
-    fn is_final(&self, line: &[u8]) -> bool {
-        // Asked of every preamble line, so the boundary is compared in place.
-        let dashed = line.strip_prefix(self.dash_boundary.as_slice());
-        let Some(rest) = dashed.and_then(|rest| rest.strip_prefix(b"--")) else {
-            return false;
-        };
-        let rest = skip_lwsp(rest);
-        rest.is_empty() || rest == self.nl
-    }
-
-    fn is_delimiter(&mut self, line: &[u8]) -> bool {
-        let Some(rest) = line.strip_prefix(self.dash_boundary.as_slice()) else {
-            return false;
-        };
-        let rest = skip_lwsp(rest);
-        if self.parts_read == 0 && rest == b"\n" {
-            self.nl = b"\n";
-        }
-        rest == self.nl
-    }
-
     /// `nextPart`; `Ok(None)` is `io.EOF`, which also ends the form when the body
     /// ends inside a part's headers.
     fn next_part(&mut self) -> Result<Option<Part>, String> {
@@ -240,17 +214,17 @@ impl<'a> Reader<'a> {
         loop {
             let line = match self.read_slice() {
                 Ok(line) => line,
-                Err(("EOF", line)) if self.is_final(line) => return Ok(None),
+                Err(("EOF", line)) if is_final_boundary(line, &self.dash_boundary, self.nl) => return Ok(None),
                 Err((e, _)) => return Err(format!("multipart: NextPart: {e}")),
             };
-            if self.is_delimiter(line) {
+            if is_boundary_delimiter(line, &self.dash_boundary, &mut self.nl, self.parts_read == 0) {
                 if self.parts_read == MAX_PARTS {
                     return Err(TOO_LARGE.into());
                 }
                 self.parts_read += 1;
                 return self.part();
             }
-            if self.is_final(line) {
+            if is_final_boundary(line, &self.dash_boundary, self.nl) {
                 return Ok(None);
             }
             if expect_new {

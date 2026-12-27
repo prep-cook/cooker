@@ -61,7 +61,7 @@ pub async fn login_with(
         crate::login_store::save_login(save.as_ref(), std::slice::from_ref(&target), || {
             let existing = std::fs::read(&target).ok().filter(|raw| !raw.is_empty());
             let document = GoValue::Object(saved_document(metadata, existing.as_deref())?);
-            crate::kimi_auth::write_private(&target, &document.encode_indented())
+            crate::login_store::write_private(&target, &document.encode_indented())
                 .map_err(|_| "xai: cannot write credential file".to_owned())
         })
     })

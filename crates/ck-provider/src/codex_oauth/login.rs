@@ -59,7 +59,7 @@ fn show_url(url: &str, port: u16, no_browser: bool) {
 }
 
 /// The OAuth client of a CLI login, through `requests.proxy-url`.
-fn login_oauth(cfg: &ck_config::Config) -> CodexOAuth {
+pub(super) fn login_oauth(cfg: &ck_config::Config) -> CodexOAuth {
     let proxy = Proxy::parse(cfg.proxy_url());
     CodexOAuth::new(GoClients::new(Default::default()).get(&proxy))
 }

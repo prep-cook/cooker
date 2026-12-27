@@ -10,7 +10,7 @@
 use crate::codec::document::Document;
 use crate::codec::images;
 use crate::codec::{BodyMode, Media};
-use crate::exec::ExecError;
+use crate::exec::{ExecError, encoding};
 use crate::format::Format;
 
 use crate::codex::{CodexExecutor, ErrorBody};
@@ -20,7 +20,6 @@ use crate::codex_images::{SOURCE, direct_route, main_model, resolve_direct, tool
 use crate::codex_json::set_str_if_different;
 use crate::codex_replay::Scope;
 use crate::codex_request::{self as request, Settings, View};
-use crate::exec::encoding;
 use crate::media_exec;
 use crate::types::{Attempt, Request, Streams, Upstream};
 

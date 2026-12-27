@@ -359,11 +359,11 @@ fn resolve_api_key_entry_prefers_the_matching_config_index() {
     assert_eq!(creds.len(), 2);
     let second = &creds[1];
     assert_eq!(second.attributes["config_index"], "1");
-    let bound = resolve_api_key_entry(&cfg, "gemini", second).unwrap();
+    let bound = resolve_api_key_entry(&entries, second).unwrap();
     assert_eq!((bound.index, bound.models[0]["name"].as_str()), (1, Some("second")));
     let mut stale = second.clone();
     stale.attributes.insert("config_index".into(), "9".into());
-    assert_eq!(resolve_api_key_entry(&cfg, "gemini", &stale).unwrap().index, 0);
+    assert_eq!(resolve_api_key_entry(&entries, &stale).unwrap().index, 0);
     assert!(api_key_entries(&cfg, "openai-compatibility").is_empty());
 }
 

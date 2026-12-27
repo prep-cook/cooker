@@ -1,6 +1,7 @@
 //! Multipart and quoted-printable reading.
 
 use super::MediaType;
+use crate::multipart::syntax::{is_boundary_delimiter, is_final_boundary, parse_header_field, scan_body};
 use crate::multipart::{MAX_BOUNDARY, MAX_PARTS};
 
 pub struct Reader<'a> {
@@ -9,12 +10,6 @@ pub struct Reader<'a> {
     nl: &'static [u8],
     dash_boundary: Vec<u8>,
     parts_read: usize,
-}
-
-enum Scan {
-    Data,
-    End,
-    UnexpectedEof,
 }
 
 const TOO_LARGE: &str = "multipart: message too large";
@@ -44,23 +39,6 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn is_final_boundary(&self, line: &[u8]) -> bool {
-        line.strip_prefix(self.dash_boundary.as_slice())
-            .and_then(|rest| rest.strip_prefix(b"--"))
-            .map(skip_lwsp)
-            .is_some_and(|rest| rest.is_empty() || rest == self.nl)
-    }
-
-    fn is_boundary_delimiter_line(&mut self, line: &[u8]) -> bool {
-        let Some(rest) = line.strip_prefix(self.dash_boundary.as_slice()).map(skip_lwsp) else {
-            return false;
-        };
-        if self.parts_read == 0 && rest == b"\n" {
-            self.nl = b"\n";
-        }
-        rest == self.nl
-    }
-
     /// `NextPart`; `None` is (a wrapped) `io.EOF`.
     pub fn next_part(&mut self) -> Result<Option<Part>, String> {
         // The client names the boundary, and every preamble line is compared with it.
@@ -70,22 +48,19 @@ impl<'a> Reader<'a> {
         let mut expect_new_part = false;
         loop {
             let (line, eof) = self.read_slice();
-            if eof && self.is_final_boundary(line) {
-                return Ok(None);
-            }
             if eof {
                 // `multipart: NextPart: EOF` wraps io.EOF, which the caller's
                 // `errors.Is(err, io.EOF)` treats as the end of the form.
                 return Ok(None);
             }
-            if self.is_boundary_delimiter_line(line) {
+            if is_boundary_delimiter(line, &self.dash_boundary, &mut self.nl, self.parts_read == 0) {
                 if self.parts_read == MAX_PARTS {
                     return Err(TOO_LARGE.into());
                 }
                 self.parts_read += 1;
                 return self.headers();
             }
-            if self.is_final_boundary(line) {
+            if is_final_boundary(line, &self.dash_boundary, self.nl) {
                 return Ok(None);
             }
             if expect_new_part {
@@ -143,16 +118,17 @@ impl<'a> Reader<'a> {
                 ));
             }
             let kv = self.unfold_line(first);
-            let (key, value) = split_header(&kv)?;
+            let (key, value) = parse_header_field(&kv, false)
+                .map_err(|_| format!("malformed MIME header line: {}", crate::gostr::quote(&kv)))?;
             headers_left -= 1;
             if headers_left < 0 {
                 return Err(TOO_LARGE.into());
             }
             // Keys with a space are kept verbatim, so `Header.Get` never finds them.
-            let canonical = if key.contains(&b' ') {
-                String::from_utf8_lossy(key).into_owned()
+            let canonical = if key.contains(' ') {
+                key.to_owned()
             } else {
-                String::from_utf8_lossy(key).to_ascii_lowercase()
+                key.to_ascii_lowercase()
             };
             if keys.insert(canonical.clone()) {
                 memory_left -= key.len() as i64 + 200;
@@ -218,14 +194,14 @@ impl<'a> Reader<'a> {
         let mut total = 0;
         loop {
             let rest = &self.buf[self.pos..];
-            let (n, scan) = scan_until_boundary(rest, &self.dash_boundary, &nl_dash, total);
+            let (n, end) = scan_body(rest, &self.dash_boundary, &nl_dash, total, true);
             data.extend_from_slice(&rest[..n]);
             self.pos += n;
             total += n;
-            match scan {
-                Scan::Data => {}
-                Scan::End => return (data, None),
-                Scan::UnexpectedEof => return (data, Some("unexpected EOF".into())),
+            match end {
+                None => {}
+                Some(true) => return (data, None),
+                Some(false) => return (data, Some("unexpected EOF".into())),
             }
         }
     }
@@ -316,73 +292,11 @@ pub fn quoted_printable(data: &[u8], read_error: Option<String>) -> Result<Vec<u
     read_error.map_or(Ok(out), Err)
 }
 
-fn scan_until_boundary(buf: &[u8], dash: &[u8], nl_dash: &[u8], total: usize) -> (usize, Scan) {
-    if total == 0 {
-        if buf.starts_with(dash) {
-            return match match_after_prefix(buf, dash) {
-                true => (0, Scan::End),
-                false => (dash.len(), Scan::Data),
-            };
-        }
-        if dash.starts_with(buf) {
-            return (0, Scan::UnexpectedEof);
-        }
-    }
-    if let Some(i) = buf.windows(nl_dash.len()).position(|w| w == nl_dash) {
-        return match match_after_prefix(&buf[i..], nl_dash) {
-            true => (i, Scan::End),
-            false => (i + nl_dash.len(), Scan::Data),
-        };
-    }
-    if nl_dash.starts_with(buf) {
-        return (0, Scan::UnexpectedEof);
-    }
-    if let Some(i) = buf.iter().rposition(|&b| b == nl_dash[0])
-        && nl_dash.starts_with(&buf[i..])
-    {
-        return (i, Scan::Data);
-    }
-    (buf.len(), Scan::UnexpectedEof)
-}
-
-fn match_after_prefix(buf: &[u8], prefix: &[u8]) -> bool {
-    match buf.get(prefix.len()) {
-        None => true,
-        Some(b' ' | b'\t' | b'\r' | b'\n') => true,
-        Some(b'-') => buf.get(prefix.len() + 1) == Some(&b'-'),
-        Some(_) => false,
-    }
-}
-
-fn skip_lwsp(b: &[u8]) -> &[u8] {
-    let n = b.iter().take_while(|&&c| c == b' ' || c == b'\t').count();
-    &b[n..]
-}
-
 fn trim_ascii_space(b: &[u8]) -> &[u8] {
     let is_space = |c: &u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r');
     let start = b.iter().position(|c| !is_space(c)).unwrap_or(b.len());
     let end = b.iter().rposition(|c| !is_space(c)).map_or(start, |i| i + 1);
     &b[start..end]
-}
-
-fn is_header_field_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
-}
-
-/// The key and the value, its leading blanks dropped, of one unfolded header line.
-fn split_header(kv: &[u8]) -> Result<(&[u8], &[u8]), String> {
-    let malformed = || format!("malformed MIME header line: {}", crate::gostr::quote(kv));
-    let colon = kv.iter().position(|&b| b == b':').unwrap_or(kv.len());
-    let (key, value) = (&kv[..colon], &kv[(colon + 1).min(kv.len())..]);
-    if !key.iter().all(|&b| is_header_field_byte(b) || b == b' ') {
-        return Err(malformed());
-    }
-    if value.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7f) {
-        return Err(malformed());
-    }
-    let blank = value.iter().take_while(|&&b| b == b' ' || b == b'\t').count();
-    Ok((key, &value[blank..]))
 }
 
 /// The part a header block names: its `form-data` name and its transfer encoding.

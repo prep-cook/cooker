@@ -102,48 +102,6 @@ fn siwc_bind_matches_go() {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    let tokens = Tokens {
-        access_token: "siwc-at".into(),
-        refresh_token: "siwc-rt".into(),
-        id_token: "siwc-id".into(),
-        client_id: "issued-client".into(),
-        scope: "openid chatgpt.tokens.use.direct".into(),
-        scopes: vec!["openid".into(), "chatgpt.tokens.use.direct".into()],
-        expired: "2026-10-22T18:00:00Z".into(),
-        last_refresh: "2026-10-22T17:00:00Z".into(),
-        device_id: "e61bbe28-07ef-466d-8e5d-a344f94ab305".into(),
-    };
-    for case in go["save"].as_array().unwrap() {
-        let root = temp_root();
-        let dir = root.join("auth");
-        write_files(&dir, &case["files"], &|s| s.to_owned());
-        let path = dir.join(case["target"].as_str().filter(|t| !t.is_empty()).unwrap_or("c.json"));
-        match save(&path, &tokens) {
-            Ok(()) => assert_eq!(
-                std::fs::read_to_string(&path).unwrap(),
-                case["result"].as_str().unwrap_or_else(|| panic!("{case}: saved")),
-                "{}",
-                case["name"]
-            ),
-            Err(e) => assert_error(case, &e, &|s| s.to_owned()),
-        }
-        // Go's lock file (`canonicalLockPath` + `.lock`) stays beside the credential.
-        let mut listing: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        listing.sort();
-        let mut want: Vec<String> = serde_json::from_value(case["listing"].clone()).unwrap();
-        // Win32 path normalisation drops a name's trailing spaces and dots; Go, which
-        // prefixes `\\?\` only to long paths, creates the same trimmed file there.
-        if cfg!(windows) {
-            want = want.iter().map(|n| n.trim_end_matches([' ', '.']).to_owned()).collect();
-            want.sort();
-        }
-        assert_eq!(listing, want, "{}", case["name"]);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
     for case in go["callback"].as_array().unwrap() {
         let input = case["input"].as_str().unwrap();
         let s = |k: &str| case[k].as_str().unwrap_or_default().to_owned();
@@ -157,6 +115,76 @@ fn siwc_bind_matches_go() {
             Err(message) => assert_eq!(message, s("err"), "{input}"),
         }
     }
+}
+
+fn account_token(account: &str) -> String {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let claims = serde_json::json!({"https://api.openai.com/auth": {"chatgpt_account_id": account}});
+    format!("x.{}.x", URL_SAFE_NO_PAD.encode(claims.to_string()))
+}
+
+#[test]
+fn siwc_bind_refuses_another_account_without_touching_the_file() {
+    let root = temp_root();
+    let path = root.join("auth/c.json");
+    let disk = br#"{"type":"codex","access_token":"a","refresh_token":"r","account_id":"own"}"#;
+    std::fs::write(&path, disk).unwrap();
+    let tokens = Tokens {
+        id_token: account_token("other"),
+        access_token: account_token("own"),
+        ..Tokens::default()
+    };
+    assert_eq!(
+        save(&path, &tokens).unwrap_err(),
+        "the signed-in account is not the credential's"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), disk);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn siwc_bind_fills_missing_account_and_preserves_large_integers() {
+    let root = temp_root();
+    let path = root.join("auth/c.json");
+    std::fs::write(
+        &path,
+        br#"{"type":"codex","access_token":"a","refresh_token":"r","big":9007199254740993}"#,
+    )
+    .unwrap();
+    let tokens = Tokens {
+        access_token: account_token("own"),
+        ..Tokens::default()
+    };
+    save(&path, &tokens).unwrap();
+    assert!(path.with_extension("json.lock").is_file());
+    let current: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(current["account_id"], "own");
+    assert_eq!(current["big"], 9_007_199_254_740_993_u64);
+    assert_eq!(current["use_siwc"], true);
+    assert_eq!(current["siwc"]["access_token"], tokens.access_token);
+    let no_claim = Tokens {
+        access_token: "opaque".into(),
+        ..Tokens::default()
+    };
+    save(&path, &no_claim).unwrap();
+    let current: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(current["account_id"], "own");
+    assert_eq!(current["siwc"]["access_token"], "opaque");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn siwc_save_revalidates_the_credential_type() {
+    let root = temp_root();
+    let path = root.join("auth/c.json");
+    let disk = br#"{"type":"gemini","access_token":"a","refresh_token":"r"}"#;
+    std::fs::write(&path, disk).unwrap();
+    assert_eq!(
+        save(&path, &Tokens::default()).unwrap_err(),
+        "siwc-bind: credential type must be codex"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), disk);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// The whole command against a loopback token endpoint: the stored device ID reaches

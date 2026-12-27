@@ -262,6 +262,71 @@ async fn concurrent_refreshes_of_one_token_share_one_exchange() {
 }
 
 #[tokio::test]
+async fn login_proxy_carries_browser_exchange_and_device_flow() {
+    let origin = Mock::start().await;
+    let proxy = Mock::start().await;
+    let config = ck_config::Config::parse(&format!("requests: {{proxy-url: {}}}", proxy.url)).unwrap();
+    let mut oauth = login::login_oauth(&config);
+    oauth.token_url = format!("{}/token", origin.url);
+    oauth.device_usercode_url = format!("{}/device", origin.url);
+    oauth.device_token_url = format!("{}/poll", origin.url);
+    proxy.script("/token", vec![json(200, &token_body()), json(200, &token_body())]);
+    proxy.script(
+        "/device",
+        vec![json(200, r#"{"device_auth_id":"fixture","user_code":"ABCD-EFGH"}"#)],
+    );
+    proxy.script(
+        "/poll",
+        vec![json(
+            200,
+            r#"{"authorization_code":"code","code_verifier":"verifier","code_challenge":"challenge"}"#,
+        )],
+    );
+    let redirect = redirect_uri(DEFAULT_CALLBACK_PORT);
+    assert_eq!(
+        oauth
+            .exchange("code", &redirect, "verifier")
+            .await
+            .unwrap()
+            .access_token,
+        "at-FAKE"
+    );
+    let code = oauth.device_code().await.unwrap();
+    assert_eq!(
+        oauth
+            .device_poll(&code, Duration::from_secs(2))
+            .await
+            .unwrap()
+            .access_token,
+        "at-FAKE"
+    );
+    let requests = proxy.take();
+    assert_eq!(
+        requests.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+        ["/token", "/device", "/poll", "/token"]
+    );
+    assert!(origin.take().is_empty());
+}
+
+#[tokio::test]
+async fn login_client_disables_redirects_in_direct_mode() {
+    let origin = Mock::start().await;
+    origin.script(
+        "/first",
+        vec![crate::codex_testkit::Reply {
+            status: 302,
+            headers: vec![("location".into(), "/second".into())],
+            body: String::new(),
+        }],
+    );
+    let config = ck_config::Config::parse("requests: {proxy-url: direct}").unwrap();
+    let direct = login::login_oauth(&config).client;
+    let response = direct.get(format!("{}/first", origin.url)).send().await.unwrap();
+    assert_eq!(response.status().as_u16(), 302);
+    assert_eq!(origin.take().len(), 1);
+}
+
+#[tokio::test]
 async fn device_flow_polls_through_pending_and_exchanges_like_go() {
     let mock = Mock::start().await;
     let oauth = oauth(&mock).await;

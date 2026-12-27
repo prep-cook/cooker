@@ -19,8 +19,7 @@ use crate::codec::images;
 use crate::codec::responses::request::{CodexCapability as CodexRequests, Egress};
 use crate::codec::responses::response::Ingress;
 use crate::codec::{self, BodyMode, Capability, Media, Operation, RequestEgress, RequestView, ResponseIngress};
-use crate::exec::{ExecError, FailureScope, UsageSink};
-use crate::exec::{copy, encoding, source, streaming};
+use crate::exec::{ExecError, FailureScope, UsageSink, copy, encoding, source, streaming};
 use crate::format::Format;
 use ck_stream::Writer;
 

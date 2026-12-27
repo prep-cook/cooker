@@ -1,6 +1,7 @@
 //! The part reader, ported from Go `mime/multipart`.
 use super::{MAX_HEADER_BYTES, MAX_HEADERS, TOO_LARGE};
 use ck_provider::gostr::quote;
+use ck_provider::multipart::syntax::{is_boundary_delimiter, is_final_boundary, parse_header_field, scan_body};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -31,12 +32,6 @@ enum Slice<'a> {
     Over(&'a [u8]),
 }
 
-enum Scan {
-    Data,
-    End,
-    UnexpectedEof,
-}
-
 impl<'a> Reader<'a, '_> {
     /// `bufio.Reader.ReadSlice('\n')`: the line with its newline, and whether the
     /// body ended before one.
@@ -54,25 +49,6 @@ impl<'a> Reader<'a, '_> {
         }
     }
 
-    fn is_final_boundary(&self, line: &[u8]) -> bool {
-        let mut dash_dash = self.dash_boundary.clone();
-        dash_dash.extend_from_slice(b"--");
-        line.strip_prefix(dash_dash.as_slice())
-            .map(skip_lwsp)
-            .is_some_and(|rest| rest.is_empty() || rest == self.nl)
-    }
-
-    fn is_boundary_delimiter_line(&mut self, line: &[u8]) -> bool {
-        let Some(rest) = line.strip_prefix(self.dash_boundary.as_slice()).map(skip_lwsp) else {
-            return false;
-        };
-        // Go switches to bare-LF mode when the first delimiter line ends in "\n".
-        if self.parts_read == 0 && rest == b"\n" {
-            self.nl = b"\n";
-        }
-        rest == self.nl
-    }
-
     /// Go `Reader.nextPart`; `None` is a clean end of the form.
     pub(super) fn next_part(&mut self) -> Result<Option<HashMap<String, String>>, String> {
         if self.dash_boundary == b"--" {
@@ -88,7 +64,7 @@ impl<'a> Reader<'a, '_> {
                 }
             } else {
                 let (line, eof) = self.read_slice();
-                if eof && self.is_final_boundary(line) {
+                if eof && is_final_boundary(line, &self.dash_boundary, self.nl) {
                     return Ok(None);
                 }
                 if eof {
@@ -96,11 +72,11 @@ impl<'a> Reader<'a, '_> {
                 }
                 line
             };
-            if self.is_boundary_delimiter_line(line) {
+            if is_boundary_delimiter(line, &self.dash_boundary, &mut self.nl, self.parts_read == 0) {
                 self.parts_read += 1;
                 return self.headers();
             }
-            if self.is_final_boundary(line) {
+            if is_final_boundary(line, &self.dash_boundary, self.nl) {
                 return Ok(None);
             }
             if expect_new_part {
@@ -335,14 +311,14 @@ impl<'a> Reader<'a, '_> {
         let mut total = 0;
         loop {
             let rest = &self.buf[self.pos..];
-            let (n, scan) = scan_until_boundary(rest, &self.dash_boundary, &nl_dash, total);
+            let (n, end) = scan_body(rest, &self.dash_boundary, &nl_dash, total, true);
             data.extend_from_slice(&rest[..n]);
             self.pos += n;
             total += n;
-            match scan {
-                Scan::Data => {}
-                Scan::End => return Ok(data),
-                Scan::UnexpectedEof => return Err(self.end("unexpected EOF")),
+            match end {
+                None => {}
+                Some(true) => return Ok(data),
+                Some(false) => return Err(self.end("unexpected EOF")),
             }
         }
     }
@@ -358,7 +334,7 @@ impl Reader<'_, '_> {
         let (mut total, mut read_err) = (0, false);
         loop {
             let buffered = &self.buf[self.pos..self.window];
-            let (n, end) = scan_go(buffered, &self.dash_boundary, &nl_dash, total, read_err);
+            let (n, end) = scan_body(buffered, &self.dash_boundary, &nl_dash, total, read_err);
             data.extend_from_slice(&buffered[..n]);
             self.pos += n;
             total += n;
@@ -378,107 +354,14 @@ impl Reader<'_, '_> {
     }
 }
 
-/// Go `scanUntilBoundary`: the bytes that are part data, and `Some(true)` at the
-/// boundary or `Some(false)` for the read error.
-fn scan_go(buf: &[u8], dash: &[u8], nl_dash: &[u8], total: usize, read_err: bool) -> (usize, Option<bool>) {
-    let err = read_err.then_some(false);
-    if total == 0 {
-        if buf.starts_with(dash) {
-            return match match_after_go(buf, dash.len(), read_err) {
-                -1 => (dash.len(), None),
-                0 => (0, None),
-                _ => (0, Some(true)),
-            };
-        }
-        if dash.starts_with(buf) {
-            return (0, err);
-        }
-    }
-    if let Some(i) = buf.windows(nl_dash.len()).position(|w| w == nl_dash) {
-        return match match_after_go(&buf[i..], nl_dash.len(), read_err) {
-            -1 => (i + nl_dash.len(), None),
-            0 => (i, None),
-            _ => (i, Some(true)),
-        };
-    }
-    if nl_dash.starts_with(buf) {
-        return (0, err);
-    }
-    if let Some(i) = buf.iter().rposition(|&b| b == nl_dash[0])
-        && nl_dash.starts_with(&buf[i..])
-    {
-        return (i, None);
-    }
-    (buf.len(), err)
-}
-
-/// Go `matchAfterPrefix`: +1 the boundary ends here, -1 it does not, 0 more input is
-/// needed to tell.
-fn match_after_go(buf: &[u8], prefix: usize, read_err: bool) -> i8 {
-    match (buf.get(prefix), buf.get(prefix + 1)) {
-        (None, _) => i8::from(read_err),
-        (Some(b' ' | b'\t' | b'\r' | b'\n'), _) => 1,
-        (Some(b'-'), None) => -i8::from(read_err),
-        (Some(b'-'), Some(b'-')) => 1,
-        _ => -1,
-    }
-}
-
-/// Go `scanUntilBoundary` with the whole body buffered (the read error is set).
-fn scan_until_boundary(buf: &[u8], dash: &[u8], nl_dash: &[u8], total: usize) -> (usize, Scan) {
-    if total == 0 {
-        if buf.starts_with(dash) {
-            return match match_after_prefix(buf, dash) {
-                true => (0, Scan::End),
-                false => (dash.len(), Scan::Data),
-            };
-        }
-        if dash.starts_with(buf) {
-            return (0, Scan::UnexpectedEof);
-        }
-    }
-    if let Some(i) = buf.windows(nl_dash.len()).position(|w| w == nl_dash) {
-        return match match_after_prefix(&buf[i..], nl_dash) {
-            true => (i, Scan::End),
-            false => (i + nl_dash.len(), Scan::Data),
-        };
-    }
-    if nl_dash.starts_with(buf) {
-        return (0, Scan::UnexpectedEof);
-    }
-    if let Some(i) = buf.iter().rposition(|&b| b == nl_dash[0])
-        && nl_dash.starts_with(&buf[i..])
-    {
-        return (i, Scan::Data);
-    }
-    (buf.len(), Scan::UnexpectedEof)
-}
-
-/// Go `matchAfterPrefix` at end of input: true when the boundary ends here.
-fn match_after_prefix(buf: &[u8], prefix: &[u8]) -> bool {
-    match buf.get(prefix.len()) {
-        None => true,
-        Some(b' ' | b'\t' | b'\r' | b'\n') => true,
-        Some(b'-') => buf.get(prefix.len() + 1) == Some(&b'-'),
-        Some(_) => false,
-    }
-}
-
 /// Go `readMIMEHeader`'s checks of one field, kept by its lowercased name.
 fn add_field(headers: &mut HashMap<String, String>, kv: &[u8]) -> Result<(), String> {
-    let colon = kv.iter().position(|&b| b == b':').unwrap_or(kv.len());
-    let (key, value) = (&kv[..colon], &kv[(colon + 1).min(kv.len())..]);
-    if !key.iter().all(|&b| is_header_field_byte(b) || b == b' ')
-        || value.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7f)
-    {
-        return Err(format!("malformed MIME header line: {}", quote_start(kv)));
-    }
-    // Keys with a space are kept but never canonicalized, so `Get` misses them.
-    if !key.contains(&b' ') {
-        let value = value.iter().skip_while(|&&b| b == b' ' || b == b'\t');
+    let (key, value) =
+        parse_header_field(kv, false).map_err(|_| format!("malformed MIME header line: {}", quote_start(kv)))?;
+    if !key.contains(' ') {
         headers
-            .entry(String::from_utf8_lossy(key).to_ascii_lowercase())
-            .or_insert_with(|| String::from_utf8_lossy(&value.copied().collect::<Vec<_>>()).into_owned());
+            .entry(key.to_ascii_lowercase())
+            .or_insert_with(|| String::from_utf8_lossy(value).into_owned());
     }
     Ok(())
 }
@@ -486,11 +369,6 @@ fn add_field(headers: &mut HashMap<String, String>, kv: &[u8]) -> Result<(), Str
 /// The start of a body line, for an error: a line can be as long as the body.
 fn quote_start(line: &[u8]) -> String {
     quote(&line[..line.len().min(80)])
-}
-
-fn skip_lwsp(b: &[u8]) -> &[u8] {
-    let n = b.iter().take_while(|&&c| c == b' ' || c == b'\t').count();
-    &b[n..]
 }
 
 /// textproto `trim`: spaces and tabs at both ends.
@@ -506,8 +384,4 @@ fn trim_ascii_space(b: &[u8]) -> &[u8] {
     let start = b.iter().position(|c| !is_space(c)).unwrap_or(b.len());
     let end = b.iter().rposition(|c| !is_space(c)).map_or(start, |i| i + 1);
     &b[start..end]
-}
-
-fn is_header_field_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }

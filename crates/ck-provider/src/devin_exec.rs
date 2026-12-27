@@ -14,8 +14,9 @@ use crate::codec::interactions::request::{Egress, InteractionsCapability};
 use crate::codec::interactions::response::Ingress;
 use crate::codec::{self, BodyMode, Capability, Operation, RequestView, document::Value};
 use crate::devin::DevinExecutor;
-use crate::exec::{ExecError, ExecRequest, Operation as ExecOperation, ResponseBody};
-use crate::exec::{copy, encoding, source, streaming};
+use crate::exec::{
+    ExecError, ExecRequest, Operation as ExecOperation, ResponseBody, copy, encoding, source, streaming,
+};
 use crate::format::Format;
 use crate::gemini::MAX_LINE;
 use crate::gemini_interactions_exec::summarized;

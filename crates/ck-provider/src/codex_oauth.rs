@@ -31,7 +31,6 @@ pub use claims::{Claims, parse_jwt};
 mod device;
 pub use device::DeviceCode;
 mod record;
-pub(crate) use record::publish;
 pub use record::{credential_file_name, encode_go_json, login_record, write_login};
 mod login;
 pub(crate) use login::{Callback, callback};

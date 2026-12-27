@@ -124,7 +124,7 @@ impl XaiExecutor {
             )
             .await?;
         let (content_type, length) = media_exec::entity(&upstream.headers);
-        let format = speech_format(call.request.validated().view().document).map_err(crate::exec::encoding)?;
+        let format = speech_format(call.request.validated().view().document).map_err(encoding)?;
         let content_type = speech_type(content_type, &format);
         let ingress = audio::Ingress::new(
             streams.response,
@@ -133,7 +133,7 @@ impl XaiExecutor {
             length,
             SPEECH_LIMIT,
         )
-        .map_err(crate::exec::encoding)?;
+        .map_err(encoding)?;
         Ok((
             upstream.status,
             upstream.headers,

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::exec::{Caller, ExecError, FailureScope};
+use crate::exec::{Caller, ExecError, FailureScope, encoding};
 use crate::gostr::GoStr;
 use crate::json as gj;
 use bytes::Bytes;
@@ -131,7 +131,7 @@ impl XaiExecutor {
             (Media::VideoCreate | Media::VideoEdit | Media::VideoExtend, _) => {
                 let request = call.request.validated().view().document;
                 let binding = JobBinding {
-                    openai: video::for_openai(request).map_err(crate::exec::encoding)?,
+                    openai: video::for_openai(request).map_err(encoding)?,
                     ..call.binding()
                 };
                 let slot = self.jobs.reserve(caller, JobKind::Video, binding);
@@ -152,7 +152,7 @@ impl XaiExecutor {
                 format!("/videos/{}", path_escape(job)),
                 video::Phase::Job,
             ),
-            _ => return Err(crate::exec::encoding(codec::Error::Schema)),
+            _ => return Err(encoding(codec::Error::Schema)),
         };
         // A poll sends no body; a POST is the request with the payload rules.
         let body = match upload {
@@ -170,9 +170,9 @@ impl XaiExecutor {
             VIDEO_LIMIT,
             Box::new(JobLedger { slot, admission }),
         )
-        .map_err(crate::exec::encoding)?;
+        .map_err(encoding)?;
         let request = call.request.validated().view().document;
-        ingress.echo(streams.response, request).map_err(crate::exec::encoding)?;
+        ingress.echo(streams.response, request).map_err(encoding)?;
         Ok((
             upstream.status,
             upstream.headers,
@@ -229,7 +229,7 @@ impl XaiExecutor {
         capture.chunk(&data);
         let mut error = response::status_error(status, &data);
         let request_fault = speech && error.status == 404 && {
-            let voice = speech_voice(call.request.validated().view().document).map_err(crate::exec::encoding)?;
+            let voice = speech_voice(call.request.validated().view().document).map_err(encoding)?;
             !speech_model_unavailable(&data, &parse_suffix(call.attempt.model).model_name, &voice)
         };
         if request_fault {

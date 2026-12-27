@@ -7,7 +7,7 @@
 use crate::codec::RequestEgress;
 use crate::codec::search;
 use crate::credential::Credential;
-use crate::exec::ExecError;
+use crate::exec::{ExecError, copy, encoding};
 use ck_config::Config;
 
 use crate::codex::{ALPHA_SEARCH_MAX_RESPONSE, AlphaCall, CodexExecutor, ErrorBody};
@@ -15,7 +15,6 @@ use crate::codex_capture::Wire;
 use crate::codex_exec::{CodexIngress, observed};
 use crate::codex_replay::Scope;
 use crate::codex_request::{self as request, Settings, View};
-use crate::exec::{copy, encoding};
 use crate::types::{Attempt, Request, Streams, Upstream};
 
 impl CodexExecutor {

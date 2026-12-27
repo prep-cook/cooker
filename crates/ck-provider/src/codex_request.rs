@@ -4,9 +4,11 @@
 //! helps/codex_tool_schema.go, openai_responses_signature.go).
 
 use ck_config::gostr::GoStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::credential::Credential;
+use crate::credentials::{ApiKeyEntry, api_key_entries, resolve_api_key_entry};
 use crate::exec::ExecError;
 use crate::format::Format;
 use crate::rawjson::{self, Kind};
@@ -58,7 +60,9 @@ impl Call {
     }
 }
 
-/// Codex settings read from the config snapshot (v8 paths; legacy keys are already moved).
+struct CodexKeys(Vec<ApiKeyEntry>);
+
+/// Codex settings read from the config snapshot.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Settings {
     pub disable_cloaking: bool,
@@ -69,11 +73,11 @@ pub(crate) struct Settings {
     pub default_beta_features: String,
     pub image_generation: bool,
     /// `requests.payload` rules and image-generation mode for this config snapshot.
-    pub payload: crate::payload::Rules,
+    pub payload: Arc<crate::payload::Rules>,
     /// Multi-agent v2 and orphan-delegation settings, both shared by every credential kind.
     pub client: crate::wire_codex_client::Settings,
     /// The `models` of the `codex-api-key` entry the credential resolves to.
-    pub key_models: Vec<serde_json::Value>,
+    pub key_models: Arc<[serde_json::Value]>,
     /// `multimedia.gpt-image-2-base-model`, trimmed: the Images API's tool-call model.
     pub image_base_model: String,
     /// `codexSIWCUserAgent`, read from the whole config (Go uses `e.cfg`, never the API-key view).
@@ -93,21 +97,16 @@ fn setting<'a>(cfg: &'a Config, path: &[&str]) -> Option<&'a serde_yaml_ng::Valu
 }
 
 impl Settings {
-    /// The settings `view`'s credential sees: API keys get Go's `ForAPIKey` view, where
-    /// the OAuth-only `oauth.providers.codex.*` settings (the header defaults) do not
-    /// apply.
     pub fn scoped(cfg: &Config, view: &View<'_>) -> Self {
-        let mut settings = if view.api_key {
-            Self::from(cfg.for_api_key())
-        } else {
-            Self::from(cfg)
-        };
-        settings.siwc_user_agent = crate::codex_siwc::user_agent(cfg);
-        // ponytail: Go's executor-side resolveCodexKeyConfig skips the prefix/proxy
-        // tie-break of the shared resolver; they differ only for duplicate key+URL entries.
-        settings.key_models = crate::credentials::resolve_api_key_entry(cfg, "codex", view.credential)
-            .map(|entry| entry.models)
-            .unwrap_or_default();
+        let mut settings = cfg.derived(Self::from_config).as_ref().clone();
+        if view.api_key {
+            settings.default_user_agent.clear();
+            settings.default_beta_features.clear();
+        }
+        let entries = cfg.derived(|cfg| CodexKeys(api_key_entries(cfg, "codex")));
+        if let Some(entry) = resolve_api_key_entry(&entries.0, view.credential) {
+            settings.key_models = Arc::clone(&entry.models);
+        }
         settings
     }
 
@@ -134,7 +133,7 @@ impl Settings {
             .unwrap_or(false)
     }
 
-    pub fn from(cfg: &Config) -> Self {
+    fn from_config(cfg: &Config) -> Self {
         // Shared settings (`upstream.codex`); the header defaults stay OAuth-only.
         let codex = |k: &str| setting(cfg, &["upstream", "codex", k]);
         let flag = |k: &str| codex(k).and_then(|v| v.as_bool()).unwrap_or(false);
@@ -162,9 +161,9 @@ impl Settings {
             default_user_agent: text(&["oauth", "providers", "codex", "header-defaults", "user-agent"]),
             default_beta_features: text(&["oauth", "providers", "codex", "header-defaults", "beta-features"]),
             image_generation,
-            payload: crate::payload::Rules::from_config(cfg),
+            payload: crate::payload::Rules::of(cfg),
             client: crate::wire_codex_client::Settings::from_config(cfg),
-            key_models: Vec::new(),
+            key_models: Arc::default(),
             image_base_model: text(&["multimedia", "gpt-image-2-base-model"]),
             siwc_user_agent: crate::codex_siwc::user_agent(cfg),
         }
@@ -337,18 +336,6 @@ impl Finalizer {
     pub(crate) fn finish(&self, inbound: &Inbound<'_>, settings: &Settings, body: String) -> Result<String, ExecError> {
         apply_payload(inbound, settings, self.call, body, &self.original)
     }
-}
-
-/// The payload rules on a `response.steer` frame from the request `inbound` describes: the
-/// frame is its own baseline, and its `type` stays `response.steer`.
-pub(crate) fn steer_rules_for(
-    inbound: &Inbound<'_>,
-    settings: &Settings,
-    payload: String,
-) -> Result<String, ExecError> {
-    let original = settings.payload.baseline("", payload.as_bytes()).unwrap_or_default();
-    let out = apply_payload(inbound, settings, Call::Websocket, payload, &original)?;
-    Ok(set_str(out, "type", "response.steer"))
 }
 
 /// `helps.ApplyPayloadConfigWithRequestForExecutor` for the Codex executors.

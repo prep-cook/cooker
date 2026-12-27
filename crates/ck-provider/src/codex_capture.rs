@@ -147,24 +147,6 @@ impl Wire {
         }
     }
 
-    /// `RecordAPIWebsocketRequest` for a frame the duplex writes: Go logs only the URL,
-    /// method, body, provider and account ID there.
-    pub(crate) fn ws_frame(&self, url: &str, body: &[u8]) {
-        if self.enabled() {
-            self.sink.record(CaptureEvent::WebsocketRequest(UpstreamRequest {
-                url,
-                method: "WEBSOCKET",
-                headers: &[],
-                body,
-                provider: "codex",
-                auth_id: &self.auth_id,
-                auth_label: "",
-                auth_type: "",
-                auth_value: "",
-            }));
-        }
-    }
-
     /// `RecordAPIWebsocketHandshake` after a new dial.
     pub(crate) fn ws_handshake(&self, status: u16, headers: &HeaderMap) {
         if self.enabled() {

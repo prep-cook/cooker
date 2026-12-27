@@ -62,14 +62,12 @@ fn bind_file_keeps_disk_values_and_encodes_like_go() {
         last_refresh: "2026-01-01T00:00:00Z".into(),
         device_id: "e61bbe28-07ef-466d-8e5d-a344f94ab305".into(),
     };
-    let out = bind_file(disk.as_bytes(), &tokens, None).unwrap();
+    let out = bind_file(disk.as_bytes(), &tokens).unwrap();
     assert_eq!(
         String::from_utf8(out).unwrap(),
         r#"{"access_token":"outer","big":123456789012345678901234567890,"dup":2,"html":"\u003ca\u0026b\u003e\u2028","nested":{"k":[1,2.50,"x \" y"]},"refresh_token":"r","siwc":{"access_token":"a\u003cb","client_id":"oaiapp_x","device_id":"e61bbe28-07ef-466d-8e5d-a344f94ab305","expired":"2035-01-01T00:00:00Z","id_token":"id","last_refresh":"2026-01-01T00:00:00Z","refresh_token":"r2","scope":"s chatgpt.tokens.use.direct","scopes":["s","chatgpt.tokens.use.direct"]},"type":"codex","use_siwc":true}"#
     );
-    let out = bind_file(br#"{"account_id":""}"#, &tokens, Some("a<1")).unwrap();
-    assert!(out.starts_with(br#"{"account_id":"a\u003c1","siwc":"#));
-    assert!(bind_file(b"[1]", &tokens, None).is_none());
+    assert!(bind_file(b"[1]", &tokens).is_err());
 }
 
 async fn oauth(mock: &Mock) -> CodexOAuth {

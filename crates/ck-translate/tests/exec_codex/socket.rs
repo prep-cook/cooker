@@ -1,16 +1,13 @@
 //! A Responses WebSocket turn on Codex's upstream socket (`session::Turns`) against a loopback
 //! Codex backend: one `response.create` per turn with the expanded history, the Codex frame
-//! and handshake, steering and interrupt frames, each upstream response on its own
-//! attempt stream, `error` frames and socket loss as attempt failures, and cancel.
+//! and handshake, socket failures, quota capture, and cancellation.
 
 use std::sync::Arc;
 
-use ck_provider::codex::{Next, Successor, TurnControl};
 use ck_provider::credential::{AccountId, Credential};
 use ck_provider::exec::{CaptureSink, FailureScope, UsageSink};
 use ck_provider::exec_session::CancelTurn;
-use ck_provider::types::Body;
-use ck_stream::{Terminal, Writer};
+use ck_stream::Terminal;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
@@ -147,122 +144,7 @@ fn handshake(headers: &http::HeaderMap) -> Vec<(String, String)> {
     pairs
 }
 
-const STEER: &str = r#"{"type":"response.steer","previous_response_id":"r1","input":[{"role":"user","content":[{"type":"input_text","text":"STEER_OK"}]}]}"#;
-const ACCEPTED: &str = r#"{"type":"response.steer.accepted","steer":{"id":"s1","previous_response_id":"r1"}}"#;
-const IDLE_STEER: &str = r#"{"type":"response.steer","previous_response_id":"missing","input":"recover me"}"#;
-const FAILED: &str = r#"{"type":"response.steer.failed","steer":{"id":"s2","previous_response_id":"missing","input":"recover me"},"error":{"code":"response_not_found","message":"missing response"}}"#;
-const INTERRUPT_R1: &str =
-    r#"{"type":"response.interrupt","response_id":"r1","mode":"discard_partial_items","extension":"keep"}"#;
-
-/// Steering reaches the turn's socket as the client sent it. The response the steer ends and
-/// its automatic successor are separate attempt streams, each with its own usage; a frame
-/// outside both comes back as received, and an interrupt for a finished response is not sent.
-#[tokio::test]
-async fn steering_reaches_the_socket_and_each_response_is_its_own_stream() {
-    let mut first = answer("r1", 301);
-    let last = first
-        .pop()
-        .unwrap()
-        .replace(r#""type":"response.completed""#, r#""type":"response.incomplete""#);
-    let mut steered = vec![ACCEPTED.to_owned()];
-    steered.extend(first.into_iter().skip(1));
-    steered.push(last);
-    steered.extend(answer("r2", 707));
-    let upstream = CodexSocket::start([act(vec![created("r1")]), act(steered), act(vec![FAILED.into()])]).await;
-    let (streams, executor) = (Streams::new(), executor());
-    let exchange = Exchange::new(upstream.api_key(), MODEL, "/v1/responses");
-    let (turn, response, request) = start(&streams, &exchange, &executor, &request(json!([user("hi")]))).await;
-    let (body, Some(control)) = turn.unwrap() else {
-        panic!("the turn runs on the socket")
-    };
-    control.steer(STEER.as_bytes()).await.unwrap();
-    let (outcome, published) = produce(&streams, body, response).await;
-    outcome.unwrap();
-    let r1 = text(&published);
-    assert!(r1.contains("response.steer.accepted") && r1.contains("301"), "{r1}");
-    assert!(!r1.contains("707"), "{r1}");
-
-    let Some(Next::Response(successor)) = control.next().await else {
-        panic!("the successor follows");
-    };
-    let (opened, response) = open(successor, &streams, &exchange, &request);
-    let (outcome, published) = produce(&streams, opened, response).await;
-    outcome.unwrap();
-    let r2 = text(&published);
-    assert!(r2.contains(r#""r2""#) && r2.contains("707"), "{r2}");
-    assert!(!r2.contains("301"), "{r2}");
-
-    control.interrupt(INTERRUPT_R1.as_bytes()).await.unwrap();
-    control.steer(IDLE_STEER.as_bytes()).await.unwrap();
-    let Some(Next::Event(event)) = control.next().await else {
-        panic!("the steering failure follows");
-    };
-    assert_eq!(event, FAILED.as_bytes());
-    let frames = upstream.frames();
-    assert_eq!(frames.len(), 3, "{frames:?}");
-    assert_eq!((frames[1].as_str(), frames[2].as_str()), (STEER, IDLE_STEER));
-    assert_eq!(upstream.upgrades().len(), 1);
-}
-
-/// Which control call a row makes.
-#[derive(Debug, Clone, Copy)]
-enum Control {
-    Steer,
-    Interrupt,
-}
-
-/// Steering and interrupt frames reach the turn's socket: an interrupt unchanged, a
-/// steer through the payload rules and, for a Sign in with ChatGPT credential,
-/// without its `configuration_update` items.
-#[tokio::test]
-async fn control_frames_reach_the_socket() {
-    const OVERRIDE: &str = "requests:\n  payload:\n    override:\n      - models: [{name: \"*\", match: [{type: response.steer}]}]\n        params: {input: configured, type: response.create}\n";
-    const SIWC_STEER: &str = r#"{"type":"response.steer","previous_response_id":"r1","temperature":1,"input":[{"type":"configuration_update","reasoning":{"effort":"high"}},{"type":"message","role":"user","content":"steer"}]}"#;
-    // (credential, config, call, client frame, frame upstream receives)
-    let rows = [
-        (Kind::ApiKey, "", Control::Steer, STEER, STEER),
-        (
-            Kind::ApiKey,
-            OVERRIDE,
-            Control::Steer,
-            r#"{"type":"response.steer","previous_response_id":"r1","input":"original"}"#,
-            r#"{"type":"response.steer","previous_response_id":"r1","input":"configured"}"#,
-        ),
-        (
-            Kind::Siwc,
-            "",
-            Control::Steer,
-            SIWC_STEER,
-            r#"{"type":"response.steer","previous_response_id":"r1","temperature":1,"input":[{"type":"message","role":"user","content":"steer"}]}"#,
-        ),
-        (Kind::OAuth, "", Control::Interrupt, INTERRUPT_R1, INTERRUPT_R1),
-    ];
-    for (kind, config, call, frame, sent) in rows {
-        let upstream = CodexSocket::start([act(vec![created("r1")])]).await;
-        let (streams, executor) = (Streams::new(), executor());
-        let mut exchange = Exchange::new(kind.of(&upstream), MODEL, "/v1/responses");
-        exchange.cfg = ck_config::Config::parse(config).unwrap();
-        let (turn, _response, _request) = start(&streams, &exchange, &executor, &request(json!([user("hi")]))).await;
-        let (mut body, Some(control)) = turn.unwrap() else {
-            panic!("the turn runs on the socket")
-        };
-        tokio::time::timeout(WAIT, body.body.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        match call {
-            Control::Steer => control.steer(frame.as_bytes()).await.unwrap(),
-            Control::Interrupt => control.interrupt(frame.as_bytes()).await.unwrap(),
-        }
-        upstream.received(2).await;
-        assert_eq!(upstream.frames()[1], sent, "{kind:?} {call:?}");
-    }
-}
-
-/// A turn reports the request-side facts and leaves response usage to the canonical stream.
-/// The quota its handshake or events carry reaches the snapshots, and the
-/// capture records every frame each way, a steer and its answer included.
+/// Turn facts and received frames reach capture, and quota signals reach the snapshots.
 #[tokio::test]
 async fn a_turn_reports_request_facts_quota_and_capture() {
     let limits = r#"{"type":"codex.rate_limits","rate_limits":{"allowed":true,"primary":{"used_percent":12.5,"window_minutes":300}}}"#;
@@ -275,28 +157,26 @@ async fn a_turn_reports_request_facts_quota_and_capture() {
     ];
     for (handshake, frames) in rows {
         let received = frames.len();
-        let upstream = CodexSocket::start([act(frames), act(vec![FAILED.into()])]).await;
+        let upstream = CodexSocket::start([act(frames)]).await;
         upstream.answer_upgrades(handshake);
         let (streams, executor) = (Streams::new(), executor());
         let mut exchange = Exchange::new(upstream.api_key(), MODEL, "/v1/responses");
         let observed = Arc::new(crate::usage::Observed::default());
         exchange.usage = UsageSink::new(observed.clone()).with_capture(CaptureSink::new(observed.clone()));
         let (turn, response, _request) = start(&streams, &exchange, &executor, &request(json!([user("hi")]))).await;
-        let (body, Some(control)) = turn.unwrap() else {
+        let (body, Some(_cancel)) = turn.unwrap() else {
             panic!("the turn runs on the socket")
         };
         produce(&streams, body, response).await.0.unwrap();
-        control.steer(IDLE_STEER.as_bytes()).await.unwrap();
-        assert!(matches!(control.next().await, Some(Next::Event(_))));
         let calls = observed.calls();
         assert!(calls.iter().any(|c| c.starts_with("request Codex {")), "{calls:?}");
         for call in [&format!("upstream_model {MODEL}"), "round_trip_started", "first_byte"] {
             assert!(calls.iter().any(|c| c == call), "{call} missing from {calls:?}");
         }
         assert!(!calls.iter().any(|c| c.starts_with("response_")), "{calls:?}");
-        // The create, the handshake, each frame received, the steer and its answer.
+        // The create, the handshake, and each frame received.
         let captured = calls.iter().filter(|c| *c == "capture other").count();
-        assert_eq!(captured, received + 4, "{calls:?}");
+        assert_eq!(captured, received + 2, "{calls:?}");
         let quota = executor.quota().snapshot(&AccountId::of(&exchange.credential));
         assert!(quota.is_some(), "the quota reaches the snapshots");
     }
@@ -441,121 +321,28 @@ async fn ending_a_turn_in_flight_closes_its_socket() {
     }
 }
 
-/// How far a test reads before it cancels a steered turn.
-#[derive(Debug, Clone, Copy)]
-enum Progress {
-    Nothing,
-    /// The turn's body to its end.
-    Body,
-    /// Then one [`Next::Event`].
-    Event,
-    /// Then the successor from [`TurnControl::next`], held unopened.
-    Successor,
-    /// Then the successor's body, opened and read this many frames.
-    Output(usize),
-}
-
-/// Cancel interrupts the response live on the socket, whichever it is when cancel runs: the
-/// turn's own, or the successor accepted steering started, whether or not the turn has read its
-/// `response.created`. The upstream sees one interrupt for a live response and none when none
-/// is live, and close ends the socket, since a successor may still be on its way.
 #[tokio::test]
-async fn cancel_interrupts_the_response_live_on_the_socket() {
-    let interrupt =
-        |id: &str| format!(r#"{{"type":"response.interrupt","response_id":"{id}","mode":"discard_partial_items"}}"#);
-    let mut r1 = answer("r1", 3);
-    let end = r1
-        .pop()
-        .unwrap()
-        .replace(r#""type":"response.completed""#, r#""type":"response.incomplete""#);
-    r1.push(end);
-    let (r1c, r1_rest) = (r1[0].clone(), r1[1..].to_vec());
-    let r2 = answer("r2", 7);
-    // r1's rest, then the steering acknowledgement, then the first `upto` frames of r2.
-    let steered = |upto: usize| {
-        let mut frames = r1_rest.clone();
-        frames.push(ACCEPTED.to_owned());
-        frames.extend(r2.iter().take(upto).cloned());
-        frames
+async fn cancellation_before_created_waits_for_the_response_id_and_drains_usage() {
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let mut answer = answer("r1", 37);
+    let created = answer.remove(0);
+    let upstream = CodexSocket::start([act(vec![created]).then(End::Wait(ready.clone())), act(answer)]).await;
+    let (streams, executor) = (Streams::new(), executor());
+    let exchange = Exchange::new(upstream.api_key(), MODEL, "/v1/responses");
+    let (turn, response, _request) = start(&streams, &exchange, &executor, &request(json!([user("hi")]))).await;
+    let (body, Some(cancel)) = turn.unwrap() else {
+        panic!("the turn runs on the socket")
     };
-    // (frames answering the create, frames answering the steer (none: no steer), progress,
-    // the response cancel interrupts)
-    let rows = [
-        (vec![], None, Progress::Nothing, None),
-        (
-            vec![r1c.clone()],
-            Some(vec![ACCEPTED.into()]),
-            Progress::Nothing,
-            Some("r1"),
-        ),
-        (vec![r1c.clone()], Some(steered(0)), Progress::Body, None),
-        (vec![r1c.clone()], Some(steered(1)), Progress::Body, Some("r2")),
-        (vec![r1c.clone()], Some(steered(1)), Progress::Event, Some("r2")),
-        (vec![r1c.clone()], Some(steered(1)), Progress::Successor, Some("r2")),
-        (vec![r1c.clone()], Some(steered(3)), Progress::Output(2), Some("r2")),
-        (vec![r1c], Some(steered(r2.len())), Progress::Output(usize::MAX), None),
-    ];
-    for (i, (create, steer, progress, live)) in rows.into_iter().enumerate() {
-        let steering = steer.is_some();
-        let mut acts = vec![act(create).then(End::Sync)];
-        acts.extend(steer.map(|frames| act(frames).then(End::Sync)));
-        let upstream = CodexSocket::start(acts).await;
-        let (streams, executor) = (Streams::new(), executor());
-        let exchange = Exchange::new(upstream.api_key(), MODEL, "/v1/responses");
-        let (turn, _response, request) = start(&streams, &exchange, &executor, &request(json!([user("hi")]))).await;
-        let (upstream_body, Some(control)) = turn.unwrap() else {
-            panic!("the turn runs on the socket")
-        };
-        upstream.synced(1).await;
-        if steering {
-            control.steer(STEER.as_bytes()).await.unwrap();
-            upstream.synced(2).await;
-        }
-        let mut body = upstream_body.body;
-        let held = read_to(progress, &mut body, &control, (&streams, &exchange, &request)).await;
-        control.cancel().await;
-        control.close();
-        upstream.ended(1).await;
-        let mut interrupts = upstream.frames();
-        interrupts.retain(|frame| frame.contains(r#""type":"response.interrupt""#));
-        assert_eq!(interrupts, Vec::from_iter(live.map(interrupt)), "row {i}: {progress:?}");
-        drop((body, held));
-    }
-}
-
-/// Reads a steered turn as far as `progress` goes. What it returns is held across cancel:
-/// dropping a successor or its body would close the socket on its own.
-async fn read_to(
-    progress: Progress,
-    body: &mut Body,
-    control: &TurnControl,
-    (streams, exchange, request): (&Streams, &Exchange, &Writer),
-) -> (Option<Successor>, Option<(Body, Writer)>) {
-    if !matches!(progress, Progress::Nothing) {
-        while tokio::time::timeout(WAIT, body.next()).await.unwrap().is_some() {}
-    }
-    if matches!(progress, Progress::Nothing | Progress::Body) {
-        return (None, None);
-    }
-    let Some(Next::Event(event)) = control.next().await else {
-        panic!("{progress:?}: the acknowledgement follows");
-    };
-    assert_eq!(event, ACCEPTED.as_bytes(), "{progress:?}");
-    if let Progress::Event = progress {
-        return (None, None);
-    }
-    let Some(Next::Response(successor)) = control.next().await else {
-        panic!("{progress:?}: the successor follows");
-    };
-    let Progress::Output(frames) = progress else {
-        return (Some(successor), None);
-    };
-    let (opened, response) = open(successor, streams, exchange, request);
-    let mut opened = opened.body;
-    for _ in 0..frames {
-        if tokio::time::timeout(WAIT, opened.next()).await.unwrap().is_none() {
-            break;
-        }
-    }
-    (None, Some((opened, response)))
+    upstream.received(1).await;
+    cancel.cancel().await;
+    ready.notify_one();
+    upstream.received(2).await;
+    assert_eq!(
+        upstream.frames()[1],
+        r#"{"type":"response.interrupt","response_id":"r1","mode":"discard_partial_items"}"#
+    );
+    let (result, published) = produce(&streams, body, response).await;
+    result.unwrap();
+    assert!(text(&published).contains("37"));
+    cancel.close();
 }

@@ -368,7 +368,7 @@ pub fn import(
     println!("Saving credentials to {}", out.display());
     // Private (0600) and atomic, like every other credential writer; Go uses os.Create.
     crate::login_store::save_login(save, std::slice::from_ref(&out), || {
-        crate::kimi_auth::write_private(&out, &GoValue::Object(doc).encode_indented()).map_err(|e| {
+        crate::login_store::write_private(&out, &GoValue::Object(doc).encode_indented()).map_err(|e| {
             save_failed(format!(
                 "vertex credential: create file failed: {}",
                 path_error("open", &out, &e)
@@ -459,7 +459,7 @@ impl Upload {
         let contents = GoValue::Object(std::mem::take(&mut self.metadata)).encode_indented();
         let dir = self.path.parent().unwrap_or(Path::new("."));
         go_mkdir_all(dir).map_err(|e| UploadError::Save(format!("auth filestore: create dir failed: {e}")))?;
-        crate::kimi_auth::write_private(&self.path, &contents).map_err(|e| {
+        crate::login_store::write_private(&self.path, &contents).map_err(|e| {
             UploadError::Save(format!(
                 "vertex credential: create file failed: {}",
                 path_error("open", &self.path, &e)

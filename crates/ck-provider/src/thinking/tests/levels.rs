@@ -430,3 +430,35 @@ fn later_models_snap_levels_they_lack() {
         }
     }
 }
+
+#[test]
+fn copilot_uses_model_default_for_an_unknown_effort() {
+    let caps = ModelCaps {
+        thinking: Some(ThinkingSupport {
+            levels: vec!["low".into(), "high".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let body = br#"{"reasoning":{"effort":"unknown"},"input":[]}"#;
+    let apply = |provider| {
+        apply_request_thinking(
+            &RequestThinking {
+                payload: None,
+                original: None,
+                model: "fixture",
+                from: "openai-response",
+                to: "openai-response",
+                provider,
+                resolved: Some(Some(&caps)),
+                has_request_transformer: false,
+                updates_changed: false,
+            },
+            body.to_vec(),
+        )
+    };
+    let out: Value = serde_json::from_slice(&apply("copilot").unwrap()).unwrap();
+    assert!(out.pointer("/reasoning/effort").is_none());
+    assert_eq!(out["input"], serde_json::json!([]));
+    assert_eq!(apply("codex").unwrap_err().code, Some(ErrorCode::UnknownLevel));
+}

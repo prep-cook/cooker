@@ -39,21 +39,6 @@ impl Upstream {
         self.write_message(Message::text(frame), len).await
     }
 
-    /// [`Self::send`] for a client's own bytes: one text frame holding them unchanged,
-    /// UTF-8 or not, as gorilla writes a `TextMessage`.
-    pub(crate) async fn send_raw(&self, payload: Bytes) -> Result<(), ExecError> {
-        use tokio_tungstenite::tungstenite::protocol::frame::{
-            Frame,
-            coding::{Data, OpCode},
-        };
-        let len = payload.len();
-        self.write_message(
-            Message::Frame(Frame::message(payload, OpCode::Data(Data::Text), true)),
-            len,
-        )
-        .await
-    }
-
     /// The transport's cancel command for the response `id`: `response.interrupt` discarding
     /// partial items.
     pub(crate) async fn interrupt(&self, id: &str) {

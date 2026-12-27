@@ -151,47 +151,9 @@ pub fn write_login(
         }
         let text = encode_go_json(&Value::Object(record));
         // Keep the private atomic writer; the durable owner holds the stable lock.
-        publish(auth_dir, &path, text.as_bytes()).map_err(|_| "cannot publish codex credential".to_owned())
+        crate::login_store::write_private(&path, text.as_bytes())
+            .map_err(|_| "cannot publish codex credential".to_owned())
     })
     .map_err(|error| oauth_error(500, &error))?;
     Ok(path)
-}
-
-pub(crate) fn publish(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir)?;
-    let mut nonce = [0u8; 8];
-    getrandom::fill(&mut nonce).map_err(std::io::Error::other)?;
-    let temp = dir.join(format!(
-        ".codex-{}.tmp",
-        nonce.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ));
-    let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&temp, path)?;
-        // Go never syncs the folder, and Windows cannot open one as a file.
-        #[cfg(unix)]
-        std::fs::File::open(dir)?.sync_all()?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result
 }

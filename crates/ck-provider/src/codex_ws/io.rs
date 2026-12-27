@@ -75,10 +75,8 @@ pub(crate) async fn read_loop(
                 Message::Frame(_) => {}
             }
         };
-        // The live response and terminal IDs are recorded before delivery: the handler may
-        // still be forwarding the turn after its read channel was released, and a cancel
-        // must find a response the turn has not read yet.
-        let terminal = terminal_response_id(text.trim(), conn.target.accepts_done);
+        // A cancel must find a live response even before the turn reads its first frame.
+        let terminal = is_terminal_response(text.trim(), conn.target.accepts_done);
         let created = created_response_id(text.trim());
         let (active, interrupt) = {
             let mut link = conn.link.lock().expect("link");
@@ -87,9 +85,8 @@ pub(crate) async fn read_loop(
                 link.live = Some(id);
                 link.awaiting = false;
             }
-            if let Some(id) = terminal {
+            if terminal {
                 link.live = None;
-                link.terminal.insert(id);
             }
             (link.active.clone(), interrupt)
         };

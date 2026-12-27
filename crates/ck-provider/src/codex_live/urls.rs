@@ -1,6 +1,7 @@
 //! Call ids and the upstream URLs of a live call.
 
 use super::*;
+use crate::gostr::query_escape;
 
 /// `callIDPattern`: `^[A-Za-z0-9_-]{1,128}$`.
 pub fn valid_call_id(id: &str) -> bool {
@@ -107,19 +108,6 @@ fn query_first(query: &str, name: &str) -> Option<String> {
             let (k, v) = (unescape(k, true)?, unescape(v, true)?);
             (k == name.as_bytes()).then(|| String::from_utf8_lossy(&v).into_owned())
         })
-}
-
-/// `url.QueryEscape`.
-fn query_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
-            b' ' => out.push('+'),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 /// The three sideband URL shapes (`sidebandStyle`).

@@ -22,14 +22,13 @@ use crate::codec::gemini::request::{Egress, GeminiCapability};
 use crate::codec::gemini::response::{Imagen, Ingress as GeminiIngress};
 use crate::codec::{self, BodyMode, Capability, Operation, RequestEgress, RequestView, ResponseIngress};
 use crate::credential::Credential;
-use crate::exec::ExecError;
+use crate::exec::{ExecError, copy, encoding, streaming};
 use crate::format::Format;
 use crate::json as gj;
 use crate::thinking::parse_suffix;
 use bytes::Bytes;
 use ck_stream::Writer;
 
-use crate::exec::{copy, encoding, streaming};
 use crate::gemini::MAX_LINE;
 use crate::gemini_exec::{COUNT_WRAPPER, Call, refused};
 use crate::google_wire::{self as wire, Method};
