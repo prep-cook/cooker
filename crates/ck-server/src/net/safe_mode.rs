@@ -1,4 +1,4 @@
-//! Template-key startup guard (Go cmd/server/main.go and server_middleware.go).
+//! Template-key guard (Go cmd/server/main.go and server_middleware.go).
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
@@ -37,25 +37,18 @@ fn warning(keys: &[&str]) -> String {
     )
 }
 
-/// Whether a start with `config` installs the guard.
-pub(crate) fn guards(config: &ck_config::Config) -> bool {
-    !examples(config.client_keys.iter().map(|entry| entry.key.as_str())).is_empty()
-}
-
 /// Install before CORS, on the serving path only. Login/command, remote TUI,
 /// missing-cloud-config and Home modes never reach this binary serving path.
-/// Startup enabling is sticky; removing all examples on reload clears the guard,
-/// and putting them back reactivates it only if startup enabled it.
+/// The guard reads the keys of each request's configuration, so it follows every change of them.
 pub fn router(rt: &Arc<Runtime>, app: axum::Router) -> axum::Router {
     let config = rt.config();
     let keys = examples(config.client_keys.iter().map(|entry| entry.key.as_str()));
-    if keys.is_empty() {
-        return app;
+    if !keys.is_empty() {
+        tracing::error!(
+            api_keys = keys.join(","),
+            "unsafe example API key configured; proxy API endpoints disabled until api-keys is updated"
+        );
     }
-    tracing::error!(
-        api_keys = keys.join(","),
-        "unsafe example API key configured; proxy API endpoints disabled until api-keys is updated"
-    );
     app.layer(axum::middleware::from_fn_with_state(rt.clone(), guard))
 }
 
@@ -161,12 +154,11 @@ mod tests {
                         )
                         .await
                         .unwrap();
-                    let enabled = startup && active;
                     assert_eq!(
                         response.status().as_u16(),
                         if method == "OPTIONS" {
                             204
-                        } else if enabled && blocked {
+                        } else if active && blocked {
                             403
                         } else {
                             200
@@ -174,20 +166,20 @@ mod tests {
                         "{method} {path}"
                     );
                     assert_eq!(response.headers().get("access-control-allow-origin").unwrap(), "*");
-                    assert_eq!(response.headers().contains_key("x-ck-safe-mode"), enabled && blocked);
+                    assert_eq!(response.headers().contains_key("x-ck-safe-mode"), active && blocked);
                     assert_eq!(
                         response.headers().get("cache-control").map(|v| v.to_str().unwrap()),
-                        (enabled && html).then_some("no-store")
+                        (active && html).then_some("no-store")
                     );
-                    if enabled && html && method == "HEAD" {
+                    if active && html && method == "HEAD" {
                         // Axum strips a HEAD body after setting its Content-Length.
                         assert_eq!(response.headers().get(header::CONTENT_LENGTH).unwrap(), "0");
                     }
                     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-                    if enabled && html && method != "HEAD" {
+                    if active && html && method != "HEAD" {
                         assert_eq!(bytes, warning(&["your-api-key-2"]));
                     }
-                    if enabled && html && method == "HEAD" {
+                    if active && html && method == "HEAD" {
                         assert!(bytes.is_empty());
                     }
                 }

@@ -198,3 +198,46 @@ async fn a_ping_is_answered_while_the_writer_is_held() {
     executor.ws.close("keepalive");
     server.abort();
 }
+
+/// A credential removed while xAI still holds the handshake gets no socket.
+#[tokio::test]
+async fn a_credential_removed_during_the_handshake_gets_no_socket() {
+    use axum::extract::ws::WebSocketUpgrade;
+    use tokio::sync::Notify;
+    let [asked, release] = [(); 2].map(|()| Arc::new(Notify::new()));
+    let gates = (asked.clone(), release.clone());
+    let app = axum::Router::new().fallback(move |upgrade: WebSocketUpgrade| {
+        let (asked, release) = gates.clone();
+        async move {
+            asked.notify_one();
+            release.notified().await;
+            upgrade.on_upgrade(|mut ws| async move { while let Some(Ok(_)) = ws.recv().await {} })
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let credential = credential(serde_json::json!({"api_key": "xai-key"}));
+    let cfg = Config::default();
+    let target = Target::new(&credential, format!("ws://{addr}/v1/responses"), &cfg);
+    let executor = XaiExecutor::with_client(wreq::Client::new());
+    let session = executor.ws.pool.session("removed");
+    let headers = HeaderMap::new();
+    let capture = WsCapture::new(&UsageSink::default(), &credential, &target.url, &headers, b"");
+    let remove = async {
+        asked.notified().await;
+        executor.ws.close_credential(&credential.id);
+        release.notify_one();
+    };
+    let (dialed, ()) = tokio::join!(
+        executor.socket(&session, (&target, &headers), (&credential, &cfg), &capture),
+        remove
+    );
+    let error = dialed.err().expect("the socket is refused");
+    assert_eq!(
+        String::from_utf8_lossy(&error.body),
+        "xai websockets executor: credential removed during the handshake"
+    );
+    assert!(session.current().is_none());
+    server.abort();
+}

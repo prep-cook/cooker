@@ -160,13 +160,13 @@ async fn safe_mode_keeps_health_and_management_access_and_cors() {
 }
 
 #[tokio::test]
-async fn safe_mode_reload_only_reactivates_when_enabled_at_startup() {
+async fn safe_mode_follows_the_keys_of_a_running_server() {
     for startup in [TEMPLATE_KEY, "replacement-key"] {
         let server = Server::start(startup).await;
         for key in [TEMPLATE_KEY, "replacement-key", TEMPLATE_KEY] {
             server.reload(key);
             let response = server.request(Method::GET, "/v1/models", key, Body::empty()).await;
-            let guarded = startup == TEMPLATE_KEY && key == TEMPLATE_KEY;
+            let guarded = key == TEMPLATE_KEY;
             assert_eq!(response.headers().contains_key("x-ck-safe-mode"), guarded);
             let status = if guarded { StatusCode::FORBIDDEN } else { StatusCode::OK };
             assert_eq!(response.status(), status, "startup={startup}, reload={key}");

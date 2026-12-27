@@ -139,6 +139,9 @@ impl Runtime {
         // Failed attempts publish Go's error events on the RESP `errors` channel.
         let usage_queue = Arc::new(UsageQueue::default());
         let _ = store.error_events.set(usage_queue.clone());
+        let _ = store
+            .session_closer
+            .set(Box::new(executors.credential_session_closer()));
         let response_cut = tokio_util::sync::CancellationToken::new();
         Ok(Arc::new(Runtime {
             observation: Default::default(),

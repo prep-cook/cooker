@@ -97,13 +97,34 @@ impl Upstream {
     }
 }
 impl Session {
-    /// Makes `conn` the session's socket.
-    pub(crate) fn publish(&self, conn: Arc<Upstream>) {
+    /// Records the credential a socket is about to be dialed for, so that removing it during
+    /// the handshake ends the session.
+    pub(crate) fn dialing(&self, credential: &str) {
+        credential.clone_into(&mut self.credential.lock().expect("session credential"));
+    }
+
+    /// Makes `conn` the session's socket, unless the session ended since [`Self::dialing`].
+    pub(crate) fn publish(&self, conn: Arc<Upstream>) -> Result<(), ExecError> {
         let mut slot = self.conn.lock().expect("session conn");
-        conn.target
-            .credential
-            .clone_into(&mut self.credential.lock().expect("session credential"));
+        if *self.credential.lock().expect("session credential") != conn.target.credential {
+            return Err(transport(
+                "codex websockets executor: credential removed during the handshake",
+            ));
+        }
         *slot = Some(conn);
+        Ok(())
+    }
+
+    /// Closes the session's socket and refuses the one being dialed, if any.
+    fn end(&self) {
+        let conn = {
+            let mut slot = self.conn.lock().expect("session conn");
+            self.credential.lock().expect("session credential").clear();
+            slot.take()
+        };
+        if let Some(conn) = conn {
+            conn.shutdown();
+        }
     }
 
     pub(crate) fn current(&self) -> Option<Arc<Upstream>> {
@@ -152,14 +173,14 @@ impl Pool {
     /// `CloseExecutionSession`: the downstream connection ended.
     pub fn close(&self, id: &str) {
         let session = self.sessions.lock().expect("sessions").remove(id);
-        if let Some(conn) = session.and_then(|s| s.conn.lock().expect("session conn").take()) {
-            conn.shutdown();
+        if let Some(session) = session {
+            session.end();
         }
     }
 
-    /// `closeCodexWebsocketSessionsInStoreForAuthID`: ends the sessions whose last socket
-    /// was dialed for `credential` (a removed credential), like [`Self::close`] for each,
-    /// and leaves every other session open.
+    /// `closeCodexWebsocketSessionsInStoreForAuthID`: ends the sessions whose last dial
+    /// was for `credential` (a removed credential), finished or not, like [`Self::close`]
+    /// for each, and leaves every other session open.
     pub(crate) fn close_credential(&self, credential: &str) {
         self.close_credential_with(credential, |_| {});
     }
@@ -191,9 +212,7 @@ impl Pool {
             }
         }
         for session in closing {
-            if let Some(conn) = session.conn.lock().expect("session conn").take() {
-                conn.shutdown();
-            }
+            session.end();
         }
     }
 }

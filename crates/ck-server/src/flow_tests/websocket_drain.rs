@@ -68,6 +68,16 @@ fn socket_upstream(
     })
 }
 
+/// A client socket on the server at `addr`, opened with `demo-key`.
+async fn connect(addr: std::net::SocketAddr) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+    let mut request = format!("ws://{addr}/v1/responses").into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", "Bearer demo-key".parse().unwrap());
+    let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    tokio_tungstenite::client_async(request, stream).await.unwrap().0
+}
+
 /// A turn on `app` whose client left; [`begun`] says when.
 async fn departed(
     app: axum::Router,
@@ -99,12 +109,7 @@ async fn begun(
     let server = tokio::spawn(axum::serve(listener, crate::routes::router(rt.clone())).into_future());
     OWNER_RESULTS.with_borrow_mut(|probe| *probe = Some(Vec::new()));
 
-    let mut request = format!("ws://{addr}/v1/responses").into_client_request().unwrap();
-    request
-        .headers_mut()
-        .insert("authorization", "Bearer demo-key".parse().unwrap());
-    let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-    let (mut client, _) = tokio_tungstenite::client_async(request, stream).await.unwrap();
+    let mut client = connect(addr).await;
     client
         .send(tungstenite::Message::text(
             r#"{"type":"response.create","model":"fast","input":"hi","store":false}"#,
@@ -224,6 +229,38 @@ async fn a_later_turn_is_refused_once_the_key_is_off_expired_or_at_its_limit() {
     client.send(create()).await.unwrap();
     let sent = tokio::time::timeout(Duration::from_secs(5), turn.frames.recv()).await;
     assert_eq!(sent.unwrap().unwrap(), "response.create");
+}
+
+/// A socket opened from another computer with the last client key gets no turn once that key is
+/// removed.
+#[tokio::test]
+async fn a_remote_socket_gets_no_turn_once_no_client_key_is_left() {
+    let rt = crate::testing::runtime("access: {api-keys: [demo-key]}\n").await;
+    let remote = std::net::SocketAddr::from(([192, 0, 2, 7], 1));
+    let app = crate::routes::router(rt.clone()).layer(axum::Extension(axum::extract::ConnectInfo(remote)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    let mut client = connect(addr).await;
+    let mut config = (*rt.config()).clone();
+    config.client_keys.clear();
+    assert!(rt.publish_config(config));
+    let create = r#"{"type":"response.create","model":"fast","input":"hi","store":false}"#;
+    client.send(tungstenite::Message::text(create)).await.unwrap();
+    received(&mut client, "only this computer is accepted").await;
+    server.abort();
+}
+
+/// Removing a login closes the upstream socket it serves, also under a running turn.
+#[tokio::test]
+async fn a_removed_logins_upstream_socket_closes() {
+    let (seen, frames) = mpsc::unbounded_channel();
+    let (_client, mut turn) = begun(socket_upstream(&EVENTS, Arc::default(), seen), true, frames, true).await;
+    turn.rt.store().reconcile(Vec::new());
+    let closed = async { while turn.frames.recv().await.unwrap() != "closed" {} };
+    tokio::time::timeout(Duration::from_secs(5), closed)
+        .await
+        .expect("the socket closes");
 }
 
 /// Reads until a frame contains `text`.

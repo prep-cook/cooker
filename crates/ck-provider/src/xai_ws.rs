@@ -550,12 +550,13 @@ impl XaiExecutor {
             current.shutdown();
         }
         let client = self.clients.for_credential(credential, cfg);
+        session.dialing(&target.credential);
         let (socket, handshake) = dial(&client, target, headers, capture).await?;
         let (sink, stream) = socket.split();
         let conn = Upstream::new(target.clone(), sink, self.ws.pool.write);
         // Publish before the reader runs, as the Codex executor does.
         let mut reader = conn.reader.lock().expect("reader handle");
-        session.publish(conn.clone());
+        session.publish(conn.clone()).map_err(pool_error)?;
         let task = tokio::spawn(codex_ws::read_loop(
             stream,
             Arc::downgrade(session),

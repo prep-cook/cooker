@@ -30,6 +30,7 @@ pub(super) struct SocketTurn {
     pub(super) execution: Arc<websocket::ExecutionSession>,
     pub(super) cancel: CancellationToken,
     pub(super) path: &'static str,
+    pub(super) peer: Option<std::net::SocketAddr>,
 }
 
 pub(super) async fn handle_input(
@@ -51,10 +52,13 @@ pub(super) async fn handle_input(
     // Step 1: the client key `require_client_key` matched, in the old candidate order
     // (`crate::net::access`). Its value selects the record; with open access every caller is
     // `Open`. A socket's turn is checked like a new request.
-    let record = match snapshot.view.resolve(caller.principal.as_bytes()) {
+    let peer = match &input {
+        Input::Http { .. } => None,
+        Input::Socket { turn, .. } => turn.peer,
+    };
+    let record = match crate::net::access::record(&snapshot.view, peer, caller.principal.as_bytes()) {
         Ok(record) => record,
-        Err(denied) => {
-            let message = crate::net::access::refusal(denied);
+        Err(message) => {
             return match &input {
                 Input::Http { req, .. } => crate::http::errors::local(req, 401, message),
                 Input::Socket { .. } => respond::error_detail(401, message, "authentication_error"),

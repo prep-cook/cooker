@@ -127,6 +127,60 @@ fn a_frames_error_headers_stay_out_of_the_body() {
     }
 }
 
+fn target(url: String) -> Target {
+    Target {
+        credential: "fixture".into(),
+        url,
+        proxy: Proxy::parse(""),
+        setting: String::new(),
+        global: String::new(),
+        inherited: true,
+        accepts_done: false,
+    }
+}
+
+/// Removing a credential while the upstream still holds its handshake refuses and closes the
+/// socket; removing another one leaves it alone.
+#[tokio::test]
+async fn a_credential_removed_during_the_handshake_gets_no_socket() {
+    use axum::extract::ws::{WebSocket as Peer, WebSocketUpgrade};
+    use tokio::sync::Notify;
+    for (removed, opens) in [("fixture", false), ("other", true)] {
+        let [asked, release, closed] = [(); 3].map(|()| Arc::new(Notify::new()));
+        let gates = (asked.clone(), release.clone(), closed.clone());
+        let app = axum::Router::new().fallback(move |upgrade: WebSocketUpgrade| {
+            let (asked, release, closed) = gates.clone();
+            async move {
+                asked.notify_one();
+                release.notified().await;
+                upgrade.on_upgrade(move |mut ws: Peer| async move {
+                    while let Some(Ok(_)) = ws.recv().await {}
+                    closed.notify_one();
+                })
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = target(format!("ws://{}", listener.local_addr().unwrap()));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let executor = CodexExecutor::new().unwrap();
+        let session = executor.ws.session("s");
+        let headers = HeaderMap::new();
+        let remove = async {
+            asked.notified().await;
+            executor.ws.close_credential(removed);
+            release.notify_one();
+        };
+        let (dialed, ()) = tokio::join!(executor.ensure(&session, &target, &headers, "m", false, None), remove);
+        assert_eq!(dialed.is_ok(), opens, "{removed}");
+        assert_eq!(session.current().is_some(), opens, "{removed}");
+        if !opens {
+            tokio::time::timeout(Duration::from_secs(5), closed.notified())
+                .await
+                .expect("the refused socket closes");
+        }
+    }
+}
+
 /// The read deadline of the socket a turn uses, with 400 ms in place of 300 s.
 mod deadline {
     use super::*;
@@ -168,15 +222,7 @@ mod deadline {
         tokio::spawn(async move { axum::serve(listener, app).await });
         let mut executor = CodexExecutor::new().unwrap();
         Arc::get_mut(&mut executor.ws).unwrap().idle = IDLE;
-        let target = Target {
-            credential: "fixture".into(),
-            url,
-            proxy: Proxy::parse(""),
-            setting: String::new(),
-            global: String::new(),
-            inherited: true,
-            accepts_done: false,
-        };
+        let target = target(url);
         let session = executor.ws.session("s");
         let (conn, _) = executor
             .ensure(&session, &target, &HeaderMap::new(), "m", false, None)
