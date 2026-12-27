@@ -6,8 +6,8 @@ use super::*;
 pub(super) struct ReadInput {
     /// The model the client asked for, where its route reads the name as another one.
     pub(super) asked: Option<String>,
-    /// The fields a video response echoes.
-    pub(super) echo: Option<Vec<u8>>,
+    /// Media details the client fence needs.
+    pub(super) media: client::MediaInput,
 }
 
 /// Step 4: reads the body and completes `call` with what it says, or returns the client's
@@ -63,7 +63,7 @@ pub(super) async fn read_input(
         body,
         model: std::mem::take(&mut call.model),
         asked: None,
-        echo: None,
+        media: client::MediaInput::default(),
     };
     let mut entity = entity.for_route(form_type.as_deref(), registry)?;
     if matches!(entity.protocol, Protocol::Search { .. }) {
@@ -83,7 +83,7 @@ pub(super) async fn read_input(
     }
     Ok(ReadInput {
         asked: entity.asked,
-        echo: entity.echo,
+        media: entity.media,
     })
 }
 
@@ -135,13 +135,12 @@ struct Entity {
     model: String,
     /// [`ReadInput::asked`].
     asked: Option<String>,
-    echo: Option<Vec<u8>>,
+    media: client::MediaInput,
 }
 
 impl Entity {
     /// Normalizes the body formats that have a codec of their own document.
     fn for_route(self, form_type: Option<&str>, registry: &Registry) -> Result<Self, Box<Response>> {
-        use crate::inference::images;
         let invalid = |message: &str| Box::new(respond::error_detail(400, message, "invalid_request_error"));
         let body = &self.body;
         let asked = |default: &str| {
@@ -159,12 +158,18 @@ impl Entity {
                     body: Bytes::from(upload.body),
                     model: upload.model.to_owned(),
                     asked: asked(videos::XAI_MODEL),
-                    echo: Some(upload.echo),
+                    media: client::MediaInput {
+                        echo: Some(upload.echo),
+                        ..Default::default()
+                    },
                     ..self
                 }
             }
             Protocol::Video(VideoRoute::OpenAiPoll) => Self {
-                echo: Some(videos::poll_echo()),
+                media: client::MediaInput {
+                    echo: Some(videos::poll_echo()),
+                    ..Default::default()
+                },
                 ..self
             },
             Protocol::Video(VideoRoute::NativePoll | VideoRoute::Content) => self,
@@ -187,27 +192,46 @@ impl Entity {
                     ..self
                 }
             }
-            Protocol::Image { mode, .. } => {
-                let (normalized, asked, (model, stream, delivery)) = match form_type {
-                    Some(form_type) => {
-                        let (name, request) = images::form_request(form_type, body, registry)?;
-                        (None, Some(asked_or(&name, images::DEFAULT_TOOL_MODEL)), request)
-                    }
-                    None => {
-                        let (normalized, request) = images::json_request(mode, body, registry)?;
-                        let asked = asked(images::DEFAULT_TOOL_MODEL);
-                        (Some(Bytes::from(normalized)), asked, request)
-                    }
-                };
-                Self {
-                    protocol: Protocol::Image { mode, stream, delivery },
-                    body: normalized.unwrap_or(self.body),
-                    model,
-                    asked,
-                    echo: None,
-                }
-            }
+            Protocol::Image { mode, .. } => return self.image(mode, form_type, registry),
             _ => self,
+        })
+    }
+    fn image(
+        self,
+        mode: ck_translate::images::Mode,
+        form_type: Option<&str>,
+        registry: &Registry,
+    ) -> Result<Self, Box<Response>> {
+        use crate::inference::images;
+        let body = &self.body;
+        let (normalized, asked, (model, stream, delivery), parts) = match form_type {
+            Some(form_type) => {
+                let (name, request, parts) = images::form_request(form_type, body, registry)?;
+                (
+                    None,
+                    Some(asked_or(&name, images::DEFAULT_TOOL_MODEL)),
+                    request,
+                    Some(parts),
+                )
+            }
+            None => {
+                let (normalized, request) = images::json_request(mode, body, registry)?;
+                let asked = Some(asked_or(
+                    &ck_provider::json::get(body, "model").str(),
+                    images::DEFAULT_TOOL_MODEL,
+                ));
+                (Some(Bytes::from(normalized)), asked, request, None)
+            }
+        };
+        Ok(Self {
+            protocol: Protocol::Image { mode, stream, delivery },
+            body: normalized.unwrap_or(self.body),
+            model,
+            asked,
+            media: client::MediaInput {
+                parts,
+                ..Default::default()
+            },
         })
     }
 }

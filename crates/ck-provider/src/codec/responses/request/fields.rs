@@ -133,7 +133,7 @@ fn carrier(doc: &Document, tool: usize) -> Result<Option<&'static str>> {
     Ok(None)
 }
 /// The `text` options other than `format` that ingress kept as Responses provider parameters.
-fn provider_text(doc: &Document) -> Result<Option<usize>> {
+pub fn provider_text(doc: &Document) -> Result<Option<usize>> {
     let Some(x) = doc.member(doc.root(), "x_ck")? else {
         return Ok(None);
     };

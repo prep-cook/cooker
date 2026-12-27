@@ -5,8 +5,21 @@ use ck_provider::codec::{
     encode::Encoder,
 };
 
+/// The SDKs require both counts even if the upstream supplied no accounting record.
+pub(super) fn write_message_usage(doc: Option<&Document>, start: bool, e: &mut Encoder<'_, '_>) -> Result<()> {
+    e.bytes(b",\"usage\":")?;
+    match doc {
+        Some(doc) => write_usage(doc, start, e),
+        None => e.bytes(b"{\"input_tokens\":0,\"output_tokens\":0}"),
+    }
+}
+
 /// Writes `message_delta.usage` without the `Message.usage`-only members a snapshot merged in.
-pub(super) fn write_delta_usage(doc: &Document, e: &mut Encoder<'_, '_>) -> Result<()> {
+pub(super) fn write_delta_usage(doc: Option<&Document>, e: &mut Encoder<'_, '_>) -> Result<()> {
+    e.bytes(b",\"usage\":")?;
+    let Some(doc) = doc else {
+        return e.bytes(b"{\"output_tokens\":0}");
+    };
     const MESSAGE_ONLY: [&str; 5] = ["cache_creation", "service_tier", "inference_geo", "speed", "x_ck"];
     if let Some(native) = doc.member(doc.root(), "native")?
         && is(doc, native, "protocol", "anthropic")?
@@ -15,8 +28,8 @@ pub(super) fn write_delta_usage(doc: &Document, e: &mut Encoder<'_, '_>) -> Resu
     }
     write_usage(doc, false, e)
 }
-/// Writes `usage` in Anthropic names; `complete` writes an unknown input or output count as 0.
-pub(super) fn write_usage(doc: &Document, complete: bool, e: &mut Encoder<'_, '_>) -> Result<()> {
+/// Messages require an output count even when the upstream reported only input.
+fn write_usage(doc: &Document, start: bool, e: &mut Encoder<'_, '_>) -> Result<()> {
     let root = doc.root();
     if let Some(native) = doc.member(root, "native")?
         && is(doc, native, "protocol", "anthropic")?
@@ -32,7 +45,7 @@ pub(super) fn write_usage(doc: &Document, complete: bool, e: &mut Encoder<'_, '_
     let mut first = true;
     if doc.member(root, "input_uncached_tokens")?.is_none() {
         let uncached = derived_uncached(doc, root)?;
-        if uncached.is_some() || complete {
+        if uncached.is_some() || start {
             e.bytes(b"\"input_tokens\":")?;
             e.unsigned(uncached.unwrap_or(0))?;
             first = false;
@@ -42,7 +55,6 @@ pub(super) fn write_usage(doc: &Document, complete: bool, e: &mut Encoder<'_, '_
         ("input_uncached_tokens", "input_tokens"),
         ("cache_read_tokens", "cache_read_input_tokens"),
         ("cache_write_tokens", "cache_creation_input_tokens"),
-        ("output_tokens", "output_tokens"),
     ] {
         if let Some(value) = doc.member(root, from)? {
             if !first {
@@ -54,9 +66,13 @@ pub(super) fn write_usage(doc: &Document, complete: bool, e: &mut Encoder<'_, '_
             doc.write(value, e)?;
         }
     }
-    // A complete usage always wrote input_tokens first.
-    if complete && doc.member(root, "output_tokens")?.is_none() {
-        e.bytes(b",\"output_tokens\":0")?;
+    if !first {
+        e.bytes(b",")?;
+    }
+    e.bytes(b"\"output_tokens\":")?;
+    match doc.member(root, "output_tokens")? {
+        Some(value) => doc.write(value, e)?,
+        None => e.bytes(b"0")?,
     }
     e.bytes(b"}")
 }

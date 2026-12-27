@@ -13,7 +13,7 @@ use ck_provider::codec::{
     pieces::Pieces,
 };
 use ck_stream::{Lease, ScratchLease, Writer};
-use usage::{write_delta_usage, write_usage};
+use usage::{write_delta_usage, write_message_usage};
 
 pub struct Diagnostic {
     pub identity: Identity,
@@ -143,10 +143,7 @@ impl Egress {
         output(native_event(owner, "message_delta", origin.as_ref(), |e| {
             e.bytes(b",\"delta\":")?;
             finish.write(finish.root(), e)?;
-            if let Some(usage) = &self.usage {
-                e.bytes(b",\"usage\":")?;
-                write_delta_usage(usage, e)?;
-            }
+            write_delta_usage(self.usage.as_ref(), e)?;
             if let Some(doc) = &origin {
                 original_members(doc, doc.required(doc.root(), "x_ck")?, e)?;
             }
@@ -168,12 +165,7 @@ impl Egress {
                 original_members_at(doc, doc.required(doc.root(), "x_ck")?, "/message", e)?;
             }
             e.bytes(b",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null")?;
-            // The SDKs require both counts here; message_delta carries the real ones.
-            e.bytes(b",\"usage\":")?;
-            match &self.usage {
-                Some(usage) => write_usage(usage, true, e)?,
-                None => e.bytes(b"{\"input_tokens\":0,\"output_tokens\":0}")?,
-            }
+            write_message_usage(self.usage.as_ref(), true, e)?;
             e.bytes(b"}")?;
             if let Some(doc) = &origin {
                 original_members(doc, doc.required(doc.root(), "x_ck")?, e)?;
@@ -333,19 +325,7 @@ impl codec::ResponseEgress for Egress {
         }
     }
 }
-fn local(doc: &Document, node: usize) -> Result<LocalId> {
-    let mut bytes = [0u8; 64];
-    let mut len = 0;
-    let mut chars = doc.chars(node)?;
-    while let Some(c) = chars.next_scalar()? {
-        if !c.is_ascii() || len == bytes.len() {
-            return Err(Error::Schema);
-        }
-        bytes[len] = c as u8;
-        len += 1;
-    }
-    LocalId::new(std::str::from_utf8(&bytes[..len]).map_err(|_| Error::Schema)?)
-}
+use ck_provider::codec::identity::local;
 fn copy_value(doc: &mut Document, parent: usize, key: &'static str, from: usize) -> Result<()> {
     let target = doc.set(parent, key, Value::Null)?;
     doc.transplant(target, from)

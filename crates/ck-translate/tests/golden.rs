@@ -1,4 +1,4 @@
-//! Replays Go-generated goldens (tests/reference) for every pair in tests/fixtures/pairs.
+//! Checks translation fixtures for every pair in tests/fixtures/pairs.
 #[path = "golden/dynamic.rs"]
 mod dynamic;
 #[path = "golden/translation_cases.rs"]
@@ -30,92 +30,6 @@ fn field(v: &Value, bytes: bool) -> Vec<u8> {
 /// refusal as the fixture's `request_error`.
 fn request_output(result: Result<Vec<u8>, ck_provider::xlate::Error>) -> Vec<u8> {
     result.unwrap_or_else(|e| format!("REFUSED:{}", e.0).into_bytes())
-}
-
-/// Fixtures regenerated at v8.0.35 whose port is still open: pair, fixture name (unique
-/// within a pair; see `pending` for numbered repeats) and the work that closes them. Every fixture an entry matches must still fail, so the list
-/// shrinks as ports land and a listed fixture cannot hide a passing neighbour's regression.
-const PENDING: &[(&str, &str, &str)] = &[
-    (
-        "claude->codex",
-        "TestConvertClaudeRequestToCodex_AssistantMetaSignatureToReasoningItem:731",
-        "signature replay: Meta Muse envelopes (7a0b7563, cc5682c5, 674dbe8f, a68c7d8e)",
-    ),
-    (
-        "claude->codex",
-        "TestConvertClaudeRequestToCodex_AssistantRoutedMetaSignatureToReasoningItem:764",
-        "signature replay: Meta Muse envelopes (7a0b7563, cc5682c5, 674dbe8f, a68c7d8e)",
-    ),
-    (
-        "claude->codex",
-        "TestConvertClaudeRequestToCodex_AssistantRoutedMetaSignatureToReasoningItem:781",
-        "signature replay: Meta Muse envelopes (7a0b7563, cc5682c5, 674dbe8f, a68c7d8e)",
-    ),
-    (
-        "claude->codex",
-        "TestConvertClaudeRequestToCodex_AssistantRoutedMetaSignatureToReasoningItem:788",
-        "signature replay: Meta Muse envelopes (7a0b7563, cc5682c5, 674dbe8f, a68c7d8e)",
-    ),
-    (
-        "openai-response->openai",
-        "TestLocalShellDeclarationSurvivesChatTranslation:16",
-        "Responses local_shell tool (91c934f6)",
-    ),
-    (
-        "openai-response->openai",
-        "TestLocalShellHistoryWithoutDeclaration:171#*",
-        "Responses local_shell tool (91c934f6)",
-    ),
-    (
-        "openai-response->openai",
-        "TestLocalShellInvalidActions:37#*",
-        "Responses local_shell tool (91c934f6)",
-    ),
-    (
-        "openai-response->openai",
-        "TestLocalShellInvalidActions:44:stream#*",
-        "Responses local_shell tool (91c934f6)",
-    ),
-    (
-        "openai-response->openai",
-        "TestLocalShellOnlyExplicitLocalEnvironment:157#*",
-        "Responses local_shell tool (91c934f6)",
-    ),
-    (
-        "openai-response->openai",
-        "TestLocalShellRoundTrip:37",
-        "Responses local_shell tool (91c934f6)",
-    ),
-    (
-        "openai-response->openai",
-        "TestLocalShellRoundTrip:44:stream",
-        "Responses local_shell tool (91c934f6)",
-    ),
-    (
-        "openai-response->openai",
-        "TestLocalShellRoundTrip:69",
-        "Responses local_shell tool (91c934f6)",
-    ),
-    (
-        "openai-response->openai",
-        "TestLocalShellRoundTrip:103",
-        "Responses local_shell tool (91c934f6)",
-    ),
-];
-
-/// A key names one fixture; a key ending in `#*` names that fixture and its numbered repeats
-/// (`name#2`, `name#3`, ...).
-fn pending(pair: &str, fixture: &Value) -> Option<usize> {
-    let name = fixture["name"].as_str().unwrap_or_default();
-    PENDING.iter().position(|(p, key, _)| {
-        *p == pair
-            && match key.strip_suffix("#*") {
-                Some(base) => name
-                    .strip_prefix(base)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('#')),
-                None => name == *key,
-            }
-    })
 }
 
 fn run(client: Format, upstream: Format, f: &Value, bytes: bool, tool_search: bool) -> Vec<Vec<u8>> {
@@ -348,85 +262,6 @@ fn invents_max_tokens(client: Format, upstream: Format, f: &Value, bytes: bool) 
     }
 }
 
-/// Pair fixtures (recorded at 6fecc6e) whose behaviour a later Go commit changed, each
-/// replayed at v8.0.35 by the named golden instead.
-const SUPERSEDED: &[(&str, &str)] = &[(
-    "claude->antigravity tools/schema/11",
-    "the v8.0.35 schema cleaner (a0fd8448, c558d320): ck-wire gemini_schema.json.gz; \
-         the same fixture recorded at v8.0.35 matches",
-)];
-
-/// Fixtures whose Go output an owner ruling replaced, with the ruling. Every listed fixture
-/// must still fail, so an entry cannot outlive the difference it records.
-const RULED: &[(&str, &[&str], &str)] = &[
-    (
-        "claude->antigravity",
-        &[
-            "claude-antigravity/seed-cache",
-            "claude-antigravity/sig/cache-hit@claude-sonnet-4-6",
-            "claude-antigravity/sig/cache-hit@claude-opus-4-6-thinking",
-            "claude-antigravity/sig/empty-text@claude-sonnet-4-6",
-            "claude-antigravity/sig/empty-text@claude-opus-4-6-thinking",
-            "claude-antigravity/sig/native@claude-sonnet-4-6",
-            "claude-antigravity/sig/native@claude-opus-4-6-thinking",
-            "claude-antigravity/sig/gpt@claude-sonnet-4-6",
-            "claude-antigravity/sig/gpt@claude-opus-4-6-thinking",
-            "antigravity-claude/thinking@claude-sonnet-4-6",
-            "antigravity-claude/non-stream/0@claude-sonnet-4-6",
-            "TestConvertClaudeRequestToAntigravity_ThinkingBlocks:973",
-            "TestConvertClaudeRequestToAntigravity_BypassModeNormalizesESignature:1349",
-            "TestConvertClaudeRequestToAntigravity_BypassModePreservesShortValidSignature:1385",
-            "TestConvertClaudeRequestToAntigravity_CacheModeAcceptsNativeSignature:1470",
-            "TestConvertClaudeRequestToAntigravity_ToolUse_DoesNotReuseThinkingSignature:2068",
-            "TestConvertClaudeRequestToAntigravity_ReorderThinking:2106",
-            "TestConvertClaudeRequestToAntigravity_ReorderThinkingAndTextBeforeFunctionCall:2313",
-            "TestConvertClaudeRequestToAntigravity_ClaudeThinkingPreservesToolResultAdjacency:2499",
-            "TestConvertClaudeRequestToAntigravity_TrailingSignedThinking_Kept:2843",
-            "TestConvertClaudeRequestToAntigravity_BypassMode_KeepsNonEmptyThinking:3644",
-            "TestConvertAntigravityResponseToClaude_PreservesClaudeThoughtAndToolSignatures:893",
-            "TestConvertAntigravityResponseToClaude_PreservesClaudeThoughtAndToolSignatures:907",
-            "TestConvertAntigravityResponseToClaude_EmitsNativeSignaturesWithoutProviderPrefixes:1403",
-            "TestConvertAntigravityResponseToClaude_EmitsNativeSignaturesWithoutProviderPrefixes:1438",
-            "TestConvertAntigravityResponseToClaude_TextAndSignatureInSameChunk:648:stream",
-            "TestConvertAntigravityResponseToClaude_SignatureOnlyChunk:706:stream",
-            "TestConvertAntigravityResponseToClaude_SignatureOnlyChunkWithoutThoughtFlag:757:stream",
-            "TestConvertAntigravityResponseToClaude_PreservesClaudeThoughtAndToolSignatures:914:stream",
-            "TestConvertAntigravityResponseToClaude_EmitsNativeSignaturesWithoutProviderPrefixes:1425:stream",
-        ],
-        "a Claude model's thinking and tool-call signatures pass between client \
-     and upstream unchanged, and no cached signature fills an unsigned block; \
-     ck-exec tests/exec_antigravity.rs pins the ruled behaviour",
-    ),
-    (
-        "gemini->antigravity",
-        &[
-            "gemini-antigravity/claude/claude#/claude-sonnet-4-6",
-            "gemini-antigravity/claude/claude#/Claude-Opus-4-6-Thinking",
-            "gemini-antigravity/claude/parts/claude-sonnet-4-6",
-            "gemini-antigravity/claude/parts/Claude-Opus-4-6-Thinking",
-            "TestConvertGeminiRequestToAntigravity_ClaudeModelNormalizesStrictClaudeThoughtSignature:127",
-        ],
-        "a Claude model's thought signature goes upstream as the \
-         client holds it, without the double-layer rewrite",
-    ),
-    (
-        "openai-response->antigravity",
-        &[
-            "responses-antigravity/claude/mixed@claude-sonnet-4-6",
-            "responses-antigravity/claude/mixed@Claude-Opus-4-6-Thinking",
-            "responses-antigravity/envelope/claude/mixed@claude-sonnet-4-6",
-            "responses-antigravity/envelope/claude/mixed@Claude-Opus-4-6-Thinking",
-            "responses-antigravity/claude/role-items@claude-sonnet-4-6",
-            "responses-antigravity/claude/role-items@Claude-Opus-4-6-Thinking",
-            "TestConvertOpenAIResponsesRequestToAntigravity_ClaudeReasoningKeepsClaudeSignature:59",
-            "TestConvertOpenAIResponsesRequestToAntigravity_EmptyClaudeReasoningDoesNotShiftLaterSignature:202",
-            "TestConvertOpenAIResponsesRequestToAntigravity_EmptyClaudeReasoningBeforeFunctionDoesNotShiftLaterSignature:239",
-        ],
-        "a reasoning item's Claude signature goes upstream as the \
-         client holds it, without the double-layer rewrite; ck-exec tests/exec_antigravity.rs pins it",
-    ),
-];
-
 #[test]
 fn reference_goldens() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pairs");
@@ -435,10 +270,6 @@ fn reference_goldens() {
     assert!(!files.is_empty());
     let mut failures = vec![];
     let mut total = 0;
-    let mut ruled = 0;
-    // Per pending entry: fixtures matched, and how many of them failed.
-    let mut pending_matched = vec![0; PENDING.len()];
-    let mut pending_failed = vec![0; PENDING.len()];
     for file in files {
         let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         let client = Format::parse(doc["client"].as_str().unwrap()).unwrap();
@@ -458,7 +289,6 @@ fn reference_goldens() {
             "fixture generation lost cases for {}",
             file.display()
         );
-        // PENDING keys are exact names, so names must be unique within a pair.
         let mut names = std::collections::HashSet::new();
         for f in fixtures {
             total += 1;
@@ -472,45 +302,10 @@ fn reference_goldens() {
                 upstream.as_str(),
                 f["name"].as_str().unwrap()
             );
-            if SUPERSEDED.iter().any(|(n, _)| *n == name) {
-                continue;
-            }
             let errors = check(client, upstream, f, bytes, false);
-            let pair_name = format!("{}->{}", client.as_str(), upstream.as_str());
-            if RULED
-                .iter()
-                .any(|(p, names, _)| *p == pair_name && names.contains(&f["name"].as_str().unwrap()))
-            {
-                ruled += 1;
-                if errors.is_empty() {
-                    failures.push(format!("{name}: matches Go again; remove it from RULED"));
-                }
-                continue;
-            }
-            let pending = pending(&format!("{}->{}", client.as_str(), upstream.as_str()), f);
-            if let Some(i) = pending {
-                pending_matched[i] += 1;
-            }
             if !errors.is_empty() {
-                match pending {
-                    Some(i) => pending_failed[i] += 1,
-                    None => failures.push(format!("{name}: {}", errors.join("; "))),
-                }
+                failures.push(format!("{name}: {}", errors.join("; ")));
             }
-        }
-    }
-    let listed: usize = RULED.iter().map(|(_, names, _)| names.len()).sum();
-    if ruled != listed {
-        failures.push(format!("RULED lists {listed} fixtures but {ruled} exist"));
-    }
-    let keys = PENDING.iter().map(|(pair, key, _)| format!("{pair} {key}"));
-    for ((key, matched), failed) in keys.zip(&pending_matched).zip(&pending_failed) {
-        if *matched == 0 {
-            failures.push(format!("{key}: pending entry matches no fixture"));
-        } else if failed != matched {
-            failures.push(format!(
-                "{key}: pending entry matches {matched} fixtures but only {failed} fail; narrow or remove it"
-            ));
         }
     }
     assert!(

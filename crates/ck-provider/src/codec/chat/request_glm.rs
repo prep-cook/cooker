@@ -30,7 +30,7 @@ impl Capability for GlmCapability {
         }
         if let Some(format) = doc.member(root, "response_format")? {
             if json_schema::from_gemini(doc)? {
-                if gemini::json_mode(doc, format)?.is_some() {
+                if !gemini::plain_text(doc, format)? && gemini::json_mode(doc, format)?.is_some() {
                     return Err(Error::Unsupported);
                 }
             } else {

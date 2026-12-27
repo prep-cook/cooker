@@ -48,6 +48,11 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         self.shown.model = Some(model.to_owned());
     }
 
+    /// The client follows local turns, never a provider's private chain.
+    pub fn show_previous(&mut self, id: LocalId) {
+        self.shown.previous = Some(id);
+    }
+
     /// Shows `store: true` whatever the source reports: cooker stores the turn for continuation.
     pub fn show_stored(&mut self) {
         self.shown.stored = true;

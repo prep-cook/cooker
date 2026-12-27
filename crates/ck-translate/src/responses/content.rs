@@ -1,7 +1,6 @@
 use ck_provider::codec::{
     Error, Result,
     document::{Document, Value},
-    encode,
     media::{self, Encoding, Registry},
 };
 use ck_stream::Writer;
@@ -80,53 +79,13 @@ fn data_uri(
     (part, source): (usize, usize),
     uri: usize,
 ) -> Result<Option<(Encoding, Option<usize>)>> {
-    let mut chars = doc.chars(uri)?;
-    let mut prefix = true;
-    for expected in "data:".chars() {
-        prefix &= chars.next_scalar()? == Some(expected);
-    }
-    if !prefix {
+    let Some((encoding, lease)) = media::data_uri_metadata(doc, owner, uri)? else {
         return Ok(None);
-    }
-    let mut skip = 5u64;
-    let mut mime_end = 0u64;
-    let mut semicolon = false;
-    while let Some(c) = chars.next_scalar()? {
-        skip += 1;
-        if c == ';' {
-            semicolon = true;
-            mime_end = skip - 1;
-            break;
-        }
-        if c == ',' {
-            return Err(Error::Schema);
-        }
-    }
-    if !semicolon {
-        return Err(Error::Schema);
-    }
-    for expected in "base64,".chars() {
-        if chars.next_scalar()? != Some(expected) {
-            return Err(Error::Schema);
-        }
-        skip += 1;
-    }
-    let lease = encode::scratch(owner, |e| {
-        e.bytes(b"\"")?;
-        let mut chars = doc.chars(uri)?;
-        for _ in 0..5 {
-            chars.next_scalar()?;
-        }
-        for _ in 5..mime_end {
-            let c = chars.next_scalar()?.ok_or(Error::Schema)?;
-            e.escaped(c.encode_utf8(&mut [0; 4]))?;
-        }
-        e.bytes(b"\"")
-    })?;
+    };
     let mime = doc.import_json(owner, lease)?;
     doc.rename(mime, "mime")?;
     doc.append(part, mime)?;
     doc.rename(uri, "ref")?;
     doc.set(source, "kind", Value::Text("data"))?;
-    Ok(Some((Encoding::DataUri { skip }, Some(mime))))
+    Ok(Some((encoding, Some(mime))))
 }

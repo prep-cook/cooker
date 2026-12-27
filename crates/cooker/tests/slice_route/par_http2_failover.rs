@@ -202,7 +202,16 @@ async fn next_turn(service: &Service, up: &Upstream, id: &str, model: &str, stre
     );
     let got = post(service, "/v1/responses", &body).await;
     assert_eq!(got.status, 200, "{}", got.text);
-    assert!(!got.text.contains(id), "the new turn has its own id: {}", got.text);
+    assert!(
+        !got.text.contains(&format!(r#""id":"{id}""#)),
+        "the new turn has its own id: {}",
+        got.text
+    );
+    assert!(
+        got.text.contains(&format!(r#""previous_response_id":"{id}""#)),
+        "{}",
+        got.text
+    );
     assert!(got.text.contains(&format!(r#""model":"{model}""#)), "{}", got.text);
     assert!(got.text.contains("hi"), "{}", got.text);
     let last = up.sent().pop().unwrap();

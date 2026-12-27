@@ -1,7 +1,7 @@
 use super::super::{is, string};
 use super::write::results::outcome;
 use super::{foreign, reasoning};
-use crate::codec::chat::request::gemini::json_mode;
+use crate::codec::chat::request::gemini::{json_mode, plain_text};
 use crate::codec::chat::request::json_schema;
 use crate::codec::chat::request_schema::only;
 use crate::codec::{
@@ -134,7 +134,7 @@ fn answer_controls(doc: &Document, root: usize) -> Result<()> {
 fn gemini_controls(doc: &Document) -> Result<()> {
     let root = doc.root();
     if let Some(format) = doc.member(root, "response_format")?
-        && !foreign::plain_text(doc, format)?
+        && !plain_text(doc, format)?
     {
         json_mode(doc, format)?;
     }

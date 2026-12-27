@@ -64,6 +64,9 @@ fn native_unknown_payload_names_never_become_semantic_text_or_signatures() {
         Operation::Generate,
         raw.len(),
     );
+    let mut body = body;
+    body["usage"] = json!({"input_tokens":0,"output_tokens":0});
+    assert!(canonical.iter().all(|row| row.get("usage").is_none()));
     assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), body);
     assert!(
         canonical

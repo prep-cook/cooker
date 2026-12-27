@@ -60,11 +60,7 @@ type ClientEgress = responses::egress::Egress<fn(&'static str, u64)>;
 /// The Responses client egress of the test exchange, whose response id is `resp_test`.
 fn client_egress(owner: &mut ck_stream::Writer, operation: Operation, mode: BodyMode) -> codec::Result<ClientEgress> {
     let id = LocalId::new("resp_test").unwrap();
-    let producer = codec::identity::Producer {
-        provider: LocalId::new("test").unwrap(),
-        credential: [0; 32],
-    };
-    responses::egress::Egress::new(owner, id, producer, operation, mode, |_, _| {})
+    responses::egress::Egress::new(owner, id, operation, mode, |_, _| {})
 }
 fn bytes(lease: &ck_stream::ScratchLease) -> Vec<u8> {
     let mut result = Vec::new();

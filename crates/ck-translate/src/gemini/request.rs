@@ -2,7 +2,7 @@
 pub(crate) use ck_provider::codec::gemini::request::*;
 use ck_provider::codec::{
     self, Capability, Error, Operation, RequestFence, RequestView, Result, ValidatedRequest,
-    document::{Document, Name, Value, pending::Pending},
+    document::{Document, Value, pending::Pending},
     encode::{self},
     event::{Emitter, Identity, Scope},
     json,
@@ -95,11 +95,11 @@ impl Ingress {
             media::bytes(&doc, media, |_| Ok(()))?;
         }
         let root = doc.root();
-        fields(
+        crate::request_records::publish_fields(
             &mut doc,
-            &self.media,
             root,
-            (&mut [None; 128], 0),
+            &mut [None; 128],
+            (0, &self.media),
             &mut self.emitter,
             owner,
             &mut self.reader,
@@ -128,7 +128,7 @@ impl codec::RequestIngress for Ingress {
                 self.input.as_mut().ok_or(Error::Closed)?.advance(owner, chunk)?;
                 self.consume(owner)?;
             }
-            Ok(())
+            self.input.as_mut().ok_or(Error::Closed)?.release_prefix()
         })();
         self.closed = result.is_err();
         ck_provider::boundary::reported(result, &mut self.emitter, owner, true)
@@ -390,89 +390,7 @@ pub(super) fn preserve(
     field: usize,
     carrier: Option<&'static str>,
 ) -> Result<()> {
-    let name = doc.node(field)?.name.ok_or(Error::Schema)?;
-    let pointer = encode::scratch(owner, |e| {
-        e.bytes(b"\"/")?;
-        let mut chars = doc.name_chars(name)?;
-        while let Some(c) = chars.next_scalar()? {
-            match c {
-                '~' => e.bytes(b"~0")?,
-                '/' => e.bytes(b"~1")?,
-                c => e.escaped(c.encode_utf8(&mut [0; 4]))?,
-            }
-        }
-        e.bytes(b"\"")
-    })?;
-    let pointer = doc.import_json(owner, pointer)?;
-    doc.rename(pointer, "pointer")?;
     let x = doc.required(doc.root(), "x_ck")?;
     let original = doc.required(x, "original")?;
-    let entry = doc.add(None, Value::Object)?;
-    doc.append(original, entry)?;
-    doc.set(entry, "protocol", Value::Text("gemini"))?;
-    doc.append(entry, pointer)?;
-    doc.rename(field, "value")?;
-    doc.append(entry, field)?;
-    doc.bind_origin(entry, parent, carrier)
-}
-
-#[derive(Clone, Copy)]
-enum Component {
-    Name(Name),
-    Index(u64),
-}
-
-fn fields(
-    doc: &mut Document,
-    registry: &Registry,
-    node: usize,
-    (path, depth): (&mut [Option<Component>; 128], usize),
-    emitter: &mut Emitter,
-    owner: &mut Writer,
-    reader: &mut ck_stream::Reader,
-) -> Result<()> {
-    if depth == path.len() {
-        return Err(Error::Limit);
-    }
-    let registered = registry.get(doc, node)?;
-    if doc.published(node)? {
-        if registered.is_some() {
-            return Ok(());
-        }
-    } else {
-        let (record, spans) = emitter.emit_field(
-            owner,
-            |e| {
-                e.bytes(b"\"")?;
-                for component in path[..depth].iter().flatten() {
-                    e.bytes(b"/")?;
-                    match component {
-                        Component::Index(index) => e.unsigned(*index)?,
-                        Component::Name(name) => codec::provenance::write_pointer_segment(doc, *name, e)?,
-                    }
-                }
-                e.bytes(b"\"")
-            },
-            |e| codec::event::write_field_value(doc, node, registered, e),
-        )?;
-        let lease = codec::internal::committed(reader, record)?;
-        doc.bind_field(owner, node, lease, spans)?;
-        doc.mark_published(node);
-    }
-    if registered.is_some() {
-        return Ok(());
-    }
-    let mut child = doc.node(node)?.first;
-    let mut index = 0;
-    while let Some(n) = child {
-        child = doc.node(n)?.next;
-        path[depth] = Some(if matches!(doc.node(node)?.value, Value::Array) {
-            Component::Index(index)
-        } else {
-            Component::Name(doc.node(n)?.name.ok_or(Error::Schema)?)
-        });
-        fields(doc, registry, n, (path, depth + 1), emitter, owner, reader)?;
-        index += 1;
-    }
-    Ok(())
+    crate::request_records::preserve(owner, doc, "gemini", original, parent, field, carrier)
 }

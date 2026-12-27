@@ -1,7 +1,6 @@
 // The client side; the upstream side and the grammar both sides share are in `ck_provider::codec::images`.
 pub use ck_provider::codec::images::Mode;
 pub(crate) use ck_provider::codec::images::*;
-pub use request_form::from_form;
 pub use response_egress::{Delivery, Dropped, Egress, Format};
 
 use ck_provider::codec::{self, Media, Operation, OwnedRequest, event::Identity, media::Registry};
@@ -34,37 +33,16 @@ pub fn retrieve(owner: &mut Writer, identity: Identity, job: &str) -> codec::Res
     Ok(request)
 }
 
-/// Decode the transport form in a scratch stream. Publish only the normalized image
-/// document, so retries never read transport records from the canonical request stream.
+/// Publish the normalized edit, never the transport headers or file parts themselves.
 pub fn multipart_edit(
     owner: &mut Writer,
-    store: &ck_stream::Store,
     identity: Identity,
-    content_type: &str,
-    body: &[u8],
+    parts: &[ck_provider::multipart::Part],
 ) -> codec::Result<OwnedRequest> {
-    use crate::multipart::{Boundary, Ingress, Limits};
-    use codec::{ClientCapability, RequestIngress};
-
-    let operation = Operation::Media(Media::ImageEdit);
-    let mut scratch = store.create()?;
-    let document = (|| {
-        let boundary = Boundary::new(&mut scratch, content_type)?;
-        let limits = Limits {
-            body_bytes: body.len() as u64,
-            part_bytes: body.len() as u64,
-            parts: 64,
-        };
-        let mut ingress = Ingress::new(&mut scratch, store, identity, operation, &boundary, limits)?;
-        ingress.advance(&mut scratch, body)?;
-        let form = ingress.finish(&mut scratch, &ClientCapability)?;
-        request_form::map_form(owner, form.view())
-    })();
-    scratch.finish(ck_stream::Terminal::Gone);
     let request = OwnedRequest {
-        document: document?,
+        document: request_form::map_form(owner, parts)?,
         media: Registry::new(owner)?,
-        operation,
+        operation: Operation::Media(Media::ImageEdit),
     };
     crate::request_records::publish(owner, identity, request.view())?;
     Ok(request)

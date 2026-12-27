@@ -207,7 +207,7 @@ impl Egress {
             Kind::CountTokens => self.count(owner, &event)?,
             Kind::Opaque => self.opaque(owner, &event, output)?,
             Kind::Done => self.done(owner, output)?,
-            Kind::Error | Kind::Cancelled => self.error(owner, output)?,
+            Kind::Error | Kind::Cancelled => self.error(owner, kind, &event, output)?,
             _ => (self.diagnostic)(Diagnostic::UnsupportedEvent(kind)),
         }
         Ok(())
@@ -488,13 +488,30 @@ impl Egress {
             }
         })
     }
-    fn error(&mut self, owner: &mut Writer, output: &mut impl FnMut(ScratchLease) -> Result<()>) -> Result<()> {
+    fn error(
+        &mut self,
+        owner: &mut Writer,
+        kind: Kind,
+        event: &Document,
+        output: &mut impl FnMut(ScratchLease) -> Result<()>,
+    ) -> Result<()> {
         if self.body.is_none() {
             self.release_parked(owner, output)?;
             self.last(owner, output)?;
         }
+        let status = crate::boundary::error_status(kind, event)?;
         self.emit(owner, output, |e| {
-            e.bytes(b"{\"error\":{\"code\":502,\"message\":\"Incomplete upstream response\",\"status\":\"INTERNAL\"}}")
+            e.bytes(b"{\"error\":{\"code\":")?;
+            e.unsigned(status.into())?;
+            e.bytes(b",\"message\":")?;
+            e.string(if kind == Kind::Cancelled {
+                "Request cancelled"
+            } else {
+                "Incomplete upstream response"
+            })?;
+            e.bytes(b",\"status\":")?;
+            e.string(gemini_status(status))?;
+            e.bytes(b"}}")
         })?;
         if self.framing == Framing::JsonArray {
             output(encode::scratch(owner, |e| e.bytes(b"]"))?)?;
@@ -533,19 +550,7 @@ impl codec::ResponseEgress for Egress {
 }
 /// Writes the members of `parent` not named in `skip`, separated by commas; `first` tells
 /// whether the enclosing object has no member yet.
-fn local(doc: &Document, node: usize) -> Result<LocalId> {
-    let mut buffer = [0; 64];
-    let mut len = 0;
-    let mut chars = doc.chars(node)?;
-    while let Some(c) = chars.next_scalar()? {
-        if !c.is_ascii() || len == buffer.len() {
-            return Err(Error::Schema);
-        }
-        buffer[len] = c as u8;
-        len += 1;
-    }
-    LocalId::new(std::str::from_utf8(&buffer[..len]).map_err(|_| Error::Schema)?)
-}
+use ck_provider::codec::identity::local;
 /// Whether the record marks its canonical field `name` as synthesized.
 fn synthetic(doc: &Document, x: usize, name: &str) -> Result<bool> {
     let Some(fields) = doc.member(x, "synthetic")? else {
@@ -563,5 +568,22 @@ fn native(doc: &Document, x: usize) -> Result<bool> {
     match doc.member(x, "source")? {
         Some(source) => super::is(doc, source, "protocol", "gemini"),
         None => Ok(false),
+    }
+}
+
+/// The Google API status name for an HTTP status.
+pub fn gemini_status(status: u16) -> &'static str {
+    match status {
+        400 | 422 => "INVALID_ARGUMENT",
+        401 => "UNAUTHENTICATED",
+        402 | 413 | 429 => "RESOURCE_EXHAUSTED",
+        403 => "PERMISSION_DENIED",
+        404 | 410 => "NOT_FOUND",
+        409 => "ABORTED",
+        408 | 504 => "DEADLINE_EXCEEDED",
+        499 => "CANCELLED",
+        501 => "UNIMPLEMENTED",
+        502 | 503 | 529 => "UNAVAILABLE",
+        _ => "INTERNAL",
     }
 }

@@ -225,10 +225,6 @@ fn response_file_data_fails_where_it_cannot_be_written() {
             responses::egress::Egress::new(
                 w,
                 codec::event::LocalId::new("resp_test").unwrap(),
-                codec::identity::Producer {
-                    provider: codec::event::LocalId::new("test").unwrap(),
-                    credential: [0; 32],
-                },
                 Operation::Generate,
                 mode,
                 |_, _| {},

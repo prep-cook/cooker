@@ -4,7 +4,6 @@ use ck_provider::codec::{
     document::{Document, Value},
     encode::{self, Encoder},
     event::{Kind, LocalId},
-    identity::Producer,
     internal,
     pieces::Pieces,
 };
@@ -32,8 +31,6 @@ pub struct Egress<F: FnMut(&'static str, u64)> {
     document: Document,
     /// The strings of `document` that are still arriving, and its latest usage.
     strings: Pieces,
-    /// The account whose opaque items this response carries.
-    producer: Producer,
     terminal: bool,
     sequence: u64,
     /// The canonical stream this egress reads; it checks each record's `seq`.
@@ -59,6 +56,7 @@ pub struct Egress<F: FnMut(&'static str, u64)> {
 struct Shown {
     /// A force-mapped alias.
     model: Option<String>,
+    previous: Option<LocalId>,
     /// The turn is stored for continuation: `store` is `true`.
     stored: bool,
     /// cooker runs the turn in the background: `background` is `true`.
@@ -66,16 +64,8 @@ struct Shown {
 }
 impl<F: FnMut(&'static str, u64)> Egress<F> {
     /// The egress for one exchange, live or resumed alike. `id` is the exchange's response id,
-    /// the only id its client sees: a source id never replaces it. `producer` made the
-    /// committed attempt's response.
-    pub fn new(
-        owner: &mut Writer,
-        id: LocalId,
-        producer: Producer,
-        operation: Operation,
-        mode: BodyMode,
-        diagnostic: F,
-    ) -> Result<Self> {
+    /// the only id its client sees: a source id never replaces it.
+    pub fn new(owner: &mut Writer, id: LocalId, operation: Operation, mode: BodyMode, diagnostic: F) -> Result<Self> {
         if operation == Operation::CountTokens || (operation == Operation::Compact && mode == BodyMode::Streaming) {
             return Err(Error::Unsupported);
         }
@@ -101,7 +91,6 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             mode,
             document,
             strings: Pieces::new(owner)?,
-            producer,
             terminal: false,
             sequence: 0,
             binding: internal::Binding::new(owner, None),
@@ -113,10 +102,6 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             foreign: false,
             shown: Shown::default(),
         })
-    }
-    /// The account whose opaque items this response carries.
-    pub fn producer(&self) -> Producer {
-        self.producer
     }
     fn emit(
         &mut self,
@@ -433,7 +418,10 @@ fn write_response(doc: &Document, shown: &Shown, e: &mut Encoder<'_, '_>) -> Res
     let mut first = true;
     for field in doc.children(doc.root())? {
         let name = doc.node(field)?.name.ok_or(Error::Schema)?;
-        if super::opaque::reserved(doc, name)? {
+        if super::opaque::reserved(doc, name)?
+            || (doc.name_is(name, "previous_response_id")?
+                && (shown.previous.is_some() || !matches!(doc.node(field)?.value, Value::Null)))
+        {
             continue;
         }
         if !first {
@@ -480,6 +468,10 @@ fn write_response(doc: &Document, shown: &Shown, e: &mut Encoder<'_, '_>) -> Res
                 e.bytes(default)?;
             }
         }
+    }
+    if let Some(previous) = shown.previous {
+        e.bytes(b",\"previous_response_id\":")?;
+        e.string(previous.as_str())?;
     }
     if shown.stored && doc.member(doc.root(), "store")?.is_none() {
         e.bytes(b",\"store\":true")?;

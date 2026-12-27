@@ -298,10 +298,6 @@ fn egress_usage(usage: &[u8]) -> Value {
     let mut egress = responses::egress::Egress::new(
         &mut m.writer,
         LocalId::new("resp_test").unwrap(),
-        codec::identity::Producer {
-            provider: LocalId::new("test").unwrap(),
-            credential: [0; 32],
-        },
         Operation::Generate,
         BodyMode::Buffered,
         |_, _| {},

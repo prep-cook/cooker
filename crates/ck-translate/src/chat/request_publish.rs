@@ -1,21 +1,5 @@
 use super::*;
-
-#[derive(Clone, Copy)]
-pub(super) enum Component {
-    Name(Name),
-    Index(u64),
-}
-fn pointer(doc: &Document, path: &[Option<Component>], e: &mut Encoder<'_, '_>) -> Result<()> {
-    e.bytes(b"\"")?;
-    for component in path.iter().flatten() {
-        e.bytes(b"/")?;
-        match component {
-            Component::Index(i) => e.unsigned(*i)?,
-            Component::Name(name) => ck_provider::codec::provenance::write_pointer_segment(doc, *name, e)?,
-        }
-    }
-    e.bytes(b"\"")
-}
+use crate::request_records::pointer;
 pub(super) fn field(
     doc: &mut Document,
     media: &Registry,
@@ -51,7 +35,7 @@ pub(super) fn field(
             if path.is_empty() || ck_provider::codec::chat::request_provenance::preserved(doc, node)? {
                 ck_provider::codec::provenance::pointer(doc, node, e)
             } else {
-                pointer(doc, path, e)
+                pointer(doc, path.iter().flatten(), e)
             }
         },
         |e| ck_provider::codec::event::write_field_value(doc, node, registered, e),

@@ -450,6 +450,17 @@ fn chat_usage_counts_an_omitted_anthropic_cache_component_as_zero() {
 }
 
 #[test]
+fn messages_usage_defaults_missing_output_tokens_to_zero() {
+    let input = br#"{"id":"r","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"x"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9}}"#;
+    let render = |mode| run(Source::Chat, BodyMode::Buffered, input, Client::Anthropic, mode);
+    let message: Value = serde_json::from_slice(&render(BodyMode::Buffered)).unwrap();
+    let rows = events(&render(BodyMode::Streaming));
+    let delta = rows.iter().find(|row| row["type"] == "message_delta").unwrap();
+    let expected = json!({"input_tokens":9,"output_tokens":0});
+    assert_eq!([&message["usage"], &delta["usage"]], [&expected, &expected]);
+}
+
+#[test]
 fn message_start_always_carries_token_counts() {
     for (source, upstream, name) in [
         (Source::Chat, BodyMode::Buffered, "ds-chat-text.json"),

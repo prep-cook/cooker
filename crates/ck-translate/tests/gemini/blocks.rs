@@ -71,15 +71,8 @@ fn run<I: ResponseIngress>(
             drive!(anthropic::egress::Egress::new(writer, id, Operation::Generate, mode, |_| {}).unwrap());
         }
         Client::Responses => {
-            let producer = codec::identity::Producer {
-                provider: LocalId::new("test").unwrap(),
-                credential: [0; 32],
-            };
             let response = LocalId::new("resp_test").unwrap();
-            drive!(
-                responses::egress::Egress::new(writer, response, producer, Operation::Generate, mode, |_, _| {})
-                    .unwrap()
-            );
+            drive!(responses::egress::Egress::new(writer, response, Operation::Generate, mode, |_, _| {}).unwrap());
         }
         Client::Chat => {
             drive!(chat::egress::Egress::new(writer, id, Operation::Generate, mode, true, |_| {}).unwrap());

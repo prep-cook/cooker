@@ -7,7 +7,7 @@
 //! records a stream holds, so a test drives the real producer between them.
 #![allow(dead_code, reason = "each test target uses a subset of the harness")]
 
-#[path = "stream_upstream.rs"]
+#[path = "../../../ck-server/tests/support/stream_upstream.rs"]
 pub mod upstream;
 
 use std::collections::BTreeMap;
@@ -179,12 +179,7 @@ pub fn responses_egress(
     mode: codec::BodyMode,
 ) -> codec::Result<ResponsesEgress> {
     let id = LocalId::new("resp_test").expect("a valid local id");
-    let provider = LocalId::new("test").expect("a valid local id");
-    let producer = codec::identity::Producer {
-        provider,
-        credential: [0; 32],
-    };
-    ck_translate::responses::egress::Egress::new(stream, id, producer, operation, mode, |_, _| {})
+    ck_translate::responses::egress::Egress::new(stream, id, operation, mode, |_, _| {})
 }
 
 pub fn identity(direction: Direction) -> Identity {

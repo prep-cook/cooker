@@ -25,6 +25,14 @@ impl Pending {
         self.scanner.advance_document(&self.document)?;
         self.sync()
     }
+    /// Sweep once per input batch, not once per scanner chunk: both walks visit the entire document.
+    pub fn release_prefix(&mut self) -> Result<()> {
+        self.document.rebind_keys(&mut self.scanner)?;
+        let floor = self
+            .document
+            .raw_floor(self.document.root(), self.scanner.raw_floor())?;
+        self.document.release_input_before(floor)
+    }
     pub fn finish(&mut self) -> Result<()> {
         self.scanner.finish(self.document.input())?;
         self.sync()

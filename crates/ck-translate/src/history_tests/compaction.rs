@@ -95,3 +95,30 @@ fn new_input(owner: &mut Writer, doc: &mut Document, text: &str) {
     let messages = doc.required(doc.root(), "messages").unwrap();
     doc.append(messages, node).unwrap();
 }
+
+#[test]
+fn continuation_republishes_oversized_text_in_both_turns() {
+    let rig = Rig::new();
+    let old = "old🦀".repeat(41000);
+    let new = "new\n".repeat(68000);
+    let instructions = "read this".repeat(2000);
+    let request = rig.request(json!({"model":"m","input":old,"instructions":"discard"}));
+    let response = rig.stored(Source::AnthropicText, 1024);
+    let (_owner, doc, media) = rig.expand(
+        json!({"model":"m","input":new,"instructions":instructions}),
+        &request,
+        &response,
+        super::CLAUDE_A,
+    );
+    assert_eq!(media.entries().count(), 2);
+    let messages = doc.required(doc.root(), "messages").unwrap();
+    let messages: Vec<_> = doc.children(messages).unwrap().collect();
+    for (message, expected) in [
+        (messages[0], instructions),
+        (messages[1], old),
+        (*messages.last().unwrap(), new),
+    ] {
+        let content = doc.required(message, "content").unwrap();
+        assert!(doc.string_is(content, &expected).unwrap());
+    }
+}

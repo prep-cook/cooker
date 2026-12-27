@@ -86,7 +86,9 @@ fn the_total_deadline_ends_an_active_stream() {
     assert!(!reply.body.contains("[DONE]"), "{}", reply.body);
     let last = reply.body.lines().rfind(|line| line.starts_with("data: ")).unwrap();
     let error: serde_json::Value = serde_json::from_str(&last["data: ".len()..]).unwrap();
-    assert_eq!(error["error"]["status"], 504, "{}", reply.body);
+    assert_eq!(error["error"]["type"], "server_error", "{}", reply.body);
+    assert_eq!(error["error"].get("param"), Some(&serde_json::Value::Null));
+    assert!(error["error"].get("status").is_none());
     assert_eq!((a.seen().len(), b.seen().len()), (1, 0));
 }
 

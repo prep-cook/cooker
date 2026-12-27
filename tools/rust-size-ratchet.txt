@@ -22,7 +22,6 @@ fn crates/ck-provider/src/claude/legacy.rs::ClaudeExecutor::generate_with 176
 fn crates/ck-provider/src/claude/telemetry.rs::collect 259
 fn crates/ck-provider/src/claude/tests.rs::cloaked_conversation_prefix_holds_for_warm_changed_and_idle_turns 107
 fn crates/ck-provider/src/claude/tests.rs::messages_responses_record_the_quota_snapshot 114
-fn crates/ck-provider/src/codec/chat/request_write.rs::write_request 81
 fn crates/ck-provider/src/codec/images/request_multipart.rs::form_body 87
 fn crates/ck-provider/src/codec/images/response.rs::State::image 140
 fn crates/ck-provider/src/codex_live.rs::CodexExecutor::live_websocket 91
@@ -181,7 +180,6 @@ fn crates/ck-server/src/store/config_store/tests/encoding.rs::cold_copies_stay_l
 fn crates/ck-server/src/store/config_store/tests/encoding.rs::complete_state_exports_without_any_previous_database_or_credential_cache 128
 fn crates/ck-translate/src/history_tests.rs::expansion_puts_the_stored_turn_before_the_new_input 100
 fn crates/ck-translate/src/history_tests.rs::provider_members_reach_only_their_producer 281
-fn crates/ck-translate/src/images/request_form.rs::Form::write 91
 fn crates/ck-translate/src/images/response_egress.rs::Egress::record 118
 fn crates/ck-translate/tests/anthropic/compaction.rs::a_compaction_block_is_accepted_only_where_anthropic_reads_it_and_replays_first 112
 fn crates/ck-translate/tests/exec_antigravity.rs::an_upstream_answer_publishes_its_outcome_and_reported_usage 199
@@ -190,15 +188,12 @@ fn crates/ck-translate/tests/exec_media.rs::media_failures_publish_no_result 145
 fn crates/ck-translate/tests/exec_media.rs::refused_media_requests_send_nothing 108
 fn crates/ck-translate/tests/exec_xai/socket.rs::upstream_endings_are_attempt_failures_without_a_second_send 122
 fn crates/ck-translate/tests/golden.rs::check 116
-fn crates/ck-translate/tests/golden.rs::reference_goldens 92
-fn crates/ck-translate/tests/images_codec.rs::image_edit_forms_keep_order_bytes_and_unknown_fields_for_every_destination 86
 fn crates/ck-translate/tests/images_codec.rs::image_usage_is_published_once_before_the_images 96
 fn crates/ck-translate/tests/images_codec.rs::incomplete_or_failed_image_responses_end_in_error_never_success 177
 fn crates/ck-translate/tests/realtime_codec.rs::client_messages_pass_unchanged_or_are_refused_with_a_reason 108
 fn crates/ck-translate/tests/realtime_codec.rs::projection_carries_metadata_never_media_or_text 219
 fn crates/ck-translate/tests/realtime_codec.rs::usage_is_read_once_per_response_and_per_transcription 121
 fn crates/ck-translate/tests/request_overreach.rs::provider_members_reach_only_their_provider 102
-fn crates/ck-translate/tests/semantic/multipart.rs::multipart_rejects_malformed_or_oversize_requests_before_sending 106
 fn crates/ck-translate/tests/semantic/request_media.rs::trusted_ingress_source_kind_replacement_changes_native_carrier_in_both_modes 81
 fn crates/ck-translate/tests/video_codec.rs::video_job_egress_keeps_status_and_identity_and_refuses_what_a_dialect_lacks 102
 fn crates/ck-translate/tests/video_codec.rs::video_options_a_destination_lacks_are_refused_not_dropped 119

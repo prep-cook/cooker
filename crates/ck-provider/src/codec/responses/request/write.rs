@@ -1,6 +1,6 @@
 use super::super::{is, member};
 use super::native::{item_type, native, typed};
-use super::reasoning::write_reasoning_options;
+pub use super::reasoning::write_reasoning_options;
 use super::{ANTIGRAVITY, PROVEN, foreign};
 use crate::codec::{
     Error, Operation, RequestView, Result,

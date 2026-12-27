@@ -368,7 +368,7 @@ pub fn read_form(body: &[u8], boundary: &str) -> Result<Form, String> {
 }
 
 /// `NextPart` until `io.EOF`: every part, unnamed ones included.
-pub(crate) fn parts(body: &[u8], boundary: &str) -> Result<Vec<Part>, String> {
+pub fn parts(body: &[u8], boundary: &str) -> Result<Vec<Part>, String> {
     let mut reader = Reader::new(body, boundary, false);
     let mut parts = Vec::new();
     while let Some(part) = reader.next_part()? {

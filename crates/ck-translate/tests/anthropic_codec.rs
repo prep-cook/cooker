@@ -397,6 +397,7 @@ fn chat_choices_select_index_zero_not_the_first_array_element() {
         egress.finish().unwrap();
         if downstream == BodyMode::Buffered {
             let body: Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(body["usage"], json!({"input_tokens":0,"output_tokens":0}));
             assert_eq!(body["content"], json!([{"type":"text","text":"selected"}]));
             assert_eq!(body["stop_reason"], "end_turn");
             assert_eq!(body.get("stop_sequence"), Some(&Value::Null));
@@ -405,6 +406,7 @@ fn chat_choices_select_index_zero_not_the_first_array_element() {
             assert!(rows.iter().any(|v| v["delta"]["text"] == "selected"));
             assert!(rows.iter().any(|v| v["delta"]["stop_reason"] == "end_turn"));
             let finish = rows.iter().find(|v| v["delta"]["stop_reason"] == "end_turn").unwrap();
+            assert_eq!(finish["usage"], json!({"output_tokens":0}));
             assert_eq!(finish["delta"].get("stop_sequence"), Some(&Value::Null));
             assert!(rows.iter().all(|v| v["delta"]["text"] != "discard"));
         }

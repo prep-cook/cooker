@@ -30,14 +30,16 @@ pub struct Stored<'a> {
 /// Publishes the expansion of `new` over `stored` into `target`, a fresh request stream, as
 /// request records ending with `done`. `identity` is the exchange's request identity.
 ///
-/// A request that carries media in either turn is refused with `Unsupported`.
-// ponytail: media payloads are not copied between streams; a continuation carrying images
-// or files is refused until a media-bearing client needs it (republish each payload with
-// `media::publish` before its reference).
+/// Binary payloads cannot cross streams. Text is copied through the canonical document.
 pub fn expand(target: &mut Writer, identity: Identity, new: RequestView<'_>, stored: Stored<'_>) -> Result<()> {
     let (request, records) = stored.request;
     let (previous, media) = ck_provider::codec::chat::request::read_request(request, records)?;
-    if new.media.entries().next().is_some() || media.entries().next().is_some() {
+    if new
+        .media
+        .entries()
+        .chain(media.entries())
+        .any(|entry| !matches!(entry.encoding, ck_provider::codec::media::Encoding::Utf8))
+    {
         return Err(Error::Unsupported);
     }
     let mut doc = Document::streaming(target)?;

@@ -94,3 +94,20 @@ fn chat_logprobs_are_judged_by_responses() {
     assert_eq!(out["top_logprobs"], 2);
     assert_eq!(out.get("logprobs"), None, "{out}");
 }
+
+#[test]
+fn chat_never_invents_a_function_for_a_responses_shell() {
+    let shell = json!({"type":"shell","environment":{"type":"local"}});
+    let mut body = json!({"model":"m","input":"hello","tools":[shell],"tool_choice":"auto"});
+    let chat = translate(P::Responses, P::Chat, &body).unwrap();
+    assert!(chat.get("tools").is_none() && chat.get("tool_choice").is_none());
+    body["tool_choice"] = json!({"type":"shell"});
+    unsupported(translate(P::Responses, P::Chat, &body));
+    body["tool_choice"] = json!("auto");
+    body["tools"] = json!([shell,{"type":"function","name":"__cpa_local_shell","parameters":{"type":"object"}}]);
+    let chat = translate(P::Responses, P::Chat, &body).unwrap();
+    assert_eq!(chat["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(chat["tools"][0]["function"]["name"], "__cpa_local_shell");
+    let history = json!({"model":"m","input":[{"type":"shell_call","call_id":"c","action":{"commands":["pwd"]}},{"type":"shell_call_output","call_id":"c","output":[]}]});
+    unsupported(translate(P::Responses, P::Chat, &history));
+}

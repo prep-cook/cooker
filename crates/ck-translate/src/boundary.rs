@@ -24,3 +24,13 @@ pub(crate) fn end_request<'a>(
     emitter.emit(owner, Kind::Done, Scope::default(), |_| Ok(()), |_| Ok(()))?;
     Ok(ready)
 }
+
+pub(crate) fn error_status(kind: Kind, doc: &ck_provider::codec::document::Document) -> Result<u16> {
+    if kind == Kind::Cancelled {
+        return Ok(499);
+    }
+    match doc.member(doc.root(), "status")? {
+        Some(n) => u16::try_from(doc.unsigned(n)?).map_err(|_| ck_provider::codec::Error::Schema),
+        None => Ok(502),
+    }
+}

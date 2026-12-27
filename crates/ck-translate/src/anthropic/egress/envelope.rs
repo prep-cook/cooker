@@ -133,10 +133,7 @@ impl Egress {
                         e.bytes(b",\"delta\":{")?;
                         original_members_with_separator(&doc, x, "/delta", false, None, e)?;
                         e.bytes(b"}")?;
-                        if let Some(usage) = &self.usage {
-                            e.bytes(b",\"usage\":")?;
-                            write_delta_usage(usage, e)?;
-                        }
+                        write_delta_usage(self.usage.as_ref(), e)?;
                         original_members(&doc, x, e)
                     })?)?;
                 }
@@ -307,10 +304,7 @@ impl Egress {
             e.bytes(b":")?;
             finish.write(field, e)?;
         }
-        if let Some(usage) = &self.usage {
-            e.bytes(b",\"usage\":")?;
-            write_usage(usage, false, e)?;
-        }
+        write_message_usage(self.usage.as_ref(), false, e)?;
         e.bytes(b"}")
     }
 }

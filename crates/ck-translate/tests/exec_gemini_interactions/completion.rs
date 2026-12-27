@@ -188,8 +188,8 @@ async fn a_committed_chat_stream_names_only_known_error_types() {
     ] {
         let failure = format!(r#"{{"event_type":"error","error":{{"code":8,"type":"{native}"}}}}"#);
         let out = committed("chat", &failure).await;
-        assert!(out.contains(&format!(r#""code":"{want}""#)), "{out}");
-        assert!(out.contains(r#""status":429"#), "{out}");
+        let error = json!({"message":"Response failed","type":"rate_limit_error","param":null,"code":want});
+        assert_eq!(values(&out).last().unwrap()["error"], error, "{out}");
         assert!(!out.contains("private"), "{out}");
     }
 }

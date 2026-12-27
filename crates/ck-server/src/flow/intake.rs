@@ -96,22 +96,14 @@ pub(super) async fn handle_input(
         (None, None) => call.model = path_value.clone().unwrap_or_default(),
     }
     let native_route = native_post(protocol, &input, call.reference.as_deref()).is_some();
-    let video_echo = match read_allowed(&rt, &request, &mut call, input, job, &snapshot, &registry).await {
+    let media = match read_allowed(&rt, &request, &mut call, input, job, &snapshot, &registry).await {
         Ok(echo) => echo,
         Err(response) => return local(&call, response.status().as_u16(), *response),
     };
     call.observe(native_route);
     // A deferred poll's ID is in its body.
     let media_job = job.filter(|_| protocol != Protocol::DeferredPoll);
-    serve(
-        &rt,
-        request,
-        Arc::new(call),
-        snapshot,
-        registry,
-        (media_job, video_echo.as_deref()),
-    )
-    .await
+    serve(&rt, request, Arc::new(call), snapshot, registry, (media_job, media)).await
 }
 
 /// Early admission. A poll and a token count take no place of the key.
@@ -123,8 +115,7 @@ fn admit(rt: &Runtime, record: KeyRecord<'_>, protocol: Protocol, poll: bool) ->
     }
 }
 
-/// Reads the body into `call` and refuses a model the key may not use. Returns the fields a
-/// video response echoes.
+/// Reads the body into `call` and refuses a model the key may not use. Keeps parsed media for the client fence.
 async fn read_allowed(
     rt: &Runtime,
     request: &RequestContext,
@@ -133,7 +124,7 @@ async fn read_allowed(
     job: Option<&str>,
     snapshot: &RoutingSnapshot,
     registry: &Registry,
-) -> Result<Option<Vec<u8>>, Box<Response>> {
+) -> Result<client::MediaInput, Box<Response>> {
     let read = read_input(rt, call, input, job, snapshot, registry).await?;
     let models = snapshot.view.models(call.access.principal.as_bytes());
     // A poll follows a job whose model was checked when it began.
@@ -143,7 +134,7 @@ async fn read_allowed(
         request.withdraw();
         return Err(Box::new(refusal));
     }
-    Ok(read.echo)
+    Ok(read.media)
 }
 
 /// The job a poll names, and the credential and model it is bound to for this client.

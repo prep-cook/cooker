@@ -49,7 +49,7 @@ pub(super) fn left_out(doc: &Document, field: usize) -> Result<bool> {
         // Anthropic's opt-out of priority capacity.
         return doc.string_is(field, "standard_only");
     }
-    Ok(doc.name_is(name, "response_format")? && plain_text(doc, field)?)
+    Ok(doc.name_is(name, "response_format")? && crate::codec::chat::request::gemini::plain_text(doc, field)?)
 }
 
 /// Chat's `verbosity`, which Responses takes as a `text` option.
@@ -75,13 +75,6 @@ pub(super) fn gemini_config(doc: &Document) -> Result<Option<usize>> {
         node = node.map(|n| doc.member(n, name)).transpose()?.flatten();
     }
     Ok(node.filter(|&n| matches!(doc.node(n).map(|n| n.value), Ok(Value::Object))))
-}
-
-/// Whether Gemini response format `format` asks for the default, plain text.
-pub(super) fn plain_text(doc: &Document, format: usize) -> Result<bool> {
-    Ok(is(doc, format, "responseMimeType", "text/plain")?
-        && doc.member(format, "responseSchema")?.is_none()
-        && doc.member(format, "responseJsonSchema")?.is_none())
 }
 
 /// Whether canonical tool `tool` is one the client runs; any other is a provider's hosted tool.

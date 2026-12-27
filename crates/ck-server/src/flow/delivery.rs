@@ -220,6 +220,9 @@ pub(super) fn response_egress(
     let mut egress = client::responses_egress(handle, turn.local_id(), operation, mode)?;
     if operation == Operation::Generate {
         egress.echo(handle, view)?;
+        if let Some(previous) = turn.previous {
+            egress.show_previous(ck_provider::codec::event::LocalId::new(&previous.text())?);
+        }
     }
     if let Some(shown) = shown {
         egress.show_model(shown);
