@@ -78,6 +78,28 @@ async fn connect(addr: std::net::SocketAddr) -> tokio_tungstenite::WebSocketStre
     tokio_tungstenite::client_async(request, stream).await.unwrap().0
 }
 
+#[tokio::test]
+async fn append_is_refused_and_an_unsupported_type_is_echoed_only_in_part() {
+    let (_, addr, server) = serving("access: {api-keys: [demo-key]}\n").await;
+    let mut client = connect(addr).await;
+    for (kind, echoed) in [
+        ("response.append", "response.append"),
+        ("response.nope", "response.nope"),
+        (&"<".repeat(1 << 20), &"\\u003c".repeat(64)),
+    ] {
+        let frame = format!(r#"{{"type":"{kind}","model":"fast","input":"hi"}}"#);
+        client.send(tungstenite::Message::text(frame)).await.unwrap();
+        let reply = client.next().await.unwrap().unwrap();
+        assert_eq!(
+            reply.to_text().unwrap(),
+            format!(
+                r#"{{"type":"error","status":400,"error":{{"message":"unsupported websocket request type: {echoed}","type":"invalid_request_error","param":null,"code":null}}}}"#
+            )
+        );
+    }
+    server.abort();
+}
+
 /// A turn on `app` whose client left; [`begun`] says when.
 async fn departed(
     app: axum::Router,
@@ -142,7 +164,7 @@ async fn begun(
 fn outcomes() -> Vec<Selected> {
     OWNER_RESULTS.with_borrow(|probe| {
         let results = probe.as_ref().unwrap();
-        results.iter().map(|(_, outcome, _)| outcome.clone()).collect()
+        results.iter().map(|(_, outcome)| outcome.clone()).collect()
     })
 }
 

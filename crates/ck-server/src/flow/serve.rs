@@ -95,7 +95,9 @@ fn client_fence(
     media: (Option<&str>, client::MediaInput),
 ) -> Result<(Writer, OwnedRequest), Failure> {
     let store = &*rt.streams;
-    let mut upload = store.create().map_err(|error| Failure::Exec(stored(&error)))?;
+    let mut upload = store
+        .create()
+        .map_err(|error| Failure::Exec(ExecError::stored(&error)))?;
     let limit = call.body.len().max(crate::MAX_REQUEST_BYTES) as u64;
     match call.protocol.ingress(&mut upload, store, identity, limit, call, media) {
         Ok(owned) => Ok((upload, owned)),
@@ -170,7 +172,7 @@ async fn run(
     // The OAuth alias table of this request's configuration.
     let aliases = registry::global_aliases(&config);
     let session = resolve_session(&call);
-    // Old `route`: an image-only or speech-only model serves only its own routes.
+    // An image-only or speech-only model serves only its own routes.
     if let Err(failure) = check_route_only(
         gojson::trim(canonical_model_raw(&call.model)),
         media_kind(call.protocol),
@@ -234,8 +236,7 @@ fn asks_for_usage(call: &Call, owned: &OwnedRequest) -> codec::Result<bool> {
     include_usage(owned.view().document)
 }
 
-/// The session (old `scheduling::session::resolve`), unrelated to the request ID. The usage
-/// records of `call` name it.
+/// The session, unrelated to the request ID. The usage records of `call` name it.
 fn resolve_session(call: &Call) -> session::Session {
     let format = call.protocol.format();
     let resolved = session::resolve(format, &call.headers, &call.body, None, &call.caller);
@@ -262,8 +263,8 @@ fn media_kind(protocol: Protocol) -> Option<MediaKind> {
     }
 }
 
-/// The route (old `route`): the registry's providers for the name without its
-/// thinking suffix, else for the name as sent; or a `load-balancers` entry's targets.
+/// The route: the registry's providers for the name without its thinking suffix, else for the
+/// name as sent; or a `load-balancers` entry's targets.
 fn route(
     call: &Call,
     registry: &Registry,
@@ -305,8 +306,8 @@ fn routed(
     route: RouteMatch,
     resolved: &session::Session,
 ) -> Routed {
-    // Old `pickLCP`: with session affinity (always on a `load-balancers` route), a
-    // request without an explicit session binds by its conversation prefix.
+    // With session affinity (always on a `load-balancers` route), a request without an explicit
+    // session binds by its conversation prefix.
     let lcp = ((routing.session_affinity || route.load_balancer.is_some()) && !resolved.explicit)
         .then(|| session::lcp::lcp_request(call.protocol.format().as_str(), &call.body, &call.caller))
         .flatten();
@@ -361,8 +362,7 @@ impl Run<'_> {
                 self.render(outcome)
             }
         };
-        // Old `traced`: the entry that served, when `routing.providers` or a load balancer is in
-        // play, so a config without them answers exactly as before.
+        // The entry that served is named only when `routing.providers` or a load balancer chose it.
         let providers = &routed.routing.providers;
         let routed_header =
             !providers.exclude.is_empty() || !providers.order.is_empty() || routed.route.load_balancer.is_some();

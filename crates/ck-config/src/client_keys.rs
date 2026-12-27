@@ -86,6 +86,9 @@ pub(crate) fn client_keys(root: &Mapping) -> anyhow::Result<Vec<ClientKey>> {
             }
             return Err(refused(i, at, "must not be empty"));
         }
+        if placeholder(key) {
+            return Err(refused(i, at, "is a placeholder; set a random key of your own"));
+        }
         if let Some(j) = seen.insert(key, i) {
             return Err(refused(
                 i,
@@ -115,6 +118,11 @@ pub(crate) fn client_keys(root: &Mapping) -> anyhow::Result<Vec<ClientKey>> {
         out.push(read);
     }
     Ok(out)
+}
+
+/// Keys of a widely copied example configuration, which anyone can present.
+pub(crate) fn placeholder(key: &str) -> bool {
+    matches!(key.trim(), "your-api-key-1" | "your-api-key-2" | "your-api-key-3")
 }
 
 /// An error at `at` within entry `i`.

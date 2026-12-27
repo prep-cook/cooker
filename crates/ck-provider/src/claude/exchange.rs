@@ -340,6 +340,7 @@ pub(super) fn upstream_error(
             direct: true,
             addon: None,
             upstream: true,
+            stream_failure: None,
         };
     }
     let error = ExecError {
@@ -355,6 +356,7 @@ pub(super) fn upstream_error(
         direct: false,
         addon: None,
         upstream: true,
+        stream_failure: None,
     };
     quota::classify(error, model_level_cooling)
 }

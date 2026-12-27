@@ -98,56 +98,9 @@ pub fn status_text(status: u16) -> &'static str {
     }
 }
 
-/// Go `time.Duration.String()` for non-negative durations.
-pub fn duration(d: std::time::Duration) -> String {
-    let nanos = d.as_nanos();
-    if nanos == 0 {
-        return "0s".into();
-    }
-    if nanos < 1_000_000_000 {
-        let (unit, div) = if nanos < 1_000 {
-            ("ns", 1u128)
-        } else if nanos < 1_000_000 {
-            ("µs", 1_000)
-        } else {
-            ("ms", 1_000_000)
-        };
-        return format!("{}{unit}", fraction(nanos, div));
-    }
-    let hours = nanos / 3_600_000_000_000;
-    let minutes = nanos / 60_000_000_000 % 60;
-    let seconds = nanos % 60_000_000_000;
-    let mut out = String::new();
-    if hours > 0 {
-        out.push_str(&format!("{hours}h"));
-    }
-    if hours > 0 || minutes > 0 {
-        out.push_str(&format!("{minutes}m"));
-    }
-    out.push_str(&format!("{}s", fraction(seconds, 1_000_000_000)));
-    out
-}
-
-fn fraction(value: u128, div: u128) -> String {
-    let whole = value / div;
-    let mut rest = value % div;
-    if rest == 0 {
-        return whole.to_string();
-    }
-    let mut digits = String::new();
-    let mut scale = div / 10;
-    while rest > 0 && scale > 0 {
-        digits.push(char::from(b'0' + (rest / scale) as u8));
-        rest %= scale;
-        scale /= 10;
-    }
-    format!("{whole}.{digits}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn strings_and_maps_match_go_marshal() {
@@ -164,23 +117,6 @@ mod tests {
             Obj::new().str("message", "m").str("type", "t").finish(),
             r#"{"message":"m","type":"t"}"#
         );
-    }
-
-    #[test]
-    fn durations_match_go_string() {
-        for (d, s) in [
-            (Duration::ZERO, "0s"),
-            (Duration::from_secs(1), "1s"),
-            (Duration::from_secs(60), "1m0s"),
-            (Duration::from_secs(3600), "1h0m0s"),
-            (Duration::from_secs(5400), "1h30m0s"),
-            (Duration::from_millis(1500), "1.5s"),
-            (Duration::from_millis(250), "250ms"),
-            (Duration::from_micros(3), "3µs"),
-            (Duration::from_secs(43200), "12h0m0s"),
-        ] {
-            assert_eq!(duration(d), s);
-        }
     }
 
     #[test]

@@ -308,14 +308,16 @@ pub(super) fn collected(
 ) -> ExecStream {
     let permit = response.reserve_metadata(0);
     let collect = async move {
-        let mut permit = permit.map_err(|e| crate::pipeline::stored(&e))?;
+        let mut permit = permit.map_err(|e| crate::exec::ExecError::stored(&e))?;
         let mut data = Vec::new();
         while let Some(chunk) = body.next().await {
             let chunk = chunk?;
             let len = data.len() + chunk.len();
             if len > data.capacity() {
                 let capacity = len.max(2 * data.capacity());
-                permit.resize(capacity).map_err(|e| crate::pipeline::stored(&e))?;
+                permit
+                    .resize(capacity)
+                    .map_err(|e| crate::exec::ExecError::stored(&e))?;
                 data.reserve_exact(capacity - data.len());
             }
             data.extend_from_slice(&chunk);

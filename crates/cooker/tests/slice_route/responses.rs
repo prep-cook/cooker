@@ -234,7 +234,7 @@ fn an_unstored_turn_and_an_unknown_turn_are_indistinguishable() {
     assert_eq!((replay.status, replay.body), (200, response.body));
     let missed = resume(id);
     assert_eq!(missed.status, 410);
-    assert_eq!(missed.json()["error"]["type"], "stream.gone");
+    assert_eq!(missed.json()["error"]["code"], "stream.gone");
     let mut rejected = Vec::new();
     for previous in [id, "resp_00000000000000000000000000000000", "bad-format"] {
         assert_eq!(resource(&service, "GET", previous, CLIENT_KEY).status, 404);

@@ -168,9 +168,9 @@ fn gemini_generate_without_alt_uses_forced_alias_wire() {
     assert_eq!(streamed.status, 200, "{}", streamed.body);
     assert_eq!(
         header(&streamed.head, "content-type").as_deref(),
-        Some("text/event-stream")
+        Some("application/json")
     );
-    assert!(streamed.body.contains(r#""modelVersion":"public-model""#));
+    assert_eq!(streamed.json()[0]["modelVersion"], "public-model");
 
     // Native request ingress preserves body `stream` as an original, not a route-mode field.
     let explicit = action_with(&service, "streamGenerateContent?$alt=json", &body);
@@ -349,7 +349,9 @@ fn gemini_actions_keep_the_baseline_route_and_error_surface() {
     let unknown = action(&service, "unknown");
     assert_eq!(unknown.status, 404, "{}", unknown.body);
     assert_eq!(unknown.json()["error"]["status"], "NOT_FOUND");
-    assert_eq!(post("/v1/models/public-model:generateContent", CLIENT_KEY).status, 404);
+    let detail = post("/v1/models/public-model:generateContent", CLIENT_KEY);
+    assert_eq!(detail.status, 405);
+    assert_eq!(http::header(&detail.head, "allow").as_deref(), Some("GET,HEAD"));
     assert_eq!(
         post("/v1beta/models/public-model:generateContent", "wrong-key").status,
         401
@@ -418,17 +420,23 @@ fn gemini_and_anthropic_count_refuse_before_consuming_the_body() {
     });
     service.limit(CLIENT_KEY, 0);
     service.start();
-    for path in [
-        "/v1beta/models/public-model:generateContent",
-        "/v1/messages/count_tokens",
-    ] {
+    let message = "The API key has reached its token limit.";
+    let refuse = |path: &str| {
         assert_eq!(http::post_incomplete_to(service.port, path, "wrong-key").status, 401);
-        assert_error(
-            &http::post_incomplete_to(service.port, path, CLIENT_KEY),
-            429,
-            "insufficient_quota",
-        );
-    }
+        let reply = http::post_incomplete_to(service.port, path, CLIENT_KEY);
+        assert_eq!(reply.status, 429, "{}", reply.body);
+        reply
+    };
+    assert_eq!(
+        refuse("/v1beta/models/public-model:generateContent").json(),
+        json!({"error":{"code":429,"message":message,"status":"RESOURCE_EXHAUSTED"}})
+    );
+    let refused = refuse("/v1/messages/count_tokens");
+    let id = header(&refused.head, "request-id").unwrap();
+    assert_eq!(
+        refused.json(),
+        json!({"type":"error","error":{"type":"rate_limit_error","message":message},"request_id":id})
+    );
     assert_eq!(service.remaining(), 0);
 }
 

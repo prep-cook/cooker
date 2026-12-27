@@ -110,7 +110,7 @@ impl Failure {
                 let mut body = serde_json::Map::new();
                 body.insert("code".into(), "model_cooldown".into());
                 body.insert("model".into(), model.clone().into());
-                body.insert("reset_time".into(), gojson::duration(display).into());
+                body.insert("reset_time".into(), ck_config::format_duration(display).into());
                 body.insert("reset_seconds".into(), ceil_seconds(*wait).into());
                 if !provider.is_empty() {
                     body.insert("provider".into(), provider.clone().into());

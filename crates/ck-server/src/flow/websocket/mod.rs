@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 use super::{Input, Protocol, SocketTurn, handle_input};
 use crate::runtime::state::Runtime;
 use interrupt::{Reply, Running};
-use requests::{APPEND, CREATE, delete, error_payload, sanitize_error_text, set_raw};
+use requests::{delete, error_payload, sanitize_error_text, set_raw};
 
 const TURN_STATE: &str = "x-codex-turn-state";
 const MAX_MESSAGE: usize = crate::MAX_REQUEST_BYTES;
@@ -351,7 +351,7 @@ async fn read_input(
                     None,
                 )
             }),
-            kind if kind == CREATE.as_bytes() || kind == APPEND.as_bytes() => match turns.try_send(frame) {
+            b"response.create" => match turns.try_send(frame) {
                 Ok(()) => None,
                 Err(mpsc::error::TrySendError::Full(_)) => Some(overloaded()),
                 Err(mpsc::error::TrySendError::Closed(_)) => return End::ClientGone,
@@ -419,27 +419,11 @@ impl Events {
     }
 }
 
-/// The keeper's answer to a create past the queue (`K:working.go:83`).
+/// The answer to a create past the queue.
 fn overloaded() -> String {
     error_payload(
         503,
         r#"{"error":{"type":"server_error","code":"working_set_unavailable","message":"Working capacity unavailable; retry later."}}"#,
         None,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_unsupported_type_is_echoed_only_in_part() {
-        let answer = |echoed: &str| {
-            format!(
-                r#"{{"type":"error","status":400,"error":{{"message":"unsupported websocket request type: {echoed}","type":"invalid_request_error"}}}}"#
-            )
-        };
-        assert_eq!(unsupported_type(b"response.nope"), answer("response.nope"));
-        assert_eq!(unsupported_type(&vec![b'<'; 1 << 20]), answer(&"\\u003c".repeat(64)));
-    }
 }

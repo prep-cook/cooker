@@ -431,6 +431,7 @@ mod tests {
             &[("model_aliases", r#"[{"name":"five","alias":"i"}]"#)],
         );
         assert_eq!(execution_models(&aliases, &own_i, "İ").0, ["four"]);
+        assert!(Arc::ptr_eq(&aliases, &global_aliases(&cfg)), "one parse per snapshot");
         // A global lowercase miss does not fall back to EqualFold.
         let only_sigma = global_aliases(
             &Config::parse("oauth:\n  model-alias:\n    claude:\n      - {name: one, alias: σ}\n").unwrap(),

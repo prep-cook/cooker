@@ -1,6 +1,7 @@
 //! What is read from, and encoded from, the request document.
 
 use super::*;
+pub(super) use crate::exec::encoding;
 
 /// What the pipeline reads from the fenced document besides the encoded body.
 pub(super) struct Facts {
@@ -101,15 +102,4 @@ fn copy(lease: &ScratchLease) -> Result<Vec<u8>, ExecError> {
         body.extend_from_slice(chunk);
     }
     Ok(body)
-}
-
-/// A codec failure after the fence: a storage failure by its kind, anything else a gateway defect.
-pub(super) fn encoding(error: codec::Error) -> ExecError {
-    match error {
-        codec::Error::Storage(ck_stream::Error::StorageExhausted | ck_stream::Error::Io(_)) => {
-            ExecError::local(503, FailureScope::Request, "stream.storage_exhausted")
-        }
-        codec::Error::Storage(ck_stream::Error::Gone) => ExecError::local(410, FailureScope::Request, "stream.gone"),
-        error => ExecError::local(500, FailureScope::Request, format!("request encoding failed: {error}")),
-    }
 }

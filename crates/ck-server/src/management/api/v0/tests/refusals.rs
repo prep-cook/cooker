@@ -194,6 +194,10 @@ async fn a_client_key_is_refused_when_taken_or_unreadable() {
         let answer = put(&server, "client-key", "two", json!({ "key": key })).await;
         assert_refused(answer, 400, "invalid_value", "/key", "fake");
     }
+    for key in ["your-api-key-1", "your-api-key-2", " your-api-key-3"] {
+        let answer = put(&server, "client-key", "two", json!({ "key": key })).await;
+        assert_refused(answer, 400, "invalid_value", "/key", "your-api-key");
+    }
     for (member, value, pointer) in [
         ("disabled", json!("maybe"), "/disabled"),
         ("expires-at", json!("tomorrow"), "/expires-at"),
@@ -271,6 +275,7 @@ async fn an_import_is_refused_like_a_write() {
             "/codex/stream-bootstrap-timeout",
         ),
         ("access:\n  api-keys: ['x y']\n", 400, "invalid_value", "/key"),
+        ("access:\n  api-keys: [your-api-key-1]\n", 400, "invalid_value", "/key"),
         (
             "access:\n  api-keys: [fake-shared-key, fake-shared-key]\n",
             409,

@@ -49,7 +49,7 @@ pub(super) async fn handle_input(
             .expect("inference routes capture a snapshot in client-key middleware"),
         Input::Socket { .. } => rt.routing_snapshot(),
     };
-    // Step 1: the client key `require_client_key` matched, in the old candidate order
+    // Step 1: the client key `require_client_key` matched
     // (`crate::net::access`). Its value selects the record; with open access every caller is
     // `Open`. A socket's turn is checked like a new request.
     let peer = match &input {
@@ -65,10 +65,8 @@ pub(super) async fn handle_input(
             };
         }
     };
-    if matches!(protocol, Protocol::Image { .. } | Protocol::ImagePoll)
-        && crate::inference::images::disabled(snapshot.view.config())
-    {
-        return StatusCode::NOT_FOUND.into_response();
+    if let Some(refused) = switched_off(protocol, snapshot.view.config()) {
+        return refused;
     }
     let (job, binding) = match requested_job(protocol, path_value.as_deref(), &rt, &caller, &input) {
         Ok(requested) => requested,
@@ -95,15 +93,26 @@ pub(super) async fn handle_input(
         }
         (None, None) => call.model = path_value.clone().unwrap_or_default(),
     }
-    let native_route = native_post(protocol, &input, call.reference.as_deref()).is_some();
     let media = match read_allowed(&rt, &request, &mut call, input, job, &snapshot, &registry).await {
         Ok(echo) => echo,
         Err(response) => return local(&call, response.status().as_u16(), *response),
     };
-    call.observe(native_route);
+    call.observation = crate::observability::api::CHAT_OBSERVATION
+        .try_with(Clone::clone)
+        .ok()
+        .flatten();
     // A deferred poll's ID is in its body.
     let media_job = job.filter(|_| protocol != Protocol::DeferredPoll);
     serve(&rt, request, Arc::new(call), snapshot, registry, (media_job, media)).await
+}
+
+/// The answer of a route the configuration turns off, before admission.
+fn switched_off(protocol: Protocol, config: &Config) -> Option<Response> {
+    let image = matches!(protocol, Protocol::Image { .. } | Protocol::ImagePoll);
+    (image && crate::inference::images::disabled(config)).then(|| {
+        let message = "Image generation is turned off on this server.";
+        respond::error_detail(404, message, "invalid_request_error")
+    })
 }
 
 /// Early admission. A poll and a token count take no place of the key.
@@ -172,21 +181,16 @@ fn refused_admission(refused: Refused, record: KeyRecord<'_>, protocol: Protocol
     let reference = record.id();
     let clock = crate::observability::api::current_clock();
     let id = clock.request_id();
-    match refused {
-        Refused::Busy(_) => {
-            log::refused(id, reference, 503, "server_busy");
-            errors::busy()
-        }
-        Refused::Quota { reason, .. } => {
-            let response = errors::quota(reason);
-            log::refused(id, reference, response.status().as_u16(), refusal_name(reason));
-            response
-        }
+    let refusal = match refused {
         Refused::Full(full) => {
             log::refused(id, reference, 429, "too_many_requests");
-            policy::full(protocol, full)
+            return policy::full(protocol, full);
         }
-    }
+        Refused::Busy(_) => errors::BUSY,
+        Refused::Quota { reason, .. } => errors::Refusal::quota(reason),
+    };
+    log::refused(id, reference, refusal.status, refusal.code);
+    protocol.refusal(&refusal)
 }
 
 /// The request if it is a `POST` to `path` under a client key.
@@ -218,13 +222,9 @@ fn admitted_call(
     began: Instant,
 ) -> Call {
     let reference = record.id().map(str::to_owned);
-    let (method, alt, gemini_generate_without_alt) = match input {
-        Input::Http { req, .. } => (
-            req.method().clone(),
-            protocol.alt(req.uri()),
-            protocol.gemini_generate_without_alt(req.uri()),
-        ),
-        Input::Socket { .. } => (Method::GET, None, false),
+    let (method, alt) = match input {
+        Input::Http { req, .. } => (req.method().clone(), protocol.alt(req.uri())),
+        Input::Socket { .. } => (Method::GET, Default::default()),
     };
     Call {
         count_snapshot: keyed_post(input, reference.as_deref(), "/v1/messages/count_tokens")
@@ -234,14 +234,14 @@ fn admitted_call(
             .and_then(|req| req.extensions().get().copied()),
         uncatalogued: Default::default(),
         observation: None,
-        gateway_dispatch: None,
         scope: responses_state::scope(record, &caller),
         socket: None,
         job_pin: None,
         protocol,
         method,
-        alt,
-        gemini_generate_without_alt,
+        alt: alt.upstream,
+        alt_sse: alt.sse,
+        gemini_generate_without_alt: alt.absent && protocol.operation() == Operation::Generate,
         reference,
         session: Default::default(),
         // The session and conversation-prefix scope: the client key's id, nobody for open access.
@@ -257,37 +257,17 @@ fn admitted_call(
 }
 
 impl Call {
-    /// Sends a poll to the credential and the model its job was created with.
+    /// Sends a poll to the credential and the model its job was created with, and answers it in
+    /// the form of the API that created the job.
     fn pin_job(&mut self, binding: JobBinding) {
+        if binding.openai && self.protocol == Protocol::Video(VideoRoute::NativePoll) {
+            self.protocol = Protocol::Video(VideoRoute::OpenAiPoll);
+        }
         self.model = if matches!(self.protocol, Protocol::Video(_)) && binding.model.trim().is_empty() {
             videos::XAI_MODEL.to_owned()
         } else {
             binding.model
         };
         self.job_pin = Some(binding.credential);
-    }
-
-    /// Joins the request's observation, and names the dispatches an observation may follow.
-    fn observe(&mut self, native_route: bool) {
-        self.observation = crate::observability::api::CHAT_OBSERVATION
-            .try_with(Clone::clone)
-            .ok()
-            .flatten();
-        self.gateway_dispatch = ((self.protocol == Protocol::Chat || native_route && self.stream)
-            && !self.access.principal.is_empty()
-            && self.socket.is_none())
-        .then(crate::observability::api::current_request_id)
-        .flatten()
-        .map(|correlation| GatewayDispatch {
-            correlation,
-            ordinal: Default::default(),
-        });
-    }
-}
-
-fn refusal_name(reason: ck_quota::Refusal) -> &'static str {
-    match reason {
-        ck_quota::Refusal::Exhausted => "insufficient_quota",
-        ck_quota::Refusal::StorageUnavailable => "quota_storage_unavailable",
     }
 }

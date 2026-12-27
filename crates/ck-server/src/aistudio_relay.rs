@@ -1,5 +1,4 @@
-//! `/v1/ws`: the AI Studio relay route (sdk/cliproxy service_auth.go
-//! `ensureWebsocketGateway`, internal/api `AttachWebsocketRoute`, internal/wsrelay).
+//! `/v1/ws`: the AI Studio relay route.
 //!
 //! A browser running the AI Studio bridge connects here. Its session is registered with
 //! the executors' [`Relay`] under a random `aistudio-…` name, and a runtime-only
@@ -7,9 +6,9 @@
 //! listed in `oauth.providers.aistudio.relay-keys` registers a browser; client keys do
 //! not. An empty list, or a config without client keys, refuses every browser.
 //!
-//! The transport follows gorilla and session.go: a ping every 30 seconds, a read
-//! deadline of 60 seconds that only a pong extends, 10-second writes, frames up to
-//! 64 MiB; text and binary frames are both read as JSON messages.
+//! The transport sends a ping every 30 seconds and has a read deadline of 60 seconds that
+//! only a pong extends, 10-second writes and frames up to 64 MiB; text and binary frames
+//! are both read as JSON messages.
 
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
@@ -32,7 +31,6 @@ use crate::Runtime;
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const HEARTBEAT: Duration = Duration::from_secs(30);
-/// `maxInboundMessageLen`.
 const MAX_MESSAGE: usize = 64 << 20;
 
 /// The keys that may register a browser: `oauth.providers.aistudio.relay-keys`, or none
@@ -64,7 +62,7 @@ pub(crate) fn routes(rt: &Arc<Runtime>) -> Router<Arc<Runtime>> {
         .route_layer(middleware::from_fn_with_state(rt.clone(), require_relay_key))
 }
 
-/// Go `wsOnConnected` / `wsOnDisconnected`.
+/// Adds the credential of a browser's session, or logs why one ended.
 fn observe(rt: &Weak<Runtime>, provider: &str, cause: Option<&str>) {
     let Some(rt) = rt.upgrade() else {
         return;

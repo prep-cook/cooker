@@ -168,29 +168,4 @@ impl Finalizer {
             || result.as_ref().is_err_and(owner_stopped)
             || self.call.socket.is_some() && stopped == Some(Terminal::Cancelled)
     }
-
-    pub(super) fn lease_result(
-        &self,
-        target: &Target,
-        result: &Result<(), ExecError>,
-        seen: &Progress<'_>,
-    ) -> LeaseResult {
-        let outcome = match result {
-            Ok(()) => Selected::Success,
-            Err(error) => Selected::Failure(candidate::classify(error, &target.candidate.credential, &self.rules)),
-        };
-        let native_terminal = seen
-            .native_protocol
-            .filter(|_| matches!(outcome, Selected::Failure(_)))
-            .map(|((dispatch, ordinal), proof)| NativeTerminal {
-                correlation: dispatch.correlation.clone(),
-                ordinal,
-                failure: AttemptFailure::protocol(proof),
-            });
-        LeaseResult {
-            outcome,
-            chat_rejection: None,
-            native_terminal,
-        }
-    }
 }

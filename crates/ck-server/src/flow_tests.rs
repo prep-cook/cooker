@@ -170,25 +170,18 @@ fn two_entries(a: &str, b: &str) -> String {
     )
 }
 
-type OwnerFact = (String, u32, serde_json::Value);
-type OwnerResults = Vec<(bool, Selected, Option<OwnerFact>)>;
+/// The results leases reported on this thread, and whether each was the lease's last.
+type OwnerResults = Vec<(bool, Selected)>;
 
-// Only the current-thread Chat rejection fixtures opt in.
+// Only current-thread tests opt in.
 thread_local! {
     static OWNER_RESULTS: std::cell::RefCell<Option<OwnerResults>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn observe_result(reported: bool, outcome: &Selected, fact: Option<&ChatRejection>) {
+pub(super) fn observe_result(reported: bool, outcome: &Selected) {
     OWNER_RESULTS.with_borrow_mut(|probe| {
         if let Some(results) = probe {
-            let fact = fact.map(|fact| {
-                (
-                    fact.correlation.clone(),
-                    fact.ordinal,
-                    serde_json::to_value(fact.rejection).unwrap(),
-                )
-            });
-            results.push((reported, outcome.clone(), fact));
+            results.push((reported, outcome.clone()));
         }
     });
 }
@@ -212,7 +205,7 @@ mod error_events;
 #[path = "flow_tests/key_policy.rs"]
 mod key_policy;
 #[path = "flow_tests/native_terminal.rs"]
-pub(super) mod native_terminal;
+mod native_terminal;
 #[path = "flow_tests/probe_recheck.rs"]
 mod probe_recheck;
 #[path = "flow_tests/request_ingress.rs"]
@@ -227,7 +220,7 @@ mod undispatched;
 mod websocket_drain;
 
 #[tokio::test]
-async fn chat_rejection_reaches_lease_result_with_its_dispatch_ordinal() {
+async fn a_provider_429_ends_its_lease_before_the_next_credential_serves() {
     use chat_rejection::{
         assert_chat_success, assert_seven_tokens_are_saved, charged_chat_reply, configured_quota_runtime,
         start_owner_chat,
@@ -255,10 +248,9 @@ async fn chat_rejection_reaches_lease_result_with_its_dispatch_ordinal() {
 
     let results = OWNER_RESULTS.with_borrow_mut(|probe| probe.take().unwrap());
     assert!(
-        matches!(&results[..], [(true, Selected::Failure(failure), _), (true, Selected::Success, None)] if failure.status == 429),
+        matches!(&results[..], [(true, Selected::Failure(failure)), (true, Selected::Success)] if failure.status == 429),
         "{results:?}"
     );
-    chat_rejection::assert_owner_429(results[0].2.as_ref());
 }
 
 #[test]

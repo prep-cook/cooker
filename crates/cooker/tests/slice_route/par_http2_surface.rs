@@ -31,7 +31,7 @@ async fn par_http2_model_list_cloaking_reads_the_shared_setting() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn par_http2_response_framing_follows_go_net_http() {
+async fn par_http2_buffered_answers_carry_their_length() {
     let up = upstream(|sent, _| answer(&sent.body)).await;
     let models: String = (0..40)
         .map(|i| format!("            - name: {MODEL}\n              alias: listed-model-number-{i}\n"))
@@ -41,8 +41,8 @@ async fn par_http2_response_framing_follows_go_net_http() {
     let headers = [("authorization", auth.as_str()), ("anthropic-version", "2023-06-01")];
     let got = get(&service, "/v1/models", &headers).await;
     assert!(got.text.len() > 2048, "a large catalog: {}", got.text.len());
-    assert_eq!(got.header("transfer-encoding"), "chunked", "{:?}", got.headers);
-    assert_eq!(got.header("content-length"), "");
+    assert_eq!(got.header("transfer-encoding"), "", "{:?}", got.headers);
+    assert_eq!(got.header("content-length"), got.text.len().to_string());
 
     let got = get(&service, "/", &[]).await;
     assert_eq!(
@@ -55,8 +55,9 @@ async fn par_http2_response_framing_follows_go_net_http() {
     let url = format!("http://127.0.0.1:{}/healthz", service.port);
     let got = read(wreq::Client::new().head(url)).await;
     assert_eq!(got.status, 200);
-    assert_eq!(got.header("content-length"), "", "{:?}", got.headers);
-    assert_eq!(got.header("transfer-encoding"), "");
+    let length = r#"{"status":"ok"}"#.len().to_string();
+    assert_eq!(got.header("content-length"), length, "{:?}", got.headers);
+    assert_eq!(got.text, "");
 
     let got = get(&service, "/v1/models", &[]).await;
     assert_eq!(got.status, 401);
@@ -100,6 +101,10 @@ async fn par_http2_answers_carry_the_trace_id() {
     assert_eq!(parts.len(), 3, "trace id: {:?}", got.headers);
     assert_eq!((parts[0].len(), parts[1].len()), (14, 16), "{parts:?}");
     assert_eq!(parts[2].as_bytes()[14], b'7', "UUIDv7: {parts:?}");
+    assert_eq!(got.header("request-id"), "");
+    let got = post(&service, "/v1/messages", &body).await;
+    assert_eq!(got.status, 200, "{}", got.text);
+    assert_eq!(got.header("request-id").len(), 36, "{:?}", got.headers);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -201,7 +206,8 @@ fn accepted_rows() -> Vec<Row> {
         ok(MESSAGES, chat(""), r#""text":"hi""#),
         ok(MESSAGES, chat(stream), "event: message_stop"),
         ok(&gemini("generateContent"), contents.into(), r#""text":"hi""#),
-        ok(&gemini("streamGenerateContent"), contents.into(), "data: {"),
+        ok(&gemini("streamGenerateContent"), contents.into(), "[{"),
+        ok(&gemini("streamGenerateContent?alt=sse"), contents.into(), "data: {"),
         Row {
             upstream: r#""signature":"sig-1""#,
             ..ok(MESSAGES, signed, "event: message_stop")

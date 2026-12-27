@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use crate::codec::event::Kind;
 use crate::codec::{self, Capability, Operation, RequestFence, RequestView, ResponseIngress, ValidatedRequest};
-use crate::exec::{ExecError, FailureScope};
+use crate::exec::{ExecError, FailureScope, StreamFailure};
 use ck_stream::{Lease, Read, Reader, Terminal, Writer};
 use futures_util::{FutureExt, StreamExt};
 use http::HeaderMap;
@@ -521,18 +521,7 @@ async fn storage(writer: &mut Writer, error: ck_stream::Error) -> Result<(), Exe
         ck_stream::Error::InvalidPosition | ck_stream::Error::InvalidRecord | ck_stream::Error::IncompleteRecord => {
             Err(defect(writer))
         }
-        error => Err(stored(&error)),
-    }
-}
-
-/// The attempt failure of a storage error.
-pub(crate) fn stored(error: &ck_stream::Error) -> ExecError {
-    match error {
-        ck_stream::Error::StorageExhausted | ck_stream::Error::Io(_) => {
-            ExecError::local(503, FailureScope::Request, "stream.storage_exhausted")
-        }
-        ck_stream::Error::Gone => gone(),
-        _ => defective(),
+        error => Err(ExecError::stored(&error)),
     }
 }
 
@@ -540,8 +529,8 @@ pub(crate) fn stored(error: &ck_stream::Error) -> ExecError {
 fn stopped_outcome(terminal: Terminal) -> Result<(), ExecError> {
     match terminal {
         Terminal::Done | Terminal::Cancelled | Terminal::ClientDisconnected | Terminal::Shutdown => Ok(()),
-        Terminal::Gone => Err(gone()),
-        Terminal::StorageExhausted => Err(stored(&ck_stream::Error::StorageExhausted)),
+        Terminal::Gone => Err(ExecError::stream(StreamFailure::Gone)),
+        Terminal::StorageExhausted => Err(ExecError::stream(StreamFailure::StorageExhausted)),
         Terminal::UpstreamError | Terminal::ProducerLost => Err(defective()),
     }
 }
@@ -554,9 +543,5 @@ fn defect(writer: &mut Writer) -> ExecError {
 
 /// A gateway defect: 500, never failed over, unlike a producer panic's 502.
 fn defective() -> ExecError {
-    ExecError::local(500, FailureScope::Request, "stream.producer_lost")
-}
-
-fn gone() -> ExecError {
-    ExecError::local(410, FailureScope::Request, "stream.gone")
+    ExecError::stream(StreamFailure::Defect)
 }

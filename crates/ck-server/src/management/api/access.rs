@@ -136,7 +136,7 @@ impl Attempts {
             && let Some(until) = entry.blocked_until
         {
             if now < until {
-                let remaining = go_duration_seconds(until - now);
+                let remaining = whole_seconds(until - now);
                 return Err((
                     StatusCode::FORBIDDEN,
                     format!("IP banned due to too many failed attempts. Try again in {remaining}"),
@@ -407,17 +407,9 @@ impl Access {
     }
 }
 
-/// `Duration.Round(time.Second).String()` for non-negative whole seconds.
-fn go_duration_seconds(d: Duration) -> String {
-    let secs = (d.as_nanos() + 500_000_000) / 1_000_000_000;
-    let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
-    if h > 0 {
-        format!("{h}h{m}m{s}s")
-    } else if m > 0 {
-        format!("{m}m{s}s")
-    } else {
-        format!("{s}s")
-    }
+/// `d` rounded half up to whole seconds.
+fn whole_seconds(d: Duration) -> String {
+    ck_config::format_duration(Duration::from_secs((d + Duration::from_millis(500)).as_secs()))
 }
 
 /// The key of `Authorization: Bearer <key>` (the scheme is case-insensitive, the value

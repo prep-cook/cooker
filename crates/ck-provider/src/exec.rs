@@ -14,6 +14,7 @@ use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use http::HeaderMap;
 
+use crate::codec;
 use crate::format::Format;
 
 mod usage;
@@ -392,6 +393,20 @@ pub enum FailureScope {
     Transport,
 }
 
+/// Why cooker itself ended an exchange's stream. Retry decisions read this, never the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamFailure {
+    StorageExhausted,
+    Gone,
+    /// A gateway defect, which another credential would meet too.
+    Defect,
+    /// The producer task panicked; another attempt may succeed.
+    ProducerPanic,
+    /// The client left or cancelled.
+    Cancelled,
+    Shutdown,
+}
+
 #[derive(Debug, Clone)]
 pub struct ExecError {
     pub status: u16,
@@ -414,6 +429,8 @@ pub struct ExecError {
     /// `body` is an upstream response's message rather than text this process wrote. Routes
     /// that hide local detail from clients (Anthropic) show upstream messages only.
     pub upstream: bool,
+    /// Set by [`Self::stream`] only.
+    pub stream_failure: Option<StreamFailure>,
 }
 
 impl ExecError {
@@ -427,7 +444,35 @@ impl ExecError {
             direct: false,
             addon: None,
             upstream: false,
+            stream_failure: None,
         }
+    }
+
+    /// The failure of a stream cooker itself ended.
+    pub fn stream(cause: StreamFailure) -> Self {
+        let (status, scope, code) = match cause {
+            StreamFailure::StorageExhausted => (503, FailureScope::Request, "stream.storage_exhausted"),
+            StreamFailure::Gone => (410, FailureScope::Request, "stream.gone"),
+            StreamFailure::Defect => (500, FailureScope::Request, "stream.producer_lost"),
+            StreamFailure::ProducerPanic => (502, FailureScope::Transport, "stream.producer_lost"),
+            // ponytail: no protocol names a status for a cancel or shutdown before the first
+            // byte; 499 and 503 say them until one does.
+            StreamFailure::Cancelled => (499, FailureScope::Request, "stream.cancelled"),
+            StreamFailure::Shutdown => (503, FailureScope::Request, "stream.shutdown"),
+        };
+        Self {
+            stream_failure: Some(cause),
+            ..Self::local(status, scope, code)
+        }
+    }
+
+    /// The failure of the stream store.
+    pub fn stored(error: &ck_stream::Error) -> Self {
+        Self::stream(match error {
+            ck_stream::Error::StorageExhausted | ck_stream::Error::Io(_) => StreamFailure::StorageExhausted,
+            ck_stream::Error::Gone => StreamFailure::Gone,
+            _ => StreamFailure::Defect,
+        })
     }
 
     /// Marks an error built from an upstream response.
@@ -450,3 +495,33 @@ impl fmt::Display for ExecError {
 }
 
 impl std::error::Error for ExecError {}
+
+/// A failure before anything was sent: a storage failure maps by its inner error;
+/// anything else is a gateway defect, since the request passed this destination's fence.
+pub(crate) fn encoding(error: codec::Error) -> ExecError {
+    match error {
+        codec::Error::Storage(
+            error @ (ck_stream::Error::StorageExhausted | ck_stream::Error::Io(_) | ck_stream::Error::Gone),
+        ) => ExecError::stored(&error),
+        error => ExecError::local(500, FailureScope::Request, format!("request encoding failed: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_failure_keeps_its_cause_apart_from_its_code() {
+        let defect = ExecError::stored(&ck_stream::Error::Closed);
+        let panic = ExecError::stream(StreamFailure::ProducerPanic);
+        assert_eq!(defect.body, panic.body);
+        assert_eq!((defect.status, defect.scope), (500, FailureScope::Request));
+        assert_eq!((panic.status, panic.scope), (502, FailureScope::Transport));
+        assert_ne!(defect.stream_failure, panic.stream_failure);
+
+        let gone = encoding(codec::Error::Storage(ck_stream::Error::Gone));
+        assert_eq!((gone.status, gone.stream_failure), (410, Some(StreamFailure::Gone)));
+        assert_eq!(encoding(codec::Error::Schema).stream_failure, None);
+    }
+}

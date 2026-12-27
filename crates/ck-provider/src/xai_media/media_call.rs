@@ -31,6 +31,7 @@ impl MediaCall<'_> {
                 .ok()
                 .filter(|model| !model.is_empty())
                 .unwrap_or_else(|| self.attempt.model.trim().to_owned()),
+            openai: false,
         }
     }
 

@@ -2,7 +2,8 @@
 
 use super::*;
 
-/// What the handler knows of a request once its body is read.
+/// The upstream models of one observed exchange that no configured row names, numbered in the
+/// order they were first sent to. It stops numbering at 32 names or 64 KiB of them.
 #[derive(Default)]
 pub(super) struct Uncatalogued {
     models: Vec<Arc<str>>,
@@ -23,54 +24,19 @@ impl Uncatalogued {
 }
 pub(super) type Exchange = Arc<crate::observability::capture::dispatcher::Exchange>;
 
-pub(super) struct GatewayDispatch {
-    pub(super) correlation: String,
-    // Gateway invocations, not stream attempt numbers, capture rows or transport sends.
-    pub(super) ordinal: std::sync::atomic::AtomicU32,
-}
-
-impl GatewayDispatch {
-    #[allow(deprecated, reason = "AtomicU32::try_update is newer than the workspace MSRV")]
-    pub(super) fn invoke(&self, credential: &ck_provider::credential::Credential) -> Option<u32> {
-        use std::sync::atomic::Ordering::Relaxed;
-        if !matches!(credential.source, ck_provider::credential::Source::Config { .. }) {
-            // Do not label an invocation after leaving the static-credential sequence.
-            self.ordinal.store(u32::MAX, Relaxed);
-            return None;
-        }
-        self.ordinal
-            .fetch_update(Relaxed, Relaxed, |number| number.checked_add(1))
-            .ok()
-            .map(|number| number + 1)
-    }
-}
-
-#[cfg_attr(not(test), expect(dead_code, reason = "No production reader in this slice"))]
-pub(super) struct ChatRejection {
-    pub(super) correlation: String,
-    pub(super) ordinal: u32,
-    pub(super) rejection: Rejection,
-}
-
-#[cfg_attr(not(test), expect(dead_code, reason = "No production reader in this slice"))]
-pub(super) struct NativeTerminal {
-    pub(super) correlation: String,
-    pub(super) ordinal: u32,
-    pub(super) failure: AttemptFailure,
-}
-
 pub(super) struct Call {
     pub(super) count_snapshot: Option<crate::observability::capture::dispatcher::Snapshot>,
     pub(super) native_snapshot: Option<crate::observability::capture::dispatcher::Snapshot>,
     pub(super) uncatalogued: std::sync::OnceLock<Arc<std::sync::Mutex<Uncatalogued>>>,
     pub(super) observation: Option<Arc<crate::observability::capture::dispatcher::Exchange>>,
-    pub(super) gateway_dispatch: Option<GatewayDispatch>,
     pub(super) scope: HistoryScope,
     pub(super) socket: Option<SocketTurn>,
     pub(super) job_pin: Option<String>,
     pub(super) protocol: Protocol,
     pub(super) method: Method,
     pub(super) alt: Option<String>,
+    /// The query asks for server-sent events (`alt=sse`), which `alt` does not tell from none.
+    pub(super) alt_sse: bool,
     pub(super) gemini_generate_without_alt: bool,
     pub(super) reference: Option<String>,
     /// The session the usage records name.
@@ -83,10 +49,10 @@ pub(super) struct Call {
     pub(super) began: Instant,
     /// The HTTP request's arrival, for the usage record.
     pub(super) origin: Arc<crate::observability::api::Clock>,
-    /// The authenticated client, for the executors' request context (old `call.caller`).
+    /// The authenticated client, for the executors' request context.
     pub(super) access: Caller,
     /// The client's request headers and decoded body, as the executors' request context
-    /// reads them (old `Call::headers`, `Call::body`).
+    /// reads them.
     pub(super) headers: HeaderMap,
     pub(super) body: Bytes,
 }

@@ -19,18 +19,8 @@ impl Finalizer {
                 AttemptFailure::Rejection(proof) => Some(proof),
                 _ => None,
             });
-        let chat_rejection = match (seen.invocation, seen.failure) {
-            (Some((dispatch, ordinal)), Some(AttemptFailure::Rejection(rejection))) if error.status == 429 => {
-                Some(ChatRejection {
-                    correlation: dispatch.correlation.clone(),
-                    ordinal,
-                    rejection,
-                })
-            }
-            _ => None,
-        };
         let _ = started.send(Start::Sent(
-            Box::new(Err((error.clone(), rejection, chat_rejection))),
+            Box::new(Err((error.clone(), rejection))),
             seen.picked.lcp.take(),
         ));
     }
@@ -69,11 +59,6 @@ impl Finalizer {
             seen.picked.lcp.take(),
         ));
         drop(begun.stream);
-        seen.accepted = seen.invocation.filter(|_| {
-            self.native_stream_eligible
-                && matches!(self.call.protocol, Protocol::Responses { codex: false })
-                && begun.accepted_native_stream.is_some()
-        });
         begun.producer.completion()
     }
 
@@ -144,14 +129,10 @@ impl Finalizer {
         }
     }
 
-    /// Notes the protocol error an accepted native stream ended with, unless its owner ended it.
+    /// Notes the protocol error an observed native stream ended with, unless its owner ended it.
     fn note_protocol_error(&self, failed: &ProducerFailure, seen: &mut Progress<'_>) {
-        if (seen.native_exchange.is_none() && seen.accepted.is_none()) || self.owner_ended() {
-            return;
-        }
-        if seen.native_exchange.is_some() {
+        if seen.native_exchange.is_some() && !self.owner_ended() {
             seen.failure = failed.protocol_error.map(AttemptFailure::protocol);
         }
-        seen.native_protocol = seen.accepted.zip(failed.protocol_error);
     }
 }

@@ -4,9 +4,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;
 
-use super::{
-    BOOM, Config, DataControl, OWNER_RESULTS, OwnerFact, REPLY, Runtime, Selected, head, response_text, stream_upstream,
-};
+use super::{BOOM, Config, DataControl, OWNER_RESULTS, REPLY, Runtime, Selected, head, response_text, stream_upstream};
 
 use crate::testing::Counts;
 
@@ -89,17 +87,6 @@ pub(super) async fn assert_seven_tokens_are_saved(counts: &Counts, writer: ck_qu
     assert_eq!(counts.used("key-2"), 7);
 }
 
-pub(super) fn assert_owner_429(fact: Option<&OwnerFact>) {
-    let (correlation, ordinal, rejection) =
-        fact.expect("missing sent 429 at Lease result owner (retry, wire and durable debit passed)");
-    assert_eq!(uuid::Uuid::parse_str(correlation).unwrap().get_version_num(), 7);
-    assert_eq!(*ordinal, 1);
-    assert_eq!(
-        *rejection,
-        serde_json::json!({"origin":"provider", "phase":"before_output", "terminal":"rejected", "status":429})
-    );
-}
-
 #[tokio::test]
 async fn chat_alias_retry_notes_provider_429_before_completing_success() {
     let reply = charged_chat_reply();
@@ -135,10 +122,9 @@ async fn chat_alias_retry_notes_provider_429_before_completing_success() {
 
     let results = OWNER_RESULTS.with_borrow_mut(|probe| probe.take().unwrap());
     assert!(
-        matches!(&results[..], [(false, Selected::Failure(failure), _), (true, Selected::Success, None)] if failure.status == 429),
+        matches!(&results[..], [(false, Selected::Failure(failure)), (true, Selected::Success)] if failure.status == 429),
         "expected nonfinal provider 429 and clean final success at the lease owner"
     );
-    assert_owner_429(results[0].2.as_ref());
 }
 
 #[tokio::test]

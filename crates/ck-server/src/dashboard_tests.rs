@@ -31,22 +31,19 @@ async fn the_management_page_matches_the_build() {
     }
     let (_rt, state) = states();
     let app = management::router(state);
-    // The second address is where the safe-mode warning page leads.
-    for uri in ["/management.html", "/management.html?safe-mode=configure"] {
-        let (status, page) = get(&app, uri).await;
-        assert_eq!(status, StatusCode::OK, "{uri}");
-        if BUILT == "1" {
-            let script = page.split("src=\"").nth(1).and_then(|rest| rest.split('"').next());
-            // Vite's base is "./": the page names its files relative to itself.
-            let script = script
-                .and_then(|src| src.strip_prefix('.'))
-                .expect("a script of its own");
-            let (status, _) = get(&app, script).await;
-            assert_eq!(status, StatusCode::OK, "{uri}");
-        } else {
-            assert!(page.contains("This build has no dashboard"), "{uri}");
-            assert!(!page.contains("<script"), "{uri}");
-        }
+    let (status, page) = get(&app, "/management.html").await;
+    assert_eq!(status, StatusCode::OK);
+    if BUILT == "1" {
+        let script = page.split("src=\"").nth(1).and_then(|rest| rest.split('"').next());
+        // Vite's base is "./": the page names its files relative to itself.
+        let script = script
+            .and_then(|src| src.strip_prefix('.'))
+            .expect("a script of its own");
+        let (status, _) = get(&app, script).await;
+        assert_eq!(status, StatusCode::OK);
+    } else {
+        assert!(page.contains("This build has no dashboard"));
+        assert!(!page.contains("<script"));
     }
 }
 
@@ -95,9 +92,12 @@ async fn the_server_has_every_route_the_dashboard_calls() {
     for (method, path) in calls.into_iter().chain(unknown.clone()) {
         let uri = parameter.replace_all(&path, "x").into_owned();
         let request = Request::builder().method(method.as_str()).uri(uri);
-        // Without a key a route answers 401, and a path or method without one 404.
+        // Without a key a route answers 401, a path without one 404 and a wrong method 404 or 405.
         let response = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
-        if response.status() == StatusCode::NOT_FOUND {
+        if matches!(
+            response.status(),
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+        ) {
             missing.push((method, path));
         }
     }

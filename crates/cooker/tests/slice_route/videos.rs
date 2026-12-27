@@ -4,10 +4,11 @@ use super::*;
 use std::io::Write as _;
 use std::net::TcpStream;
 
-const CREATE: &str = "/openai/v1/videos";
-const NATIVE: &str = "/v1/videos/vid_1";
-const POLL: &str = "/openai/v1/videos/vid_1";
-const FILE_PATH: &str = "/openai/v1/videos/vid_1/content";
+/// OpenAI's create; xAI's is `NATIVE_CREATE`. Both APIs poll and download at the same paths.
+const CREATE: &str = "/v1/videos";
+const NATIVE_CREATE: &str = "/v1/videos/generations";
+const POLL: &str = "/v1/videos/vid_1";
+const FILE_PATH: &str = "/v1/videos/vid_1/content";
 const VIDEO: &[u8] = b"0123video-fixture";
 const XAI_MODEL: &str = "grok-imagine-video";
 const MANAGER: &str = "video-fixture-manager";
@@ -70,43 +71,52 @@ fn video_upstream(complete: &serde_json::Value) -> Mock {
     ])
 }
 
-fn assert_create_pins_the_job(s: &Service, upstream: &Mock) {
-    let create = http::post_to(
-        s.port,
-        CREATE,
-        Some(CLIENT_KEY),
-        &[],
-        r#"{"model":"sora-2","prompt":"waves"}"#,
-    );
+/// Creates the job through OpenAI's API, or xAI's when `native`.
+fn assert_create_pins_the_job(s: &Service, upstream: &Mock, native: bool) {
+    let (path, body) = if native {
+        (NATIVE_CREATE, r#"{"model":"grok-imagine-video","prompt":"waves"}"#)
+    } else {
+        (CREATE, r#"{"model":"sora-2","prompt":"waves"}"#)
+    };
+    let create = http::post_to(s.port, path, Some(CLIENT_KEY), &[], body);
     assert_eq!(create.status, 200, "{}", create.body);
-    assert_eq!(create.json()["status"], "queued");
-    assert_eq!(create.json()["id"], "vid_1");
+    if native {
+        assert_eq!(create.json()["request_id"], "vid_1");
+    } else {
+        assert_eq!(create.json()["status"], "queued");
+        assert_eq!(create.json()["id"], "vid_1");
+    }
     assert_eq!(upstream_body(&upstream.seen()[0])["model"], XAI_MODEL);
 }
 
 fn assert_hidden_from_another_key(s: &Service) {
-    for path in [NATIVE, POLL, FILE_PATH] {
+    for path in [POLL, FILE_PATH] {
         assert_eq!(get_job(s, path, OTHER_KEY).status, 404, "{path}");
     }
 }
 
-/// A pending poll, then two concurrent polls that both see the completed job.
-fn poll_until_done(s: &Service, upstream: &Mock, url: &str, complete: &serde_json::Value) {
+/// A pending poll, then two concurrent polls that both see the completed job, all in the form of
+/// the API that created it.
+fn poll_until_done(s: &Service, upstream: &Mock, url: &str, complete: &serde_json::Value, native: bool) {
     let pending = get_job(s, POLL, CLIENT_KEY);
     assert_eq!(pending.status, 200, "{}", pending.body);
     assert_eq!(pending.json()["progress"], 40);
-    assert_eq!(pending.json()["status"], "queued");
+    assert_eq!(pending.json()["status"], if native { "pending" } else { "queued" });
     upstream.rendezvous(4);
-    let (done, native) = thread::scope(|scope| {
-        let done = scope.spawn(|| get_job(s, POLL, CLIENT_KEY));
-        let native = get_job(s, NATIVE, CLIENT_KEY);
-        (done.join().unwrap(), native)
+    let polls = thread::scope(|scope| {
+        let other = scope.spawn(|| get_job(s, POLL, CLIENT_KEY));
+        [get_job(s, POLL, CLIENT_KEY), other.join().unwrap()]
     });
-    assert_eq!(done.status, 200, "{}", done.body);
-    assert_eq!(done.json()["video_url"], url);
-    assert_eq!(done.json()["status"], "completed");
-    assert_eq!(native.status, 200, "{}", native.body);
-    assert_eq!(native.json(), *complete);
+    for done in polls {
+        assert_eq!(done.status, 200, "{}", done.body);
+        if native {
+            assert_eq!(done.json(), *complete);
+        } else {
+            assert_eq!(done.json()["object"], "video");
+            assert_eq!(done.json()["video_url"], url);
+            assert_eq!(done.json()["status"], "completed");
+        }
+    }
 }
 
 /// The download, and its resume from a byte cursor by the same key only.
@@ -129,7 +139,7 @@ fn assert_sends_stay_pinned(upstream: &Mock, other: &Mock, files: &Mock) {
         seen.iter()
             .all(|send| send.auth.as_deref() == Some(&format!("Bearer {KEY_A}")))
     );
-    assert!(seen[1..].iter().all(|send| send.path == NATIVE && send.body.is_empty()));
+    assert!(seen[1..].iter().all(|send| send.path == POLL && send.body.is_empty()));
     assert!(other.seen().is_empty());
     let downloaded = files.seen();
     assert_eq!(downloaded.len(), 1);
@@ -149,10 +159,7 @@ fn assert_job_charged_once(s: &Service, remaining: u64) {
         job[0]["tokens"]["total_tokens"].as_u64(),
         (remaining != 100).then_some(100 - remaining)
     );
-    assert!(matches!(
-        job[0]["endpoint"].as_str(),
-        Some("GET /v1/videos/{request_id}" | "GET /openai/v1/videos/{video_id}")
-    ));
+    assert_eq!(job[0]["endpoint"], "GET /v1/videos/{video_id}");
     assert_eq!(job[0]["target"], "first/grok-imagine-video");
     assert_eq!(job[0]["api_key"], "key-1");
     assert!(
@@ -165,10 +172,12 @@ fn assert_job_charged_once(s: &Service, remaining: u64) {
 
 #[test]
 fn video_polls_and_download_pin_and_charge_reported_tokens_once() {
-    for (usage, remaining) in [
-        (serde_json::json!({"total_tokens":7,"cost_in_usd_ticks":333}), 93),
-        (serde_json::json!({"input_tokens":5,"output_tokens":2}), 93),
-        (serde_json::json!({"cost_in_usd_ticks":333}), 100),
+    let total = serde_json::json!({"total_tokens":7,"cost_in_usd_ticks":333});
+    for (usage, remaining, native) in [
+        (total.clone(), 93, false),
+        (total, 93, true),
+        (serde_json::json!({"input_tokens":5,"output_tokens":2}), 93, false),
+        (serde_json::json!({"cost_in_usd_ticks":333}), 100, true),
     ] {
         let files = Mock::start(vec![Reply::Audio {
             chunks: vec![VIDEO],
@@ -181,9 +190,9 @@ fn video_polls_and_download_pin_and_charge_reported_tokens_once() {
         let upstream = video_upstream(&complete);
         let other = Mock::start(vec![]);
         let mut s = start(&upstream, &other);
-        assert_create_pins_the_job(&s, &upstream);
+        assert_create_pins_the_job(&s, &upstream, native);
         assert_hidden_from_another_key(&s);
-        poll_until_done(&s, &upstream, &url, &complete);
+        poll_until_done(&s, &upstream, &url, &complete, native);
         assert_download_resumes(&s);
         assert_sends_stay_pinned(&upstream, &other, &files);
         assert_job_charged_once(&s, remaining);
@@ -192,10 +201,36 @@ fn video_polls_and_download_pin_and_charge_reported_tokens_once() {
     }
 }
 
+fn assert_refused_submissions(service: &Service, form: &str) {
+    for (path, content_type, body, reason) in [
+        (
+            "/v1/videos?bad=%z0",
+            "application/x-www-form-urlencoded",
+            form,
+            "invalid URL escape",
+        ),
+        (CREATE, "application/json", "{", "body must be valid JSON"),
+        (CREATE, "application/json", r#"{"model":"unknown"}"#, "not supported"),
+        (CREATE, "application/json", "{}", "prompt is required"),
+    ] {
+        let bad = request(service, "POST", path, CLIENT_KEY, content_type, body);
+        assert_eq!(bad.status, 400, "{}", bad.body);
+        let reply = bad.json();
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains(reason), "{message}");
+        assert_eq!(
+            reply,
+            serde_json::json!({"error": {
+                "message": message, "type": "invalid_request_error", "param": null, "code": null
+            }})
+        );
+    }
+}
+
 #[test]
 fn video_form_and_native_operations_keep_their_endpoint_and_validation() {
     let upstream = Mock::start(
-        (0..6)
+        (0..5)
             .map(|i| Reply::Json(200, format!(r#"{{"request_id":"job_{i}"}}"#)))
             .collect(),
     );
@@ -203,10 +238,7 @@ fn video_form_and_native_operations_keep_their_endpoint_and_validation() {
     let mut s = start(&upstream, &other);
     let submit = |path, ct, body| request(&s, "POST", path, CLIENT_KEY, ct, body);
     let form = "model=sora-2&prompt=some+waves&seconds=5&size=1280x720";
-    let bad = submit("/openai/v1/videos?bad=%z0", "application/x-www-form-urlencoded", form);
-    assert_eq!(bad.status, 400, "{}", bad.body);
-    assert_eq!(bad.json()["status"], "failed");
-    assert!(bad.body.contains("invalid URL escape"));
+    assert_refused_submissions(&s, form);
     assert!(upstream.seen().is_empty());
     let made = submit(CREATE, "application/x-www-form-urlencoded", form);
     assert_eq!(made.status, 200, "{}", made.body);
@@ -231,8 +263,7 @@ fn video_form_and_native_operations_keep_their_endpoint_and_validation() {
     assert_eq!(bad.status, 400, "{}", bad.body);
     assert_eq!(upstream.seen().len(), 2);
     for (i, (path, body)) in [
-        ("/v1/videos", r#"{"prompt":"create"}"#),
-        ("/v1/videos/generations", r#"{"prompt":"generate"}"#),
+        (NATIVE_CREATE, r#"{"prompt":"generate"}"#),
         (
             edit,
             r#"{"prompt":"edit","video":{"url":"https://fixture.invalid/v.mp4"}}"#,
@@ -254,14 +285,7 @@ fn video_form_and_native_operations_keep_their_endpoint_and_validation() {
     assert_eq!(upstream_body(&seen[1])["prompt"], "more waves");
     assert_eq!(
         seen.iter().map(|s| s.path.as_str()).collect::<Vec<_>>(),
-        [
-            "/v1/videos/generations",
-            "/v1/videos/generations",
-            "/v1/videos/generations",
-            "/v1/videos/generations",
-            edit,
-            extend,
-        ]
+        [NATIVE_CREATE, NATIVE_CREATE, NATIVE_CREATE, edit, extend]
     );
     assert!(other.seen().is_empty());
     assert!(s.terminate().success());
@@ -280,7 +304,7 @@ fn the_lite_video_model_is_routed_under_its_own_name() {
     let other = Mock::start(vec![]);
     let mut s = start_model(&upstream, &other, LITE);
     let body = format!(r#"{{"model":"{LITE}","prompt":"waves"}}"#);
-    for path in [CREATE, "/v1/videos/generations"] {
+    for path in [CREATE, NATIVE_CREATE] {
         let answer = http::post_to(s.port, path, Some(CLIENT_KEY), &[], &body);
         assert_eq!(answer.status, 200, "{path}: {}", answer.body);
     }

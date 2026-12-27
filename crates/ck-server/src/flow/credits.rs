@@ -53,7 +53,7 @@ impl Run<'_> {
     }
 
     /// Whether the request qualifies. A private judge gets no attempt beyond its own, and a
-    /// token count none at all (Go's `ExecuteCount` has no credits fallback).
+    /// token count none at all.
     fn wants_credits(&self, route: &RouteMatch, outcome: &AttemptOutcome) -> bool {
         let (AttemptOutcome::Stop(failure) | AttemptOutcome::Exhausted(failure)) = outcome else {
             return false;

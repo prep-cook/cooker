@@ -7,7 +7,7 @@ impl Run<'_> {
     /// request's registry admits for its route. They are rebuilt with the
     /// request's registry, aliases and rules whenever the credential set changed, so a
     /// removed, disabled or re-tokened credential is never sent to from an earlier copy, and
-    /// a credential whose grant blocks it (old `grant_blocks`) or whose suspension is being
+    /// a credential whose grant blocks it or whose suspension is being
     /// recorded is left out.
     pub(super) fn current(&mut self, route: &RouteMatch) -> Vec<Arc<ProviderCandidate>> {
         let store = &self.rt.store;
@@ -56,7 +56,7 @@ impl Run<'_> {
             .collect()
     }
 
-    /// The upstream models `candidate` serves `route` with (old `execution_models`).
+    /// The upstream models `candidate` serves `route` with.
     pub(super) fn upstream_models(&self, candidate: &ProviderCandidate, route: &RouteMatch) -> UpstreamModels {
         let c = &candidate.credential;
         let route_model = if self.router_tokens.is_some() {

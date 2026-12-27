@@ -23,6 +23,11 @@ fn text_for(status: u16, text: &str) -> String {
 /// `param` and `code`. Members an upstream or the scheduler adds (a numeric `code`,
 /// `model`, `provider`, `reset_seconds`, ...) are kept.
 pub fn openai_body(status: u16, text: &str) -> String {
+    Obj::new().raw("error", &openai_error(status, text)).finish()
+}
+
+/// The `error` object of [`openai_body`], for a frame that wraps it.
+pub(crate) fn openai_error(status: u16, text: &str) -> String {
     let status = if status == 0 { 500 } else { status };
     let text = if gojson::trim(text).is_empty() {
         gojson::status_text(status)
@@ -55,7 +60,7 @@ pub fn openai_body(status: u16, text: &str) -> String {
     for (name, value) in &detail {
         out = out.raw(name, &gojson::sorted(value));
     }
-    Obj::new().raw("error", &out.finish()).finish()
+    out.finish()
 }
 
 /// Go `claudeErrorTypeFromStatus`.
@@ -180,13 +185,13 @@ fn write(failure: &Failure, render: impl FnOnce(u16, &str) -> Response) -> Respo
 
 /// An OpenAI route with no codec refuses every request with 501.
 pub fn not_implemented(message: &str) -> Response {
-    let detail = Obj::new()
-        .str("message", message)
-        .str("type", "invalid_request_error")
-        .raw("param", "null")
-        .str("code", "unsupported_endpoint")
-        .finish();
-    crate::http::respond::json(501, "application/json", Obj::new().raw("error", &detail).finish())
+    crate::http::errors::openai(
+        501,
+        message,
+        "invalid_request_error",
+        None,
+        Some("unsupported_endpoint"),
+    )
 }
 
 pub fn openai(failure: &Failure) -> Response {
@@ -213,44 +218,45 @@ pub fn gemini(failure: &Failure) -> Response {
     write(failure, crate::http::errors::gemini)
 }
 
-/// A local refusal with its own `type` and `code` (the envelope is
-/// `openai_body`'s).
-fn coded(status: u16, kind: &str, code: &str, message: &str) -> Response {
-    let detail = Obj::new()
-        .str("message", message)
-        .str("type", kind)
-        .str("code", code)
-        .finish();
-    crate::http::respond::gin_json(status, openai_body(status, &Obj::new().raw("error", &detail).finish()))
+/// Why early admission refuses a request before it reads one body byte. Each API's own builder
+/// writes it: [`Refusal::openai`], `http::errors::anthropic` or `http::errors::gemini`.
+pub(crate) struct Refusal {
+    pub(crate) status: u16,
+    pub(crate) message: &'static str,
+    /// Its name in the log, and its OpenAI `code`.
+    pub(crate) code: &'static str,
+    kind: &'static str,
 }
 
-/// Quota admission's refusal, before any body byte was read.
-pub fn quota(reason: ck_quota::Refusal) -> Response {
-    match reason {
-        ck_quota::Refusal::Exhausted => coded(
-            429,
-            "insufficient_quota",
-            "insufficient_quota",
-            "The API key has reached its token limit.",
-        ),
-        ck_quota::Refusal::StorageUnavailable => coded(
-            503,
-            "server_error",
-            "quota_storage_unavailable",
-            "Quota storage is unavailable; requests on keys with a token limit resume once it is saved again.",
-        ),
+/// No request ID is free (data control's live set is full), distinct from the quota refusals.
+pub(crate) const BUSY: Refusal = Refusal {
+    status: 503,
+    message: "Too many requests are in flight; retry later.",
+    code: "server_busy",
+    kind: "server_error",
+};
+
+impl Refusal {
+    pub(crate) fn quota(reason: ck_quota::Refusal) -> Self {
+        match reason {
+            ck_quota::Refusal::Exhausted => Self {
+                status: 429,
+                message: "The API key has reached its token limit.",
+                code: "insufficient_quota",
+                kind: "insufficient_quota",
+            },
+            ck_quota::Refusal::StorageUnavailable => Self {
+                status: 503,
+                message: "Quota storage is unavailable; requests on keys with a token limit resume once it is saved again.",
+                code: "quota_storage_unavailable",
+                kind: "server_error",
+            },
+        }
     }
-}
 
-/// No request ID is free (data control's live set is full): 503 `server_busy`, distinct
-/// from the quota refusals (owner decision 2026-11-19).
-pub fn busy() -> Response {
-    coded(
-        503,
-        "server_error",
-        "server_busy",
-        "Too many requests are in flight; retry later.",
-    )
+    pub(crate) fn openai(&self) -> Response {
+        crate::http::errors::openai(self.status, self.message, self.kind, None, Some(self.code))
+    }
 }
 
 #[cfg(test)]

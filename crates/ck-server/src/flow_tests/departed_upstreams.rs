@@ -508,7 +508,7 @@ impl Departed {
 fn outcomes() -> Vec<Selected> {
     OWNER_RESULTS.with_borrow(|probe| {
         let results = probe.as_ref().unwrap();
-        results.iter().map(|(_, outcome, _)| outcome.clone()).collect()
+        results.iter().map(|(_, outcome)| outcome.clone()).collect()
     })
 }
 

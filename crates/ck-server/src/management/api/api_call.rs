@@ -11,11 +11,10 @@ use serde_json::Value;
 use super::Management;
 use super::auth_files::auth_kind;
 
-/// The members of the first JSON value in `body` (what follows it is never read) that
-/// `select` names, in order with duplicates kept; empty for null; `None` when the value
-/// is not an object. Other members are skipped unconverted (`IgnoredAny`), as
+/// The members of the JSON object `body` that `select` names, in order with duplicates kept;
+/// empty for null; `None` when `body` is anything else. Other members are skipped unconverted (`IgnoredAny`), as
 /// `encoding/json` skips unknown fields.
-fn first_members<K>(body: &[u8], select: impl Fn(&str) -> Option<K>) -> Option<Vec<(K, Value)>> {
+fn members<K>(body: &[u8], select: impl Fn(&str) -> Option<K>) -> Option<Vec<(K, Value)>> {
     use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
     struct Seed<F>(F);
     impl<'de, K, F: Fn(&str) -> Option<K>> DeserializeSeed<'de> for Seed<F> {
@@ -45,15 +44,16 @@ fn first_members<K>(body: &[u8], select: impl Fn(&str) -> Option<K>) -> Option<V
             Ok(out)
         }
     }
-    Seed(select)
-        .deserialize(&mut serde_json::Deserializer::from_slice(body))
-        .ok()
+    let mut body = serde_json::Deserializer::from_slice(body);
+    let members = Seed(select).deserialize(&mut body).ok()?;
+    body.end().ok()?;
+    Some(members)
 }
 
 /// gin `ShouldBindJSON` into a struct with these JSON field names: each matching
-/// member as its field's index, in order; see [`first_members`].
+/// member as its field's index, in order; see [`members`].
 pub(super) fn bind_struct(body: &[u8], fields: &[&str]) -> Option<Vec<(usize, Value)>> {
-    first_members(body, |key| go_field(fields, key))
+    members(body, |key| go_field(fields, key))
 }
 
 /// The struct field `key` decodes into (`encoding/json`): an exact name first, else

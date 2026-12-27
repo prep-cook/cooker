@@ -124,6 +124,7 @@ impl XaiExecutor {
         let binding = JobBinding {
             credential: credential.id.clone(),
             model: model.trim().to_owned(),
+            openai: false,
         };
         let slot = self
             .jobs

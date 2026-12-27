@@ -396,7 +396,6 @@ async fn sign_in_callbacks_and_the_dashboard_stay_open_to_other_sites() {
     let query = "?code=c&state=unknown";
     for path in [
         "/callback",
-        "/devin/callback",
         "/codex/callback",
         "/anthropic/callback",
         "/antigravity/callback",

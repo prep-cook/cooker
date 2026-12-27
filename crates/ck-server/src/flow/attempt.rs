@@ -49,7 +49,7 @@ impl Run<'_> {
         };
         let identity = prepared.identity;
         let mut handle = prepared.response.allocator();
-        let framing = self.call.protocol.framing(self.call.stream, self.call.alt.is_some());
+        let framing = self.call.protocol.framing(self.call.stream, self.call.alt_sse);
         let egress = match self.egress(&mut handle, &prepared, framing, ask.shown) {
             Ok(egress) => egress,
             Err(error) => {
@@ -228,7 +228,6 @@ impl Run<'_> {
         Finalizer {
             native_pick: (self.call.native_snapshot.is_some() && self.number == 1 && native_stream_eligible)
                 .then_some((self.epoch, ask.row)),
-            native_stream_eligible,
             selected: self.observed_selection(credential, ask.row),
             native: self.native_attempt(&credential.provider, ask.repair),
             gemini_wire: self.call.gemini_wire(ask.shown, &credential.provider),

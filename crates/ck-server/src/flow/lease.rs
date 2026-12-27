@@ -16,34 +16,16 @@ pub(super) fn pick_candidate(
     }
 }
 
-pub(super) struct LeaseResult {
-    pub(super) outcome: Selected,
-    #[cfg_attr(not(test), expect(dead_code, reason = "No production reader in this slice"))]
-    pub(super) chat_rejection: Option<ChatRejection>,
-    #[cfg_attr(not(test), expect(dead_code, reason = "No production reader in this slice"))]
-    pub(super) native_terminal: Option<NativeTerminal>,
-}
-
-impl From<Selected> for LeaseResult {
-    fn from(outcome: Selected) -> Self {
-        Self {
-            outcome,
-            chat_rejection: None,
-            native_terminal: None,
-        }
-    }
-}
-
 /// One pick's selection result. An unsent lease releases only its probe reservation. Results for sent
 /// attempts go back through the selector under the execution-state key.
 pub(crate) struct Lease {
     control: Arc<DataControl>,
-    /// The credential store, which records the result's store half (old `record_model`).
+    /// The credential store, which records the result's store half.
     store: Arc<crate::runtime::credential_store::CredentialStore>,
     pub(super) routed: Arc<Routed>,
     pub(super) candidate: Arc<ProviderCandidate>,
     pub(super) picked: Picked,
-    /// The model key the outcome is recorded under (Go `stateModelForExecution`).
+    /// The model key the outcome is recorded under (`registry::state_model`).
     pub(super) execution_model: String,
     pub(super) reported: bool,
     pub(super) bind_on_dispatch: bool,
@@ -126,21 +108,10 @@ impl Lease {
     }
 
     /// Records an intermediate outcome for one model of an alias pool without ending the
-    /// lease (old `Lease::note`).
-    pub(super) fn note(&self, model: &str, result: &LeaseResult) {
-        let outcome = &result.outcome;
+    /// lease.
+    pub(super) fn note(&self, model: &str, outcome: &Selected) {
         #[cfg(test)]
-        {
-            super::tests::observe_result(self.reported, outcome, result.chat_rejection.as_ref());
-            super::tests::native_terminal::observe(
-                self.reported,
-                outcome,
-                result
-                    .native_terminal
-                    .as_ref()
-                    .map(|fact| (fact.correlation.as_str(), fact.ordinal, fact.failure)),
-            );
-        }
+        super::tests::observe_result(self.reported, outcome);
         let picked = Picked {
             model: model.to_owned(),
             ..self.picked.clone()
@@ -154,7 +125,7 @@ impl Lease {
                 Instant::now(),
             );
         });
-        // Go `publishErrorEvent` after MarkResult (and the availability-neutral record).
+        // The event carries the credential's state after this result.
         if let (Some(records), Some(queue), Selected::Failure(failure) | Selected::Neutral(failure)) =
             (records, self.store.error_events.get(), outcome)
         {
@@ -167,16 +138,16 @@ impl Lease {
         }
     }
 
-    pub(super) fn complete(mut self, result: impl Into<LeaseResult>) {
-        self.report(result.into());
+    pub(super) fn complete(mut self, outcome: Selected) {
+        self.report(&outcome);
     }
 
-    fn report(&mut self, result: LeaseResult) {
+    fn report(&mut self, outcome: &Selected) {
         if std::mem::replace(&mut self.reported, true) {
             return;
         }
         let model = self.execution_model.clone();
-        self.note(&model, &result);
+        self.note(&model, outcome);
     }
 }
 
@@ -235,7 +206,7 @@ impl Drop for Held {
 impl Drop for Lease {
     fn drop(&mut self) {
         if self.started {
-            self.report(Selected::Cancelled.into());
+            self.report(&Selected::Cancelled);
         } else if !self.reported {
             // Free the original selection's probe without recording a credential attempt.
             self.control.selector().record(

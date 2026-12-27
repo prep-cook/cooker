@@ -7,5 +7,4 @@ mod http2;
 pub(crate) mod key_usage;
 pub mod listener;
 mod resp;
-pub mod safe_mode;
 pub(crate) mod tls;

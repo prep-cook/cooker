@@ -1,5 +1,7 @@
 //! Model aliases, exclusions and prefixes.
 
+use std::sync::LazyLock;
+
 use super::*;
 
 /// One OAuth alias (`oauth.model-alias.<channel>[]` or attributes `model_aliases`).
@@ -31,17 +33,26 @@ fn sanitize_aliases(entries: Vec<OAuthAlias>) -> Vec<OAuthAlias> {
         .collect()
 }
 
-/// `oauth.model-alias`, sanitized, by lowercase channel.
-pub fn global_aliases(cfg: &Config) -> HashMap<String, Vec<OAuthAlias>> {
-    let mut out = HashMap::new();
-    let Some(map) = cfg
+/// OAuth aliases by lowercase channel.
+type ChannelAliases = HashMap<String, Vec<OAuthAlias>>;
+
+/// `oauth.model-alias`, sanitized. Every request reads it, so a configuration snapshot parses its
+/// table once; one without a table takes no lock.
+pub fn global_aliases(cfg: &Config) -> Arc<ChannelAliases> {
+    static NONE: LazyLock<Arc<ChannelAliases>> = LazyLock::new(Arc::default);
+    match cfg
         .document
         .get("oauth")
         .and_then(|o| o.get("model-alias"))
         .and_then(serde_yaml_ng::Value::as_mapping)
-    else {
-        return out;
-    };
+    {
+        Some(map) => cfg.derived(|_| channel_aliases(map)),
+        None => NONE.clone(),
+    }
+}
+
+fn channel_aliases(map: &serde_yaml_ng::Mapping) -> ChannelAliases {
+    let mut out = HashMap::new();
     for (channel, list) in map {
         let channel = channel.as_str().unwrap_or_default().trim().go_lower();
         let entries: Vec<OAuthAlias> = serde_yaml_ng::from_value(list.clone()).unwrap_or_default();
@@ -89,7 +100,7 @@ pub(super) fn alias_channel(c: &Credential) -> Option<String> {
     }
 }
 
-pub(super) fn oauth_aliases_for(cfg_aliases: &HashMap<String, Vec<OAuthAlias>>, c: &Credential) -> Vec<OAuthAlias> {
+pub(super) fn oauth_aliases_for(cfg_aliases: &ChannelAliases, c: &Credential) -> Vec<OAuthAlias> {
     let Some(channel) = alias_channel(c) else {
         return Vec::new();
     };

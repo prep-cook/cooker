@@ -92,42 +92,6 @@ pub fn load_scan_filters(path: &str) -> Result<(Vec<String>, Vec<String>), Strin
     }
 }
 
-/// Go `time.Duration.String` for the non-negative durations the scan prints.
-pub fn go_duration(d: Duration) -> String {
-    let nanos = d.as_nanos();
-    if nanos == 0 {
-        return "0s".into();
-    }
-    if nanos < 1_000_000_000 {
-        let (unit, div) = match nanos {
-            n if n < 1_000 => return format!("{n}ns"),
-            n if n < 1_000_000 => ("µs", 1_000u128),
-            _ => ("ms", 1_000_000u128),
-        };
-        return format!("{}{unit}", fraction(nanos, div));
-    }
-    let secs = nanos / 1_000_000_000;
-    let (h, m) = (secs / 3600, secs / 60 % 60);
-    let s = fraction(nanos % 60_000_000_000, 1_000_000_000);
-    match (h, m) {
-        (0, 0) => format!("{s}s"),
-        (0, m) => format!("{m}m{s}s"),
-        (h, m) => format!("{h}h{m}m{s}s"),
-    }
-}
-
-/// `n / div` with Go's trimmed decimal fraction.
-fn fraction(n: u128, div: u128) -> String {
-    let whole = n / div;
-    let rest = n % div;
-    if rest == 0 {
-        return whole.to_string();
-    }
-    let digits = div.to_string().len() - 1;
-    let frac = format!("{rest:0digits$}");
-    format!("{whole}.{}", frac.trim_end_matches('0'))
-}
-
 /// Go `json.MarshalIndent(v, "", "  ")`, including its HTML-safe escapes.
 pub fn go_indent(v: &Value) -> String {
     let text = serde_json::to_string_pretty(v).expect("JSON values serialize");
@@ -252,7 +216,7 @@ where
         let _ = writeln!(
             out,
             "Scanning LAN for AI Gateways ({service_type})... (timeout {})",
-            go_duration(timeout)
+            ck_config::format_duration(timeout)
         );
     }
     let gateways = match tokio::time::timeout(timeout + Duration::from_secs(1), browse(service_type, timeout)).await {

@@ -13,6 +13,7 @@ use serde_json::Value;
 
 mod egress;
 pub(super) use egress::Egress;
+mod left_out;
 
 use crate::http::respond;
 use crate::inference::{
@@ -67,19 +68,14 @@ impl Protocol {
         path: Option<&'a str>,
         input: &super::Input,
     ) -> Result<Option<&'a str>, Box<Response>> {
-        let Protocol::Video(route @ (VideoRoute::OpenAiPoll | VideoRoute::NativePoll | VideoRoute::Content)) = self
-        else {
+        let Protocol::Video(route @ (VideoRoute::NativePoll | VideoRoute::Content)) = self else {
             return Ok(None);
         };
         let id = path.unwrap_or_default().trim();
         if id.is_empty() {
             return Err(Box::new(respond::error_detail(
                 400,
-                if route == VideoRoute::NativePoll {
-                    "Invalid request: request_id is required"
-                } else {
-                    "Invalid request: video_id is required"
-                },
+                "Invalid request: video_id is required",
                 "invalid_request_error",
             )));
         }
@@ -171,41 +167,26 @@ impl Protocol {
         }
     }
 
-    pub(super) fn alt(self, uri: &Uri) -> Option<String> {
+    pub(super) fn alt(self, uri: &Uri) -> claude::Alt {
         match self {
-            Self::ResponsesCompact { .. } => Some("responses/compact".into()),
-            Self::Chat
-            | Self::DeferredCreate
-            | Self::DeferredPoll
-            | Self::Video(_)
-            | Self::Responses { .. }
-            | Self::ResponsesCount
-            | Self::Speech { .. }
-            | Self::ImagePoll
-            | Self::Search { .. }
-            | Self::Image { .. } => None,
-            _ => claude::alt(uri.query().unwrap_or_default()),
+            Self::Gemini { .. } => claude::alt(uri.query().unwrap_or_default()),
+            Self::ResponsesCompact { .. } => claude::Alt {
+                upstream: Some("responses/compact".into()),
+                ..Default::default()
+            },
+            _ => Default::default(),
         }
-    }
-
-    pub(super) fn gemini_generate_without_alt(self, uri: &Uri) -> bool {
-        matches!(
-            self,
-            Self::Gemini {
-                operation: Operation::Generate,
-                ..
-            }
-        ) && crate::net::access::query_without_alt(uri.query())
     }
 
     pub(super) fn request(self, mut body: Bytes, url_model: Option<String>) -> (bool, String, Bytes) {
         let (stream, model) = match self {
+            // Only a literal `true` streams, and a model that is not a string has no name.
             Self::Chat | Self::DeferredCreate | Self::Responses { .. } => {
-                let value = serde_json::from_slice::<Value>(&body).ok();
-                let field = |name: &str| value.as_ref().and_then(|v| v.get(name));
+                let fields = claude::peek(&body);
+                let model = fields.get("model").and_then(Value::as_str).unwrap_or_default();
                 (
-                    self != Self::DeferredCreate && field("stream") == Some(&Value::Bool(true)),
-                    field("model").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                    self != Self::DeferredCreate && fields.get("stream") == Some(&Value::Bool(true)),
+                    model.to_owned(),
                 )
             }
             Self::ResponsesCompact { .. } | Self::ResponsesCount => (
@@ -258,9 +239,6 @@ impl Protocol {
 
     pub(super) fn invalid_body(self, status: u16, reason: &str) -> Response {
         let message = format!("Invalid request: {reason}");
-        if self == Self::Video(VideoRoute::OpenAiCreate) {
-            return videos::failed(status, "", &message);
-        }
         match self {
             Self::Chat
             | Self::DeferredCreate
@@ -275,6 +253,15 @@ impl Protocol {
             | Self::Image { .. } => respond::error_detail(status, &message, "invalid_request_error"),
             Self::Anthropic | Self::AnthropicCount => crate::http::errors::anthropic(status, &message),
             Self::Gemini { .. } => crate::http::errors::gemini(status, reason),
+        }
+    }
+
+    /// Early admission's refusal, in the API's own form.
+    pub(super) fn refusal(self, refusal: &errors::Refusal) -> Response {
+        match self.format() {
+            Format::Claude => crate::http::errors::anthropic(refusal.status, refusal.message),
+            Format::Gemini => crate::http::errors::gemini(refusal.status, refusal.message),
+            _ => refusal.openai(),
         }
     }
 
@@ -387,8 +374,9 @@ impl Protocol {
 
     // Non-streaming framing counts bytes. Speech uses the same cursor as JSON but gets
     // its entity bytes and MIME from the audio egress.
-    pub(super) fn framing(self, stream: bool, array: bool) -> Framing {
-        match (stream, matches!(self, Self::Gemini { .. }) && array) {
+    // A Gemini client asks for events with `alt=sse`; without it a stream is a JSON array.
+    pub(super) fn framing(self, stream: bool, alt_sse: bool) -> Framing {
+        match (stream, matches!(self, Self::Gemini { .. }) && !alt_sse) {
             (false, _) => Framing::Json,
             (true, false) => Framing::Sse,
             (true, true) => Framing::JsonArray,
@@ -416,7 +404,7 @@ impl Protocol {
                     Operation::Generate,
                     mode,
                     include_usage,
-                    |_| {},
+                    left_out::chat,
                 )?;
                 if let Some(model) = shown {
                     egress.show_model(model);
@@ -424,16 +412,26 @@ impl Protocol {
                 Egress::Chat(egress)
             }
             Self::Anthropic | Self::AnthropicCount => {
-                let mut egress =
-                    ck_translate::anthropic::egress::Egress::new(handle, identity, self.operation(), mode, |_| {})?;
+                let mut egress = ck_translate::anthropic::egress::Egress::new(
+                    handle,
+                    identity,
+                    self.operation(),
+                    mode,
+                    left_out::anthropic,
+                )?;
                 if let Some(model) = shown {
                     egress.show_model(model);
                 }
                 Egress::Anthropic(Box::new(egress))
             }
             Self::Gemini { operation, .. } => {
-                let mut egress =
-                    ck_translate::gemini::egress::Egress::for_response(handle, identity, operation, framing, |_| {})?;
+                let mut egress = ck_translate::gemini::egress::Egress::for_response(
+                    handle,
+                    identity,
+                    operation,
+                    framing,
+                    left_out::gemini,
+                )?;
                 if let Some(model) = shown {
                     egress.show_model(model);
                 }
@@ -477,7 +475,7 @@ impl Protocol {
             }
             _ => unreachable!(),
         };
-        let egress = Box::new(images::Egress::new(handle, Some(identity), format, delivery)?);
+        let egress = Box::new(images::Egress::new(handle, Some(identity), format, delivery)?.on_drop(left_out::images));
         Ok(if self == Self::ImagePoll {
             Egress::ImagePoll(egress)
         } else {
@@ -510,10 +508,33 @@ pub(super) fn responses_egress(
     operation: Operation,
     mode: BodyMode,
 ) -> codec::Result<Box<ResponsesEgress>> {
-    let ignore: fn(&'static str, u64) = |_, _| {};
-    Ok(Box::new(ResponsesEgress::new(handle, id, operation, mode, ignore)?))
+    let diagnostic: fn(&'static str, u64) = left_out::responses;
+    Ok(Box::new(ResponsesEgress::new(handle, id, operation, mode, diagnostic)?))
 }
 
 #[cfg(test)]
 #[path = "image_poll_tests.rs"]
 mod image_poll_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_gemini_uses_the_alt_query() {
+        let uri = Uri::from_static("/?alt=json");
+        for protocol in [Protocol::Chat, Protocol::Anthropic, Protocol::AnthropicCount] {
+            assert!(protocol.alt(&uri).upstream.is_none());
+            assert!(!protocol.alt(&Uri::from_static("/?alt=sse")).sse);
+        }
+        let gemini = Protocol::Gemini {
+            operation: Operation::Generate,
+            stream: true,
+        };
+        assert_eq!(gemini.alt(&uri).upstream.as_deref(), Some("json"));
+        assert!(gemini.alt(&Uri::from_static("/?x=1")).absent);
+        for path in ["/?alt=", "/?$alt=sse", "/?bad=%zz"] {
+            assert!(!gemini.alt(&Uri::from_static(path)).absent);
+        }
+    }
+}

@@ -21,7 +21,7 @@ use ck_provider::executors::Executors;
 use tower::ServiceExt as _;
 use tower::util::MapResponseLayer;
 
-use super::{app, gin, served};
+use super::{WRONG_METHOD, app, router};
 use crate::Runtime;
 use crate::management::api::{self as management, Management, Options};
 use crate::net::access::require_client_key;
@@ -180,13 +180,13 @@ async fn audit(app: &Router, routes: &[Route]) -> Vec<String> {
             && (method == "head"
                 || text.contains(route.refusal)
                 || SESSION.contains(&route.path.as_str()) && text.contains(NO_SESSION));
-        // No handler: a bare 404 or 405, `/admin`'s `unknown_route` error, or the CORS
+        // No handler: a bare 404 or 405, the API's 405, `/admin`'s `unknown_route` error, or the CORS
         // layer's answer to every OPTIONS. HEAD is registered on management paths only to
         // give that 404.
         let admin = crate::observability::api::is_admin_path(&route.path);
         let unknown = admin && text.contains(r#""code":"unknown_route""#);
         let absent = (method == "head" || !route.methods.contains(&method))
-            && (body.is_empty() || unknown)
+            && (body.is_empty() || unknown || text.contains(WRONG_METHOD))
             && match status {
                 StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => true,
                 StatusCode::NO_CONTENT => method == "options",
@@ -214,7 +214,7 @@ async fn audit(app: &Router, routes: &[Route]) -> Vec<String> {
 }
 
 /// A runtime and management state whose guards all ask for a key: client keys, a relay key and
-/// a management secret are set, no example key turns safe mode on, and remote peers may call.
+/// a management secret are set, and remote peers may call.
 pub(super) fn states() -> (Arc<Runtime>, Arc<Management>) {
     let store = Arc::new(ConfigStore::memory_with(
         "config-version: 8\n\
@@ -240,10 +240,9 @@ pub(super) fn states() -> (Arc<Runtime>, Arc<Management>) {
     (rt, state)
 }
 
-/// The routes of `app`, `served` and `management`, plus a path of each kind that has none.
-fn routes(app: &Router, served: &Router, management: &Router) -> Vec<Route> {
+/// The routes of `app` and `management`, plus a path of each kind that has none.
+fn routes(app: &Router, management: &Router) -> Vec<Route> {
     let mut routes = table(app, NO_CLIENT_KEY);
-    routes.extend(table(served, NO_CLIENT_KEY));
     routes.extend(table(management, NO_MANAGEMENT_KEY));
     let taken = |route: &Route| route.path.split('/').any(|segment| segment == PARAMETER);
     assert!(!routes.iter().any(taken), "a route has the literal segment {PARAMETER}");
@@ -263,12 +262,9 @@ fn routes(app: &Router, served: &Router, management: &Router) -> Vec<Route> {
 #[tokio::test]
 async fn every_route_checks_authorization_or_is_marked_public() {
     let (rt, state) = states();
-    // `served` is read only for its table: the marks it makes are dropped, `app` makes its own.
-    let served = served(rt.clone(), Router::new());
-    MARKS.take();
     let management = management::router(state);
     let app = app(rt, management.clone());
-    let routes = routes(&app, &served, &management);
+    let routes = routes(&app, &management);
     for (method, path) in [
         ("get", "/healthz"),
         ("post", "/v1/chat/completions"),
@@ -323,13 +319,11 @@ fn a_planted_admin_v0_route_is_seen_whatever_its_methods() {
 }
 
 /// What is served at `/admin` and under `/admin/v0` is what the document lists: no route is
-/// added beside the declarations in v0.rs, neither in the application's routers nor in the management one.
+/// added beside the declarations in v0.rs, neither in the application's router nor in the management one.
 #[tokio::test]
 async fn every_admin_v0_route_is_described() {
     let (rt, state) = states();
-    for outer in [served(rt.clone(), Router::new()), app(rt, Router::new())] {
-        assert_eq!(admin_v0(&outer), BTreeSet::new());
-    }
+    assert_eq!(admin_v0(&app(rt, Router::new())), BTreeSet::new());
     let document: serde_json::Value = serde_json::from_str(&management::v0::document()).unwrap();
     let mut described = BTreeSet::new();
     for (path, item) in document["paths"].as_object().unwrap() {
@@ -352,9 +346,44 @@ async fn audit_planted(
 ) -> Vec<String> {
     let (rt, state) = states();
     let management = plant_management(management::router(state));
-    let served = plant(&rt, served(rt.clone(), management.clone()));
-    let app = gin(served.clone());
-    audit(&app, &routes(&app, &served, &management)).await
+    let app = plant(&rt, app(rt.clone(), management.clone()));
+    audit(&app, &routes(&app, &management)).await
+}
+
+/// `HEAD` runs no handler that delivers a sign-in's code, polls an upstream or upgrades, and the
+/// refusal names the methods the route has.
+#[tokio::test]
+async fn head_is_refused_outside_the_listed_reads() {
+    const HEAD_ROUTES: [&str; 8] = [
+        "/",
+        "/healthz",
+        "/v1/key/usage",
+        "/v1/models",
+        "/v1/models/",
+        "/v1/models/{*model}",
+        "/v1beta/models",
+        "/v1beta/models/{*action}",
+    ];
+    let (rt, _state) = states();
+    let api = router(rt);
+    let table = table(&api, NO_CLIENT_KEY);
+    for route in table.iter().filter(|route| route.methods.contains(&"get")) {
+        let head = request("head", &example(&route.path), 1);
+        let response = api.clone().oneshot(head).await.unwrap();
+        let refused = response.status() == StatusCode::METHOD_NOT_ALLOWED;
+        assert_ne!(refused, HEAD_ROUTES.contains(&route.path.as_str()), "{}", route.path);
+        if refused {
+            let methods = route.methods.join(",").to_ascii_uppercase();
+            assert_eq!(response.headers()["allow"], methods.as_str(), "{}", route.path);
+            let put = request("put", &example(&route.path), 1);
+            let response = api.clone().oneshot(put).await.unwrap();
+            assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED, "{}", route.path);
+            assert_eq!(response.headers()["allow"], methods.as_str(), "{}", route.path);
+        }
+    }
+    for path in HEAD_ROUTES {
+        assert!(table.iter().any(|route| route.path == path), "{path} is no route");
+    }
 }
 
 async fn planted() -> &'static str {

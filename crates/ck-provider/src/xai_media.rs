@@ -130,7 +130,12 @@ impl XaiExecutor {
         let (admission, slot) = match (media, &job) {
             (Media::VideoRetrieve, Some(job)) => (Some(call.admit_job(&self.jobs, JobKind::Video, job)?), None),
             (Media::VideoCreate | Media::VideoEdit | Media::VideoExtend, _) => {
-                let slot = self.jobs.reserve(caller, JobKind::Video, call.binding());
+                let request = call.request.validated().view().document;
+                let binding = JobBinding {
+                    openai: video::for_openai(request).map_err(xai_exec::encoding)?,
+                    ..call.binding()
+                };
+                let slot = self.jobs.reserve(caller, JobKind::Video, binding);
                 (None, Some(slot.ok_or_else(|| jobs_full(JobKind::Video))?))
             }
             _ => (None, None),

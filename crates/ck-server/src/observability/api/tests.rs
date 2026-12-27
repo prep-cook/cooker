@@ -181,15 +181,10 @@ fn go_access_and_redaction_goldens() {
     assert!(
         access_line(404, Duration::ZERO, "127.0.0.1", "GET", "/x\n200 forged").ends_with(r#"GET     "/x\n200 forged""#)
     );
-    for path in [
-        "/v1",
-        "/v1/images/edits",
-        "/openai/v1/videos",
-        "/backend-api/codex/responses",
-    ] {
+    for path in ["/v1", "/v1/images/edits", "/backend-api/codex/responses"] {
         assert!(is_ai_path(path));
     }
-    for path in ["/v10", "/openai/v10", "/backend-api/codex-status", "/healthz"] {
+    for path in ["/v10", "/openai/v1/videos", "/backend-api/codex-status", "/healthz"] {
         assert!(!is_ai_path(path));
     }
 }
@@ -352,4 +347,103 @@ async fn logged(app: &mut axum::Router, uri: &str) -> String {
     .with_subscriber(subscriber(&capture))
     .await;
     String::from_utf8(capture.0.lock().unwrap().clone()).unwrap()
+}
+
+#[tokio::test]
+async fn anthropic_successes_carry_the_request_id() {
+    let rt = runtime().await;
+    let upstream = axum::Router::new()
+        .route(
+            "/v1/messages",
+            axum::routing::post(|| async { current_request_id().unwrap() }),
+        )
+        .route(
+            "/v1/messages/count_tokens",
+            axum::routing::post(|| async {
+                let mut res = current_request_id().unwrap().into_response();
+                for id in ["first", "second"] {
+                    res.headers_mut().append("request-id", HeaderValue::from_static(id));
+                }
+                res
+            }),
+        )
+        .route("/v1/chat/completions", axum::routing::post(|| async { "{}" }));
+    let mut app = router(&rt, upstream);
+    for path in ["/v1/messages", "/v1/messages/count_tokens", "/v1/chat/completions"] {
+        let request = Request::post(path).body(Body::empty()).unwrap();
+        let response = app.call(request).await.unwrap();
+        assert!(response.status().is_success());
+        let (parts, body) = response.into_parts();
+        let mut ids = parts.headers.get_all("request-id").iter();
+        if path != "/v1/chat/completions" {
+            let expected = axum::body::to_bytes(body, 128).await.unwrap();
+            uuid::Uuid::parse_str(std::str::from_utf8(&expected).unwrap()).unwrap();
+            assert_eq!(ids.next().unwrap().as_bytes(), &expected[..]);
+        }
+        assert!(ids.next().is_none());
+    }
+}
+
+#[tokio::test]
+async fn catalog_answers_follow_the_same_negotiation_before_and_after_auth() {
+    let rt = crate::testing::runtime("access: {api-keys: [demo-key]}\n").await;
+    let mut app = router(&rt, crate::routes::router(rt.clone()));
+    let version = ("anthropic-version", "2023-06-01");
+    let cli = ("user-agent", "claude-cli/1");
+    let ordinary = ("user-agent", "other");
+    for (method, path, (name, value), key, status, anthropic) in [
+        ("GET", "/v1/models", version, true, 200, true),
+        ("GET", "/v1/models", cli, true, 200, true),
+        ("GET", "/v1/models", ordinary, true, 200, false),
+        ("GET", "/v1/models", cli, false, 401, true),
+        ("PUT", "/v1/models", cli, false, 405, true),
+        ("GET", "/v1/models?limit=0", version, true, 400, true),
+        ("GET", "/v1/models?after_id=bad", cli, true, 400, true),
+        ("GET", "/v1/models/missing", version, true, 404, true),
+        ("GET", "/v1/models/missing", ordinary, true, 404, false),
+        ("GET", "/v1/models/%ff", version, true, 400, true),
+        ("GET", "/v1/models/%ff", ordinary, true, 400, false),
+        (
+            "GET",
+            "/v1/models",
+            ("user-agent", "claude-cli grok-shell"),
+            false,
+            401,
+            false,
+        ),
+        ("GET", "/v1/models?client_version=1", version, false, 401, false),
+        ("GET", "/v1/models", ("anthropic-version", ""), false, 401, false),
+    ] {
+        let mut request = Request::builder().method(method).uri(path).header(name, value);
+        if key {
+            request = request.header("authorization", "Bearer demo-key");
+        }
+        let response = app.call(request.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), status, "{path}");
+        let (parts, body) = response.into_parts();
+        let ids = parts.headers.get_all("request-id");
+        assert_eq!(ids.iter().count(), usize::from(anthropic), "{path}");
+        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        if status == 200 {
+            assert_eq!(body.get("has_more").is_some(), anthropic);
+        } else if anthropic {
+            assert_eq!(body["type"], "error");
+            assert_eq!(body["request_id"], parts.headers["request-id"].to_str().unwrap());
+            if status == 404 {
+                assert_eq!(body["error"]["type"], "not_found_error");
+            }
+        } else if status == 404 {
+            assert_eq!(
+                body,
+                serde_json::json!({"error": {
+                    "code": "model_not_found", "message": "Model not found", "type": "invalid_request_error"
+                }})
+            );
+        } else {
+            for field in ["type", "message", "param", "code"] {
+                assert!(body["error"].get(field).is_some(), "{body}");
+            }
+        }
+    }
 }

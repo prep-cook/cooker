@@ -46,7 +46,7 @@ pub(super) async fn read_input(
     if form_type.is_none() && ck_provider::json::too_deep(&body) {
         return Err(Box::new(call.protocol.failure(&refused(codec::Error::Limit))));
     }
-    // Whichever provider serves the turn (old `openai::responses`).
+    // Whichever provider serves the turn.
     let body = if matches!(call.protocol, Protocol::Responses { .. }) {
         use ck_provider::wire_codex_client::{Settings, prepare_responses_request};
         let settings = Settings::from_config(config);
@@ -78,9 +78,6 @@ pub(super) async fn read_input(
     }
     call.protocol = entity.protocol;
     (call.stream, call.model, call.body) = entity.protocol.request(entity.body, Some(entity.model));
-    if call.stream && call.protocol == Protocol::Anthropic {
-        call.alt = None;
-    }
     Ok(ReadInput {
         asked: entity.asked,
         media: entity.media,
@@ -92,7 +89,7 @@ fn is_true(body: &[u8], field: &str) -> bool {
 }
 
 /// The body, bounded by `server.max-request-body-bytes` (`http::body_limit`) and the route's
-/// `DefaultBodyLimit`, read and decoded as the old handler did.
+/// `DefaultBodyLimit`, read and decoded.
 async fn read_body(
     protocol: Protocol,
     req: axum::extract::Request,

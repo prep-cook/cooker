@@ -94,9 +94,14 @@ fn refusal_fits(path: &str, reply: &Response) -> bool {
     match path {
         "/v1/completions" => reply.status == 501 && error["code"] == "unsupported_endpoint",
         "/v1beta/interactions" => reply.status == 501 && error["code"] == "unimplemented",
-        "/openai/v1/videos" => {
+        "/v1/videos" => {
             let message = error["message"].as_str().unwrap_or_default();
-            reply.status == 413 && value["object"] == "video" && message.ends_with(TOO_LARGE)
+            reply.status == 413
+                && message.ends_with(TOO_LARGE)
+                && value
+                    == serde_json::json!({"error": {
+                        "message": message, "type": "invalid_request_error", "param": null, "code": null
+                    }})
         }
         _ if path.starts_with("/v1/messages") => {
             let id = http::header(&reply.head, "request-id");
@@ -112,7 +117,7 @@ fn refusal_fits(path: &str, reply: &Response) -> bool {
     }
 }
 
-const ROUTES: [&str; 20] = [
+const ROUTES: [&str; 19] = [
     "/v1/chat/completions",
     "/v1/completions",
     "/v1/responses",
@@ -131,7 +136,6 @@ const ROUTES: [&str; 20] = [
     "/v1/videos/generations",
     "/v1/videos/edits",
     "/v1/videos/extensions",
-    "/openai/v1/videos",
     "/v1/responses/input_tokens",
 ];
 
@@ -150,8 +154,8 @@ fn par_http2_every_inference_route_stops_an_unfinished_body_at_the_limit() {
     }
     for (path, content_type) in [
         ("/v1/images/edits", "multipart/form-data; boundary=BOUNDARY0123456789"),
-        ("/openai/v1/videos", "multipart/form-data; boundary=BOUNDARY0123456789"),
-        ("/openai/v1/videos", "application/x-www-form-urlencoded"),
+        ("/v1/videos", "multipart/form-data; boundary=BOUNDARY0123456789"),
+        ("/v1/videos", "application/x-www-form-urlencoded"),
     ] {
         check(path, content_type);
     }
@@ -200,7 +204,6 @@ fn par_http2_a_decoded_body_over_the_limit_is_refused() {
         "/v1/videos/generations",
         "/v1/videos/edits",
         "/v1/videos/extensions",
-        "/openai/v1/videos",
     ] {
         let reply = whole(service.port, path, "Content-Encoding: zstd\r\n", &compressed);
         if !refusal_fits(path, &reply) {
@@ -291,6 +294,20 @@ fn management_rows() -> [(&'static str, &'static str, Value); 1] {
         "/admin/v0/probes",
         json!({"code":"body_too_large","detail":"invalid body"}),
     )]
+}
+
+/// A JSON value that is complete before the limit does not excuse the rest of its body.
+#[test]
+fn a_probe_over_the_limit_is_refused_even_when_its_value_is_complete() {
+    let service = start(32);
+    let mut stream = connect(service.port);
+    let headers = "Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let head = head("POST", "/admin/v0/probes", Some(MANAGER), headers);
+    stream.write_all(head.as_bytes()).unwrap();
+    let body = format!("{{\"method\":\"GET\"}}{}", " ".repeat(32));
+    write!(stream, "{:x}\r\n{body}\r\n0\r\n\r\n", body.len()).unwrap();
+    let reply = answer(&mut stream, "a probe over the limit");
+    assert_eq!(reply.status, 413, "{}", reply.body);
 }
 
 /// Each management route reads its body under the limit and answers in its own shape.

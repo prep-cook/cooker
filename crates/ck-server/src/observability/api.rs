@@ -21,6 +21,10 @@ use crate::management::api::v0::{API_VERSION, API_VERSION_HEADER};
 #[derive(Clone)]
 pub struct RequestId(pub String);
 
+/// Marks an answer on a shared route as the Anthropic one, so that it carries `request-id`.
+#[derive(Clone)]
+pub(crate) struct AnthropicAnswer;
+
 tokio::task_local! {
     static REQUEST_ID: String;
     /// An `/admin` request's id, for its error answers. Kept apart from `REQUEST_ID`,
@@ -226,7 +230,7 @@ pub fn router(rt: &Arc<Runtime>, app: axum::Router) -> axum::Router {
 }
 
 pub(crate) fn is_ai_path(path: &str) -> bool {
-    ["/v1", "/v1beta", "/openai/v1", "/backend-api/codex"]
+    ["/v1", "/v1beta", "/backend-api/codex"]
         .iter()
         .any(|prefix| path == *prefix || path.strip_prefix(prefix).is_some_and(|tail| tail.starts_with('/')))
 }
@@ -273,6 +277,7 @@ async fn access_log(State(state): State<Access>, mut request: Request, next: Nex
     let admin = is_admin_path(request.uri().path());
     let id = (inference || admin).then(crate::inference::dispatch::request_id);
     let context_id = id.clone().unwrap_or_default();
+    let messages = crate::http::errors::anthropic_body_path(request.uri().path());
     let id = id.unwrap_or_else(|| "--------".to_owned());
     if inference {
         request.extensions_mut().insert(RequestId(id.clone()));
@@ -315,6 +320,9 @@ async fn access_log(State(state): State<Access>, mut request: Request, next: Nex
         None if admin => admin_turn(context_id, request, next).await,
         None => REQUEST_ID.scope(context_id, next.run(request)).await,
     };
+    if let Some(clock) = &clock {
+        name_anthropic(&mut response, messages, &clock.id);
+    }
     let status = response.status().as_u16();
     if health && (200..300).contains(&status) {
         log.0 = None;
@@ -334,6 +342,15 @@ async fn access_log(State(state): State<Access>, mut request: Request, next: Nex
             observation,
         }),
     )
+}
+
+/// An upstream can send several IDs. Only the one in our access log identifies this request.
+fn name_anthropic(response: &mut Response, messages: bool, id: &str) {
+    if response.status().is_success() && (messages || response.extensions().get::<AnthropicAnswer>().is_some()) {
+        response
+            .headers_mut()
+            .insert("request-id", HeaderValue::try_from(id).expect("a UUID"));
+    }
 }
 
 struct AccessLine {
