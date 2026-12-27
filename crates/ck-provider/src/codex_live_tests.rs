@@ -1,5 +1,4 @@
-//! Expected values come from `tests/fixtures/codex_live_go.json`, produced by
-//! `tests/reference/codex_live/zz_rsfix_live_vectors_test.go` running the Go functions.
+//! Request and session vectors, including validation errors for null objects.
 
 use base64::Engine;
 use serde_json::Value;
@@ -23,29 +22,21 @@ fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_owned()
 }
 
-fn err(v: &Value) -> Option<String> {
-    v.as_str().map(str::to_owned)
-}
-
 fn show(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
 /// Go returns `(nil, "", "", err)` on failure; the fixture records those zero values.
-fn call_out(result: Result<Call, ShapeError>) -> Value {
+fn call_out(result: Result<Call, String>) -> Value {
     match result {
         Ok(call) => serde_json::json!({
             "body": show(&call.body), "content_type": call.content_type, "model": call.model, "err": null,
         }),
-        Err(ShapeError::Invalid(e)) => serde_json::json!({"body": "", "content_type": "", "model": "", "err": e}),
-        Err(ShapeError::NilMap) => serde_json::json!({"panic": true}),
+        Err(e) => serde_json::json!({"body": "", "content_type": "", "model": "", "err": e}),
     }
 }
 
 fn expect_call(out: &Value) -> Value {
-    if out.get("panic").is_some() {
-        return serde_json::json!({"panic": true});
-    }
     serde_json::json!({
         "body": show(&bytes(&out["body"])),
         "content_type": out["content_type"],
@@ -55,173 +46,18 @@ fn expect_call(out: &Value) -> Value {
 }
 
 #[test]
-fn shaping_matches_go() {
+fn shaping_matches_vectors() {
     let mut checked = 0;
     let mut failures = Vec::new();
     for v in vectors() {
         let (fn_name, input, out) = (v["fn"].as_str().unwrap(), &v["in"], &v["out"]);
-        let body = bytes(&input["body"]);
-        let ct = text(&input["content_type"]);
+        if fn_name == "session_response" && out.get("skip").is_some() {
+            continue;
+        }
         let (got, want) = match fn_name {
-            "prepare" => (call_out(prepare(&body, &ct)), expect_call(out)),
-            "pipeline" => {
-                let session = bytes(&input["session"]);
-                let got = prepare(&body, &ct)
-                    .and_then(|c| apply_client_secret(c, &session))
-                    .and_then(|call| rewrite_model(call).map(|(call, _)| call));
-                // The harness keeps Go's stale content type on a rewrite error; the
-                // handler only uses the error then.
-                let mut want = expect_call(out);
-                if want["err"].is_string() {
-                    want["body"] = "".into();
-                    want["content_type"] = "".into();
-                    want["model"] = "".into();
-                }
-                (call_out(got), want)
-            }
-            "rewrite_model" => {
-                let call = Call {
-                    body: body.clone(),
-                    content_type: ct.clone(),
-                    model: text(&input["model"]),
-                };
-                let got = match rewrite_model(call) {
-                    Ok((c, _)) => serde_json::json!({"body": show(&c.body), "model": c.model, "err": null}),
-                    Err(ShapeError::Invalid(e)) => serde_json::json!({"body": "", "model": "", "err": e}),
-                    Err(ShapeError::NilMap) => serde_json::json!({"panic": true}),
-                };
-                let want = if out.get("panic").is_some() {
-                    out.clone()
-                } else {
-                    serde_json::json!({"body": show(&bytes(&out["body"])), "model": out["model"], "err": out["err"]})
-                };
-                (got, want)
-            }
-            "model_from_json" => (Value::String(model_from_json(&body)), out["model"].clone()),
-            "call_request_sdp" => {
-                let got = match request_sdp(&body, &ct) {
-                    Ok(s) => serde_json::json!({"sdp": s, "err": null}),
-                    Err(e) => serde_json::json!({"sdp": "", "err": e}),
-                };
-                (got, serde_json::json!({"sdp": out["sdp"], "err": out["err"]}))
-            }
-            "response_sdp" => {
-                let got = match response_sdp(&body, &ct) {
-                    Ok(s) => serde_json::json!({"sdp": s, "err": null}),
-                    Err(e) => serde_json::json!({"sdp": "", "err": e}),
-                };
-                (got, serde_json::json!({"sdp": out["sdp"], "err": out["err"]}))
-            }
-            "replace_sdp" => {
-                let got = match replace_sdp(&body, &ct, &text(&input["sdp"]), ModelCarrier::Unavailable) {
-                    Ok((b, c, _)) => serde_json::json!({"body": show(&b), "content_type": c, "err": null}),
-                    Err(ShapeError::Invalid(e)) => serde_json::json!({"body": "", "content_type": "", "err": e}),
-                    Err(ShapeError::NilMap) => serde_json::json!({"panic": true}),
-                };
-                let want = if out.get("panic").is_some() {
-                    out.clone()
-                } else {
-                    serde_json::json!({"body": show(&bytes(&out["body"])), "content_type": out["content_type"], "err": out["err"]})
-                };
-                (got, want)
-            }
-            "codex_model" => (Value::String(codex_model(&text(&input["model"]))), out["model"].clone()),
-            "call_id_from_location" => (
-                Value::String(call_id_from_location(&text(&input["location"]))),
-                out["call_id"].clone(),
-            ),
-            "call_id_valid" => (
-                Value::Bool(valid_call_id(&text(&input["call_id"]))),
-                out["valid"].clone(),
-            ),
-            "normalize_secret" => {
-                let got = match normalize_client_secret_session(&bytes(&input["session"])) {
-                    Ok((c, u)) => serde_json::json!({"client": show(&c), "upstream": show(&u), "err": null}),
-                    Err(SessionError::Invalid(e) | SessionError::Unsupported(e)) => {
-                        serde_json::json!({"client": "", "upstream": "", "err": e})
-                    }
-                };
-                let want = serde_json::json!({
-                    "client": show(&bytes(&out["client"])), "upstream": show(&bytes(&out["upstream"])), "err": out["err"],
-                });
-                (got, want)
-            }
-            "session_response" => {
-                if out.get("skip").is_some() {
-                    continue;
-                }
-                let (client, _) = normalize_client_secret_session(&bytes(&input["session"])).expect("normalized");
-                let got = session_response(&client, "sess_fixed", 1_700_000_000).map(|v| show(&v.marshal()));
-                (serde_json::json!(got), serde_json::json!(show(&bytes(&out["body"]))))
-            }
-            "session_update" => {
-                let got = match session_update(&bytes(&input["session"])) {
-                    Ok(b) => serde_json::json!({"body": show(&b), "err": null}),
-                    Err(e) => serde_json::json!({"body": "", "err": e}),
-                };
-                (
-                    got,
-                    serde_json::json!({"body": show(&bytes(&out["body"])), "err": out["err"]}),
-                )
-            }
-            "sideband_url" => {
-                let style = match input["style"].as_i64().unwrap() {
-                    0 => Sideband::Frameless,
-                    1 => Sideband::Calls,
-                    _ => Sideband::Query,
-                };
-                let url = sideband_url(&text(&input["base"]), style, &text(&input["call_id"]));
-                let http = http_url(&url);
-                (
-                    serde_json::json!([url, http]),
-                    serde_json::json!([out["url"], out["http_url"]]),
-                )
-            }
-            "direct_url" => (
-                serde_json::json!([direct_url(API_BASE, &text(&input["model"])), http_base(API_BASE)]),
-                serde_json::json!([out["url"], out["hangup_base"]]),
-            ),
-            "bearer" => (
-                Value::String(bearer_token(&text(&input["authorization"])).to_owned()),
-                out["token"].clone(),
-            ),
-            "lifetime" => {
-                let expires = input["set"]
-                    .as_bool()
-                    .unwrap()
-                    .then(|| (text(&input["anchor"]), input["seconds"].as_i64().unwrap()));
-                let got = match client_secret_lifetime(expires.as_ref()) {
-                    Ok(d) => serde_json::json!({"seconds": d.as_secs(), "err": null}),
-                    Err(e) => serde_json::json!({"seconds": 0, "err": e}),
-                };
-                (got, serde_json::json!({"seconds": out["seconds"], "err": out["err"]}))
-            }
-            "secret_request" => {
-                let got = match decode_secret_request(text(&input["body"]).as_bytes()) {
-                    Some(r) => {
-                        let mut v = serde_json::json!({"ok": true, "session": show(&r.session)});
-                        if let Some((anchor, seconds)) = r.expires_after {
-                            v["anchor"] = anchor.into();
-                            v["seconds"] = seconds.into();
-                        }
-                        v
-                    }
-                    None => serde_json::json!({"ok": false}),
-                };
-                (got, out.clone())
-            }
-            "quoted_printable" => {
-                let got = match form::quoted_printable(&body, None) {
-                    Ok(b) => serde_json::json!({"body": show(&b), "err": null}),
-                    Err(e) => serde_json::json!({"err": e}),
-                };
-                let want = match out["err"].as_str() {
-                    Some(e) => serde_json::json!({"err": e}),
-                    None => serde_json::json!({"body": show(&bytes(&out["body"])), "err": null}),
-                };
-                (got, want)
-            }
-            other => panic!("unknown vector kind {other}"),
+            "normalize_secret" | "session_response" | "session_update" | "sideband_url" | "direct_url" | "bearer"
+            | "lifetime" | "secret_request" => session_vector(fn_name, input, out),
+            _ => call_vector(fn_name, input, out),
         };
         checked += 1;
         if got != want {
@@ -237,14 +73,172 @@ fn shaping_matches_go() {
     );
 }
 
-/// Errors carry Go's texts verbatim (`err` above compares them); spot-check one so a
-/// fixture regeneration that drops error cases cannot pass silently.
+fn call_vector(fn_name: &str, input: &Value, out: &Value) -> (Value, Value) {
+    let body = bytes(&input["body"]);
+    let ct = text(&input["content_type"]);
+    match fn_name {
+        "prepare" => (call_out(prepare(&body, &ct)), expect_call(out)),
+        "pipeline" => {
+            let session = bytes(&input["session"]);
+            let got = prepare(&body, &ct)
+                .and_then(|c| apply_client_secret(c, &session))
+                .and_then(|call| rewrite_model(call).map(|(call, _)| call));
+            // The harness keeps Go's stale content type on a rewrite error; the
+            // handler only uses the error then.
+            let mut want = expect_call(out);
+            if want["err"].is_string() {
+                want["body"] = "".into();
+                want["content_type"] = "".into();
+                want["model"] = "".into();
+            }
+            (call_out(got), want)
+        }
+        "rewrite_model" => {
+            let call = Call {
+                body: body.clone(),
+                content_type: ct.clone(),
+                model: text(&input["model"]),
+            };
+            let got = match rewrite_model(call) {
+                Ok((c, _)) => serde_json::json!({"body": show(&c.body), "model": c.model, "err": null}),
+                Err(e) => serde_json::json!({"body": "", "model": "", "err": e}),
+            };
+            let want =
+                serde_json::json!({"body": show(&bytes(&out["body"])), "model": out["model"], "err": out["err"]});
+            (got, want)
+        }
+        "model_from_json" => (Value::String(model_from_json(&body)), out["model"].clone()),
+        "call_request_sdp" => {
+            let got = match request_sdp(&body, &ct) {
+                Ok(s) => serde_json::json!({"sdp": s, "err": null}),
+                Err(e) => serde_json::json!({"sdp": "", "err": e}),
+            };
+            (got, serde_json::json!({"sdp": out["sdp"], "err": out["err"]}))
+        }
+        "response_sdp" => {
+            let got = match response_sdp(&body, &ct) {
+                Ok(s) => serde_json::json!({"sdp": s, "err": null}),
+                Err(e) => serde_json::json!({"sdp": "", "err": e}),
+            };
+            (got, serde_json::json!({"sdp": out["sdp"], "err": out["err"]}))
+        }
+        "replace_sdp" => {
+            let got = match replace_sdp(&body, &ct, &text(&input["sdp"]), ModelCarrier::Unavailable) {
+                Ok((b, c, _)) => serde_json::json!({"body": show(&b), "content_type": c, "err": null}),
+                Err(e) => serde_json::json!({"body": "", "content_type": "", "err": e}),
+            };
+            let want = serde_json::json!({"body": show(&bytes(&out["body"])), "content_type": out["content_type"], "err": out["err"]});
+            (got, want)
+        }
+        "codex_model" => (Value::String(codex_model(&text(&input["model"]))), out["model"].clone()),
+        "call_id_from_location" => (
+            Value::String(call_id_from_location(&text(&input["location"]))),
+            out["call_id"].clone(),
+        ),
+        "call_id_valid" => (
+            Value::Bool(valid_call_id(&text(&input["call_id"]))),
+            out["valid"].clone(),
+        ),
+        "quoted_printable" => {
+            let got = match form::quoted_printable(&body, None) {
+                Ok(b) => serde_json::json!({"body": show(&b), "err": null}),
+                Err(e) => serde_json::json!({"err": e}),
+            };
+            let want = match out["err"].as_str() {
+                Some(e) => serde_json::json!({"err": e}),
+                None => serde_json::json!({"body": show(&bytes(&out["body"])), "err": null}),
+            };
+            (got, want)
+        }
+        other => panic!("unknown vector kind {other}"),
+    }
+}
+
+fn session_vector(fn_name: &str, input: &Value, out: &Value) -> (Value, Value) {
+    match fn_name {
+        "normalize_secret" => {
+            let got = match normalize_client_secret_session(&bytes(&input["session"])) {
+                Ok((c, u)) => serde_json::json!({"client": show(&c), "upstream": show(&u), "err": null}),
+                Err(SessionError::Invalid(e) | SessionError::Unsupported(e)) => {
+                    serde_json::json!({"client": "", "upstream": "", "err": e})
+                }
+            };
+            let want = serde_json::json!({
+                "client": show(&bytes(&out["client"])), "upstream": show(&bytes(&out["upstream"])), "err": out["err"],
+            });
+            (got, want)
+        }
+        "session_response" => {
+            let (client, _) = normalize_client_secret_session(&bytes(&input["session"])).expect("normalized");
+            let got = session_response(&client, "sess_fixed", 1_700_000_000).map(|v| show(&v.marshal()));
+            (serde_json::json!(got), serde_json::json!(show(&bytes(&out["body"]))))
+        }
+        "session_update" => {
+            let got = match session_update(&bytes(&input["session"])) {
+                Ok(b) => serde_json::json!({"body": show(&b), "err": null}),
+                Err(e) => serde_json::json!({"body": "", "err": e}),
+            };
+            (
+                got,
+                serde_json::json!({"body": show(&bytes(&out["body"])), "err": out["err"]}),
+            )
+        }
+        "sideband_url" => {
+            let style = match input["style"].as_i64().unwrap() {
+                0 => Sideband::Frameless,
+                1 => Sideband::Calls,
+                _ => Sideband::Query,
+            };
+            let url = sideband_url(&text(&input["base"]), style, &text(&input["call_id"]));
+            let http = http_url(&url);
+            (
+                serde_json::json!([url, http]),
+                serde_json::json!([out["url"], out["http_url"]]),
+            )
+        }
+        "direct_url" => (
+            serde_json::json!([direct_url(API_BASE, &text(&input["model"])), http_base(API_BASE)]),
+            serde_json::json!([out["url"], out["hangup_base"]]),
+        ),
+        "bearer" => (
+            Value::String(bearer_token(&text(&input["authorization"])).to_owned()),
+            out["token"].clone(),
+        ),
+        "lifetime" => {
+            let expires = input["set"]
+                .as_bool()
+                .unwrap()
+                .then(|| (text(&input["anchor"]), input["seconds"].as_i64().unwrap()));
+            let got = match client_secret_lifetime(expires.as_ref()) {
+                Ok(d) => serde_json::json!({"seconds": d.as_secs(), "err": null}),
+                Err(e) => serde_json::json!({"seconds": 0, "err": e}),
+            };
+            (got, serde_json::json!({"seconds": out["seconds"], "err": out["err"]}))
+        }
+        "secret_request" => {
+            let got = match decode_secret_request(text(&input["body"]).as_bytes()) {
+                Some(r) => {
+                    let mut v = serde_json::json!({"ok": true, "session": show(&r.session)});
+                    if let Some((anchor, seconds)) = r.expires_after {
+                        v["anchor"] = anchor.into();
+                        v["seconds"] = seconds.into();
+                    }
+                    v
+                }
+                None => serde_json::json!({"ok": false}),
+            };
+            (got, out.clone())
+        }
+        other => panic!("unknown vector kind {other}"),
+    }
+}
+
 #[test]
-fn fixture_covers_error_and_panic_paths() {
+fn fixture_covers_errors_including_null_sessions() {
     let all = vectors();
-    let errors = all.iter().filter(|v| err(&v["out"]["err"]).is_some()).count();
-    let panics = all.iter().filter(|v| v["out"].get("panic").is_some()).count();
-    assert!(errors > 50 && panics >= 3, "errors={errors} panics={panics}");
+    let mut errors = all.iter().filter_map(|v| v["out"]["err"].as_str());
+    assert!(errors.clone().count() > 50);
+    assert!(errors.any(|e| e == "session must be a valid JSON object"));
 }
 
 #[test]
@@ -391,7 +385,7 @@ fn a_long_multipart_boundary_is_refused_before_the_body_is_read() {
     let content_type = format!("multipart/form-data; boundary={}", "b".repeat(100_000));
     let error = prepare("\n".repeat(1 << 20).as_bytes(), &content_type).err();
     let want = "failed to parse Codex live multipart body: multipart: boundary is longer than 70 characters";
-    assert!(matches!(error, Some(ShapeError::Invalid(message)) if message == want));
+    assert_eq!(error.as_deref(), Some(want));
 }
 
 #[test]
@@ -404,7 +398,7 @@ fn a_live_call_of_too_many_parts_is_refused() {
     assert!(call(crate::multipart::MAX_PARTS).is_ok());
     let want = "failed to parse Codex live multipart body: multipart: message too large";
     let error = call(crate::multipart::MAX_PARTS + 1).err();
-    assert!(matches!(error, Some(ShapeError::Invalid(message)) if message == want));
+    assert_eq!(error.as_deref(), Some(want));
 }
 
 /// A session nested past the limit is refused as an invalid one instead of overflowing the

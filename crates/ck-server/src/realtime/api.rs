@@ -11,9 +11,8 @@
 //!   ephemeral keys (`ek_...`) scoped to one session config ([`secrets`]).
 //! - Hangup is forwarded; transcription, translation and SIP control are 501 stubs.
 //!
-//! Three access modes, as Go registers them: `/v1/live*` sits in the ordinary `/v1`
-//! group (plain `{"error": msg}`), realtime call and sideband routes also accept
-//! ephemeral keys, and the rest take configured keys only with OpenAI-style errors.
+//! Local HTTP refusals use OpenAI errors. Only realtime call, socket and translation routes
+//! accept ephemeral keys in addition to configured keys.
 //!
 //! Accepted calls and pinned hangups publish structural HTTP observations. Direct WebSockets and call data
 //! channels account for usage; a call's duplicate sideband does not.
@@ -47,9 +46,9 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use ck_provider::credential::Credential;
 
@@ -168,10 +167,10 @@ fn routes_with(rt: &Arc<Runtime>, live: Arc<Live>) -> Router<Arc<Runtime>> {
             .layer(live_auth(mode, true))
     };
     let ordinary = Router::new()
-        .route("/v1/live", offer(OfferRoute::Live, Mode::Ordinary))
+        .route("/v1/live", offer(OfferRoute::Live, Mode::Standard))
         .route(
             "/v1/live/{call_id}",
-            get(socket::live_sideband).layer(live_auth(Mode::Ordinary, false)),
+            get(socket::live_sideband).layer(live_auth(Mode::Standard, false)),
         );
     let realtime = Router::new()
         .route(
@@ -204,14 +203,10 @@ fn routes_with(rt: &Arc<Runtime>, live: Arc<Live>) -> Router<Arc<Runtime>> {
     ordinary.merge(realtime).merge(standard).layer(axum::Extension(live))
 }
 
-/// Which Go middleware guards a route.
 #[derive(Clone, Copy)]
 enum Mode {
-    /// `AuthMiddleware`: configured keys, `{"error": msg}`.
-    Ordinary,
-    /// `realtimeStandardAuthMiddleware`: configured keys, OpenAI error envelope.
     Standard,
-    /// `realtimeAuthMiddleware`: ephemeral `ek_` keys, else as `Standard`.
+    /// Also accepts ephemeral client secrets.
     Realtime,
 }
 
@@ -313,20 +308,15 @@ fn admit(rt: &Runtime, live: &Live, mode: Mode, req: &Request) -> Result<Princip
         .unwrap_or_default();
     let token = ck_provider::codex_live::bearer_token(&authorization);
     let invalid_secret = || {
-        Box::new(realtime_error(
+        Box::new(crate::http::errors::openai(
             401,
             "Realtime client secret is invalid or expired",
             "invalid_request_error",
-            "invalid_realtime_client_secret",
+            None,
+            Some("invalid_realtime_client_secret"),
         ))
     };
-    let refused = |message: &'static str| {
-        Box::new(if matches!(mode, Mode::Ordinary) {
-            crate::http::respond::gin_json(401, crate::http::gojson::Obj::new().str("error", message).finish())
-        } else {
-            realtime_error(401, message, "authentication_error", "invalid_api_key")
-        })
-    };
+    let refused = |message: &'static str| Box::new(realtime_error(401, message, "invalid_api_key"));
     let routing = rt.routing_snapshot();
     let view = &routing.view;
     // Ephemeral keys too: one made under open access names no client key.
@@ -379,33 +369,26 @@ fn admit(rt: &Runtime, live: &Live, mode: Mode, req: &Request) -> Result<Princip
     })
 }
 
-/// `writeRealtimeError`: gin.H marshals with sorted keys.
-fn realtime_error(status: u16, message: &str, kind: &str, code: &str) -> Response {
-    let detail = crate::http::gojson::Obj::new()
-        .str("code", code)
-        .str("message", message)
-        .raw("param", "null")
-        .str("type", kind)
-        .finish();
-    crate::http::respond::gin_json(status, crate::http::gojson::Obj::new().raw("error", &detail).finish())
-}
-
-/// `writeLiveError`: the OpenAI envelope under `/v1/realtime`, else `{"error": msg}`.
-fn live_error(realtime: bool, status: u16, message: &str) -> Response {
-    if !realtime {
-        return crate::http::respond::gin_json(status, crate::http::gojson::Obj::new().str("error", message).finish());
-    }
+fn realtime_error(status: u16, message: &str, code: &str) -> Response {
     let kind = match status {
+        403 => "permission_error",
+        429 => "rate_limit_error",
+        _ if matches!(
+            code,
+            "realtime_upstream_unavailable" | "realtime_websocket_upstream_unavailable"
+        ) =>
+        {
+            "api_error"
+        }
         401 => "authentication_error",
         400..=499 => "invalid_request_error",
         _ => "api_error",
     };
-    realtime_error(status, message, kind, "realtime_request_failed")
+    crate::http::errors::openai(status, message, kind, None, Some(code))
 }
 
-/// gin's recovery after a Go panic: 500 with no body.
-fn panic_response() -> Response {
-    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+fn live_error(status: u16, message: &str) -> Response {
+    realtime_error(status, message, "realtime_request_failed")
 }
 
 /// A failed credential selection (`writeSelectionError`): status, Go's error text and
@@ -418,8 +401,8 @@ struct Rejection {
 }
 
 impl Rejection {
-    fn render(self, realtime: bool) -> Response {
-        let mut response = live_error(realtime, self.status, &self.text);
+    fn render(self) -> Response {
+        let mut response = live_error(self.status, &self.text);
         if let Some(seconds) = self.retry_after {
             response
                 .headers_mut()

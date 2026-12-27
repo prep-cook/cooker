@@ -3,15 +3,14 @@
 use axum::extract::OriginalUri;
 use axum::response::Response;
 
-use super::super::realtime_error;
-
 /// `writeCapabilityNotSupported`.
 fn not_supported(capability: &str) -> Response {
-    realtime_error(
+    crate::http::errors::openai(
         501,
         &format!("{capability} are not supported by the ChatGPT/Codex OAuth upstream"),
         "not_supported_error",
-        "realtime_capability_not_supported",
+        None,
+        Some("realtime_capability_not_supported"),
     )
 }
 

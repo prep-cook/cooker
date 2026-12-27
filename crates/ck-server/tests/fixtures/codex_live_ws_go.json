@@ -114,7 +114,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":\"Codex live session not found\"}",
+  "body": "{\"error\":{\"message\":\"Codex live session not found\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "received": null,
   "call_kept": false
  },
@@ -240,7 +240,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_call_scope_mismatch\",\"message\":\"Realtime call belongs to another API principal\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime call belongs to another API principal\",\"type\":\"permission_error\",\"param\":null,\"code\":\"realtime_call_scope_mismatch\"}}",
   "received": null,
   "call_kept": true
  },
@@ -354,7 +354,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_client_secret_scope_mismatch\",\"message\":\"Realtime client secret is not valid for this call\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime client secret is not valid for this call\",\"type\":\"permission_error\",\"param\":null,\"code\":\"realtime_client_secret_scope_mismatch\"}}",
   "received": null,
   "call_kept": true
  },
@@ -420,7 +420,7 @@
     "up-404"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_request_failed\",\"message\":\"Codex live sideband upstream unavailable\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Codex live sideband upstream unavailable\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "received": null,
   "call_kept": true
  },
@@ -442,7 +442,7 @@
     "up-404"
    ]
   },
-  "body": "{\"error\":\"Codex live sideband upstream unavailable\"}",
+  "body": "{\"error\":{\"message\":\"Codex live sideband upstream unavailable\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "received": null,
   "call_kept": true
  },
@@ -464,7 +464,7 @@
     "up-429"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_request_failed\",\"message\":\"Codex live sideband upstream unavailable\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Codex live sideband upstream unavailable\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "received": null,
   "call_kept": true
  },
@@ -486,7 +486,7 @@
     "up-429"
    ]
   },
-  "body": "{\"error\":\"Codex live sideband upstream unavailable\"}",
+  "body": "{\"error\":{\"message\":\"Codex live sideband upstream unavailable\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "received": null,
   "call_kept": true
  },
@@ -718,7 +718,7 @@
     "up-404"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_capability_not_supported\",\"message\":\"Direct Realtime WebSocket is not supported by the Codex OAuth upstream\",\"param\":null,\"type\":\"not_supported_error\"}}",
+  "body": "{\"error\":{\"message\":\"Direct Realtime WebSocket is not supported by the Codex OAuth upstream\",\"type\":\"not_supported_error\",\"param\":null,\"code\":\"realtime_capability_not_supported\"}}",
   "received": null,
   "call_kept": false
  },
@@ -740,7 +740,7 @@
     "up-429"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_websocket_upstream_unavailable\",\"message\":\"Codex Realtime WebSocket upstream unavailable\",\"param\":null,\"type\":\"api_error\"}}",
+  "body": "{\"error\":{\"message\":\"Codex Realtime WebSocket upstream unavailable\",\"type\":\"rate_limit_error\",\"param\":null,\"code\":\"realtime_websocket_upstream_unavailable\"}}",
   "received": null,
   "call_kept": false
  },

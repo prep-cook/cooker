@@ -43,7 +43,8 @@ pub use settings::Logs;
 pub use trusted::{TrustedProxies, go_trim_space};
 pub use upstream_timeouts::UpstreamTimeouts;
 pub use validate::{
-    catalog_sources as validate_catalog_sources, go_is_abs, parse_duration, stream_bootstrap_timeout, usable_proxy,
+    catalog_sources as validate_catalog_sources, go_is_abs, parse_duration, parse_proxy_url, stream_bootstrap_timeout,
+    usable_proxy,
 };
 pub use yaml::read_yaml;
 

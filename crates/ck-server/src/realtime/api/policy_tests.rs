@@ -105,7 +105,10 @@ async fn a_session_starts_only_with_a_model_of_its_key() {
     for path in ["/v1/live", "/v1/realtime", "/v1/realtime/calls"] {
         let (status, body) = posted(&proxy, path, &offer("gpt-realtime-mini")).await;
         assert_eq!(status, 403, "{path}: {body}");
-        assert!(body.contains(message), "{path}: {body}");
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["error"]["message"], message);
+        assert_eq!(value["error"]["type"], "permission_error");
+        assert_eq!(value["error"]["code"], "model_not_allowed");
     }
     let secrets = "/v1/realtime/client_secrets";
     let session = |model: &str| format!(r#"{{"session":{{"type":"realtime","model":"{model}"}}}}"#);
@@ -134,7 +137,11 @@ async fn an_open_session_takes_one_place_until_it_ends() {
     assert_eq!(status, 429, "{body}");
     assert!(body.contains(AT_ONCE), "{body}");
     let (status, body) = posted(&proxy, "/v1/live", &offer("gpt-realtime")).await;
-    assert_eq!((status, body), (429, format!(r#"{{"error":"{AT_ONCE}"}}"#)));
+    assert_eq!(status, 429);
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(value["error"]["message"], AT_ONCE);
+    assert_eq!(value["error"]["type"], "rate_limit_error");
+    assert_eq!(value["error"]["code"], "rate_limit_exceeded");
     // Preparing a session is no session.
     assert_eq!(posted(&proxy, "/v1/realtime/client_secrets", "{}").await.0, 200);
 
@@ -203,4 +210,39 @@ fn only_a_model_the_key_may_not_use_is_refused_in_an_update() {
     ] {
         assert_eq!(refused(event), None, "{event}");
     }
+}
+
+#[tokio::test]
+async fn cooldown_reports_rate_limit_and_retry_after() {
+    let rejection = super::selection_error(super::AcquireError::Cooldown {
+        wait: Duration::from_millis(1500),
+        cause: None,
+    });
+    let response = rejection.render();
+    assert_eq!(response.status(), 429);
+    assert_eq!(response.headers()["retry-after"], "2");
+    let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(value["error"]["type"], "rate_limit_error");
+}
+
+#[tokio::test]
+async fn live_refuses_a_valid_realtime_secret_as_an_invalid_key() {
+    let (_rt, proxy, upstream) = start("held").await;
+    let (status, body) = posted(&proxy, "/v1/realtime/client_secrets", "{}").await;
+    assert_eq!(status, 200);
+    let grant: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let response = wreq::Client::new()
+        .post(format!("{proxy}/v1/live"))
+        .bearer_auth(grant["value"].as_str().unwrap())
+        .header("content-type", "application/json")
+        .body(offer("gpt-realtime"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+    let value: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    assert_eq!(value["error"]["type"], "authentication_error");
+    assert_eq!(value["error"]["code"], "invalid_api_key");
+    assert_eq!(upstream.dials.load(Ordering::Relaxed), 0);
 }

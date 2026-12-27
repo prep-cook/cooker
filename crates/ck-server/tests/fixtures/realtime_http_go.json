@@ -25,7 +25,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":\"Missing API key\"}",
+  "body": "{\"error\":{\"message\":\"Missing API key\",\"type\":\"authentication_error\",\"param\":null,\"code\":\"invalid_api_key\"}}",
   "sent": []
  },
  {
@@ -59,7 +59,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":\"Invalid API key\"}",
+  "body": "{\"error\":{\"message\":\"Invalid API key\",\"type\":\"authentication_error\",\"param\":null,\"code\":\"invalid_api_key\"}}",
   "sent": []
  },
  {
@@ -88,7 +88,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"invalid_api_key\",\"message\":\"Missing API key\",\"param\":null,\"type\":\"authentication_error\"}}",
+  "body": "{\"error\":{\"message\":\"Missing API key\",\"type\":\"authentication_error\",\"param\":null,\"code\":\"invalid_api_key\"}}",
   "sent": []
  },
  {
@@ -122,7 +122,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"invalid_api_key\",\"message\":\"Invalid API key\",\"param\":null,\"type\":\"authentication_error\"}}",
+  "body": "{\"error\":{\"message\":\"Invalid API key\",\"type\":\"authentication_error\",\"param\":null,\"code\":\"invalid_api_key\"}}",
   "sent": []
  },
  {
@@ -156,7 +156,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"invalid_realtime_client_secret\",\"message\":\"Realtime client secret is invalid or expired\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime client secret is invalid or expired\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_realtime_client_secret\"}}",
   "sent": []
  },
  {
@@ -190,7 +190,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"invalid_api_key\",\"message\":\"Invalid API key\",\"param\":null,\"type\":\"authentication_error\"}}",
+  "body": "{\"error\":{\"message\":\"Invalid API key\",\"type\":\"authentication_error\",\"param\":null,\"code\":\"invalid_api_key\"}}",
   "sent": []
  },
  {
@@ -518,7 +518,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":\"Codex live call request requires an SDP offer\"}",
+  "body": "{\"error\":{\"message\":\"Codex live call request requires an SDP offer\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "sent": []
  },
  {
@@ -555,7 +555,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":\"Codex live multipart body requires an sdp field\"}",
+  "body": "{\"error\":{\"message\":\"Codex live multipart body requires an sdp field\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "sent": []
  },
  {
@@ -592,7 +592,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_request_failed\",\"message\":\"Codex live multipart boundary is missing\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Codex live multipart boundary is missing\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "sent": []
  },
  {
@@ -629,11 +629,11 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_request_failed\",\"message\":\"failed to decode Realtime session: json: cannot unmarshal string into Go value of type map[string]json.RawMessage\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"failed to decode Realtime session: json: cannot unmarshal string into Go value of type map[string]json.RawMessage\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "sent": []
  },
  {
-  "name": "calls_null_session_panics",
+  "name": "calls_null_session",
   "server": "main",
   "request": {
    "method": "POST",
@@ -648,7 +648,7 @@
    },
    "body": "{\"sdp\":\"x\",\"session\":null}"
   },
-  "status": 500,
+  "status": 400,
   "headers": {
    "Access-Control-Allow-Headers": [
     "*"
@@ -661,9 +661,12 @@
    ],
    "Access-Control-Expose-Headers": [
     "X-CPA-TRACE-ID, X-CPA-VERSION, X-CPA-COMMIT, X-CPA-BUILD-DATE, X-CPA-SUPPORT-PLUGIN, X-SERVER-VERSION, X-SERVER-BUILD-DATE, Location, Retry-After, X-Request-Id, OpenAI-Request-Id"
+   ],
+   "Content-Type": [
+    "application/json; charset=utf-8"
    ]
   },
-  "body": "",
+  "body": "{\"error\":{\"message\":\"session must be a valid JSON object\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "sent": []
  },
  {
@@ -867,7 +870,7 @@
     "20261003122516-ed3d6b1db19d35a0-01a101b9-cce6-7e99-8a25-4c699afae59b"
    ]
   },
-  "body": "{\"error\":\"Codex live response is missing a valid call ID\"}",
+  "body": "{\"error\":{\"message\":\"Codex live response is missing a valid call ID\",\"type\":\"api_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "sent": [
    {
     "method": "POST",
@@ -925,7 +928,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":\"auth_not_found: no auth available\"}",
+  "body": "{\"error\":{\"message\":\"auth_not_found: no auth available\",\"type\":\"api_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "sent": []
  },
  {
@@ -962,7 +965,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_request_failed\",\"message\":\"auth_not_found: no auth available\",\"param\":null,\"type\":\"api_error\"}}",
+  "body": "{\"error\":{\"message\":\"auth_not_found: no auth available\",\"type\":\"api_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "sent": []
  },
  {
@@ -1073,7 +1076,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"invalid_request\",\"message\":\"Invalid Realtime client secret request\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Invalid Realtime client secret request\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request\"}}",
   "sent": []
  },
  {
@@ -1107,7 +1110,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"invalid_session\",\"message\":\"session must be a valid JSON object\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"session must be a valid JSON object\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_session\"}}",
   "sent": []
  },
  {
@@ -1141,7 +1144,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"invalid_expires_after\",\"message\":\"expires_after.anchor must be created_at\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"expires_after.anchor must be created_at\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_expires_after\"}}",
   "sent": []
  },
  {
@@ -1175,7 +1178,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"invalid_expires_after\",\"message\":\"expires_after.seconds must be between 10 and 7200\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"expires_after.seconds must be between 10 and 7200\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_expires_after\"}}",
   "sent": []
  },
  {
@@ -1209,7 +1212,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_capability_not_supported\",\"message\":\"Realtime session type is not supported by the Codex OAuth upstream: \\\"transcription\\\"\",\"param\":null,\"type\":\"not_supported_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime session type is not supported by the Codex OAuth upstream: \\\"transcription\\\"\",\"type\":\"not_supported_error\",\"param\":null,\"code\":\"realtime_capability_not_supported\"}}",
   "sent": []
  },
  {
@@ -1243,7 +1246,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"invalid_request\",\"message\":\"Codex live request body too large\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Codex live request body too large\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request\"}}",
   "sent": []
  },
  {
@@ -1314,7 +1317,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"invalid_session\",\"message\":\"session must be a valid JSON object\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"session must be a valid JSON object\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_session\"}}",
   "sent": []
  },
  {
@@ -1424,7 +1427,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"invalid_api_key\",\"message\":\"Invalid API key\",\"param\":null,\"type\":\"authentication_error\"}}",
+  "body": "{\"error\":{\"message\":\"Invalid API key\",\"type\":\"authentication_error\",\"param\":null,\"code\":\"invalid_api_key\"}}",
   "sent": []
  },
  {
@@ -1470,7 +1473,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_client_secret_scope_mismatch\",\"message\":\"Realtime client secret is not valid for the requested model\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime client secret is not valid for the requested model\",\"type\":\"permission_error\",\"param\":null,\"code\":\"realtime_client_secret_scope_mismatch\"}}",
   "sent": []
  },
  {
@@ -1504,7 +1507,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_capability_not_supported\",\"message\":\"Realtime translation sessions are not supported by the ChatGPT/Codex OAuth upstream\",\"param\":null,\"type\":\"not_supported_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime translation sessions are not supported by the ChatGPT/Codex OAuth upstream\",\"type\":\"not_supported_error\",\"param\":null,\"code\":\"realtime_capability_not_supported\"}}",
   "sent": []
  },
  {
@@ -1541,7 +1544,7 @@
     "websocket"
    ]
   },
-  "body": "{\"error\":\"WebSocket upgrade required\"}",
+  "body": "{\"error\":{\"message\":\"WebSocket upgrade required\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "sent": []
  },
  {
@@ -1578,7 +1581,7 @@
     "websocket"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_request_failed\",\"message\":\"WebSocket upgrade required\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"WebSocket upgrade required\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "sent": []
  },
  {
@@ -1615,7 +1618,7 @@
     "websocket"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_request_failed\",\"message\":\"WebSocket upgrade required\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"WebSocket upgrade required\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "sent": []
  },
  {
@@ -1652,7 +1655,7 @@
     "websocket"
    ]
   },
-  "body": "{\"error\":{\"code\":\"websocket_upgrade_required\",\"message\":\"WebSocket upgrade required\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"WebSocket upgrade required\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"websocket_upgrade_required\"}}",
   "sent": []
  },
  {
@@ -1698,7 +1701,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":\"Invalid Codex live call ID\"}",
+  "body": "{\"error\":{\"message\":\"Invalid Codex live call ID\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "sent": []
  },
  {
@@ -1744,7 +1747,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_request_failed\",\"message\":\"Invalid Codex live call ID\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Invalid Codex live call ID\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "sent": []
  },
  {
@@ -1790,7 +1793,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_request_failed\",\"message\":\"Codex live session not found\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Codex live session not found\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_request_failed\"}}",
   "sent": []
  },
  {
@@ -1836,7 +1839,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_client_secret_scope_mismatch\",\"message\":\"Realtime client secret is not valid for this call\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime client secret is not valid for this call\",\"type\":\"permission_error\",\"param\":null,\"code\":\"realtime_client_secret_scope_mismatch\"}}",
   "sent": []
  },
  {
@@ -1870,7 +1873,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"invalid_call_id\",\"message\":\"Invalid Realtime call ID\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Invalid Realtime call ID\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_call_id\"}}",
   "sent": []
  },
  {
@@ -1904,7 +1907,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_call_not_found\",\"message\":\"Realtime call not found\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime call not found\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_call_not_found\"}}",
   "sent": []
  },
  {
@@ -1938,7 +1941,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_call_scope_mismatch\",\"message\":\"Realtime call belongs to another API principal\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime call belongs to another API principal\",\"type\":\"permission_error\",\"param\":null,\"code\":\"realtime_call_scope_mismatch\"}}",
   "sent": []
  },
  {
@@ -2118,7 +2121,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_call_not_found\",\"message\":\"Realtime call not found\",\"param\":null,\"type\":\"invalid_request_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime call not found\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"realtime_call_not_found\"}}",
   "sent": []
  },
  {
@@ -2208,7 +2211,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_capability_not_supported\",\"message\":\"Realtime transcription-only sessions are not supported by the ChatGPT/Codex OAuth upstream\",\"param\":null,\"type\":\"not_supported_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime transcription-only sessions are not supported by the ChatGPT/Codex OAuth upstream\",\"type\":\"not_supported_error\",\"param\":null,\"code\":\"realtime_capability_not_supported\"}}",
   "sent": []
  },
  {
@@ -2242,7 +2245,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_capability_not_supported\",\"message\":\"Realtime translation sessions are not supported by the ChatGPT/Codex OAuth upstream\",\"param\":null,\"type\":\"not_supported_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime translation sessions are not supported by the ChatGPT/Codex OAuth upstream\",\"type\":\"not_supported_error\",\"param\":null,\"code\":\"realtime_capability_not_supported\"}}",
   "sent": []
  },
  {
@@ -2276,7 +2279,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_capability_not_supported\",\"message\":\"Realtime translation sessions are not supported by the ChatGPT/Codex OAuth upstream\",\"param\":null,\"type\":\"not_supported_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime translation sessions are not supported by the ChatGPT/Codex OAuth upstream\",\"type\":\"not_supported_error\",\"param\":null,\"code\":\"realtime_capability_not_supported\"}}",
   "sent": []
  },
  {
@@ -2310,7 +2313,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_capability_not_supported\",\"message\":\"Realtime translation sessions are not supported by the ChatGPT/Codex OAuth upstream\",\"param\":null,\"type\":\"not_supported_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime translation sessions are not supported by the ChatGPT/Codex OAuth upstream\",\"type\":\"not_supported_error\",\"param\":null,\"code\":\"realtime_capability_not_supported\"}}",
   "sent": []
  },
  {
@@ -2344,7 +2347,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_capability_not_supported\",\"message\":\"Realtime SIP accept are not supported by the ChatGPT/Codex OAuth upstream\",\"param\":null,\"type\":\"not_supported_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime SIP accept are not supported by the ChatGPT/Codex OAuth upstream\",\"type\":\"not_supported_error\",\"param\":null,\"code\":\"realtime_capability_not_supported\"}}",
   "sent": []
  },
  {
@@ -2378,7 +2381,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_capability_not_supported\",\"message\":\"Realtime SIP reject are not supported by the ChatGPT/Codex OAuth upstream\",\"param\":null,\"type\":\"not_supported_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime SIP reject are not supported by the ChatGPT/Codex OAuth upstream\",\"type\":\"not_supported_error\",\"param\":null,\"code\":\"realtime_capability_not_supported\"}}",
   "sent": []
  },
  {
@@ -2412,7 +2415,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"realtime_capability_not_supported\",\"message\":\"Realtime SIP refer are not supported by the ChatGPT/Codex OAuth upstream\",\"param\":null,\"type\":\"not_supported_error\"}}",
+  "body": "{\"error\":{\"message\":\"Realtime SIP refer are not supported by the ChatGPT/Codex OAuth upstream\",\"type\":\"not_supported_error\",\"param\":null,\"code\":\"realtime_capability_not_supported\"}}",
   "sent": []
  },
  {
@@ -2441,7 +2444,7 @@
     "application/json; charset=utf-8"
    ]
   },
-  "body": "{\"error\":{\"code\":\"invalid_api_key\",\"message\":\"Missing API key\",\"param\":null,\"type\":\"authentication_error\"}}",
+  "body": "{\"error\":{\"message\":\"Missing API key\",\"type\":\"authentication_error\",\"param\":null,\"code\":\"invalid_api_key\"}}",
   "sent": []
  }
 ]

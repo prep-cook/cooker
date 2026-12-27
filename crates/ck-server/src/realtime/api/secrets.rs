@@ -127,16 +127,10 @@ fn random_id(prefix: &str, size: usize) -> String {
 /// `readClientSecretBody`'s failures as `realtimeError`.
 fn body_error(error: super::http::ReadError) -> Response {
     match error {
-        super::http::ReadError::TooLarge => realtime_error(
-            413,
-            "Codex live request body too large",
-            "invalid_request_error",
-            "invalid_request",
-        ),
+        super::http::ReadError::TooLarge => realtime_error(413, "Codex live request body too large", "invalid_request"),
         super::http::ReadError::Read(e, status) => realtime_error(
             status,
             &format!("failed to read Realtime client secret request: {e}"),
-            "invalid_request_error",
             "invalid_request",
         ),
     }
@@ -153,12 +147,7 @@ pub(super) async fn create(
         Err(error) => return body_error(error),
     };
     let Some(request) = live::decode_secret_request(&body) else {
-        return realtime_error(
-            400,
-            "Invalid Realtime client secret request",
-            "invalid_request_error",
-            "invalid_request",
-        );
+        return realtime_error(400, "Invalid Realtime client secret request", "invalid_request");
     };
     issue(
         &live,
@@ -191,17 +180,23 @@ fn issue(
 ) -> Response {
     let lifetime = match live::client_secret_lifetime(expires_after) {
         Ok(lifetime) => lifetime,
-        Err(e) => return realtime_error(400, &e, "invalid_request_error", "invalid_expires_after"),
+        Err(e) => return realtime_error(400, &e, "invalid_expires_after"),
     };
     let (client, upstream) = match live::normalize_client_secret_session(session) {
         Ok(sessions) => sessions,
         Err(SessionError::Unsupported(e)) => {
-            return realtime_error(501, &e, "not_supported_error", "realtime_capability_not_supported");
+            return crate::http::errors::openai(
+                501,
+                &e,
+                "not_supported_error",
+                None,
+                Some("realtime_capability_not_supported"),
+            );
         }
-        Err(SessionError::Invalid(e)) => return realtime_error(400, &e, "invalid_request_error", "invalid_session"),
+        Err(SessionError::Invalid(e)) => return realtime_error(400, &e, "invalid_session"),
     };
     let asked = live::model_from_json(&client);
-    if let Some(refusal) = principal.refuse_model(true, &asked) {
+    if let Some(refusal) = principal.refuse_model(&asked) {
         return refusal;
     }
     let Some(created) = live.secrets.create(
@@ -215,7 +210,6 @@ fn issue(
         let mut response = realtime_error(
             429,
             "Realtime client secret capacity exhausted",
-            "rate_limit_error",
             "realtime_client_secret_capacity_exhausted",
         );
         response
@@ -226,11 +220,12 @@ fn issue(
     let Some(Ok(mut session)) =
         live::session_response(&client, &created.grant.principal, created.expires_at).map(GoValue::into_object)
     else {
-        return realtime_error(
+        return crate::http::errors::openai(
             500,
             "Failed to encode Realtime session",
             "server_error",
-            "realtime_session_failed",
+            None,
+            Some("realtime_session_failed"),
         );
     };
     let body = if legacy {

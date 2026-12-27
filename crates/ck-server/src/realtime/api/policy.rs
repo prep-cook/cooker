@@ -14,7 +14,7 @@ use ck_provider::credential::Credential;
 use ck_provider::json;
 use ck_provider::registry::dynamic::auth_kind;
 
-use super::{Principal, live_error, realtime_error};
+use super::{Principal, realtime_error};
 use crate::net::access;
 use crate::runtime::{config_publication::RoutingSnapshot, state::Runtime};
 
@@ -97,18 +97,14 @@ pub(super) fn admit_record(
         Box::new(match refused {
             Refused::Busy(_) => crate::inference::errors::BUSY.openai(),
             Refused::Quota { reason, .. } => crate::inference::errors::Refusal::quota(reason).openai(),
-            Refused::Full(full) => no_place(req.uri().path().starts_with("/v1/realtime"), full),
+            Refused::Full(full) => no_place(full),
         })
     })
 }
 
-fn no_place(realtime: bool, full: Full) -> Response {
+fn no_place(full: Full) -> Response {
     let (message, seconds) = access::full(full);
-    let mut response = if realtime {
-        realtime_error(429, message, "rate_limit_error", "rate_limit_exceeded")
-    } else {
-        live_error(false, 429, message)
-    };
+    let mut response = realtime_error(429, message, "rate_limit_exceeded");
     if let Some(seconds) = seconds {
         response.headers_mut().insert(header::RETRY_AFTER, seconds.into());
     }
@@ -123,17 +119,13 @@ impl Principal {
     }
 
     /// The refusal of a session with `model`, if the key may not use it.
-    pub(super) fn refuse_model(&self, realtime: bool, model: &str) -> Option<Response> {
+    pub(super) fn refuse_model(&self, model: &str) -> Option<Response> {
         if allowed(self.models(), model) {
             return None;
         }
         self.request.withdraw();
         let message = access::model_refusal(model);
-        Some(if realtime {
-            realtime_error(403, &message, "permission_error", "model_not_allowed")
-        } else {
-            live_error(false, 403, &message)
-        })
+        Some(realtime_error(403, &message, "model_not_allowed"))
     }
 }
 

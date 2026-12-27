@@ -18,7 +18,6 @@ fn crates/ck-provider/src/claude/tests.rs::messages_responses_record_the_quota_s
 fn crates/ck-provider/src/codec/images/request_multipart.rs::form_body 87
 fn crates/ck-provider/src/codec/images/response.rs::State::image 140
 fn crates/ck-provider/src/codex_live.rs::CodexExecutor::live_websocket 91
-fn crates/ck-provider/src/codex_live_tests.rs::shaping_matches_go 181
 fn crates/ck-provider/src/codex_quota.rs::event_headers 81
 fn crates/ck-provider/src/codex_siwc.rs::CodexOAuth::siwc_token_request 82
 fn crates/ck-provider/src/codex_siwc_bind.rs::bind_with 103
@@ -143,14 +142,9 @@ fn crates/cooker/src/tui/dashboard.rs::Dashboard::render 122
 fn crates/cooker/src/tui/keys.rs::KeysTab::key 116
 
 # Realtime: sizes when the code was taken over.
-file crates/ck-server/src/realtime/api/dialer.rs 825
 file crates/ck-server/src/realtime/api/media_tests.rs 1048
-file crates/ck-server/src/realtime/api/tunnel_tests.rs 687
 fn crates/ck-server/src/realtime/api/media_tests.rs::proxied_credentials_relay_media_through_the_proxy 120
 fn crates/ck-server/src/realtime/api/media_tests.rs::relays_audio_and_data_channel_between_peers 141
-fn crates/ck-server/src/realtime/api/tunnel.rs::parse_candidate 88
-fn crates/ck-server/src/realtime/api/tunnel.rs::parse_ipv6 99
-fn crates/ck-server/src/realtime/api/tunnel_tests.rs::https_proxy_wraps_connect_in_tls 98
 fn crates/ck-server/tests/realtime.rs::realtime_http_matches_go 147
 fn crates/ck-server/tests/realtime/live.rs::live_session_end_is_logged_once_with_cause 186
 fn crates/ck-server/tests/realtime/live.rs::live_usage_comes_from_response_done 104

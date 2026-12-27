@@ -736,7 +736,9 @@
    "model": "gpt-realtime"
   },
   "out": {
-   "panic": true
+   "body": "",
+   "err": "session must be a valid JSON object",
+   "model": ""
   }
  },
  {
@@ -747,7 +749,10 @@
    "session": ""
   },
   "out": {
-   "panic": true
+   "body": "",
+   "err": "session must be a valid JSON object",
+   "model": "",
+   "content_type": ""
   }
  },
  {
@@ -3059,7 +3064,9 @@
    "sdp": "v=0\r\no=gw \u003c\u0026\u003e\r\n"
   },
   "out": {
-   "panic": true
+   "body": "",
+   "err": "Realtime call request must be a JSON object",
+   "content_type": ""
   }
  },
  {
@@ -3108,7 +3115,10 @@
    "session": "{\"type\":\"realtime\",\"model\":\"gpt-live-1-codex\",\"instructions\":\"\u003chelp\u003e\"}"
   },
   "out": {
-   "panic": true
+   "body": "",
+   "err": "Realtime call request must be a JSON object",
+   "model": "",
+   "content_type": ""
   }
  },
  {
@@ -3119,7 +3129,10 @@
    "session": "{\"model\":\"gpt-realtime-2025\",\"a\":{\"z\":1,\"b\":2}}"
   },
   "out": {
-   "panic": true
+   "body": "",
+   "err": "Realtime call request must be a JSON object",
+   "model": "",
+   "content_type": ""
   }
  },
  {
@@ -4992,7 +5005,10 @@
    "session": ""
   },
   "out": {
-   "panic": true
+   "body": "",
+   "err": "session must be a valid JSON object",
+   "model": "",
+   "content_type": ""
   }
  },
  {

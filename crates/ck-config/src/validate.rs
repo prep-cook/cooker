@@ -268,23 +268,30 @@ fn live_media_relay(section: Option<&Value>) -> Result<()> {
 /// Whether the code that opens a proxy takes `raw`: nothing, `direct`, `none`, or an http,
 /// https, socks5 or socks5h URL with a host.
 pub fn usable_proxy(raw: &str) -> bool {
+    parse_proxy_url(raw).is_ok()
+}
+
+/// Parse the configured proxy, distinguishing direct connections from invalid settings.
+pub fn parse_proxy_url(raw: &str) -> Result<Option<Url>, String> {
     let raw = raw.trim();
-    // The proxy client reads the text as written, where [`url`] repairs it: `://` must
-    // stand, then an authority, and a port's colon needs a port.
-    let written = || {
-        raw.split_once("://").is_some_and(|(_, rest)| {
-            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-            !authority.is_empty() && !authority.ends_with(':')
-        })
-    };
-    raw.is_empty()
-        || raw.eq_ignore_ascii_case("direct")
-        || raw.eq_ignore_ascii_case("none")
-        || written()
-            && url::Url::parse(raw).is_ok_and(|u| {
-                u.host_str().is_some_and(|h| !h.is_empty())
-                    && matches!(u.scheme(), "http" | "https" | "socks5" | "socks5h")
-            })
+    if raw.is_empty() || raw.eq_ignore_ascii_case("direct") || raw.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    // The HTTP client needs a written authority and port digits after a colon,
+    // even where the URL parser would repair the input.
+    let (_, rest) = raw.split_once("://").ok_or("proxy URL missing scheme/host")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.ends_with(':') {
+        return Err("parse proxy URL failed".into());
+    }
+    let url = Url::parse(raw).map_err(|_| "parse proxy URL failed")?;
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err("proxy URL missing scheme/host".into());
+    }
+    match url.scheme() {
+        "http" | "https" | "socks5" | "socks5h" => Ok(Some(url)),
+        other => Err(format!("unsupported proxy scheme: {other}")),
+    }
 }
 
 /// `upstream.codex.stream-bootstrap-timeout`: a value that cannot be read would leave the
