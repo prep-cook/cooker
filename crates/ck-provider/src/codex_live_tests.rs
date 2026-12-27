@@ -385,3 +385,24 @@ async fn a_failed_dial_never_names_the_query_key() {
         error.message
     );
 }
+
+#[test]
+fn a_long_multipart_boundary_is_refused_before_the_body_is_read() {
+    let content_type = format!("multipart/form-data; boundary={}", "b".repeat(100_000));
+    let error = prepare("\n".repeat(1 << 20).as_bytes(), &content_type).err();
+    let want = "failed to parse Codex live multipart body: multipart: boundary is longer than 70 characters";
+    assert!(matches!(error, Some(ShapeError::Invalid(message)) if message == want));
+}
+
+#[test]
+fn a_live_call_of_too_many_parts_is_refused() {
+    let part = "--b\r\nContent-Disposition: form-data; name=\"sdp\"\r\n\r\nv\r\n";
+    let call = |count: usize| {
+        let body = format!("{}--b--\r\n", part.repeat(count));
+        prepare(body.as_bytes(), "multipart/form-data; boundary=b")
+    };
+    assert!(call(crate::multipart::MAX_PARTS).is_ok());
+    let want = "failed to parse Codex live multipart body: multipart: message too large";
+    let error = call(crate::multipart::MAX_PARTS + 1).err();
+    assert!(matches!(error, Some(ShapeError::Invalid(message)) if message == want));
+}

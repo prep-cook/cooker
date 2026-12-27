@@ -159,3 +159,42 @@ fn media_type_rules() {
     assert_eq!(boundary("multipart/form-data; boundary="), None, "bad parameter");
     assert_eq!(boundary("application/json"), None);
 }
+
+#[test]
+fn forms_past_the_part_and_header_limits_are_refused() {
+    let too_large = Some("multipart: message too large");
+    let part = "--b\r\nContent-Disposition: form-data; name=\"p\"\r\n\r\nv\r\n";
+    let parts = |count: usize| format!("{}--b--\r\n", part.repeat(count));
+    assert_eq!(form(parts(MAX_PARTS).as_bytes()).unwrap().values[0].1.len(), MAX_PARTS);
+    assert_eq!(form(parts(MAX_PARTS + 1).as_bytes()).err().as_deref(), too_large);
+
+    let block = |headers: &str| format!("--b\r\n{headers}\r\n\r\nv\r\n--b--\r\n");
+    let fields = |count: usize| block(&vec!["X: y"; count].join("\r\n"));
+    assert!(form(fields(MAX_PART_HEADERS).as_bytes()).is_ok());
+    assert_eq!(
+        form(fields(MAX_PART_HEADERS + 1).as_bytes()).err().as_deref(),
+        too_large
+    );
+    let long = "a".repeat(MAX_PART_HEADER_BYTES);
+    // One long line, one folded over many lines or over one long line, and one an error
+    // would otherwise quote.
+    for headers in [
+        format!("X: {long}"),
+        format!("X: y{}", "\r\n a".repeat(1 << 16)),
+        format!("X: y\r\n {long}"),
+        long,
+    ] {
+        assert_eq!(form(block(&headers).as_bytes()).err().as_deref(), too_large);
+    }
+    // An unterminated line of whole read buffers is dropped, which would end the form.
+    let unterminated = format!("--b\r\n{}", "a".repeat(17 * 4096));
+    assert_eq!(form(unterminated.as_bytes()).err().as_deref(), too_large);
+}
+
+#[test]
+fn preamble_lines_do_not_copy_a_long_boundary() {
+    // Copying the boundary for each of these lines would move 100 GB.
+    let body = "\n".repeat(1 << 20);
+    let got = read_form(body.as_bytes(), &"b".repeat(100_000));
+    assert_eq!(got.err().as_deref(), Some("multipart: NextPart: EOF"));
+}

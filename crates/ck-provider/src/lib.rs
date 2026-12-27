@@ -179,6 +179,7 @@ pub mod xai_shape;
 pub mod xai_ws;
 pub mod xlate;
 pub use executors::*;
+pub use upstream::MAX_CONTENT_CODINGS;
 
 // Test-only crate-root modules.
 #[cfg(test)]

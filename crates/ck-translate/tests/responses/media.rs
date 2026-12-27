@@ -233,3 +233,23 @@ fn response_image_result_refuses_the_url_safe_alphabet() {
         assert!(matches!(outcome, Err(codec::Error::Schema)), "{outcome:?}");
     }
 }
+
+#[test]
+fn an_unterminated_data_uri_header_is_refused() {
+    let mut m = Mapped::new();
+    let mut ingress = responses::request::Ingress::new(
+        &mut m.writer,
+        &m.store,
+        identity(Direction::Request),
+        Operation::Generate,
+        1 << 20,
+    )
+    .unwrap();
+    // The string never ends and never reaches its comma.
+    let body = format!(
+        r#"{{"model":"m","input":[{{"role":"user","content":[{{"type":"input_image","image_url":"data:{}"#,
+        "a".repeat(64 * 1024)
+    );
+    let advanced = ingress.advance(&mut m.writer, body.as_bytes());
+    assert!(matches!(advanced, Err(codec::Error::Limit)));
+}

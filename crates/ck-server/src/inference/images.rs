@@ -98,7 +98,7 @@ pub(crate) fn json_request(
     gj::set_str(&mut out, "prompt", prompt);
     let stream = gj::get(body, "stream").bool();
     let delivery = response_format(&gj::get(body, "response_format").str());
-    let out = if mode == Mode::Edit { references(out) } else { out };
+    let out = if mode == Mode::Edit { references(out)? } else { out };
     Ok((out, (model, stream, delivery)))
 }
 
@@ -177,38 +177,65 @@ pub(crate) fn form_request(
     Ok((asked, (model, stream, delivery)))
 }
 
+/// An edit takes a few images upstream. A short reference is rewritten into an object several
+/// times its size, so a list far past that is refused.
+const MAX_IMAGE_REFERENCES: usize = 1000;
+
 /// An edit's image references in the images codec's shape: Go's handler also takes a URL string
 /// and a Chat-style `{"image_url":{"url":…}}`, which become `{"image_url":…}`. A reference naming
 /// a file id stays as sent; `image` and `images` together are refused by the codec rather
 /// than merged.
-fn references(mut body: Vec<u8>) -> Vec<u8> {
-    let one = |value: &gj::Res<'_>| -> Option<Vec<u8>> {
-        let url = match value.kind {
-            gj::Kind::String => value.str().into_owned(),
-            gj::Kind::Json if value.get("image_url").kind == gj::Kind::Json => {
-                value.get("image_url.url").str().into_owned()
-            }
-            _ => return None,
-        };
-        let mut out = br#"{"image_url":""}"#.to_vec();
-        gj::set_str(&mut out, "image_url", url.trim());
-        Some(out)
-    };
+fn references(mut body: Vec<u8>) -> Result<Vec<u8>, Box<Response>> {
     let image = gj::get(&body, "image");
-    if let Some(fixed) = one(&image) {
+    if let Some(fixed) = reference(&image) {
         gj::set_raw(&mut body, "image", fixed);
     }
     let list = gj::get(&body, "images");
-    if list.is_array() {
-        let items: Vec<Option<Vec<u8>>> = list.array().iter().map(one).collect();
-        for (i, fixed) in items.into_iter().enumerate() {
-            if let Some(fixed) = fixed {
-                gj::set_raw(&mut body, &format!("images.{i}"), fixed);
-            }
+    if !list.is_array() {
+        return Ok(body);
+    }
+    let mut count = 0;
+    list.each(|_, _| {
+        count += 1;
+        count <= MAX_IMAGE_REFERENCES
+    });
+    if count > MAX_IMAGE_REFERENCES {
+        return Err(bad_request(&format!(
+            "Invalid request: at most {MAX_IMAGE_REFERENCES} image references are accepted"
+        )));
+    }
+    // One pass over the list: the bytes between the rewritten references stay as sent.
+    let (mut rewritten, mut kept) = (Vec::new(), 0);
+    for item in list.array() {
+        if let Some(fixed) = reference(&item) {
+            let at = item.index - list.index;
+            rewritten.extend_from_slice(&list.raw[kept..at]);
+            rewritten.extend_from_slice(&fixed);
+            kept = at + item.raw.len();
         }
     }
-    body
+    // A reference's new form is never empty, so an empty buffer means the list stays as sent.
+    if !rewritten.is_empty() {
+        rewritten.extend_from_slice(&list.raw[kept..]);
+        gj::set_raw(&mut body, "images", rewritten);
+    }
+    Ok(body)
 }
+
+/// `value` as `{"image_url":…}`, or `None` when it stays as sent.
+fn reference(value: &gj::Res<'_>) -> Option<Vec<u8>> {
+    let url = match value.kind {
+        gj::Kind::String => value.str().into_owned(),
+        gj::Kind::Json if value.get("image_url").kind == gj::Kind::Json => {
+            value.get("image_url.url").str().into_owned()
+        }
+        _ => return None,
+    };
+    let mut out = br#"{"image_url":""}"#.to_vec();
+    gj::set_str(&mut out, "image_url", url.trim());
+    Some(out)
+}
+
 /// The boundary of a multipart form, or Go's error for a `Content-Type` that
 /// `ParseMultipartForm` refuses before it reads the body (`multipartReader`, then the
 /// empty-boundary check of the first `NextPart`). The value is kept as sent.
@@ -226,6 +253,47 @@ pub(crate) fn multipart_boundary(content_type: &str) -> Result<String, String> {
     match params.remove("boundary") {
         None => Err("no multipart boundary param in Content-Type".into()),
         Some(boundary) if boundary.is_empty() => Err("multipart: boundary is empty".into()),
+        Some(boundary) if boundary.len() > multipart::MAX_BOUNDARY => Err(format!(
+            "multipart: boundary is longer than {} characters",
+            multipart::MAX_BOUNDARY
+        )),
         Some(boundary) => Ok(boundary),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_references_are_rewritten_between_the_bytes_as_sent() {
+        let body = br#"{"images":[ " a " , {"file_id":"f"},{"image_url":{"url":"u"}}, {"image_url":"s"} ],"n":1}"#;
+        let want = br#"{"images":[ {"image_url":"a"} , {"file_id":"f"},{"image_url":"u"}, {"image_url":"s"} ],"n":1}"#;
+        assert_eq!(references(body.to_vec()).unwrap(), want);
+        let as_sent = br#"{"images":[ {"file_id":"f"} , {"image_url":"s"} ],"n":1}"#;
+        assert_eq!(references(as_sent.to_vec()).unwrap(), as_sent);
+    }
+
+    #[test]
+    fn a_list_past_the_reference_limit_is_refused() {
+        let list = |count: usize| {
+            let items = vec![r#""""#; count].join(",");
+            format!(r#"{{"images":[{items}]}}"#).into_bytes()
+        };
+        let full = references(list(MAX_IMAGE_REFERENCES)).unwrap();
+        assert_eq!(gj::get(&full, "images.999.image_url").kind, gj::Kind::String);
+        for count in [MAX_IMAGE_REFERENCES + 1, 300_000] {
+            assert_eq!(references(list(count)).err().map(|r| r.status().as_u16()), Some(400));
+        }
+    }
+
+    #[test]
+    fn a_boundary_past_the_rfc_limit_is_refused() {
+        let content_type = |length: usize| format!("multipart/form-data; boundary={}", "b".repeat(length));
+        assert_eq!(multipart_boundary(&content_type(70)), Ok("b".repeat(70)));
+        assert_eq!(
+            multipart_boundary(&content_type(71)),
+            Err("multipart: boundary is longer than 70 characters".to_owned())
+        );
     }
 }

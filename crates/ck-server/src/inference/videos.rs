@@ -358,13 +358,15 @@ fn create_request_from_form(
     if !value.trim().is_empty() {
         gj::set_str(&mut out, "input_reference.file_id", value.trim());
     }
-    let refs = post_form("reference_image_urls");
-    for reference in refs.trim().split(',') {
-        let reference = reference.trim();
-        if !reference.is_empty() {
-            gj::set_str(&mut out, "reference_image_urls.-1", reference);
-        }
-    }
+    // One past the limit is enough for `create_request` to refuse the list.
+    let references: Vec<Vec<u8>> = post_form("reference_image_urls")
+        .split(',')
+        .map(str::trim)
+        .filter(|reference| !reference.is_empty())
+        .take(MAX_REFERENCES + 1)
+        .map(|reference| gj::stringify(reference.as_bytes()))
+        .collect();
+    gj::set_items(&mut out, "reference_image_urls", &references);
     Ok(out)
 }
 
@@ -562,3 +564,7 @@ pub(crate) fn poll_echo() -> Vec<u8> {
     gj::set_str(&mut echo, "model", canonical(SORA_MODEL));
     echo
 }
+
+#[cfg(test)]
+#[path = "videos_tests.rs"]
+mod tests;

@@ -3,15 +3,27 @@
 //! `formdata.go`.
 //!
 //! ponytail: quoted-printable parts are not decoded (Go's `NextPart` does) and ReadForm's
-//! part, header and memory limits are not enforced beyond the route's body cap; image
-//! clients send binary parts. Lines are read as Go reads them from an in-memory body.
+//! memory limit is not enforced beyond the route's body cap; image clients send binary
+//! parts. Lines are read as Go reads them from an in-memory body.
 //! Field and file order follow first appearance, one of the orders Go's map iteration can
 //! produce.
 
 use std::collections::BTreeMap;
 
 use crate::gostr::quote;
-use crate::mime::{MediaType, parse_media_type, token_char};
+use crate::mime::{MediaType, parse_media_type};
+
+mod headers;
+
+/// The longest boundary a client may name (RFC 2046, section 5.1.1).
+pub const MAX_BOUNDARY: usize = 70;
+/// The most parts one form may have; it also bounds the search for a part's field name.
+pub(crate) const MAX_PARTS: usize = 1000;
+/// Clients send a few short header fields with a part.
+const MAX_PART_HEADERS: usize = 100;
+/// Bounds what one part's headers occupy and what an error about them quotes back.
+const MAX_PART_HEADER_BYTES: usize = 64 << 10;
+const TOO_LARGE: &str = "multipart: message too large";
 
 /// MIME header names in arrival order, with their values' bytes.
 pub type Headers = Vec<(String, Vec<u8>)>;
@@ -153,20 +165,6 @@ enum BodyError {
 /// `multipart.peekBufferSize`: `NextPart` reads its lines with a bufio buffer this size.
 const PEEK_BUFFER_SIZE: usize = 4096;
 
-/// textproto's `trim`: SP and HTAB only.
-fn trim_sp_tab(b: &[u8]) -> &[u8] {
-    let mut b = skip_lwsp(b);
-    while let [rest @ .., b' ' | b'\t'] = b {
-        b = rest;
-    }
-    b
-}
-
-/// textproto's `validHeaderValueByte`: HTAB, SP, VCHAR and obs-text.
-fn header_value_byte(c: u8) -> bool {
-    c == b'\t' || (0x20..0x7f).contains(&c) || c >= 0x80
-}
-
 impl<'a> Reader<'a> {
     /// `bufio.Reader.ReadSlice('\n')` over the rest of the body: the line with its
     /// ending, `bufio: buffer full` when no newline falls within the buffer, and
@@ -212,9 +210,9 @@ impl<'a> Reader<'a> {
     }
 
     fn is_final(&self, line: &[u8]) -> bool {
-        let mut prefix = self.dash_boundary.clone();
-        prefix.extend_from_slice(b"--");
-        let Some(rest) = line.strip_prefix(prefix.as_slice()) else {
+        // Asked of every preamble line, so the boundary is compared in place.
+        let dashed = line.strip_prefix(self.dash_boundary.as_slice());
+        let Some(rest) = dashed.and_then(|rest| rest.strip_prefix(b"--")) else {
             return false;
         };
         let rest = skip_lwsp(rest);
@@ -246,6 +244,9 @@ impl<'a> Reader<'a> {
                 Err((e, _)) => return Err(format!("multipart: NextPart: {e}")),
             };
             if self.is_delimiter(line) {
+                if self.parts_read == MAX_PARTS {
+                    return Err(TOO_LARGE.into());
+                }
                 self.parts_read += 1;
                 return self.part();
             }
@@ -263,70 +264,6 @@ impl<'a> Reader<'a> {
                 continue;
             }
             return Err(format!("multipart: unexpected line in Next(): {}", quote(line)));
-        }
-    }
-
-    /// textproto's `readMIMEHeader`; `Ok(None)` is its `io.EOF`.
-    fn headers(&mut self) -> Result<Option<Headers>, String> {
-        // Go 1.26.4, v8.0.35's release toolchain, quotes these lines with %q.
-        if matches!(self.body.get(self.pos), Some(b' ' | b'\t')) {
-            let body: &'a [u8] = self.body;
-            let start = self.pos;
-            // A dropped line is at least 4095 bytes, so the limit refuses it first.
-            let line = self.text_line().unwrap_or(&body[start..]);
-            // readLineSlice(80): the diagnostic reads at most 80 bytes of the line.
-            if line.len() > 80 {
-                return Err("multipart: message too large".into());
-            }
-            return Err(format!("malformed MIME header initial line: {}", quote(line)));
-        }
-        let mut headers = Vec::new();
-        loop {
-            // readContinuedLineSlice: the first line must hold the colon; lines that
-            // start with SP or HTAB join it after one space.
-            let Some(first) = self.text_line() else {
-                return Ok(None);
-            };
-            if first.is_empty() {
-                return Ok(Some(headers));
-            }
-            if !first.contains(&b':') {
-                return Err(format!("malformed MIME header: missing colon: {}", quote(first)));
-            }
-            let mut kv = trim_sp_tab(first).to_vec();
-            loop {
-                let spaces = self.body[self.pos..]
-                    .iter()
-                    .take_while(|c| matches!(c, b' ' | b'\t'))
-                    .count();
-                if spaces == 0 {
-                    break;
-                }
-                self.pos += spaces;
-                kv.push(b' ');
-                let Some(line) = self.text_line() else {
-                    break;
-                };
-                kv.extend_from_slice(trim_sp_tab(line));
-            }
-            let malformed = || format!("malformed MIME header line: {}", quote(&kv));
-            let colon = kv.iter().position(|b| *b == b':').unwrap_or_default();
-            let (key, value) = (&kv[..colon], &kv[colon + 1..]);
-            // canonicalMIMEHeaderKey: token bytes are canonicalized; keys with spaces are
-            // accepted as they are; anything else is malformed.
-            let key = if key.is_empty() || !key.iter().all(|c| token_char(*c) || *c == b' ') {
-                return Err(malformed());
-            } else if key.contains(&b' ') {
-                String::from_utf8_lossy(key).into_owned()
-            } else {
-                crate::proxy::canonical_header(&String::from_utf8_lossy(key))
-            };
-            if !value.iter().all(|c| header_value_byte(*c)) {
-                // canonicalMIMEHeaderKey rewrote the key inside kv before this check.
-                let line = [key.as_bytes(), b":", value].concat();
-                return Err(format!("malformed MIME header line: {}", quote(line)));
-            }
-            headers.push((key, skip_lwsp(value).to_vec()));
         }
     }
 

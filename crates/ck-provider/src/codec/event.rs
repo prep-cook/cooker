@@ -165,6 +165,11 @@ pub struct FieldSpans {
     pub(crate) value: Option<Span>,
 }
 
+/// Pointer bytes the fields of one request may take together. Every pointer repeats the names of
+/// all its ancestors, so a long name over many values would multiply a small request in the
+/// stream pool. Real requests stay far below.
+const MAX_POINTER_BYTES: u64 = 16 << 20;
+
 /// Writes the trusted envelope and complete SSE records without heap payloads.
 ///
 /// One emitter owns one fresh canonical Writer. Raw framing scratch must never
@@ -182,6 +187,7 @@ pub struct Emitter {
     request_ended: bool,
     request: Option<(u64, super::Operation)>,
     terminal: bool,
+    pointer_bytes: u64,
 }
 impl Emitter {
     pub fn new(identity: Identity) -> Self {
@@ -193,6 +199,7 @@ impl Emitter {
             request_ended: false,
             request: None,
             terminal: false,
+            pointer_bytes: 0,
         }
     }
 
@@ -239,7 +246,12 @@ impl Emitter {
             },
             |_| Ok(()),
         )?;
-        Ok((record, spans.get().ok_or(Error::Schema)?))
+        let spans = spans.get().ok_or(Error::Schema)?;
+        self.pointer_bytes = self.pointer_bytes.saturating_add(spans.pointer.len());
+        if self.pointer_bytes > MAX_POINTER_BYTES {
+            return Err(Error::Limit);
+        }
+        Ok((record, spans))
     }
 
     pub fn request_start(&mut self, output: &mut Writer, request: super::RequestView<'_>) -> Result<Record> {
