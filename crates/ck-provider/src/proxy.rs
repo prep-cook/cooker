@@ -8,7 +8,7 @@
 //!   and `none` bypass them). An unusable URL sends nothing: its requests fail.
 //! - [`send`] and [`GoHeaders`]: one exchange the way `http.Client.Do` performs it:
 //!   HTTP/1.1 header line order, custom Host, manual redirects with Referer that take no
-//!   credential to another origin, and transparent gzip only when Go would have asked for it.
+//!   credential and no body to another origin, and transparent gzip only when Go would have asked for it.
 //! - [`GoClients::download`]: a file whose URL an upstream names, kept off private networks.
 //! - [`lines`]: `bufio.Scanner` line semantics for event streams.
 //!

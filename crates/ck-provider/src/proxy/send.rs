@@ -31,7 +31,8 @@ fn body_error(_: std::io::Error) -> ExecError {
 /// most ten requests, 301/302/303 turn a POST into a body-less GET, 307/308 resend the
 /// body, the initial headers are copied to every hop, a custom Host survives only relative
 /// redirects, and the previous URL becomes `Referer`. Unlike Go, a request that carries a
-/// credential fails when it is redirected to another scheme, host or port. `timeout` bounds
+/// credential, or would resend its body, fails when it is redirected to another scheme, host
+/// or port. `timeout` bounds
 /// the exchange.
 pub async fn send(
     client: &wreq::Client,

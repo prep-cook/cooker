@@ -190,7 +190,6 @@ pub(super) async fn exchange(
                 (next, None)
             }
         };
-        // defaultCheckRedirect: len(via) >= 10.
         if sent >= 10 {
             return Err(local(
                 ExecError::local(500, FailureScope::Transport, "stopped after 10 redirects"),
@@ -203,13 +202,14 @@ pub(super) async fn exchange(
                 method = wreq::Method::GET;
             }
         }
-        // The next origin could read any credential the request carries.
-        if origin(&next) != origin(&initial) && (user_info || carries_credential(&initial, &headers)) {
+        // The next origin could read the body and any credential the request carries.
+        let private = user_info || (sends_body && include_body);
+        if origin(&next) != origin(&initial) && (private || carries_credential(&initial, &headers)) {
             return Err(local(
                 ExecError::local(
                     502,
                     FailureScope::Transport,
-                    "the upstream redirected a request with a credential to another origin",
+                    "the upstream redirected a request with a credential or a body to another origin",
                 ),
                 &hop_url,
             ));
@@ -296,7 +296,9 @@ fn carries_credential(url: &url::Url, headers: &GoHeaders) -> bool {
                     .any(|end| name.ends_with(end)))
     };
     url.query_pairs().any(|(name, value)| holds(&name, &value))
-        || headers.pairs().iter().any(|(name, value)| holds(name, value))
+        || headers.pairs().iter().any(|(name, value)| {
+            holds(name, value) || (!value.is_empty() && name.to_ascii_lowercase().ends_with("apikey"))
+        })
 }
 
 // ---- exchange timings ------------------------------------------------------------
