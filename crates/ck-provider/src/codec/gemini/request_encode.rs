@@ -10,6 +10,7 @@ use crate::codec::{
 };
 use calls::{function_call, function_response, function_results};
 use generation::config;
+pub(in crate::codec) use generation::modalities;
 
 #[path = "request_calls.rs"]
 mod calls;
@@ -196,7 +197,7 @@ fn write_deferred(
 }
 /// Writes `,"tools":[...]`: Chat function declarations, then native tool groups.
 fn tool_declarations(doc: &Document, x: Option<usize>, client: &ClientTools, e: &mut Encoder<'_, '_>) -> Result<()> {
-    let tools = doc.member(doc.root(), "tools")?;
+    let tools = foreign::control(doc, "tools")?;
     if !foreign::gemini_source(doc)? {
         return foreign::declarations(doc, tools, client, e);
     }

@@ -1,4 +1,4 @@
-use super::{Ctx, Source, blank, calls::tool_name, is_lower, original, str_is, string_like};
+use super::{Ctx, Source, choice, is_lower, original, string_like, text};
 use crate::codec::{
     Error, Result,
     document::{Document, Value},
@@ -81,9 +81,12 @@ pub(super) fn generation_config(ctx: &Ctx<'_>, e: &mut Encoder<'_, '_>) -> Resul
         }
     }
     if ctx.src == Source::Gemini {
-        gemini_response_format(doc, root, &mut g, e)?;
+        gemini_modalities(doc, root, &mut g, e)?;
     }
-    tool_choice(ctx, &mut g, e)?;
+    if let Some(tool_choice) = choice::read(doc, ctx.src)? {
+        g.key("tool_choice", e)?;
+        tool_choice.write(ctx, e)?;
+    }
     thinking(ctx, x, &mut g, e)?;
     if ctx.src == Source::Gemini {
         gemini_native(ctx, x, &mut g, e)?;
@@ -101,102 +104,22 @@ pub(super) fn generation_config(ctx: &Ctx<'_>, e: &mut Encoder<'_, '_>) -> Resul
     Ok(())
 }
 
-fn gemini_response_format(doc: &Document, root: usize, g: &mut Lazy, e: &mut Encoder<'_, '_>) -> Result<()> {
+fn gemini_modalities(doc: &Document, root: usize, g: &mut Lazy, e: &mut Encoder<'_, '_>) -> Result<()> {
     if let Some(modalities) = doc.member(root, "modalities")? {
         g.key("response_modalities", e)?;
-        doc.write(modalities, e)?;
-    }
-    // The Gemini response schema members the ingress kept beside the Chat `type`.
-    if let Some(format) = doc.member(root, "response_format")?
-        && matches!(doc.node(format)?.value, Value::Object)
-    {
-        for child in doc.children(format)? {
-            let name = doc.node(child)?.name.ok_or(Error::Schema)?;
-            if doc.name_is(name, "type")? {
-                continue;
-            }
-            g.key(&snake(doc, name)?, e)?;
-            doc.write(child, e)?;
+        if matches!(doc.node(modalities)?.value, Value::Array) {
+            crate::codec::gemini::modalities(doc, modalities, e)?;
+        } else {
+            doc.write(modalities, e)?;
         }
     }
     Ok(())
 }
 
-/// `generation_config.tool_choice`: a Chat client's choice as it is (with the Antigravity
-/// rename); a Claude client's `auto`, `required` and named tool as its pair wrote them.
-fn tool_choice(ctx: &Ctx<'_>, g: &mut Lazy, e: &mut Encoder<'_, '_>) -> Result<()> {
-    let doc = ctx.doc;
-    let Some(choice) = doc.member(doc.root(), "tool_choice")? else {
-        return Ok(());
-    };
-    match ctx.src {
-        Source::Chat => {
-            g.key("tool_choice", e)?;
-            if matches!(doc.node(choice)?.value, Value::Object) {
-                named_choice(ctx, choice, true, e)
-            } else {
-                doc.write(choice, e)
-            }
-        }
-        Source::Anthropic => {
-            if str_is(doc, choice, "auto")? {
-                g.key("tool_choice", e)?;
-                e.string("auto")
-            } else if str_is(doc, choice, "required")? {
-                g.key("tool_choice", e)?;
-                e.string("required")
-            } else if matches!(doc.node(choice)?.value, Value::Object) {
-                let name = doc
-                    .member(choice, "function")?
-                    .map(|f| doc.member(f, "name"))
-                    .transpose()?
-                    .flatten();
-                match name {
-                    Some(name) if !blank(doc, name)? => {
-                        g.key("tool_choice", e)?;
-                        e.bytes(b"{\"type\":\"function\",\"name\":")?;
-                        doc.write(name, e)?;
-                        e.bytes(b"}")
-                    }
-                    _ => Ok(()),
-                }
-            } else {
-                Ok(())
-            }
-        }
-        _ => Ok(()),
-    }
-}
-
-/// A Chat object choice, written member by member with the Antigravity rename of
-/// `function.name` (or `name`).
-fn named_choice(ctx: &Ctx<'_>, node: usize, top: bool, e: &mut Encoder<'_, '_>) -> Result<()> {
-    let doc = ctx.doc;
-    e.bytes(b"{")?;
-    let mut first = true;
-    for child in doc.children(node)? {
-        let name = doc.node(child)?.name.ok_or(Error::Schema)?;
-        if !first {
-            e.bytes(b",")?;
-        }
-        first = false;
-        doc.write_name(name, e)?;
-        e.bytes(b":")?;
-        if top && doc.name_is(name, "function")? && matches!(doc.node(child)?.value, Value::Object) {
-            named_choice(ctx, child, false, e)?;
-        } else if doc.name_is(name, "name")? && string_like(doc, child)? {
-            tool_name(ctx, child, e)?;
-        } else {
-            doc.write(child, e)?;
-        }
-    }
-    e.bytes(b"}")
-}
-
-/// The thinking controls each client's pair wrote: a Chat `reasoning_effort` as a lowercase
-/// `thinking_level`; a Claude `thinking` as `none`, a budget, `high` or `auto`, then its effort;
-/// a Gemini `thinkingConfig` as `thinking_config` plus the flattened level, budget and
-/// summaries.
+/// The thinking controls each client's pair wrote: a Chat `reasoning_effort` or a Responses
+/// effort as a lowercase `thinking_level`; a Claude `thinking` as `none`, a budget, `high` or
+/// `auto`, then its effort; a Gemini `thinkingConfig` as `thinking_config` plus the flattened
+/// level, budget and summaries.
 fn thinking(ctx: &Ctx<'_>, x: Option<usize>, g: &mut Lazy, e: &mut Encoder<'_, '_>) -> Result<()> {
     let doc = ctx.doc;
     let thinking = x.map(|x| doc.member(x, "thinking")).transpose()?.flatten();
@@ -204,6 +127,16 @@ fn thinking(ctx: &Ctx<'_>, x: Option<usize>, g: &mut Lazy, e: &mut Encoder<'_, '
         Source::Chat => chat_thinking(doc, x, thinking, g, e),
         Source::Anthropic => anthropic_thinking(doc, thinking, g, e),
         Source::Gemini => gemini_thinking(ctx, x, thinking, g, e),
+        Source::Responses => {
+            let effort = thinking.map(|t| doc.member(t, "effort")).transpose()?.flatten();
+            if let Some(effort) = effort
+                && string_like(doc, effort)?
+            {
+                g.key("thinking_level", e)?;
+                lower_trimmed(doc, effort, e)?;
+            }
+            Ok(())
+        }
         Source::Other => Ok(()),
     }
 }
@@ -484,10 +417,5 @@ fn gemini_native_has(ctx: &Ctx<'_>, x: Option<usize>, key: &str) -> Result<bool>
 
 /// Writes a string lowercased and trimmed of whitespace (Go `strings.ToLower(TrimSpace)`).
 fn lower_trimmed(doc: &Document, node: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
-    let mut text = String::new();
-    let mut chars = doc.chars(node)?;
-    while let Some(c) = chars.next_scalar()? {
-        text.push(c);
-    }
-    e.string(&text.trim().go_lower())
+    e.string(&text(doc, node)?.trim().go_lower())
 }

@@ -4,7 +4,6 @@ use ck_provider::codec::{
     document::Document,
     event::{Identity, Kind},
     internal::Binding,
-    provenance,
 };
 use ck_stream::{Lease, ScratchLease, Writer};
 
@@ -31,13 +30,10 @@ impl ResultEgress {
         input: Lease,
         mut output: impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
-        let (kind, mut doc) = self.binding.decode(owner, input)?;
+        let (kind, doc) = self.binding.decode(owner, input)?;
         match kind {
             Kind::ResponseStart | Kind::Heartbeat => {}
-            Kind::Operation if self.result.is_none() => {
-                provenance::restore_bindings(&mut doc)?;
-                self.result = Some(doc);
-            }
+            Kind::Operation if self.result.is_none() => self.result = Some(doc),
             Kind::Done => {
                 let result = self.result.as_ref().ok_or(Error::Schema)?;
                 output(super::encode(owner, result)?)?;

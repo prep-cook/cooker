@@ -20,7 +20,7 @@ mod media_lifetime;
 mod media_source;
 #[path = "semantic/request_controls.rs"]
 mod request_controls;
-#[path = "semantic/mod.rs"]
+#[path = "semantic/records.rs"]
 mod semantic;
 
 #[path = "semantic/request_media.rs"]

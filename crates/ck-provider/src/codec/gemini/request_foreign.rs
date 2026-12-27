@@ -28,6 +28,15 @@ const BILLING: &str = "x-anthropic-billing-header:";
 pub(super) fn gemini_source(doc: &Document) -> Result<bool> {
     source(doc, "gemini")
 }
+/// The root control `key`. Another protocol's null means unset; a Gemini client's goes back as
+/// sent.
+pub(super) fn control(doc: &Document, key: &str) -> Result<Option<usize>> {
+    let Some(node) = doc.member(doc.root(), key)? else {
+        return Ok(None);
+    };
+    let unset = matches!(doc.node(node)?.value, Value::Null) && !gemini_source(doc)?;
+    Ok((!unset).then_some(node))
+}
 fn source(doc: &Document, protocol: &str) -> Result<bool> {
     doc.member(doc.root(), "x_ck")?
         .map_or(Ok(false), |x| is(doc, x, "original_protocol", protocol))
@@ -298,9 +307,8 @@ pub(super) fn following(doc: &Document, node: usize) -> Result<Option<usize>> {
 /// Function tools, a Responses client's namespaces and custom tools, the hosted tools that leave
 /// the list, and a choice Gemini can honour.
 pub(super) fn tools(doc: &Document) -> Result<()> {
-    let root = doc.root();
     let foreign = !gemini_source(doc)?;
-    if let Some(tools) = doc.member(root, "tools")? {
+    if let Some(tools) = control(doc, "tools")? {
         super::array(doc, tools)?;
         for tool in doc.children(tools)? {
             if is(doc, tool, "type", "function")? {

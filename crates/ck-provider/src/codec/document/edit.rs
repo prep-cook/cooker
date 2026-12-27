@@ -346,6 +346,31 @@ impl Document {
             Ok(i)
         }
     }
+    /// Lays `incoming` over `target`: two objects merge member by member, so a member the update
+    /// leaves out stays; anything else replaces what was there. `incoming` is used up.
+    pub fn merge(&mut self, target: usize, incoming: usize) -> Result<()> {
+        if !matches!(self.node(target)?.value, Value::Object) || !matches!(self.node(incoming)?.value, Value::Object) {
+            return self.transplant(target, incoming);
+        }
+        while let Some(child) = self.node(incoming)?.first {
+            self.detach(incoming, child)?;
+            let name = self.node(child)?.name.ok_or(Error::Schema)?;
+            let mut existing = None;
+            for current in self.children(target)? {
+                if self.names_equal(name, self.node(current)?.name.ok_or(Error::Schema)?)? {
+                    existing = Some(current);
+                    break;
+                }
+            }
+            if let Some(existing) = existing {
+                self.merge(existing, child)?;
+            } else {
+                self.append(target, child)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn transplant(&mut self, target: usize, from: usize) -> Result<()> {
         let value = self.node(from)?;
         let node = self.nodes.get_mut(target).ok_or(Error::Position)?;

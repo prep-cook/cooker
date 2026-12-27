@@ -1,10 +1,10 @@
 #[path = "boundary_codec/canonical.rs"]
 mod canonical;
 
-#[path = "semantic/mod.rs"]
+#[path = "semantic/records.rs"]
 mod semantic;
 
-use ck_provider::codec::{Error, Result, encode, json, sse};
+use ck_provider::codec::{Error, Result, document::Document, encode, json, source::Source, sse};
 use semantic::Mapped;
 
 const BUDGET: usize = 1024 * 1024;
@@ -15,6 +15,16 @@ fn scratch_bytes(lease: &ck_stream::ScratchLease) -> Vec<u8> {
         result.extend_from_slice(lease.chunk(result.len()).unwrap());
     }
     result
+}
+
+fn round_trip(mapped: &mut Mapped, scanner: json::Scanner, input: &[u8]) -> Document {
+    let empty = Source::new(&mut mapped.writer).unwrap();
+    let source = std::mem::replace(&mut mapped.source, empty);
+    let doc = Document::from_scanned(&mut mapped.writer, source, scanner).unwrap();
+    let bytes = encode::owned(|e| doc.write(doc.root(), e), |_| true).unwrap().unwrap();
+    let parse = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
+    assert_eq!(parse(&bytes), parse(input));
+    doc
 }
 
 #[test]
@@ -32,20 +42,17 @@ fn fragmented_source_packs_frames_without_losing_parser_positions() {
         }
         scanner.finish(&mapped.source).unwrap();
         assert_eq!(mapped.store.used_frames() as usize, frames);
-        let output = encode::scratch(&mut mapped.writer, |e| e.json(&mapped.source, &scanner, 0)).unwrap();
-        assert_eq!(scratch_bytes(&output), bytes);
-        drop(output);
-        mapped.source.release_before(ck_stream::FRAME_BYTES as u64).unwrap();
+        assert!(mapped.source.equals(scanner.nodes()[0].span, &bytes).unwrap());
+        let mut doc = round_trip(&mut mapped, scanner, &bytes);
+        doc.release_input_before(ck_stream::FRAME_BYTES as u64).unwrap();
         assert_eq!(mapped.store.used_frames() as usize, frames - 1);
         assert!(matches!(
-            mapped
-                .source
+            doc.input()
                 .cursor(ck_provider::codec::source::Span { start: 0, end: 1 }),
             Err(Error::Position)
         ));
         assert!(
-            mapped
-                .source
+            doc.input()
                 .equals(
                     ck_provider::codec::source::Span {
                         start: ck_stream::FRAME_BYTES as u64,
@@ -68,10 +75,7 @@ fn json_unknown_values_round_trip_across_every_fragment_boundary() {
         scanner.advance(&mapped.source).unwrap();
         mapped.push(&bytes[split..]).unwrap();
         scanner.finish(&mapped.source).unwrap();
-        let output = encode::scratch(&mut mapped.writer, |encoder| encoder.json(&mapped.source, &scanner, 0)).unwrap();
-        let actual: serde_json::Value = serde_json::from_slice(&scratch_bytes(&output)).unwrap();
-        let expected: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-        assert_eq!(actual, expected, "split {split}");
+        round_trip(&mut mapped, scanner, bytes);
     }
 }
 
@@ -164,8 +168,8 @@ fn json_cross_frame_string_and_source_positions_remain_exact() {
         })
         .unwrap();
     assert!(chunks > 1);
-    let output = encode::scratch(&mut mapped.writer, |encoder| encoder.json(&mapped.source, &scanner, 0)).unwrap();
-    assert_eq!(scratch_bytes(&output), bytes);
+    assert!(mapped.source.equals(scanner.nodes()[0].span, &bytes).unwrap());
+    round_trip(&mut mapped, scanner, &bytes);
 }
 
 #[test]
@@ -281,14 +285,12 @@ fn sse_rejects_invalid_utf8_and_does_not_flush_truncated_records() {
 }
 
 #[test]
-fn limits_fail_before_publishing_an_encoded_record() {
+fn a_scanner_over_its_limit_stays_closed() {
     let mut mapped = Mapped::new();
     mapped.push(br#"{"a":1,"b":2}"#).unwrap();
     let mut scanner = json::Scanner::new(&mut mapped.writer, 4).unwrap();
     assert!(matches!(scanner.advance(&mapped.source), Err(Error::EventTooLarge)));
-    let before = mapped.writer.committed();
-    assert!(encode::scratch(&mut mapped.writer, |encoder| encoder.json(&mapped.source, &scanner, 0)).is_err());
-    assert_eq!(mapped.writer.committed(), before);
+    assert!(matches!(scanner.finish(&mapped.source), Err(Error::Closed)));
 }
 
 #[test]
@@ -316,18 +318,25 @@ fn poisoned_or_rebound_scanners_cannot_resume() {
 
 #[test]
 fn expired_sources_cannot_encode_even_empty_containers() {
+    use ck_provider::codec::event::{Direction, Emitter, Kind, Scope};
     for bytes in [b"{}".as_slice(), b"[]"] {
         let clock = std::sync::Arc::new(ck_stream::ManualClock::default());
         let mut mapped = Mapped::with_clock(clock.clone());
-        mapped.push(bytes).unwrap();
-        let mut scanner = json::Scanner::new(&mut mapped.writer, BUDGET as u64).unwrap();
-        scanner.finish(&mapped.source).unwrap();
+        let source = codec_source(&mut mapped.writer, bytes);
+        let document = Document::parse(&mut mapped.writer, source, BUDGET as u64).unwrap();
         clock.advance(std::time::Duration::from_secs(3601));
         mapped.store.tick().unwrap();
         let output = &mut mapped.writer;
         let before = output.committed();
+        let mut emitter = Emitter::new(canonical::identity(Direction::Response));
         assert!(matches!(
-            encode::publish(output, 0, 0, |encoder| encoder.json(&mapped.source, &scanner, 0)),
+            emitter.emit(
+                output,
+                Kind::ResponseStart,
+                Scope::default(),
+                |e| document.write(document.root(), e),
+                |_| Ok(()),
+            ),
             Err(Error::Storage(ck_stream::Error::Gone))
         ));
         assert_eq!(output.committed(), before);
@@ -434,8 +443,8 @@ fn incomplete_scanner_exposes_only_validated_subtrees_of_its_live_prefix() {
     assert!(scanner.completed_node(&mapped.source, 0).unwrap().is_some());
 }
 
-fn codec_source(owner: &mut ck_stream::Writer, bytes: &[u8]) -> ck_provider::codec::source::Source {
-    let mut source = ck_provider::codec::source::Source::new(owner).unwrap();
+fn codec_source(owner: &mut ck_stream::Writer, bytes: &[u8]) -> Source {
+    let mut source = Source::new(owner).unwrap();
     source.push_bytes(owner, bytes).unwrap();
     source
 }
@@ -462,7 +471,7 @@ fn trusted_decoder_rejects_truncated_media_records_before_projection() {
     let valid = b"event: x_ck.data\nid: 0\ndata: {\"x_ck\":{\"v\":1,\"seq\":0,\"media_id\":\"m0\"},\"index\":0,\"offset\":0,\"bytes\":\"AQID\"}\n\n";
     for removed in [1, 2, 3, 8] {
         let mut mapped = Mapped::new();
-        encode::publish(&mut mapped.writer, Kind::Data as u32, 0, |e| {
+        semantic::publish(&mut mapped.writer, Kind::Data as u32, |e| {
             e.bytes(&valid[..valid.len() - removed])
         })
         .unwrap();

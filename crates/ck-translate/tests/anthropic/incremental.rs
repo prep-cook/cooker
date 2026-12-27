@@ -326,13 +326,12 @@ fn rebuilt_request_keeps_long_text_and_text_documents() {
 }
 
 /// The upstream body spells long text one way whatever the client sent and however the records
-/// hold it. A text document spells every control character as `\u00xx`.
+/// hold it, in a text block and in a text document alike.
 #[test]
 fn long_text_reaches_the_upstream_in_exact_bytes() {
     let plain = "x".repeat(60);
     let unit = r#"\n\"\u0008\b\\\/\t\r\ud83d\ude80\u00e9"#;
     let text = "\\n\\\"\\u0008\\u0008\\\\/\\t\\r\u{1f680}\u{e9}";
-    let document = "\\u000a\\\"\\u0008\\u0008\\\\/\\u0009\\u000d\u{1f680}\u{e9}";
     // With the plain run a record holds text; without it the escapes make it base64.
     for (filler, encoding) in [(plain.as_str(), Value::Null), ("", json!("base64"))] {
         let repeat = |unit: &str| format!("{unit}{filler}").repeat(3_000);
@@ -350,7 +349,7 @@ fn long_text_reaches_the_upstream_in_exact_bytes() {
             let data = events(&mapped.output(&mapped.writer));
             assert!(data.iter().any(|e| e["bytes"].is_string() && e["encoding"] == encoding));
             assert!(body.contains(&format!("\"text\":\"{}\"", repeat(text))));
-            assert!(body.contains(&format!("\"data\":\"{}\"", repeat(document))));
+            assert!(body.contains(&format!("\"data\":\"{}\"", repeat(text))));
         }
     }
 }

@@ -300,11 +300,6 @@ pub fn write_segment(mut name: Segment<'_>, e: &mut Encoder<'_, '_>) -> Result<(
     e.bytes(b"\"")
 }
 
-/// The node a pointer names; the empty pointer is the root.
-pub fn resolve(doc: &Document, pointer: usize) -> Result<usize> {
-    resolve_to(doc, doc.root(), doc.chars(pointer)?, false, &mut |_, _| Ok(None))
-}
-
 /// The container that holds the node a pointer names; `child(container, segment)` may name the child a segment selects
 /// without a walk or scan, and `None` falls back to one.
 pub(crate) fn resolve_parent_indexed(

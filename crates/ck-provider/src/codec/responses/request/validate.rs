@@ -105,7 +105,7 @@ fn answer_controls(doc: &Document, root: usize) -> Result<()> {
         && matches!(doc.node(modalities)?.value, Value::Array)
     {
         for modality in doc.children(modalities)? {
-            if !doc.string_is(modality, "text")? && !doc.string_is(modality, "TEXT")? {
+            if !doc.string_is(modality, "text")? {
                 return Err(Error::Unsupported);
             }
         }

@@ -72,7 +72,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         let echoed = super::super::mapped(owner, |e| super::super::request::write_echo(request.document, e))?;
         let doc = &mut self.document;
         let node = doc.absorb(echoed)?;
-        super::super::merge(doc, doc.root(), node)
+        doc.merge(doc.root(), node)
     }
 
     /// Restores the source's model, creation time and status, and a foreign source's
@@ -223,7 +223,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             super::super::opaque::preserve_carrier_collision(doc, value)?;
             // The snapshot's own id never replaces the exchange id.
             doc.remove(value, "id")?;
-            super::super::merge(doc, doc.root(), value)?;
+            doc.merge(doc.root(), value)?;
             // Every snapshot carries the native identity, so the owed `response.created` follows
             // its merge rather than a synthesized start.
             self.created(owner, output)?;
@@ -247,7 +247,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
             let at = self.audio_index(node)?.ok_or(Error::Schema)?;
             let doc = &mut self.document;
             let value = doc.required(node, "value")?;
-            return super::super::merge(doc, self.audio[at].audio, value);
+            return doc.merge(self.audio[at].audio, value);
         }
         // Only a Responses source's own unknown event reaches the client, as that native event; a
         // buffered body has no place for events, and extension fields of mapped events have none

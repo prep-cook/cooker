@@ -62,9 +62,9 @@ impl Pieces {
         match event.node(value)?.value {
             Value::String(t) => {
                 let decoded = Decoded::new(event.source(t)?, t.span)?;
-                decoded.text(|run| encode::escape(run, &mut push))
+                decoded.text(|run| encode::escape(run.as_bytes(), &mut push))
             }
-            Value::Text(run) => encode::escape(run, push),
+            Value::Text(run) => encode::escape(run.as_bytes(), push),
             _ => Err(Error::Schema),
         }
     }

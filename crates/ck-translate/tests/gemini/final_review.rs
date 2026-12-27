@@ -170,6 +170,7 @@ fn create_time_becomes_unix_seconds() {
     for (time, seconds) in [
         ("2026-11-15T00:00:00Z", 1_794_700_800),
         ("2026-11-15T00:00:00.123456789+01:30", 1_794_695_400),
+        ("2025-02-31T00:00:00Z", 0),
     ] {
         let body = json!({"createTime":time,"candidates":[{"finishReason":"STOP"}]});
         let (out, canonical) = response(
@@ -183,11 +184,10 @@ fn create_time_becomes_unix_seconds() {
             .find(|v| v["x_ck"]["source"]["timestamp"].is_string())
             .unwrap();
         assert_eq!(start["created"], seconds, "{start}");
-        assert!(
-            start["x_ck"]
-                .get("synthetic")
-                .is_none_or(|s| !s.as_array().unwrap().contains(&json!("created")))
-        );
+        let synthetic = start["x_ck"]["synthetic"]
+            .as_array()
+            .is_some_and(|s| s.contains(&json!("created")));
+        assert_eq!(synthetic, seconds == 0, "{start}");
         assert!(
             canonical
                 .iter()

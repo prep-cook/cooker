@@ -47,7 +47,6 @@ pub(crate) const ANTIGRAVITY: &str = "antigravity";
 pub const PROVEN: &str = "_ck_proven";
 
 /// Canonical, snake_case and camelCase names refused by the xAI Responses transport.
-/// Shared with the legacy executor so translation cannot silently discard a constraint.
 pub const XAI_REFUSED_CONTROLS: &[(&str, &str, &str)] = &[
     ("n", "candidate_count", "candidateCount"),
     ("seed", "seed", "seed"),

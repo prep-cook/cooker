@@ -2,7 +2,8 @@
 //!
 //! This bounded document codec owns no transport or execution fence. Feed one HTTP body to
 //! [`Decoder`], then use its mapped operation document at the request or response boundary.
-//! `kind` and `value` are the `x_ck.operation` payload; `x_ck.original` holds native extras.
+//! `kind` and `value` are the `x_ck.operation` payload: the phase and, in `body`, the native
+//! object as it came, since the members of a search are the client's and the upstream's business.
 //! Model selection, prompt-cache stripping and HTTP status handling remain executor policy.
 
 use ck_stream::{ScratchLease, Writer};
@@ -15,9 +16,8 @@ use crate::{
     codec::{
         self, Error, Result,
         document::{Document, Value},
-        encode::{self, Encoder},
+        encode,
         json::Scanner,
-        provenance,
         source::Source,
     },
 };
@@ -35,16 +35,7 @@ impl Phase {
             Self::Result => "result",
         }
     }
-
-    fn fields(self) -> &'static [&'static str] {
-        match self {
-            Self::Request => &["query", "limit"],
-            Self::Result => &["results"],
-        }
-    }
 }
-
-const RESULT_FIELDS: &[&str] = &["title", "uri", "text"];
 
 /// Incremental syntax validation with payloads retained only in mapped storage. `finish`
 /// consumes the decoder: an incomplete or invalid body cannot become a successful operation.
@@ -89,22 +80,28 @@ impl Decoder {
             return Err(Error::Closed);
         }
         self.scanner.finish(&self.source)?;
+        let phase = self.phase;
         let native = Document::from_scanned(owner, self.source, self.scanner)?;
-        validate(&native, native.root(), self.phase)?;
-        let mut operation = boundary::mapped(owner, |e| write_operation(&native, self.phase, e))?;
-        provenance::restore_bindings(&mut operation)?;
-        Ok(operation)
+        object(&native, native.root())?;
+        boundary::mapped(owner, |e| {
+            e.bytes(b"{\"kind\":\"alpha_search\",\"value\":{\"phase\":")?;
+            e.string(phase.name())?;
+            e.bytes(b",\"body\":")?;
+            native.write(native.root(), e)?;
+            e.bytes(b"},\"x_ck\":{\"v\":1,\"original_protocol\":\"codex\"}}")
+        })
     }
 }
 
 /// Whether `operation` is a search request a destination may encode: an `alpha_search`
-/// operation whose value is a request, which a result is not. The destination decides whether it serves the operation.
+/// operation whose value is a request, which a result is not. The destination decides whether it
+/// serves the operation.
 pub fn check_request(operation: &Document) -> Result<()> {
-    let root = operation.root();
-    if !boundary::is(operation, root, "kind", "alpha_search")? {
-        return Err(Error::Unsupported);
+    let value = value(operation)?;
+    if !boundary::is(operation, value, "phase", "request")? {
+        return Err(Error::Schema);
     }
-    validate(operation, operation.required(root, "value")?, Phase::Request)
+    object(operation, operation.required(value, "body")?)
 }
 
 /// Request egress for one destination, like every other protocol's: it encodes only what
@@ -121,27 +118,20 @@ impl codec::RequestEgress for Egress {
     }
 }
 
-/// Encode a trusted operation document, including native extras at their bound objects.
-/// Known fields are read from `value`, not from a retained copy of the wire body. Call
-/// `codec::provenance::restore_bindings` after reconstructing the document from canonical JSON.
+/// Writes the native body an operation document carries.
 pub fn encode(owner: &mut Writer, operation: &Document) -> Result<ScratchLease> {
     operation.check_owner(owner)?;
+    let body = operation.required(value(operation)?, "body")?;
+    object(operation, body)?;
+    encode::scratch(owner, |e| operation.write(body, e))
+}
+
+fn value(operation: &Document) -> Result<usize> {
     let root = operation.root();
     if !boundary::is(operation, root, "kind", "alpha_search")? {
         return Err(Error::Unsupported);
     }
-    let value = operation.required(root, "value")?;
-    let phase = if boundary::is(operation, value, "phase", "request")? {
-        Phase::Request
-    } else if boundary::is(operation, value, "phase", "result")? {
-        Phase::Result
-    } else {
-        return Err(Error::Schema);
-    };
-    validate(operation, value, phase)?;
-    encode::scratch(owner, |e| {
-        write_native(operation, value, phase.fields(), phase == Phase::Result, e)
-    })
+    operation.required(root, "value")
 }
 
 fn object(doc: &Document, node: usize) -> Result<()> {
@@ -150,171 +140,4 @@ fn object(doc: &Document, node: usize) -> Result<()> {
     } else {
         Err(Error::Schema)
     }
-}
-
-fn validate(doc: &Document, root: usize, phase: Phase) -> Result<()> {
-    object(doc, root)?;
-    match phase {
-        Phase::Request => {
-            boundary::string(doc, doc.required(root, "query")?)?;
-            if let Some(limit) = doc.member(root, "limit")? {
-                doc.unsigned(limit)?;
-            }
-        }
-        Phase::Result => {
-            let results = doc.required(root, "results")?;
-            if !matches!(doc.node(results)?.value, Value::Array) {
-                return Err(Error::Schema);
-            }
-            for item in doc.children(results)? {
-                object(doc, item)?;
-                for name in RESULT_FIELDS {
-                    if let Some(field) = doc.member(item, name)? {
-                        boundary::string(doc, field)?;
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn write_operation(doc: &Document, phase: Phase, e: &mut Encoder<'_, '_>) -> Result<()> {
-    let root = doc.root();
-    e.bytes(b"{\"kind\":\"alpha_search\",\"value\":{\"phase\":")?;
-    e.string(phase.name())?;
-    for name in phase.fields() {
-        if let Some(field) = doc.member(root, name)? {
-            e.bytes(b",")?;
-            e.string(name)?;
-            e.bytes(b":")?;
-            if phase == Phase::Result {
-                e.bytes(b"[")?;
-                for (i, item) in doc.children(field)?.enumerate() {
-                    if i != 0 {
-                        e.bytes(b",")?;
-                    }
-                    write_known(doc, item, RESULT_FIELDS, e)?;
-                }
-                e.bytes(b"]")?;
-            } else {
-                doc.write(field, e)?;
-            }
-        }
-    }
-    e.bytes(b"},\"x_ck\":{\"v\":1,\"original_protocol\":\"codex\",\"original\":[")?;
-    let mut first = true;
-    originals(doc, root, phase.fields(), None, &mut first, e)?;
-    if phase == Phase::Result {
-        for (i, item) in doc.children(doc.required(root, "results")?)?.enumerate() {
-            originals(doc, item, RESULT_FIELDS, Some(i), &mut first, e)?;
-        }
-    }
-    e.bytes(b"]}}")
-}
-
-fn originals(
-    doc: &Document,
-    parent: usize,
-    known: &[&str],
-    index: Option<usize>,
-    first: &mut bool,
-    e: &mut Encoder<'_, '_>,
-) -> Result<()> {
-    for field in doc.children(parent)? {
-        let name = doc.node(field)?.name.ok_or(Error::Schema)?;
-        if known
-            .iter()
-            .try_fold(false, |found, key| Ok::<_, Error>(found || doc.name_is(name, key)?))?
-        {
-            continue;
-        }
-        if !*first {
-            e.bytes(b",")?;
-        }
-        *first = false;
-        e.bytes(b"{\"protocol\":\"codex\",\"pointer\":\"")?;
-        if let Some(index) = index {
-            e.bytes(b"/results/")?;
-            e.unsigned(index as u64)?;
-        }
-        e.bytes(b"/")?;
-        provenance::write_pointer_segment(doc, name, e)?;
-        e.bytes(b"\",\"binding\":\"/value")?;
-        if let Some(index) = index {
-            e.bytes(b"/results/")?;
-            e.unsigned(index as u64)?;
-        }
-        e.bytes(b"\",\"value\":")?;
-        doc.write(field, e)?;
-        e.bytes(b"}")?;
-    }
-    Ok(())
-}
-
-fn write_known(doc: &Document, parent: usize, known: &[&str], e: &mut Encoder<'_, '_>) -> Result<()> {
-    e.bytes(b"{")?;
-    let mut first = true;
-    for name in known {
-        if let Some(field) = doc.member(parent, name)? {
-            if !first {
-                e.bytes(b",")?;
-            }
-            first = false;
-            e.string(name)?;
-            e.bytes(b":")?;
-            doc.write(field, e)?;
-        }
-    }
-    e.bytes(b"}")
-}
-
-fn write_native(doc: &Document, parent: usize, known: &[&str], results: bool, e: &mut Encoder<'_, '_>) -> Result<()> {
-    e.bytes(b"{")?;
-    let mut first = true;
-    for name in known {
-        if let Some(field) = doc.member(parent, name)? {
-            if !first {
-                e.bytes(b",")?;
-            }
-            first = false;
-            e.string(name)?;
-            e.bytes(b":")?;
-            if results {
-                e.bytes(b"[")?;
-                for (i, item) in doc.children(field)?.enumerate() {
-                    if i != 0 {
-                        e.bytes(b",")?;
-                    }
-                    write_native(doc, item, RESULT_FIELDS, false, e)?;
-                }
-                e.bytes(b"]")?;
-            } else {
-                doc.write(field, e)?;
-            }
-        }
-    }
-    let x = doc.required(doc.root(), "x_ck")?;
-    let original = doc.required(x, "original")?;
-    for entry in doc.origins(parent)? {
-        if doc.node(entry)?.parent != Some(original) || !boundary::is(doc, entry, "protocol", "codex")? {
-            continue;
-        }
-        let pointer = doc.required(entry, "pointer")?;
-        let name = provenance::leaf(doc.chars(pointer)?)?;
-        if known
-            .iter()
-            .try_fold(false, |found, key| Ok::<_, Error>(found || name.is(key)?))?
-        {
-            continue;
-        }
-        if !first {
-            e.bytes(b",")?;
-        }
-        first = false;
-        provenance::write_segment(name, e)?;
-        e.bytes(b":")?;
-        doc.write(doc.required(entry, "value")?, e)?;
-    }
-    e.bytes(b"}")
 }

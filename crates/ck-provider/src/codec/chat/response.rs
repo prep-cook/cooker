@@ -254,11 +254,13 @@ pub fn mapped_document(owner: &mut Writer, write: impl Fn(&mut Encoder<'_, '_>) 
 }
 
 impl State {
-    fn ensure_start(&mut self, owner: &mut Writer, doc: Option<&Document>) -> Result<()> {
+    /// Publishes the start once and keeps the response metadata; true when this call set or
+    /// changed it.
+    fn ensure_start(&mut self, owner: &mut Writer, doc: Option<&Document>) -> Result<bool> {
         const FIELDS: [&str; 5] = ["id", "model", "created", "system_fingerprint", "service_tier"];
         if let Some(base) = &self.base {
             let Some(doc) = doc else {
-                return Ok(());
+                return Ok(false);
             };
             let mut changed = false;
             for name in FIELDS {
@@ -275,7 +277,7 @@ impl State {
                 }
             }
             if !changed {
-                return Ok(());
+                return Ok(false);
             }
         }
         let local = self.identity.stream_id;
@@ -327,7 +329,7 @@ impl State {
             )?;
         }
         self.base = Some(base);
-        Ok(())
+        Ok(true)
     }
 
     fn document(
@@ -343,38 +345,8 @@ impl State {
         if doc.member(doc.root(), "error")?.is_some() {
             return Err(Error::Schema);
         }
-        self.ensure_start(owner, Some(doc))?;
-        // A separate metadata chunk retains root extensions and source framing once, even
-        // when one source record splits into many independent choices and tool deltas.
-        self.emitter.emit(
-            owner,
-            Kind::Chunk,
-            Scope::default(),
-            |e| {
-                base(self.base.as_ref().ok_or(Error::Schema)?, e)?;
-                e.bytes(b",\"choices\":[]")
-            },
-            |e| {
-                if let Some((source, event)) = wire {
-                    sse_provenance("chat", source, event, e)?;
-                }
-                super::provenance::unknown(
-                    doc,
-                    doc.root(),
-                    &[
-                        "id",
-                        "model",
-                        "created",
-                        "object",
-                        "choices",
-                        "usage",
-                        "system_fingerprint",
-                        "service_tier",
-                    ],
-                    e,
-                )
-            },
-        )?;
+        let changed = self.ensure_start(owner, Some(doc))?;
+        self.metadata_chunk(owner, doc, wire, changed)?;
         let choices = doc.required(doc.root(), "choices")?;
         if !matches!(doc.node(choices)?.value, Value::Array) {
             return Err(Error::Schema);
@@ -390,7 +362,7 @@ impl State {
                     return Err(Error::Schema);
                 }
                 if let Some(delta) = doc.member(choice, "delta")? {
-                    self.delta(owner, doc, choice, delta, position, false)?;
+                    self.delta(owner, doc, delta, position, false)?;
                 }
             }
             self.reconcile(owner, doc, choices)?;
@@ -417,7 +389,7 @@ impl State {
             return Err(Error::Schema);
         }
         if let Some(body) = doc.member(choice, "message")? {
-            self.delta(owner, doc, choice, body, position, buffered)?;
+            self.delta(owner, doc, body, position, buffered)?;
         }
         if let Some(logprobs) = doc.member(choice, "logprobs")? {
             let scope = self.scope(position);

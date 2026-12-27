@@ -4,7 +4,7 @@ mod semantic;
 use ck_provider::codec::search::{Decoder, Phase};
 use ck_provider::codec::{
     Error, ResponseEgress, ResponseIngress,
-    document::{Document, Value},
+    document::Document,
     encode,
     event::{Direction, Identity, LocalId},
     provenance,
@@ -81,7 +81,10 @@ fn search_round_trip_preserves_native_fields_through_canonical_storage() {
             let stored = encode::scratch(&mut mapped.writer, |e| operation.write(operation.root(), e)).unwrap();
             let canonical: serde_json::Value = serde_json::from_slice(&bytes(&stored)).unwrap();
             assert_eq!(canonical["kind"], "alpha_search");
-            assert_eq!(canonical["value"], fixture["value"]);
+            assert_eq!(
+                canonical["value"],
+                json!({"phase": fixture["phase"], "body": fixture["wire"]})
+            );
             assert_eq!(canonical["x_ck"]["v"], 1);
             assert_eq!(canonical["x_ck"]["original_protocol"], "codex");
             drop(operation);
@@ -111,22 +114,16 @@ fn search_round_trip_preserves_native_fields_through_canonical_storage() {
 #[test]
 fn search_rejects_invalid_or_incomplete_documents() {
     let cases: &[(&[u8], Phase)] = &[
-        (br#"{}"#, Phase::Request),
-        (br#"{"query":null}"#, Phase::Request),
-        (br#"{"query":"q","limit":-1}"#, Phase::Request),
-        (br#"{"query":"q","limit":1.5}"#, Phase::Request),
-        (br#"{"query":"q","limit":18446744073709551616}"#, Phase::Request),
-        (br#"{"query":"q","qu\u0065ry":"hidden"}"#, Phase::Request),
-        (br#"{"query":"q"}{}"#, Phase::Request),
-        (br#"{"query":"unfinished"#, Phase::Request),
-        (b"{\"query\":\"\xff\"}", Phase::Request),
-        (br#"{}"#, Phase::Result),
-        (br#"{"results":null}"#, Phase::Result),
-        (br#"{"results":[null]}"#, Phase::Result),
-        (br#"{"results":[{"title":false}]}"#, Phase::Result),
-        (br#"{"results":[{"uri":1}]}"#, Phase::Result),
-        (br#"{"results":[{"text":[]}]}"#, Phase::Result),
-        (br#"{"results":[{}]"#, Phase::Result),
+        (br#"[]"#, Phase::Request),
+        (br#""q""#, Phase::Request),
+        (br#"{"id":"s","i\u0064":"hidden"}"#, Phase::Request),
+        (br#"{"id":"s"}{}"#, Phase::Request),
+        (br#"{"id":"unfinished"#, Phase::Request),
+        (b"{\"id\":\"\xff\"}", Phase::Request),
+        (br#"null"#, Phase::Result),
+        (br#"[{}]"#, Phase::Result),
+        (br#"{"output":"o"}x"#, Phase::Result),
+        (br#"{"output":"o""#, Phase::Result),
     ];
     for &(input, phase) in cases {
         for chunk in [1, input.len()] {
@@ -152,39 +149,24 @@ fn search_rejects_invalid_or_incomplete_documents() {
 }
 
 #[test]
-fn search_edits_use_current_values_and_keep_extras_with_their_result() {
-    let cases = [
-        (
-            Phase::Request,
-            json!({"query":"before","limit":5,"future":null}),
-            json!({"query":"after","future":null}),
-        ),
-        (
-            Phase::Result,
-            json!({"results":[{"title":"removed","rank":1},{"title":"before","rank":2}],"next":null}),
-            json!({"results":[{"title":"after","rank":2}],"next":null}),
-        ),
-    ];
-    for (phase, input, expected) in cases {
-        let mut mapped = Mapped::new();
-        let mut operation = decode(&mut mapped, &serde_json::to_vec(&input).unwrap(), phase, 1);
-        let value = operation.required(operation.root(), "value").unwrap();
-        match phase {
-            Phase::Request => {
-                operation.set(value, "query", Value::Text("after")).unwrap();
-                operation.remove(value, "limit").unwrap();
-            }
-            Phase::Result => {
-                let results = operation.required(value, "results").unwrap();
-                let first = operation.children(results).unwrap().next().unwrap();
-                operation.detach(results, first).unwrap();
-                let remaining = operation.children(results).unwrap().next().unwrap();
-                operation.set(remaining, "title", Value::Text("after")).unwrap();
-            }
-        }
-        let output = bytes(&ck_provider::codec::search::encode(&mut mapped.writer, &operation).unwrap());
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&output).unwrap(), expected);
-    }
+fn editing_the_surviving_result_keeps_its_opaque_rank() {
+    let mut mapped = Mapped::new();
+    let wire = br#"{"results":[{"title":"first","rank":{"score":1}},{"title":"second","rank":{"score":2}}]}"#;
+    let mut doc = decode(&mut mapped, wire, Phase::Result, 1);
+    let value = doc.required(doc.root(), "value").unwrap();
+    let body = doc.required(value, "body").unwrap();
+    let results = doc.required(body, "results").unwrap();
+    let first = doc.children(results).unwrap().next().unwrap();
+    doc.detach(results, first).unwrap();
+    let second = doc.children(results).unwrap().next().unwrap();
+    let title = doc.required(second, "title").unwrap();
+    doc.replace(title, ck_provider::codec::document::Value::Text("edited"))
+        .unwrap();
+    let output = bytes(&ck_provider::codec::search::encode(&mut mapped.writer, &doc).unwrap());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output).unwrap(),
+        json!({"results":[{"title":"edited","rank":{"score":2}}]})
+    );
 }
 
 #[test]
@@ -214,7 +196,7 @@ fn a_long_name_over_many_values_cannot_fill_the_stream_pool() {
     };
     // About 70 KB of body whose field pointers would take 240 MB.
     let body = format!(
-        r#"{{"query":"q","extra":{{"{}":[{}]}}}}"#,
+        r#"{{"id":"s","extra":{{"{}":[{}]}}}}"#,
         "k".repeat(60_000),
         vec!["0"; 4000].join(",")
     );

@@ -326,10 +326,7 @@ pub(crate) fn opaque_item(doc: &Document, message: usize) -> Result<Option<usize
 }
 
 pub(crate) fn from_responses(doc: &Document) -> Result<bool> {
-    match doc.member(doc.required(doc.root(), "x_ck")?, "original_protocol")? {
-        Some(protocol) => doc.string_is(protocol, "responses"),
-        None => Ok(false),
-    }
+    crate::boundary::from_protocol(doc, "responses")
 }
 
 /// The declarations of `tools` in the client's order: the functions stayed there, the others

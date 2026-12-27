@@ -1,6 +1,4 @@
 //! Helpers shared by the native protocol boundary codecs (Anthropic, Responses, Gemini).
-//!
-//! Test-only inclusion, like the protocol modules, until the framework owner registers them.
 
 use crate::codec::{
     Error, Result,
@@ -76,6 +74,11 @@ pub fn string(doc: &Document, node: usize) -> Result<()> {
 pub fn is(doc: &Document, parent: usize, key: &str, value: &str) -> Result<bool> {
     doc.member(parent, key)?
         .map_or(Ok(false), |node| doc.string_is(node, value))
+}
+
+/// Whether the request came from the ingress of `protocol`.
+pub(crate) fn from_protocol(doc: &Document, protocol: &str) -> Result<bool> {
+    is(doc, doc.required(doc.root(), "x_ck")?, "original_protocol", protocol)
 }
 
 /// The effort of a Chat `reasoning` object kept in `thinking.native`, which means what

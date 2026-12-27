@@ -7,6 +7,31 @@ use crate::codec::{
     encode::Encoder,
 };
 
+/// Ingress leaves a calling mode in a Gemini client's `toolConfig` when it cannot map it.
+/// `VALIDATED` alone is Chat's default; any other one, or a list of names, limits what the model
+/// may call, so a destination that does not take the member refuses it.
+pub(crate) fn unmapped_calling(doc: &Document, native: usize) -> Result<()> {
+    let Some(config) = doc.member(native, "toolConfig")? else {
+        return Ok(());
+    };
+    if !matches!(doc.node(config)?.value, Value::Object) {
+        return Ok(());
+    }
+    for key in ["functionCallingConfig", "function_calling_config"] {
+        if let Some(calling) = doc.member(config, key)?
+            && matches!(doc.node(calling)?.value, Value::Object)
+        {
+            super::super::request_schema::only(doc, calling, &["mode"])?;
+            if let Some(mode) = doc.member(calling, "mode")?
+                && !doc.string_is(mode, "VALIDATED")?
+            {
+                return Err(Error::Unsupported);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What a Gemini function response reports.
 #[derive(Clone, Copy)]
 pub enum Outcome {

@@ -25,7 +25,7 @@ pub use claude_messages::{
     ClaudeMessages, attach_cache_control, attach_message_cache_control, attach_tool_message_cache_control,
 };
 pub use claude_sse::claude_messages_json_to_sse;
-pub use rfc3339::{format_rfc3339_utc, parse_rfc3339_unix};
+pub use rfc3339::{format_rfc3339_utc, parse_rfc3339_strict, parse_rfc3339_unix};
 pub use tool_alignment::{
     align_claude_tool_results, align_openai_tool_call_messages, align_openai_tool_call_messages_with,
 };

@@ -10,39 +10,15 @@ use crate::codec::{
 };
 
 /// Emits text by the run and base64 by the quartet. Only the emitted chunk is staged on the stack.
-pub fn bytes(doc: &Document, media: Media, mut emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
-    let text = media.data.ok_or(Error::Position)?;
-    let mut decoded = Decoded::new(doc.source(text)?, text.span)?;
-    if matches!(media.encoding, Encoding::Utf8) {
-        return decoded.text(|text| emit(text.as_bytes()));
-    }
-    if let Encoding::DataUri { skip } = media.encoding {
-        for _ in 0..skip {
-            decoded.next_scalar()?.ok_or(Error::Schema)?;
-        }
-    }
-    let mut quartet = [0u8; 4];
-    let mut count = 0;
-    let mut padded = false;
-    while let Some(c) = decoded.next_scalar()? {
-        if padded || !c.is_ascii() {
-            return Err(Error::Schema);
-        }
-        quartet[count] = c as u8;
-        count += 1;
-        if count == 4 {
-            let mut out = [0; 3];
-            let any = matches!(media.encoding, Encoding::Base64AnyAlphabet);
-            let len = decode_quartet(quartet, &mut out, any)?;
-            padded = quartet.contains(&b'=');
-            emit(&out[..len])?;
-            count = 0;
-        }
-    }
-    if count != 0 {
-        return Err(Error::Schema);
-    }
-    Ok(())
+pub fn bytes(doc: &Document, media: Media, emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    whole(doc, media.data.ok_or(Error::Position)?, media.encoding, emit)
+}
+
+/// Decodes one whole payload string, which may not stop inside a data URI's prefix or a quartet.
+fn whole(doc: &Document, text: Text, encoding: Encoding, emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    let mut decoder = InputDecoder::new(encoding);
+    decoder.read(Decoded::new(doc.source(text)?, text.span)?, emit)?;
+    if decoder.complete() { Ok(()) } else { Err(Error::Schema) }
 }
 
 /// Decodes one base64 quartet; `any_alphabet` also takes the URL-safe alphabet. Only Gemini
@@ -125,26 +101,8 @@ pub(super) fn text_bytes(doc: &Document, node: usize, mut emit: impl FnMut(&[u8]
     Ok(())
 }
 
-pub fn decode_base64(doc: &Document, text: Text, mut emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
-    let mut decoded = Decoded::new(doc.source(text)?, text.span)?;
-    let mut quartet = [0; 4];
-    let mut count = 0;
-    let mut padded = false;
-    while let Some(c) = decoded.next_scalar()? {
-        if padded || !c.is_ascii() {
-            return Err(Error::Schema);
-        }
-        quartet[count] = c as u8;
-        count += 1;
-        if count == 4 {
-            let mut bytes = [0; 3];
-            let len = decode_quartet(quartet, &mut bytes, false)?;
-            padded = quartet.contains(&b'=');
-            emit(&bytes[..len])?;
-            count = 0;
-        }
-    }
-    if count == 0 { Ok(()) } else { Err(Error::Schema) }
+pub fn decode_base64(doc: &Document, text: Text, emit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    whole(doc, text, Encoding::Base64, emit)
 }
 
 pub fn write_base64_fragments(doc: &Document, node: usize, e: &mut Encoder<'_, '_>) -> Result<()> {

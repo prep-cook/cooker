@@ -1,6 +1,6 @@
 //! Images a Responses model draws with its image tool, at Chat and Gemini clients.
 
-#[path = "semantic/mod.rs"]
+#[path = "semantic/records.rs"]
 mod semantic;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -122,7 +122,7 @@ fn republished(m: &mut Mapped, lost: Option<Kind>) -> Writer {
         }
         let x = doc.required(doc.root(), "x_ck").unwrap();
         doc.set(x, "seq", Node::Unsigned(seq)).unwrap();
-        codec::encode::publish(&mut target, record.kind, 0, |e| {
+        semantic::publish(&mut target, record.kind, |e| {
             if let Some(name) = kind.name() {
                 e.bytes(b"event: ")?;
                 e.bytes(name.as_bytes())?;

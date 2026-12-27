@@ -30,6 +30,19 @@ fn rfc3339_matches_go_unix_seconds() {
 }
 
 #[test]
+fn protobuf_timestamps_are_strict_rfc3339() {
+    assert_eq!(parse_rfc3339_strict(b"2024-02-29T23:59:59.5+01:30"), Some(1709245799));
+    for text in [
+        "2025-02-31T00:00:00Z",
+        "2025-01-01T1:02:03Z",
+        "2025-01-01T00:00:00,5Z",
+        "2025-01-01T00:00:00+24:00",
+    ] {
+        assert_eq!(parse_rfc3339_strict(text.as_bytes()), None, "{text}");
+    }
+}
+
+#[test]
 fn is_http_url_follows_go_url_parse() {
     // Expectations recorded from Go's common.IsHTTPURL at v8.0.35 (go 1.26).
     for (url, want) in [

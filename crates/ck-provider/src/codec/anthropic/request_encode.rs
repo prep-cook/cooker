@@ -254,6 +254,7 @@ fn tool_choice(doc: &Document, root: usize, client: &ClientTools, e: &mut Encode
         return Ok(());
     }
     e.bytes(b",\"tool_choice\":{\"type\":")?;
+    let mut none = false;
     if let Some(choice) = choice {
         if !client.is_empty() && matches!(doc.node(choice)?.value, Value::Object) {
             let (mode, names) = super::request_tools::choice(doc, choice, client)?;
@@ -268,9 +269,10 @@ fn tool_choice(doc: &Document, root: usize, client: &ClientTools, e: &mut Encode
             super::member(doc, function, "name", e)?;
             originals(doc, choice, e)?;
         } else {
+            none = doc.string_is(choice, "none")?;
             e.string(if doc.string_is(choice, "required")? {
                 "any"
-            } else if doc.string_is(choice, "none")? {
+            } else if none {
                 "none"
             } else {
                 "auto"
@@ -284,8 +286,11 @@ fn tool_choice(doc: &Document, root: usize, client: &ClientTools, e: &mut Encode
         let Value::Bool(value) = doc.node(parallel)?.value else {
             return Err(Error::Schema);
         };
-        e.bytes(b",\"disable_parallel_tool_use\":")?;
-        e.bytes(if value { b"false" } else { b"true" })?;
+        // A choice of no tool takes no other member upstream.
+        if !none {
+            e.bytes(b",\"disable_parallel_tool_use\":")?;
+            e.bytes(if value { b"false" } else { b"true" })?;
+        }
     }
     e.bytes(b"}")?;
     Ok(())

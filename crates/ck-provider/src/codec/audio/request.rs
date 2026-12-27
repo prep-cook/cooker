@@ -36,34 +36,6 @@ const KNOWN: &[&str] = &[
     "stream_format",
 ];
 
-/// Client-boundary failure. Storage exhaustion remains a resource failure, not a
-/// malformed request or permission to retry with a larger body limit.
-#[derive(Debug)]
-pub struct RequestFailure {
-    pub error: Error,
-}
-
-impl RequestFailure {
-    pub fn status(&self) -> u16 {
-        match self.error {
-            Error::EventTooLarge => 413,
-            Error::Storage(_) | Error::Limit => 503,
-            _ => 400,
-        }
-    }
-}
-impl From<Error> for RequestFailure {
-    fn from(error: Error) -> Self {
-        Self { error }
-    }
-}
-impl std::fmt::Display for RequestFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.error.fmt(f)
-    }
-}
-impl std::error::Error for RequestFailure {}
-
 /// Request payload and parser metadata are charged to the owning mapped stream.
 /// A failed decoder stays failed; only `finish` returns an encodable document.
 pub struct Decoder {
@@ -74,7 +46,7 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    pub fn new(owner: &mut Writer, limit: u64) -> Result<Self, RequestFailure> {
+    pub fn new(owner: &mut Writer, limit: u64) -> Result<Self> {
         Ok(Self {
             source: Source::new(owner)?,
             scanner: Scanner::new(owner, limit)?,
@@ -83,10 +55,10 @@ impl Decoder {
         })
     }
 
-    pub fn advance(&mut self, owner: &mut Writer, bytes: &[u8]) -> Result<(), RequestFailure> {
+    pub fn advance(&mut self, owner: &mut Writer, bytes: &[u8]) -> Result<()> {
         self.source.check_owner(owner)?;
         if self.failed {
-            return Err(Error::Closed.into());
+            return Err(Error::Closed);
         }
         let result = (|| {
             if bytes.len() as u64 > self.limit.saturating_sub(self.source.len()) {
@@ -96,13 +68,13 @@ impl Decoder {
             self.scanner.advance(&self.source)
         })();
         self.failed = result.is_err();
-        result.map_err(Into::into)
+        result
     }
 
-    pub fn finish(mut self, owner: &mut Writer) -> Result<Document, RequestFailure> {
+    pub fn finish(mut self, owner: &mut Writer) -> Result<Document> {
         self.source.check_owner(owner)?;
         if self.failed {
-            return Err(Error::Closed.into());
+            return Err(Error::Closed);
         }
         self.scanner.finish(&self.source)?;
         let native = Document::from_scanned(owner, self.source, self.scanner)?;
@@ -112,7 +84,7 @@ impl Decoder {
             nonempty(&native, native.required(root, name)?)?;
         }
         validate_options(&native, root)?;
-        Ok(boundary::mapped(owner, |e| {
+        boundary::mapped(owner, |e| {
             e.bytes(b"{\"model\":")?;
             native.write(native.required(root, "model")?, e)?;
             e.bytes(b",\"text\":")?;
@@ -133,7 +105,7 @@ impl Decoder {
             e.bytes(b"}}")?;
             boundary::original(&native, "openai-speech", &[(root, "", KNOWN)], e)?;
             e.bytes(b"}}")
-        })?)
+        })
     }
 }
 
@@ -149,10 +121,10 @@ pub enum Destination {
 /// refused, rather than silently discarded. Format names match exactly and
 /// zero rates are refused. Original voice names remain in the document
 /// independently of the xAI projection.
-pub fn encode(owner: &mut Writer, doc: &Document, destination: Destination) -> Result<ScratchLease, RequestFailure> {
+pub fn encode(owner: &mut Writer, doc: &Document, destination: Destination) -> Result<ScratchLease> {
     doc.check_owner(owner)?;
     let (root, x, audio) = canonical(doc, destination)?;
-    Ok(encode::scratch(owner, |e| {
+    encode::scratch(owner, |e| {
         e.bytes(b"{")?;
         if destination == Destination::OpenAi {
             e.bytes(b"\"model\":")?;
@@ -198,7 +170,7 @@ pub fn encode(owner: &mut Writer, doc: &Document, destination: Destination) -> R
         key(e, "voice_id")?;
         voice(doc, doc.required(audio, "voice")?, e)?;
         e.bytes(b"}")
-    })?)
+    })
 }
 
 /// The checks [`encode`] runs before writing, without writing: a destination's capability runs

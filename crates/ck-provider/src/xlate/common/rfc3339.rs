@@ -29,6 +29,16 @@ pub fn format_rfc3339_utc(secs: i64) -> String {
     )
 }
 
+/// [`parse_rfc3339_unix`] for a protobuf JSON `Timestamp`, which is strict RFC 3339: a
+/// two-digit hour, no comma and an offset below 24 hours.
+pub fn parse_rfc3339_strict(s: &[u8]) -> Option<i64> {
+    let day_offset = s.len() >= 6 && matches!(&s[s.len() - 6..][..3], b"+24" | b"-24");
+    if s.get(13) != Some(&b':') || s.contains(&b',') || day_offset {
+        return None;
+    }
+    parse_rfc3339_unix(s)
+}
+
 /// `time.Parse(time.RFC3339Nano, s).Unix()`: `YYYY-MM-DDThh:mm:ss[.frac]` with `Z` or
 /// `±hh:mm`. The hour may have one digit and the fraction may use a comma, as Go's general
 /// layout parser allows.

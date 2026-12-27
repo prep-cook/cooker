@@ -12,7 +12,7 @@ mod support;
 
 use ck_provider::codec::event::Direction;
 use ck_provider::codec::interactions::request::{Egress, InteractionsCapability};
-use ck_provider::codec::{ClientCapability, Operation, RequestEgress, RequestIngress, encode};
+use ck_provider::codec::{ClientCapability, Operation, RequestEgress, RequestIngress};
 use serde_json::{Value, json};
 use support::{Streams, identity};
 
@@ -41,80 +41,6 @@ fn fixtures(path: &str) -> Vec<(&'static str, String, Value)> {
     out
 }
 
-/// The internal document a client request decodes to, as JSON (media references unresolved).
-fn internal(streams: &Streams, client: &str, model: &str, body: &[u8]) -> Result<Vec<u8>, String> {
-    let mut owner = streams.request();
-    let id = identity(Direction::Request);
-    let store = &streams.store;
-    macro_rules! run {
-        ($ingress:expr) => {{
-            let mut ingress = $ingress.map_err(|e| format!("new: {e}"))?;
-            ingress.advance(&mut owner, body).map_err(|e| format!("advance: {e}"))?;
-            ingress
-                .finish(&mut owner, &ClientCapability)
-                .map_err(|e| format!("fence: {e}"))?;
-            ingress.into_request().map_err(|e| format!("request: {e}"))?
-        }};
-    }
-    let request = match client {
-        "openai" => run!(ck_translate::chat::request::Ingress::new(
-            &mut owner,
-            store,
-            id,
-            Operation::Generate,
-            LIMIT
-        )),
-        "claude" => run!(ck_translate::anthropic::request::Ingress::new(
-            &mut owner,
-            store,
-            id,
-            Operation::Generate,
-            LIMIT
-        )),
-        "gemini" => run!(ck_translate::gemini::request::Ingress::new(
-            &mut owner,
-            store,
-            id,
-            Operation::Generate,
-            model,
-            LIMIT
-        )),
-        other => panic!("no client {other}"),
-    };
-    let doc = &request.document;
-    encode::owned(|e| doc.write(doc.root(), e), |_| true)
-        .map(Option::unwrap)
-        .map_err(|e| format!("write: {e}"))
-}
-
-/// Prints the internal documents of the first `CK_DUMP_LIMIT` request fixtures whose name
-/// contains `CK_DUMP` (a development aid; not part of the suite).
-#[test]
-#[ignore = "development aid"]
-fn dump_internal_requests() {
-    let filter = std::env::var("CK_DUMP").unwrap_or_default();
-    let limit: usize = std::env::var("CK_DUMP_LIMIT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(5);
-    let streams = Streams::new();
-    let mut shown = 0;
-    for (client, id, f) in fixtures("request") {
-        if !id.contains(&filter) || shown >= limit {
-            continue;
-        }
-        shown += 1;
-        let model = f["model"].as_str().unwrap_or("m");
-        let input = f["input"].as_str().unwrap_or("");
-        println!("== {id}\nIN  {input}");
-        match internal(&streams, client, model, &adapt(client, model, input).0) {
-            Ok(doc) => println!("DOC {}", String::from_utf8_lossy(&doc)),
-            Err(e) => println!("ERR {e}"),
-        }
-        println!("GO  {}", f["outputs"][0][0].as_str().unwrap_or("<none>"));
-    }
-}
-
 /// What one request fixture gave.
 enum Outcome {
     /// The client's own ingress refuses the request whatever the destination.
@@ -127,80 +53,70 @@ enum Outcome {
 
 /// Runs a client request through its ingress, the Interactions fence and the egress.
 fn encode_request(streams: &Streams, client: &str, model: &str, stream: bool, body: &[u8]) -> Outcome {
-    let mut owner = streams.request();
-    let id = identity(Direction::Request);
+    use ck_translate::{anthropic, chat, gemini, responses};
     let store = &streams.store;
-    macro_rules! run {
-        ($new:expr) => {{
-            let mut ingress = match $new {
-                Ok(i) => i,
-                Err(e) => return Outcome::ClientRefuses(format!("new: {e}")),
-            };
-            if let Err(e) = ingress.advance(&mut owner, body) {
-                return Outcome::ClientRefuses(format!("advance: {e}"));
-            }
-            match ingress.finish(&mut owner, &InteractionsCapability) {
-                Ok(validated) => {
-                    let egress = Egress {
-                        model,
-                        upstream_stream: stream,
-                    };
-                    match egress.encode(&validated, &mut owner) {
-                        Ok(lease) => {
-                            let bytes = ck_provider::gemini_interactions_exec::summarized(
-                                lease_bytes(&lease),
-                                body,
-                                client,
-                                model,
-                            );
-                            match serde_json::from_slice(&bytes) {
-                                Ok(v) => Outcome::Body(v),
-                                Err(e) => Outcome::FenceRefuses(format!(
-                                    "invalid JSON {e}: {}",
-                                    String::from_utf8_lossy(&bytes)
-                                )),
-                            }
-                        }
-                        Err(e) => Outcome::FenceRefuses(format!("encode: {e}")),
-                    }
-                }
-                Err(e) => {
-                    // Whether the client fence alone refuses it too.
-                    let client_refuses = internal(streams, client, model, body).is_err();
-                    if client_refuses {
-                        Outcome::ClientRefuses(format!("fence: {e}"))
-                    } else {
-                        Outcome::FenceRefuses(format!("fence: {e}"))
-                    }
-                }
-            }
-        }};
-    }
-    match client {
-        "openai" => run!(ck_translate::chat::request::Ingress::new(
-            &mut owner,
-            store,
-            id,
-            Operation::Generate,
-            LIMIT
-        )),
-        "claude" => run!(ck_translate::anthropic::request::Ingress::new(
-            &mut owner,
-            store,
-            id,
-            Operation::Generate,
-            LIMIT
-        )),
-        "gemini" => run!(ck_translate::gemini::request::Ingress::new(
-            &mut owner,
-            store,
-            id,
-            Operation::Generate,
-            model,
-            LIMIT
-        )),
+    let id = || identity(Direction::Request);
+    let op = Operation::Generate;
+    let egress = Egress {
+        model,
+        upstream_stream: stream,
+    };
+    let encoded = match client {
+        "openai" => run(streams, body, egress, |w| {
+            chat::request::Ingress::new(w, store, id(), op, LIMIT)
+        }),
+        "claude" => run(streams, body, egress, |w| {
+            anthropic::request::Ingress::new(w, store, id(), op, LIMIT)
+        }),
+        "gemini" => run(streams, body, egress, |w| {
+            gemini::request::Ingress::new(w, store, id(), op, model, LIMIT)
+        }),
+        "responses" => run(streams, body, egress, |w| {
+            responses::request::Ingress::new(w, store, id(), op, LIMIT)
+        }),
         other => panic!("no client {other}"),
+    };
+    let lease = match encoded {
+        Ok(lease) => lease,
+        Err(outcome) => return outcome,
+    };
+    let bytes = ck_provider::gemini_interactions_exec::summarized(lease_bytes(&lease), body, client, model);
+    match serde_json::from_slice(&bytes) {
+        Ok(v) => Outcome::Body(v),
+        Err(e) => Outcome::FenceRefuses(format!("invalid JSON {e}: {}", String::from_utf8_lossy(&bytes))),
     }
+}
+
+fn run<I: RequestIngress>(
+    streams: &Streams,
+    body: &[u8],
+    egress: Egress<'_>,
+    new: impl Fn(&mut ck_stream::Writer) -> ck_provider::codec::Result<I>,
+) -> Result<ck_stream::ScratchLease, Outcome> {
+    let start = |writer: &mut ck_stream::Writer| -> Result<I, Outcome> {
+        let mut ingress = new(writer).map_err(|e| Outcome::ClientRefuses(format!("new: {e}")))?;
+        ingress
+            .advance(writer, body)
+            .map_err(|e| Outcome::ClientRefuses(format!("advance: {e}")))?;
+        Ok(ingress)
+    };
+    let mut owner = streams.request();
+    let mut ingress = start(&mut owner)?;
+    let validated = match ingress.finish(&mut owner, &InteractionsCapability) {
+        Ok(request) => request,
+        Err(e) => {
+            // Distinguish a malformed client request from a destination refusal.
+            let mut writer = streams.request();
+            return if start(&mut writer)?.finish(&mut writer, &ClientCapability).is_err() {
+                Err(Outcome::ClientRefuses(format!("fence: {e}")))
+            } else {
+                Err(Outcome::FenceRefuses(format!("fence: {e}")))
+            };
+        }
+    };
+    egress
+        .encode(&validated, &mut owner)
+        .map_err(|e| Outcome::FenceRefuses(format!("encode: {e}")))
 }
 
 fn lease_bytes(lease: &ck_stream::ScratchLease) -> Vec<u8> {
@@ -263,8 +179,41 @@ fn adapt(client: &str, model: &str, input: &str) -> (Vec<u8>, bool) {
     (serde_json::to_vec(&Value::Object(root)).unwrap(), injected_max)
 }
 
-/// Every I-class request fixture through the Interactions egress, classified; the summary and
-/// the differing cases go to `$CK_REPORT` when it is set.
+/// Compare the recorded controls in the wire format that Interactions accepts.
+fn current_controls(go: &mut Value) {
+    if let Some(choice) = go.pointer_mut("/generation_config/tool_choice") {
+        if choice == "required" {
+            *choice = json!("any");
+        } else if choice["type"] == "function" {
+            let name = choice.get("function").unwrap_or(choice)["name"].as_str().unwrap();
+            *choice = allowed("any", &[name]);
+        } else if choice["type"] == "allowed_tools" {
+            let name = choice["allowed_tools"]["tools"][0]["function"]["name"]
+                .as_str()
+                .unwrap();
+            *choice = allowed("any", &[name]);
+        } else if choice.is_null() {
+            go.as_object_mut().unwrap().remove("generation_config");
+        }
+    }
+    if let Some(format) = go.get_mut("response_format") {
+        let schema = format["json_schema"]["schema"].clone();
+        *format = json!({"type":"text","mime_type":"application/json"});
+        if !schema.is_null() {
+            format["schema"] = schema;
+        }
+    }
+    if go["generation_config"]["response_mime_type"] == "application/json" {
+        let config = go["generation_config"].as_object_mut().unwrap();
+        config.remove("response_mime_type");
+        go["response_format"] = if config.remove("response_schema").is_some() {
+            json_format()
+        } else {
+            json!({"type":"text","mime_type":"application/json"})
+        };
+    }
+}
+
 fn request_diff(client: &str, ours: &Value, go: Option<&Value>, injected_max: bool) -> Vec<String> {
     let mut ours = ours.clone();
     if injected_max && let Some(g) = ours.get_mut("generation_config").and_then(Value::as_object_mut) {
@@ -277,6 +226,7 @@ fn request_diff(client: &str, ours: &Value, go: Option<&Value>, injected_max: bo
     match go {
         Some(go) => {
             let mut go = go.clone();
+            current_controls(&mut go);
             if client == "gemini" {
                 sort_tools(&mut ours);
                 sort_tools(&mut go);
@@ -364,23 +314,18 @@ fn request_goldens_through_the_interactions_egress() {
     }
 }
 
-/// The request classes. `client_refuses`: the client protocol's own ingress refuses the
-/// request (malformed JSON, invalid UTF-8, a schema member of the wrong type, a Claude request
-/// without `max_tokens` the adapter could not fill; every text route decodes through the codec
-/// first); `both_refuse*`: Go
-/// and the codec both refuse; `equal`: the same JSON value as Go's (tools of a Gemini client
-/// compared as a set). No case is refused by the Interactions fence alone, and none that Go
-/// refused is encoded. The client accepts the reminder in compatibility case 617, but
-/// Interactions still refuses its user turn containing only a `container_upload`.
+/// The client rejects malformed requests before destination validation. Only the Gemini
+/// fixture with two conflicting schemas fails the Interactions fence alone.
 const REQUEST_SUMMARY: &str = "request claude both_refuse: 1\n\
 request claude client_refuses: 140\n\
-request claude differs: 3\n\
-request claude equal: 174\n\
+request claude differs: 5\n\
+request claude equal: 172\n\
 request gemini both_refuse: 1\n\
 request gemini both_refuse_client: 5\n\
 request gemini client_refuses: 38\n\
 request gemini differs: 3\n\
-request gemini equal: 123\n\
+request gemini equal: 122\n\
+request gemini fence_refuses: 1\n\
 request openai both_refuse: 6\n\
 request openai both_refuse_client: 1\n\
 request openai client_refuses: 93\n\
@@ -424,8 +369,178 @@ fn system_turn_body(id: &str) -> Option<Value> {
     }
 }
 
+/// The Interactions body of `body` sent by `client`, or `None` when the fence refuses it.
+fn sent(client: &str, body: &Value) -> Option<Value> {
+    let bytes = serde_json::to_vec(body).unwrap();
+    match encode_request(&Streams::new(), client, "gemini-2.5-pro", false, &bytes) {
+        Outcome::Body(v) => Some(v),
+        Outcome::FenceRefuses(e) => {
+            assert!(e.starts_with("fence:"), "{body}: {e}");
+            None
+        }
+        Outcome::ClientRefuses(e) => panic!("{body}: {e}"),
+    }
+}
+
+fn allowed(mode: &str, tools: &[&str]) -> Value {
+    json!({"allowed_tools":{"mode":mode,"tools":tools}})
+}
+
+fn json_format() -> Value {
+    json!({"type":"text","mime_type":"application/json","schema":{"type":"object"}})
+}
+
+#[test]
+fn chat_sends_a_named_tool_and_json_schema() {
+    let function = json!({"type":"function","function":{"name":"f"}});
+    let out = sent(
+        "openai",
+        &json!({"model":"m","messages":[{"role":"user","content":"hi"}],
+        "tools":[function],"tool_choice":function,
+        "response_format":{"type":"json_schema","json_schema":{"name":"n","strict":true,"schema":{"type":"object"}}}}),
+    )
+    .unwrap();
+    assert_eq!(out["generation_config"]["tool_choice"], allowed("any", &["f"]));
+    assert_eq!(out["response_format"], json_format());
+}
+
+#[test]
+fn a_responses_client_keeps_its_effort_tool_choice_and_format() {
+    let tools = json!([{"type":"function","name":"f","parameters":{"type":"object"}}]);
+    let out = sent(
+        "responses",
+        &json!({"model":"m","input":"hi","tools":tools,"tool_choice":"required",
+            "reasoning":{"effort":"High"},
+            "text":{"format":{"type":"json_schema","name":"n","strict":true,"schema":{"type":"object"}}}}),
+    )
+    .unwrap();
+    assert_eq!(out["generation_config"]["thinking_level"], "high");
+    assert_eq!(out["generation_config"]["tool_choice"], "any");
+    assert_eq!(out["response_format"], json_format());
+
+    let choice = |choice: Value| {
+        sent(
+            "responses",
+            &json!({"model":"m","input":"hi","tools":tools,"tool_choice":choice}),
+        )
+    };
+    let named = json!({"type":"function","name":"f"});
+    assert_eq!(
+        choice(named.clone()).unwrap()["generation_config"]["tool_choice"],
+        allowed("any", &["f"])
+    );
+    for (mode, expected) in [("required", "any"), ("auto", "auto")] {
+        let list = json!({"type":"allowed_tools","mode":mode,"tools":[named]});
+        assert_eq!(
+            choice(list).unwrap()["generation_config"]["tool_choice"],
+            allowed(expected, &["f"])
+        );
+    }
+}
+
+#[test]
+fn gemini_and_claude_clients_keep_their_tool_choice() {
+    let gemini = |calling: Value| {
+        sent(
+            "gemini",
+            &json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}],
+                "tools":[{"functionDeclarations":[{"name":"f"},{"name":"g"}]}],
+                "toolConfig":{"functionCallingConfig":calling}}),
+        )
+    };
+    let choice = |calling: Value| gemini(calling).unwrap()["generation_config"]["tool_choice"].clone();
+    assert_eq!(choice(json!({"mode":"NONE"})), "none");
+    assert_eq!(choice(json!({"mode":"ANY"})), "any");
+    assert_eq!(
+        choice(json!({"mode":"ANY","allowedFunctionNames":["f"]})),
+        allowed("any", &["f"])
+    );
+    assert_eq!(choice(json!({"mode":"VALIDATED"})), Value::Null);
+    assert_eq!(
+        choice(json!({"mode":"ANY","allowedFunctionNames":["f","g"]})),
+        allowed("any", &["f", "g"])
+    );
+
+    let out = sent(
+        "claude",
+        &json!({"model":"m","max_tokens":16,"messages":[{"role":"user","content":"hi"}],
+            "tools":[{"name":"f","input_schema":{"type":"object"}}],"tool_choice":{"type":"none"},
+            "output_config":{"format":{"type":"json_schema","schema":{"type":"object"}}}}),
+    )
+    .unwrap();
+    assert_eq!(out["generation_config"]["tool_choice"], "none");
+    assert_eq!(out["response_format"], json_format());
+}
+
+#[test]
+fn gemini_sends_modalities_and_a_top_level_schema() {
+    for (key, kind) in [("responseSchema", "OBJECT"), ("responseJsonSchema", "object")] {
+        let out = sent(
+            "gemini",
+            &json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}],
+                "generationConfig":{"responseModalities":["TEXT"],"responseMimeType":"application/json",key:{"type":kind}}}),
+        )
+        .unwrap();
+        assert_eq!(out["generation_config"], json!({"response_modalities":["TEXT"]}));
+        assert_eq!(out["response_format"], json_format());
+    }
+}
+
+#[test]
+fn devin_refuses_a_forced_tool_choice_and_structured_output() {
+    let accepted = |extra: Value| {
+        let mut body = json!({"model":"m","messages":[{"role":"user","content":"hi"}],
+            "tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}]});
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let streams = Streams::new();
+        let mut owner = streams.request();
+        let id = identity(Direction::Request);
+        let mut ingress =
+            ck_translate::chat::request::Ingress::new(&mut owner, &streams.store, id, Operation::Generate, LIMIT)
+                .unwrap();
+        ingress
+            .advance(&mut owner, &serde_json::to_vec(&body).unwrap())
+            .unwrap();
+        ingress
+            .finish(&mut owner, &ck_provider::devin_exec::DevinCapability)
+            .is_ok()
+    };
+    assert!(accepted(
+        json!({"tool_choice":"auto","response_format":{"type":"text"}})
+    ));
+    assert!(!accepted(json!({"tool_choice":"required"})));
+    assert!(!accepted(json!({"tool_choice":"none"})));
+    assert!(accepted(json!({"tools":[],"tool_choice":"none"})));
+    assert!(!accepted(
+        json!({"tool_choice":{"type":"function","function":{"name":"f"}}})
+    ));
+    assert!(!accepted(json!({"response_format":{"type":"json_object"}})));
+}
+
+#[test]
+fn a_long_sandbox_tool_name_is_renamed_in_the_declaration_and_the_history() {
+    let long = "external_".repeat(40) + "read_file";
+    let body = json!({"model":"m","messages":[
+            {"role":"user","content":"hi"},
+            {"role":"assistant","tool_calls":[{"id":"c1","type":"function",
+                "function":{"name":long,"arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"c1","content":"done"}],
+        "tools":[{"type":"function","function":{"name":long,"parameters":{"type":"object"}}}]});
+    let bytes = serde_json::to_vec(&body).unwrap();
+    let Outcome::Body(out) = encode_request(&Streams::new(), "openai", "antigravity-preview", false, &bytes) else {
+        panic!("refused {body}");
+    };
+    let renamed = json!(format!("external_{long}"));
+    assert_eq!(out["tools"][0]["name"], renamed, "{out}");
+    assert_eq!(out["input"][1]["name"], renamed, "{out}");
+}
+
+const KEPT_NONE: &str = "a Claude client's `none` choice: Go dropped it, leaving the model free to call";
+
 /// Request cases whose body differs from Go's, with the reason each is accepted.
 const ACCEPTED_REQUEST_DIFFERENCES: &[(&str, &str)] = &[
+    (r#"tools/choice/{"type":"none"}:291"#, KEPT_NONE),
+    ("claude-interactions/choice/none:331", KEPT_NONE),
     (
         "gemini/15:130",
         "a Gemini client's signed thought: Go sent its text alone; the egress sends its signature too",

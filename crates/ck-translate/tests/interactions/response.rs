@@ -341,6 +341,26 @@ const ACCEPTED_RESPONSE_DIFFERENCES: &[(&str, &str)] = &[
     ("claude:interactions-up/sse-shaped:", MALFORMED),
 ];
 
+/// The `external_` the request side put before a sandbox tool's name comes off again, however
+/// many the client's own name already had; another name keeps its own.
+#[test]
+fn an_antigravity_call_name_loses_one_external_prefix() {
+    let long = "external_".repeat(40) + "read_file";
+    for (sent, returned) in [
+        (format!("external_{long}"), long.clone()),
+        ("external_search".to_owned(), "external_search".to_owned()),
+        ("read_file".to_owned(), "read_file".to_owned()),
+    ] {
+        let body = json!({"id":"int_1","model":"antigravity-preview","status":"completed",
+            "steps":[{"type":"function_call","id":"c1","name":sent,"arguments":{}}]});
+        let Ours::Output(values) = run("openai", false, &serde_json::to_vec(&body).unwrap()) else {
+            panic!("the ingress refused {body}");
+        };
+        let name = &values[0]["choices"][0]["message"]["tool_calls"][0]["function"]["name"];
+        assert_eq!(name, &json!(returned), "{}", values[0]);
+    }
+}
+
 /// The text of a Chat client's stream for upstream SSE `events`.
 fn chat_stream_text(events: &[&str]) -> String {
     let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();

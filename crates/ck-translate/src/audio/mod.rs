@@ -6,10 +6,10 @@ use ck_stream::Writer;
 
 /// Decode the normalized speech request and publish the canonical document for retry.
 pub fn request(owner: &mut Writer, identity: Identity, body: &[u8], limit: u64) -> codec::Result<OwnedRequest> {
-    let mut decoder = codec::audio::Decoder::new(owner, limit).map_err(|failure| failure.error)?;
-    decoder.advance(owner, body).map_err(|failure| failure.error)?;
+    let mut decoder = codec::audio::Decoder::new(owner, limit)?;
+    decoder.advance(owner, body)?;
     let request = OwnedRequest {
-        document: decoder.finish(owner).map_err(|failure| failure.error)?,
+        document: decoder.finish(owner)?,
         media: Registry::new(owner)?,
         operation: Operation::Media(Media::Speech),
     };

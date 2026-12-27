@@ -16,11 +16,10 @@ use crate::common::*;
 use crate::support::upstream::{Reply, StreamUpstream};
 use crate::support::{Exchange, Streams, credential};
 
-const REQUEST: &str =
-    r#"{"id":"s1","model":"client-model","query":"rust","limit":3,"prompt_cache_key":"k","future":{"a":1}}"#;
+const REQUEST: &str = r#"{"id":"s1","model":"client-model","commands":{"search_query":[{"q":"rust"}]},"settings":{},"prompt_cache_key":"k","future":{"a":1}}"#;
 
 fn result_body() -> String {
-    json!({"results":[{"title":"T","uri":"https://e.x","text":"body","rank":1}],"next":null}).to_string()
+    json!({"output":"T","encrypted_output":"b3BhcXVl","results":[{"ref_id":"r","rank":1}]}).to_string()
 }
 
 /// A Codex API key on `upstream`, allowed Alpha Search unless `flag` says otherwise.
@@ -125,20 +124,8 @@ async fn a_search_result_is_one_operation_record() {
         let data = records[1].lines().find_map(|l| l.strip_prefix("data: ")).unwrap();
         let operation: Value = serde_json::from_str(data).unwrap();
         assert_eq!(operation["kind"], "alpha_search");
-        assert_eq!(
-            operation["value"],
-            json!({"phase":"result","results":[{"title":"T","uri":"https://e.x","text":"body"}]})
-        );
-        let original: Vec<_> = operation["x_ck"]["original"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| (e["pointer"].clone(), e["value"].clone()))
-            .collect();
-        assert_eq!(
-            original,
-            [(json!("/next"), json!(null)), (json!("/results/0/rank"), json!(1))]
-        );
+        let answer: Value = serde_json::from_str(&result_body()).unwrap();
+        assert_eq!(operation["value"], json!({"phase":"result","body":answer}));
 
         let sent = upstream.captured();
         assert_eq!(sent.len(), 1);
@@ -155,7 +142,7 @@ async fn a_search_result_is_one_operation_record() {
         let body = json_body(&sent[0]);
         assert_eq!(
             body,
-            json!({"id":"s1","model":MODEL,"query":"rust","limit":3,"future":{"a":1}})
+            json!({"id":"s1","model":MODEL,"commands":{"search_query":[{"q":"rust"}]},"settings":{},"future":{"a":1}})
         );
     }
 }
@@ -247,7 +234,7 @@ async fn a_cut_or_malformed_result_publishes_no_operation() {
     for reply in [
         Reply::json(body.clone()).cut_after(cut),
         Reply::json(body.clone()).cut_after(cut).byte_at_a_time(),
-        Reply::json(r#"{"results":[{"title":1}]}"#),
+        Reply::json(r#"["not an object"]"#),
         Reply::json(format!("{body} trailing")),
     ] {
         let upstream = StreamUpstream::start([reply]).await;
