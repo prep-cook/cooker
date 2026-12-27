@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ck_config::{Config, ConfigDocument};
 
 use super::Management;
-use crate::net::{listener, safe_mode};
+use crate::net::listener;
 use crate::store::config_store::{CommitError, Committed, ConfigStore};
 
 impl Management {
@@ -185,9 +185,8 @@ impl Management {
 
 /// Whether a setting the server reads only at startup differs: the listener address (which
 /// the first client key can change), TLS, trusted proxies, commercial mode, the realtime
-/// socket settings, an example client key where startup found none (the guard against them
-/// is installed at startup only), or the configured Tokio worker count when the environment
-/// does not override it.
+/// socket settings, or the configured Tokio worker count when the environment does not
+/// override it.
 fn startup_changed(before: &Config, after: &Config) -> bool {
     let tls = |c: &Config| c.document.get("server").and_then(|s| s.get("tls")).cloned();
     let commercial = |c: &Config| c.document["server"]["commercial-mode"].as_bool() == Some(true);
@@ -197,7 +196,6 @@ fn startup_changed(before: &Config, after: &Config) -> bool {
         || tls(before) != tls(after)
         || commercial(before) != commercial(after)
         || before.realtime() != after.realtime()
-        || (!safe_mode::guards(before) && safe_mode::guards(after))
         || (std::env::var_os("TOKIO_WORKER_THREADS").is_none()
             && before.document.get("worker-threads") != after.document.get("worker-threads"))
 }
@@ -210,7 +208,6 @@ fn settings_read_only_at_startup_need_a_restart() {
     for changed in [
         "server: {commercial-mode: true}\naccess: {api-keys: [one]}\n",
         "realtime: {max-sockets-per-key: 2}\naccess: {api-keys: [one]}\n",
-        "access: {api-keys: [one, your-api-key-1]}\n",
     ] {
         assert!(startup_changed(&base, &config(changed)), "{changed}");
     }
@@ -221,7 +218,8 @@ fn settings_read_only_at_startup_need_a_restart() {
         "access: {api-keys: [one]}\n",
     );
     assert!(!startup_changed(&base, &config(written)));
-    // The installed guard reads the current keys, so dropping the example one works at once.
+    // The guard against example keys reads the current ones.
     let example = config("access: {api-keys: [one, your-api-key-1]}\n");
+    assert!(!startup_changed(&base, &example));
     assert!(!startup_changed(&example, &base));
 }

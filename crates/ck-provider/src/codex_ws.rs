@@ -199,8 +199,9 @@ pub(crate) struct Session {
     /// Serialises turns (`reqMu`).
     pub(crate) turn: Arc<tokio::sync::Mutex<()>>,
     pub(crate) conn: Mutex<Option<Arc<Upstream>>>,
-    /// The credential of the last socket dialed (Go keeps `sess.authID` after the socket
-    /// is gone, and removing that credential still ends the session).
+    /// The credential of the last dial, set before the handshake (Go keeps `sess.authID`
+    /// after the socket is gone, and removing that credential still ends the session). Empty
+    /// before the first dial and once the session ended. Locked after `conn` when both are.
     credential: Mutex<String>,
 }
 

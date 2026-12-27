@@ -315,8 +315,18 @@ fn admit(rt: &Runtime, live: &Live, mode: Mode, req: &Request) -> Result<Princip
             "invalid_realtime_client_secret",
         ))
     };
+    let refused = |message: &'static str| {
+        Box::new(if matches!(mode, Mode::Ordinary) {
+            crate::http::respond::gin_json(401, crate::http::gojson::Obj::new().str("error", message).finish())
+        } else {
+            realtime_error(401, message, "authentication_error", "invalid_api_key")
+        })
+    };
     let routing = rt.routing_snapshot();
     let view = &routing.view;
+    // Ephemeral keys too: one made under open access names no client key.
+    let peer = crate::net::access::peer(req.extensions());
+    crate::net::access::accept_peer(view.config(), peer).map_err(refused)?;
     let (key, provider, record) = if matches!(mode, Mode::Realtime) && token.starts_with(secrets::PREFIX) {
         let grant = live.secrets.authenticate(token).ok_or_else(invalid_secret)?;
         let record = if grant.issuer_key.is_empty() {
@@ -343,13 +353,6 @@ fn admit(rt: &Runtime, live: &Live, mode: Mode, req: &Request) -> Result<Princip
             clock: crate::observability::api::current_clock(),
         });
     } else {
-        let refused = |message: &'static str| {
-            Box::new(if matches!(mode, Mode::Ordinary) {
-                crate::http::respond::gin_json(401, crate::http::gojson::Obj::new().str("error", message).finish())
-            } else {
-                realtime_error(401, message, "authentication_error", "invalid_api_key")
-            })
-        };
         let caller = crate::net::access::client_caller(view, req.headers(), req.uri().query().unwrap_or_default())
             .map_err(refused)?;
         let record = view

@@ -10,6 +10,9 @@ use btls::x509::extension::SubjectAlternativeName;
 use btls::x509::{X509, X509NameBuilder};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[path = "http2_tests.rs"]
+mod http2_connections;
+
 fn cfg(yaml: &str) -> Config {
     Config::parse(yaml).unwrap()
 }

@@ -3,6 +3,7 @@
 mod interrupt;
 mod requests;
 
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -11,7 +12,7 @@ use axum::Extension;
 use axum::body::{Bytes, to_bytes};
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{MatchedPath, State};
+use axum::extract::{ConnectInfo, MatchedPath, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use ck_data_control::continuation::SocketKey;
@@ -39,6 +40,7 @@ pub(super) const DRAIN_WITHIN: Duration = Duration::from_secs(30);
 pub(crate) async fn upgrade(
     State(rt): State<Arc<Runtime>>,
     Extension(caller): Extension<Caller>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     matched: MatchedPath,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
@@ -67,6 +69,7 @@ pub(crate) async fn upgrade(
         caller,
         headers,
         path,
+        peer: peer.map(|Extension(peer)| peer.0),
         pin: Arc::default(),
         execution,
         running: Running::default(),
@@ -140,6 +143,7 @@ struct Connection {
     caller: Caller,
     headers: HeaderMap,
     path: &'static str,
+    peer: Option<SocketAddr>,
     pin: Arc<SocketKey>,
     execution: Arc<ExecutionSession>,
     running: Running,
@@ -257,6 +261,7 @@ impl Connection {
             execution: self.execution.clone(),
             cancel: cancel.clone(),
             path: self.path,
+            peer: self.peer,
         };
         let turn = handle_input(
             Protocol::Responses { codex: false },

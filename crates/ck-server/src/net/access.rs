@@ -6,24 +6,30 @@
 //! Candidates, in order: `Authorization` (bearer token or the raw value), `X-Goog-Api-Key`,
 //! `X-Api-Key`, then the first `key` and `auth_token` query values. Comparison is on raw
 //! bytes, like Go strings. The first candidate that is a configured key decides, also when that
-//! key is disabled or expired. With no keys configured access is open.
+//! key is disabled or expired. With no keys configured access is open, but only to this computer
+//! unless the operator chose otherwise ([`accept_peer`]).
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
-use axum::http::HeaderMap;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{Extensions, HeaderMap};
 use axum::middleware::Next;
 use axum::response::Response;
-use ck_data_control::Denied;
+use ck_config::Config;
+use ck_data_control::{Denied, KeyRecord, View};
 use ck_provider::exec::Caller;
 
+use super::listener;
 use crate::runtime::state::Runtime;
 
 /// Go `AuthMiddleware` over the config access provider: open without client keys, else
 /// one of them must match. A matched caller carries the provider name Go records.
 pub async fn require_client_key(State(rt): State<Arc<Runtime>>, mut req: Request, next: Next) -> Response {
     let snapshot = rt.routing_snapshot();
-    let caller = match client_caller(&snapshot.view, req.headers(), req.uri().query().unwrap_or_default()) {
+    let caller = accept_peer(snapshot.view.config(), peer(req.extensions()))
+        .and_then(|()| client_caller(&snapshot.view, req.headers(), req.uri().query().unwrap_or_default()));
+    let caller = match caller {
         Ok(caller) => caller,
         Err(message) => return crate::http::errors::local(&req, 401, message),
     };
@@ -32,16 +38,36 @@ pub async fn require_client_key(State(rt): State<Arc<Runtime>>, mut req: Request
     next.run(req).await
 }
 
+/// The address the request came from, as the listener noted it.
+pub(crate) fn peer(extensions: &Extensions) -> Option<SocketAddr> {
+    extensions.get::<ConnectInfo<SocketAddr>>().map(|peer| peer.0)
+}
+
+/// Refuses a caller on another computer, with the 401 message, while `config` would start on
+/// loopback: it has no client key and no written host. The socket keeps the address of the
+/// start, so removing the last key would otherwise open it to everyone.
+pub(crate) fn accept_peer(config: &Config, peer: Option<SocketAddr>) -> Result<(), &'static str> {
+    // The dual-stack socket reports an IPv4 peer as an IPv6 address.
+    let remote = peer.is_some_and(|peer| !peer.ip().to_canonical().is_loopback());
+    if remote && config.open_access() && listener::host(config) != config.host {
+        return Err("No client key is set, so only this computer is accepted");
+    }
+    Ok(())
+}
+
+/// The record that the key value `key` opens now, or the 401 message. A turn on an open socket
+/// gives the socket's `peer`; [`require_client_key`] has checked an HTTP request's.
+pub(crate) fn record<'a>(view: &'a View, peer: Option<SocketAddr>, key: &[u8]) -> Result<KeyRecord<'a>, &'static str> {
+    accept_peer(view.config(), peer)?;
+    view.resolve(key).map_err(refusal)
+}
+
 /// Go `configaccess` provider name, recorded on callers a client key admitted.
 pub(crate) const CONFIG_PROVIDER: &str = "config-inline";
 
 /// The caller the configured client keys admit: an anonymous one without keys, else
 /// the matching key with [`CONFIG_PROVIDER`]; the 401 message otherwise.
-pub(crate) fn client_caller(
-    view: &ck_data_control::View,
-    headers: &HeaderMap,
-    query: &str,
-) -> Result<Caller, &'static str> {
+pub(crate) fn client_caller(view: &View, headers: &HeaderMap, query: &str) -> Result<Caller, &'static str> {
     let check = |value: &[u8]| view.resolve(value).map(|_| ());
     let keys: Option<KeyCheck<'_>> = view.requires_key().then_some(&check);
     let caller = authenticate(keys, headers, query)?;
@@ -262,6 +288,79 @@ mod tests {
         );
         let (status, body) = call("access: {api-keys: [good]}\n", Some("bad")).await;
         assert_eq!((status, body.contains("Invalid API key")), (401, true), "{body}");
+    }
+
+    const LOCAL_ONLY: &str = "only this computer is accepted";
+
+    /// Installs `text` in the running `rt`.
+    fn publish(rt: &Runtime, text: &str) {
+        let mut config = Config::parse(text).unwrap();
+        config.auth_dir = rt.config().auth_dir.clone();
+        assert!(rt.publish_config(config));
+    }
+
+    /// What `app` answers `method path` from `peer` with the key `key`.
+    async fn ask(app: &axum::Router, peer: &str, (method, path): (&str, &str), key: &str) -> (u16, String) {
+        use tower::ServiceExt as _;
+        let peer: std::net::IpAddr = peer.parse().unwrap();
+        let session = r#"{"session":{"type":"realtime","model":"gpt-realtime"}}"#;
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", format!("Bearer {key}"))
+            .extension(ConnectInfo(SocketAddr::from((peer, 1))))
+            .body(axum::body::Body::from(session))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    const MODELS: (&str, &str) = ("GET", "/v1/models");
+    const EPHEMERAL: (&str, &str) = ("POST", "/v1/realtime/client_secrets");
+
+    #[tokio::test]
+    async fn without_its_last_key_a_running_server_accepts_this_computer_only() {
+        const KEYED: &str = "access: {api-keys: [good]}\n";
+        let rt = crate::testing::runtime(KEYED).await;
+        let app = crate::routes::router(rt.clone());
+        let remotes = ["192.0.2.7", "::ffff:192.0.2.7", "2001:db8::7"];
+        assert_eq!(ask(&app, remotes[0], MODELS, "good").await.0, 200);
+        publish(&rt, "");
+        for peer in remotes {
+            for route in [MODELS, EPHEMERAL, ("GET", "/v1/live/call")] {
+                let (status, body) = ask(&app, peer, route, "good").await;
+                assert_eq!(
+                    (status, body.contains(LOCAL_ONLY)),
+                    (401, true),
+                    "{peer} {route:?} {body}"
+                );
+            }
+        }
+        for peer in ["127.0.0.1", "::ffff:127.0.0.1", "::1"] {
+            assert_eq!(ask(&app, peer, MODELS, "good").await.0, 200, "{peer}");
+        }
+        publish(&rt, KEYED);
+        assert_eq!(ask(&app, remotes[0], MODELS, "good").await.0, 200);
+        for host in ["''", "0.0.0.0"] {
+            publish(&rt, &format!("server: {{host: {host}}}\n"));
+            assert_eq!(ask(&app, remotes[0], MODELS, "").await.0, 200, "{host}");
+        }
+    }
+
+    /// An ephemeral key made under open access names no client key.
+    #[tokio::test]
+    async fn an_ephemeral_key_of_an_open_server_works_on_this_computer_only() {
+        let app = crate::routes::router(crate::testing::runtime("").await);
+        let (status, issued) = ask(&app, "127.0.0.1", EPHEMERAL, "").await;
+        assert_eq!(status, 200, "{issued}");
+        let issued: serde_json::Value = serde_json::from_str(&issued).unwrap();
+        let key = issued["value"].as_str().unwrap();
+        let (status, body) = ask(&app, "192.0.2.7", ("GET", "/v1/realtime"), key).await;
+        assert_eq!((status, body.contains(LOCAL_ONLY)), (401, true), "{body}");
+        let (status, body) = ask(&app, "127.0.0.1", ("GET", "/v1/realtime"), key).await;
+        assert_ne!(status, 401, "{body}");
     }
 
     #[test]

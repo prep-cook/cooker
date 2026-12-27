@@ -11,7 +11,7 @@ use socket2::{Domain, Socket, Type};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-use super::{resp, tls::Tls};
+use super::{http2, resp, tls::Tls};
 use crate::management::api::Management;
 
 /// The host a start with `config` listens on. The Docker image sets `CK_LISTEN_ALL=1`: in a
@@ -74,14 +74,17 @@ fn only_missing_ipv6_falls_back_to_ipv4() {
 const ALPN: &[u8] = b"\x02h2\x08http/1.1";
 
 /// Go `muxSniffDeadline`: a connection must finish its handshake and send its first
-/// byte within this.
+/// byte, or its HTTP/2 preface, within this.
 const HANDSHAKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long an HTTP/1.1 connection may take to deliver a whole request head. The wait of a
 /// kept-alive connection for its next request counts too, so this is longer than the 90 s
 /// after which common client pools drop an idle connection: a client does not reuse one
-/// just as the server closes it.
+/// just as the server closes it. An HTTP/2 connection may have no stream for as long.
 const HEAD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The length of the client's HTTP/2 connection preface.
+const H2_PREFACE: usize = 24;
 
 /// The configured TLS settings (`server.tls`).
 fn tls_settings(cfg: &Config) -> (bool, String, String) {
@@ -216,34 +219,33 @@ async fn route(
     else {
         return;
     };
-    match tls.ssl().selected_alpn_protocol() {
-        Some(b"h2") => return serve_connection(tls, peer, app, true, true, stop).await,
+    let h2 = match tls.ssl().selected_alpn_protocol() {
+        Some(b"h2") => true,
         Some(b"http/1.1") => return serve_connection(tls, peer, app, false, true, stop).await,
-        _ => {}
-    }
-    let Some(Ok(Ok(first))) = stop
-        .run_until_cancelled(tokio::time::timeout_at(
-            deadline,
-            tokio::io::AsyncReadExt::read_u8(&mut tls),
-        ))
-        .await
-    else {
-        return;
+        _ => false,
     };
+    // Hyper waits for the rest of a preface without a limit, so all of it is read here.
+    let mut first = vec![0_u8; if h2 { H2_PREFACE } else { 1 }];
+    let read = tokio::io::AsyncReadExt::read_exact(&mut tls, &mut first);
+    let read = stop.run_until_cancelled(tokio::time::timeout_at(deadline, read)).await;
+    if !matches!(read, Some(Ok(Ok(_)))) {
+        return;
+    }
+    let is_resp = !h2 && resp::is_resp_prefix(first[0]);
     let io = Prefixed {
-        first: Some(first),
+        first: first.into(),
         inner: tls,
     };
-    if resp::is_resp_prefix(first) {
+    if is_resp {
         stop.run_until_cancelled(resp::serve(io, peer, management)).await;
     } else {
-        serve_connection(io, peer, app, false, true, stop).await;
+        serve_connection(io, peer, app, h2, true, stop).await;
     }
 }
 
-/// A stream whose first byte was already read for sniffing (Go `bufferedConn`).
+/// A stream whose first bytes were already read (Go `bufferedConn`).
 struct Prefixed<I> {
-    first: Option<u8>,
+    first: bytes::Bytes,
     inner: I,
 }
 
@@ -254,10 +256,9 @@ impl<I: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Prefixed<I> {
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
         let this = self.get_mut();
-        if buf.remaining() > 0
-            && let Some(byte) = this.first.take()
-        {
-            buf.put_slice(&[byte]);
+        let ready = this.first.len().min(buf.remaining());
+        if ready > 0 {
+            buf.put_slice(&this.first.split_to(ready));
             return std::task::Poll::Ready(Ok(()));
         }
         std::pin::Pin::new(&mut this.inner).poll_read(cx, buf)
@@ -326,12 +327,7 @@ async fn handshake(
     }
 }
 
-/// Serves one connection as HTTP/2 or HTTP/1.1 (with upgrades, for WebSockets). The
-/// HTTP/2 server keeps Go's defaults where they are visible to clients: 250 concurrent
-/// streams and no extended CONNECT (x/net http2 `defaultMaxStreams`,
-/// `disableExtendedConnectProtocol`).
-// ponytail: other HTTP/2 settings (window sizes, frame and header-list limits) are
-// hyper's defaults, not Go's.
+/// Serves one connection as HTTP/2 or HTTP/1.1 (with upgrades, for WebSockets).
 async fn serve_connection<I>(io: I, peer: SocketAddr, app: Router, h2: bool, tls: bool, stop: CancellationToken)
 where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -347,33 +343,22 @@ where
     let io = hyper_util::rt::TokioIo::new(io);
     // Finish already accepted HTTP exchanges, but stop idle/keep-alive HTTP traffic.
     // Hyper owns the framing and HTTP/2 GOAWAY; do not abort an active body here.
-    macro_rules! drain {
-        ($connection:expr) => {{
-            let connection = $connection;
-            tokio::pin!(connection);
-            tokio::select! {
-                result = &mut connection => result,
-                () = stop.cancelled() => {
-                    connection.as_mut().graceful_shutdown();
-                    connection.await
-                }
-            }
-        }};
-    }
     let result = if h2 {
-        drain!(
-            hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
-                .max_concurrent_streams(250)
-                .serve_connection(io, service)
-        )
+        http2::serve(io, service, HEAD_DEADLINE, stop).await
     } else {
-        drain!(
-            hyper::server::conn::http1::Builder::new()
-                .timer(hyper_util::rt::TokioTimer::new())
-                .header_read_timeout(HEAD_DEADLINE)
-                .serve_connection(io, service)
-                .with_upgrades()
-        )
+        let connection = hyper::server::conn::http1::Builder::new()
+            .timer(hyper_util::rt::TokioTimer::new())
+            .header_read_timeout(HEAD_DEADLINE)
+            .serve_connection(io, service)
+            .with_upgrades();
+        tokio::pin!(connection);
+        tokio::select! {
+            result = &mut connection => result,
+            () = stop.cancelled() => {
+                connection.as_mut().graceful_shutdown();
+                connection.await
+            }
+        }
     };
     if let Err(e) = result {
         tracing::trace!(%peer, "connection error: {e}");
