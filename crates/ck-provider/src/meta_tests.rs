@@ -303,9 +303,15 @@ fn retry_hint_follows_resets_at() {
     assert_eq!(upstream_error(400, body.as_bytes()).retry_after, None);
 }
 
+fn device_answer(expires_in: u32) -> Value {
+    let body = json!({"device_code":"d","user_code":"u","verification_uri":"https://a.example.invalid",
+        "interval":1,"expires_in":expires_in});
+    json!({"status":200,"body":body.to_string()})
+}
+
 #[tokio::test]
 async fn device_flow_errors_and_slow_down_follow_go() {
-    let device = json!({"status":200,"body":r#"{"device_code":"d","user_code":"u","interval":1,"expires_in":600}"#});
+    let device = device_answer(600);
     let poll = |status: u16, body: &str| json!({"status":status,"body":body});
     let cases = [
         (
@@ -335,7 +341,7 @@ async fn device_flow_errors_and_slow_down_follow_go() {
 
 #[tokio::test]
 async fn device_flow_polling_and_deadline_follow_go() {
-    let device = json!({"status":200,"body":r#"{"device_code":"d","user_code":"u","interval":1,"expires_in":600}"#});
+    let device = device_answer(600);
     let poll = |status: u16, body: &str| json!({"status":status,"body":body});
     // slow_down adds five server seconds; unknown non-JSON answers keep polling.
     let mock = Mock::start(&json!([
@@ -358,7 +364,7 @@ async fn device_flow_polling_and_deadline_follow_go() {
     assert_eq!(bundle.minted, None, "a failed mint keeps the DCA-only bundle");
     // The deadline is the device code's expires_in.
     let mock = Mock::start(&json!([
-        {"status":200,"body":r#"{"device_code":"d","user_code":"u","interval":1,"expires_in":3}"#},
+        device_answer(3),
         poll(400, r#"{"error":"authorization_pending"}"#),
         poll(400, r#"{"error":"authorization_pending"}"#),
         poll(400, r#"{"error":"authorization_pending"}"#),

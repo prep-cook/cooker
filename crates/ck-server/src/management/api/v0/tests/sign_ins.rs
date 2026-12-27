@@ -103,7 +103,7 @@ impl Provider {
         };
         let device = || async {
             axum::Json(json!({"device_code": "fake-device-code", "user_code": "FAKE-CODE",
-                "verification_uri": "http://127.0.0.1:1/device", "expires_in": 600, "interval": 5}))
+                "verification_uri": "https://127.0.0.1:1/device", "expires_in": 600, "interval": 5}))
         };
         let app = Router::new()
             .route("/oauth/token", axum::routing::post(token.clone()))
@@ -458,7 +458,7 @@ async fn a_device_sign_in_answers_its_code_and_keeps_its_state() {
     assert_eq!(
         started,
         json!({"id": id, "provider": "kimi-ai", "flow": "device", "status": "pending",
-            "url": "http://127.0.0.1:1/device", "user_code": "FAKE-CODE", "expires_in": 600})
+            "url": "https://127.0.0.1:1/device", "user_code": "FAKE-CODE", "expires_in": 600})
     );
     let (_, now) = server.keyed(Method::GET, &format!("{START}/{id}"), "").await;
     assert_eq!(now, json!({"id": id, "provider": "kimi-ai", "status": "pending"}));

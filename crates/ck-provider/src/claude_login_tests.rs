@@ -14,7 +14,7 @@ async fn callback_server_answers_like_go() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, mut rx) = mpsc::channel(1);
-    let server = tokio::spawn(serve(listener, tx));
+    let server = tokio::spawn(serve(listener, "xyz".into(), tx));
     let client = wreq::Client::builder()
         .redirect(wreq::redirect::Policy::none())
         .no_proxy()
@@ -56,7 +56,13 @@ async fn callback_server_answers_like_go() {
             "{target}"
         );
         let body = response.text().await.unwrap();
-        assert_eq!(body, case["body"].as_str().unwrap(), "{target}");
+        // The recorded success page is built from the query; this one is fixed.
+        let want = if case["status"] == 200 {
+            SUCCESS_HTML
+        } else {
+            case["body"].as_str().unwrap()
+        };
+        assert_eq!(body, want, "{target}");
     }
     // Go keeps only the first result (a buffered channel of one).
     assert_eq!(
@@ -71,11 +77,24 @@ async fn callback_server_answers_like_go() {
     server.abort();
 }
 
-#[test]
-fn success_page_escapes_the_platform_url() {
-    let page = success_html(true, "https://x.invalid/\"><script>");
-    assert!(page.contains("https://x.invalid/&#34;&gt;&lt;script&gt;"));
-    assert!(!page.contains("<script>\""));
+#[tokio::test]
+async fn success_page_ignores_the_platform_url() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, "xyz".into(), mpsc::channel(1).0));
+    let client = wreq::Client::builder().no_proxy().build().unwrap();
+    let target = "/success?setup_required=true&platform_url=https%3A%2F%2Fx.invalid%2F%22%3E%3Cscript%3E";
+    let page = client
+        .get(format!("http://{addr}{target}"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(page, SUCCESS_HTML);
+    assert!(!page.contains("x.invalid") && !page.contains("setup-notice"));
+    server.abort();
 }
 
 #[test]
@@ -223,13 +242,54 @@ async fn browser_login_merges_the_existing_go_file_and_ignores_other_names() {
 }
 
 #[tokio::test]
-async fn a_wrong_state_fails_the_login_without_writing() {
+async fn callbacks_without_the_state_do_not_end_the_login() {
     let dir = temp_dir();
     let mock = oauth_mock().await;
     let (listener, port) = callback().await;
-    let error = login_with(&dir, listener, mock, browser(port, |_| "forged".into()), None)
-        .await
-        .unwrap_err();
+    let (shown, url) = tokio::sync::oneshot::channel::<String>();
+    let interaction = Interaction {
+        manual_delay: Duration::from_secs(3600),
+        prompt: None,
+        show_url: Box::new(move |url| {
+            let _ = shown.send(url.to_owned());
+        }),
+    };
+    let requests = async move {
+        let state = state_of(&url.await.unwrap());
+        let client = wreq::Client::builder()
+            .redirect(wreq::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .unwrap();
+        let get = |query: &str| {
+            let target = format!("http://127.0.0.1:{port}/callback?{query}");
+            client.get(target).send()
+        };
+        for query in ["error=x", "code=c", "code=c&state=forged", "error=x&state=forged"] {
+            let answer = get(query).await.unwrap();
+            assert_eq!(answer.status().as_u16(), 400, "{query}");
+        }
+        let answer = get(&format!("code=fake-code&state={state}")).await.unwrap();
+        assert_eq!(answer.status().as_u16(), 302);
+    };
+    let (path, ()) = tokio::join!(login_with(&dir, listener, mock, interaction, None), requests);
+    assert!(path.unwrap().exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_pasted_wrong_state_fails_the_login_without_writing() {
+    let dir = temp_dir();
+    let interaction = Interaction {
+        manual_delay: Duration::from_millis(1),
+        prompt: Some(Box::new(|| {
+            Box::pin(async { Ok("localhost:54545/callback?code=fake-code&state=forged\n".to_owned()) })
+        })),
+        show_url: Box::new(|_| {}),
+    };
+    let mock = oauth_mock().await;
+    let (listener, _) = callback().await;
+    let error = login_with(&dir, listener, mock, interaction, None).await.unwrap_err();
     assert_eq!(
         error.body,
         "invalid_state: OAuth state parameter is invalid (caused by: state mismatch)"

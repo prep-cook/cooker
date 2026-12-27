@@ -115,7 +115,8 @@ impl std::fmt::Debug for CallbackResult {
 }
 
 /// `OAuthServer.handleCallback`: the HTTP status, page and result for a callback query.
-pub(crate) fn callback_response(query: &str) -> (u16, String, CallbackResult) {
+/// A query without the login's state gets an error page and no result.
+pub(crate) fn callback_response(query: &str, expected_state: &str) -> (u16, String, Option<CallbackResult>) {
     let get = |name: &str| {
         url::form_urlencoded::parse(query.as_bytes())
             .find(|(k, _)| k == name)
@@ -123,86 +124,77 @@ pub(crate) fn callback_response(query: &str) -> (u16, String, CallbackResult) {
             .unwrap_or_default()
     };
     let (code, state, error, description) = (get("code"), get("state"), get("error"), get("error_description"));
-    if !error.is_empty() || code.is_empty() {
+    let ours = state == expected_state;
+    if !error.is_empty() || code.is_empty() || !ours {
         let mut message = error.clone();
         if !description.is_empty() {
             message = format!("{error}: {description}");
         }
         if message.is_empty() {
-            message = "missing authorization code".into();
+            let missing = if code.is_empty() {
+                "missing authorization code"
+            } else {
+                "state mismatch"
+            };
+            message = missing.into();
         }
         let page = LOGIN_FAILURE_HTML.replacen("%s", &html_escape(&message), 1);
-        return (
-            400,
-            page,
-            CallbackResult {
-                error: message,
-                ..Default::default()
-            },
-        );
+        let result = ours.then(|| CallbackResult {
+            error: message,
+            ..Default::default()
+        });
+        return (400, page, result);
     }
     (
         200,
         LOGIN_SUCCESS_HTML.to_owned(),
-        CallbackResult {
+        Some(CallbackResult {
             code,
             state,
             error: String::new(),
-        },
+        }),
     )
 }
 
 /// Go's `OAuthServer` on `127.0.0.1:<port>`: answers `/callback`, 404 elsewhere, and
-/// sends the first result to `results`.
-async fn serve_callbacks(listener: tokio::net::TcpListener, results: tokio::sync::mpsc::Sender<CallbackResult>) {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    loop {
-        let Ok((socket, _)) = listener.accept().await else {
-            continue;
-        };
-        let results = results.clone();
-        tokio::spawn(async move {
-            let work = async move {
-                let (read, mut write) = socket.into_split();
-                let mut reader = BufReader::new(read);
-                let mut line = String::new();
-                reader.read_line(&mut line).await.ok()?;
-                let target = line.split_whitespace().nth(1)?.to_owned();
-                loop {
-                    let mut header = String::new();
-                    if reader.read_line(&mut header).await.ok()? == 0 || header.trim().is_empty() {
-                        break;
-                    }
-                }
-                let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-                let (status, page) = if path == "/callback" {
-                    let (status, page, result) = callback_response(query);
-                    let _ = results.try_send(result);
-                    (status, page)
-                } else {
-                    (404, "404 page not found\n".to_owned())
-                };
-                let reason = if status == 200 {
-                    "OK"
-                } else if status == 400 {
-                    "Bad Request"
-                } else {
-                    "Not Found"
-                };
-                let content_type = if status == 404 {
-                    "text/plain; charset=utf-8"
-                } else {
-                    "text/html; charset=utf-8"
-                };
-                let response = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
-                    page.len()
-                );
-                write.write_all(response.as_bytes()).await.ok()
-            };
-            let _ = tokio::time::timeout(Duration::from_secs(10), work).await;
-        });
-    }
+/// sends `results` the first answer to a query that carries this login's `state`.
+pub(super) async fn serve_callbacks(
+    listener: tokio::net::TcpListener,
+    state: String,
+    results: tokio::sync::mpsc::Sender<CallbackResult>,
+) {
+    crate::sign_in::serve(listener, move |head| respond(head, &state, &results)).await;
+}
+
+fn respond(head: &[u8], state: &str, results: &tokio::sync::mpsc::Sender<CallbackResult>) -> String {
+    let text = String::from_utf8_lossy(head);
+    let (_, target) = crate::sign_in::request_line(&text);
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let (status, page) = if path == "/callback" {
+        let (status, page, result) = callback_response(query, state);
+        if let Some(result) = result {
+            let _ = results.try_send(result);
+        }
+        (status, page)
+    } else {
+        (404, "404 page not found\n".to_owned())
+    };
+    let reason = if status == 200 {
+        "OK"
+    } else if status == 400 {
+        "Bad Request"
+    } else {
+        "Not Found"
+    };
+    let content_type = if status == 404 {
+        "text/plain; charset=utf-8"
+    } else {
+        "text/html; charset=utf-8"
+    };
+    format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+        page.len()
+    )
 }
 
 /// One prompt read on a detached thread (`misc.AsyncPrompt`).
@@ -263,7 +255,7 @@ async fn browser_callback(auth: &DevinAuth, pkce: &Pkce, state: &str, port: u16)
     })?;
     let actual = listener.local_addr().map(|a| a.port()).unwrap_or(port);
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    let server = tokio::spawn(serve_callbacks(listener, tx));
+    let server = tokio::spawn(serve_callbacks(listener, state.to_owned(), tx));
     let _stop = AbortOnDrop(server);
     let redirect = format!("http://127.0.0.1:{actual}/callback");
     let url = auth.build_authorization_url(&redirect, &pkce.challenge, state);
@@ -283,9 +275,6 @@ async fn browser_callback(auth: &DevinAuth, pkce: &Pkce, state: &str, port: u16)
     let accept = |result: CallbackResult| -> Result<(String, String), String> {
         if !result.error.is_empty() {
             return Err(format!("devin oauth error: {}", result.error));
-        }
-        if !state.is_empty() && result.state != state {
-            return Err("devin oauth state mismatch (possible CSRF)".into());
         }
         Ok((result.code, String::new()))
     };

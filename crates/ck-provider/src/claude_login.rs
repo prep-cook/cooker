@@ -2,10 +2,10 @@
 //! internal/auth/claude/{oauth_server,html_templates,filename}.go).
 //!
 //! The callback server answers like Go's `OAuthServer` (302 to `/success`, Go's error
-//! texts, the success page). The first callback ends the wait, as in Go; a wrong state
-//! fails the login. After 15 seconds the CLI also accepts a pasted callback URL. The
-//! credential is written under Go's file name, merged with an existing file of that
-//! name.
+//! texts, the success page). The first callback with the login's state ends the wait;
+//! others are answered and ignored. After 15 seconds the CLI also accepts a pasted
+//! callback URL, where a wrong state fails the login. The credential is written under
+//! Go's file name, merged with an existing file of that name.
 
 use ck_config::gostr::GoStr;
 use std::collections::BTreeMap;
@@ -19,7 +19,6 @@ use crate::credential::MetadataPatch;
 use crate::exec::{ExecError, FailureScope};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use crate::oauth::{OAuth, authorize_url, pkce, random_hex};
@@ -27,13 +26,10 @@ use crate::tls::Transport;
 
 mod callback;
 use callback::serve;
-#[cfg(test)]
-use callback::success_html;
 
 /// `ClaudeAuthenticator.CallbackPort`.
 pub const DEFAULT_CALLBACK_PORT: u16 = 54545;
 const SUCCESS_HTML: &str = include_str!("claude_login/success.html");
-const SETUP_NOTICE_HTML: &str = include_str!("claude_login/setup_notice.html");
 /// Error type prefix the CLI maps to exit code 13, like Go's `ErrPortInUse`.
 pub const PORT_IN_USE: &str = "port_in_use";
 const MANUAL_PROMPT: &str = "Paste the Claude callback URL (or press Enter to keep waiting): ";
@@ -245,7 +241,7 @@ pub async fn login_with(
     let (verifier, challenge) = pkce()?;
     let state = random_hex(16)?;
     let (results, mut callbacks) = mpsc::channel(1);
-    let server = tokio::spawn(serve(listener, results));
+    let server = tokio::spawn(serve(listener, state.clone(), results));
     (interaction.show_url)(&authorize_url(&state, &challenge));
     let outcome = wait(&mut callbacks, interaction.manual_delay, interaction.prompt).await;
     let result = async {
@@ -336,7 +332,7 @@ impl std::fmt::Debug for Callback {
     }
 }
 
-/// The login loop: the first callback, a pasted URL after `delay`, or the 5-minute
+/// The login loop: the listener's callback, a pasted URL after `delay`, or the 5-minute
 /// timeout. An empty paste keeps waiting without asking again.
 async fn wait(
     callbacks: &mut mpsc::Receiver<Callback>,

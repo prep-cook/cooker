@@ -162,7 +162,7 @@ fn siwc_bind_matches_go() {
 /// The whole command against a loopback token endpoint: the stored device ID reaches
 /// the authorization URL, the callback's issued client ID the exchange, and the file
 /// keeps its outer tokens beside the new `siwc` partition. A callback with another
-/// state saves nothing.
+/// state is refused and the command keeps waiting.
 #[tokio::test]
 async fn bind_saves_the_issued_client_tokens() {
     let mock = Mock::start().await;
@@ -176,58 +176,46 @@ async fn bind_saves_the_issued_client_tokens() {
     let mut cfg = Config::parse("").unwrap();
     cfg.auth_dir = dir.clone();
 
-    let run = |callback: &'static str| {
-        let (cfg, url) = (cfg.clone(), format!("{}{token_path}", mock.url));
-        async move {
-            let port = std::net::TcpListener::bind("127.0.0.1:0")
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port();
-            let (tx, rx) = tokio::sync::oneshot::channel::<String>();
-            let interaction = Interaction {
-                manual_delay: Duration::from_secs(3600),
-                prompt: None,
-                show_url: Box::new(move |url| {
-                    let _ = tx.send(url.to_owned());
-                }),
-            };
-            let oauth = CodexOAuth::new(wreq::Client::new()).with_siwc_token_url(&url);
-            let task = tokio::spawn(async move { bind_with(&cfg, " c.json ", port, oauth, interaction, None).await });
-            let auth_url = url::Url::parse(&rx.await.unwrap()).unwrap();
-            let query = |k: &str| {
-                auth_url
-                    .query_pairs()
-                    .find(|(key, _)| key == k)
-                    .map(|(_, v)| v.into_owned())
-                    .unwrap()
-            };
-            assert_eq!(
-                query("ext_agent_host_id"),
-                "urn:uuid:e61bbe28-07ef-466d-8e5d-a344f94ab305"
-            );
-            assert_eq!(query("redirect_uri"), format!("http://127.0.0.1:{port}/auth/callback"));
-            let callback = callback.replace("{state}", &query("state"));
-            let _ = wreq::Client::new()
-                .get(format!("http://127.0.0.1:{port}/auth/callback?{callback}"))
-                .send()
-                .await
-                .unwrap();
-            (port, task.await.unwrap())
-        }
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    let interaction = Interaction {
+        manual_delay: Duration::from_secs(3600),
+        prompt: None,
+        show_url: Box::new(move |url| {
+            let _ = tx.send(url.to_owned());
+        }),
     };
-
-    let (_, mismatch) = run("code=the-code&state=other&client_id=oaiapp_issued").await;
+    let token_url = format!("{}{token_path}", mock.url);
+    let oauth = CodexOAuth::new(wreq::Client::new()).with_siwc_token_url(&token_url);
+    let task = tokio::spawn(async move { bind_with(&cfg, " c.json ", port, oauth, interaction, None).await });
+    let auth_url = url::Url::parse(&rx.await.unwrap()).unwrap();
+    let query = |k: &str| {
+        auth_url
+            .query_pairs()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.into_owned())
+            .unwrap()
+    };
     assert_eq!(
-        mismatch,
-        Err(BindError::Print(
-            "Sign in with ChatGPT authentication failed: state mismatch".into()
-        ))
+        query("ext_agent_host_id"),
+        "urn:uuid:e61bbe28-07ef-466d-8e5d-a344f94ab305"
     );
+    assert_eq!(query("redirect_uri"), format!("http://127.0.0.1:{port}/auth/callback"));
+    let get = |state: &str| {
+        let target = format!("code=the-code&state={state}&client_id=%20oaiapp_issued%20");
+        wreq::Client::new()
+            .get(format!("http://127.0.0.1:{port}/auth/callback?{target}"))
+            .send()
+    };
+    assert_eq!(get("other").await.unwrap().status().as_u16(), 400);
     assert!(mock.take().is_empty());
     assert_eq!(std::fs::read_to_string(dir.join("c.json")).unwrap(), original);
-
-    let (port, bound) = run("code=the-code&state={state}&client_id=%20oaiapp_issued%20").await;
+    let _ = get(&query("state")).await.unwrap();
+    let bound = task.await.unwrap();
     let real = plain_path(std::fs::canonicalize(dir.join("c.json")).unwrap());
     assert_eq!(bound, Ok(real.clone()));
     let sent = mock.take();

@@ -6,6 +6,10 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "support/sign_in_state.rs"]
+mod sign_in_state;
+use sign_in_state::sign_in_state;
+
 const LIMIT: Duration = Duration::from_secs(60);
 
 /// A loopback port nothing listens on.
@@ -104,6 +108,7 @@ fn claude_login() {
         temp.path(),
         &["--claude-login", "--no-browser", "--oauth-callback-port", &text],
     );
+    let (state, _) = sign_in_state(&mut child);
     let deadline = Instant::now() + LIMIT;
     let mut callback = loop {
         match TcpStream::connect(("127.0.0.1", port)) {
@@ -117,11 +122,8 @@ fn claude_login() {
             }
         }
     };
-    callback
-        .write_all(
-            b"GET /callback?error=access_denied&state=x HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        )
-        .unwrap();
+    let request = format!("GET /callback?error=access_denied&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    callback.write_all(request.as_bytes()).unwrap();
     callback.set_read_timeout(Some(LIMIT)).unwrap();
     let _ = callback.read_to_end(&mut Vec::new());
     assert_failed(&finish(child), "Claude authentication failed");

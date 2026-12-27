@@ -66,7 +66,7 @@ pub(super) fn provider_routes(
             "account":{"uuid":"acct-1","email":"a@example.invalid"}, "organization":{"uuid":"org-1","name":"Org"}})) }))
         .route("/mock/claude/roles", axum::routing::get(|| async { axum::Json(serde_json::json!({})) }))
         .route("/api/oauth/device_authorization", axum::routing::post(|| async { axum::Json(serde_json::json!({
-            "device_code":"loopback", "user_code":"FAKE-KIMI", "verification_uri":"http://127.0.0.1:9/never-opened",
+            "device_code":"loopback", "user_code":"FAKE-KIMI", "verification_uri":"https://127.0.0.1:9/never-opened",
             "expires_in":60, "interval":5})) }))
         .route("/api/oauth/token", axum::routing::post(move || {
             let observed = kimi_observed.clone();

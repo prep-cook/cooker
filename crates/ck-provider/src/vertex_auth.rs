@@ -281,7 +281,7 @@ fn decode_id_token(token: &str) -> Result<(), String> {
 }
 
 /// `sanitizeFilePart`.
-fn file_part(s: &str) -> String {
+pub(crate) fn file_part(s: &str) -> String {
     s.trim().replace(['/', '\\', ':'], "_").replace(' ', "-")
 }
 

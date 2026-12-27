@@ -19,6 +19,8 @@ use crate::types::Body;
 
 /// Largest upstream error body read; the rest is never pulled off the socket.
 pub(crate) const MAX_ERROR_BODY: usize = 64 * 1024;
+/// Largest answer read whole, after decompression; the rest is never pulled off the socket.
+const MAX_ANSWER: usize = 16 << 20;
 
 pub(crate) fn transport_error(e: wreq::Error) -> ExecError {
     // wreq errors may include a URL with credential-bearing query parameters.
@@ -96,7 +98,8 @@ fn content_encoding(headers: &HeaderMap) -> String {
 }
 
 /// Non-2xx responses become [`ExecError`]; event streams are framed; anything else is
-/// buffered. Decompression runs before framing and applies to errors too.
+/// buffered, cut at [`MAX_ANSWER`]. Decompression runs before framing and applies to
+/// errors too.
 pub(crate) async fn into_response(res: wreq::Response) -> Result<ExecResponse, ExecError> {
     let status = res.status().as_u16();
     let mut headers = res.headers().clone();
@@ -126,7 +129,7 @@ pub(crate) async fn into_response(res: wreq::Response) -> Result<ExecResponse, E
     let body = if is_sse {
         ResponseBody::Stream(framed(body))
     } else {
-        let bytes = read_bounded(body, usize::MAX).await?;
+        let bytes = read_bounded(body, MAX_ANSWER).await?;
         ResponseBody::Buffered(bytes)
     };
     Ok(ExecResponse { status, headers, body })

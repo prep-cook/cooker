@@ -492,15 +492,38 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn callback_listener_waits_for_the_logins_state() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/callback", listener.local_addr().unwrap());
+        let (tx, mut results) = tokio::sync::mpsc::channel(1);
+        let server = tokio::spawn(serve_callbacks(listener, "s".into(), tx));
+        let client = wreq::Client::builder().no_proxy().build().unwrap();
+        let get = |query: &str| client.get(format!("{base}?{query}")).send();
+        assert_eq!(get("error=x").await.unwrap().status().as_u16(), 400);
+        assert!(results.try_recv().is_err());
+        assert_eq!(get("code=c&state=s").await.unwrap().status().as_u16(), 200);
+        assert_eq!(results.recv().await.unwrap().code, "c");
+        server.abort();
+    }
+
     #[test]
     fn callback_page_escapes_the_error() {
-        let (status, page, result) = callback_response("error=a%3Cb&error_description=x%26y");
+        let (status, page, result) = callback_response("error=a%3Cb&error_description=x%26y&state=s", "s");
         assert_eq!(status, 400);
-        assert_eq!(result.error, "a<b: x&y");
+        assert_eq!(result.unwrap().error, "a<b: x&y");
         assert!(page.contains("encountered an error: a&lt;b: x&amp;y</p>"));
-        let (status, _, result) = callback_response("state=s");
-        assert_eq!((status, result.error.as_str()), (400, "missing authorization code"));
-        let (status, page, result) = callback_response("code=%20c%20&state=s");
+        let (status, _, result) = callback_response("state=s", "s");
+        assert_eq!(
+            (status, result.unwrap().error.as_str()),
+            (400, "missing authorization code")
+        );
+        for query in ["error=x", "error=x&state=other", "code=c", "code=c&state=other"] {
+            let (status, _, result) = callback_response(query, "s");
+            assert_eq!((status, result), (400, None), "{query}");
+        }
+        let (status, page, result) = callback_response("code=%20c%20&state=s", "s");
+        let result = result.unwrap();
         assert_eq!((status, result.code.as_str(), result.state.as_str()), (200, "c", "s"));
         assert_eq!(page, LOGIN_SUCCESS_HTML);
     }

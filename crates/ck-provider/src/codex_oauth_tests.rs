@@ -371,8 +371,8 @@ fn refresh_due_uses_jwt_exp_before_metadata_and_a_96h_lead() {
 #[test]
 fn callback_routes_match_go_listener() {
     // Go's handler trims the issued SIWC client ID, not the code or state.
-    let (response, result) =
-        route_callback(b"GET /auth/callback?code=c1&state=s1&client_id=%20cid%20 HTTP/1.1\r\n\r\n");
+    let get = |target: &str| route_callback(format!("GET {target} HTTP/1.1\r\n\r\n").as_bytes(), "s1");
+    let (response, result) = get("/auth/callback?code=c1&state=s1&client_id=%20cid%20");
     assert!(response.starts_with("HTTP/1.1 302 Found") && response.contains("Location: /success"));
     assert_eq!(
         result,
@@ -383,32 +383,24 @@ fn callback_routes_match_go_listener() {
             client_id: "cid".into(),
         })
     );
-    let (response, result) = route_callback(b"GET /auth/callback?error=access_denied HTTP/1.1\r\n\r\n");
+    let (response, result) = get("/auth/callback?error=access_denied&state=s1");
     assert!(response.starts_with("HTTP/1.1 400") && response.contains("OAuth error: access_denied"));
     assert_eq!(result.unwrap().error.as_deref(), Some("access_denied"));
-    assert_eq!(
-        route_callback(b"GET /auth/callback?code=c HTTP/1.1\r\n\r\n")
-            .1
-            .unwrap()
-            .error
-            .as_deref(),
-        Some("no_state")
-    );
+    let (_, result) = get("/auth/callback?state=s1");
+    assert_eq!(result.unwrap().error.as_deref(), Some("no_code"));
+    // Without the login's state every answer is an error page and nothing ends.
+    for query in ["error=x", "error=x&state=other", "code=c", "code=c&state=other"] {
+        let (response, result) = get(&format!("/auth/callback?{query}"));
+        assert!(response.starts_with("HTTP/1.1 400"), "{query}");
+        assert_eq!(result, None, "{query}");
+    }
     assert!(
-        route_callback(b"POST /auth/callback?code=c&state=s HTTP/1.1\r\n\r\n")
+        route_callback(b"POST /auth/callback?code=c&state=s1 HTTP/1.1\r\n\r\n", "s1")
             .0
             .starts_with("HTTP/1.1 405")
     );
-    assert!(
-        route_callback(b"GET /success HTTP/1.1\r\n\r\n")
-            .0
-            .contains("Authentication")
-    );
-    assert!(
-        route_callback(b"GET /other HTTP/1.1\r\n\r\n")
-            .0
-            .starts_with("HTTP/1.1 404")
-    );
+    assert!(get("/success").0.contains("Authentication"));
+    assert!(get("/other").0.starts_with("HTTP/1.1 404"));
 }
 
 #[test]

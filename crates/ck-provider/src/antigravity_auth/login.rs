@@ -98,40 +98,19 @@ impl std::fmt::Debug for Callback {
 }
 
 /// `startAntigravityCallbackServer`: `/oauth-callback` (any method) answers with Go's
-/// pages and hands the trimmed parameters to the login; other paths get Go's 404.
-async fn serve_callbacks(listener: tokio::net::TcpListener, results: tokio::sync::mpsc::Sender<Callback>) {
-    loop {
-        let Ok((socket, _)) = listener.accept().await else {
-            continue;
-        };
-        let results = results.clone();
-        tokio::spawn(async move {
-            let _ = tokio::time::timeout(Duration::from_secs(10), respond(socket, results)).await;
-        });
-    }
+/// pages and hands `results` the trimmed parameters of a callback that carries this
+/// login's `state`; other paths get Go's 404.
+pub(super) async fn serve_callbacks(
+    listener: tokio::net::TcpListener,
+    state: String,
+    results: tokio::sync::mpsc::Sender<Callback>,
+) {
+    crate::sign_in::serve(listener, move |head| respond(head, &state, &results)).await;
 }
 
-async fn respond(
-    mut socket: tokio::net::TcpStream,
-    results: tokio::sync::mpsc::Sender<Callback>,
-) -> std::io::Result<()> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut head = Vec::new();
-    let mut byte = [0];
-    while head.len() < 8192 && !head.ends_with(b"\r\n\r\n") {
-        if socket.read(&mut byte).await? == 0 {
-            return Ok(());
-        }
-        head.push(byte[0]);
-    }
-    let text = String::from_utf8_lossy(&head);
-    let target = text
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or_default();
+fn respond(head: &[u8], state: &str, results: &tokio::sync::mpsc::Sender<Callback>) -> String {
+    let text = String::from_utf8_lossy(head);
+    let (_, target) = crate::sign_in::request_line(&text);
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let (content_type, extra, body) = if path == "/oauth-callback" {
         // url.Values.Get: the first value of each parameter.
@@ -146,8 +125,11 @@ async fn respond(
             error: first("error"),
             state: first("state"),
         };
-        let ok = !callback.code.is_empty() && callback.error.is_empty();
-        let _ = results.try_send(callback);
+        let ours = callback.state == state;
+        let ok = ours && !callback.code.is_empty() && callback.error.is_empty();
+        if ours {
+            let _ = results.try_send(callback);
+        }
         let body = if ok {
             "<h1>Login successful</h1><p>You can close this window.</p>"
         } else {
@@ -166,12 +148,10 @@ async fn respond(
     } else {
         "404 Not Found"
     };
-    let response = format!(
+    format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
-    );
-    socket.write_all(response.as_bytes()).await?;
-    socket.shutdown().await
+    )
 }
 
 /// `-antigravity-login`: the browser flow, then `Manager.Login`'s save. Returns the
@@ -195,7 +175,7 @@ pub async fn login(
             .map_err(|e| format!("antigravity: failed to start callback server: listen tcp :{port}: {e}"))?,
     };
     let (tx, mut callbacks) = tokio::sync::mpsc::channel(1);
-    let server = tokio::spawn(serve_callbacks(listener, tx));
+    let server = tokio::spawn(serve_callbacks(listener, state.clone(), tx));
     let redirect = redirect_uri(port);
     let url = auth_url(&state, &redirect);
     let show_manual = || {
