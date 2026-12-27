@@ -34,6 +34,7 @@ use ck_stream::{Terminal, Writer};
 use futures_util::StreamExt;
 use tokio_util::sync::CancellationToken;
 
+use super::session::Meter;
 use crate::Runtime;
 
 /// How long each closing write may take once a session ended; a stalled peer must not hold
@@ -106,8 +107,9 @@ impl End {
     }
 }
 
-/// One parsed snapshot whose usage record did not publish during the buffered drain.
-pub(super) type BufferedUsage = (Option<String>, CanonicalUsage);
+/// One parsed snapshot whose usage record could not be stored. That failure ends the session, so
+/// it leaves at most one.
+pub(super) type UnpublishedUsage = (Option<String>, CanonicalUsage);
 
 /// The transport end and the outcomes of the buffered projection and final counters.
 #[derive(Clone, Debug, PartialEq)]
@@ -116,7 +118,7 @@ pub struct Ended {
     pub end: End,
     /// Does not change the transport's close reason or substitute for the final counters.
     pub(super) buffered_projection_failure: Option<Terminal>,
-    pub(super) buffered_usage: Option<BufferedUsage>,
+    pub(super) unpublished_usage: Option<UnpublishedUsage>,
     /// `Err` names the terminal the session stream took instead of `end.terminal()`, because
     /// the projector's final counters could not be stored.
     pub counters: Result<(), Terminal>,
@@ -166,6 +168,8 @@ pub struct Session<P> {
     projector: P,
     stream: Writer,
     held: Held,
+    meter: Option<Arc<Meter>>,
+    unpublished: Option<UnpublishedUsage>,
 }
 
 impl<P: Projector> Session<P> {
@@ -179,7 +183,16 @@ impl<P: Projector> Session<P> {
             projector,
             stream: session,
             held,
+            meter: None,
+            unpublished: None,
         })
+    }
+
+    /// Admits each response the client asks for, and charges each one that finished, through
+    /// `meter`.
+    pub(super) fn metered(mut self, meter: Arc<Meter>) -> Self {
+        self.meter = Some(meter);
+        self
     }
 
     /// Keeps the session stream readable after the session ends, until the `Held` drops.
@@ -193,7 +206,12 @@ impl<P: Projector> Session<P> {
         let Some((opcode, payload)) = frame.message() else {
             return Err(End::ClientClose(None));
         };
-        if let Err(refusal) = self.projector.admit(&mut self.stream, opcode, payload) {
+        let mut route = MeteredRoute {
+            stream: &mut self.stream,
+            meter: self.meter.as_deref(),
+            unpublished: &mut self.unpublished,
+        };
+        if let Err(refusal) = self.projector.admit(&mut route, opcode, payload) {
             return Ok(Admitted::Refused(refusal));
         }
         self.project(Sender::Client, opcode, payload)?;
@@ -208,21 +226,14 @@ impl<P: Projector> Session<P> {
         }
     }
 
-    fn drain_buffered(&mut self, frame: Frame) -> (Option<Terminal>, Option<BufferedUsage>) {
-        let Some((opcode, payload)) = frame.message() else {
-            return (None, None);
-        };
-        let mut route = BufferedRoute {
-            stream: &mut self.stream,
-            usage: None,
-        };
-        let result = self.projector.project(&mut route, Sender::Upstream, opcode, payload);
-        (result.err().map(lost), route.usage)
-    }
-
     fn project(&mut self, sender: Sender, opcode: Opcode, payload: &[u8]) -> Result<(), End> {
+        let mut route = MeteredRoute {
+            stream: &mut self.stream,
+            meter: self.meter.as_deref(),
+            unpublished: &mut self.unpublished,
+        };
         self.projector
-            .project(&mut self.stream, sender, opcode, payload)
+            .project(&mut route, sender, opcode, payload)
             .map_err(failed)
     }
 
@@ -235,6 +246,8 @@ impl<P: Projector> Session<P> {
             mut projector,
             mut stream,
             held,
+            meter: _,
+            unpublished: _,
         } = self;
         stream.release_final();
         let counters = projector.finish(&mut stream).map_err(lost);
@@ -245,13 +258,15 @@ impl<P: Projector> Session<P> {
     }
 }
 
-/// Like `Writer`'s route, with one slot for usage the last frame could not publish.
-struct BufferedRoute<'a> {
+/// Like `Writer`'s route, with the session's meter and one slot for usage the last message could
+/// not publish, which settlement charges in place of its record.
+struct MeteredRoute<'a> {
     stream: &'a mut Writer,
-    usage: Option<BufferedUsage>,
+    meter: Option<&'a Meter>,
+    unpublished: &'a mut Option<UnpublishedUsage>,
 }
 
-impl Route for BufferedRoute<'_> {
+impl Route for MeteredRoute<'_> {
     fn session(&mut self) -> &mut Writer {
         self.stream
     }
@@ -261,8 +276,16 @@ impl Route for BufferedRoute<'_> {
     fn rejected(&mut self, _: &str) {}
     fn started(&mut self, _: &str, _: Option<&str>) {}
     fn done(&mut self, _: &str) {}
+    fn response(&mut self) -> Result<(), Refusal> {
+        self.meter.map_or(Ok(()), Meter::admit)
+    }
+    fn usage(&mut self, scope: Option<&str>, snapshot: &CanonicalUsage) {
+        if let Some(meter) = self.meter {
+            meter.charge(self.stream.id(), scope, snapshot);
+        }
+    }
     fn unpublished_usage(&mut self, scope: Option<String>, snapshot: CanonicalUsage) {
-        self.usage = Some((scope, snapshot));
+        *self.unpublished = Some((scope, snapshot));
     }
 }
 
@@ -309,11 +332,12 @@ where
     };
     // A read-ahead frame is already received even when an interrupted write
     // makes delivery impossible. Project it without reading or writing again.
-    let (buffered_projection_failure, buffered_usage) = sides
+    let buffered_projection_failure = sides
         .upstream
         .take()
-        .map(|frame| session.drain_buffered(frame))
-        .unwrap_or_default();
+        .and_then(|frame| session.upstream(&frame).err())
+        .map(|failed| failed.terminal());
+    let unpublished_usage = session.unpublished.take();
     let counters = session.finish(end.terminal());
     if let Some(close) = end.upstream_close() {
         let _ = tokio::time::timeout(CLOSE_WITHIN, sink.send(Frame::Close(close))).await;
@@ -324,7 +348,7 @@ where
     Ended {
         end,
         buffered_projection_failure,
-        buffered_usage,
+        unpublished_usage,
         counters,
     }
 }

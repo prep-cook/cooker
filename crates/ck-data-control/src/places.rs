@@ -92,25 +92,41 @@ impl Places {
         if taken.at_once.is_some_and(|most| taken.running >= most) {
             return Err(Full::AtOnce);
         }
-        match taken.per_minute {
-            Some(most) => {
-                while (taken.admitted.front()).is_some_and(|&at| now.saturating_duration_since(at) >= MINUTE) {
-                    taken.admitted.pop_front();
-                }
-                // Past a lowered limit, more than the oldest has to leave first.
-                if let Some(blocking) = (taken.admitted.len() as u64).checked_sub(most) {
-                    let free = taken.admitted[blocking as usize] + MINUTE;
-                    return Err(Full::Minute {
-                        wait: free.saturating_duration_since(now),
-                    });
-                }
-                taken.admitted.push_back(now);
-            }
-            None => taken.admitted.clear(),
-        }
+        taken.count(now)?;
         taken.running += 1;
         drop(taken);
         Ok(Some(Place { key, admitted: now }))
+    }
+
+    /// Counts a request that arrives at `now` within a session, which has the place, towards the
+    /// minute of the key `id`.
+    pub(crate) fn count(&self, id: &str, now: Instant) -> Result<(), Full> {
+        let Some(key) = lock(&self.0).get(id).cloned() else {
+            return Ok(());
+        };
+        lock(&key.0).count(now)
+    }
+}
+
+impl Taken {
+    /// Counts a request admitted at `now` towards the minute, unless that is full.
+    fn count(&mut self, now: Instant) -> Result<(), Full> {
+        let Some(most) = self.per_minute else {
+            self.admitted.clear();
+            return Ok(());
+        };
+        while (self.admitted.front()).is_some_and(|&at| now.saturating_duration_since(at) >= MINUTE) {
+            self.admitted.pop_front();
+        }
+        // Past a lowered limit, more than the oldest has to leave first.
+        if let Some(blocking) = (self.admitted.len() as u64).checked_sub(most) {
+            let free = self.admitted[blocking as usize] + MINUTE;
+            return Err(Full::Minute {
+                wait: free.saturating_duration_since(now),
+            });
+        }
+        self.admitted.push_back(now);
+        Ok(())
     }
 }
 

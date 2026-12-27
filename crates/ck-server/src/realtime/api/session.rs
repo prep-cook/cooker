@@ -15,10 +15,17 @@
 //!   transcription's usage is its own usage record beside the session's. A response
 //!   without `response.done` usage records none. A call's sideband records no usage: the
 //!   call's own data channel session records it.
+//! - The client key ([`Meter`]): each `response.create` is admitted as a new request, each
+//!   finished response is charged when its usage arrives, and the session ends once the key was
+//!   removed, turned off or expired.
 
 mod accounting;
+mod call;
+mod meter;
 
 use accounting::{Counts, settle};
+pub(super) use call::run_call;
+pub(super) use meter::Meter;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -31,19 +38,19 @@ use ck_provider::codec::event::{Direction, Identity, LocalId};
 use ck_provider::codec::live::Refusal;
 use ck_provider::codex_live::LiveSocket;
 use ck_provider::credential::Credential;
-use ck_provider::exec::{Caller, ExecError, FailureScope};
+use ck_provider::exec::Caller;
 use ck_provider::exec_session::{Close, Frame, FrameSink, LiveUpstream};
 use ck_stream::Terminal;
 use ck_translate::realtime::{self, Admission, Events, Start};
+use futures_util::future::BoxFuture;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::lifecycle::{self as sessions, ClientRead, ClientWrite, End, Ended};
 use super::policy;
-use super::relay::{Events as CallEvents, MediaSession, Rtp};
+use super::relay::Rtp;
 use crate::runtime::state::Runtime;
 
 /// Everything a session needs besides its sockets.
@@ -59,6 +66,7 @@ pub(super) struct Opened {
     pub credential: Arc<Credential>,
     pub call_id: Option<String>,
     pub facts: Facts,
+    pub meter: Arc<Meter>,
     /// The call's end (hangup, expiry, replacement); a direct session never sees it.
     pub hangup: CancellationToken,
 }
@@ -80,8 +88,14 @@ pub(super) struct Facts {
 #[derive(Clone, Copy, Debug)]
 enum Stop {
     Hangup,
-    ReadTimeout { idle: Duration },
-    WriteTimeout { blocked: Duration },
+    /// The client key was removed, turned off or expired.
+    KeyEnded,
+    ReadTimeout {
+        idle: Duration,
+    },
+    WriteTimeout {
+        blocked: Duration,
+    },
 }
 
 /// Liveness of the client socket, shared by its two halves and read by the end log.
@@ -134,6 +148,8 @@ struct ClientRx {
     hangup: CancellationToken,
     /// [`Facts::models`].
     models: Option<Vec<String>>,
+    /// [`Meter::key_ended`].
+    key_ended: BoxFuture<'static, ()>,
 }
 
 impl ClientRx {
@@ -149,6 +165,7 @@ impl ClientRead for ClientRx {
             tokio::select! {
                 biased;
                 () = self.hangup.cancelled() => return self.stop(Stop::Hangup),
+                () = &mut self.key_ended => return self.stop(Stop::KeyEnded),
                 () = tokio::time::sleep_until(self.deadline) => {
                     let since = lock(&self.live).last_pong.unwrap_or(self.started);
                     return self.stop(Stop::ReadTimeout { idle: since.elapsed() });
@@ -267,6 +284,7 @@ pub(super) async fn run(opened: Opened, downstream: WebSocket, upstream: LiveSoc
         started,
         hangup: opened.hangup.clone(),
         models: opened.facts.models.clone(),
+        key_ended: opened.meter.key_ended(),
     };
     let write = ClientTx {
         sink: sink.clone(),
@@ -274,87 +292,10 @@ pub(super) async fn run(opened: Opened, downstream: WebSocket, upstream: LiveSoc
         limit: settings.write_timeout,
     };
     let (session_id, ended, held) = drive(&opened, upstream.into_session(), read, write).await;
-    close_client(&sink, &ended.end).await;
     let liveness = *lock(&live);
+    close_client(&sink, &ended.end, liveness.stop).await;
     let transport = Transport::Socket(liveness, settings);
     settle_and_log(opened, started, &session_id, ended, held, liveness.stop, transport).await;
-}
-
-/// Runs a relayed WebRTC call's `oai-events` data channel as a live session, then logs its end
-/// and records its usage. Returns the end's cause, which closes the call and its media.
-pub(super) async fn run_call(opened: Opened, events: CallEvents, media: &dyn MediaSession) -> &'static str {
-    let started = Instant::now();
-    let CallEvents {
-        from_client,
-        to_client,
-        from_upstream,
-        to_upstream,
-    } = events;
-    let stop = Arc::new(Mutex::new(None));
-    let read = CallRx {
-        rx: from_client,
-        hangup: opened.hangup.clone(),
-        stop: stop.clone(),
-    };
-    let frames = futures_util::stream::unfold(from_upstream, |mut rx| async move {
-        rx.recv().await.map(|frame| (frame, rx))
-    });
-    let upstream = LiveUpstream {
-        sink: Channel(to_upstream),
-        frames: frames.boxed(),
-    };
-    let (session_id, ended, held) = drive(&opened, upstream, read, Channel(to_client)).await;
-    let stop = *stop.lock().unwrap_or_else(PoisonError::into_inner);
-    let transport = Transport::Call(media.rtp());
-    settle_and_log(opened, started, &session_id, ended, held, stop, transport).await
-}
-
-/// The client side of a WebRTC call: its data channel's messages until a hangup.
-struct CallRx {
-    rx: mpsc::Receiver<Frame>,
-    hangup: CancellationToken,
-    stop: Arc<Mutex<Option<Stop>>>,
-}
-
-impl ClientRead for CallRx {
-    async fn recv(&mut self) -> Option<Frame> {
-        tokio::select! {
-            biased;
-            () = self.hangup.cancelled() => {
-                self.stop.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(Stop::Hangup);
-                None
-            }
-            frame = self.rx.recv() => frame,
-        }
-    }
-}
-
-/// One peer's data channel queue ([`CallEvents`]).
-struct Channel(mpsc::Sender<Frame>);
-
-impl Channel {
-    async fn put(&self, frame: Frame) -> Result<(), ()> {
-        self.0.send(frame).await.map_err(drop)
-    }
-}
-
-impl ClientWrite for Channel {
-    async fn send(&mut self, frame: Frame) -> Result<(), ()> {
-        self.put(frame).await
-    }
-
-    async fn refuse(&mut self, refusal: Refusal) -> Result<(), ()> {
-        let event = error_event(refusal.code, refusal.message, refusal.param);
-        self.put(Frame::Text(event.into())).await
-    }
-}
-
-impl FrameSink for Channel {
-    async fn send(&mut self, frame: Frame) -> Result<(), ExecError> {
-        self.put(frame)
-            .await
-            .map_err(|()| ExecError::local(502, FailureScope::Transport, "WebRTC data channel closed"))
-    }
 }
 
 /// Runs the session runtime over a fresh session stream until the session ends.
@@ -381,6 +322,7 @@ where
     let (ended, held) = match session {
         Ok(session) => {
             let held = session.hold();
+            let session = session.metered(opened.meter.clone());
             match sessions::spawn(&opened.rt, session, upstream, read, write).await {
                 Ok(ended) => (ended, Some(held)),
                 Err(_) => (failed(Terminal::ProducerLost), Some(held)),
@@ -417,12 +359,13 @@ async fn settle_and_log(
         credential,
         call_id,
         facts,
+        meter,
         ..
     } = opened;
     let (cause, initiator) = cause(&ended.end, stop);
     let record = (events != Events::Sideband).then_some((&facts, &*credential, upstream_model.as_str(), started));
     let counts = match held {
-        Some(held) => settle(&rt, record, held, ended.buffered_usage).await,
+        Some(held) => settle(&rt, record, &meter, held, ended.unpublished_usage).await,
         None => Counts::default(),
     };
     let close = match &ended.end {
@@ -484,7 +427,7 @@ fn failed(terminal: Terminal) -> Ended {
     Ended {
         end: End::Failed(terminal),
         buffered_projection_failure: None,
-        buffered_usage: None,
+        unpublished_usage: None,
         counters: Ok(()),
     }
 }
@@ -528,7 +471,7 @@ fn open(
 
 /// Closes the client socket once the session ended: a close the peer did not already
 /// exchange (Go `websocketCloseDetails`), then the closing flush.
-async fn close_client(sink: &Sink, end: &End) {
+async fn close_client(sink: &Sink, end: &End, stop: Option<Stop>) {
     let close = |code, reason: &'static str| {
         Some(ws::Message::Close(Some(ws::CloseFrame {
             code,
@@ -538,6 +481,8 @@ async fn close_client(sink: &Sink, end: &End) {
     let message = match end {
         // The transport answers a client close; the runtime forwarded the upstream's.
         End::ClientClose(_) | End::UpstreamClose(_) => None,
+        // 1008 policy violation (RFC 6455 §7.4.1).
+        End::ClientGone if matches!(stop, Some(Stop::KeyEnded)) => close(1008, "API key is no longer valid"),
         End::ClientGone | End::UpstreamGone => close(1000, ""),
         // 1001 going away (RFC 6455 §7.4.1).
         End::Shutdown => close(1001, ""),
@@ -558,6 +503,7 @@ fn cause(end: &End, stop: Option<Stop>) -> (&'static str, &'static str) {
     match (end, stop) {
         (End::ClientClose(_), _) => ("client_close", "client"),
         (End::ClientGone, Some(Stop::Hangup)) => ("hangup", "client"),
+        (End::ClientGone, Some(Stop::KeyEnded)) => ("key_ended", "gateway"),
         (End::ClientGone, Some(Stop::ReadTimeout { .. })) => ("client_read_timeout", "gateway"),
         (End::ClientGone, Some(Stop::WriteTimeout { .. })) => ("client_write_timeout", "gateway"),
         (End::ClientGone, None) => ("client_gone", "client"),
@@ -570,7 +516,7 @@ fn cause(end: &End, stop: Option<Stop>) -> (&'static str, &'static str) {
 
 fn level(cause: &str) -> tracing::Level {
     match cause {
-        "client_close" | "upstream_close" | "hangup" | "shutdown" => tracing::Level::INFO,
+        "client_close" | "upstream_close" | "hangup" | "key_ended" | "shutdown" => tracing::Level::INFO,
         "relay_error" => tracing::Level::ERROR,
         _ => tracing::Level::WARN,
     }

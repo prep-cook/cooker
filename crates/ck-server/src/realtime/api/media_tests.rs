@@ -29,6 +29,7 @@ fn pump(session: &dyn MediaSession) -> [tokio::task::JoinHandle<Option<Frame>>; 
         to_client,
         from_upstream,
         to_upstream,
+        ..
     } = session.events().expect("the data channel ends");
     let forward = |mut from: mpsc::Receiver<Frame>, to: mpsc::Sender<Frame>| {
         tokio::spawn(async move {
@@ -44,6 +45,16 @@ fn pump(session: &dyn MediaSession) -> [tokio::task::JoinHandle<Option<Frame>>; 
         })
     };
     [forward(from_client, to_upstream), forward(from_upstream, to_client)]
+}
+
+/// A direct route of a call under open access.
+fn route() -> Route {
+    Route {
+        proxy_url: String::new(),
+        credential: "c".into(),
+        auth_index: "i".into(),
+        client_key: String::new(),
+    }
 }
 
 /// RTP counted per sender: at least one packet, and only whole payloads of `len` bytes.
@@ -70,7 +81,7 @@ fn public_remote_ips_match_go() {
     ] {
         assert_eq!(is_public_remote_ip(ip.parse().unwrap()), want, "{ip}");
     }
-    let offer = "v=0\r\na=candidate:1 1 udp 1 8.8.8.8 5000 typ host\r\na=candidate:2 1 udp 1 192.168.1.2 5000 typ host\r\na=candidate:3 1 udp 1 abc.local 5000 typ host\r\na=end\r\n";
+    let offer = "v=0\r\na=candidate:1 1 udp 1 8.8.8.8 5000 typ host\r\na=candidate:2 1 udp 1 192.168.1.2 5000 typ host\r\na=candidate:3 1 udp 1 abc.local 5000 typ host\r\n\ra=candidate:4 1 udp 1 10.0.0.1 5000 typ host\r\na=end\r\n";
     assert_eq!(
         public_candidates_only(offer),
         "v=0\r\na=candidate:1 1 udp 1 8.8.8.8 5000 typ host\r\na=end\r\n"
@@ -244,9 +255,9 @@ async fn relays_audio_and_data_channel_between_peers() {
         bind_ip: Some("127.0.0.1".parse().unwrap()),
     };
     let route = || Route {
-        proxy_url: String::new(),
         credential: "Voice credential".into(),
         auth_index: "auth-index".into(),
+        ..route()
     };
 
     // Client: an audio track and the oai-events channel, like the Codex desktop app.
@@ -373,6 +384,31 @@ async fn relays_audio_and_data_channel_between_peers() {
 }
 
 /// Go's ICE URL parsing supplies default ports; webrtc-rs needs them explicit.
+#[tokio::test]
+async fn an_offer_lists_at_most_32_candidates_and_a_key_holds_its_share() {
+    let limiter = Arc::new(Limiter::default());
+    limiter.set_limit(4);
+    let relay = Relay {
+        config: RelayConfig::default(),
+        limiter: limiter.clone(),
+        bind_ip: Some("127.0.0.1".parse().unwrap()),
+    };
+    let mut route = route();
+    route.client_key = "key-1".into();
+    let _held = limiter.acquire("key-1").unwrap();
+    // The parser skips the stray line break, so each such line is a candidate to it.
+    let candidate = "\ra=candidate:1 1 udp 1 192.0.2.1 5000 typ host\r\n";
+    for (line, lines, status) in [
+        (candidate, MAX_OFFER_CANDIDATES, 429),
+        (candidate, MAX_OFFER_CANDIDATES + 1, 400),
+        ("a=note:candidate:1\r\n", MAX_OFFER_CANDIDATES + 1, 429),
+    ] {
+        let offer = format!("v=0\r\n{}", line.repeat(lines));
+        let refused = relay.new_session(offer, route.clone(), Box::new(())).await;
+        assert_eq!(refused.err().map(|e| e.status), Some(status), "{lines} of {line:?}");
+    }
+}
+
 #[test]
 fn ice_urls_get_go_default_ports() {
     assert_eq!(ice_url("stun:stun.example.org"), "stun:stun.example.org:3478");
@@ -448,11 +484,6 @@ async fn cancelled_setup_frees_ports_and_slot() {
     let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let limiter = Arc::new(Limiter::default());
     limiter.set_limit(1);
-    let route = || Route {
-        proxy_url: String::new(),
-        credential: "c".into(),
-        auth_index: "i".into(),
-    };
     let mut client = loopback_peer().await;
     let _ = client.pc.create_data_channel(LABEL, None).await.unwrap();
     let offer = client.pc.create_offer(None).await.unwrap();
@@ -541,7 +572,7 @@ impl Probe {
 
 impl Drop for Probe {
     fn drop(&mut self) {
-        let free = self.limiter.acquire().is_some();
+        let free = self.limiter.acquire("").is_ok();
         *self.slot_free.lock().unwrap() = Some(free);
     }
 }
@@ -575,13 +606,8 @@ async fn failed_setup_releases_its_hold_after_the_close() {
         limiter: limiter.clone(),
         bind_ip: Some("127.0.0.1".parse().unwrap()),
     };
-    let route = Route {
-        proxy_url: String::new(),
-        credential: "c".into(),
-        auth_index: "i".into(),
-    };
     let (probe, slot_free) = Probe::new(&limiter);
-    let result = relay.new_session("not an offer".into(), route, Box::new(probe)).await;
+    let result = relay.new_session("not an offer".into(), route(), Box::new(probe)).await;
     assert!(result.is_err());
     assert_eq!(
         *slot_free.lock().unwrap(),
@@ -650,8 +676,7 @@ async fn proxied_credentials_relay_media_through_the_proxy() {
     let (proxy_port, proxy_log) = socks_proxy(upstream_addr.clone()).await;
     let route = Route {
         proxy_url: format!("socks5://127.0.0.1:{proxy_port}"),
-        credential: "Voice credential".into(),
-        auth_index: "auth-index".into(),
+        ..route()
     };
 
     let mut client = loopback_peer().await;
@@ -794,12 +819,7 @@ async fn session_close_closes_unclaimed_tunnels() {
     };
     let limiter = Arc::new(Limiter::default());
     limiter.set_limit(1);
-    let route = Route {
-        proxy_url: String::new(),
-        credential: "c".into(),
-        auth_index: "i".into(),
-    };
-    let shared = Shared::new(limiter.acquire().unwrap(), route, None, String::new());
+    let shared = Shared::new(limiter.acquire("").unwrap(), route(), None, String::new());
     let installed = prepare();
     let listener = installed.tunnels[0].listener;
     assert!(shared.install_tunnels(installed.tunnels));
@@ -843,17 +863,12 @@ async fn relays_over_ipv6() {
         limiter,
         bind_ip: Some("::1".parse().unwrap()),
     };
-    let route = Route {
-        proxy_url: String::new(),
-        credential: "c".into(),
-        auth_index: "i".into(),
-    };
     let mut client = peer_on(false, "::1").await;
     let client_audio = audio(&client.pc).await;
     let client_channel = client.pc.create_data_channel(LABEL, None).await.unwrap();
     let offer = client.pc.create_offer(None).await.unwrap();
     let client_offer = complete(&mut client, offer).await;
-    let (session, relay_offer) = relay.new_session(client_offer, route, Box::new(())).await.unwrap();
+    let (session, relay_offer) = relay.new_session(client_offer, route(), Box::new(())).await.unwrap();
     let addresses: Vec<&str> = relay_offer
         .lines()
         .filter_map(|l| l.strip_prefix("a=candidate:"))
@@ -950,11 +965,6 @@ async fn a_silent_stun_server_does_not_fail_the_call() {
         limiter,
         bind_ip: Some("127.0.0.1".parse().unwrap()),
     };
-    let route = Route {
-        proxy_url: String::new(),
-        credential: "c".into(),
-        auth_index: "i".into(),
-    };
     let mut client = loopback_peer().await;
     let _channel = client.pc.create_data_channel(LABEL, None).await.unwrap();
     let offer = client.pc.create_offer(None).await.unwrap();
@@ -962,7 +972,7 @@ async fn a_silent_stun_server_does_not_fail_the_call() {
     let started = tokio::time::Instant::now();
     let (session, relay_offer) = tokio::time::timeout(
         Duration::from_secs(15),
-        relay.new_session(client_offer, route, Box::new(())),
+        relay.new_session(client_offer, route(), Box::new(())),
     )
     .await
     .expect("setup finished")
@@ -988,12 +998,7 @@ async fn a_silent_stun_server_does_not_fail_the_call() {
 async fn close_ends_a_pending_gathering_wait() {
     let limiter = Arc::new(Limiter::default());
     limiter.set_limit(1);
-    let route = Route {
-        proxy_url: String::new(),
-        credential: "c".into(),
-        auth_index: "i".into(),
-    };
-    let shared = Shared::new(limiter.acquire().unwrap(), route, None, String::new());
+    let shared = Shared::new(limiter.acquire("").unwrap(), route(), None, String::new());
     let waiting = tokio::spawn({
         let shared = shared.clone();
         async move { shared.gathered(Side::Up).await }
@@ -1021,12 +1026,7 @@ async fn a_failure_ends_only_its_sides_messages() {
     for failed in [Side::Down, Side::Up] {
         let limiter = Arc::new(Limiter::default());
         limiter.set_limit(1);
-        let route = Route {
-            proxy_url: String::new(),
-            credential: "c".into(),
-            auth_index: "a".into(),
-        };
-        let shared = Shared::new(limiter.acquire().unwrap(), route, None, String::new());
+        let shared = Shared::new(limiter.acquire("").unwrap(), route(), None, String::new());
         let Events {
             from_client,
             from_upstream,

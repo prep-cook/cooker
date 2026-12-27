@@ -6,6 +6,8 @@
 //! The relay itself (`media`, feature `media-relay`) is behind this interface so the call
 //! handler and the call store do not depend on a WebRTC stack; default builds have none.
 
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ck_config::Config;
@@ -41,6 +43,9 @@ pub(crate) struct Route {
     /// For logs only: label, file name or auth index (`mediaCredentialName`).
     pub credential: String,
     pub auth_index: String,
+    /// The id of the client key whose share of the sessions this one takes; empty under open
+    /// access, which has no share.
+    pub client_key: String,
 }
 
 impl std::fmt::Debug for Route {
@@ -83,6 +88,8 @@ pub(crate) type CurrentRelay = Option<Arc<dyn MediaRelay>>;
 pub(crate) struct Events {
     pub from_client: mpsc::Receiver<Frame>,
     pub to_client: mpsc::Sender<Frame>,
+    /// Whether the client's channel opened, from when on `to_client` is emptied.
+    pub client_open: Arc<AtomicBool>,
     pub from_upstream: mpsc::Receiver<Frame>,
     pub to_upstream: mpsc::Sender<Frame>,
 }
@@ -203,33 +210,63 @@ impl RelayConfig {
 /// Media sessions in flight, shared by every relay built over the process lifetime so a
 /// reload cannot exceed the limit (`mediaSessionLimiter`).
 #[cfg_attr(not(feature = "media-relay"), allow(dead_code))]
-#[derive(Default)]
-pub(crate) struct Limiter(Mutex<(usize, usize)>);
+#[derive(Debug, Default)]
+pub(crate) struct Limiter(Mutex<Sessions>);
+
+#[derive(Debug, Default)]
+struct Sessions {
+    limit: usize,
+    used: usize,
+    by_key: HashMap<String, usize>,
+}
+
+/// One client key may hold a quarter of the sessions, and always one: a session lasts up to an
+/// hour, so a key without a share could keep every other key from calling.
+const KEY_SHARE: usize = 4;
 
 #[cfg_attr(not(feature = "media-relay"), allow(dead_code))]
 impl Limiter {
     pub fn set_limit(&self, limit: usize) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).0 = limit;
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).limit = limit;
     }
 
-    /// Takes a slot; the returned guard gives it back.
-    pub fn acquire(self: &Arc<Self>) -> Option<Slot> {
+    /// Takes a slot for `key`, empty for a caller without a client key; the returned guard
+    /// gives it back.
+    pub fn acquire(self: &Arc<Self>, key: &str) -> Result<Slot, RelayError> {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.0 == 0 || state.1 >= state.0 {
-            return None;
+        if state.used >= state.limit {
+            return Err(RelayError::new("Codex live media relay capacity exhausted"));
         }
-        state.1 += 1;
-        Some(Slot(self.clone()))
+        if !key.is_empty() {
+            let share = (state.limit / KEY_SHARE).max(1);
+            let held = state.by_key.entry(key.to_owned()).or_default();
+            if *held >= share {
+                return Err(RelayError {
+                    status: 429,
+                    message: "This API key has reached its share of the Codex live media relay sessions".into(),
+                });
+            }
+            *held += 1;
+        }
+        state.used += 1;
+        Ok(Slot(self.clone(), key.to_owned()))
     }
 }
 
 #[cfg_attr(not(feature = "media-relay"), allow(dead_code))]
-pub(crate) struct Slot(Arc<Limiter>);
+#[derive(Debug)]
+pub(crate) struct Slot(Arc<Limiter>, String);
 
 impl Drop for Slot {
     fn drop(&mut self) {
         let mut state = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
-        state.1 = state.1.saturating_sub(1);
+        state.used = state.used.saturating_sub(1);
+        if let Some(held) = state.by_key.get_mut(&self.1) {
+            *held -= 1;
+            if *held == 0 {
+                state.by_key.remove(&self.1);
+            }
+        }
     }
 }
 
@@ -253,7 +290,7 @@ struct Current {
 impl Relays {
     #[cfg(all(test, feature = "media-relay"))]
     pub(super) fn take_test_slot(&self) -> Option<Slot> {
-        self.limiter.acquire()
+        self.limiter.acquire("").ok()
     }
 
     /// The relay to use for a new call.
@@ -393,15 +430,38 @@ mod tests {
     #[test]
     fn limiter_counts_slots_across_rebuilds() {
         let limiter = Arc::new(Limiter::default());
-        assert!(limiter.acquire().is_none(), "no limit set yet");
+        assert!(limiter.acquire("").is_err(), "no limit set yet");
         limiter.set_limit(1);
-        let slot = limiter.acquire().unwrap();
-        assert!(limiter.acquire().is_none());
+        let slot = limiter.acquire("").unwrap();
+        assert!(limiter.acquire("").is_err());
         limiter.set_limit(2);
-        let second = limiter.acquire().unwrap();
+        let second = limiter.acquire("").unwrap();
         drop(slot);
         drop(second);
-        assert!(limiter.acquire().is_some());
+        assert!(limiter.acquire("").is_ok());
+    }
+
+    #[test]
+    fn one_client_key_holds_at_most_a_quarter_of_the_slots() {
+        let status = |refused: Result<Slot, RelayError>| refused.unwrap_err().status;
+        let limiter = Arc::new(Limiter::default());
+        limiter.set_limit(8);
+        let first = limiter.acquire("key-1").unwrap();
+        let _second = limiter.acquire("key-1").unwrap();
+        assert_eq!(status(limiter.acquire("key-1")), 429);
+        let _other = limiter.acquire("key-2").unwrap();
+        drop(first);
+        let _again = limiter.acquire("key-1").unwrap();
+        // Open access has no key to share by.
+        let open: Vec<_> = (0..5).map(|_| limiter.acquire("").unwrap()).collect();
+        assert_eq!(status(limiter.acquire("key-3")), 502, "every slot is taken");
+        drop(open);
+        // A relay of fewer than four sessions still serves every key.
+        limiter.set_limit(4);
+        let _one = limiter.acquire("key-3").unwrap();
+        assert_eq!(status(limiter.acquire("key-3")), 502);
+        limiter.set_limit(5);
+        assert_eq!(status(limiter.acquire("key-3")), 429);
     }
 }
 
@@ -417,6 +477,7 @@ mod debug_tests {
                 proxy_url: "socks5://user:SEKRET@host:1".into(),
                 credential: "name".into(),
                 auth_index: "0".into(),
+                client_key: String::new(),
             },
             IceServer {
                 urls: Vec::new(),

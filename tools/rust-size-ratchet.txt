@@ -218,7 +218,7 @@ fn crates/cooker/src/tui/keys.rs::KeysTab::key 116
 file crates/ck-server/src/realtime/api/dialer.rs 825
 file crates/ck-server/src/realtime/api/media_tests.rs 1048
 file crates/ck-server/src/realtime/api/tunnel_tests.rs 687
-fn crates/ck-server/src/realtime/api/media_tests.rs::proxied_credentials_relay_media_through_the_proxy 121
+fn crates/ck-server/src/realtime/api/media_tests.rs::proxied_credentials_relay_media_through_the_proxy 120
 fn crates/ck-server/src/realtime/api/media_tests.rs::relays_audio_and_data_channel_between_peers 141
 fn crates/ck-server/src/realtime/api/tunnel.rs::parse_candidate 88
 fn crates/ck-server/src/realtime/api/tunnel.rs::parse_ipv6 99

@@ -102,11 +102,6 @@ async fn realtime_control_grant_rotation_and_in_flight_usage() {
     assert!(!response.headers().contains_key("x-ck-stream-id"));
     let mut established = response.into_websocket().await.unwrap();
 
-    let mut rotated = config(Some("rotated-key"));
-    rotated.auth_dir = rt.config().auth_dir.clone();
-    assert!(rt.publish_config(rotated));
-    assert_eq!(socket(&proxy, grant).await.status().as_u16(), 401);
-
     tokio::time::timeout(Duration::from_secs(5), async {
         established.send(WireMessage::text(AUDIO)).await.unwrap();
         for event in [REPEATED_USAGE, REPEATED_USAGE, TRANSCRIPTION] {
@@ -114,18 +109,144 @@ async fn realtime_control_grant_rotation_and_in_flight_usage() {
             assert!(matches!(incoming, WireMessage::Text(text) if text.as_str() == event));
         }
         assert!(rt.streams().used_frames() > 0);
-        established.send(WireMessage::Close(None)).await.unwrap();
-        while rt.streams().used_frames() != 0 || rt.control.quota().standing(RECORD).unwrap().used != 21 {
+        assert_eq!(
+            rt.control.quota().standing(RECORD).unwrap().used,
+            21,
+            "charged while open"
+        );
+
+        let mut rotated = config(Some("rotated-key"));
+        rotated.auth_dir = rt.config().auth_dir.clone();
+        assert!(rt.publish_config(rotated));
+        assert_eq!(socket(&proxy, grant).await.status().as_u16(), 401);
+        assert_eq!(close_code(&mut established).await, 1008);
+        while rt.streams().used_frames() != 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .unwrap();
-    assert_eq!(rt.control.quota().revisions().live, 1); // One settlement.
+    // One settlement for the response and one for the transcription; the end charges neither again.
+    assert_eq!(rt.control.quota().standing(RECORD).unwrap().used, 21);
+    assert_eq!(rt.control.quota().revisions().live, 2);
     let mut removed = config(None);
     removed.auth_dir = rt.config().auth_dir.clone();
     assert!(rt.publish_config(removed));
     assert_eq!(socket(&proxy, grant).await.status().as_u16(), 401);
+}
+
+async fn close_code(socket: &mut wreq::ws::WebSocket) -> u16 {
+    let message = tokio::time::timeout(Duration::from_secs(10), next_data(socket))
+        .await
+        .expect("the session ends");
+    match message {
+        WireMessage::Close(Some(close)) => u16::from(close.code),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Answers each `response.create` with a response of 60 tokens, and any other message with
+/// `ANSWER`; counts the first kind.
+fn sixty_tokens_each(asked: Arc<std::sync::atomic::AtomicUsize>) -> axum::Router {
+    axum::Router::new().fallback(get(move |ws: WebSocketUpgrade| async move {
+        ws.on_upgrade(move |mut socket| async move {
+            while let Some(Ok(message)) = socket.recv().await {
+                let Message::Text(text) = message else { continue };
+                let answer = if text.as_str() == CREATE {
+                    let n = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    format!(r#"{{"type":"response.done","response":{{"id":"resp_{n}","status":"completed","usage":{{"total_tokens":60}}}}}}"#)
+                } else {
+                    ANSWER.to_owned()
+                };
+                if socket.send(Message::Text(answer.into())).await.is_err() {
+                    return;
+                }
+            }
+        })
+    }))
+}
+
+const CREATE: &str = r#"{"type":"response.create"}"#;
+const ANSWER: &str = r#"{"type":"input_audio_buffer.cleared"}"#;
+
+async fn answered(socket: &mut wreq::ws::WebSocket, message: &str) -> serde_json::Value {
+    socket.send(WireMessage::text(message)).await.unwrap();
+    match tokio::time::timeout(Duration::from_secs(5), next_data(socket))
+        .await
+        .unwrap()
+    {
+        WireMessage::Text(text) => serde_json::from_str(text.as_str()).unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_open_realtime_session_ends_with_its_client_key() {
+    let soon = (chrono::Utc::now() + chrono::TimeDelta::seconds(5)).to_rfc3339();
+    let expiring = format!("access: {{api-keys: [{{key: original-key, expires-at: '{soon}'}}]}}\n");
+    let keyed = "access: {api-keys: [original-key]}\n";
+    // (the case, the access the session opens under, the change that ends it)
+    let rows = [
+        ("expires by itself", expiring.as_str(), None),
+        ("another key takes the id", keyed, Some("access: {api-keys: [other]}\n")),
+        (
+            "disabled",
+            keyed,
+            Some("access: {api-keys: [{key: original-key, disabled: true}]}\n"),
+        ),
+        ("keys after open access", "", Some(keyed)),
+    ];
+    for (case, access, change) in rows {
+        let (executor, credential) = upstream_fixture(sixty_tokens_each(Arc::default())).await;
+        let rt = realtime_test_runtime(Config::parse(access).unwrap(), vec![credential], executor).await;
+        let proxy = serve(crate::router(rt.clone())).await;
+        let publish = |access: &str| {
+            let mut config = Config::parse(access).unwrap();
+            config.auth_dir = rt.config().auth_dir.clone();
+            assert!(rt.publish_config(config));
+        };
+        let mut client = opened(&proxy).await;
+        publish(&format!("debug: true\n{access}"));
+        assert_eq!(
+            answered(&mut client, AUDIO).await["type"],
+            "input_audio_buffer.cleared",
+            "{case}: a change that keeps the key keeps the session"
+        );
+        if let Some(change) = change {
+            publish(change);
+        }
+        assert_eq!(close_code(&mut client).await, 1008, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn realtime_responses_are_charged_as_they_finish_and_refused_at_the_limit() {
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (rt, proxy) = runtime(sixty_tokens_each(asked.clone())).await;
+    let mut client = opened(&proxy).await;
+    // The second one starts below the limit of 100 and may pass it.
+    for used in [60, 120] {
+        assert_eq!(answered(&mut client, CREATE).await["type"], "response.done");
+        assert_eq!(rt.control.quota().standing(RECORD).unwrap().used, used);
+    }
+    let refused = answered(&mut client, CREATE).await;
+    assert_eq!(refused["type"], "error");
+    assert_eq!(refused["error"]["code"], "insufficient_quota");
+    assert_eq!(
+        asked.load(std::sync::atomic::Ordering::Relaxed),
+        2,
+        "the refused one never went upstream"
+    );
+    assert_eq!(
+        answered(&mut client, AUDIO).await["type"],
+        "input_audio_buffer.cleared",
+        "the session stays open"
+    );
+    assert_eq!(socket(&proxy, KEY).await.status().as_u16(), 429);
+    client.send(WireMessage::Close(None)).await.unwrap();
+    rt.begin_shutdown();
+    rt.tasks.wait().await;
+    assert_eq!(rt.control.quota().standing(RECORD).unwrap().used, 120, "charged once");
 }
 
 /// Issues a grant under `issuing`, then uses it once under each later `access` in turn.
@@ -321,15 +442,19 @@ async fn realtime_last_idless_usage_settles_with_named_scope_once() {
     );
     send_and_end(opened(&proxy).await, EVENTS).await;
     let quota = rt.control.quota();
-    until(|| quota.revisions().live > 0).await;
+    until(|| quota.revisions().live == 2).await;
     assert_eq!(
         quota.standing(RECORD).unwrap().used,
         5,
         "last session snapshot (2) and one named snapshot (3)"
     );
-    assert_eq!(quota.revisions().live, 1, "one settlement revision");
     rt.begin_shutdown();
     rt.tasks.wait().await;
+    assert_eq!(
+        quota.revisions().live,
+        2,
+        "the named response as it finished, the session's own at the end"
+    );
     let mut rows: Vec<_> = rt
         .usage_queue()
         .pop_oldest(10)

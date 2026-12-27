@@ -180,7 +180,8 @@ struct State {
     started: bool,
     images: u64,
     partials: u64,
-    usage: bool,
+    /// The tokens of the largest usage report so far; `None` before the first one.
+    usage: Option<u64>,
     completed: bool,
     terminal: bool,
     /// Codex `output_item.done` documents and provenance, held until `response.completed`
@@ -230,7 +231,7 @@ impl Ingress {
                 started: false,
                 images: 0,
                 partials: 0,
-                usage: false,
+                usage: None,
                 completed: false,
                 terminal: false,
                 calls: Table::new(owner)?,

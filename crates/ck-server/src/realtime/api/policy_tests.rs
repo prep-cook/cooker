@@ -75,6 +75,22 @@ async fn posted(proxy: &str, path: &str, body: &str) -> (u16, String) {
     (response.status().as_u16(), response.text().await.unwrap())
 }
 
+/// The `error` of the event that refuses what the client just sent.
+async fn refusal(socket: &mut wreq::ws::WebSocket) -> serde_json::Value {
+    let WireMessage::Text(event) = next_data(socket).await else {
+        panic!("no error event");
+    };
+    let event: serde_json::Value = serde_json::from_str(event.as_str()).unwrap();
+    assert_eq!(event["type"], "error", "{event}");
+    event["error"].clone()
+}
+
+/// The next text the upstream got.
+async fn seen(upstream: &mut Upstream) -> String {
+    let text = tokio::time::timeout(Duration::from_secs(5), upstream.texts.recv()).await;
+    text.unwrap().unwrap()
+}
+
 fn offer(model: &str) -> String {
     format!(r#"{{"sdp":"v=0","session":{{"type":"realtime","model":"{model}"}}}}"#)
 }
@@ -127,6 +143,27 @@ async fn an_open_session_takes_one_place_until_it_ends() {
     assert!(connect(&proxy, "model=gpt-realtime").await.is_ok());
 }
 
+/// The session has the one place of its key, so its responses must not ask for another.
+#[tokio::test]
+async fn each_response_of_a_session_counts_towards_the_minute_of_its_key() {
+    const CREATE: &str = r#"{"type":"response.create"}"#;
+    const CLEAR: &str = r#"{"type":"input_audio_buffer.clear"}"#;
+    let key = "{key: held, max-concurrent-requests: 1, requests-per-minute: 3}";
+    let (_rt, proxy, mut upstream) = start(key).await;
+    let mut open = connect(&proxy, "model=gpt-realtime").await.unwrap();
+    for event in [CREATE, CREATE, CREATE] {
+        open.send(WireMessage::text(event)).await.unwrap();
+    }
+    let refused = refusal(&mut open).await;
+    assert_eq!(refused["code"], "rate_limit_exceeded");
+    assert_eq!(refused["message"], "API key has too many requests per minute");
+    // The session goes on, and upstream never saw the third.
+    open.send(WireMessage::text(CLEAR)).await.unwrap();
+    for event in [CREATE, CREATE, CLEAR] {
+        assert_eq!(seen(&mut upstream).await, event);
+    }
+}
+
 /// The socket beside a call is where a client may change the model of the session.
 #[tokio::test]
 async fn a_session_keeps_to_the_models_of_its_key() {
@@ -140,19 +177,14 @@ async fn a_session_keeps_to_the_models_of_its_key() {
     );
     let mut beside = connect(&proxy, "call_id=call-123").await.unwrap();
     beside.send(WireMessage::text(update("gpt-other"))).await.unwrap();
-    let WireMessage::Text(refusal) = next_data(&mut beside).await else {
-        panic!("no error event");
-    };
-    let refusal: serde_json::Value = serde_json::from_str(refusal.as_str()).unwrap();
-    assert_eq!(refusal["type"], "error", "{refusal}");
-    assert_eq!(refusal["error"]["message"], "API key may not use model gpt-other");
-    assert_eq!(refusal["error"]["param"], "session.model");
+    let refused = refusal(&mut beside).await;
+    assert_eq!(refused["message"], "API key may not use model gpt-other");
+    assert_eq!(refused["param"], "session.model");
     // The session goes on, and upstream never saw the refused change.
     let allowed = update("gpt-realtime-mini");
     for event in [VOICE, allowed.as_str()] {
         beside.send(WireMessage::text(event)).await.unwrap();
-        let seen = tokio::time::timeout(Duration::from_secs(5), upstream.texts.recv()).await;
-        assert_eq!(seen.unwrap().unwrap(), event);
+        assert_eq!(seen(&mut upstream).await, event);
     }
 }
 

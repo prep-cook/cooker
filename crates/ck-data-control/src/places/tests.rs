@@ -77,6 +77,17 @@ fn a_withdrawn_request_does_not_count() {
 }
 
 #[test]
+fn a_request_within_a_session_counts_towards_the_minute_alone() {
+    let now = Instant::now();
+    let places = places("{key: k, requests-per-minute: 2, max-concurrent-requests: 1}");
+    let _session = take(&places, now).unwrap();
+    assert_eq!(places.count("key-2", now), Ok(()), "the session has the only place");
+    assert_eq!(places.count("key-2", now), Err(Full::Minute { wait: MINUTE }));
+    assert_eq!(places.count("key-2", now + MINUTE), Ok(()));
+    assert_eq!(places.count("key-1", now), Ok(()), "a key without a limit");
+}
+
+#[test]
 fn two_requests_never_both_take_the_last_place() {
     for entry in [
         "{key: k, max-concurrent-requests: 1}",

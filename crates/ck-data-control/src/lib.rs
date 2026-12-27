@@ -312,24 +312,34 @@ impl DataControl {
 
     /// Claims the request ID, then early admission: before the body is read.
     pub fn admit(&self, key: KeyRecord<'_>) -> Result<RequestContext, Refused> {
-        self.admit_at(key, Some(Instant::now()))
+        self.admit_with(key, |places, id| places.take(id, Instant::now()))
     }
 
     /// [`DataControl::admit`] for a token count, a poll or a call's control: it takes no place of
     /// its key.
     pub fn admit_uncounted(&self, key: KeyRecord<'_>) -> Result<RequestContext, Refused> {
-        self.admit_at(key, None)
+        self.admit_with(key, |_, _| Ok(None))
     }
 
-    /// `counted` is when a request that takes a place arrived.
-    fn admit_at(&self, key: KeyRecord<'_>, counted: Option<Instant>) -> Result<RequestContext, Refused> {
+    /// [`DataControl::admit`] for a request within an open session, which holds the place: it
+    /// only counts towards the minute of its key.
+    pub fn admit_within(&self, key: KeyRecord<'_>) -> Result<RequestContext, Refused> {
+        self.admit_with(key, |places, id| places.count(id, Instant::now()).map(|()| None))
+    }
+
+    /// `take` takes what the request needs of the places of its key.
+    fn admit_with(
+        &self,
+        key: KeyRecord<'_>,
+        take: impl FnOnce(&places::Places, &str) -> Result<Option<places::Place>, Full>,
+    ) -> Result<RequestContext, Refused> {
         let request = self.ids.claim().map_err(Refused::Busy)?;
         let admission = match key.id().map(|id| self.quota.admit(id)).transpose() {
             Ok(admission) => admission.flatten(),
             Err(reason) => return Err(Refused::Quota { request, reason }),
         };
-        let place = match key.id().zip(counted) {
-            Some((id, now)) => self.places.take(id, now).map_err(Refused::Full)?,
+        let place = match key.id() {
+            Some(id) => take(&self.places, id).map_err(Refused::Full)?,
             None => None,
         };
         Ok(RequestContext {

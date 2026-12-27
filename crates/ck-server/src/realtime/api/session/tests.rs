@@ -1,8 +1,11 @@
-//! A received usage frame still settles if an interrupted write prevents delivery.
+//! A received usage frame still settles if an interrupted write prevents delivery or the full
+//! store has no room for its record.
 
 use super::*;
+use crate::realtime::api::client_key::Issuer;
 use ck_data_control::KeyRecord;
 use ck_provider::codex::CodexExecutor;
+use ck_provider::exec::ExecError;
 use ck_provider::exec_session::LiveUpstream;
 use tokio::sync::oneshot;
 
@@ -65,29 +68,79 @@ async fn fixture() -> (Arc<Runtime>, Credential) {
     (rt, credential)
 }
 
-async fn settles_buffered_usage(usage_fits: bool) {
-    use futures_util::stream;
+/// A session whose stream holds one report of a response, and that response's larger report, which
+/// the full store has room for only when `usage_fits`. [`free`] gives `other` back.
+struct Full {
+    rt: Arc<Runtime>,
+    session: sessions::Session<realtime::Session>,
+    held: sessions::Held,
+    opened: Opened,
+    report: Frame,
+    other: (ck_stream::Writer, ck_stream::ScratchReservation),
+}
+
+async fn full(usage_fits: bool) -> Full {
     let (rt, credential) = fixture().await;
     let request = Arc::new(rt.control.admit(KeyRecord::Key("key-1")).unwrap());
-    let mut session = open(&rt, "rt_pending", &request.id().to_string(), Events::Realtime, None).unwrap();
+    let meter = Meter::new(&rt, Issuer::default(), request.clone(), true);
+    let mut session = open(&rt, "rt_pending", &request.id().to_string(), Events::Realtime, None)
+        .unwrap()
+        .metered(meter.clone());
     let held = session.hold();
-    let buffered = r#"{"type":"response.done","response":{"id":"buffered","status":"completed","status_details":{"reason":"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr","error":{"type":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","code":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}},"usage":{"output_tokens":2}}}"#;
-    let prior = Frame::Text(Bytes::from(buffered.replace("output_tokens\":2", "output_tokens\":1")));
+    let report = r#"{"type":"response.done","response":{"id":"buffered","status":"completed","status_details":{"reason":"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr","error":{"type":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","code":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}},"usage":{"output_tokens":2}}}"#;
+    let prior = Frame::Text(Bytes::from(report.replace("output_tokens\":2", "output_tokens\":1")));
     fill_before_buffered(&mut session, &held, &prior, usage_fits);
-    let buffered = Frame::Text(Bytes::from_static(buffered.as_bytes()));
+    assert_eq!(rt.control.quota().standing("key-1").unwrap().used, 1);
     let capacity = rt.streams().capacity_frames();
     let mut other = rt.streams().create().unwrap();
     let pin = other
         .begin_scratch((capacity - rt.streams().used_frames()) as usize * ck_stream::FRAME_BYTES)
         .unwrap();
     assert_eq!(rt.streams().used_frames(), capacity);
+    let opened = Opened {
+        rt: rt.clone(),
+        settings: Realtime::default(),
+        events: Events::Realtime,
+        model: None,
+        upstream_model: "gpt-realtime".into(),
+        credential: Arc::new(credential),
+        call_id: None,
+        meter,
+        facts: facts(request),
+        hangup: CancellationToken::new(),
+    };
+    Full {
+        rt,
+        session,
+        held,
+        opened,
+        report: Frame::Text(Bytes::from_static(report.as_bytes())),
+        other: (other, pin),
+    }
+}
+
+fn free((mut other, pin): (ck_stream::Writer, ck_stream::ScratchReservation)) {
+    drop(pin);
+    other.finish(Terminal::Gone);
+}
+
+async fn settles_buffered_usage(usage_fits: bool) {
+    use futures_util::stream;
+    let Full {
+        rt,
+        session,
+        held,
+        opened,
+        report,
+        other,
+    } = full(usage_fits).await;
     let (blocked, writing) = oneshot::channel();
     let (received, disconnect) = oneshot::channel();
     let frames = stream::once(async { Frame::Binary(Bytes::from_static(b"blocked")) })
         .chain(stream::once(async move {
             writing.await.unwrap();
             received.send(()).unwrap();
-            buffered
+            report
         }))
         .chain(stream::poll_fn(|_| panic!("read past the buffered upstream frame")))
         .boxed();
@@ -108,30 +161,56 @@ async fn settles_buffered_usage(usage_fits: bool) {
     assert_eq!(ended.end, End::ClientGone);
     assert_eq!(ended.counters, Ok(()));
     assert!(matches!(&sent.lock().unwrap()[..], [Frame::Close(Some(close))] if close.code == 1001));
-    drop(pin);
-    other.finish(Terminal::Gone);
+    free(other);
     assert_eq!(usage_records(&rt, &held).await, 1 + usize::from(usage_fits));
-    let unpublished = ended.buffered_usage.is_some();
-    let opened = Opened {
-        rt: rt.clone(),
-        settings: Realtime::default(),
-        events: Events::Realtime,
-        model: None,
-        upstream_model: "gpt-realtime".into(),
-        credential: Arc::new(credential),
-        call_id: None,
-        facts: facts(request),
-        hangup: CancellationToken::new(),
-    };
+    assert_eq!(ended.unpublished_usage.is_some(), !usage_fits);
     let log = settle_log(opened, ended, held).await;
     assert_eq!(rt.control.quota().standing("key-1").unwrap().used, 2);
-    assert_eq!(unpublished, !usage_fits);
+    // The report before it, then the rest of this one.
+    assert_eq!(rt.control.quota().revisions().live, 2);
     assert!(log.contains("cause=\"client_gone\""), "{log}");
     assert!(
         log.contains("buffered_projection_failure=Some(StorageExhausted)"),
         "{log}"
     );
-    assert_eq!(rt.control.quota().revisions().live, 1);
+    assert_eq!(rt.streams().used_frames(), 0);
+}
+
+/// The report whose record finds no room ends the session, and is charged all the same.
+#[tokio::test]
+async fn realtime_usage_that_cannot_be_stored_is_charged_on_the_live_route() {
+    use futures_util::stream;
+    let Full {
+        rt,
+        session,
+        held,
+        opened,
+        report,
+        other,
+    } = full(false).await;
+    let (_connected, disconnect) = oneshot::channel();
+    let (blocked, _writing) = oneshot::channel();
+    let ended = tokio::time::timeout(
+        Duration::from_secs(2),
+        sessions::run(
+            session,
+            LiveUpstream {
+                sink: UpstreamClose::default(),
+                frames: stream::once(async move { report }).chain(stream::pending()).boxed(),
+            },
+            Client(Some(disconnect)),
+            Blocked(Some(blocked)),
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("a report that cannot be stored ends the session");
+    assert_eq!(ended.end, End::Failed(Terminal::StorageExhausted));
+    assert_eq!(ended.buffered_projection_failure, None);
+    free(other);
+    assert_eq!(rt.control.quota().standing("key-1").unwrap().used, 1);
+    settle_log(opened, ended, held).await;
+    assert_eq!(rt.control.quota().standing("key-1").unwrap().used, 2);
     assert_eq!(rt.streams().used_frames(), 0);
 }
 

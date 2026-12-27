@@ -157,3 +157,44 @@ async fn realtime_older_offer_cannot_raise_published_relay_limit() {
         "occupied slot releases normally"
     );
 }
+
+/// A call that uses audio alone never opens its data channel; its usage still counts.
+#[tokio::test]
+async fn realtime_call_without_a_client_channel_is_charged() {
+    let relay = fake(None, None);
+    let peers = relay.session.with_events();
+    relay.session.events.lock().unwrap().as_mut().unwrap().client_open = Arc::default();
+    let access = "access: {api-keys: [{key: original, limit: {tokens: 100, reset: never}}]}";
+    let (proxy, _live, _, rt) = start_runtime(Some(relay), 201, Some("/v1/live/call-123"), access).await;
+    let answer = wreq::Client::new()
+        .post(format!("{proxy}/v1/live?model=gpt-realtime"))
+        .bearer_auth("original")
+        .header("content-type", "application/sdp")
+        .body("v=0\r\no=offer\r\n")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status().as_u16(), 201);
+    // More events than the queue to the client holds, before the usage.
+    for _ in 0..20 {
+        let event = Frame::Text(Bytes::from_static(br#"{"type":"input_audio_buffer.committed"}"#));
+        tokio::time::timeout(Duration::from_secs(5), peers.upstream.send(event))
+            .await
+            .expect("the upstream is read on")
+            .unwrap();
+    }
+    let done =
+        br#"{"type":"response.done","response":{"id":"resp_1","status":"completed","usage":{"total_tokens":15}}}"#;
+    peers
+        .upstream
+        .send(Frame::Text(Bytes::from_static(done)))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while rt.control.quota().standing("key-1").unwrap().used != 15 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("charged while the call runs");
+}

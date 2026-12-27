@@ -36,6 +36,7 @@ impl FakeSession {
         *self.events.lock().unwrap() = Some(Events {
             from_client,
             to_client: to_client_tx,
+            client_open: Arc::new(true.into()),
             from_upstream,
             to_upstream: to_upstream_tx,
         });

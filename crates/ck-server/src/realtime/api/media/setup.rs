@@ -253,7 +253,8 @@ pub(super) fn advertise(sdp: &str, public_ip: &str) -> String {
 pub(super) fn public_candidates_only(sdp: &str) -> String {
     sdp.split_inclusive('\n')
         .filter(|line| {
-            let Some(rest) = line.strip_prefix("a=candidate:") else {
+            // The SDP parser skips carriage returns before a line.
+            let Some(rest) = line.trim_start_matches('\r').strip_prefix("a=candidate:") else {
                 return true;
             };
             rest.split_whitespace()
