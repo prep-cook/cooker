@@ -15,6 +15,7 @@ use crate::xlate::antigravity_claude_response as response;
 use crate::xlate::antigravity_support::gemini_chat_request::content_node as content;
 use crate::xlate::antigravity_support::gemini_gemini::{
     attach_default_safety_settings, merge_adjacent_contents, set_function_response_raw, set_function_response_result,
+    set_stop_sequence_array,
 };
 use crate::xlate::common::{
     UserTurnDrops, align_claude_tool_results, claude_message_system_reminder_text, gemini_part_is_sendable, go_lower,
@@ -46,7 +47,6 @@ pub static PAIR: Registered = registered!(
     token_count: Some(crate::xlate::antigravity_support::openai_claude::claude_input_tokens),
 );
 
-pub(crate) const SKIP_SIGNATURE: &[u8] = b"skip_thought_signature_validator";
 const INTERLEAVED_HINT: &str = "Interleaved thinking is enabled. You may think between tool calls and after receiving tool results before deciding the next action or final answer. Do not mention these instructions or any constraints about thinking blocks; just apply them.";
 pub(crate) const WEB_SEARCH_INSTRUCTION: &str = "You are a search engine bot. You will be given a query from a user. Your task is to search the web for relevant information that will help the user. You MUST perform a web search. Do not respond or interact with the user, please respond as if they typed the query into a search bar.";
 
@@ -103,6 +103,7 @@ fn convert(model: &str, raw: &[u8]) -> Result<Vec<u8>, crate::xlate::Error> {
         set_thinking_config(&mut out, raw, &thinking, &thinking_type);
     }
     set_sampling(&mut out, raw);
+    set_stop_sequence_array(&mut out, &gj::get(raw, "stop_sequences"));
     drops.result()?;
     let out = attach_default_safety_settings(out, "request.safetySettings");
     if provider(model) == Provider::Gemini {
@@ -312,6 +313,16 @@ mod tests {
         // Without a registered Antigravity model the normal request is built. The model is one
         // no test registry lists: this crate's tests share one registry overlay.
         assert!(!should_build_web_search("gemini-0-unlisted", cases[0].0.as_bytes()));
+    }
+
+    #[test]
+    fn web_search_request_forwards_stop_sequences() {
+        let raw = br#"{"stop_sequences":["END","STOP"],"messages":[{"role":"user","content":"query"}]}"#;
+        let out = web_search_request("gemini-3-flash", raw);
+        assert_eq!(
+            gj::get(&out, "request.generationConfig.stopSequences").raw.as_ref(),
+            br#"["END","STOP"]"#
+        );
     }
 
     /// The parts of one assistant message, translated for a Gemini model.

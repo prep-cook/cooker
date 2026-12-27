@@ -1,6 +1,6 @@
 //! Steps of the Gemini request normalisation the Antigravity translators use.
 
-use crate::json::{self as gj, Res};
+use crate::json::{self as gj, Kind, Res};
 use crate::xlate::common::trim_space;
 
 /// common.GeminiTokenCountJSON (Go's GeminiTokenCount).
@@ -10,6 +10,19 @@ pub(crate) fn token_count(count: i64) -> Vec<u8> {
 }
 
 pub(crate) use crate::gemini_payload::{attach_default_safety_settings, has_function_response};
+
+/// Copy stop sequences without changing which strings the client supplied.
+pub(crate) fn set_stop_sequence_array(out: &mut Vec<u8>, stop: &Res<'_>) {
+    if !stop.is_array() || !gj::valid(&stop.raw) {
+        return;
+    }
+    let stops = stop.array();
+    if stops.iter().all(|s| s.kind == Kind::String) {
+        let strings: Vec<_> = stops.iter().map(|s| s.s.as_ref()).collect();
+        gj::set_strs(out, "request.generationConfig.stopSequences", &strings);
+    }
+}
+
 /// common.ReorderGeminiUserParts: when text follows a function response, text parts move
 /// ahead of the other parts.
 pub(crate) fn reorder_user_parts(parts: Vec<Vec<u8>>) -> Vec<Vec<u8>> {

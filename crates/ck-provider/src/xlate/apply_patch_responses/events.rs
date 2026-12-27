@@ -253,7 +253,7 @@ impl Bridge {
             }
         }
         if items.len() != output.len() {
-            gj::set_raw(&mut out, path, join_raw_array(&items));
+            gj::set_raw(&mut out, path, gj::join(&items));
         }
         self.finish()?;
         for record in &mut self.records {

@@ -1,9 +1,10 @@
 //! Steps of the Gemini to Chat response conversion the Antigravity translators use.
 
+use crate::codec::gemini::response::FinishCause;
 use crate::json::{self as gj, Res};
 use crate::xlate::{
     Error, ResponseCtx,
-    common::{self, go_lower, now_nanos, restore_sanitized_tool_name},
+    common::{self, now_nanos, restore_sanitized_tool_name},
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -114,12 +115,6 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, raw: &[u8]) -> Result<Vec<u8>, Error> {
     candidates.each(|_, candidate| {
         let mut choice = br#"{"index":0,"message":{"role":"assistant","content":null,"reasoning_content":null,"tool_calls":null},"finish_reason":null,"native_finish_reason":null}"#.to_vec();
         gj::set_int(&mut choice, "index", candidate.get("index").int());
-        let finish = candidate.get("finishReason");
-        if finish.exists() {
-            let reason = go_lower(&finish.bytes());
-            gj::set_str(&mut choice, "finish_reason", &reason);
-            gj::set_str(&mut choice, "native_finish_reason", &reason);
-        }
         let parts = candidate.get("content.parts");
         let mut has_call = false;
         if parts.is_array() {
@@ -162,9 +157,11 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, raw: &[u8]) -> Result<Vec<u8>, Error> {
                 gj::set_raw(&mut choice, "message.images", gj::join(&images));
             }
         }
-        if has_call {
-            gj::set_str(&mut choice, "finish_reason", "tool_calls");
-            gj::set_str(&mut choice, "native_finish_reason", "tool_calls");
+        let finish = candidate.get("finishReason").bytes();
+        if !finish.is_empty() || has_call {
+            let reason = FinishCause::from_wire(&finish).chat(has_call);
+            gj::set_str(&mut choice, "finish_reason", reason);
+            gj::set_str(&mut choice, "native_finish_reason", if finish.is_empty() { reason.as_bytes() } else { &finish });
         }
         choices.push(choice);
         true

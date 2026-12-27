@@ -468,7 +468,7 @@
      "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":null,\"tool_calls\":[{\"id\": \"list_files-1793033840993310977-1\",\"index\": 0,\"type\": \"function\",\"function\": {\"name\": \"list_files\",\"arguments\": \"{\\\"path\\\":\\\".\\\"}\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}"
     ],
     [
-     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":20,\"total_tokens\":30,\"prompt_tokens\":10}}"
+     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"STOP\"}],\"usage\":{\"completion_tokens\":20,\"total_tokens\":30,\"prompt_tokens\":10}}"
     ]
    ],
    "dynamic": [
@@ -493,7 +493,7 @@
      "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello world\",\"reasoning_content\":null},\"finish_reason\":null,\"native_finish_reason\":null}]}"
     ],
     [
-     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":5,\"total_tokens\":15,\"prompt_tokens\":10}}"
+     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"stop\",\"native_finish_reason\":\"STOP\"}],\"usage\":{\"completion_tokens\":5,\"total_tokens\":15,\"prompt_tokens\":10}}"
     ]
    ]
   },
@@ -510,7 +510,7 @@
      "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello\",\"reasoning_content\":null},\"finish_reason\":null,\"native_finish_reason\":null}]}"
     ],
     [
-     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"max_tokens\",\"native_finish_reason\":\"max_tokens\"}],\"usage\":{\"completion_tokens\":100,\"total_tokens\":110,\"prompt_tokens\":10}}"
+     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"length\",\"native_finish_reason\":\"MAX_TOKENS\"}],\"usage\":{\"completion_tokens\":100,\"total_tokens\":110,\"prompt_tokens\":10}}"
     ]
    ]
   },
@@ -527,7 +527,7 @@
      "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":null,\"tool_calls\":[{\"id\": \"test-1793033840996852588-3\",\"index\": 0,\"type\": \"function\",\"function\": {\"name\": \"test\",\"arguments\": \"{}\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}"
     ],
     [
-     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"max_tokens\"}],\"usage\":{\"completion_tokens\":100,\"total_tokens\":110,\"prompt_tokens\":10}}"
+     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"length\",\"native_finish_reason\":\"MAX_TOKENS\"}],\"usage\":{\"completion_tokens\":100,\"total_tokens\":110,\"prompt_tokens\":10}}"
     ]
    ],
    "dynamic": [
@@ -636,7 +636,7 @@
    "input": "{\n\t\t\"response\": {\n\t\t\t\"candidates\": [{\n\t\t\t\t\"index\": 0,\n\t\t\t\t\"content\": {\n\t\t\t\t\t\"parts\": [\n\t\t\t\t\t\t{\"text\": \"I need to multiply 17 by 24.\", \"thought\": true},\n\t\t\t\t\t\t{\"text\": \"408\", \"thoughtSignature\": \"sig-final-answer\"}\n\t\t\t\t\t]\n\t\t\t\t},\n\t\t\t\t\"finishReason\": \"STOP\"\n\t\t\t}],\n\t\t\t\"usageMetadata\": {\n\t\t\t\t\"promptTokenCount\": 16,\n\t\t\t\t\"candidatesTokenCount\": 3,\n\t\t\t\t\"thoughtsTokenCount\": 42,\n\t\t\t\t\"totalTokenCount\": 61\n\t\t\t},\n\t\t\t\"modelVersion\": \"gemini-3.1-pro-low\",\n\t\t\t\"responseId\": \"resp-reasoning\"\n\t\t}\n\t}",
    "outputs": [
     [
-     "{\"id\":\"resp-reasoning\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"gemini-3.1-pro-low\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"408\",\"reasoning_content\":\"I need to multiply 17 by 24.\",\"tool_calls\":null},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":45,\"total_tokens\":61,\"prompt_tokens\":16,\"completion_tokens_details\":{\"reasoning_tokens\":42}}}"
+     "{\"id\":\"resp-reasoning\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"gemini-3.1-pro-low\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"408\",\"reasoning_content\":\"I need to multiply 17 by 24.\",\"tool_calls\":null},\"finish_reason\":\"stop\",\"native_finish_reason\":\"STOP\"}],\"usage\":{\"completion_tokens\":45,\"total_tokens\":61,\"prompt_tokens\":16,\"completion_tokens_details\":{\"reasoning_tokens\":42}}}"
     ]
    ]
   },
@@ -2335,7 +2335,7 @@
    "input": "{\"messages\":[{\"role\":\"user\",\"content\":\"a\u003cb\u003e\u0026c\"},{\"role\":\"user\",\"content\":\"é\u003c\"},{\"role\":\"system\",\"content\":\"\\u2028 \u0026 \\u2029\"}],\"stop\":[\"\u003cx\u003e\",\"plain\"]}",
    "outputs": [
     [
-     "{\"project\":\"\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"a\u003cb\u003e\u0026c\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"é\\u003c\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"\\u003csystem-reminder\\u003e\\n\\u2028 \\u0026 \\u2029\\n\\u003c/system-reminder\\u003e\"}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"model\":\"gemini-3-flash\"}"
+     "{\"project\":\"\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"a\u003cb\u003e\u0026c\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"é\\u003c\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"\\u003csystem-reminder\\u003e\\n\\u2028 \\u0026 \\u2029\\n\\u003c/system-reminder\\u003e\"}]}],\"generationConfig\":{\"stopSequences\":[\"\\u003cx\\u003e\",\"plain\"]},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"model\":\"gemini-3-flash\"}"
     ]
    ]
   },
@@ -2346,7 +2346,7 @@
    "input": "{\"messages\":[{\"role\":\"user\",\"content\":\"tab\\tq\\\"uote\\\\ \u003ctag\u003e\"}],\"stop\":\"a\u0026b\"}",
    "outputs": [
     [
-     "{\"project\":\"\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"tab\\tq\\\"uote\\\\ \\u003ctag\\u003e\"}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"model\":\"gemini-3-flash\"}"
+     "{\"project\":\"\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"tab\\tq\\\"uote\\\\ \\u003ctag\\u003e\"}]}],\"generationConfig\":{\"stopSequences\":[\"a\\u0026b\"]},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"model\":\"gemini-3-flash\"}"
     ]
    ]
   },
@@ -2456,7 +2456,7 @@
    "input": "{\"max_completion_tokens\":\"77\",\"top_p\":1e-7,\"stop\":[],\"messages\":[]}",
    "outputs": [
     [
-     "{\"project\":\"\",\"request\":{\"contents\":[],\"generationConfig\":{\"topP\":0.0000001},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"model\":\"gemini-3-flash\"}"
+     "{\"project\":\"\",\"request\":{\"contents\":[],\"generationConfig\":{\"topP\":0.0000001,\"stopSequences\":[]},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"model\":\"gemini-3-flash\"}"
     ]
    ]
   },
@@ -2467,7 +2467,7 @@
    "input": "{\"max_tokens\":-3,\"top_p\":1e21,\"stop\":\"\",\"messages\":[]}",
    "outputs": [
     [
-     "{\"project\":\"\",\"request\":{\"contents\":[],\"generationConfig\":{\"topP\":1000000000000000000000,\"maxOutputTokens\":-3},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"model\":\"gemini-3-flash\"}"
+     "{\"project\":\"\",\"request\":{\"contents\":[],\"generationConfig\":{\"topP\":1000000000000000000000,\"stopSequences\":[\"\"],\"maxOutputTokens\":-3},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"model\":\"gemini-3-flash\"}"
     ]
    ]
   },
@@ -2534,7 +2534,7 @@
    "input": "{\"messages\":[{\"role\":\"user\",\"content\":\"badÿþ\"}],\"stop\":[\"ÿ\"]}",
    "outputs": [
     [
-     "{\"project\":\"\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"bad\\ufffd\\ufffd\"}]}],\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"model\":\"gemini-3-flash\"}"
+     "{\"project\":\"\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"bad\\ufffd\\ufffd\"}]}],\"generationConfig\":{\"stopSequences\":[\"\\ufffd\"]},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"OFF\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"model\":\"gemini-3-flash\"}"
     ]
    ]
   },
@@ -4203,7 +4203,7 @@
    ],
    "outputs": [
     [
-     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"done\",\"reasoning_content\":null},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":0,\"total_tokens\":9,\"prompt_tokens\":0}}"
+     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"done\",\"reasoning_content\":null},\"finish_reason\":\"stop\",\"native_finish_reason\":\"STOP\"}],\"usage\":{\"completion_tokens\":0,\"total_tokens\":9,\"prompt_tokens\":0}}"
     ],
     [
      "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":null,\"native_finish_reason\":null}]}"
@@ -4264,7 +4264,7 @@
      "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"b\",\"reasoning_content\":null},\"finish_reason\":null,\"native_finish_reason\":null}]}"
     ],
     [
-     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":1}}"
+     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"stop\",\"native_finish_reason\":\"STOP\"}],\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":1}}"
     ],
     []
    ]
@@ -4287,7 +4287,7 @@
      "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":1741057567,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"t\",\"reasoning_content\":null},\"finish_reason\":null,\"native_finish_reason\":null}]}"
     ],
     [
-     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":1741057567,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"safety\"}],\"usage\":{\"completion_tokens\":0,\"prompt_tokens\":3}}"
+     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":1741057567,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\",\"native_finish_reason\":\"SAFETY\"}],\"usage\":{\"completion_tokens\":0,\"prompt_tokens\":3}}"
     ]
    ],
    "dynamic": [
@@ -4314,7 +4314,7 @@
      "{\"id\":\"r9\",\"object\":\"chat.completion.chunk\",\"created\":1735787045,\"model\":\"gemini-3-flash\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello \u003cb\u003e\",\"reasoning_content\":\"plan\",\"images\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,/9j/\"},\"index\":0},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBO\"},\"index\":1}],\"tool_calls\":[{\"id\": \"a b-1793033841657296685-9\",\"index\": 0,\"type\": \"function\",\"function\": {\"name\": \"a b\",\"arguments\": \"{\\\"q\\\":\\\"\\u003cx\\u003e\\\"}\"}},{\"id\": \"plain-1793033841657309525-10\",\"index\": 1,\"type\": \"function\",\"function\": {\"name\": \"plain\",\"arguments\": \"\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}"
     ],
     [
-     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":1735787045,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":null},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"max_tokens\"}],\"usage\":{\"completion_tokens\":7,\"total_tokens\":11,\"prompt_tokens\":4,\"completion_tokens_details\":{\"reasoning_tokens\":2}}}"
+     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":1735787045,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":null},\"finish_reason\":\"length\",\"native_finish_reason\":\"max_tokens\"}],\"usage\":{\"completion_tokens\":7,\"total_tokens\":11,\"prompt_tokens\":4,\"completion_tokens_details\":{\"reasoning_tokens\":2}}}"
     ],
     []
    ],
@@ -4425,7 +4425,7 @@
    "original": "{\"model\":\"client-model\",\"tools\":[{\"functionDeclarations\":[{\"name\":\"a b\"},{\"name\":\"x/y\"}]}]}",
    "outputs": [
     [
-     "{\"id\":\"\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hello \u003cb\u003e\",\"reasoning_content\":null,\"tool_calls\":[{\"id\":\"a b-1790992057651103217-1\",\"type\":\"function\",\"function\":{\"name\":\"a b\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"tool_calls\"},{\"index\":1,\"message\":{\"role\":\"assistant\",\"content\":\"c1\",\"reasoning_content\":null,\"tool_calls\":null},\"finish_reason\":\"max_tokens\",\"native_finish_reason\":\"max_tokens\"},{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":null,\"tool_calls\":null},\"finish_reason\":\"\",\"native_finish_reason\":\"\"}],\"usage\":{\"completion_tokens\":0,\"prompt_tokens\":0}}"
+     "{\"id\":\"\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hello \u003cb\u003e\",\"reasoning_content\":null,\"tool_calls\":[{\"id\":\"a b-1790992057651103217-1\",\"type\":\"function\",\"function\":{\"name\":\"a b\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"tool_calls\"},{\"index\":1,\"message\":{\"role\":\"assistant\",\"content\":\"c1\",\"reasoning_content\":null,\"tool_calls\":null},\"finish_reason\":\"length\",\"native_finish_reason\":\"MAX_TOKENS\"},{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":null,\"tool_calls\":null},\"finish_reason\":null,\"native_finish_reason\":null}],\"usage\":{\"completion_tokens\":0,\"prompt_tokens\":0}}"
     ]
    ],
    "dynamic": [
@@ -4615,7 +4615,7 @@
    "input": "{\n\t\t\"response\": {\n\t\t\t\"candidates\": [{\n\t\t\t\t\"index\": 0,\n\t\t\t\t\"content\": {\n\t\t\t\t\t\"parts\": [\n\t\t\t\t\t\t{\"text\": \"I need to multiply 17 by 24.\", \"thought\": true},\n\t\t\t\t\t\t{\"text\": \"408\", \"thoughtSignature\": \"sig-final-answer\"}\n\t\t\t\t\t]\n\t\t\t\t},\n\t\t\t\t\"finishReason\": \"STOP\"\n\t\t\t}],\n\t\t\t\"usageMetadata\": {\n\t\t\t\t\"promptTokenCount\": 16,\n\t\t\t\t\"candidatesTokenCount\": 3,\n\t\t\t\t\"thoughtsTokenCount\": 42,\n\t\t\t\t\"totalTokenCount\": 61\n\t\t\t},\n\t\t\t\"modelVersion\": \"gemini-3.1-pro-low\",\n\t\t\t\"responseId\": \"resp-reasoning\"\n\t\t}\n\t}",
    "outputs": [
     [
-     "{\"id\":\"resp-reasoning\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"gemini-3.1-pro-low\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"408\",\"reasoning_content\":\"I need to multiply 17 by 24.\",\"tool_calls\":null},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":45,\"total_tokens\":61,\"prompt_tokens\":16,\"completion_tokens_details\":{\"reasoning_tokens\":42}}}"
+     "{\"id\":\"resp-reasoning\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"gemini-3.1-pro-low\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"408\",\"reasoning_content\":\"I need to multiply 17 by 24.\",\"tool_calls\":null},\"finish_reason\":\"stop\",\"native_finish_reason\":\"STOP\"}],\"usage\":{\"completion_tokens\":45,\"total_tokens\":61,\"prompt_tokens\":16,\"completion_tokens_details\":{\"reasoning_tokens\":42}}}"
     ]
    ]
   },
@@ -4644,7 +4644,7 @@
      "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":null,\"tool_calls\":[{\"id\": \"list_files-1793033841723753555-19\",\"index\": 0,\"type\": \"function\",\"function\": {\"name\": \"list_files\",\"arguments\": \"{\\\"path\\\":\\\".\\\"}\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}"
     ],
     [
-     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":20,\"total_tokens\":30,\"prompt_tokens\":10}}"
+     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"STOP\"}],\"usage\":{\"completion_tokens\":20,\"total_tokens\":30,\"prompt_tokens\":10}}"
     ]
    ],
    "dynamic": [
@@ -4669,7 +4669,7 @@
      "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello world\",\"reasoning_content\":null},\"finish_reason\":null,\"native_finish_reason\":null}]}"
     ],
     [
-     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":5,\"total_tokens\":15,\"prompt_tokens\":10}}"
+     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"stop\",\"native_finish_reason\":\"STOP\"}],\"usage\":{\"completion_tokens\":5,\"total_tokens\":15,\"prompt_tokens\":10}}"
     ]
    ]
   },
@@ -4686,7 +4686,7 @@
      "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello\",\"reasoning_content\":null},\"finish_reason\":null,\"native_finish_reason\":null}]}"
     ],
     [
-     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"max_tokens\",\"native_finish_reason\":\"max_tokens\"}],\"usage\":{\"completion_tokens\":100,\"total_tokens\":110,\"prompt_tokens\":10}}"
+     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"length\",\"native_finish_reason\":\"MAX_TOKENS\"}],\"usage\":{\"completion_tokens\":100,\"total_tokens\":110,\"prompt_tokens\":10}}"
     ]
    ]
   },
@@ -4703,7 +4703,7 @@
      "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":null,\"tool_calls\":[{\"id\": \"test-1793033841727401739-21\",\"index\": 0,\"type\": \"function\",\"function\": {\"name\": \"test\",\"arguments\": \"{}\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}"
     ],
     [
-     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"max_tokens\"}],\"usage\":{\"completion_tokens\":100,\"total_tokens\":110,\"prompt_tokens\":10}}"
+     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"length\",\"native_finish_reason\":\"MAX_TOKENS\"}],\"usage\":{\"completion_tokens\":100,\"total_tokens\":110,\"prompt_tokens\":10}}"
     ]
    ],
    "dynamic": [
@@ -5066,7 +5066,7 @@
      "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":null,\"tool_calls\":[{\"id\": \"get_weather-1793033841003910808-5\",\"index\": 0,\"type\": \"function\",\"function\": {\"name\": \"get_weather\",\"arguments\": \"{\\\"city\\\":\\\"Beijing\\\"}\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}"
     ],
     [
-     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":5,\"total_tokens\":15,\"prompt_tokens\":10}}"
+     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"STOP\"}],\"usage\":{\"completion_tokens\":5,\"total_tokens\":15,\"prompt_tokens\":10}}"
     ]
    ],
    "dynamic": [
@@ -5116,7 +5116,7 @@
      "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":null,\"tool_calls\":[{\"id\": \"get_weather-1793033841738426025-23\",\"index\": 0,\"type\": \"function\",\"function\": {\"name\": \"get_weather\",\"arguments\": \"{\\\"city\\\":\\\"Beijing\\\"}\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}"
     ],
     [
-     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":5,\"total_tokens\":15,\"prompt_tokens\":10}}"
+     "{\"id\":\"\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":null,\"content\":null,\"reasoning_content\":null},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"STOP\"}],\"usage\":{\"completion_tokens\":5,\"total_tokens\":15,\"prompt_tokens\":10}}"
     ]
    ],
    "dynamic": [

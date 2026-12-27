@@ -1,4 +1,5 @@
-// @generated from internal/misc/mime-type.go at 6fecc6e. Do not edit.
+// @generated: one-time imported snapshot. This repository has no generator.
+// Keep extensions sorted for binary search.
 //! misc.MimeTypes: file extension (lowercase, no dot) to MIME type.
 
 mod lookup;

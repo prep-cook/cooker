@@ -487,3 +487,52 @@ fn synthetic(fields: [bool; 2], created: bool, missing_index: bool, e: &mut Enco
     }
     Ok(())
 }
+
+pub(crate) enum FinishCause {
+    Stop,
+    Limit,
+    Filter,
+    MalformedCall,
+    Other,
+}
+
+impl FinishCause {
+    fn classify<E>(mut is: impl FnMut(&str) -> std::result::Result<bool, E>) -> std::result::Result<Self, E> {
+        const FILTERED: &[&str] = &[
+            "SAFETY",
+            "RECITATION",
+            "BLOCKLIST",
+            "PROHIBITED_CONTENT",
+            "SPII",
+            "IMAGE_SAFETY",
+            "IMAGE_PROHIBITED_CONTENT",
+            "IMAGE_RECITATION",
+        ];
+        Ok(if is("STOP")? || is("")? {
+            Self::Stop
+        } else if is("MAX_TOKENS")? {
+            Self::Limit
+        } else if FILTERED.iter().try_fold(false, |found, name| Ok(found || is(name)?))? {
+            Self::Filter
+        } else if is("MALFORMED_FUNCTION_CALL")? {
+            Self::MalformedCall
+        } else {
+            Self::Other
+        })
+    }
+
+    pub(crate) fn from_wire(reason: &[u8]) -> Self {
+        Self::classify(|value| Ok::<_, std::convert::Infallible>(reason.eq_ignore_ascii_case(value.as_bytes())))
+            .unwrap()
+    }
+
+    /// Chat has no finish reason for a malformed call. The native reason travels separately.
+    pub(crate) fn chat(self, called: bool) -> &'static str {
+        match self {
+            Self::Limit => "length",
+            Self::Filter => "content_filter",
+            Self::Stop if called => "tool_calls",
+            _ => "stop",
+        }
+    }
+}

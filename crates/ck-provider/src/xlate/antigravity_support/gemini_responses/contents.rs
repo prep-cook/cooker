@@ -285,7 +285,7 @@ pub(super) fn reasoning_model_content(
     native: bool,
 ) -> Option<Vec<u8>> {
     let mut content = br#"{"role":"model","parts":[]}"#.to_vec();
-    let real_signature = !signature.is_empty() && signature != BYPASS_SIGNATURE;
+    let real_signature = !signature.is_empty() && signature != GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.as_bytes();
     let mut parts = vec![];
     if native {
         if thought_text.is_empty() && visible_text.is_empty() {

@@ -5,8 +5,6 @@ use super::*;
 // ---------------------------------------------------------------------------------------
 // Request
 
-pub(super) const SKIP: &str = "skip_thought_signature_validator";
-
 /// The parts of one message, with the detached signature waiting for its target part.
 #[derive(Default)]
 pub(super) struct Parts {
@@ -95,7 +93,11 @@ impl Parts {
             && (target.is_empty() || target == ANY.as_bytes() || target == last.kind.as_bytes())
         {
             let held = last.signature.as_deref().unwrap_or_default();
-            if held.is_empty() || (backward && last.kind == FUNCTION && held == SKIP.as_bytes()) {
+            if held.is_empty()
+                || (backward
+                    && last.kind == FUNCTION
+                    && held == crate::signature::GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.as_bytes())
+            {
                 // An empty value already there is not written again.
                 if !(signature.is_empty() && last.signature.is_some()) {
                     gj::set_str(&mut self.items[last.at], "thoughtSignature", signature);

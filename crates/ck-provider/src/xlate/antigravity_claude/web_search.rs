@@ -84,6 +84,7 @@ pub(crate) fn web_search_request(model: &str, raw: &[u8]) -> Vec<u8> {
             gj::quote_all(&domains),
         );
     }
+    set_stop_sequence_array(&mut out, &gj::get(raw, "stop_sequences"));
     out
 }
 

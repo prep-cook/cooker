@@ -31,19 +31,6 @@ pub(super) fn winner_tools(raw: &[u8]) -> HashMap<Vec<u8>, Tool> {
         .collect()
 }
 
-/// common.JoinRawArray.
-pub(super) fn join_raw_array(items: &[Vec<u8>]) -> Vec<u8> {
-    let mut out = vec![b'['];
-    for (i, item) in items.iter().enumerate() {
-        if i > 0 {
-            out.push(b',');
-        }
-        out.extend_from_slice(item);
-    }
-    out.push(b']');
-    out
-}
-
 pub(super) fn str_of(r: &Res<'_>) -> Vec<u8> {
     r.bytes().into_owned()
 }
@@ -116,7 +103,7 @@ fn normalize_tools(tools: &Res<'_>, namespace: &[u8], declarations: &Declaration
         }
         items.push(item);
     }
-    join_raw_array(&items)
+    gj::join(&items)
 }
 
 /// An `input` item rewritten, `None` when it stays. `patch_history` holds the call IDs of
@@ -130,7 +117,7 @@ fn normalize_item(
     match &*item.get("type").bytes() {
         b"additional_tools" => {
             let tools = item.get("tools");
-            if !tools.is_array() {
+            if declarations.affected.is_empty() || !tools.is_array() {
                 return Ok(None);
             }
             out = item.raw.to_vec();
@@ -194,7 +181,7 @@ pub fn normalize_request(raw: &[u8]) -> Result<Vec<u8>, String> {
     let declarations = Declarations { all, winners, affected };
     let mut out = raw.to_vec();
     let tools = root.get("tools");
-    if tools.is_array() {
+    if !declarations.affected.is_empty() && tools.is_array() {
         gj::set_raw(&mut out, "tools", normalize_tools(&tools, b"", &declarations));
     }
     let input = root.get("input");
@@ -253,13 +240,24 @@ pub(super) fn prefer_chat_function_patch_tools(original: &[u8], declarations: &[
         .map(|tool| tool.raw.to_vec())
         .collect();
     let mut out = declarations.to_vec();
-    gj::set_raw(&mut out, "tools", join_raw_array(&tools));
+    gj::set_raw(&mut out, "tools", gj::join(&tools));
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patch_history_without_a_declaration_leaves_unrelated_tools_unchanged() {
+        let raw = br#"{"tools":[ {"type":"function","name":"lookup"} ],"input":[{"type":"additional_tools","tools":[ {"type":"function","name":"other"} ]},{"type":"custom_tool_call","name":"apply_patch","call_id":"p","input":"patch"},{"type":"custom_tool_call_output","call_id":"p","output":"ok"}]}"#;
+        let out = normalize_request(raw).unwrap();
+        for path in ["tools", "input.0.tools"] {
+            assert_eq!(gj::get(&out, path).raw, gj::get(raw, path).raw);
+        }
+        assert_eq!(gj::get(&out, "input.1.type").str(), "function_call");
+        assert_eq!(gj::get(&out, "input.2.type").str(), "function_call_output");
+    }
 
     #[test]
     fn long_patch_histories_and_choices_are_rewritten() {

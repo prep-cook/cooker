@@ -387,7 +387,8 @@ impl State {
     ) -> Result<()> {
         super::super::string(doc, finish)?;
         self.close(owner, slot)?;
-        let reason = reason(doc, finish, self.choices[slot].next_tool != 0)?;
+        let reason =
+            super::FinishCause::classify(|value| doc.string_is(finish, value))?.chat(self.choices[slot].next_tool != 0);
         let message = doc.member(candidate, "finishMessage")?;
         let scope = Scope {
             choice_index: Some(self.choices[slot].index),
@@ -526,31 +527,4 @@ fn unknown(doc: &Document, parent: usize, known: &[&str]) -> Result<bool> {
         }
     }
     Ok(false)
-}
-
-/// The Chat finish reason for a native one. Chat has no value for the other native reasons
-/// (`OTHER`, `MALFORMED_FUNCTION_CALL`, `FINISH_REASON_UNSPECIFIED`, future ones), so they
-/// finish as `stop`; the exact native reason rides along as `native_finish_reason`.
-fn reason(doc: &Document, finish: usize, called: bool) -> Result<&'static str> {
-    const FILTERED: &[&str] = &[
-        "SAFETY",
-        "RECITATION",
-        "BLOCKLIST",
-        "PROHIBITED_CONTENT",
-        "SPII",
-        "IMAGE_SAFETY",
-        "IMAGE_PROHIBITED_CONTENT",
-        "IMAGE_RECITATION",
-    ];
-    Ok(if doc.string_is(finish, "MAX_TOKENS")? {
-        "length"
-    } else if FILTERED.iter().try_fold(false, |found, name| {
-        Ok::<_, Error>(found || doc.string_is(finish, name)?)
-    })? {
-        "content_filter"
-    } else if called && doc.string_is(finish, "STOP")? {
-        "tool_calls"
-    } else {
-        "stop"
-    })
 }

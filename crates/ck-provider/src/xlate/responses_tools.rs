@@ -59,6 +59,10 @@ pub(crate) struct Descriptor<'a> {
     client_search: bool,
 }
 
+fn precedence(d: &Descriptor<'_>) -> (u8, bool, usize) {
+    (d.priority, !d.direct, d.order)
+}
+
 fn tool_name(tool: &Res<'_>) -> Vec<u8> {
     let name = trim_space(&tool.get("name").bytes()).to_vec();
     if !name.is_empty() {
@@ -229,16 +233,9 @@ fn descriptors_with<'a>(root: &Res<'a>, client_search: bool) -> Vec<Descriptor<'
 pub(crate) fn winners(descriptors: &[Descriptor<'_>]) -> HashMap<Vec<u8>, usize> {
     let mut winners: HashMap<Vec<u8>, usize> = HashMap::new();
     for d in descriptors {
-        let better = winners.get(&d.name).is_none_or(|&w| {
-            let c = &descriptors[w];
-            if d.priority != c.priority {
-                d.priority < c.priority
-            } else if d.direct != c.direct {
-                d.direct
-            } else {
-                d.order < c.order
-            }
-        });
+        let better = winners
+            .get(&d.name)
+            .is_none_or(|&w| precedence(d) < precedence(&descriptors[w]));
         if better {
             winners.insert(d.name.clone(), d.order);
         }
@@ -376,7 +373,7 @@ pub(crate) fn reverse_identity_map(raw: &[u8]) -> HashMap<Vec<u8>, Identity> {
     if req.exists() && (req.get("model").exists() || req.get("input").exists() || req.get("tools").exists()) {
         root = req;
     }
-    gemini_function_declarations(&root).2
+    gemini::assign_names(&root, false).2
 }
 
 /// util.MapResponsesClientToolSearchName: the Gemini name of the client tool_search shim.
@@ -384,14 +381,6 @@ pub(crate) fn client_tool_search_name(forward: &HashMap<Vec<u8>, Vec<u8>>) -> Ve
     match forward.get(CLIENT_TOOL_SEARCH_KEY) {
         Some(mapped) if !mapped.is_empty() => mapped.clone(),
         _ => TOOL_SEARCH_NAME.to_vec(),
-    }
-}
-
-/// util.MapResponsesToolName.
-pub(crate) fn map_tool_name(forward: &HashMap<Vec<u8>, Vec<u8>>, name: &[u8]) -> Vec<u8> {
-    match forward.get(name) {
-        Some(mapped) if !mapped.is_empty() => mapped.clone(),
-        _ => sanitize_function_name(name),
     }
 }
 
@@ -434,7 +423,7 @@ pub(crate) fn tool_choice_to_gemini(choice: &Res<'_>, forward: &HashMap<Vec<u8>,
                     name = qualify_namespace_name(&namespace, &name);
                 }
                 if !name.is_empty() {
-                    allowed.push(map_tool_name(forward, &name));
+                    allowed.push(map_sanitized_function_name(forward, &name));
                 }
             }
             other => mode = mode_of(other),
@@ -517,6 +506,24 @@ mod tests {
         let dotted = &reverse[&b"tool.search".to_vec()];
         assert!(!dotted.tool_search && dotted.name == b"tool.search");
         assert!(reverse[&b"tool_search".to_vec()].tool_search);
+    }
+
+    #[test]
+    fn response_identities_match_request_names() {
+        let raw = br#"{"tools":[{"type":"function","name":"a b"},{"type":"function","name":"a_b"},{"type":"namespace","name":"ns","tools":[{"type":"function","name":"lookup"}]},{"type":"function","name":"tool_search"},{"type":"tool_search","execution":"client"}]}"#;
+        let (decls, forward, expected) = gemini_function_declarations(&gj::parse(raw));
+        let reverse = reverse_identity_map(raw);
+        assert_eq!(decls.len(), 5);
+        assert_eq!(reverse.len(), expected.len());
+        for (name, identity) in expected {
+            let actual = &reverse[&name];
+            assert_eq!(
+                (&actual.name, &actual.namespace, actual.tool_search),
+                (&identity.name, &identity.namespace, identity.tool_search)
+            );
+        }
+        assert_eq!(forward[b"lookup".as_slice()], b"ns__lookup");
+        assert!(reverse[&client_tool_search_name(&forward)].tool_search);
     }
 
     #[test]

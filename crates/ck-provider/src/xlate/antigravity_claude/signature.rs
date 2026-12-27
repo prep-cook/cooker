@@ -472,6 +472,8 @@ pub(super) fn tool_use_signature(model: &str, block: &Res<'_>) -> Vec<u8> {
     if target == Provider::Claude {
         vec![]
     } else {
-        SKIP_SIGNATURE.to_vec()
+        crate::signature::GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR
+            .as_bytes()
+            .to_vec()
     }
 }

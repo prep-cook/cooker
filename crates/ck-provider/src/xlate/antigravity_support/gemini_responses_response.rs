@@ -1,11 +1,11 @@
 //! Steps of the Gemini to Responses response conversion the Antigravity translators use.
 
-use crate::gostr::GoStr;
 use crate::json::{self as gj, Res};
+use crate::signature::GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR;
 use crate::signature::{Provider, provider_from_model_name};
 use crate::xlate::antigravity_support::claude_responses_response::{Echo, copy_request_fields, pick_request};
 use crate::xlate::antigravity_support::gemini_responses::{
-    ANY, BYPASS_SIGNATURE, FUNCTION, NEXT, PREVIOUS, STANDALONE, TEXT, cache_text_signatures, encode_carrier,
+    ANY, FUNCTION, NEXT, PREVIOUS, STANDALONE, TEXT, cache_text_signatures, encode_carrier,
 };
 use crate::xlate::apply_patch::{self, CallState};
 use crate::xlate::common::{
@@ -16,7 +16,7 @@ use crate::xlate::gemini_web_search::{self as ws, PartMapping};
 use crate::xlate::responses_tools::{Identity, reverse_identity_map, unwrap_custom_tool_input};
 use crate::xlate::stream::GoStream;
 use crate::xlate::{Error, ResponseCtx};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod emit;
@@ -137,8 +137,7 @@ struct CompletedReasoning {
 #[derive(Default)]
 struct State {
     model: String,
-    original: Vec<u8>,
-    translated: Vec<u8>,
+    response_model: Vec<u8>,
     request: Vec<u8>,
     tool_error: Option<String>,
     seq: i64,
@@ -176,7 +175,7 @@ struct State {
     hidden_text_signatures: HashMap<Vec<u8>, Vec<Vec<u8>>>,
 
     next_index: i64,
-    func_args: BTreeMap<i64, Vec<u8>>,
+    func_args: HashMap<i64, Vec<u8>>,
     func_input: HashMap<i64, Vec<u8>>,
     func_custom: HashMap<i64, bool>,
     func_tool_search: HashSet<i64>,
@@ -185,7 +184,7 @@ struct State {
     func_names: HashMap<i64, Vec<u8>>,
     func_namespaces: HashMap<i64, Vec<u8>>,
     func_call_ids: HashMap<i64, Vec<u8>>,
-    func_done: HashSet<i64>,
+    saw_function_call: bool,
     sanitized_names: Option<HashMap<Vec<u8>, Vec<u8>>>,
     identities: HashMap<Vec<u8>, Identity>,
     evidence: EvidenceLog,
@@ -307,10 +306,16 @@ impl EvidenceLog {
 
 pub fn go_stream(ctx: &ResponseCtx<'_>) -> Box<dyn GoStream> {
     let request = pick_request(ctx.original_request, ctx.translated_request).to_vec();
+    let mut response_model = request_model_name(ctx.original_request, ctx.translated_request);
+    if response_model.is_empty() {
+        response_model = ctx.model.as_bytes().to_vec();
+    }
+    let web_search_stream_mode =
+        web_search_stream_mode(ctx.model, &response_model, ctx.original_request, ctx.translated_request);
     Box::new(State {
         model: ctx.model.to_owned(),
-        original: ctx.original_request.to_vec(),
-        translated: ctx.translated_request.to_vec(),
+        response_model,
+        web_search_stream_mode,
         sanitized_names: sanitized_tool_name_map(ctx.original_request),
         identities: reverse_identity_map(&request),
         request,
@@ -359,7 +364,7 @@ impl State {
             return;
         }
         let (event_type, status, incomplete_details) = terminal_state(&self.finish_reason);
-        self.message_status = status;
+        self.message_status = output_status(status);
         if !self.pending_reasoning_signature.is_empty() {
             let pending = std::mem::take(&mut self.pending_reasoning_signature);
             self.emit_trailing_detached_reasoning(&pending, out);
@@ -369,62 +374,14 @@ impl State {
         self.finalize_reasoning(out);
         self.finalize_message(out);
 
-        let open: Vec<i64> = self
-            .func_args
-            .keys()
-            .copied()
-            .filter(|i| !self.func_done.contains(i))
-            .collect();
-        for index in open {
-            let call_id = self.func_call_ids.get(&index).cloned().unwrap_or_default();
-            let name = self.func_names.get(&index).cloned().unwrap_or_default();
-            let namespace = self.func_namespaces.get(&index).cloned().unwrap_or_default();
-            if self.func_tool_search.contains(&index) {
-                let args = self
-                    .func_args
-                    .get(&index)
-                    .filter(|a| !a.is_empty())
-                    .cloned()
-                    .unwrap_or(b"{}".to_vec());
-                let item = tool_search_call_item(&call_id, status, &args);
-                let seq = self.next_seq();
-                out.push(tool_search_call_event("response.output_item.done", seq, index, &item));
-            } else if self.func_custom.get(&index).copied().unwrap_or(false) {
-                let input = self.func_input.get(&index).cloned().unwrap_or_default();
-                let item_id = [&b"ctc_"[..], &call_id].concat();
-                let mut input_done = br#"{"type":"response.custom_tool_call_input.done","sequence_number":0,"item_id":"","output_index":0,"input":""}"#.to_vec();
-                let seq = self.next_seq();
-                gj::set_int(&mut input_done, "sequence_number", seq);
-                gj::set_str(&mut input_done, "item_id", &item_id);
-                gj::set_int(&mut input_done, "output_index", index);
-                gj::set_str(&mut input_done, "input", &input);
-                out.push(event("response.custom_tool_call_input.done", &input_done));
-                let mut item_done = br#"{"type":"response.output_item.done","sequence_number":0,"output_index":0,"item":{"id":"","type":"custom_tool_call","status":"completed","input":"","call_id":"","name":""}}"#.to_vec();
-                let seq = self.next_seq();
-                gj::set_int(&mut item_done, "sequence_number", seq);
-                gj::set_int(&mut item_done, "output_index", index);
-                gj::set_str(&mut item_done, "item.id", &item_id);
-                gj::set_str(&mut item_done, "item.input", &input);
-                gj::set_str(&mut item_done, "item.call_id", &call_id);
-                set_identity(&mut item_done, &name, &namespace, "item");
-                out.push(event("response.output_item.done", &item_done));
-            } else {
-                let args = self
-                    .func_args
-                    .get(&index)
-                    .filter(|a| !a.is_empty())
-                    .cloned()
-                    .unwrap_or(b"{}".to_vec());
-                self.function_call_done(index, &call_id, &args, &name, &namespace, out);
-            }
-            self.func_done.insert(index);
-        }
-
         let mut completed = br#"{"type":"response.completed","sequence_number":0,"response":{"id":"","object":"response","created_at":0,"status":"completed","background":false,"error":null}}"#.to_vec();
         gj::set_str(&mut completed, "type", event_type);
         gj::set_str(&mut completed, "response.status", status);
         if let Some(details) = incomplete_details {
             gj::set_raw(&mut completed, "response.incomplete_details", details);
+        }
+        if status == "failed" {
+            gj::set_raw(&mut completed, "response.error", MALFORMED_FUNCTION_CALL_ERROR);
         }
         let seq = self.next_seq();
         gj::set_int(&mut completed, "sequence_number", seq);
@@ -436,6 +393,21 @@ impl State {
         }
         self.emit_late_citations(out);
 
+        let outputs = self.output_snapshot(self.message_status);
+        if !outputs.is_empty() {
+            gj::set_raw(&mut completed, "response.output", gj::join(&outputs));
+        }
+        if self.ws_done {
+            gj::set_int(&mut completed, "response.tool_usage.web_search.num_requests", 1);
+        }
+        if self.usage.present {
+            gj::set_raw(&mut completed, "response.usage", self.usage.json());
+        }
+        out.push(event(event_type, &completed));
+        self.completed = true;
+    }
+
+    fn output_snapshot(&self, status: &str) -> Vec<Vec<u8>> {
         let mut outputs: Vec<Vec<u8>> = vec![];
         for index in 0..self.next_index {
             if self.ws_done && index == self.ws_index {
@@ -484,17 +456,7 @@ impl State {
                 }
             }
         }
-        if !outputs.is_empty() {
-            gj::set_raw(&mut completed, "response.output", gj::join(&outputs));
-        }
-        if self.ws_done {
-            gj::set_int(&mut completed, "response.tool_usage.web_search.num_requests", 1);
-        }
-        if self.usage.present {
-            gj::set_raw(&mut completed, "response.usage", self.usage.json());
-        }
-        out.push(event(event_type, &completed));
-        self.completed = true;
+        outputs
     }
 }
 

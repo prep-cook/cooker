@@ -2,6 +2,7 @@
 
 use crate::codec::responses::request::PROVEN;
 use crate::json::{self as gj, Kind, Res};
+use crate::signature::GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR;
 use crate::signature::{self as sig, BlockKind, Provider};
 use crate::xlate::antigravity_support::claude_responses::{
     extract_call_id, normalize_tool_call_outputs, qualify_namespace_name,
@@ -13,7 +14,7 @@ use crate::xlate::common::{
 };
 use crate::xlate::gemini_web_search as ws;
 use crate::xlate::responses_tools::{
-    client_tool_search_name, gemini_function_declarations, is_client_tool_search_item, map_tool_name,
+    client_tool_search_name, gemini_function_declarations, is_client_tool_search_item, map_sanitized_function_name,
     tool_choice_to_gemini,
 };
 use base64::Engine as _;
@@ -31,7 +32,7 @@ mod tool_search;
 
 use carrier::*;
 pub(crate) use carrier::{
-    ANY, BYPASS_SIGNATURE, FUNCTION, NEXT, PREVIOUS, STANDALONE, TEXT, encode_carrier, go_base64, go_base64_decode,
+    ANY, FUNCTION, NEXT, PREVIOUS, STANDALONE, TEXT, encode_carrier, go_base64, go_base64_decode,
 };
 pub(crate) use contents::merge_adjacent_user_contents;
 use contents::*;
@@ -61,7 +62,7 @@ pub(crate) fn convert_with_sources(model: &str, raw: &[u8]) -> Result<(Vec<u8>, 
 
     let mut system_parts: Vec<Vec<u8>> = vec![];
     let instructions = root.get("instructions");
-    if instructions.exists() {
+    if instructions.kind != Kind::Null {
         system_parts.push(text_part(&instructions.bytes()));
     }
 
@@ -136,17 +137,17 @@ fn set_tools(
 /// The `generationConfig` of the request: limits, sampling, stops, text format and effort.
 fn set_generation_config(out: &mut Vec<u8>, root: &Res<'_>) {
     let max_output = root.get("max_output_tokens");
-    if max_output.exists() {
+    if max_output.kind != Kind::Null {
         let mut config = br#"{"maxOutputTokens":0}"#.to_vec();
         gj::set_int(&mut config, "maxOutputTokens", max_output.int());
         gj::set_raw(out, "generationConfig", config);
     }
     let temperature = root.get("temperature");
-    if temperature.exists() {
+    if temperature.kind != Kind::Null {
         gj::set_f64(out, "generationConfig.temperature", temperature.float());
     }
     let top_p = root.get("top_p");
-    if top_p.exists() {
+    if top_p.kind != Kind::Null {
         gj::set_f64(out, "generationConfig.topP", top_p.float());
     }
     let stop = root.get("stop_sequences");
@@ -172,6 +173,26 @@ fn set_generation_config(out: &mut Vec<u8>, root: &Res<'_>) {
             gj::set_int(out, "generationConfig.thinkingConfig.thinkingBudget", -1);
         } else if !effort.is_empty() {
             gj::set_str(out, "generationConfig.thinkingConfig.thinkingLevel", &effort);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_responses_settings_are_omitted_but_zero_and_instructions_survive() {
+        let raw = br#"{"input":"hello","instructions":null,"max_output_tokens":null,"temperature":null,"top_p":null}"#;
+        let (out, _) = convert_with_sources("gemini-3-flash", raw).unwrap();
+        assert!(!gj::get(&out, "systemInstruction").exists());
+        assert!(!gj::get(&out, "generationConfig").exists());
+
+        let raw = br#"{"input":"hello","instructions":"Be concise","max_output_tokens":0,"temperature":0,"top_p":0}"#;
+        let (out, _) = convert_with_sources("gemini-3-flash", raw).unwrap();
+        assert_eq!(gj::get(&out, "systemInstruction.parts.0.text").str(), "Be concise");
+        for field in ["maxOutputTokens", "temperature", "topP"] {
+            assert_eq!(gj::get(&out, &format!("generationConfig.{field}")).raw.as_ref(), b"0");
         }
     }
 }

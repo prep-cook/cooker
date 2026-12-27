@@ -362,7 +362,7 @@ pub(super) fn function_call_part(item: &Res<'_>, signature: &[u8], forward: &Has
     if !namespace.is_empty() {
         name = qualify_namespace_name(&namespace, &name);
     }
-    let name = map_tool_name(forward, &name);
+    let name = map_sanitized_function_name(forward, &name);
     let mut part = br#"{"functionCall":{"name":"","args":{}}}"#.to_vec();
     gj::set_str(&mut part, "functionCall.name", &name);
     gj::set_str(&mut part, "thoughtSignature", signature);

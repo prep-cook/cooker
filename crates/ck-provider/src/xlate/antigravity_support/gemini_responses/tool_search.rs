@@ -84,7 +84,7 @@ fn discovered_tool_names(tools: &Res<'_>, forward: &HashMap<Vec<u8>, Vec<u8>>) -
         if name.is_empty() {
             return;
         }
-        let mapped = map_tool_name(forward, name);
+        let mapped = map_sanitized_function_name(forward, name);
         if seen.insert(mapped.clone()) {
             names.push(mapped);
         }

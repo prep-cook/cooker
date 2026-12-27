@@ -1,6 +1,7 @@
 //! Response evidence, identity, usage and terminal state.
 
 use super::*;
+use crate::codec::gemini::response::FinishCause;
 
 /// What the stream has seen of one function call across repeated snapshots.
 #[derive(Default)]
@@ -125,14 +126,30 @@ impl Usage {
     }
 }
 
-/// geminiResponsesTerminalState: `MAX_TOKENS` ends the response as incomplete.
+pub(super) const MALFORMED_FUNCTION_CALL_ERROR: &str =
+    r#"{"code":"server_error","message":"The upstream returned a malformed function call"}"#;
+
 pub(super) fn terminal_state(finish_reason: &[u8]) -> (&'static str, &'static str, Option<&'static str>) {
-    if String::from_utf8_lossy(trim_space(finish_reason)).go_eq_fold("MAX_TOKENS") {
-        return (
+    match FinishCause::from_wire(trim_space(finish_reason)) {
+        FinishCause::Limit => (
             "response.incomplete",
             "incomplete",
             Some(r#"{"reason":"max_output_tokens"}"#),
-        );
+        ),
+        FinishCause::Filter => (
+            "response.incomplete",
+            "incomplete",
+            Some(r#"{"reason":"content_filter"}"#),
+        ),
+        FinishCause::MalformedCall => ("response.failed", "failed", None),
+        _ => ("response.completed", "completed", None),
     }
-    ("response.completed", "completed", None)
+}
+
+pub(super) fn output_status(response_status: &str) -> &str {
+    if response_status == "failed" {
+        "incomplete"
+    } else {
+        response_status
+    }
 }

@@ -28,6 +28,10 @@ translators the Antigravity executor runs. The codec tests (`anthropic/golden.rs
 `interactions_codec.rs`, `semantic/reasoning.rs`) read the files by meaning, through the
 ingress and egress of each protocol.
 
+The Antigravity fixtures include corrections to the recorded outputs: Chat finish reasons
+and native reason metadata, stop sequences in Chat and Messages requests, and Responses
+content-filter status. Keep these protocol expectations when recording again.
+
 A request Go refuses (v8.0.35's `UserTurnDrops`: a user turn left empty because its
 attachments cannot be sent) is recorded as `request_error`, and `golden.rs` requires the
 same message. Recordings used the translator registry without contacting a provider. The inputs come from converter calls, JSON and SSE literals in the Go tests, and shared edge cases for model capabilities, string escaping, numeric coercions, malformed bytes and tool state.

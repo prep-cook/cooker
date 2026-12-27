@@ -239,20 +239,3 @@ pub fn normalize_openai_file_data(filename: &[u8], fallback: &[u8], data: &[u8])
         .any(|f| String::from_utf8_lossy(trim_space(f)).go_eq_fold("base64"))
         .then(|| (mime.to_vec(), payload.to_vec()))
 }
-
-/// strings.ToUpper (Go's simple case mapping; invalid bytes become U+FFFD once any rune
-/// is not ASCII).
-pub fn go_upper(s: &[u8]) -> Vec<u8> {
-    if s.is_ascii() {
-        return s.to_ascii_uppercase();
-    }
-    let mut out = Vec::with_capacity(s.len());
-    let mut buf = [0; 4];
-    for c in go_runes(s) {
-        out.extend_from_slice(crate::gostr::to_upper_rune(c).encode_utf8(&mut buf).as_bytes());
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests;

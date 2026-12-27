@@ -24,6 +24,9 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> 
     if let Some(details) = incomplete_details {
         gj::set_raw(&mut resp, "incomplete_details", details);
     }
+    if status == "failed" {
+        gj::set_raw(&mut resp, "error", MALFORMED_FUNCTION_CALL_ERROR);
+    }
     let mut id = root.get("responseId").bytes().into_owned();
     if id.is_empty() {
         id = format!(
@@ -223,7 +226,7 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> 
                     .into_bytes()
                 };
                 let item = if identity.tool_search {
-                    tool_search_call_item(&call_id, status, &args)
+                    tool_search_call_item(&call_id, output_status(status), &args)
                 } else if identity.custom {
                     let mut input = unwrap_custom_tool_input(&args);
                     if identity.apply_patch {
@@ -241,19 +244,9 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> 
                         }
                         evidence.items[evidence_index].patch_call = Some(patch);
                     }
-                    let mut item = br#"{"id":"","type":"custom_tool_call","status":"completed","input":"","call_id":"","name":""}"#.to_vec();
-                    gj::set_str(&mut item, "id", [&b"ctc_"[..], &call_id].concat());
-                    gj::set_str(&mut item, "call_id", &call_id);
-                    gj::set_str(&mut item, "input", &input);
-                    set_identity(&mut item, &identity.name, &identity.namespace, "");
-                    item
+                    custom_call_item(&call_id, &input, &identity.name, &identity.namespace)
                 } else {
-                    let mut item = br#"{"id":"","type":"function_call","status":"completed","arguments":"","call_id":"","name":""}"#.to_vec();
-                    gj::set_str(&mut item, "id", [&b"fc_"[..], &call_id].concat());
-                    gj::set_str(&mut item, "call_id", &call_id);
-                    gj::set_str_no_html(&mut item, "arguments", &args);
-                    set_identity(&mut item, &identity.name, &identity.namespace, "");
-                    item
+                    function_call_item(&call_id, &args, &identity.name, &identity.namespace)
                 };
                 order.push(Output::Function(function_outputs.len()));
                 function_outputs.push((item, signature));
@@ -382,7 +375,11 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> 
                 }
                 let id = [b"msg_", &rid[..], format!("_{i}").as_bytes()].concat();
                 let annotations = citations.get(&(i as i64)).cloned().unwrap_or_default();
-                let status = if active_message == Some(i) { status } else { "completed" };
+                let status = if active_message == Some(i) {
+                    output_status(status)
+                } else {
+                    "completed"
+                };
                 outputs.push(message_item(&id, text, status, &annotations));
             }
             Output::Function(i) => {

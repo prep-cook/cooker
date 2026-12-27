@@ -8,6 +8,10 @@ use crate::gemini_schema::{SchemaWork, for_gemini_json_schema};
 pub(crate) type Declarations = (Vec<Vec<u8>>, HashMap<Vec<u8>, Vec<u8>>, HashMap<Vec<u8>, Identity>);
 
 pub(crate) fn gemini_function_declarations(root: &Res<'_>) -> Declarations {
+    assign_names(root, true)
+}
+
+pub(super) fn assign_names(root: &Res<'_>, render: bool) -> Declarations {
     let descriptors = descriptors_with(root, true);
     let winning = winning_descriptors(&descriptors);
     let search_history = has_search_history(root);
@@ -45,10 +49,7 @@ pub(crate) fn gemini_function_declarations(root: &Res<'_>) -> Declarations {
         let gemini_name = if d.client_search {
             search_name.clone()
         } else {
-            match sanitized.get(&d.name) {
-                Some(mapped) if !mapped.is_empty() => mapped.clone(),
-                _ => sanitize_function_name(&d.name),
-            }
+            map_sanitized_function_name(&sanitized, &d.name)
         };
         if !d.client_search {
             forward.insert(d.name.clone(), gemini_name.clone());
@@ -67,7 +68,9 @@ pub(crate) fn gemini_function_declarations(root: &Res<'_>) -> Declarations {
         }
         reverse.insert(gemini_name.clone(), identity);
 
-        declarations.push(function_declaration(d, &gemini_name, apply_patch, &mut work));
+        if render {
+            declarations.push(function_declaration(d, &gemini_name, apply_patch, &mut work));
+        }
     }
     add_local_aliases(&mut forward, &winning);
     (declarations, forward, reverse)
@@ -80,16 +83,9 @@ fn winning_descriptors<'d, 'a>(descriptors: &'d [Descriptor<'a>]) -> Vec<&'d Des
     let mut winners: HashMap<(&[u8], bool), usize> = HashMap::new();
     for d in descriptors {
         let key = (d.name.as_slice(), d.client_search);
-        let better = winners.get(&key).is_none_or(|&w| {
-            let c = &descriptors[w];
-            if d.priority != c.priority {
-                d.priority < c.priority
-            } else if d.direct != c.direct {
-                d.direct
-            } else {
-                d.order < c.order
-            }
-        });
+        let better = winners
+            .get(&key)
+            .is_none_or(|&w| precedence(d) < precedence(&descriptors[w]));
         if better {
             winners.insert(key, d.order);
         }

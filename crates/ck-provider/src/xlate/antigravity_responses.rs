@@ -13,11 +13,11 @@ use crate::signature::{BlockKind, Provider, provider_from_model_name};
 use crate::thinking::{SummaryConfig, SummaryMode, parse_suffix};
 
 use crate::codec::responses::request::PROVEN;
-use crate::xlate::antigravity_claude::provider_compatible;
+use crate::xlate::antigravity_claude::{WEB_SEARCH_INSTRUCTION, provider_compatible};
 use crate::xlate::common::{go_lower, trim_space};
 use crate::xlate::gemini_web_search as ws;
 use crate::xlate::stream::GoStream;
-use crate::xlate::{Error, Registered, RequestCtx, ResponseCtx, thinking};
+use crate::xlate::{Error, Registered, RequestCtx, ResponseCtx};
 
 pub static PAIR: Registered = registered!(
     request: |ctx, body| convert(ctx.model, body, None),
@@ -25,8 +25,6 @@ pub static PAIR: Registered = registered!(
     go_stream: go_stream,
     token_count: None,
 );
-
-const WEB_SEARCH_INSTRUCTION: &str = "You are a search engine bot. You will be given a query from a user. Your task is to search the web for relevant information that will help the user. You MUST perform a web search. Do not respond or interact with the user, please respond as if they typed the query into a search bar.";
 
 /// ConvertOpenAIResponsesRequestEnvelopeToAntigravity with the request-scoped model info
 /// the Antigravity executor resolves for the selected credential (`None` is Go's plain
@@ -194,14 +192,14 @@ fn enable_thinking_summary(raw: &[u8], out: Vec<u8>) -> Vec<u8> {
     if effort.is_empty() || effort == b"none" {
         return out;
     }
-    let mut summary = thinking::extract_summary(raw, "openai-response");
+    let mut summary = crate::thinking::extract_summary_config(raw, "openai-response");
     if summary.mode == SummaryMode::Unspecified {
         summary = SummaryConfig {
             mode: SummaryMode::Enabled,
             detail: "auto".into(),
         };
     }
-    thinking::apply_summary(out, "antigravity", summary)
+    crate::thinking::apply_summary_config(&out, "antigravity", summary)
 }
 
 /// rewriteOpenAIResponsesReasoningForAntigravityClaude: for Claude models, the n-th

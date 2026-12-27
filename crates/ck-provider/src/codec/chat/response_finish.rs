@@ -11,7 +11,7 @@ impl State {
     /// Whether a call of this choice still awaits argument parts: a function call has none yet,
     /// or they are an unfinished JSON value, and `finish` did not cut the answer short. Such a
     /// choice stays open, so the parts reach the client before the calls end.
-    pub(super) fn arguments_follow(&self, doc: &Document, finish: usize, position: usize) -> Result<bool> {
+    fn arguments_follow(&self, doc: &Document, finish: usize, position: usize) -> Result<bool> {
         let open = self.choices[position].tools.iter().any(|tool| match &tool.parser {
             Some(parser) => parser.nodes().first().is_none_or(|node| node.span.end == 0),
             // No `arguments` member so far; arguments that are not JSON dropped their parser.
@@ -20,11 +20,43 @@ impl State {
         Ok(open && !self.truncating(doc, finish)?)
     }
 
-    pub(super) fn finish_choice(
+    pub(super) fn record_finish(
+        &mut self,
+        owner: &mut Writer,
+        doc: &Document,
+        choice: usize,
+        position: usize,
+        buffered: bool,
+    ) -> Result<()> {
+        let finish = doc.member(choice, "finish_reason")?;
+        let Some(finish) = finish.filter(|&n| !matches!(doc.node(n).map(|n| n.value), Ok(Value::Null))) else {
+            return if buffered { Err(Error::Truncated) } else { Ok(()) };
+        };
+        let native = doc
+            .member(choice, "native_finish_reason")?
+            .filter(|&n| matches!(doc.node(n).map(|n| n.value), Ok(Value::String(_))));
+        if !buffered && self.arguments_follow(doc, finish, position)? {
+            self.choices[position].held_finish = Some(mapped_document(owner, |e| {
+                e.bytes(b"{\"finish_reason\":")?;
+                doc.write(finish, e)?;
+                if let Some(native) = native {
+                    e.bytes(b",\"native_finish_reason\":")?;
+                    doc.write(native, e)?;
+                }
+                e.bytes(b"}")
+            })?);
+            Ok(())
+        } else {
+            self.finish_choice(owner, doc, finish, native, position)
+        }
+    }
+
+    fn finish_choice(
         &mut self,
         owner: &mut Writer,
         doc: &Document,
         finish: usize,
+        native: Option<usize>,
         position: usize,
     ) -> Result<()> {
         if !self.choices[position].audio.complete() {
@@ -83,7 +115,7 @@ impl State {
             },
             |e| {
                 e.bytes(b",\"native_finish_reason\":")?;
-                doc.write(finish, e)
+                doc.write(native.unwrap_or(finish), e)
             },
         )?;
         self.choices[position].finished = true;
@@ -143,7 +175,14 @@ impl State {
         // No more parts follow: a held finish applies now.
         for position in 0..self.choices.len() {
             if let Some(finish) = self.choices[position].held_finish.take() {
-                self.finish_choice(owner, &finish, finish.root(), position)?;
+                let root = finish.root();
+                self.finish_choice(
+                    owner,
+                    &finish,
+                    finish.required(root, "finish_reason")?,
+                    finish.member(root, "native_finish_reason")?,
+                    position,
+                )?;
             }
         }
         if self.terminal || self.choices.is_empty() || self.choices.iter().any(|choice| !choice.finished) {

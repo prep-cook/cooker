@@ -108,7 +108,7 @@ fn tool_names_by_call(items: &[Res<'_>], forward: &HashMap<Vec<u8>, Vec<u8>>) ->
             if !namespace.is_empty() {
                 name = qualify_namespace_name(&namespace, &name);
             }
-            map_tool_name(forward, &name)
+            map_sanitized_function_name(forward, &name)
         });
     }
     names_by_call
@@ -315,7 +315,7 @@ fn replayed_call_content(
 ) -> Vec<u8> {
     let raw_signature = trimmed(item, SIGNATURE_FIELD);
     let signature = if raw_signature.is_empty() {
-        BYPASS_SIGNATURE.to_vec()
+        GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.as_bytes().to_vec()
     } else {
         sig::gemini_replay_signature_or_bypass(&raw_signature, BlockKind::GeminiFunctionCall).into_bytes()
     };
@@ -411,7 +411,7 @@ fn reasoning_item(
             i += 1;
         } else if is_tool_call(next) && can_bind_function && trimmed(next, SIGNATURE_FIELD).is_empty() {
             let function_signature = if signature.is_empty() {
-                BYPASS_SIGNATURE.to_vec()
+                GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.as_bytes().to_vec()
             } else {
                 signature.clone()
             };

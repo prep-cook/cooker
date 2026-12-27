@@ -162,7 +162,10 @@ fn tool_use_block(
     let mut part = b"{}".to_vec();
     let mut signature = tool_use_signature(model, block);
     if !parts.pending.is_empty() {
-        if parts.pending_targets(FUNCTION) && (signature.is_empty() || signature == SKIP_SIGNATURE) {
+        if parts.pending_targets(FUNCTION)
+            && (signature.is_empty()
+                || signature == crate::signature::GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR.as_bytes())
+        {
             signature = parts.pending.clone();
         } else {
             let pending = parts.pending.clone();

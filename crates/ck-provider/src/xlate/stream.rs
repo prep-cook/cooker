@@ -152,12 +152,7 @@ fn frame_len(chunk: &[u8]) -> usize {
 
 fn can_emit_without_delimiter(chunk: &[u8]) -> bool {
     let trimmed = crate::xlate::common::trim_space(chunk);
-    let needs_more_data = has_field(trimmed, b"event:") && !has_field(trimmed, b"data:");
-    !trimmed.is_empty()
-        && !needs_more_data
-        && has_field(trimmed, b"event:")
-        && has_field(trimmed, b"data:")
-        && data_lines_valid(trimmed)
+    !trimmed.is_empty() && has_field(trimmed, b"event:") && has_field(trimmed, b"data:") && data_lines_valid(trimmed)
 }
 
 /// writeResponsesSSEChunk: the frame, then whatever completes its blank line.

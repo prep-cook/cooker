@@ -17,7 +17,9 @@ use crate::xlate::common::{
     system_reminder_text, trim_space,
 };
 use crate::xlate::responses_tools::{map_sanitized_function_name, sanitized_function_name_map};
-use crate::xlate::{Error, Registered, thinking};
+use crate::xlate::{Error, Registered};
+
+mod settings;
 
 pub static PAIR: Registered = registered!(
     request: |ctx, body| convert(ctx.model, body),
@@ -26,7 +28,6 @@ pub static PAIR: Registered = registered!(
     token_count: None,
 );
 
-const SKIP_SIGNATURE: &str = "skip_thought_signature_validator";
 const CONFIG: &str = "request.generationConfig";
 const THINKING: &str = "request.generationConfig.thinkingConfig";
 /// The bytes one request may add by giving a tool response to further calls that repeat its
@@ -102,73 +103,10 @@ fn convert(model: &str, raw: &[u8]) -> Result<Vec<u8>, Error> {
         }
     }
     normalize_thinking_config(&mut out);
-    let summary = thinking::extract_summary(raw, "openai");
-    out = thinking::apply_summary(out, "antigravity", summary);
+    let summary = crate::thinking::extract_summary_config(raw, "openai");
+    out = crate::thinking::apply_summary_config(&out, "antigravity", summary);
 
-    for (from, to) in [("temperature", "temperature"), ("top_p", "topP"), ("top_k", "topK")] {
-        let v = gj::get(raw, from);
-        if v.kind == Kind::Number {
-            gj::set_f64(&mut out, &format!("{CONFIG}.{to}"), v.num);
-        }
-    }
-    let max_tokens = gj::get(raw, "max_tokens");
-    let max_completion = gj::get(raw, "max_completion_tokens");
-    if max_tokens.kind == Kind::Number {
-        gj::set_f64(&mut out, "request.generationConfig.maxOutputTokens", max_tokens.num);
-    } else if max_completion.kind == Kind::Number {
-        gj::set_f64(&mut out, "request.generationConfig.maxOutputTokens", max_completion.num);
-    }
-    let format = gj::get(raw, "response_format");
-    if format.exists() {
-        let kind = go_lower(trim_space(&format.get("type").bytes()));
-        if kind == b"json_object" || kind == b"json_schema" {
-            for key in [
-                "responseSchema",
-                "responseJsonSchema",
-                "response_schema",
-                "response_json_schema",
-            ] {
-                gj::delete(&mut out, &format!("{CONFIG}.{key}"));
-            }
-            gj::set_str(
-                &mut out,
-                "request.generationConfig.responseMimeType",
-                "application/json",
-            );
-            let schema = format.get("json_schema.schema");
-            if kind == b"json_schema" && schema.exists() {
-                gj::set_raw(&mut out, "request.generationConfig.responseSchema", &schema.raw);
-            }
-        }
-    }
-    let n = gj::get(raw, "n");
-    if n.kind == Kind::Number && n.int() > 1 {
-        gj::set_int(&mut out, "request.generationConfig.candidateCount", n.int());
-    }
-    let modalities = gj::get(raw, "modalities");
-    if modalities.is_array() {
-        let mods: Vec<&str> = modalities
-            .array()
-            .iter()
-            .filter_map(|m| match go_lower(&m.bytes()).as_slice() {
-                b"text" => Some("TEXT"),
-                b"image" => Some("IMAGE"),
-                _ => None,
-            })
-            .collect();
-        if !mods.is_empty() {
-            gj::set_strs(&mut out, "request.generationConfig.responseModalities", &mods);
-        }
-    }
-    let image_config = gj::get(raw, "image_config");
-    if image_config.is_object() {
-        for (from, to) in [("aspect_ratio", "aspectRatio"), ("image_size", "imageSize")] {
-            let v = image_config.get(from);
-            if v.kind == Kind::String {
-                gj::set_str(&mut out, &format!("{CONFIG}.imageConfig.{to}"), &v.s);
-            }
-        }
-    }
+    settings::apply(&mut out, raw);
 
     let messages = gj::get(raw, "messages");
     if messages.is_array() {
@@ -433,7 +371,11 @@ fn call_parts(calls: &Res<'_>, names: &HashMap<Vec<u8>, Vec<u8>>, parts: &mut Ve
             // sjson stores a []byte value as a JSON string.
             gj::set_str(&mut part, "functionCall.args.params", &args);
         }
-        gj::set_str(&mut part, "thoughtSignature", SKIP_SIGNATURE);
+        gj::set_str(
+            &mut part,
+            "thoughtSignature",
+            crate::signature::GEMINI_SKIP_THOUGHT_SIGNATURE_VALIDATOR,
+        );
         parts.push(part);
         called.push((raw_id, id, name));
     }

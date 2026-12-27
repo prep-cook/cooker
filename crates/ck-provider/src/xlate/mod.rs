@@ -62,7 +62,6 @@ mod replay_cache;
 pub(crate) mod responses_tools;
 pub mod sse;
 pub mod stream;
-mod thinking;
 
 /// translatorcommon.UserRun, for executors that refuse an emptied user turn (Devin).
 pub use common::UserRun;
@@ -247,10 +246,10 @@ fn translate_registered(
     native: impl FnOnce(&[u8]) -> Result<Vec<u8>, Error> + Send,
 ) -> Result<Vec<u8>, Error> {
     deep_stack(levels(&[body]), || {
-        let summary = thinking::extract_translated_summary(body, client.as_str(), upstream.as_str());
+        let summary = crate::thinking::extract_translated_summary_config(body, client.as_str(), upstream.as_str());
         let out = native(body)?;
-        Ok(thinking::apply_summary_for_model(
-            out,
+        Ok(crate::thinking::apply_summary_config_for_model(
+            &out,
             upstream.as_str(),
             ctx.model,
             summary,
