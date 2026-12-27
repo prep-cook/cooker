@@ -216,8 +216,8 @@ async fn redirecting() -> (SocketAddr, Arc<Mutex<Vec<(HeaderMap, Bytes)>>>) {
 }
 
 /// A request with a credential, wherever it holds it, is not redirected to another scheme,
-/// host or port; within its origin the credential goes along. One without goes anywhere, with
-/// its body.
+/// host or port; within its origin the credential goes along. Nor is one with a body. One with
+/// neither goes anywhere.
 #[tokio::test]
 async fn a_credential_never_leaves_its_origin() {
     const SECRET: &str = "sk-review-secret";
@@ -230,6 +230,7 @@ async fn a_credential_never_leaves_its_origin() {
         "Api-Key",
         "Cookie",
         "X-Relay-Key",
+        "X-RelayApiKey",
     ];
     let queries = [
         "?key=",
@@ -276,13 +277,17 @@ async fn a_credential_never_leaves_its_origin() {
         }
     }
     for (path, exact) in [("/port", false), ("/port", true), ("/host", false), ("/host", true)] {
-        let plain = ("", String::new(), "?page=2&key=".to_owned());
-        let upstream = send(path, exact, plain, Some("{}")).await.unwrap();
+        let plain = || ("", String::new(), "?page=2&key=".to_owned());
+        let error = send(path, exact, plain(), Some("{}")).await.err().expect(path);
+        assert_eq!(error.status, 502, "{path} (exact: {exact})");
+        assert!(reached.lock().unwrap().is_empty(), "{path} (exact: {exact})");
+        let upstream = send(path, exact, plain(), None).await.unwrap();
         assert_eq!(upstream.status, 200, "{path} (exact: {exact})");
-        let seen = std::mem::take(&mut *reached.lock().unwrap());
-        assert_eq!(seen.len(), 1, "{path} (exact: {exact})");
-        assert_eq!(seen[0].1, "{}", "{path} (exact: {exact})");
+        assert_eq!(reached.lock().unwrap().drain(..).count(), 1, "{path} (exact: {exact})");
     }
+    let same = ("", String::new(), String::new());
+    assert_eq!(send("/same", false, same, Some("{}")).await.unwrap().status, 200);
+    assert_eq!(reached.lock().unwrap()[0].1, "{}");
 }
 
 /// Go's `Client.Timeout` bounds the whole exchange: redirect hops share one deadline
