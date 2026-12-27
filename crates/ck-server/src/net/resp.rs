@@ -2,14 +2,30 @@
 //! management clients `AUTH` with the management key, then `LPOP`/`RPOP` queued usage
 //! records or `SUBSCRIBE` to the `usage` and `errors` channels. The listener routes a
 //! connection here when its first byte is a RESP type prefix.
+//!
+//! Until its `AUTH` succeeds a connection is a stranger's: its commands are small and it has
+//! little time. Once signed in it may idle, as a subscriber waits, until the management key
+//! or its access rules change.
 
 use ck_config::gostr::GoStr;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
+use tokio_util::sync::CancellationToken;
 
 use crate::management::api::Management;
+use crate::observability::usage::Subscription;
+
+/// Arguments of one command, signed in or not. No command answered here needs more than
+/// three; the rest is room for the greetings client libraries send.
+const MAX_ARGS: usize = 16;
+/// Bytes of one argument or line. Keys, channel names and counts are far shorter, and with
+/// [`MAX_ARGS`] it bounds what one connection can make the server hold.
+const MAX_ARG_BYTES: usize = 4096;
+/// How long a connection has to sign in: a client sends `AUTH` as soon as it connects.
+const SIGN_IN_WITHIN: Duration = Duration::from_secs(10);
 
 /// Go `isRedisRESPPrefix`.
 pub(crate) fn is_resp_prefix(byte: u8) -> bool {
@@ -41,12 +57,21 @@ impl ReadError {
 /// of the stream is `io.EOF`, as `bufio.Reader.ReadString` reports it.
 async fn read_line<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) -> Result<String, ReadError> {
     let mut buf = Vec::new();
-    reader.read_until(b'\n', &mut buf).await.map_err(ReadError::Io)?;
+    // Room for the longest line and its `\r\n`.
+    let mut line = reader.take(MAX_ARG_BYTES as u64 + 2);
+    line.read_until(b'\n', &mut buf).await.map_err(ReadError::Io)?;
     if buf.pop() != Some(b'\n') {
-        return Err(ReadError::Eof);
+        return Err(if line.limit() == 0 {
+            ReadError::Protocol
+        } else {
+            ReadError::Eof
+        });
     }
     if buf.last() == Some(&b'\r') {
         buf.pop();
+    }
+    if buf.len() > MAX_ARG_BYTES {
+        return Err(ReadError::Protocol);
     }
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
@@ -57,15 +82,13 @@ fn atoi(s: &str) -> Option<i64> {
 }
 
 /// Go `readRESPBulkString`; a negative length is the empty string.
-// ponytail: lengths above MAX_REQUEST_BYTES are refused as protocol errors; Go
-// allocates whatever the client declares.
 async fn read_bulk<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) -> Result<String, ReadError> {
     let length = atoi(&read_line(reader).await?).ok_or(ReadError::Protocol)?;
     if length < 0 {
         return Ok(String::new());
     }
     let length = usize::try_from(length).map_err(|_| ReadError::Protocol)?;
-    if length > crate::MAX_REQUEST_BYTES {
+    if length > MAX_ARG_BYTES {
         return Err(ReadError::Protocol);
     }
     // Go `io.ReadFull`: EOF when nothing arrived, "unexpected EOF" when part did.
@@ -96,7 +119,7 @@ async fn read_command<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) -> Result
         return Err(ReadError::Protocol);
     }
     let count = atoi(&read_line(reader).await?)
-        .filter(|n| *n >= 0)
+        .filter(|n| (0..=MAX_ARGS as i64).contains(n))
         .ok_or(ReadError::Protocol)?;
     let mut args = Vec::new();
     for _ in 0..count {
@@ -191,132 +214,205 @@ where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (read, write) = tokio::io::split(io);
-    let mut reader = BufReader::new(read);
-    let mut writer = BufWriter::new(write);
-    let mut reply = Reply(Vec::new());
     let (ip, local) = remote_ip(peer);
-    let mut authed = false;
-    // Go reports a ban instead of NOAUTH when an empty key check says so.
-    let banned_or = |result: Result<(), (axum::http::StatusCode, String)>, otherwise: &str| match result {
-        Err((status, message))
-            if status == axum::http::StatusCode::FORBIDDEN
-                && message.starts_with("IP banned due to too many failed attempts") =>
-        {
-            format!("ERR {message}")
-        }
-        _ => otherwise.to_owned(),
+    let mut client = Client {
+        reader: BufReader::new(read),
+        writer: BufWriter::new(write),
+        reply: Reply(Vec::new()),
+        ip,
+        local,
+        mgmt,
     };
-    loop {
-        if !mgmt.routes_enabled() {
-            return;
-        }
-        let args = match read_command(&mut reader).await {
-            Ok(args) => args,
-            Err(e) => {
-                if let Some(message) = e.message() {
-                    reply.error(&format!("ERR {message}"));
-                    flush(&mut writer, &mut reply).await;
-                }
-                return;
+    let Ok(Some(ended)) = tokio::time::timeout(SIGN_IN_WITHIN, client.sign_in()).await else {
+        return;
+    };
+    // Biased: once the key or its rules changed, nothing more is read or sent.
+    tokio::select! {
+        biased;
+        () = ended.cancelled() => {}
+        () = client.commands() => {}
+    }
+}
+
+/// One connection and what its key checks need.
+struct Client<R, W> {
+    reader: BufReader<R>,
+    writer: BufWriter<W>,
+    reply: Reply,
+    ip: String,
+    local: bool,
+    mgmt: Arc<Management>,
+}
+
+impl<R, W> Client<R, W>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin,
+{
+    async fn send(&mut self) -> bool {
+        flush(&mut self.writer, &mut self.reply).await
+    }
+
+    /// The next command and its name; `None` when the connection is over.
+    async fn next(&mut self) -> Option<(String, Vec<String>)> {
+        loop {
+            if !self.mgmt.routes_enabled() {
+                return None;
             }
-        };
-        let Some(first) = args.first() else {
-            reply.error("ERR empty command");
-            if !flush(&mut writer, &mut reply).await {
-                return;
-            }
-            continue;
-        };
-        let cmd = first.trim().go_upper();
-        if cmd != "AUTH" && !authed {
-            let result = mgmt.authenticate_key(&ip, local, b"").await;
-            reply.error(&banned_or(result, "NOAUTH Authentication required."));
-            if !flush(&mut writer, &mut reply).await {
-                return;
-            }
-            continue;
-        }
-        match cmd.as_str() {
-            "AUTH" => {
-                // Go `parseAuthPassword`: `AUTH password` or `AUTH user password`.
-                let password = match args.len() {
-                    2 => Some(&args[1]),
-                    3 => Some(&args[2]),
-                    _ => None,
-                };
-                match password {
-                    None => {
-                        let result = mgmt.authenticate_key(&ip, local, b"").await;
-                        reply.error(&banned_or(result, "ERR wrong number of arguments for 'auth' command"));
+            let args = match read_command(&mut self.reader).await {
+                Ok(args) => args,
+                Err(e) => {
+                    if let Some(message) = e.message() {
+                        self.reply.error(&format!("ERR {message}"));
+                        self.send().await;
                     }
-                    Some(password) => match mgmt.authenticate_key(&ip, local, password.as_bytes()).await {
-                        Ok(()) => {
-                            authed = true;
-                            reply.simple("OK");
-                        }
-                        Err((_, message)) => reply.error(&format!("ERR {message}")),
-                    },
+                    return None;
                 }
+            };
+            if let Some(first) = args.first() {
+                return Some((first.trim().go_upper(), args));
             }
-            "SUBSCRIBE" => {
-                if args.len() != 2 {
-                    reply.error("ERR wrong number of arguments for 'subscribe' command");
+            self.reply.error("ERR empty command");
+            if !self.send().await {
+                return None;
+            }
+        }
+    }
+
+    /// Answers commands until an `AUTH` succeeds; returns the token that ends the connection.
+    async fn sign_in(&mut self) -> Option<CancellationToken> {
+        loop {
+            let (cmd, args) = self.next().await?;
+            let ended = if cmd == "AUTH" {
+                self.auth(&args).await
+            } else {
+                self.refuse("NOAUTH Authentication required.").await;
+                None
+            };
+            if !self.send().await {
+                return None;
+            }
+            if ended.is_some() {
+                return ended;
+            }
+        }
+    }
+
+    /// The commands of a signed-in client.
+    async fn commands(mut self) {
+        while let Some((cmd, args)) = self.next().await {
+            match cmd.as_str() {
+                // The token of the first sign-in stays the one that ends the connection.
+                "AUTH" => {
+                    self.auth(&args).await;
+                }
+                "SUBSCRIBE" => {
+                    if let Some((channel, subscription)) = self.subscribe(&args) {
+                        self.reply.pubsub("subscribe", &channel, PubSub::Count(1));
+                        if self.send().await {
+                            stream(self.reader, self.writer, &channel, subscription).await;
+                        }
+                        return;
+                    }
+                }
+                "LPOP" | "RPOP" => self.pop(&cmd, &args),
+                _ => self.reply.error(&format!("ERR unknown command '{}'", cmd.go_lower())),
+            }
+            if !self.send().await {
+                return;
+            }
+        }
+    }
+
+    /// Answers `AUTH`; the token of the connection when the key was right.
+    async fn auth(&mut self, args: &[String]) -> Option<CancellationToken> {
+        // Go `parseAuthPassword`: `AUTH password` or `AUTH user password`.
+        let password = match args.len() {
+            2 => &args[1],
+            3 => &args[2],
+            _ => {
+                self.refuse("ERR wrong number of arguments for 'auth' command").await;
+                return None;
+            }
+        };
+        let checked = self.mgmt.authenticate_key(&self.ip, self.local, password.as_bytes());
+        match checked.await {
+            Ok(ended) => {
+                self.reply.simple("OK");
+                Some(ended)
+            }
+            Err((_, message)) => {
+                self.reply.error(&format!("ERR {message}"));
+                None
+            }
+        }
+    }
+
+    /// Refuses a command that brought no key. Go reports a ban instead of `otherwise` when an
+    /// empty key check says so.
+    async fn refuse(&mut self, otherwise: &str) {
+        match self.mgmt.authenticate_key(&self.ip, self.local, b"").await {
+            Err((status, message))
+                if status == axum::http::StatusCode::FORBIDDEN
+                    && message.starts_with("IP banned due to too many failed attempts") =>
+            {
+                self.reply.error(&format!("ERR {message}"));
+            }
+            _ => self.reply.error(otherwise),
+        }
+    }
+
+    /// The channel `SUBSCRIBE` names and its subscription; `None` after an error reply.
+    fn subscribe(&mut self, args: &[String]) -> Option<(String, Subscription)> {
+        if args.len() != 2 {
+            self.reply
+                .error("ERR wrong number of arguments for 'subscribe' command");
+            return None;
+        }
+        let channel = args[1].trim().to_owned();
+        let queue = self.mgmt.rt.usage_queue();
+        let subscription = match channel.go_lower().as_str() {
+            "usage" => queue.subscribe_usage(),
+            "errors" => queue.subscribe_errors(),
+            _ => {
+                self.reply.error(&format!("ERR unsupported channel '{channel}'"));
+                return None;
+            }
+        };
+        Some((channel, subscription))
+    }
+
+    /// `LPOP` and `RPOP`: the oldest queued usage records.
+    fn pop(&mut self, cmd: &str, args: &[String]) {
+        // Go `parsePopCount`: a count that does not parse is 0.
+        let count = match args.len() {
+            2 => Some((1, false)),
+            3 => Some((atoi(args[2].trim()).unwrap_or(0), true)),
+            _ => None,
+        };
+        let reply = &mut self.reply;
+        match count {
+            None => reply.error(&format!(
+                "ERR wrong number of arguments for '{}' command",
+                cmd.go_lower()
+            )),
+            Some((count, _)) if count <= 0 => reply.error("ERR value is not an integer or out of range"),
+            Some((count, has_count)) => {
+                let channel = args[1].trim();
+                if !channel.eq_ignore_ascii_case("usage") {
+                    reply.error(&format!("ERR unsupported channel '{channel}'"));
                 } else {
-                    let channel = args[1].trim().to_owned();
-                    let queue = mgmt.rt.usage_queue();
-                    let subscription = match channel.go_lower().as_str() {
-                        "usage" => queue.subscribe_usage(),
-                        "errors" => queue.subscribe_errors(),
-                        _ => {
-                            reply.error(&format!("ERR unsupported channel '{channel}'"));
-                            if !flush(&mut writer, &mut reply).await {
-                                return;
-                            }
-                            continue;
+                    let items = self.mgmt.rt.usage_queue().pop_oldest(count as usize);
+                    if has_count {
+                        reply.array(items.len());
+                        for item in &items {
+                            reply.bulk(Some(item));
                         }
-                    };
-                    reply.pubsub("subscribe", &channel, PubSub::Count(1));
-                    if flush(&mut writer, &mut reply).await {
-                        stream(reader, writer, &channel, subscription).await;
-                    }
-                    return;
-                }
-            }
-            "LPOP" | "RPOP" => {
-                // Go `parsePopCount`: a count that does not parse is 0.
-                let count = match args.len() {
-                    2 => Some((1, false)),
-                    3 => Some((atoi(args[2].trim()).unwrap_or(0), true)),
-                    _ => None,
-                };
-                match count {
-                    None => reply.error(&format!(
-                        "ERR wrong number of arguments for '{}' command",
-                        cmd.go_lower()
-                    )),
-                    Some((count, _)) if count <= 0 => reply.error("ERR value is not an integer or out of range"),
-                    Some((count, has_count)) => {
-                        let channel = args[1].trim();
-                        if !channel.eq_ignore_ascii_case("usage") {
-                            reply.error(&format!("ERR unsupported channel '{channel}'"));
-                        } else {
-                            let items = mgmt.rt.usage_queue().pop_oldest(count as usize);
-                            if has_count {
-                                reply.array(items.len());
-                                for item in &items {
-                                    reply.bulk(Some(item));
-                                }
-                            } else {
-                                reply.bulk(items.first().map(Vec::as_slice));
-                            }
-                        }
+                    } else {
+                        reply.bulk(items.first().map(Vec::as_slice));
                     }
                 }
             }
-            _ => reply.error(&format!("ERR unknown command '{}'", cmd.go_lower())),
-        }
-        if !flush(&mut writer, &mut reply).await {
-            return;
         }
     }
 }
@@ -412,3 +508,6 @@ fn subscribed_reply(reply: &mut Reply, channel: &str, command: Result<Vec<String
         },
     }
 }
+
+#[cfg(test)]
+mod tests;

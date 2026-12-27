@@ -69,6 +69,8 @@ API export is redacted unless the request sets `?include_secrets=true`. A single
 
 The masking contract covers `/admin/v0/config` resource and configuration reads, revisions and effective config, credential-list API-key `account` values, and per-key usage. `GET /admin/v0/credential-sources?include_secrets=true` is an explicitly authorized plaintext credential-source interface (without the parameter it answers names and hashes only): bytes are base64 encoded, not encrypted. It is no-store and excluded from capture, like protected credential downloads. Management-key access still permits plaintext credential downloads (`GET /admin/v0/credentials/{id}/download`) and usage queue consumption (`POST /admin/v0/usage/queue/drain` and RESP). HTTP management requests send the key as `Authorization: Bearer <key>`; the RESP usage queue authenticates with `AUTH <management key>`, the only non-Bearer form. Queue records contain provider keys in `source`, and name the client key in `api_key` by the id of its `client-key` resource, not by its value. Protect access to these interfaces.
 
+A RESP command takes at most 16 arguments of 4096 bytes each. A connection has 10 seconds to sign in; a signed-in one may stay idle until `management.secret-key` or `management.allow-remote` changes, which closes it.
+
 ### Errors
 
 Every error from `/admin/v0` has one format:
