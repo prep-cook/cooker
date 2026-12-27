@@ -8,7 +8,6 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::response::Json;
 use ck_config::gostr::GoStr;
-use ck_data_control::Denied;
 use ck_provider::credential::Credential as Held;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -77,12 +76,7 @@ pub(super) async fn client_key_usage(
             used: standing.map(|s| s.used),
             limit: standing.map(|s| s.limit),
             resets_at: standing.and_then(|s| Some(s.resets_at?.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))),
-            state: match ck_data_control::denied(key, now) {
-                Some(Denied::Disabled) => "disabled",
-                Some(_) => "expired",
-                None if standing.is_some_and(|s| s.reached()) => "limit_reached",
-                None => "ready",
-            },
+            state: crate::net::key_usage::state(key, standing, now),
         }
     });
     let (client_keys, links) = page(keys.collect(), &query, "client-keys", |key| key.id.clone())

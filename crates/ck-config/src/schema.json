@@ -129,7 +129,8 @@
               "requests-per-minute": "int"
             }
           }
-        }
+        },
+        "show-account-quota": "bool"
       }
     },
     "requests": {

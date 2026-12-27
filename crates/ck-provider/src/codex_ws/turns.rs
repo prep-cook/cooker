@@ -106,7 +106,7 @@ impl Turns for CodexExecutor {
         if let Some(handshake) = &handshake {
             wire.ws_handshake(101, handshake);
             self.quota()
-                .observe(&attempt.credential.id, &shaped.base_model, handshake);
+                .observe(&conn.target.account, &shaped.base_model, handshake);
         }
         usage.round_trip_started();
         let line = Arc::new(Line {
@@ -115,7 +115,6 @@ impl Turns for CodexExecutor {
             steered: AtomicBool::new(false),
             session,
             conn,
-            credential: attempt.credential.id.clone(),
             model: shaped.base_model,
             quota: self.quota_handle(),
             wire,
@@ -226,7 +225,6 @@ struct Line {
     observed: Mutex<HeaderMap>,
     /// The turn wrote a steer: a successor may start on the socket at any time.
     steered: AtomicBool,
-    credential: String,
     /// The upstream base model, the key of per-model quota snapshots.
     model: String,
     quota: Arc<QuotaSignals>,
@@ -246,7 +244,7 @@ impl Line {
         if let Some(headers) = codex_quota::event_headers(payload) {
             let mut observed = self.observed.lock().expect("observed headers");
             codex_quota::merge(&mut observed, &headers);
-            self.quota.observe(&self.credential, &self.model, &observed);
+            self.quota.observe(&self.conn.target.account, &self.model, &observed);
         }
     }
 

@@ -21,7 +21,7 @@
 #[allow(unused_imports)]
 use crate::*;
 
-use crate::credential::{Credential, MetadataPatch};
+use crate::credential::{AccountId, Credential, MetadataPatch};
 use crate::exec::{ExecError, ExecRequest, ExecResponse, FailureScope};
 use ck_config::Config;
 use ck_quota::upstream::Windows;
@@ -378,14 +378,34 @@ impl Executors {
     /// The usage windows last observed for `credential`, which `soonest-reset` ranks by.
     pub fn windows(&self, credential: &Credential) -> Windows {
         let provider = credential.provider.trim().to_ascii_lowercase();
+        let account = AccountId::of(credential);
         let snapshot = match provider.as_str() {
-            "claude" => self.claude.quota().snapshot(&credential.id),
-            "codex" => self.codex.quota().snapshot(&credential.id),
+            "claude" => self.claude.quota().snapshot(&account),
+            "codex" => self.codex.quota().snapshot(&account),
             _ => None,
         };
         snapshot.map_or_else(Windows::default, |s| {
             quota_signals::observed(&provider, &s.signals, s.observed_at, std::time::SystemTime::now())
         })
+    }
+
+    /// What the last quota report of `credential`'s account says is left at `now`, with the time
+    /// of the report; `None` when it says nothing any more, or none came.
+    pub fn quota_left(
+        &self,
+        credential: &Credential,
+        now: std::time::SystemTime,
+    ) -> Option<(std::time::SystemTime, Vec<quota_signals::Left>)> {
+        let provider = credential.provider.trim().to_ascii_lowercase();
+        let account = AccountId::of(credential);
+        let report = match provider.as_str() {
+            "claude" => self.claude.quota().snapshot(&account),
+            "codex" => self.codex.quota().snapshot(&account),
+            devin::PROVIDER => self.devices.devin.quota(&account),
+            _ => None,
+        }?;
+        let left = quota_signals::left(&provider, &report.signals, report.observed_at, now);
+        (!left.is_empty()).then_some((report.observed_at, left))
     }
 
     /// Whether `credential` needs preparation, and whether requests must wait for it.

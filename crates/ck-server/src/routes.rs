@@ -120,6 +120,7 @@ fn api(rt: Arc<Runtime>) -> Router {
         .merge(unguarded())
         .merge(crate::aistudio_relay::routes(&rt))
         .merge(crate::realtime::api::routes(&rt))
+        .merge(crate::net::key_usage::routes())
         .merge(v1)
         // Matched API routes only: management answers its own HEADs.
         .route_layer(middleware::from_fn(head_only_healthz))

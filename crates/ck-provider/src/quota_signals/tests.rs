@@ -536,3 +536,63 @@ fn soonest_reset_probe_markers_are_kept_per_window() {
     assert_eq!(pick(w), "a");
     assert_eq!(pick(w), "b", "probed for that rollover");
 }
+
+/// What [`left`] reads at `now`, with the resets in seconds from then.
+fn left_at(provider: &str, pairs: &[(&str, String)], observed: SystemTime, now: SystemTime) -> Vec<(u64, u8, u64)> {
+    let epoch = now.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+    left(provider, &signals(pairs), observed, now)
+        .into_iter()
+        .map(|w| {
+            (
+                w.seconds,
+                w.percent.round() as u8,
+                w.resets_at.timestamp() as u64 - epoch,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn what_is_left_is_read_from_the_windows_that_still_run() {
+    let now = SystemTime::now();
+    let at = |secs: u64| epoch(now + Duration::from_secs(secs));
+    let claude = [
+        ("Anthropic-Ratelimit-Unified-5h-Utilization", "0.38".to_owned()),
+        ("Anthropic-Ratelimit-Unified-5h-Reset", at(600)),
+        ("Anthropic-Ratelimit-Unified-7d-Utilization", "0.97".to_owned()),
+        ("Anthropic-Ratelimit-Unified-7d-Status", "rejected".to_owned()),
+        ("Anthropic-Ratelimit-Unified-7d-Reset", at(DAY)),
+        // A model's own window.
+        ("Anthropic-Ratelimit-Unified-7d_oi-Utilization", "0.10".to_owned()),
+        ("Anthropic-Ratelimit-Unified-7d_oi-Reset", at(DAY)),
+    ];
+    let week: (u64, u8, u64) = (7 * DAY, 0, DAY);
+    assert_eq!(left_at("claude", &claude, now, now), [week, (18_000, 62, 600)]);
+    let later = now + Duration::from_secs(601);
+    assert_eq!(left_at("claude", &claude, now, later), [(7 * DAY, 0, DAY - 601)]);
+    // No usage, and no reset.
+    assert!(left_at("claude", &claude[1..2], now, now).is_empty());
+    assert!(left_at("claude", &claude[..1], now, now).is_empty());
+
+    let codex = [
+        ("X-Codex-Primary-Used-Percent", "25".to_owned()),
+        ("X-Codex-Primary-Window-Minutes", "300".to_owned()),
+        ("X-Codex-Primary-Reset-After-Seconds", "600".to_owned()),
+        ("X-Codex-Secondary-Used-Percent", "104".to_owned()),
+        ("X-Codex-Secondary-Window-Minutes", "10080".to_owned()),
+        ("X-Codex-Secondary-Reset-At", at(DAY)),
+        ("X-Codex-Code-Review-Primary-Used-Percent", "50".to_owned()),
+    ];
+    let observed = now - Duration::from_secs(100);
+    assert_eq!(left_at("codex", &codex, observed, now), [week, (18_000, 75, 500)]);
+    assert!(left_at("codex", &codex[..1], observed, now).is_empty());
+
+    let reset = chrono::DateTime::<chrono::Utc>::from(now + Duration::from_secs(600));
+    let devin = [
+        ("daily_quota_remaining_percent", "40%".to_owned()),
+        ("daily_quota_reset_at", reset.to_rfc3339()),
+        ("weekly_quota_remaining_percent", "0%".to_owned()),
+    ];
+    assert_eq!(left_at("devin", &devin, now, now), [(DAY, 40, 600)]);
+    assert!(left_at("gemini", &codex, observed, now).is_empty());
+}

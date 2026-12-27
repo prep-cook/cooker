@@ -242,6 +242,7 @@ fn requests_and_proxies_hide_secrets() {
         }),
         Box::new(crate::codex_ws::Target {
             credential: "c".into(),
+            account: crate::credential::AccountId::of(&crate::credential::Credential::relay_session(MARK)),
             url: url(),
             proxy: crate::proxy::Proxy::Url(url()),
             setting: url(),

@@ -78,7 +78,7 @@ impl CodexExecutor {
                     }
                 }
                 let body = response::without_error_headers(&body);
-                self.quota_observe(&target.credential, model, &handshake);
+                self.quota().observe(&target.account, model, &handshake);
                 rejected = true;
                 if let Some(wire) = wire {
                     wire.upgrade_rejection(&target.url, request, status, &handshake, &body);
@@ -110,9 +110,5 @@ impl CodexExecutor {
             wire.ws_exec_error("dial", error);
         }
         dialed
-    }
-
-    fn quota_observe(&self, credential: &str, model: &str, headers: &HeaderMap) {
-        self.quota().observe(credential, model, headers);
     }
 }

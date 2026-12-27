@@ -126,7 +126,7 @@ impl ClaudeExecutor {
         // sees the upstream base model, as Codex's observation does.
         if path == "/v1/messages" && ctx.credential.provider.trim().eq_ignore_ascii_case("claude") {
             self.quota
-                .observe_model(&ctx.credential.id, &ctx.base_model, &upstream.headers);
+                .observe_model(&AccountId::of(ctx.credential), &ctx.base_model, &upstream.headers);
         }
         upstream
     }

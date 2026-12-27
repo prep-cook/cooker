@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
@@ -134,6 +135,59 @@ impl Credential {
     }
 }
 
+/// The document fields that name an upstream account. One person can have a quota in each of
+/// several organizations, so those belong to the name.
+const ACCOUNT_FIELDS: [&str; 6] = [
+    "account_uuid",
+    "organization_uuid",
+    "account_id",
+    "user_id",
+    "org_id",
+    "email",
+];
+
+/// The upstream account behind a credential ID, as far as the document names it: a document
+/// can be replaced by one of another account under the same ID.
+#[derive(Clone)]
+pub struct AccountId {
+    pub(crate) id: String,
+    named: [String; ACCOUNT_FIELDS.len()],
+    /// The SHA-256 of its token: this outlives the credential.
+    token: Option<[u8; 32]>,
+}
+
+impl AccountId {
+    pub fn of(credential: &Credential) -> Self {
+        let field = |key: &str| credential.str(key).unwrap_or_default().trim().to_owned();
+        // The refresh token first: a renewal often keeps it.
+        let token = ["refresh_token", "access_token", "api_key", "session_token"]
+            .map(field)
+            .into_iter()
+            .find(|token| !token.is_empty())
+            .or_else(|| credential.attributes.get("api_key").cloned());
+        Self {
+            id: credential.id.clone(),
+            named: ACCOUNT_FIELDS.map(field),
+            token: token.map(|token| Sha256::digest(token).into()),
+        }
+    }
+
+    /// Whether both are one account: they hold the same token, or agree on every field that
+    /// both state. Where they share no field, only the token can tell.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        let mut shared = self
+            .named
+            .iter()
+            .zip(&other.named)
+            .filter(|(a, b)| !a.is_empty() && !b.is_empty())
+            .peekable();
+        if shared.peek().is_none() || (self.token.is_some() && self.token == other.token) {
+            return self.token == other.token;
+        }
+        shared.all(|(a, b)| a == b)
+    }
+}
+
 /// A change to credential metadata, produced by token refresh or the management API.
 #[derive(Clone, Default)]
 pub struct MetadataPatch {
@@ -183,7 +237,45 @@ pub fn canonical_metadata_key(key: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::canonical_metadata_key;
+    use serde_json::json;
+
+    use super::*;
+
+    fn account(document: Value) -> AccountId {
+        let mut document = document.as_object().unwrap().clone();
+        document.insert("type".into(), "claude".into());
+        AccountId::of(&Credential::from_file(Path::new(""), Path::new("a.json"), document).unwrap())
+    }
+
+    #[test]
+    fn an_account_is_told_by_its_names_and_else_by_its_token() {
+        let named = |token: &str, organization: &str, email: &str| {
+            account(json!({"refresh_token": token, "organization_uuid": organization, "email": email}))
+        };
+        let first = named("fake-1", "org-1", "a@example.com");
+        assert!(
+            first.same(&named("fake-2", "org-1", "a@example.com")),
+            "a renewed token"
+        );
+        assert!(first.same(&named("fake-2", "", "a@example.com")), "a name left out");
+        assert!(
+            first.same(&named("fake-1", "org-1", "b@example.com")),
+            "a renamed account"
+        );
+        assert!(
+            !first.same(&named("fake-2", "org-1", "b@example.com")),
+            "another person"
+        );
+        assert!(
+            !first.same(&named("fake-2", "org-2", "a@example.com")),
+            "another organization"
+        );
+        for key in ["refresh_token", "access_token", "api_key", "session_token"] {
+            let unnamed = |token: &str| account(json!({key: token}));
+            assert!(unnamed("fake-1").same(&unnamed("fake-1")), "{key}");
+            assert!(!unnamed("fake-1").same(&unnamed("fake-2")), "{key}");
+        }
+    }
 
     #[test]
     fn hyphenated_metadata_keys_map_to_their_canonical_names() {

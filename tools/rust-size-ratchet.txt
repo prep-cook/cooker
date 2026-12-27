@@ -36,7 +36,7 @@ fn crates/ck-provider/src/codex_sse_tests.rs::assembles_event_data 95
 fn crates/ck-provider/src/codex_tests_siwc.rs::siwc_partition_refreshes_like_go 138
 fn crates/ck-provider/src/codex_tests_siwc.rs::siwc_requests_match_go 103
 fn crates/ck-provider/src/codex_tests_streams.rs::split_sse_events_spend_the_bootstrap_budget 107
-fn crates/ck-provider/src/codex_ws/turns.rs::<CodexExecutor as Turns>::turn 89
+fn crates/ck-provider/src/codex_ws/turns.rs::<CodexExecutor as Turns>::turn 88
 fn crates/ck-provider/src/credentials/compat.rs::openai_compat 85
 fn crates/ck-provider/src/credentials/decode.rs::sanitized 87
 fn crates/ck-provider/src/credentials/file.rs::file_credential 129

@@ -12,6 +12,8 @@ use std::time::SystemTime;
 use gjson::Kind;
 use http::HeaderMap;
 
+use crate::credential::AccountId;
+
 const MAX_ADDITIONAL: usize = 8;
 const MAX_SIGNALS: usize = 64;
 const MAX_SIGNAL_VALUE: usize = 512;
@@ -369,7 +371,7 @@ pub fn collect_signals(headers: &HeaderMap) -> BTreeMap<String, String> {
     values.into_iter().take(MAX_SIGNALS).collect()
 }
 
-/// The latest passive quota snapshot per credential.
+/// The latest passive quota snapshot of an account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub observed_at: SystemTime,
@@ -377,13 +379,15 @@ pub struct Snapshot {
 }
 
 /// One credential's snapshots: its own and one per model (Go `Auth.Quota` and
-/// `ModelState.Quota`).
-#[derive(Default)]
+/// `ModelState.Quota`), all sent by `account`.
 struct Entry {
-    credential: Option<Snapshot>,
+    account: AccountId,
+    credential: Snapshot,
     models: BTreeMap<String, Snapshot>,
 }
 
+/// The snapshots by credential ID. They belong to the account that sent them: once the
+/// credential holds another one, they are not read any more.
 #[derive(Default)]
 pub struct QuotaSignals {
     snapshots: Mutex<HashMap<String, Entry>>,
@@ -395,8 +399,8 @@ impl QuotaSignals {
     /// untouched otherwise.
     // ponytail: Go keys model state by the conductor's state model; executors see the
     // upstream model, which differs only for aliases mapped to another upstream name.
-    pub fn observe(&self, credential_id: &str, model: &str, headers: &HeaderMap) {
-        self.record(credential_id, model, collect_signals(headers), SystemTime::now());
+    pub fn observe(&self, account: &AccountId, model: &str, headers: &HeaderMap) {
+        self.record(account, model, collect_signals(headers), SystemTime::now());
     }
 
     /// Stores one response's already collected `signals` as the credential's and
@@ -404,7 +408,7 @@ impl QuotaSignals {
     /// header rules (Claude) share this store.
     pub(crate) fn record(
         &self,
-        credential_id: &str,
+        account: &AccountId,
         model: &str,
         signals: BTreeMap<String, String>,
         observed_at: SystemTime,
@@ -414,29 +418,40 @@ impl QuotaSignals {
         }
         let snapshot = Snapshot { observed_at, signals };
         let mut snapshots = self.snapshots.lock().expect("quota snapshots");
-        let entry = snapshots.entry(credential_id.to_owned()).or_default();
+        let mut models = snapshots
+            .remove(&account.id)
+            .filter(|entry| entry.account.same(account))
+            .map(|entry| entry.models)
+            .unwrap_or_default();
         let model = ck_quota::upstream::canonical_model(model);
         if !model.is_empty() {
-            entry.models.insert(model.to_owned(), snapshot.clone());
+            models.insert(model.to_owned(), snapshot.clone());
         }
-        entry.credential = Some(snapshot);
+        let entry = Entry {
+            account: account.clone(),
+            credential: snapshot,
+            models,
+        };
+        snapshots.insert(account.id.clone(), entry);
     }
 
-    /// The credential's latest snapshot (`quota`).
-    pub fn snapshot(&self, credential_id: &str) -> Option<Snapshot> {
+    /// The account's latest snapshot (`quota`).
+    pub fn snapshot(&self, account: &AccountId) -> Option<Snapshot> {
         self.snapshots
             .lock()
             .expect("quota snapshots")
-            .get(credential_id)
-            .and_then(|e| e.credential.clone())
+            .get(&account.id)
+            .filter(|e| e.account.same(account))
+            .map(|e| e.credential.clone())
     }
 
     /// The latest snapshot per model (`model_quotas`), empty when none was observed.
-    pub fn model_snapshots(&self, credential_id: &str) -> BTreeMap<String, Snapshot> {
+    pub fn model_snapshots(&self, account: &AccountId) -> BTreeMap<String, Snapshot> {
         self.snapshots
             .lock()
             .expect("quota snapshots")
-            .get(credential_id)
+            .get(&account.id)
+            .filter(|e| e.account.same(account))
             .map(|e| e.models.clone())
             .unwrap_or_default()
     }

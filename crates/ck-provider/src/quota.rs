@@ -3,6 +3,7 @@
 use ck_config::gostr::GoStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::credential::AccountId;
 use crate::exec::{ExecError, FailureScope};
 use http::HeaderMap;
 
@@ -335,32 +336,27 @@ pub fn claude_signals(headers: &HeaderMap) -> std::collections::BTreeMap<String,
 pub struct Observations(crate::codex_quota::QuotaSignals);
 
 impl Observations {
-    /// The credential's snapshot only.
-    pub fn observe(&self, credential_id: &str, headers: &HeaderMap) {
-        self.observe_model(credential_id, "", headers);
+    /// The account's and `model`'s snapshots (keyed by the model without its thinking
+    /// suffix; an empty one names none).
+    pub fn observe_model(&self, account: &AccountId, model: &str, headers: &HeaderMap) {
+        self.observe_at(account, model, headers, SystemTime::now());
     }
 
-    /// The credential's and `model`'s snapshots (keyed by the model without its
-    /// thinking suffix).
-    pub fn observe_model(&self, credential_id: &str, model: &str, headers: &HeaderMap) {
-        self.observe_at(credential_id, model, headers, SystemTime::now());
+    /// [`Self::observe_model`] for an answer that came at `observed_at`.
+    pub fn observe_at(&self, account: &AccountId, model: &str, headers: &HeaderMap, observed_at: SystemTime) {
+        self.0.record(account, model, claude_signals(headers), observed_at);
     }
 
-    fn observe_at(&self, credential_id: &str, model: &str, headers: &HeaderMap, observed_at: SystemTime) {
-        self.0
-            .record(credential_id, model, claude_signals(headers), observed_at);
-    }
-
-    pub fn snapshot(&self, credential_id: &str) -> Option<crate::codex_quota::Snapshot> {
-        self.0.snapshot(credential_id)
+    pub fn snapshot(&self, account: &AccountId) -> Option<crate::codex_quota::Snapshot> {
+        self.0.snapshot(account)
     }
 
     /// The latest snapshot per model (Go `model_quotas`), empty when none was observed.
     pub fn model_snapshots(
         &self,
-        credential_id: &str,
+        account: &AccountId,
     ) -> std::collections::BTreeMap<String, crate::codex_quota::Snapshot> {
-        self.0.model_snapshots(credential_id)
+        self.0.model_snapshots(account)
     }
 }
 

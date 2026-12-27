@@ -14,6 +14,8 @@ const FALLBACK_WINDOW: Duration = Duration::from_secs(5 * 3600);
 #[derive(Debug, Clone, Copy)]
 struct Window {
     id: WindowId,
+    /// Percent used, when reported.
+    used: Option<f64>,
     used_up: bool,
     reset: Option<SystemTime>,
     /// `reset` when it can identify a rollover (not synthesized from a zero delay).
@@ -33,6 +35,33 @@ impl Window {
             self.length
                 .and_then(|l| observed_at.checked_add(l))
                 .or_else(|| observed_at.checked_add(FALLBACK_WINDOW))
+        })
+    }
+
+    fn left(&self, now: SystemTime) -> Option<Left> {
+        let percent = if self.used_up { 0.0 } else { 100.0 - self.used? };
+        Left::new(self.length?, percent, self.reset?, now)
+    }
+}
+
+/// What is left of a usage window that has not reset yet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Left {
+    /// The window's length.
+    pub seconds: u64,
+    pub percent: f64,
+    pub resets_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl Left {
+    /// `None` once `reset` has passed: what was reported before it says nothing any more.
+    fn new(length: Duration, percent: f64, reset: SystemTime, now: SystemTime) -> Option<Self> {
+        let at = reset.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+        let resets_at = chrono::DateTime::from_timestamp(i64::try_from(at).ok()?, 0)?;
+        (reset > now).then_some(Self {
+            seconds: length.as_secs(),
+            percent: percent.clamp(0.0, 100.0),
+            resets_at,
         })
     }
 }
@@ -78,11 +107,12 @@ fn number(signals: &Signals, name: &str) -> Option<f64> {
 fn claude_windows(signals: &Signals, observed_at: SystemTime) -> (Option<Window>, Option<Window>) {
     let window = |id: WindowId, label: &str, minutes: f64| {
         let get = |part: &str| signal(signals, &format!("anthropic-ratelimit-unified-{label}-{part}"));
+        let utilization = number(signals, &format!("anthropic-ratelimit-unified-{label}-utilization"));
         Window {
             id,
+            used: utilization.map(|u| u * 100.0),
             used_up: get("status").is_some_and(|s| s.eq_ignore_ascii_case("rejected"))
-                || number(signals, &format!("anthropic-ratelimit-unified-{label}-utilization"))
-                    .is_some_and(|u| u >= 1.0),
+                || utilization.is_some_and(|u| u >= 1.0),
             reset: get("reset").and_then(reset_time),
             stated_reset: get("reset").and_then(reset_time),
             length: window_length(minutes, observed_at),
@@ -109,6 +139,7 @@ fn codex_window(signals: &Signals, id: WindowId, label: &str, observed_at: Syste
     let length = number(signals, &format!("{p}window-minutes")).and_then(|m| window_length(m, observed_at));
     (used.is_some() || reset.is_some() || length.is_some()).then_some(Window {
         id,
+        used,
         used_up: used.is_some_and(|u| u >= 100.0),
         reset,
         stated_reset,
@@ -133,6 +164,37 @@ fn codex_windows(signals: &Signals, observed_at: SystemTime) -> (Option<Window>,
         (None, Some(s)) if s.length.is_none_or(|l| l >= day) => (Some(s), None),
         (only, None) | (None, only) => (None, only),
     }
+}
+
+/// Devin's status names what is left instead of what is used.
+fn devin_left(signals: &Signals, now: SystemTime) -> Vec<Left> {
+    let window = |label: &str, days: u64| {
+        let percent = signal(signals, &format!("{label}_quota_remaining_percent"))?;
+        let percent = percent.trim_end_matches('%').parse().ok()?;
+        let reset = signal(signals, &format!("{label}_quota_reset_at")).and_then(reset_time)?;
+        Left::new(Duration::from_secs(days * 24 * 3600), percent, reset, now)
+    };
+    [window("daily", 1), window("weekly", 7)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// What a snapshot's `signals`, observed at `observed_at`, say is left of the windows of a
+/// `provider` account. A window whose usage, length or reset is not stated, or whose reset has
+/// passed, is left out. The windows of a single model have names of their own, not read here.
+pub fn left(provider: &str, signals: &Signals, observed_at: SystemTime, now: SystemTime) -> Vec<Left> {
+    let (long, short) = match provider {
+        "claude" => claude_windows(signals, observed_at),
+        "codex" => codex_windows(signals, observed_at),
+        crate::devin::PROVIDER => return devin_left(signals, now),
+        _ => return Vec::new(),
+    };
+    [long, short]
+        .into_iter()
+        .flatten()
+        .filter_map(|window| window.left(now))
+        .collect()
 }
 
 /// Reads a snapshot's `signals` (header name to value), observed at `observed_at`,

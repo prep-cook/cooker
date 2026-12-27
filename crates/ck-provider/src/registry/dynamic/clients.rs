@@ -247,6 +247,14 @@ impl Registry {
         self.clients.contains_key(client)
     }
 
+    /// The models that `client` registered, prefixed names included.
+    pub fn client_models(&self, client: &str) -> impl Iterator<Item = &str> {
+        self.clients
+            .get(client)
+            .into_iter()
+            .flat_map(|c| c.models.keys().map(String::as_str))
+    }
+
     /// The model registered by one credential under `model`.
     pub fn client_model(&self, client: &str, model: &str) -> Option<Arc<Spec>> {
         let c = self.clients.get(client)?;

@@ -154,11 +154,11 @@ async fn messages_responses_record_the_quota_snapshot() {
     };
     let cfg = Config::parse("").unwrap();
     let signal = |executor: &ClaudeExecutor| {
-        let snapshot = executor.quota().snapshot(&credential.id).unwrap();
+        let snapshot = executor.quota().snapshot(&AccountId::of(&credential)).unwrap();
         assert_eq!(snapshot.signals.len(), 1, "only quota headers are signals");
         snapshot.signals["Anthropic-Ratelimit-Unified-Status"].clone()
     };
-    assert!(executor.quota().snapshot(&credential.id).is_none());
+    assert!(executor.quota().snapshot(&AccountId::of(&credential)).is_none());
     executor
         .execute(&credential, request(Operation::Generate), &cfg)
         .await
@@ -166,8 +166,8 @@ async fn messages_responses_record_the_quota_snapshot() {
     assert_eq!(signal(&executor), "allowed");
     // Go also observes the result model's state (`model_quotas`).
     assert_eq!(
-        executor.quota().model_snapshots(&credential.id).get("m"),
-        executor.quota().snapshot(&credential.id).as_ref()
+        executor.quota().model_snapshots(&AccountId::of(&credential)).get("m"),
+        executor.quota().snapshot(&AccountId::of(&credential)).as_ref()
     );
     let error = executor
         .execute(&credential, request(Operation::Generate), &cfg)

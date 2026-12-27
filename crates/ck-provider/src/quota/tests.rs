@@ -261,9 +261,10 @@ fn claude_observation_keeps_go_measured_watermarks() {
 #[test]
 fn observations_replace_keep_advance_and_reject_like_go() {
     let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
-    let obs = Observations::default();
+    let account = |id: &str| AccountId::of(&crate::credential::Credential::relay_session(id));
+    let (obs, c) = (Observations::default(), account("c"));
     obs.observe_at(
-        "c",
+        &c,
         "claude-a(high)",
         &headers(&[
             ("Retry-After", "120"),
@@ -271,14 +272,14 @@ fn observations_replace_keep_advance_and_reject_like_go() {
         ]),
         at(100),
     );
-    assert_eq!(obs.snapshot("c").unwrap().signals["Retry-After"], "120");
+    assert_eq!(obs.snapshot(&c).unwrap().signals["Retry-After"], "120");
     obs.observe_at(
-        "c",
+        &c,
         "claude-b",
         &headers(&[("Anthropic-Ratelimit-Unified-Status", "allowed")]),
         at(200),
     );
-    let snap = obs.snapshot("c").unwrap();
+    let snap = obs.snapshot(&c).unwrap();
     assert!(
         !snap.signals.contains_key("Retry-After"),
         "a stale Retry-After never survives"
@@ -287,7 +288,7 @@ fn observations_replace_keep_advance_and_reject_like_go() {
     assert_eq!(snap.observed_at, at(200));
     // Each model keeps its own latest snapshot, keyed without the thinking suffix:
     // a response for one model never replaces a sibling's.
-    let models = obs.model_snapshots("c");
+    let models = obs.model_snapshots(&c);
     assert_eq!(models.keys().collect::<Vec<_>>(), ["claude-a", "claude-b"]);
     assert_eq!(models["claude-a"].signals["Retry-After"], "120");
     assert_eq!(models["claude-a"].observed_at, at(100));
@@ -297,21 +298,21 @@ fn observations_replace_keep_advance_and_reject_like_go() {
     );
     // No signal: the previous snapshots stay.
     obs.observe_at(
-        "c",
+        &c,
         "claude-b",
         &headers(&[("Content-Type", "application/json")]),
         at(300),
     );
-    assert_eq!(obs.snapshot("c").unwrap().observed_at, at(200));
-    assert_eq!(obs.model_snapshots("c")["claude-b"].observed_at, at(200));
+    assert_eq!(obs.snapshot(&c).unwrap().observed_at, at(200));
+    assert_eq!(obs.model_snapshots(&c)["claude-b"].observed_at, at(200));
     // Repeated values still advance the observation time.
     obs.observe_at(
-        "c",
+        &c,
         "claude-b",
         &headers(&[("Anthropic-Ratelimit-Unified-Status", "allowed")]),
         at(400),
     );
-    assert_eq!(obs.snapshot("c").unwrap().observed_at, at(400));
+    assert_eq!(obs.snapshot(&c).unwrap().observed_at, at(400));
     // Control characters, empty and oversized values are never stored.
     let mut bad = headers(&[("Anthropic-Ratelimit-Unified-Status", "")]);
     bad.insert(
@@ -321,7 +322,7 @@ fn observations_replace_keep_advance_and_reject_like_go() {
     );
     bad.insert("anthropic-ratelimit-unified-claim", "x".repeat(513).parse().unwrap());
     assert!(claude_signals(&bad).is_empty());
-    assert!(obs.snapshot("other").is_none());
+    assert!(obs.snapshot(&account("other")).is_none());
 }
 
 /// TestObserveResponseHeadersTruncatesDeterministically, for Claude: the first 64 names.
