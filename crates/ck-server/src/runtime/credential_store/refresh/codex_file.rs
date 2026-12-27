@@ -122,11 +122,6 @@ pub(super) async fn wait_codex_lock(
     path: &Path,
     shutdown: &tokio_util::sync::CancellationToken,
 ) -> Result<std::fs::File, String> {
-    #[cfg(test)]
-    LOCK_ATTEMPTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(path.to_owned());
     let stopped = || LOCK_WAIT_STOPPED.to_owned();
     if shutdown.is_cancelled() {
         return Err(stopped());
@@ -143,6 +138,12 @@ pub(super) async fn wait_codex_lock(
         }
         if ck_provider::codex_siwc_bind::try_lock(&lock)? {
             return Ok(lock);
+        }
+        #[cfg(test)]
+        if delay == Duration::from_millis(5) {
+            LOCK_ATTEMPTS.send_modify(|paths| {
+                paths.insert(path.to_owned());
+            });
         }
         tokio::select! {
             biased;
@@ -165,6 +166,9 @@ pub(crate) async fn read_locked_codex_file(
     backend: Arc<crate::store::credential_store::CredentialDb>,
 ) -> Result<LockedFile, String> {
     let lock = wait_codex_lock(path, shutdown).await?;
+    #[cfg(test)]
+    crate::testing::installation_effects::run(path, crate::testing::installation_effects::Stage::CredentialReadLocked)
+        .map_err(|e| e.to_string())?;
     let data = read_codex_document(path, &backend)?;
     decode_codex_document(path, &data).map(|disk| (lock, disk))
 }
@@ -186,20 +190,17 @@ fn decode_codex_document(path: &Path, bytes: &[u8]) -> Result<Map<String, Value>
     }
 }
 
-/// Every Codex credential file a refresh or management write waited to lock, in
-/// order (all tests).
+/// Paths where a refresh or management write found the credential lock held.
 #[cfg(test)]
-static LOCK_ATTEMPTS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+static LOCK_ATTEMPTS: std::sync::LazyLock<tokio::sync::watch::Sender<std::collections::HashSet<std::path::PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
 
-/// Waits until something waited to lock the Codex file at `path`.
+/// Waits until a refresh or management write finds the credential lock held.
 #[cfg(test)]
 pub(crate) async fn lock_waited(path: &Path) {
-    let waited = async {
-        while !LOCK_ATTEMPTS.lock().unwrap().iter().any(|p| p == path) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(5), waited)
+    let mut attempts = LOCK_ATTEMPTS.subscribe();
+    tokio::time::timeout(Duration::from_secs(60), attempts.wait_for(|paths| paths.contains(path)))
         .await
-        .expect("something waits for the credential lock");
+        .expect("something waits for the credential lock")
+        .unwrap();
 }

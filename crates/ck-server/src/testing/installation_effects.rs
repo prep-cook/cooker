@@ -10,6 +10,7 @@ use std::sync::{Mutex, OnceLock};
 pub(crate) enum Stage {
     RuntimeDerivedTail,
     CredentialBatchProbed,
+    CredentialReadLocked,
     LoginRepairBusy,
 }
 

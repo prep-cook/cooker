@@ -21,7 +21,7 @@ CI runs every check as a stage of the [`Dockerfile`](Dockerfile). With Docker al
 
 cooker builds with Rust 1.89 or newer. Some tests use newer standard library functions, so run them with Rust 1.99, the version in the `Dockerfile`.
 
-The test stage uses [cargo-nextest](https://nexte.st), which runs test binaries in parallel (`cargo nextest run --workspace --locked --features ck-server/media-relay,cooker/pprof`; its settings are in `.config/nextest.toml`). It then runs the doc tests and the stream gate self-test.
+The test stage uses [cargo-nextest](https://nexte.st), which runs test binaries in parallel (`cargo nextest run --workspace --locked --features ck-server/media-relay,cooker/pprof --profile ci`; its settings are in `.config/nextest.toml`). The CI profile warns after 60 seconds and ends tests still running after five minutes. The stage then runs the doc tests and the stream gate self-test.
 
 Tests use local mock upstreams only. Do not point a test at a real provider, and do not use a real account or key. Block external network access when you can; CI runs the tests in a network namespace with only a loopback interface. The BoringSSL build and the release link use a lot of memory, so set `CARGO_BUILD_JOBS=2` on a small machine.
 

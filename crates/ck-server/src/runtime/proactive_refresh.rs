@@ -28,6 +28,8 @@ pub(super) struct ProactiveRefresh {
     state: Mutex<RefreshState>,
     jobs_ended: watch::Sender<()>,
     workers: Mutex<Option<(usize, Arc<Semaphore>)>>,
+    #[cfg(test)]
+    scan_clock: std::sync::OnceLock<(tokio::time::Instant, chrono::DateTime<chrono::Utc>)>,
 }
 
 impl ProactiveRefresh {
@@ -146,6 +148,15 @@ fn scan(rt: &Arc<Runtime>, cfg: &Arc<Config>) -> (Vec<tokio::task::JoinHandle<()
     state.reconcile(&revisions);
     let workers = rt.proactive_refresh.workers(cfg);
     let (now, wall) = (Instant::now(), chrono::Utc::now());
+    #[cfg(test)]
+    let (now, wall) = rt
+        .proactive_refresh
+        .scan_clock
+        .get()
+        .map_or((now, wall), |&(start, wall)| {
+            let now = tokio::time::Instant::now();
+            (now.into_std(), wall + chrono::TimeDelta::from_std(now - start).unwrap())
+        });
     let mut wake = None;
     let mut soonest = |at| wake = Some(wake.map_or(at, |previous: Instant| previous.min(at)));
     let mut jobs = Vec::new();

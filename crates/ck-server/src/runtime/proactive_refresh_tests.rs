@@ -15,7 +15,7 @@ use crate::store::credential_store::CredentialDb;
 
 const OLD_TOKEN: &str = "fixture-refresh-old";
 const NEXT_TOKEN: &str = "fixture-refresh-next";
-const WAIT: Duration = Duration::from_secs(12);
+const WAIT: Duration = Duration::from_secs(60);
 
 struct PrivateDir(PathBuf);
 
@@ -173,23 +173,32 @@ async fn settle(rt: Arc<Runtime>) {
         .unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn nondue_credential_wakes_at_its_deadline_without_an_event() {
     let root = PrivateDir::new();
     let mut mock = MockGrants::new(OLD_TOKEN).await;
-    let (rt, _) = fixture(
-        &root.0,
-        [("deadline.json", codex(OLD_TOKEN, chrono::TimeDelta::seconds(4)))],
-        &mock.endpoint,
-    );
+    // Give the scanner a virtual deadline while the provider sees an expired token.
+    let wall = chrono::DateTime::from_timestamp(1_600_000_000, 0).unwrap();
+    let mut doc = codex(OLD_TOKEN, chrono::TimeDelta::zero());
+    doc["expired"] = (wall + REFRESH_LEAD + chrono::TimeDelta::seconds(4))
+        .to_rfc3339()
+        .into();
+    let (rt, _) = fixture(&root.0, [("deadline.json", doc)], &mock.endpoint);
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    rt.proactive_refresh.scan_clock.set((start, wall)).unwrap();
     let (jobs, wake) = scan(&rt, &rt.config());
-    assert!(
-        jobs.is_empty() && wake.is_some(),
-        "initial scan must plan a future wake, not grant work"
-    );
-    rt.start_auto_refresh();
-    mock.quiet();
+    assert!(jobs.is_empty(), "initial scan must not schedule a grant");
+    let delay = wake.expect("initial scan plans a future wake") - start.into_std();
+    assert!((Duration::from_secs(4)..=Duration::from_secs(5)).contains(&delay));
+    let mut scanner = Box::pin(scan_loop(Arc::downgrade(&rt)));
+    assert!(futures_util::poll!(&mut scanner).is_pending());
+    let scanner = tokio::spawn(scanner);
+    tokio::time::advance(delay + Duration::from_millis(1)).await;
+    tokio::time::resume();
     mock.receive().await.release.send(()).unwrap();
+    scanner.abort();
+    assert!(scanner.await.unwrap_err().is_cancelled());
     settle(rt).await;
     mock.quiet();
 }
@@ -363,32 +372,28 @@ async fn idle_static_disabled_and_permanently_refused_stay_quiet_until_enabled()
     mock.quiet();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn worker_bound_yields_permit_but_keeps_the_revision_reserved() {
     let root = PrivateDir::new();
     let mut mock = MockGrants::new(OLD_TOKEN).await;
-    let (rt, _) = fixture(
-        &root.0,
-        [
-            ("first.json", codex(OLD_TOKEN, -chrono::TimeDelta::days(1))),
-            ("second.json", codex(OLD_TOKEN, -chrono::TimeDelta::days(1))),
-        ],
-        &mock.endpoint,
-    );
-    // The OAuth client's own single-flight combines identical refresh inputs; use
-    // different inputs so a second exchange observes the semaphore independently.
-    let (rt, backend) = (rt.clone(), rt.store.credential_backend());
-    seed(&backend, "second.json", codex(NEXT_TOKEN, -chrono::TimeDelta::days(1)));
-    reconcile(&rt, &backend);
+    let docs = [("first.json", OLD_TOKEN), ("second.json", NEXT_TOKEN)]
+        .map(|(id, token)| (id, codex(token, -chrono::TimeDelta::days(1))));
+    let (rt, _) = fixture(&root.0, docs, &mock.endpoint);
+    // Keep paused time from auto-advancing while loopback I/O is in flight.
+    tokio::time::pause();
+    let (thaw, frozen) = std::sync::mpsc::channel::<()>();
+    let watchdog = tokio::task::spawn_blocking(move || frozen.recv_timeout(WAIT));
     let (jobs, _) = scan(&rt, &rt.config());
     assert_eq!(jobs.len(), 2);
-    let first = tokio::time::timeout(WAIT, mock.attempts.recv()).await.unwrap().unwrap();
-    assert!(
-        tokio::time::timeout(Duration::from_millis(150), mock.attempts.recv())
-            .await
-            .is_err(),
-        "worker limit did not queue the other grant"
-    );
+    let first = tokio::select! {
+        grant = mock.attempts.recv() => grant.unwrap(),
+        _ = watchdog => panic!("no first loopback grant"),
+    };
+    assert_eq!(rt.proactive_refresh.workers(&rt.config()).available_permits(), 0);
+    mock.quiet();
+    tokio::time::advance(REFRESH_JOB_BOUND + Duration::from_millis(1)).await;
+    tokio::time::resume();
+    drop(thaw);
     let second = tokio::time::timeout(WAIT, mock.attempts.recv())
         .await
         .expect("worker never yielded its permit")
@@ -422,7 +427,7 @@ async fn scanner_replacement_and_stop_settle_a_grant_before_clean_process_reuse(
     let grant = mock.receive().await;
     let previous = rt.proactive_refresh.scanner.lock().unwrap().as_ref().unwrap().clone();
     rt.start_auto_refresh();
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(WAIT, async {
         while !previous.is_finished() {
             tokio::task::yield_now().await;
         }
@@ -568,20 +573,20 @@ async fn a_scheduled_invalid_grant_of_unknown_cause_waits_the_backoff() {
         registered,
         trigger: RefreshTrigger::Due,
     };
+    let mut ended = f.rt.proactive_refresh.jobs_ended.subscribe();
     let started = Instant::now();
     f.rt.start_auto_refresh();
-    // Known only once the job has ended.
-    let next = tokio::time::timeout(WAIT, async {
-        loop {
-            let next = f.rt.proactive_refresh.state.lock().unwrap().retry_at(id, identity);
-            if let Some(next) = next {
-                break next;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("no scheduled refresh");
+    tokio::time::timeout(WAIT, ended.changed())
+        .await
+        .expect("no scheduled refresh")
+        .unwrap();
+    let next =
+        f.rt.proactive_refresh
+            .state
+            .lock()
+            .unwrap()
+            .retry_at(id, identity)
+            .unwrap();
     assert!(next >= started + Duration::from_secs(60), "sooner than the backoff");
     assert!(
         next < started + Duration::from_secs(300),

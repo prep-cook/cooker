@@ -414,19 +414,12 @@ mod tests {
             .save(&file, rotated.as_bytes())
             .unwrap();
         drop(held);
-        let bound = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let disk: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-                // The file is written before the commit ends; removing the directory
-                // while it still publishes fails.
-                if disk.get("siwc").is_some() && state.oauth.details(&sid).is_some_and(|d| d.2) {
-                    return disk;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the binding lands once the lock is free");
+        // Shutdown stops the fixture's purge task and joins the callback's commit.
+        tokio::time::timeout(Duration::from_secs(60), state.shutdown())
+            .await
+            .expect("the binding finishes once the lock is free");
+        assert!(state.oauth.details(&sid).unwrap().2, "the binding succeeds");
+        let bound: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(
             (&bound["refresh_token"], &bound["siwc"]["refresh_token"]),
             (&Value::from("r2"), &Value::from("siwc-rt"))

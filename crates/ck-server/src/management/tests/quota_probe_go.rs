@@ -249,8 +249,8 @@ fn current_spelling(body: &str) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quota_probe_fetch_matches_go() {
     let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/quota_probe_go.json")).unwrap();
-    let work = Path::new("/var/tmp").join("quota-probe-go");
-    let _ = std::fs::remove_dir_all(&work);
+    let work = Path::new("/var/tmp").join(format!("quota-probe-go-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&work).unwrap();
     let dirs = Dirs {
         auths: work.join("auths"),
         runtime_auths: Default::default(),
