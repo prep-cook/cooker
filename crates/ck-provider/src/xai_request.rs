@@ -70,7 +70,7 @@ pub(crate) struct Prepared {
 impl Prepared {
     /// Go `prepared.finalizePayload`: the payload rules, run on a fully prepared body
     /// immediately before it is sent or framed.
-    pub(crate) fn finalize(&self, cfg: &Config, req: &ExecRequest, body: Vec<u8>) -> Vec<u8> {
+    pub(crate) fn finalize(&self, cfg: &Config, req: &ExecRequest, body: Vec<u8>) -> Result<Vec<u8>, ExecError> {
         crate::payload_barrier::Barrier {
             executor: PROVIDER,
             model: &self.base_model,
@@ -82,9 +82,10 @@ impl Prepared {
     }
 
     /// [`Self::finalize`] on the prepared body.
-    pub(crate) fn finalize_body(&mut self, cfg: &Config, req: &ExecRequest) {
+    pub(crate) fn finalize_body(&mut self, cfg: &Config, req: &ExecRequest) -> Result<(), ExecError> {
         let body = std::mem::take(&mut self.body);
-        self.body = self.finalize(cfg, req, body);
+        self.body = self.finalize(cfg, req, body)?;
+        Ok(())
     }
 }
 

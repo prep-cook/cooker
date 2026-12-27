@@ -62,7 +62,7 @@ impl GeminiExecutor {
             root: "",
             original: &original_translated,
         }
-        .apply(cfg, req, body);
+        .apply(cfg, req, body)?;
         let headers = request_headers(credential, req);
         let capture = req.capture();
         let client = self.client(credential, cfg);
@@ -151,7 +151,7 @@ impl GeminiExecutor {
             root: "",
             original: &original,
         }
-        .apply(cfg, req, body);
+        .apply(cfg, req, body)?;
         let url = format!("{}/{API_VERSION}/models/{base_model}:countTokens", base_url(credential));
         let headers = request_headers(credential, req);
         let capture = req.capture();

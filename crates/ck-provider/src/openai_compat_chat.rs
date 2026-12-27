@@ -101,7 +101,7 @@ fn prepare(
     if req.usage.enabled() {
         req.usage.request(target, &body);
     }
-    Ok(apply_payload_rules(cfg, req, model, target, &original, body))
+    apply_payload_rules(cfg, req, model, target, &original, body)
 }
 
 fn streamed(

@@ -249,10 +249,7 @@ fn apply_payload_rules(
         }
         .apply(cfg, req, view.to_vec())
     })
-    .map_err(|message| {
-        req.usage.publish_failure(0, &message);
-        plain_error(message)
-    })
+    .inspect_err(|error| req.usage.publish_failure(0, &String::from_utf8_lossy(&error.body)))
 }
 
 /// Devin has no token counting endpoint: a length estimate.

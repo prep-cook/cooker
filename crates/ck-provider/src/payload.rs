@@ -6,7 +6,8 @@
 //! Order, as in Go:
 //! 1. Codex clients (User-Agent contains `codex`) sent to a non-Codex executor get
 //!    `number` tool parameters of known Codex tools rewritten to `integer`.
-//! 2. `disable-image-generation` strips the `image_generation` tool and tool choice.
+//! 2. `disable-image-generation` strips the `image_generation` tool, also from
+//!    `input[].additional_tools`, and tool choice.
 //! 3. `requests.payload` rules, for the upstream model, the client's model and its
 //!    suffix-free base: `default` and `default-raw` set fields missing from the original
 //!    request (first write wins), `override` and `override-raw` set fields (last write
@@ -21,6 +22,7 @@ use ck_config::Config;
 use http::HeaderMap;
 use serde_yaml_ng::Value as Yaml;
 
+use crate::exec::{ExecError, FailureScope};
 use crate::gostr::GoStr;
 use crate::json::{self, GoValue, Kind, Res};
 mod baseline;
@@ -38,6 +40,31 @@ mod tool_removal;
 use tool_removal::*;
 mod codex_tools;
 pub use codex_tools::{is_codex_user_agent, normalize_codex_tool_integer_types};
+
+/// `array` with each element `edit` returns bytes for replaced, the bytes between elements
+/// kept: one pass, where editing the document by path rescans it for every element. `None`
+/// when nothing changes or `array` is not an array.
+pub(crate) fn rewrite_elements(array: &Res<'_>, mut edit: impl FnMut(&Res<'_>) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    if !array.is_array() {
+        return None;
+    }
+    let raw = array.raw();
+    let mut out: Option<Vec<u8>> = None;
+    let mut offset = 0;
+    for element in array.array() {
+        let Some(updated) = edit(&element) else {
+            continue;
+        };
+        let start = element.index.saturating_sub(array.index);
+        let buf = out.get_or_insert_with(|| Vec::with_capacity(raw.len()));
+        buf.extend_from_slice(&raw[offset..start]);
+        buf.extend_from_slice(&updated);
+        offset = start + element.raw().len();
+    }
+    let mut out = out?;
+    out.extend_from_slice(&raw[offset..]);
+    Some(out)
+}
 
 /// `part` split at each `|` that is not escaped or inside parentheses: gjson pipes.
 fn pipe_parts(part: &str) -> Vec<&str> {
@@ -116,21 +143,22 @@ fn plain_read(part: &str) -> bool {
 }
 
 /// [`apply_tracked`] without tracking.
-pub fn apply(rules: &Rules, req: &Request<'_>, payload: Vec<u8>) -> Vec<u8> {
-    apply_tracked(rules, req, payload, &[]).0
+pub fn apply(rules: &Rules, req: &Request<'_>, payload: Vec<u8>) -> Result<Vec<u8>, ExecError> {
+    Ok(apply_tracked(rules, req, payload, &[])?.0)
 }
 
 /// Go `ApplyPayloadConfigWithTrackedPathsForExecutor`: the edited body and the tracked
-/// paths an applied rule targeted (the path itself, an ancestor or a descendant).
+/// paths an applied rule targeted (the path itself, an ancestor or a descendant). A request
+/// the default rules would grow past [`MAX_DEFAULT_BYTES`] is refused.
 pub fn apply_tracked(
     rules: &Rules,
     req: &Request<'_>,
     payload: Vec<u8>,
     tracked: &[&str],
-) -> (Vec<u8>, BTreeSet<String>) {
+) -> Result<(Vec<u8>, BTreeSet<String>), ExecError> {
     let mut touched = BTreeSet::new();
     if payload.is_empty() {
-        return (payload, touched);
+        return Ok((payload, touched));
     }
     let mut out = payload;
     if let Some(headers) = req.headers
@@ -149,49 +177,91 @@ pub fn apply_tracked(
             }
         }
     };
-    let out = edit(rules, req, out, &mut mark);
-    (out, touched)
+    let out = edit(rules, req, out, &mut mark)?;
+    Ok((out, touched))
 }
 
-fn edit(rules: &Rules, req: &Request<'_>, mut out: Vec<u8>, mark: &mut dyn FnMut(&str)) -> Vec<u8> {
+/// The most the `default` and `default-raw` rules may add to one request: the size of a whole
+/// request at the server's own limit. A rule on every element of an array the client fills
+/// writes its value once per element, so a few bytes sent could otherwise become gigabytes.
+const MAX_DEFAULT_BYTES: usize = 64 << 20;
+
+/// What the default rules did to one request so far.
+struct Defaults<'s> {
+    /// The original request: a field it has gets no default.
+    source: &'s [u8],
+    /// The paths written, as the first default for a path wins.
+    written: HashSet<String>,
+    /// The bytes added, over all rules.
+    added: usize,
+}
+
+impl<'s> Defaults<'s> {
+    fn new(source: &'s [u8]) -> Self {
+        Self {
+            source,
+            written: HashSet::new(),
+            added: 0,
+        }
+    }
+
+    /// Writes one default with `set` at every target of `path` that has none.
+    fn set(
+        &mut self,
+        out: &mut Vec<u8>,
+        path: &str,
+        mark: &mut dyn FnMut(&str),
+        set: impl Fn(&[u8], &str) -> Option<Vec<u8>>,
+    ) -> Result<(), ExecError> {
+        let targets = resolve_targets(out, path);
+        let in_source = in_source(self.source, &targets);
+        let mut n = 0;
+        each_target(out, &targets, Mode::Any, |doc, path, resolved| {
+            n += 1;
+            if self.added > MAX_DEFAULT_BYTES || in_source[n - 1] || self.written.contains(resolved) {
+                return None;
+            }
+            let next = set(doc, path)?;
+            self.added += next.len().saturating_sub(doc.len());
+            self.written.insert(resolved.to_owned());
+            mark(resolved);
+            Some(next)
+        });
+        if self.added > MAX_DEFAULT_BYTES {
+            return Err(ExecError::local(
+                400,
+                FailureScope::Request,
+                "the configured default fields would add more than 64 MiB to this request",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn edit(rules: &Rules, req: &Request<'_>, mut out: Vec<u8>, mark: &mut dyn FnMut(&str)) -> Result<Vec<u8>, ExecError> {
     // Go: defaults check the original request, else the body as it entered (after the
     // Codex normalization, before image-generation stripping).
     let entered = req.original.is_empty().then(|| rules.baseline(req.root, &out));
     let source: &[u8] = entered.as_ref().and_then(Option::as_deref).unwrap_or(req.original);
     if strip_image_generation(rules.image_generation, req.request_path) {
-        out = remove_tool_type(&out, &build_path(req.root, "tools"), "image_generation");
+        out = remove_tool_type(out, req.root, "image_generation");
         out = remove_tool_choice(&out, &build_path(req.root, "tool_choice"), "image_generation");
     }
     let (model, requested) = (req.model.trim(), req.requested_model.trim());
     if !rules.has_rules() || (model.is_empty() && requested.is_empty()) {
-        return out;
+        return Ok(out);
     }
     let candidates = model_candidates(model, requested);
     let matches = |models: &[ModelRule], out: &[u8]| rules_match(models, req, out, &candidates);
 
-    let mut defaulted: HashSet<String> = HashSet::new();
+    let mut defaults = Defaults::new(source);
     for rule in &rules.default {
         if !matches(&rule.models, &out) {
             continue;
         }
         for (path, value) in &rule.params {
             let full = build_path(req.root, path);
-            if full.is_empty() {
-                continue;
-            }
-            let targets = resolve_targets(&out, &full);
-            let in_source = in_source(source, &targets);
-            let mut n = 0;
-            each_target(&mut out, &targets, Mode::Any, |doc, path, resolved| {
-                n += 1;
-                if in_source[n - 1] || defaulted.contains(resolved) {
-                    return None;
-                }
-                let next = sjson_set(doc, path, value)?;
-                defaulted.insert(resolved.to_owned());
-                mark(resolved);
-                Some(next)
-            });
+            defaults.set(&mut out, &full, mark, |doc, path| sjson_set(doc, path, value))?;
         }
     }
     for rule in &rules.default_raw {
@@ -200,23 +270,9 @@ fn edit(rules: &Rules, req: &Request<'_>, mut out: Vec<u8>, mark: &mut dyn FnMut
         }
         for (path, value) in &rule.params {
             let full = build_path(req.root, path);
-            if full.is_empty() {
-                continue;
-            }
-            let targets = resolve_targets(&out, &full);
-            let in_source = in_source(source, &targets);
-            let mut n = 0;
-            each_target(&mut out, &targets, Mode::Any, |doc, path, resolved| {
-                n += 1;
-                if in_source[n - 1] || defaulted.contains(resolved) {
-                    return None;
-                }
-                let raw = raw_value(value)?;
-                let next = set_raw_at(doc, path, &raw)?;
-                defaulted.insert(resolved.to_owned());
-                mark(resolved);
-                Some(next)
-            });
+            defaults.set(&mut out, &full, mark, |doc, path| {
+                set_raw_at(doc, path, &raw_value(value)?)
+            })?;
         }
     }
     for rule in &rules.overrides {
@@ -271,7 +327,7 @@ fn edit(rules: &Rules, req: &Request<'_>, mut out: Vec<u8>, mark: &mut dyn FnMut
             if full.is_empty() {
                 continue;
             }
-            let targets = resolve_targets(&out, &full);
+            let mut targets = resolve_targets(&out, &full);
             if let Some(next) = locals(&targets, Mode::Delete).and_then(|l| delete_elements(&out, &l)) {
                 out = next;
                 targets.iter().for_each(|t| mark(&t.path));
@@ -279,7 +335,6 @@ fn edit(rules: &Rules, req: &Request<'_>, mut out: Vec<u8>, mark: &mut dyn FnMut
             }
             // Go deletes in reverse, so earlier indexes still name the same elements. Edits
             // inside separate elements do not depend on their order.
-            let mut targets = targets;
             if locals(&targets, Mode::Fields).is_none() {
                 targets.reverse();
             }
@@ -290,7 +345,7 @@ fn edit(rules: &Rules, req: &Request<'_>, mut out: Vec<u8>, mark: &mut dyn FnMut
             });
         }
     }
-    out
+    Ok(out)
 }
 
 /// `sjson.SetBytes(doc, path, value)` for a configured value: the new document, or

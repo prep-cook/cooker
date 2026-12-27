@@ -306,7 +306,7 @@ impl CodexExecutor {
         } = request::shape(&req, view, settings, Call::Stream)?;
         let (body, scope) = crate::codex_replay::apply(&self.replay, &req, &view.credential.id, body);
         let (body, cache) = request::prompt_cache(&req, body, ws_session, false);
-        let body = finalize.apply(&req, settings, request::sanitize_input_ids(body));
+        let body = finalize.apply(&req, settings, request::sanitize_input_ids(body))?;
         report_request(&req, Format::Codex, &body);
         let headers = request::http_headers(view, settings, &req.headers, &body, &model, cache.as_deref(), true);
         let url = format!("{}/responses", view.base_url);
@@ -361,7 +361,7 @@ impl CodexExecutor {
         } = request::shape(&req, view, settings, Call::NonStream)?;
         let (body, scope) = crate::codex_replay::apply(&self.replay, &req, &view.credential.id, body);
         let (body, cache) = request::prompt_cache(&req, body, None, false);
-        let body = finalize.apply(&req, settings, request::sanitize_input_ids(body));
+        let body = finalize.apply(&req, settings, request::sanitize_input_ids(body))?;
         report_request(&req, Format::Codex, &body);
         let headers = request::http_headers(view, settings, &req.headers, &body, &model, cache.as_deref(), true);
         let url = format!("{}/responses", view.base_url);
@@ -423,7 +423,7 @@ impl CodexExecutor {
             ..
         } = request::shape(&req, view, settings, Call::Compact)?;
         let (body, cache) = request::prompt_cache(&req, body, None, false);
-        let body = finalize.apply(&req, settings, request::sanitize_input_ids(body));
+        let body = finalize.apply(&req, settings, request::sanitize_input_ids(body))?;
         report_request(&req, Format::OpenAIResponse, &body);
         let headers = request::http_headers(view, settings, &req.headers, &body, &model, cache.as_deref(), false);
         let url = format!("{}/responses/compact", view.base_url);

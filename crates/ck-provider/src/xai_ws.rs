@@ -139,15 +139,18 @@ fn ws_url(http_url: &str) -> Result<String, ExecError> {
 /// (`rules`) see the WebSocket fields, then the type is fixed again. The shaped body's
 /// `store: false` stays (owner ruling, 2026-11-16): no turn continues from a response
 /// stored at xAI, so Go's `store: true` would only keep the turn's data there.
-fn request_frame(body: Vec<u8>, rules: impl FnOnce(Vec<u8>) -> Vec<u8>) -> Vec<u8> {
+fn request_frame(
+    body: Vec<u8>,
+    rules: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, ExecError>,
+) -> Result<Vec<u8>, ExecError> {
     let mut out = body;
     gj::set_str(&mut out, "type", "response.create");
     for key in ["stream", "stream_options", "background"] {
         gj::delete(&mut out, key);
     }
-    let mut out = rules(out);
+    let mut out = rules(out)?;
     gj::set_str(&mut out, "type", "response.create");
-    out
+    Ok(out)
 }
 
 /// `xaiWebsocketGenerateFalse`: a warmup turn.
@@ -445,7 +448,7 @@ impl Turns for XaiExecutor {
         call.report(&prepared.body);
         let frame = request_frame(std::mem::take(&mut prepared.body), |body| {
             call.rules(Format::Codex, &upload, body)
-        });
+        })?;
         let (target, headers) = self.handshake_target(credential, &prepared.session_id, &call.cfg, &request.client)?;
         let usage = request.client.usage.clone();
         let capture = WsCapture::new(&usage, credential, &target.url, &headers, &frame);

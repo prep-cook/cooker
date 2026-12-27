@@ -104,5 +104,5 @@ fn responses_upload(credential: &Credential, req: &ExecRequest, cfg: &Config) ->
     req.usage.request_for("kimi", &body);
     // The payload rules are the last change (868e137). Go passes req.Payload as the
     // original here, not OriginalRequest.
-    Ok(payload_rules(cfg, req, &base_model, "openai-response", body, &req.body))
+    payload_rules(cfg, req, &base_model, "openai-response", body, &req.body)
 }

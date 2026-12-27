@@ -60,7 +60,7 @@ fn crates/ck-provider/src/kimi_fixture/mock.rs::Mock::start_replacing 116
 fn crates/ck-provider/src/meta_auth.rs::MetaAuth::wait_for_authorization 100
 fn crates/ck-provider/src/meta_wire.rs::Scanner::step 124
 fn crates/ck-provider/src/openai_compat_go.rs::json_valid 139
-fn crates/ck-provider/src/payload.rs::edit 139
+fn crates/ck-provider/src/payload.rs::edit 109
 fn crates/ck-provider/src/payload/codex_tools.rs::normalize_tool 83
 fn crates/ck-provider/src/payload/targets.rs::resolve_targets 82
 fn crates/ck-provider/src/proxy/exchange.rs::exchange 275
@@ -73,9 +73,8 @@ fn crates/ck-provider/src/registry/devin/aggregate.rs::aggregate 86
 fn crates/ck-provider/src/registry/load.rs::check_catalog_members 86
 fn crates/ck-provider/src/registry/model_json.rs::go_model_json 151
 fn crates/ck-provider/src/registry/model_json.rs::go_model_json::decode 86
-fn crates/ck-provider/src/session/explicit.rs::has_explicit_session 99
 fn crates/ck-provider/src/session/extract.rs::codex 134
-fn crates/ck-provider/src/session/extract.rs::extract_session_info 152
+fn crates/ck-provider/src/session/extract.rs::extract_from 152
 fn crates/ck-provider/src/session/extract.rs::payload_session 185
 fn crates/ck-provider/src/session/hash.rs::message_hash_ids 111
 fn crates/ck-provider/src/signature/claude.rs::inspect_channel_block 81

@@ -193,7 +193,7 @@ impl AntigravityExecutor {
         let derived = ag::derived_session_id(req.derived_session.as_deref());
         let body = ag::gemini_to_antigravity(model, body, project, &derived);
         let body = ag::finish_request(model, body);
-        let body = barrier(model, rule_original).apply(cfg, req, body);
+        let body = barrier(model, rule_original).apply(cfg, req, body)?;
         let mut headers = GoHeaders::new();
         headers.set("Content-Type", "application/json");
         headers.set("Authorization", format!("Bearer {token}"));

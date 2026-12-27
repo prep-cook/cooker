@@ -151,7 +151,7 @@ mod tests {
         };
         let input = body.clone();
         let before = crate::alloc_count::bytes();
-        let out = super::super::apply(&rules, &req, body);
+        let out = super::super::apply(&rules, &req, body).unwrap();
         let spent = crate::alloc_count::bytes() - before;
         assert_eq!(out, input);
         assert!(

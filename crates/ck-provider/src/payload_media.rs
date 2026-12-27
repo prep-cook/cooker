@@ -4,10 +4,12 @@
 
 use std::collections::BTreeMap;
 
+use crate::exec::ExecError;
 use crate::json as gj;
 use crate::mime::{self, MediaType};
 
 use crate::multipart;
+use crate::openai_compat::plain_err;
 
 /// `ApplyMediaPayloadConfig`: the body and content type to send. `finalize` applies the
 /// rules to the view, given the client's original request in the same view. A form is
@@ -17,11 +19,11 @@ pub(crate) fn apply(
     content_type: &str,
     original: &[u8],
     original_content_type: &str,
-    finalize: impl FnOnce(Vec<u8>, &[u8]) -> Vec<u8>,
-) -> Result<(Vec<u8>, String), String> {
-    let (view, form) = form_view(body, content_type)?;
-    let (original, _) = form_view(original, original_content_type)?;
-    let out = finalize(view.clone(), &original);
+    finalize: impl FnOnce(Vec<u8>, &[u8]) -> Result<Vec<u8>, ExecError>,
+) -> Result<(Vec<u8>, String), ExecError> {
+    let (view, form) = form_view(body, content_type).map_err(plain_err)?;
+    let (original, _) = form_view(original, original_content_type).map_err(plain_err)?;
+    let out = finalize(view.clone(), &original)?;
     if !form {
         return Ok((out, content_type.to_owned()));
     }
@@ -36,7 +38,7 @@ pub(crate) fn apply(
         for item in values {
             if item.is_object() && item.get("filename").exists() {
                 let data = crate::signature::std_base64_decode(&item.get("data").bytes())
-                    .map_err(|e| format!("multipart payload {}: {e}", String::from_utf8_lossy(&key)))?;
+                    .map_err(|e| plain_err(format!("multipart payload {}: {e}", String::from_utf8_lossy(&key))))?;
                 let filename = item.get("filename").bytes();
                 let params = BTreeMap::from([("filename", &filename[..]), ("name", &key[..])]);
                 let disposition = mime::format_media_type("form-data", &params).unwrap_or_default();
@@ -185,8 +187,8 @@ mod tests {
                 crate::payload::apply(&rules, &request, view)
             });
             match (got, case["error"].as_str()) {
-                (Err(e), Some(want)) => assert_eq!(e, want, "{name}"),
-                (Err(e), None) => panic!("{name}: {e}"),
+                (Err(e), Some(want)) => assert_eq!(e.body, want, "{name}"),
+                (Err(e), None) => panic!("{name}: {e:?}"),
                 (Ok(_), Some(want)) => panic!("{name}: expected {want}"),
                 (Ok((out, out_type)), None) => {
                     if case["unchanged"] == true {

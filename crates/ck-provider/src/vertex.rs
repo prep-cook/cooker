@@ -384,7 +384,7 @@ impl VertexExecutor {
             root: "",
             original: &original,
         }
-        .apply(cfg, req, body);
+        .apply(cfg, req, body)?;
         check_url(&url)?;
         let headers = self.headers(credential, req, cfg, auth).await?;
         let capture = req.capture();
@@ -466,7 +466,7 @@ impl VertexExecutor {
             root: "",
             original: &original,
         }
-        .apply(cfg, req, body);
+        .apply(cfg, req, body)?;
         let url = endpoint(&auth, &base_model, "countTokens");
         check_url(&url)?;
         let headers = self.headers(credential, req, cfg, &auth).await?;

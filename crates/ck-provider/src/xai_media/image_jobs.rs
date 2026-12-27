@@ -38,7 +38,7 @@ impl XaiExecutor {
                 call,
                 wreq::Method::POST,
                 path,
-                Some(call.rules("openai", call.with_model(upload))),
+                Some(call.rules("openai", call.with_model(upload))?),
                 false,
             )
             .await?;

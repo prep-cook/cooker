@@ -123,5 +123,4 @@ fn rules(
             view,
         )
     })
-    .map_err(compat::plain_err)
 }

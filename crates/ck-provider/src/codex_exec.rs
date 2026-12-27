@@ -429,14 +429,14 @@ impl<'r> Shape<'r> {
         } else {
             (shaped.body, Scope::default())
         };
-        Ok(self.finish(
+        self.finish(
             view,
             &inbound,
             settings,
             &shaped.finalize,
             body,
             (shaped.optimized, scope),
-        ))
+        )
     }
 
     /// A `/responses/compact` body: the upload is already the Responses request compact sends.
@@ -445,14 +445,14 @@ impl<'r> Shape<'r> {
         let thought = self.think(upload, Format::OpenAIResponse)?;
         let inbound = self.inbound();
         let shaped = codex_shape::shape_body(&inbound, view, settings, Call::Compact, thought, baseline);
-        Ok(self.finish(
+        self.finish(
             view,
             &inbound,
             settings,
             &shaped.finalize,
             shaped.body,
             (shaped.optimized, Scope::default()),
-        ))
+        )
     }
 
     /// The prompt cache key, the input ids and the payload rules; a WebSocket body gets the
@@ -465,7 +465,7 @@ impl<'r> Shape<'r> {
         finalize: &request::Finalizer,
         body: String,
         (optimized, scope): (bool, Scope),
-    ) -> Shaped<'r> {
+    ) -> Result<Shaped<'r>, ExecError> {
         let (body, cache) = codex_shape::prompt_cache_for(inbound, body, None, false);
         let mut body = request::sanitize_input_ids(body);
         if finalize.call == Call::Websocket && view.siwc {
@@ -476,15 +476,15 @@ impl<'r> Shape<'r> {
                 crate::thinking::has_thinking_suffix(self.attempt.model),
             );
         }
-        let text = finalize.finish(inbound, settings, body);
-        Shaped {
+        let text = finalize.finish(inbound, settings, body)?;
+        Ok(Shaped {
             text,
             headers: self.request.client.headers,
             base_model: request::base_model(self.attempt.model),
             cache,
             optimized,
             scope,
-        }
+        })
     }
 }
 

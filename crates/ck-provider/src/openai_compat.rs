@@ -184,7 +184,7 @@ fn apply_payload_rules(
     target: Format,
     original: &[u8],
     body: Vec<u8>,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, ExecError> {
     let rules = crate::payload::Rules::from_config(cfg);
     crate::payload::apply(
         &rules,

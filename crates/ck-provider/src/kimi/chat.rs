@@ -39,14 +39,7 @@ fn chat_upload(credential: &Credential, req: &ExecRequest, cfg: &Config) -> Resu
     req.usage.upstream_model(&upstream_model);
     req.usage.request_for("kimi", &body);
     // The payload rules are the last change to the body (868e137).
-    Ok(payload_rules(
-        cfg,
-        req,
-        &base_model,
-        "openai",
-        body,
-        &original_translated,
-    ))
+    payload_rules(cfg, req, &base_model, "openai", body, &original_translated)
 }
 
 pub(crate) async fn execute_chat(

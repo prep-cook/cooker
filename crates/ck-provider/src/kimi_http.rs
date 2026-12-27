@@ -101,7 +101,7 @@ pub(crate) fn payload_rules(
     protocol: &str,
     body: Vec<u8>,
     original: &[u8],
-) -> Vec<u8> {
+) -> Result<Vec<u8>, crate::exec::ExecError> {
     use crate::payload;
     let rules = payload::Rules::from_config(cfg);
     // PayloadRequestedModel: the client's model, else req.Model.

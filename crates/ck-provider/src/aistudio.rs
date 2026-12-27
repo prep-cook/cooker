@@ -204,7 +204,7 @@ fn translate(req: &ExecRequest, cfg: &Config, count: bool) -> Result<(Vec<u8>, &
         root: "",
         original: &original_translated,
     }
-    .apply(cfg, req, body);
+    .apply(cfg, req, body)?;
     Ok((body, action))
 }
 

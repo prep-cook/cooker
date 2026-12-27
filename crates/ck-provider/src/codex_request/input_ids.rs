@@ -1,6 +1,7 @@
 //! Codex input item identity normalization.
 use super::*;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 const LIMIT: usize = 64;
 const OCCUPIED: u8 = 1;
@@ -15,8 +16,8 @@ pub(crate) fn sanitize_input_ids(body: String) -> String {
     }
     let items = input.array();
     let mut states = occupied(&items);
-    let mut shortened: std::collections::HashMap<String, String> = Default::default();
-    let mut collisions: std::collections::HashMap<String, String> = Default::default();
+    let mut shortened = HashMap::new();
+    let mut collisions = HashMap::new();
     let mut rebuilt = Vec::with_capacity(items.len());
     let mut changed = false;
     for item in &items {
@@ -30,39 +31,10 @@ pub(crate) fn sanitize_input_ids(body: String) -> String {
             let original = id.str();
             let mut next = normalize(item, original);
             if next != original && states.get(&next).is_some_and(|s| s & PRESERVED != 0) {
-                next = match collisions.get(&next) {
-                    Some(c) => c.clone(),
-                    None => {
-                        let mut attempt = 0;
-                        let candidate = loop {
-                            let candidate = hashed(&next, attempt);
-                            if states.get(&candidate).is_some_and(|s| s & OCCUPIED != 0) {
-                                attempt += 1;
-                                continue;
-                            }
-                            break candidate;
-                        };
-                        collisions.insert(next.clone(), candidate.clone());
-                        *states.entry(candidate.clone()).or_default() |= OCCUPIED;
-                        candidate
-                    }
-                };
+                next = assign(&next, &mut collisions, &mut states);
             }
             if next.chars().count() > LIMIT {
-                next = match shortened.get(&next) {
-                    Some(s) => s.clone(),
-                    None => {
-                        let mut candidate = hashed(&next, 0);
-                        let mut attempt = 1;
-                        while states.get(&candidate).is_some_and(|s| s & OCCUPIED != 0) {
-                            candidate = hashed(&next, attempt);
-                            attempt += 1;
-                        }
-                        shortened.insert(next.clone(), candidate.clone());
-                        *states.entry(candidate.clone()).or_default() |= OCCUPIED;
-                        candidate
-                    }
-                };
+                next = assign(&next, &mut shortened, &mut states);
             }
             if next != original {
                 raw = set_str(item.json(), "id", &next).into();
@@ -104,8 +76,8 @@ fn dropped(item: &gjson::Value<'_>) -> bool {
         && !enc.str().is_empty()
 }
 
-fn occupied(items: &[gjson::Value<'_>]) -> std::collections::HashMap<String, u8> {
-    let mut states = std::collections::HashMap::new();
+fn occupied(items: &[gjson::Value<'_>]) -> HashMap<String, u8> {
+    let mut states = HashMap::new();
     for item in items {
         let id = item.get("id");
         if dropped(item) || id.kind() != Kind::String {
@@ -126,17 +98,51 @@ fn occupied(items: &[gjson::Value<'_>]) -> std::collections::HashMap<String, u8>
     states
 }
 
-fn hashed(id: &str, attempt: usize) -> String {
-    let mut input = id.to_owned();
-    if attempt > 0 {
-        input.push('\0');
-        input.push_str(&attempt.to_string());
+/// The first hashed form of `id` that no item holds, the same one for every use of `id`.
+fn assign(id: &str, assigned: &mut HashMap<String, String>, states: &mut HashMap<String, u8>) -> String {
+    if let Some(done) = assigned.get(id) {
+        return done.clone();
     }
-    let digest = Sha256::digest(input.as_bytes());
-    let suffix = format!(
-        "_{}",
-        digest[..8].iter().map(|b| format!("{b:02x}")).collect::<String>()
-    );
-    let keep = (LIMIT - suffix.len()).min(id.chars().count());
-    format!("{}{suffix}", id.chars().take(keep).collect::<String>())
+    let hashed = Hashed::new(id);
+    let mut attempt = 0;
+    let candidate = loop {
+        let candidate = hashed.attempt(attempt);
+        if states.get(&candidate).is_none_or(|s| s & OCCUPIED == 0) {
+            break candidate;
+        }
+        attempt += 1;
+    };
+    assigned.insert(id.to_owned(), candidate.clone());
+    *states.entry(candidate.clone()).or_default() |= OCCUPIED;
+    candidate
+}
+
+/// An id's prefix and its hash state. The client can send every candidate as another item's
+/// id, so each attempt hashes only its number, not the id again.
+struct Hashed<'a> {
+    prefix: &'a str,
+    state: Sha256,
+}
+
+impl<'a> Hashed<'a> {
+    fn new(id: &'a str) -> Self {
+        // `_` and 16 hex digits follow the prefix.
+        let end = id.char_indices().nth(LIMIT - 17).map_or(id.len(), |(at, _)| at);
+        let mut state = Sha256::new();
+        state.update(id.as_bytes());
+        Self {
+            prefix: &id[..end],
+            state,
+        }
+    }
+
+    fn attempt(&self, attempt: usize) -> String {
+        let mut state = self.state.clone();
+        if attempt > 0 {
+            state.update([0]);
+            state.update(attempt.to_string().as_bytes());
+        }
+        let suffix: String = state.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect();
+        format!("{}_{suffix}", self.prefix)
+    }
 }

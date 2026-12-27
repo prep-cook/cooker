@@ -382,7 +382,7 @@ impl XaiExecutor {
         // Execute and ExecuteStream publish only usage they parsed (no EnsurePublished).
         req.usage.usage_required();
         req.usage.request_for(PROVIDER, &prepared.body);
-        prepared.finalize_body(cfg, &req);
+        prepared.finalize_body(cfg, &req)?;
         let client_headers = (&req.headers, req.session.as_deref());
         let headers = request_headers(credential, (&token, true, &prepared.session_id), client_headers, true);
         let client = self.clients.for_credential(credential, cfg);
@@ -438,7 +438,7 @@ impl XaiExecutor {
         let previous = text(&gj::get(&req.body, "previous_response_id"));
         let body = crate::xai_shape::compact_body(std::mem::take(&mut p.body), &previous);
         req.usage.request_for(PROVIDER, &body);
-        p.body = p.finalize(cfg, req, body);
+        p.body = p.finalize(cfg, req, body)?;
         let headers = plain_headers(credential, &token, false, &p.session_id, req);
         let client = self.clients.for_credential(credential, cfg);
         let url = self.url(endpoint(&base, "/responses/compact"));

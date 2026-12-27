@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::exec::ExecError;
 use crate::json::{self as gj, Res};
+use crate::openai_compat::plain_err;
 
 use crate::devin_wire::pb;
 
@@ -152,14 +154,19 @@ impl View {
 
 /// `FinalizeDevinPayload`: the wire request to send and the JSON view Go logs in its
 /// place. The wire is rebuilt only when `finalize` changed the view.
-pub(crate) fn finalize(wire: &[u8], finalize: impl FnOnce(&[u8]) -> Vec<u8>) -> Result<(Vec<u8>, Vec<u8>), String> {
+pub(crate) fn finalize(
+    wire: &[u8],
+    finalize: impl FnOnce(&[u8]) -> Result<Vec<u8>, ExecError>,
+) -> Result<(Vec<u8>, Vec<u8>), ExecError> {
     let mut view = Vec::with_capacity(wire.len() + wire.len() / 4);
-    View::Object(decode(wire, FIELDS)?).write(&mut view)?;
-    let configured = finalize(&view);
+    View::Object(decode(wire, FIELDS).map_err(plain_err)?)
+        .write(&mut view)
+        .map_err(plain_err)?;
+    let configured = finalize(&view)?;
     if configured == view {
         return Ok((wire.to_vec(), configured));
     }
-    let out = encode(wire, &gj::parse(&configured), FIELDS)?;
+    let out = encode(wire, &gj::parse(&configured), FIELDS).map_err(plain_err)?;
     Ok((out, configured))
 }
 

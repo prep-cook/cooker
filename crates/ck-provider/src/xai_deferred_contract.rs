@@ -114,7 +114,7 @@ impl XaiExecutor {
                 headers: Some(client.headers),
             },
             body,
-        );
+        )?;
         if gj::get(&body, "deferred").kind != gj::Kind::True || gj::get(&body, "stream").bool() {
             return Err(refusal(
                 400,

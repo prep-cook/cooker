@@ -257,7 +257,11 @@ impl Shape<'_> {
             request_path: client.route,
             headers: Some(client.headers),
         };
-        utf8(crate::payload::apply(&self.settings.payload, &rules, body.into_bytes()))
+        utf8(crate::payload::apply(
+            &self.settings.payload,
+            &rules,
+            body.into_bytes(),
+        )?)
     }
 }
 

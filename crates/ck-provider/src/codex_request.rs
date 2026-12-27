@@ -423,25 +423,35 @@ pub(crate) struct Finalizer {
 }
 
 impl Finalizer {
-    pub(crate) fn apply(&self, req: &ExecRequest, settings: &Settings, body: String) -> String {
+    pub(crate) fn apply(&self, req: &ExecRequest, settings: &Settings, body: String) -> Result<String, ExecError> {
         self.finish(&Inbound::of(req), settings, body)
     }
 
-    pub(crate) fn finish(&self, inbound: &Inbound<'_>, settings: &Settings, body: String) -> String {
+    pub(crate) fn finish(&self, inbound: &Inbound<'_>, settings: &Settings, body: String) -> Result<String, ExecError> {
         apply_payload(inbound, settings, self.call, body, &self.original)
     }
 }
 
 /// The payload rules on a `response.steer` frame from the request `inbound` describes: the
 /// frame is its own baseline, and its `type` stays `response.steer`.
-pub(crate) fn steer_rules_for(inbound: &Inbound<'_>, settings: &Settings, payload: String) -> String {
+pub(crate) fn steer_rules_for(
+    inbound: &Inbound<'_>,
+    settings: &Settings,
+    payload: String,
+) -> Result<String, ExecError> {
     let original = settings.payload.baseline("", payload.as_bytes()).unwrap_or_default();
-    let out = apply_payload(inbound, settings, Call::Websocket, payload, &original);
-    set_str(out, "type", "response.steer")
+    let out = apply_payload(inbound, settings, Call::Websocket, payload, &original)?;
+    Ok(set_str(out, "type", "response.steer"))
 }
 
 /// `helps.ApplyPayloadConfigWithRequestForExecutor` for the Codex executors.
-fn apply_payload(inbound: &Inbound<'_>, settings: &Settings, call: Call, body: String, original: &[u8]) -> String {
+fn apply_payload(
+    inbound: &Inbound<'_>,
+    settings: &Settings,
+    call: Call,
+    body: String,
+    original: &[u8],
+) -> Result<String, ExecError> {
     let requested = if inbound.requested_model.trim().is_empty() {
         inbound.model.trim()
     } else {
@@ -462,8 +472,8 @@ fn apply_payload(inbound: &Inbound<'_>, settings: &Settings, call: Call, body: S
         request_path: inbound.request_path,
         headers: Some(inbound.headers),
     };
-    let out = crate::payload::apply(&settings.payload, &rules, body.into_bytes());
-    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    let out = crate::payload::apply(&settings.payload, &rules, body.into_bytes())?;
+    Ok(String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 /// A request body after the Codex rules ([`shape`]).

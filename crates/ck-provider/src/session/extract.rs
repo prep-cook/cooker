@@ -8,13 +8,22 @@ pub fn extract_session_info(
     payload: &[u8],
     execution_session: Option<&str>,
 ) -> Option<SessionInfo> {
-    let body = Body::new(payload);
+    extract_from(headers, &Body::new(payload), execution_session)
+}
+
+/// [`extract_session_info`] on a body already read.
+pub(super) fn extract_from(
+    headers: &HeaderMap,
+    body: &Body<'_>,
+    execution_session: Option<&str>,
+) -> Option<SessionInfo> {
+    let payload = body.json;
     let mut info = SessionInfo::default();
     let mut parent_candidate = String::new();
     if !payload.is_empty() {
         parent_candidate = body.first(PARENT_PATHS);
         if parent_candidate.is_empty() {
-            parent_candidate = claude_metadata_identities(payload).1;
+            parent_candidate = body.claude_identities().1.clone();
         }
     }
     let parent = parent_candidate.as_str();
@@ -29,7 +38,7 @@ pub fn extract_session_info(
             agent = body.root_then_req(&["metadata.agent_id", "metadata.subagent_id"]);
         }
         if agent.is_empty() {
-            agent = claude_metadata_identities(payload).2;
+            agent = body.claude_identities().2.clone();
         }
         let mut parent_agent = header(headers, "X-Claude-Code-Parent-Agent-Id");
         if parent_agent.is_empty() && body.exists {
@@ -57,7 +66,7 @@ pub fn extract_session_info(
 
     // 2. Claude Code metadata.user_id outranks generic headers.
     if !payload.is_empty() {
-        let (sid, parent_sid, mut agent) = claude_metadata_identities(payload);
+        let (sid, parent_sid, mut agent) = body.claude_identities().clone();
         if !sid.is_empty() {
             info.client_type = "claude";
             info.source = "metadata";
@@ -99,7 +108,7 @@ pub fn extract_session_info(
     }
 
     // 3. OpenAI / Codex CLI headers.
-    if let Some(info) = codex(headers, &body, parent) {
+    if let Some(info) = codex(headers, body, parent) {
         return finalize(info);
     }
 
@@ -139,7 +148,7 @@ pub fn extract_session_info(
     // 6. Payload inspection.
     if !payload.is_empty()
         && body.exists
-        && let Some(info) = payload_session(headers, &body, parent)
+        && let Some(info) = payload_session(headers, body, parent)
     {
         let source = if info.source.is_empty() { "body" } else { info.source };
         return finalize(SessionInfo { source, ..info });

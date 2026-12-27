@@ -281,7 +281,7 @@ pub(crate) fn interactions_body(req: &ExecRequest, cfg: &Config) -> Result<Bytes
         root: "",
         original: &original_translated,
     }
-    .apply(cfg, req, body);
+    .apply(cfg, req, body)?;
     Ok(Bytes::from(body))
 }
 

@@ -31,7 +31,6 @@ mod resolve;
 pub use resolve::{Session, resolve};
 
 mod body;
-pub use body::claude_metadata_identities;
 use body::*;
 mod families;
 use families::*;
@@ -40,8 +39,8 @@ pub use extract::extract_session_info;
 mod explicit;
 use explicit::*;
 pub use explicit::{
-    Meta, cpa_session_id, explicit_session, explicit_session_ids, extract_session_id, has_explicit_session,
-    is_subagent_session, session_ids,
+    Meta, cpa_session_id, explicit_session_ids, extract_session_id, has_explicit_session, is_subagent_session,
+    session_ids,
 };
 mod transcript;
 use transcript::*;
@@ -233,13 +232,43 @@ mod tests {
         assert!(json::valid(big.as_bytes()));
         let lookups = |payload: &str| {
             let body = super::Body::new(payload.as_bytes());
-            assert!(body.roots.is_some());
+            assert!(body.index.is_some());
             assert_eq!(body.root("metadata.user_id"), "u1");
             assert_eq!(body.first(super::PARENT_PATHS), "");
             assert_eq!(body.first(&["conversation_id", "chat_id"]), "");
         };
         let (small_bytes, big_bytes) = (allocated(|| lookups(&small)), allocated(|| lookups(&big)));
         assert_eq!(big_bytes, small_bytes, "allocations independent of unrelated members");
+    }
+
+    /// The keys of the extractors' path lists are indexed, so none of them scans the body.
+    #[test]
+    fn every_extraction_path_is_indexed() {
+        for path in super::PARENT_PATHS.iter().chain(super::FORK_PATHS) {
+            let mut keys = path.split('.');
+            let first = keys.next().unwrap();
+            assert!(super::INDEXED_KEYS.contains(&first), "{path}");
+            if matches!(first, "metadata" | "extra_body") {
+                assert!(super::INDEXED_KEYS.contains(&keys.next().unwrap()), "{path}");
+            }
+        }
+    }
+
+    /// An escaped top-level key and a large history: hundreds of path lookups answer
+    /// from the index, at the root and below `metadata` and `request`.
+    #[test]
+    fn an_escaped_key_keeps_the_index_of_a_large_body() {
+        let history = vec![r#"{"role":"user","content":"hello"}"#; 100_000].join(",");
+        let payload = format!(
+            r#"{{"\u0078":1,"messages":[{history}],"metadata":{{"task\u005fid":"t1"}},"request":{{"metadata":{{}}}}}}"#
+        );
+        let body = super::Body::new(payload.as_bytes());
+        assert!(body.index.is_some());
+        assert_eq!(body.root("metadata.task_id"), "t1");
+        assert_eq!(body.req("metadata.task_id"), "");
+        let (format, headers) = (super::Format::OpenAI, super::HeaderMap::new());
+        let resolved = super::resolve(format, &headers, payload.as_bytes(), None, "k");
+        assert_eq!(resolved.id.as_deref(), Some("task:t1"));
     }
 
     /// `Body` answers lookups for absent top-level keys without scanning. gjson matches
@@ -262,7 +291,7 @@ mod tests {
         assert_eq!(nested.first(&["conversation_id"]), "r1");
         let body = super::Body::new(br#"{"metadata":{"user_id":"u1"}}"#);
         assert_eq!(body.root("metadata.user_id"), "u1");
-        assert!(body.roots.is_some());
+        assert!(body.index.is_some());
         // Every lookup agrees with a plain gjson lookup on the whole document, including
         // duplicate keys (gjson moves on to the next one when the first lacks the rest),
         // a string where an object was expected, and a key after a long `messages`.
@@ -292,7 +321,7 @@ mod tests {
         ];
         for payload in payloads {
             let body = super::Body::new(payload.as_bytes());
-            assert!(body.roots.is_some(), "{payload}");
+            assert!(body.index.is_some(), "{payload}");
             for path in paths {
                 let (fast, slow) = (body.get(path), crate::json::get(payload.as_bytes(), path));
                 assert_eq!(

@@ -190,17 +190,7 @@ fn shape(
         text_parts(&mut body);
     }
     if source == Format::OpenAI {
-        // The old Chat upload opted out of strict schemas when the client omitted it.
-        let non_strict: Vec<_> = gj::get(&body, "tools")
-            .array()
-            .iter()
-            .enumerate()
-            .filter(|(_, tool)| tool.get("type").str() == "function" && !tool.get("strict").exists())
-            .map(|(i, _)| i)
-            .collect();
-        for i in non_strict {
-            gj::set_bool(&mut body, &format!("tools.{i}.strict"), false);
-        }
+        opt_out_of_strict_schemas(&mut body);
     }
     let requested = gj::get(&body, "model").str().trim().to_owned();
     let rules = crate::payload::Rules::from_config(attempt.cfg);
@@ -242,8 +232,23 @@ fn shape(
             headers: Some(client.headers),
         },
         body,
-    );
+    )?;
     Ok((body, bridge))
+}
+
+/// The old Chat upload opted out of strict schemas when the client omitted it.
+fn opt_out_of_strict_schemas(body: &mut Vec<u8>) {
+    let updated = crate::payload::rewrite_elements(&gj::get(body, "tools"), |tool| {
+        if tool.get("type").str() != "function" || tool.get("strict").exists() {
+            return None;
+        }
+        let mut tool = tool.raw().to_vec();
+        gj::set_bool(&mut tool, "strict", false);
+        Some(tool)
+    });
+    if let Some(tools) = updated {
+        gj::set_raw(body, "tools", tools);
+    }
 }
 
 /// The model suffix's thinking on the upload, which is also the request it reads: the upload
@@ -388,4 +393,18 @@ fn observed(body: Body, usage: &UsageSink, rules: Events) -> Body {
             }
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_function_tool_of_a_long_list_opts_out_of_strict_schemas() {
+        let body = |tool: &str| {
+            let kept = r#"{"type":"function","strict":true}, {"type":"web_search"}"#;
+            format!(r#"{{"tools":[{}, {kept}]}}"#, vec![tool; 100_000].join(", "))
+        };
+        let mut out = body(r#"{"type":"function","name":"f"}"#).into_bytes();
+        super::opt_out_of_strict_schemas(&mut out);
+        assert!(out == body(r#"{"type":"function","name":"f","strict":false}"#).into_bytes());
+    }
 }

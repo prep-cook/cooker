@@ -1,6 +1,7 @@
 //! Codex tool schema normalization.
 use super::*;
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 /// `helps.NormalizeCodexToolSchemas` (codex_tool_schema.go): strip what strict upstream
 /// validators reject, then collapse large pure-`const` unions into `enum`. Only the Codex
@@ -17,16 +18,22 @@ fn normalize_tool_list(tools: &gjson::Value<'_>) -> Option<String> {
     if tools.kind() != Kind::Array {
         return None;
     }
-    let raw = tools.json();
+    rewrite_values(tools, normalize_tool)
+}
+
+/// `container` with each value `edit` returns text for replaced, in one pass: setting each by
+/// its path would copy the whole container once per value.
+fn rewrite_values(container: &gjson::Value<'_>, edit: impl Fn(&gjson::Value<'_>) -> Option<String>) -> Option<String> {
+    let raw = container.json();
     let mut out = String::new();
     let mut offset = 0;
     let mut changed = false;
-    tools.each(|_, tool| {
-        if let Some(updated) = normalize_tool(&tool) {
-            let start = tool.json().as_ptr() as usize - raw.as_ptr() as usize;
+    container.each(|_, value| {
+        if let Some(updated) = edit(&value) {
+            let start = value.json().as_ptr() as usize - raw.as_ptr() as usize;
             out.push_str(&raw[offset..start]);
             out.push_str(&updated);
-            offset = start + tool.json().len();
+            offset = start + value.json().len();
             changed = true;
         }
         true
@@ -52,26 +59,55 @@ fn normalize_tool(tool: &gjson::Value<'_>) -> Option<String> {
             let stripped = strip_incompatible(params.json());
             let mut changed = stripped.is_some();
             let mut raw = stripped.map_or_else(|| Cow::Borrowed(params.json()), Cow::Owned);
-            let params = gjson::parse(&raw);
-            let mut updates = Vec::new();
-            let properties = params.get("properties");
-            if properties.kind() == Kind::Object {
-                properties.each(|name, prop| {
-                    if let Some(updated) = normalize_property(&prop) {
-                        updates.push((name.str().to_owned(), updated));
-                    }
-                    true
-                });
-            }
-            for (name, updated) in updates {
-                let key = name.replace('\\', "\\\\").replace('.', "\\.").replace(':', "\\:");
-                raw = set_raw(raw, &format!("properties.{key}"), &updated).into();
+            if let Some(updated) = normalize_properties(&raw) {
+                raw = updated.into();
                 changed = true;
             }
             changed.then(|| set_raw(tool.json(), "parameters", &raw))
         }
         _ => None,
     }
+}
+
+/// `params` with its large unions collapsed. Go sets each property by a path that leaves
+/// `*`, `?` and the like in its name as path syntax, so such a name may edit another
+/// property; a schema with one is edited by path too, in Go's order.
+fn normalize_properties(params: &str) -> Option<String> {
+    let properties = gjson::get(params, "properties");
+    if properties.kind() != Kind::Object {
+        return None;
+    }
+    let mut literal = true;
+    properties.each(|name, _| {
+        literal = literal_key(name.json());
+        literal
+    });
+    if literal {
+        let updated = rewrite_values(&properties, normalize_property)?;
+        return Some(set_raw(params, "properties", &updated));
+    }
+    let mut updates = Vec::new();
+    properties.each(|name, prop| {
+        if let Some(updated) = normalize_property(&prop) {
+            updates.push((name.str().to_owned(), updated));
+        }
+        true
+    });
+    if updates.is_empty() {
+        return None;
+    }
+    let mut out = params.to_owned();
+    for (name, updated) in updates {
+        let key = name.replace('\\', "\\\\").replace('.', "\\.").replace(':', "\\:");
+        out = set_raw(out, &format!("properties.{key}"), &updated);
+    }
+    Some(out)
+}
+
+/// Whether a quoted key, as written, names only itself in a path once `.` and `:` are escaped.
+fn literal_key(raw: &str) -> bool {
+    let key = raw.trim_matches('"');
+    !key.is_empty() && !key.bytes().any(|c| b"*?|#@!{}[]\\".contains(&c))
 }
 
 /// `stripIncompatiblePatternsFromJSON`: drops `pattern`s (and `patternProperties` keys)
@@ -237,7 +273,8 @@ fn normalize_property(prop: &gjson::Value<'_>) -> Option<String> {
     if union.kind() != Kind::Array || branches.len() < 8 {
         return None;
     }
-    let mut keys = Vec::new();
+    // A set: the client chooses how many branches there are.
+    let mut keys = HashSet::new();
     let mut raws = Vec::new();
     for branch in &branches {
         if branch.kind() != Kind::Object {
@@ -252,11 +289,9 @@ fn normalize_property(prop: &gjson::Value<'_>) -> Option<String> {
         if !only_const || !value.exists() {
             return None;
         }
-        let key = canonical_key(&value)?;
-        if keys.contains(&key) {
+        if !keys.insert(canonical_key(&value)?) {
             return None;
         }
-        keys.push(key);
         raws.push(value.json().to_owned());
     }
     let existing = prop.get("enum");
@@ -265,12 +300,11 @@ fn normalize_property(prop: &gjson::Value<'_>) -> Option<String> {
         for v in existing.array() {
             existing_keys.push(canonical_key(&v)?);
         }
-        let mut unique = existing_keys.clone();
-        unique.sort();
-        unique.dedup();
-        let mut wanted = keys.clone();
-        wanted.sort();
-        let same = existing_keys.len() == keys.len() && unique.len() == existing_keys.len() && unique == wanted;
+        // The same count, all in the union and none twice: the same set.
+        let count = existing_keys.len();
+        let same = count == keys.len()
+            && existing_keys.iter().all(|key| keys.contains(key))
+            && existing_keys.into_iter().collect::<HashSet<_>>().len() == count;
         return same.then(|| delete(prop.json(), name));
     }
     let with_enum = set_raw(prop.json(), "enum", &format!("[{}]", raws.join(",")));

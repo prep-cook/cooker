@@ -129,7 +129,7 @@ impl GeminiExecutor {
         };
         let upload = copy(&egress.encode(&request.validated(), streams.request).map_err(encoding)?)?;
         let call = Call::new(attempt, request, PROVIDER, wire::model_name)?;
-        let body = call.count(upload);
+        let body = call.count(upload)?;
         let ingress = Ingress::new(
             streams.response,
             attempt.identity,
@@ -267,14 +267,14 @@ impl<'r> Call<'r> {
             self.name_model(&mut body, "model");
         }
         ask_server_tool_invocations(&mut body);
-        Ok(self.rules("", baseline.as_deref().unwrap_or_default(), body))
+        self.rules("", baseline.as_deref().unwrap_or_default(), body)
     }
 
     /// A `countTokens` body, shaped in generation's order: the upstream model, then the
     /// payload rules last. Only `contents` may stand alone; a count of anything more (a
     /// system instruction, tools, configuration) carries the whole generation request in
     /// `generateContentRequest`, which names its model unless a payload rule already did.
-    fn count(&self, upload: Vec<u8>) -> Vec<u8> {
+    fn count(&self, upload: Vec<u8>) -> Result<Vec<u8>, ExecError> {
         let mut body = upload;
         if gj::get(&body, COUNT_WRAPPER).exists() {
             let baseline = self.baseline(COUNT_WRAPPER, &body);
@@ -285,19 +285,19 @@ impl<'r> Call<'r> {
         if gj::get(&body, "model").exists() {
             self.name_model(&mut body, "model");
         }
-        let mut body = self.rules("", baseline.as_deref().unwrap_or_default(), body);
+        let mut body = self.rules("", baseline.as_deref().unwrap_or_default(), body)?;
         let mut contents_only = true;
         gj::parse(&body).each(|key, _| {
             contents_only = key.str() == "contents";
             contents_only
         });
         if contents_only {
-            return body;
+            return Ok(body);
         }
         if !gj::get(&body, "model").exists() {
             self.name_model(&mut body, "model");
         }
-        [format!("{{\"{COUNT_WRAPPER}\":").as_bytes(), &body, b"}"].concat()
+        Ok([format!("{{\"{COUNT_WRAPPER}\":").as_bytes(), &body, b"}"].concat())
     }
 
     /// The model suffix's thinking on the upload, which is already in the upstream protocol;
@@ -335,7 +335,7 @@ impl<'r> Call<'r> {
     }
 
     /// The configured payload rules under `root`, the last change to the body.
-    pub(crate) fn rules(&self, root: &str, original: &[u8], body: Vec<u8>) -> Vec<u8> {
+    pub(crate) fn rules(&self, root: &str, original: &[u8], body: Vec<u8>) -> Result<Vec<u8>, ExecError> {
         let rules = crate::payload::Rules::of(self.attempt.cfg);
         crate::payload::apply(
             &rules,

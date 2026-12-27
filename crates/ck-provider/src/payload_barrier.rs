@@ -2,7 +2,7 @@
 //! semantic change to a request body. Every built-in mutation runs first; after the
 //! barrier only framing, serialization, signing and read-only checks may run.
 
-use crate::exec::ExecRequest;
+use crate::exec::{ExecError, ExecRequest};
 use ck_config::Config;
 
 /// The context a finalizer captures before the built-in mutations.
@@ -19,7 +19,7 @@ pub(crate) struct Barrier<'a> {
 
 impl Barrier<'_> {
     /// Applies the rules to `body`; a rebuilt attempt passes its unconfigured body.
-    pub(crate) fn apply(&self, cfg: &Config, req: &ExecRequest, body: Vec<u8>) -> Vec<u8> {
+    pub(crate) fn apply(&self, cfg: &Config, req: &ExecRequest, body: Vec<u8>) -> Result<Vec<u8>, ExecError> {
         let rules = crate::payload::Rules::of(cfg);
         // Go `PayloadRequestedModel`.
         let requested = match req.requested_model.trim() {
