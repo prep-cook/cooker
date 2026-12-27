@@ -28,9 +28,15 @@ fn list_shapes_follow_go_marshal() {
         gojson::sorted(&openai_list([&spec].into_iter(), None)),
         r#"{"data":[{"created":5,"id":"gpt-x","object":"model","owned_by":"openai"}],"object":"list"}"#
     );
+    let config = Config::parse("metadata: {chain: []}").unwrap();
+    let shown = ClaudeShown {
+        config: &config,
+        disable_cloaking: false,
+        detail: None,
+    };
     assert_eq!(
-        claude_list([&spec, &claude].into_iter(), false, None),
-        Ok(r#"{"data":[{"created_at":"1970-01-01T00:00:00Z","display_name":"A","id":"claude-a","max_input_tokens":10,"max_tokens":64000,"object":"model","owned_by":"anthropic","type":"model"},{"created_at":"1970-01-01T00:00:05Z","display_name":"B","id":"claude-fable-5-dd-x-tpg","max_input_tokens":200000,"max_tokens":64000,"object":"model","owned_by":"openai","type":"model"}],"first_id":"claude-a","has_more":false,"last_id":"claude-fable-5-dd-x-tpg"}"#.to_owned())
+        claude_list([&spec, &claude].into_iter(), &shown, None),
+        Ok(Some(r#"{"data":[{"created_at":"1970-01-01T00:00:00Z","display_name":"A","id":"claude-a","max_input_tokens":10,"max_tokens":64000,"object":"model","owned_by":"anthropic","type":"model"},{"created_at":"1970-01-01T00:00:05Z","display_name":"B","id":"claude-fable-5-dd-x-tpg","max_input_tokens":200000,"max_tokens":64000,"object":"model","owned_by":"openai","type":"model"}],"first_id":"claude-a","has_more":false,"last_id":"claude-fable-5-dd-x-tpg"}"#.to_owned()))
     );
 }
 
@@ -137,11 +143,17 @@ fn anthropic_pages_follow_the_catalog_order() {
             ..Spec::default()
         })
         .collect();
+    let config = Config::default();
+    let shown = ClaudeShown {
+        config: &config,
+        disable_cloaking: true,
+        detail: None,
+    };
     for (query, want) in page_cases() {
         let uri: axum::http::Uri = format!("http://local/v1/models?{query}").parse().unwrap();
         let got = ClaudePage::parse(&uri).and_then(|page| {
-            claude_list(specs.iter(), true, Some(&page)).map(|body| {
-                let v: Value = serde_json::from_str(&body).unwrap();
+            claude_list(specs.iter(), &shown, Some(&page)).map(|body| {
+                let v: Value = serde_json::from_str(&body.unwrap()).unwrap();
                 (
                     v["data"]
                         .as_array()
@@ -157,67 +169,5 @@ fn anthropic_pages_follow_the_catalog_order() {
         });
         let want = want.map(|(ids, first, last, more)| (ids, first.map(str::to_owned), last.map(str::to_owned), more));
         assert_eq!(got, want.map_err(str::to_owned), "{query}");
-    }
-}
-
-/// A detail lookup answers the entry, a 404 for a missing model and a 502 for a
-/// catalog Go cannot decode; a failed list passes through untouched.
-#[tokio::test]
-async fn detail_answers_follow_the_final_catalog() {
-    let respond = |status: u16, body: &'static str, detail: Option<&'static str>| async move {
-        let response = Response::builder()
-            .status(status)
-            .header(axum::http::header::CONTENT_LENGTH, body.len())
-            .body(axum::body::Body::from(body))
-            .unwrap();
-        let response = answer(response, detail).await;
-        let status = response.status().as_u16();
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        (status, String::from_utf8(body.to_vec()).unwrap())
-    };
-    let catalog = r#"{"data":[{"id":"a","n":1}]}"#;
-    assert_eq!(
-        respond(200, catalog, Some("a")).await,
-        (200, r#"{"id":"a","n":1}"#.into())
-    );
-    let (status, body) = respond(200, catalog, Some("b")).await;
-    assert_eq!((status, body.contains("model_not_found")), (404, true), "{body}");
-    let (status, body) = respond(200, r#"{"data":"x"}"#, Some("a")).await;
-    assert_eq!((status, body.contains("Invalid model catalog")), (502, true), "{body}");
-    assert_eq!(respond(500, "down", Some("a")).await, (500, "down".into()));
-    assert_eq!(respond(200, catalog, None).await, (200, catalog.into()));
-}
-
-/// Go `WriteModelListResponse`'s detail selection, recorded with encoding/json (Go
-/// 1.26): keys fold, the last match wins, a mistyped field fails its whole decode.
-#[test]
-fn detail_selection_decodes_the_catalog_like_go() {
-    for (body, id, want) in [
-        (
-            r#"{"Data":[{"id":"a" , "n":1.50}]}"#,
-            "a",
-            Ok(Some(r#"{"id":"a" , "n":1.50}"#)),
-        ),
-        (r#"{"data":[{"id":"a"}],"DATA":null}"#, "a", Ok(None)),
-        (r#"{"data":"x","models":[{"id":"a"}]}"#, "a", Err(())),
-        (
-            r#"{"data":[{"id":1},{"ID":"a","id":null}]}"#,
-            "a",
-            Ok(Some(r#"{"ID":"a","id":null}"#)),
-        ),
-        (
-            r#"{"models":[{"id":"","slug":"s"}],"data":[{"slug":"s","id":"t"}]}"#,
-            "s",
-            Ok(Some(r#"{"id":"","slug":"s"}"#)),
-        ),
-        (r#"{"data":[{"id":"a","slug":7}]}"#, "a", Ok(None)),
-        ("[]", "a", Err(())),
-        ("null", "a", Ok(None)),
-        (r#"{"data":[{"id":"\u0061"}]}"#, "a", Ok(Some(r#"{"id":"\u0061"}"#))),
-        (r#"{"data":[{"id":"k"}]}"#, "\u{212a}", Ok(None)),
-        (r#"{"dat\u0061":[{"id":"a"}]}"#, "a", Ok(Some(r#"{"id":"a"}"#))),
-    ] {
-        let got = select_detail(body.as_bytes(), id).map(|e| e.map(|e| std::str::from_utf8(e).unwrap()));
-        assert_eq!(got, want, "{body}");
     }
 }

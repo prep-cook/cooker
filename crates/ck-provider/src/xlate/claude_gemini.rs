@@ -7,10 +7,9 @@ use std::collections::HashMap;
 use crate::json::{self as gj, AnyValue, Kind, Res};
 use crate::signature::{BlockKind, gemini_replay_signature_or_bypass};
 
-use crate::xlate::claude_interactions::Accumulator;
 use crate::xlate::common::{
-    UserTurnDrops, derive_claude_user_id, format_rfc3339_utc, go_lower, is_gemini_thought_part, now_unix,
-    sanitize_claude_function_name, trim_space,
+    ClaudeMessages, UserTurnDrops, derive_claude_user_id, format_rfc3339_utc, go_lower, is_gemini_thought_part,
+    now_unix, sanitize_claude_function_name, trim_space,
 };
 use crate::xlate::stream::GoStream;
 use crate::xlate::{Error, Registered, ResponseCtx, thinking};
@@ -54,7 +53,7 @@ fn convert(model: &str, raw: &[u8], stream: bool) -> Result<Vec<u8>, Error> {
     if !config.get("maxOutputTokens").exists() {
         gj::delete(&mut out, "max_tokens");
     }
-    let mut messages = Accumulator::default();
+    let mut messages = ClaudeMessages::default();
     let parts = first(&root, "systemInstruction", "system_instruction").get("parts");
     if parts.is_array() {
         let mut system = vec![];
@@ -113,7 +112,7 @@ fn convert(model: &str, raw: &[u8], stream: bool) -> Result<Vec<u8>, Error> {
             true
         });
     }
-    gj::set_items(&mut out, "messages", &messages.into_messages());
+    gj::set_items(&mut out, "messages", &messages.messages());
     copy_tools(&mut out, &root);
     let tool_config = root.get("tool_config");
     if tool_config.exists() {

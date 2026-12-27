@@ -449,7 +449,7 @@ A limit the client sends is never changed, and token counts need none. A config 
 
 ## metadata
 
-`metadata` says where model lists take the facts that the model catalog lacks, such as context length and modalities.
+`metadata` says where model lists take the facts that the model catalog lacks, such as context length and modalities. It shapes the OpenAI and Codex lists, and in the Anthropic list the token limits `max_input_tokens` and `max_tokens`. `/v1beta/models` and the Grok Shell catalog do not read it, and requests never do.
 
 ```yaml
 metadata:
@@ -524,7 +524,7 @@ How a request to `smart` is routed:
 - Pick: the grade maps linearly onto the index range of the candidates' cost/capability Pareto front, moved by -15% (`cost`), 0 or +20% (`quality`) of that range. The cheapest variant within 1 index point of that value serves, because smaller gaps are benchmark noise. A client's effort suffix on the router name (for example `smart(high)`) is added to the chosen route unless that route sets an effort of its own. Without any rated candidate, the first available listed model serves, otherwise the newest available model.
 - Conversation: a conversation (the session the server derives) keeps its model for an hour after its last request, so its prompt cache stays warm. Tool-result requests always keep their model; a new user message is graded again and moves the conversation only to a stronger model. The conversation also moves when its model becomes unavailable, leaves `models` or is too small. `count_tokens` neither asks the judge nor binds; image, video and speech routes do not route. A Responses client that chains `previous_response_id` should send `prompt_cache_key`, `conversation_id` or a session header, or each turn can land on another model.
 
-cooker fetches the benchmarks at start, daily, and an hour after a failure; a failed fetch keeps the last data. `X-Ck-Routed-Model` names the model that served a request, and `X-Ck-Routed-Provider` names its provider; `GET /v1/models` lists the routers. The Codex client and Grok Shell catalogs, and upstream WebSocket reuse for Responses WebSocket turns that name a router (they run over HTTP), are not covered yet. This setting exists only in cooker; Artificial Analysis data requires attribution under its terms.
+cooker fetches the benchmarks at start, daily, and an hour after a failure; a failed fetch keeps the last data. `X-Ck-Routed-Model` names the model that served a request, and `X-Ck-Routed-Provider` names its provider; `GET /v1/models` and `GET /v1beta/models` list the routers. The Codex client and Grok Shell catalogs, and upstream WebSocket reuse for Responses WebSocket turns that name a router (they run over HTTP), are not covered yet. This setting exists only in cooker; Artificial Analysis data requires attribution under its terms.
 
 ## Extending
 

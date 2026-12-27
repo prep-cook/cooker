@@ -296,20 +296,20 @@ fn unknown_model_is_refused_without_an_upstream_call() {
     let (a, b) = (Mock::start(vec![]), Mock::start(vec![]));
     let service = serve(&two("", &a, &b), 1000);
     let reply = ask(&service, "nope", None, 0);
-    assert_error(&reply, 400, "model_not_found");
+    assert_error(&reply, 404, "model_not_found");
     assert_eq!(reply.json()["error"]["message"], "unknown provider for model nope");
     assert!(a.seen().is_empty() && b.seen().is_empty());
 }
 
-/// `check_route_only`: an image-only model is
-/// refused on the Chat route with 503, a speech-only one with 400, before any upstream call.
+/// `check_route_only`: an image-only and a speech-only model are refused on the Chat route
+/// with 400, which no retry can change, before any upstream call.
 #[test]
 fn image_and_speech_only_models_are_refused_on_the_chat_route() {
     let a = Mock::start(vec![]);
     let models = [("model-a", Some("gpt-image-2")), ("model-a", Some("grok-tts"))];
     let service = serve(&upstreams(&[entry("up-a", &a, &[KEY_A], &models, &[])]), 1000);
     let image = ask(&service, "gpt-image-2", None, 0);
-    assert_eq!(image.status, 503, "{}", image.body);
+    assert_eq!(image.status, 400, "{}", image.body);
     assert_eq!(
         image.json()["error"]["message"],
         "model gpt-image-2 is only supported on /v1/images/generations and /v1/images/edits"

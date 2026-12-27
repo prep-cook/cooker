@@ -9,6 +9,7 @@ use ck_provider::json::{self as gj};
 use ck_provider::mime::{MediaType, parse_media_type};
 use ck_provider::multipart;
 use ck_provider::registry::{self, dynamic::Registry};
+use ck_provider::{codex_images, xai_media};
 use ck_translate::images::{Delivery, Mode};
 
 use crate::flow::{self, Protocol};
@@ -32,19 +33,6 @@ pub(crate) fn disabled(config: &ck_config::Config) -> bool {
 }
 
 pub(crate) const DEFAULT_TOOL_MODEL: &str = "gpt-image-2";
-const CODEX_TOOL_MODELS: [&str; 8] = [
-    "gpt-image-1.5",
-    "gpt-image-2",
-    "gpt-image-2.5-flare",
-    "gpt-image-2.5-sunburst",
-    "gpt-image-2.5",
-    "gpt-image-2.6-flare",
-    "gpt-image-2.6-sunburst",
-    "gpt-image-2.6",
-];
-pub(crate) const XAI_DEFAULT_MODEL: &str = "grok-imagine-image";
-const XAI_QUALITY_MODEL: &str = "grok-imagine-image-quality";
-const XAI_20_MODEL: &str = "grok-imagine-image-2.0";
 
 pub(crate) fn model_parts(model: &str) -> (&str, &str) {
     let model = model.trim();
@@ -55,7 +43,7 @@ pub(crate) fn model_parts(model: &str) -> (&str, &str) {
 }
 
 pub(crate) fn is_codex_tool_model(model: &str) -> bool {
-    CODEX_TOOL_MODELS.contains(&model_parts(model).1.go_lower().as_str())
+    codex_images::is_model(&model_parts(model).1.go_lower())
 }
 
 fn xai_model(model: &str) -> Option<&'static str> {
@@ -63,12 +51,8 @@ fn xai_model(model: &str) -> Option<&'static str> {
     if !matches!(prefix.go_lower().as_str(), "" | "xai" | "x-ai" | "grok") {
         return None;
     }
-    match base.go_lower().as_str() {
-        XAI_DEFAULT_MODEL => Some(XAI_DEFAULT_MODEL),
-        XAI_QUALITY_MODEL => Some(XAI_QUALITY_MODEL),
-        XAI_20_MODEL => Some(XAI_20_MODEL),
-        _ => None,
-    }
+    let base = base.go_lower();
+    xai_media::IMAGE_MODELS.into_iter().find(|id| *id == base)
 }
 
 fn bad_request(message: &str) -> Box<Response> {
@@ -119,9 +103,10 @@ fn model(model: &str, registry: &Registry) -> Result<String, Box<Response>> {
             |info| info.kind == "openai-image",
         )
     {
-        let codex = CODEX_TOOL_MODELS.join(", ");
+        let codex = codex_images::MODELS.map(|(id, _)| id).join(", ");
+        let xai = xai_media::IMAGE_MODELS.join(", ");
         return Err(bad_request(&format!(
-            "Model {model} is not supported on /v1/images/generations or /v1/images/edits. Use {codex}, {XAI_DEFAULT_MODEL}, {XAI_QUALITY_MODEL}, {XAI_20_MODEL}, or a configured openai-compatibility image model."
+            "Model {model} is not supported on /v1/images/generations or /v1/images/edits. Use {codex}, {xai}, or a configured openai-compatibility image model."
         )));
     }
     Ok(xai.unwrap_or(model).to_owned())

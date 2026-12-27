@@ -155,7 +155,7 @@ impl Counts {
 /// `client` names the translator that reads the lines after.
 pub(super) fn note_counts(usage: UsageSink, client: Format) -> impl FnMut(&Result<Bytes, ExecError>) + Send + 'static {
     // The translators of the other clients pass over an event that has no `response`.
-    let bare = matches!(client, Format::OpenAIResponse | Format::Gemini | Format::Interactions);
+    let bare = matches!(client, Format::OpenAIResponse | Format::Gemini);
     let mut counts = Counts::default();
     move |item: &Result<Bytes, ExecError>| {
         if let Ok(line) = item

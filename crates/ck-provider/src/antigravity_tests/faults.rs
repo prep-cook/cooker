@@ -249,7 +249,7 @@ fn stream_counts_without_a_response_follow_the_translator() {
     for name in ["usageMetadata", "cpaUsageMetadata"] {
         let bare = [serde_json::json!({name: usage})];
         let beside = [serde_json::json!({"response": {"candidates": []}, name: usage})];
-        for client in [Format::OpenAIResponse, Format::Gemini, Format::Interactions] {
+        for client in [Format::OpenAIResponse, Format::Gemini] {
             assert_eq!(
                 noted(client, &bare),
                 Some([Some(3), Some(1), Some(4)]),

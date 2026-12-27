@@ -1,0 +1,436 @@
+{
+ "fixtures": [
+  {
+   "name": "TestConvertGeminiResponseToInteractionsNonStream_ThoughtSignature:1105",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{\n\t\t\"candidates\": [{\n\t\t\t\"content\": {\n\t\t\t\t\"role\": \"model\",\n\t\t\t\t\"parts\": [\n\t\t\t\t\t{\"functionCall\": {\"name\": \"lookup\", \"id\": \"call_1\", \"args\": {\"q\": \"x\"}}, \"thoughtSignature\": \"sig_fc\"},\n\t\t\t\t\t{\"functionCall\": {\"name\": \"search\", \"id\": \"call_2\", \"args\": {\"q\": \"y\"}}}\n\t\t\t\t]\n\t\t\t}\n\t\t}]\n\t}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307189564797\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[{\"type\":\"thought\",\"signature\":\"sig_fc\"},{\"type\":\"function_call\",\"name\":\"lookup\",\"arguments\":{\"q\": \"x\"},\"call_id\":\"call_1\"},{\"type\":\"function_call\",\"name\":\"search\",\"arguments\":{\"q\": \"y\"},\"call_id\":\"call_2\"}]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "TestConvertInteractionsRequestToGemini_ResponseToRequestRoundTrip:1206",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{\n\t\t\"candidates\": [{\n\t\t\t\"content\": {\n\t\t\t\t\"role\": \"model\",\n\t\t\t\t\"parts\": [\n\t\t\t\t\t{\"functionCall\": {\"name\": \"lookup\", \"id\": \"call_1\", \"args\": {\"q\": \"x\"}}, \"thoughtSignature\": \"sig_rt_fc\"},\n\t\t\t\t\t{\"functionCall\": {\"name\": \"search\", \"id\": \"call_2\", \"args\": {\"q\": \"y\"}}}\n\t\t\t\t]\n\t\t\t}\n\t\t}]\n\t}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307190774655\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[{\"type\":\"thought\",\"signature\":\"sig_rt_fc\"},{\"type\":\"function_call\",\"name\":\"lookup\",\"arguments\":{\"q\": \"x\"},\"call_id\":\"call_1\"},{\"type\":\"function_call\",\"name\":\"search\",\"arguments\":{\"q\": \"y\"},\"call_id\":\"call_2\"}]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "TestConvertInteractionsRequestToGemini_TrailingSignatureRoundTrip:1274",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{\n\t\t\"candidates\": [{\n\t\t\t\"content\": {\n\t\t\t\t\"role\": \"model\",\n\t\t\t\t\"parts\": [\n\t\t\t\t\t{\"text\": \"answer\"},\n\t\t\t\t\t{\"text\": \"\", \"thoughtSignature\": \"sig_trailing_rt\"}\n\t\t\t\t]\n\t\t\t}\n\t\t}]\n\t}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307191953611\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"text\":\"answer\"}]},{\"type\":\"thought\",\"signature\":\"sig_trailing_rt\"}]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-up/non-stream/0",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"think\",\"thought\":true,\"thoughtSignature\":\"sig\"},{\"text\":\"Hello <b> é\"},{\"functionCall\":{\"name\":\"lookup\",\"args\":{\"q\":1}}}]},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":5,\"thoughtsTokenCount\":3,\"cachedContentTokenCount\":4,\"totalTokenCount\":20},\"modelVersion\":\"gemini-2.5-pro\",\"responseId\":\"resp-1\"}",
+   "original": "{\"model\":\"client-model\",\"tools\":[{\"name\":\"Read\"},{\"name\":\"look up\"}]}",
+   "outputs": [
+    [
+     "{\"id\":\"resp-1\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[{\"type\":\"thought\",\"signature\":\"sig\",\"content\":[{\"text\":\"think\"}]},{\"type\":\"model_output\",\"content\":[{\"text\":\"Hello \\u003cb\\u003e é\"}]},{\"type\":\"function_call\",\"name\":\"lookup\",\"arguments\":{\"q\":1}}],\"usage\":{\"input_tokens\":12,\"output_tokens\":5,\"reasoning_tokens\":3,\"total_tokens\":20,\"cached_tokens\":4}}"
+    ]
+   ]
+  },
+  {
+   "name": "gemini-up/non-stream/1",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"Read\",\"args\":{\"path\":\"/a\"}}},{\"functionCall\":{\"name\":\"look_up\"}},{\"text\":\"t1\"},{\"text\":\"t2\"},{\"text\":\"r\",\"thought\":true},{\"inlineData\":{\"data\":\"AA\"}},{\"inline_data\":{\"mime_type\":\"image/webp\",\"data\":\"BB\"}},{\"audioTranscription\":{\"text\":\"heard\"}}]},\"finishReason\":\"MAX_TOKENS\",\"index\":1}],\"usageMetadata\":{\"promptTokenCount\":3,\"cachedContentTokenCount\":2},\"createTime\":\"2025-06-01T00:00:00Z\"}",
+   "original": "{\"model\":\"client-model\",\"tools\":[{\"name\":\"Read\"},{\"name\":\"look up\"}]}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307343240118\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[{\"type\":\"function_call\",\"name\":\"Read\",\"arguments\":{\"path\":\"/a\"},\"call_id\":\"c1\"},{\"type\":\"function_call\",\"name\":\"look_up\",\"arguments\":{}},{\"type\":\"model_output\",\"content\":[{\"text\":\"t1\"}]},{\"type\":\"model_output\",\"content\":[{\"text\":\"t2\"}]},{\"type\":\"thought\",\"content\":[{\"text\":\"r\"}]},{\"type\":\"model_output\",\"content\":[{\"type\":\"document\",\"mime_type\":\"\",\"data\":\"AA\"}]},{\"type\":\"model_output\",\"content\":[{\"type\":\"image\",\"mime_type\":\"image/webp\",\"data\":\"BB\"}]}],\"usage\":{\"input_tokens\":3,\"output_tokens\":0,\"total_tokens\":0,\"cached_tokens\":2}}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-up/non-stream/2",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{\"candidates\":[{\"content\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"image/jpeg\",\"data\":\"/9j/\"}}]},\"finishReason\":\"SAFETY\"}]}",
+   "original": "{\"model\":\"client-model\",\"tools\":[{\"name\":\"Read\"},{\"name\":\"look up\"}]}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307344540929\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"image\",\"mime_type\":\"image/jpeg\",\"data\":\"/9j/\"}]}]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-up/non-stream/3",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{\"candidates\":[]}",
+   "original": "{\"model\":\"client-model\",\"tools\":[{\"name\":\"Read\"},{\"name\":\"look up\"}]}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307345734897\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-up/non-stream/4",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}]}}]}",
+   "original": "{\"model\":\"client-model\",\"tools\":[{\"name\":\"Read\"},{\"name\":\"look up\"}]}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307346955379\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-up/non-stream/5",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}",
+   "original": "{\"model\":\"client-model\",\"tools\":[{\"name\":\"Read\"},{\"name\":\"look up\"}]}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307348185302\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-up/non-stream/6",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]}},{\"content\":{\"parts\":[{\"text\":\"b\"}]},\"index\":1}]}",
+   "original": "{\"model\":\"client-model\",\"tools\":[{\"name\":\"Read\"},{\"name\":\"look up\"}]}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307349397904\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"text\":\"a\"}]}]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-up/non-stream/7",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "not json",
+   "original": "{\"model\":\"client-model\",\"tools\":[{\"name\":\"Read\"},{\"name\":\"look up\"}]}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307350551521\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-up/non-stream/8",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "original": "{\"model\":\"client-model\",\"tools\":[{\"name\":\"Read\"},{\"name\":\"look up\"}]}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307351675963\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-up/non-stream/9",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "bytes": true,
+   "input": "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"badþ\"}]}}]}",
+   "original": "{\"model\":\"client-model\",\"tools\":[{\"name\":\"Read\"},{\"name\":\"look up\"}]}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307352796763\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"text\":\"bad\\ufffd\"}]}]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-up/non-stream/10",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "[{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"array body\"}]}}]}]",
+   "original": "{\"model\":\"client-model\",\"tools\":[{\"name\":\"Read\"},{\"name\":\"look up\"}]}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307354044776\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-interactions/non-stream/0",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{\"responseId\":\"r1\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"t <b>\"},{\"text\":\"th\",\"thought\":true,\"thoughtSignature\":\"s1\"},{\"functionCall\":{\"id\":\"c1\",\"name\":\"f\",\"args\":{\"a\":1}},\"thoughtSignature\":\"s2\"},{\"functionCall\":{\"call_id\":\"c2\",\"name\":\"g\"}},{\"functionResponse\":{\"call_id\":\"c3\",\"name\":\"h\",\"response\":{\"r\":\"<v>\"}}},{\"functionResponse\":{\"name\":\"k\"}},{\"inlineData\":{\"mimeType\":\"IMAGE/png\",\"data\":\"AA\"},\"thoughtSignature\":\"s3\"},{\"inlineData\":{\"mime_type\":\"audio/wav\",\"data\":\"BB\"}},{\"inline_data\":{\"mime_type\":\"video/mp4\",\"data\":\"CC\"}},{\"inlineData\":{\"mimeType\":\"application/pdf\",\"data\":\"DD\"}},{\"text\":\"\",\"thoughtSignature\":\"s4\"},{\"text\":\"\"},{\"thought_signature\":\"s5\"},{\"extra_content\":{\"google\":{\"thought_signature\":\"s6\"}}},{\"other\":1},{\"text\":\"tail\",\"thoughtSignature\":\"s7\"}]}}],\"usageMetadata\":{\"promptTokenCount\":1,\"candidatesTokenCount\":2,\"totalTokenCount\":3,\"thoughtsTokenCount\":4,\"cachedContentTokenCount\":5}}",
+   "outputs": [
+    [
+     "{\"id\":\"r1\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"text\":\"t <b>\"}]},{\"type\":\"thought\",\"signature\":\"s1\",\"content\":[{\"text\":\"th\"}]},{\"type\":\"thought\",\"signature\":\"s2\"},{\"type\":\"function_call\",\"name\":\"f\",\"arguments\":{\"a\":1},\"call_id\":\"c1\"},{\"type\":\"function_call\",\"name\":\"g\",\"arguments\":{},\"call_id\":\"c2\"},{\"type\":\"function_result\",\"name\":\"h\",\"result\":{\"r\":\"<v>\"},\"call_id\":\"c3\"},{\"type\":\"function_result\",\"name\":\"k\",\"result\":{}},{\"type\":\"model_output\",\"content\":[{\"type\":\"image\",\"mime_type\":\"IMAGE/png\",\"data\":\"AA\"}]},{\"type\":\"thought\",\"signature\":\"s3\"},{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"mime_type\":\"audio/wav\",\"data\":\"BB\"}]},{\"type\":\"model_output\",\"content\":[{\"type\":\"video\",\"mime_type\":\"video/mp4\",\"data\":\"CC\"}]},{\"type\":\"model_output\",\"content\":[{\"type\":\"document\",\"mime_type\":\"application/pdf\",\"data\":\"DD\"}]},{\"type\":\"thought\",\"signature\":\"s4\"},{\"type\":\"thought\",\"signature\":\"s5\"},{\"type\":\"thought\",\"signature\":\"s6\"},{\"type\":\"model_output\",\"content\":[{\"text\":\"tail\"}]},{\"type\":\"thought\",\"signature\":\"s7\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"reasoning_tokens\":4,\"total_tokens\":3,\"cached_tokens\":5}}"
+    ]
+   ]
+  },
+  {
+   "name": "gemini-interactions/non-stream/1",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]}}],\"usage_metadata\":{\"prompt_token_count\":\"9\",\"total_token_count\":2.5}}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307366024574\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"text\":\"x\"}]}],\"usage\":{\"input_tokens\":9,\"output_tokens\":0,\"total_tokens\":2}}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-interactions/non-stream/2",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307367179740\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-interactions/non-stream/3",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "not json",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307368303431\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-interactions/non-stream/4",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{\"candidates\":[]}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307369544904\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "gemini-interactions/non-stream/5",
+   "path": "non_stream",
+   "model": "gemini-2.5-pro",
+   "input": "{\"responseId\":\"\",\"candidates\":[{\"content\":{\"parts\":[]}}],\"usageMetadata\":{}}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307370727324\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-2.5-pro\",\"steps\":[],\"usage\":{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":0}}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "TestConvertGeminiResponseToInteractionsNonStream_ThoughtSignature:1105#2",
+   "path": "non_stream",
+   "model": "gemini-3.5-flash",
+   "input": "{\n\t\t\"candidates\": [{\n\t\t\t\"content\": {\n\t\t\t\t\"role\": \"model\",\n\t\t\t\t\"parts\": [\n\t\t\t\t\t{\"functionCall\": {\"name\": \"lookup\", \"id\": \"call_1\", \"args\": {\"q\": \"x\"}}, \"thoughtSignature\": \"sig_fc\"},\n\t\t\t\t\t{\"functionCall\": {\"name\": \"search\", \"id\": \"call_2\", \"args\": {\"q\": \"y\"}}}\n\t\t\t\t]\n\t\t\t}\n\t\t}]\n\t}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307371901032\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-3.5-flash\",\"steps\":[{\"type\":\"thought\",\"signature\":\"sig_fc\"},{\"type\":\"function_call\",\"name\":\"lookup\",\"arguments\":{\"q\": \"x\"},\"call_id\":\"call_1\"},{\"type\":\"function_call\",\"name\":\"search\",\"arguments\":{\"q\": \"y\"},\"call_id\":\"call_2\"}]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "TestConvertInteractionsRequestToGemini_ResponseToRequestRoundTrip:1206#2",
+   "path": "non_stream",
+   "model": "gemini-3.5-flash",
+   "input": "{\n\t\t\"candidates\": [{\n\t\t\t\"content\": {\n\t\t\t\t\"role\": \"model\",\n\t\t\t\t\"parts\": [\n\t\t\t\t\t{\"functionCall\": {\"name\": \"lookup\", \"id\": \"call_1\", \"args\": {\"q\": \"x\"}}, \"thoughtSignature\": \"sig_rt_fc\"},\n\t\t\t\t\t{\"functionCall\": {\"name\": \"search\", \"id\": \"call_2\", \"args\": {\"q\": \"y\"}}}\n\t\t\t\t]\n\t\t\t}\n\t\t}]\n\t}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307373079765\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-3.5-flash\",\"steps\":[{\"type\":\"thought\",\"signature\":\"sig_rt_fc\"},{\"type\":\"function_call\",\"name\":\"lookup\",\"arguments\":{\"q\": \"x\"},\"call_id\":\"call_1\"},{\"type\":\"function_call\",\"name\":\"search\",\"arguments\":{\"q\": \"y\"},\"call_id\":\"call_2\"}]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  },
+  {
+   "name": "TestConvertInteractionsRequestToGemini_TrailingSignatureRoundTrip:1274#2",
+   "path": "non_stream",
+   "model": "gemini-3.5-flash",
+   "input": "{\n\t\t\"candidates\": [{\n\t\t\t\"content\": {\n\t\t\t\t\"role\": \"model\",\n\t\t\t\t\"parts\": [\n\t\t\t\t\t{\"text\": \"answer\"},\n\t\t\t\t\t{\"text\": \"\", \"thoughtSignature\": \"sig_trailing_rt\"}\n\t\t\t\t]\n\t\t\t}\n\t\t}]\n\t}",
+   "outputs": [
+    [
+     "{\"id\":\"interaction_1792963307376089390\",\"object\":\"interaction\",\"status\":\"completed\",\"model\":\"gemini-3.5-flash\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"text\":\"answer\"}]},{\"type\":\"thought\",\"signature\":\"sig_trailing_rt\"}]}"
+    ]
+   ],
+   "dynamic": [
+    {
+     "out": 0,
+     "data": -1,
+     "path": "id",
+     "prefix": "interaction_"
+    }
+   ]
+  }
+ ]
+}

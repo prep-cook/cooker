@@ -340,11 +340,6 @@ const NOT_REPLAYED: &[(&str, &str)] = &[
         "no contract request expresses a Chat token count: the Chat codec refuses it \
          (Unsupported); antigravity::tests::go_reference_scenarios",
     ),
-    (
-        "go_stream_interactions",
-        "the contract has no Interactions ingress, so D2 keeps Interactions on the old arm; \
-         antigravity::tests::go_reference_scenarios",
-    ),
 ];
 
 /// The text a panic carried.

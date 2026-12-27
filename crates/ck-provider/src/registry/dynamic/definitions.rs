@@ -58,26 +58,14 @@ pub(super) fn channel(name: &str) -> Vec<Spec> {
     pinned().channel(name).iter().map(Spec::from_static).collect()
 }
 
-/// The Images API models every Codex catalog carries (`codexBuiltinImage*ModelInfo`).
-const CODEX_BUILTIN_IMAGES: [(&str, &str); 8] = [
-    ("gpt-image-1.5", "GPT Image 1.5"),
-    ("gpt-image-2", "GPT Image 2"),
-    ("gpt-image-2.5-flare", "GPT Image 2.5 Flare"),
-    ("gpt-image-2.5-sunburst", "GPT Image 2.5 Sunburst"),
-    ("gpt-image-2.5", "GPT Image 2.5"),
-    ("gpt-image-2.6-flare", "GPT Image 2.6 Flare"),
-    ("gpt-image-2.6-sunburst", "GPT Image 2.6 Sunburst"),
-    ("gpt-image-2.6", "GPT Image 2.6"),
-];
-
 /// Go `GetCodex*Models`: a plan catalog `WithCodexBuiltins`.
 pub(super) fn codex_channel(name: &str) -> Vec<Spec> {
     upsert(channel(name), codex_builtins(), |m| &m.id)
 }
 
-/// Go `WithCodexBuiltins`' models.
+/// Go `WithCodexBuiltins`' models: the Images API models every Codex catalog carries.
 fn codex_builtins() -> Vec<Spec> {
-    CODEX_BUILTIN_IMAGES
+    crate::codex_images::MODELS
         .map(|(id, display_name)| Spec {
             id: id.into(),
             object: "model".into(),
@@ -134,21 +122,22 @@ pub(super) fn with_xai_builtins(models: Vec<Spec>) -> Vec<Spec> {
 }
 
 fn xai_builtins() -> Vec<Spec> {
+    use crate::xai_media::{IMAGE_20_MODEL, IMAGE_MODEL, IMAGE_QUALITY_MODEL};
     const BUILTINS: [(&str, i64, &str, &str); 9] = [
         (
-            "grok-imagine-image",
+            IMAGE_MODEL,
             1735689600,
             "Grok Imagine Image",
             "xAI Grok image generation model.",
         ),
         (
-            "grok-imagine-image-quality",
+            IMAGE_QUALITY_MODEL,
             1735689600,
             "Grok Imagine Image Quality",
             "xAI Grok higher-fidelity image generation model.",
         ),
         (
-            "grok-imagine-image-2.0",
+            IMAGE_20_MODEL,
             1786060800,
             "Grok Imagine Image 2.0",
             "xAI Grok image generation model.",

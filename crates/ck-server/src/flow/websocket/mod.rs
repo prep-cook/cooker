@@ -24,7 +24,6 @@ use tokio::sync::{Mutex, mpsc};
 use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-use super::policy::RetryAfter;
 use super::{Input, Protocol, SocketTurn, handle_input};
 use crate::runtime::state::Runtime;
 use interrupt::{Reply, Running};
@@ -278,11 +277,15 @@ impl Connection {
         let response = self.origin.turn(turn).await;
         let status = response.status();
         if !status.is_success() {
-            let RetryAfter(headers) = response.extensions().get::<RetryAfter>().cloned().unwrap_or_default();
+            // The event stands for the refusal's status line, so it carries the wait, and no
+            // other header.
+            let retry: HeaderMap = (response.headers().get(header::RETRY_AFTER))
+                .map(|wait| (header::RETRY_AFTER, wait.clone()))
+                .into_iter()
+                .collect();
             let body = to_bytes(response.into_body(), MAX_MESSAGE).await.unwrap_or_default();
             let text = sanitize_error_text(status.as_u16(), &String::from_utf8_lossy(&body));
-            return (!sink.text(error_payload(status.as_u16(), &text, Some(&headers))).await)
-                .then_some(End::ClientGone);
+            return (!sink.text(error_payload(status.as_u16(), &text, Some(&retry))).await).then_some(End::ClientGone);
         }
         let mut body = response.into_body().into_data_stream();
         let mut events = Events::default();

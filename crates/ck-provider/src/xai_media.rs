@@ -46,6 +46,12 @@ pub(crate) use media_call::media_base_url;
 #[path = "xai_deferred_contract.rs"]
 mod deferred_chat;
 
+pub const IMAGE_MODEL: &str = "grok-imagine-image";
+pub const IMAGE_QUALITY_MODEL: &str = "grok-imagine-image-quality";
+pub const IMAGE_20_MODEL: &str = "grok-imagine-image-2.0";
+/// The xAI image models, in the order catalogs and messages name them.
+pub const IMAGE_MODELS: [&str; 3] = [IMAGE_MODEL, IMAGE_QUALITY_MODEL, IMAGE_20_MODEL];
+
 const IMAGES_GENERATIONS: &str = "/images/generations";
 const IMAGES_EDITS: &str = "/images/edits";
 const VIDEOS_GENERATIONS: &str = "/videos/generations";

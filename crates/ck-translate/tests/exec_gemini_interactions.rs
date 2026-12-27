@@ -552,8 +552,8 @@ async fn carriage_return_lines_frame_the_stream() {
     assert_eq!(meaning(&values(&output))["text"], "hi", "{output}");
 }
 
-/// `int_count_uses_count_tokens`: a count goes to Gemini's `countTokens` with the key's
-/// headers and no revision, and its total reaches the Gemini client.
+/// A count goes to Gemini's `countTokens` with the key's headers and no revision, and its
+/// total reaches the Gemini client.
 #[tokio::test]
 async fn a_count_goes_to_gemini_count_tokens() {
     let upstream = StreamUpstream::start([Reply::json(
@@ -570,8 +570,6 @@ async fn a_count_goes_to_gemini_count_tokens() {
     assert_eq!(captured[0].header("api-revision"), None);
     assert_eq!(captured[0].header("x-static"), Some("static-int"));
     assert_eq!(values(&output.unwrap())[0]["totalTokens"], 5);
-    // The recorded count fixture started with a native Interactions body, whose old route
-    // sent no Gemini contents. This Gemini client supplies its actual Gemini contents.
     assert_eq!(upload(&captured)["contents"][0]["parts"][0]["text"], "hi");
 }
 

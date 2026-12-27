@@ -28,8 +28,8 @@ const RESPONSES: &[(&str, &str)] = &[
     ),
     ("gemini-claude", include_str!("../fixtures/pairs/gemini-claude.json")),
     (
-        "interactions-claude",
-        include_str!("../fixtures/pairs/interactions-claude.json"),
+        "recorded_anthropic_answers",
+        include_str!("../fixtures/recorded_anthropic_answers.json"),
     ),
 ];
 fn input(fixture: &Value) -> Vec<u8> {
@@ -114,10 +114,12 @@ fn recorded_request_inputs_preserve_semantics_or_fail_the_source_schema() {
 fn recorded_complete_native_messages_preserve_blocks_and_usage() {
     for (stem, corpus) in RESPONSES {
         let corpus: Value = serde_json::from_str(corpus).unwrap();
+        let mut exercised = 0;
         for (index, fixture) in corpus["fixtures"].as_array().unwrap().iter().enumerate() {
             if fixture["path"] != "non_stream" {
                 continue;
             }
+            exercised += 1;
             let raw = input(fixture);
             let id = format!("{stem}.json / {} / occurrence {index}", fixture["name"]);
             let value = serde_json::from_slice::<Value>(&raw).ok();
@@ -166,6 +168,7 @@ fn recorded_complete_native_messages_preserve_blocks_and_usage() {
                 );
             }
         }
+        assert!(exercised > 0, "{stem} has no buffered recordings");
     }
 }
 

@@ -1,5 +1,5 @@
-//! Gemini Interactions responses -> OpenAI Responses responses (with the apply_patch
-//! custom-tool bridge), and OpenAI Responses responses -> Interactions responses
+//! Gemini Interactions responses -> OpenAI Responses responses, with the apply_patch
+//! custom-tool bridge
 //! (internal/translator/openai/interactions/responses/interactions_openai_responses_response.go).
 
 use std::collections::{HashMap, HashSet};
@@ -7,14 +7,13 @@ use std::collections::{HashMap, HashSet};
 use crate::json::{self as gj, Kind, Res};
 
 use crate::xlate::apply_patch::{self, CallState};
-use crate::xlate::common::{format_rfc3339_utc, now_nanos, now_unix, request_model_name, sse_event, trim_space};
+use crate::xlate::common::{request_model_name, sse_event, trim_space};
 use crate::xlate::gemini_interactions::first_existing;
 use crate::xlate::openai_interactions::{
-    antigravity_name_to_client, antigravity_name_to_upstream, first_nonblank, is_antigravity, json_string_value,
+    antigravity_name_to_client, first_nonblank, is_antigravity, json_string_value,
 };
 use crate::xlate::responses_interactions::{
-    content_part, content_part_to_responses, content_texts, function_call_item, function_call_step, summary_parts,
-    tool_identity_map,
+    content_part_to_responses, content_texts, function_call_item, summary_parts, tool_identity_map,
 };
 use crate::xlate::responses_tools::{Identity, unwrap_custom_tool_input};
 use crate::xlate::stream::GoStream;
@@ -27,11 +26,9 @@ mod step_stop;
 mod terminal;
 #[cfg(test)]
 mod tests;
-mod to_interactions;
 use calls::call_arguments;
 pub(crate) use non_stream::interactions_to_responses_non_stream;
 use non_stream::{identity_source, incomplete_reason};
-pub(crate) use to_interactions::{responses_to_interactions_non_stream, responses_to_interactions_stream};
 
 fn string(res: &Res<'_>) -> Vec<u8> {
     res.bytes().into_owned()

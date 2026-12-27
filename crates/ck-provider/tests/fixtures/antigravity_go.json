@@ -5150,57 +5150,6 @@
         "reasoning_effort": "",
         "failed": false
       }
-    },
-    {
-      "name": "go_stream_interactions",
-      "go_tests": [
-        "TestAntigravityExecutorExecuteStreamTranslatesInteractionsRequest"
-      ],
-      "op": "stream",
-      "source": "interactions",
-      "model": "gemini-3.1-pro-low",
-      "payload": "{\"model\":\"gemini-3.1-pro-low\",\"input\":[{\"type\":\"user_input\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"tools\":[{\"name\":\"get_weather\",\"description\":\"weather\",\"type\":\"function\",\"parameters\":{\"type\":\"object\",\"properties\":{\"location\":{\"type\":\"string\"}},\"required\":[\"location\"]}}],\"generation_config\":{\"tool_choice\":\"auto\",\"thinking_level\":\"high\",\"thinking_summaries\":\"auto\"},\"stream\":true,\"store\":false}",
-      "original": "{\"model\":\"gemini-3.1-pro-low\",\"input\":[{\"type\":\"user_input\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"tools\":[{\"name\":\"get_weather\",\"description\":\"weather\",\"type\":\"function\",\"parameters\":{\"type\":\"object\",\"properties\":{\"location\":{\"type\":\"string\"}},\"required\":[\"location\"]}}],\"generation_config\":{\"tool_choice\":\"auto\",\"thinking_level\":\"high\",\"thinking_summaries\":\"auto\"},\"stream\":true,\"store\":false}",
-      "auth_id": "go_stream_interactions",
-      "metadata": {
-        "access_token": "ya29.fake-ag",
-        "email": "ag@example.com",
-        "expired": "2099-01-01T00:00:00Z",
-        "project_id": "proj-ag",
-        "type": "antigravity"
-      },
-      "attributes": {
-        "base_url": "http://UPSTREAM"
-      },
-      "upstream": {
-        "status": 200,
-        "headers": [
-          [
-            "Content-Type",
-            "text/event-stream"
-          ]
-        ],
-        "body": "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":1,\"candidatesTokenCount\":1,\"totalTokenCount\":2}}}\n\n"
-      },
-      "request": "POST /v1internal:streamGenerateContent?alt=sse HTTP/1.1\r\nHost: UPSTREAM\r\nUser-Agent: antigravity/hub/2.9.1 darwin/arm64\r\nContent-Length: 579\r\nAuthorization: Bearer ya29.fake-ag\r\nContent-Type: application/json\r\nAccept-Encoding: gzip\r\n\r\n{\"project\":\"proj-ag\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hi\"}]}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"high\",\"includeThoughts\":true}},\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"AUTO\"}},\"tools\":[{\"functionDeclarations\":[{\"name\":\"get_weather\",\"description\":\"weather\",\"parameters\":{\"type\":\"object\",\"properties\":{\"location\":{\"type\":\"string\"}},\"required\":[\"location\"]}}]}],\"sessionId\":\"-1099796703622425494\"},\"model\":\"gemini-3.1-pro-low\",\"userAgent\":\"antigravity\",\"requestType\":\"agent\",\"requestId\":\"agent-7ff4f31a-3b0f-4435-ac43-6d23c8fbe7d3\"}",
-      "chunks": [
-        "event: interaction.created\ndata: {\"interaction\":{\"id\":\"interaction_1791068688077938846\",\"status\":\"in_progress\",\"object\":\"interaction\",\"model\":\"gemini-3.1-pro-low\"},\"event_type\":\"interaction.created\"}\n\n",
-        "event: interaction.status_update\ndata: {\"interaction_id\":\"interaction_1791068688077938846\",\"status\":\"in_progress\",\"event_type\":\"interaction.status_update\"}\n\n",
-        "event: step.start\ndata: {\"index\":0,\"step\":{\"type\":\"model_output\"},\"event_type\":\"step.start\"}\n\n",
-        "event: step.delta\ndata: {\"index\":0,\"delta\":{\"text\":\"ok\",\"type\":\"text\"},\"event_type\":\"step.delta\"}\n\n",
-        "event: step.stop\ndata: {\"index\":0,\"event_type\":\"step.stop\"}\n\n",
-        "event: interaction.completed\ndata: {\"interaction\":{\"id\":\"interaction_1791068688077938846\",\"status\":\"completed\",\"usage\":{\"total_tokens\":2,\"total_input_tokens\":1,\"input_tokens_by_modality\":[{\"modality\":\"text\",\"tokens\":1}],\"total_cached_tokens\":0,\"total_output_tokens\":1,\"total_tool_use_tokens\":0,\"total_thought_tokens\":0},\"created\":\"2026-10-03T23:04:48Z\",\"updated\":\"2026-10-03T23:04:48Z\",\"service_tier\":\"standard\",\"object\":\"interaction\",\"model\":\"gemini-3.1-pro-low\"},\"event_type\":\"interaction.completed\"}\n\n"
-      ],
-      "usage": {
-        "input_tokens": 1,
-        "output_tokens": 1,
-        "reasoning_tokens": 0,
-        "cached_tokens": 0,
-        "total_tokens": 2,
-        "response_model": "",
-        "reasoning_effort": "high",
-        "failed": false
-      }
     }
   ],
   "user_agents": {

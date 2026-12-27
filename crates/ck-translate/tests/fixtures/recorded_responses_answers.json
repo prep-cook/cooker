@@ -1,0 +1,179 @@
+{
+ "fixtures": [
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsNonStreamFunctionCall:352",
+   "path": "non_stream",
+   "input": "{\"id\":\"resp_1\",\"output\":[{\"type\":\"function_call\",\"name\":\"lookup\",\"call_id\":\"call_1\",\"arguments\":{\"q\":\"x\"}}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}"
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsNonStreamFunctionCallStringArgs:366",
+   "path": "non_stream",
+   "input": "{\"id\":\"resp_1\",\"output\":[{\"type\":\"function_call\",\"name\":\"lookup\",\"call_id\":\"call_1\",\"arguments\":\"{\\\"q\\\":\\\"x\\\"}\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}"
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsNonStreamUsageDetails:377",
+   "path": "non_stream",
+   "input": "{\"id\":\"resp_1\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],\"usage\":{\"input_tokens\":11,\"output_tokens\":13,\"total_tokens\":24,\"input_tokens_details\":{\"cached_tokens\":5},\"output_tokens_details\":{\"reasoning_tokens\":7}}}"
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsIncompleteTerminal:603",
+   "path": "non_stream",
+   "input": "{\"id\":\"resp_1\",\"status\":\"incomplete\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"partial\"}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}"
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsIncompleteTerminal:648",
+   "path": "non_stream",
+   "input": "{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}"
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsIncompleteTerminal:literal",
+   "path": "non_stream",
+   "input": "{\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_1\",\"status\":\"incomplete\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"content\":[{\"type\":\"output_text\",\"text\":\"partial\"}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}}"
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsIncompleteTerminal:literal#2",
+   "path": "non_stream",
+   "input": "data: [DONE]"
+  },
+  {
+   "name": "responses-interactions/non-stream/0",
+   "path": "non_stream",
+   "input": "{\"id\":\"resp_9\",\"model\":\"gpt-x\",\"status\":\"incomplete\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"a <b>\"},{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,AA\"},{\"text\":\"untyped\"},{\"type\":\"refusal\"}]},{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"read_file\",\"arguments\":\"{\\\"x\\\":1}\"},{\"type\":\"function_call\",\"name\":\"f\",\"namespace\":\"mcp\",\"arguments\":\"not json\"},{\"type\":\"reasoning\",\"summary\":[{\"text\":\"s\"},{\"text\":\"\"}]},{\"type\":\"custom_tool_call\",\"name\":\"run\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":\"2\"}}"
+  },
+  {
+   "name": "responses-interactions/non-stream/antigravity",
+   "path": "non_stream",
+   "input": "{\"id\":\"resp_9\",\"model\":\"gpt-x\",\"status\":\"incomplete\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"a <b>\"},{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,AA\"},{\"text\":\"untyped\"},{\"type\":\"refusal\"}]},{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"read_file\",\"arguments\":\"{\\\"x\\\":1}\"},{\"type\":\"function_call\",\"name\":\"f\",\"namespace\":\"mcp\",\"arguments\":\"not json\"},{\"type\":\"reasoning\",\"summary\":[{\"text\":\"s\"},{\"text\":\"\"}]},{\"type\":\"custom_tool_call\",\"name\":\"run\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":\"2\"}}"
+  },
+  {
+   "name": "responses-interactions/non-stream/1",
+   "path": "non_stream",
+   "input": "{\"output\":{\"a\":{\"type\":\"message\",\"content\":[]}}}"
+  },
+  {
+   "name": "responses-interactions/non-stream/2",
+   "path": "non_stream",
+   "input": "{}"
+  },
+  {
+   "name": "responses-interactions/non-stream/3",
+   "path": "non_stream",
+   "input": "not json"
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsNonStreamFunctionCall:352#2",
+   "path": "non_stream",
+   "input": "{\"id\":\"resp_1\",\"output\":[{\"type\":\"function_call\",\"name\":\"lookup\",\"call_id\":\"call_1\",\"arguments\":{\"q\":\"x\"}}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}"
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsNonStreamFunctionCallStringArgs:366#2",
+   "path": "non_stream",
+   "input": "{\"id\":\"resp_1\",\"output\":[{\"type\":\"function_call\",\"name\":\"lookup\",\"call_id\":\"call_1\",\"arguments\":\"{\\\"q\\\":\\\"x\\\"}\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}"
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsNonStreamUsageDetails:377#2",
+   "path": "non_stream",
+   "input": "{\"id\":\"resp_1\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],\"usage\":{\"input_tokens\":11,\"output_tokens\":13,\"total_tokens\":24,\"input_tokens_details\":{\"cached_tokens\":5},\"output_tokens_details\":{\"reasoning_tokens\":7}}}"
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsIncompleteTerminal:603#2",
+   "path": "non_stream",
+   "input": "{\"id\":\"resp_1\",\"status\":\"incomplete\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"partial\"}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}"
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsIncompleteTerminal:648#2",
+   "path": "non_stream",
+   "input": "{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}"
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsStreamFunctionCallCallID:calls",
+   "path": "stream",
+   "lines": [
+    "{\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_stream_1\",\"name\":\"lookup\",\"arguments\":\"{\\\"q\\\":\\\"x\\\"}\"}}"
+   ]
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsStreamSkipsDoneArgumentsAfterDelta:calls",
+   "path": "stream",
+   "lines": [
+    "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc_1\",\"call_id\":\"call_1\",\"delta\":\"{\\\"q\\\":\\\"x\\\"}\"}",
+    "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"lookup\",\"arguments\":\"{\\\"q\\\":\\\"x\\\"}\"}}"
+   ]
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsStreamSkipsDoneTextAfterDelta:calls",
+   "path": "stream",
+   "lines": [
+    "{\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"delta\":\"hi\"}",
+    "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}}"
+   ]
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsStreamSkipsDoneTextAfterUnkeyedDelta:calls",
+   "path": "stream",
+   "lines": [
+    "{\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"delta\":\"hi\"}",
+    "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}}"
+   ]
+  },
+  {
+   "name": "responses-interactions/done-only",
+   "path": "stream",
+   "lines": [
+    "data: [DONE]"
+   ]
+  },
+  {
+   "name": "responses-interactions/framing",
+   "path": "stream",
+   "lines": [
+    "",
+    ": keepalive",
+    "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"multi\"}",
+    "{\"type\":\"response.output_text.delta\",\"delta\":\"bare\"}",
+    "data: not json",
+    "data: [DONE]",
+    "data: [DONE]"
+   ]
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsStreamFunctionCallCallID:398:stream",
+   "path": "stream",
+   "lines": [
+    "{\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_stream_1\",\"name\":\"lookup\",\"arguments\":\"{\\\"q\\\":\\\"x\\\"}\"}}"
+   ]
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsStreamSkipsDoneArgumentsAfterDelta:415:stream",
+   "path": "stream",
+   "lines": [
+    "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc_1\",\"call_id\":\"call_1\",\"delta\":\"{\\\"q\\\":\\\"x\\\"}\"}",
+    "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"lookup\",\"arguments\":\"{\\\"q\\\":\\\"x\\\"}\"}}"
+   ]
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsStreamSkipsDoneTextAfterDelta:437:stream",
+   "path": "stream",
+   "lines": [
+    "{\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"delta\":\"hi\"}",
+    "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}}"
+   ]
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsStreamSkipsDoneTextAfterUnkeyedDelta:456:stream",
+   "path": "stream",
+   "lines": [
+    "{\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"delta\":\"hi\"}",
+    "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}}"
+   ]
+  },
+  {
+   "name": "TestConvertOpenAIResponsesResponseToInteractionsStreamCreatedThenDelta:542:stream",
+   "path": "stream",
+   "lines": [
+    "{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-test\"}}",
+    "{\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"delta\":\"hi\"}"
+   ]
+  }
+ ]
+}

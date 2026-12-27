@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::response::Response;
 use ck_data_control::KeyRecord;
 use ck_data_control::continuation::{
@@ -22,6 +22,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::http::body_limit::Limit;
 use crate::{Runtime, flow};
+
+mod refused;
+pub use refused::Refused;
+use refused::stored_error;
 
 pub(crate) type Responses = Index<StoredTurn, CancellationToken>;
 
@@ -328,7 +332,17 @@ pub(crate) async fn retrieve(
     Extension(caller): Extension<Caller>,
     Extension(snapshot): Extension<crate::runtime::config_publication::RoutingSnapshot>,
     Path(id): Path<String>,
+    Query(query): Query<Vec<(String, String)>>,
 ) -> Response {
+    // A client that asked for events would read a JSON body as an empty stream.
+    let events = query.iter().find_map(|(name, value)| match name.as_str() {
+        "stream" if value != "false" => Some("stream"),
+        "starting_after" => Some("starting_after"),
+        _ => None,
+    });
+    if let Some(parameter) = events {
+        return Refused::Events(parameter).response();
+    }
     answer(&rt, &snapshot.view, caller, &id, Action::Get).await
 }
 pub(crate) async fn delete(
@@ -382,102 +396,6 @@ async fn answer(rt: &Runtime, view: &ck_data_control::View, caller: Caller, text
         Resource::NotBackground => error(400, "Only a background response can be cancelled."),
     }
 }
-pub enum Refused {
-    /// `conversation` is not served (owner ruling).
-    Conversation,
-    /// `previous_response_id` names nothing this caller may continue.
-    NotFound,
-    /// `background` with `store: false`: nothing could retrieve the response.
-    Background,
-    /// `generate: false` over HTTP, which has no connection to prepare.
-    WarmUp,
-    /// The stored turn holds what a continuation cannot carry back, such as media.
-    Unsupported,
-    /// The expanded request exceeds stream storage.
-    Storage,
-    Defect,
-}
-
-impl Refused {
-    /// The client's answer, in the Responses error shape.
-    pub fn response(&self) -> Response {
-        let (status, body) = self.parts();
-        crate::http::respond::gin_json(status, body)
-    }
-
-    fn parts(&self) -> (u16, String) {
-        let (status, message, kind, param, code) = match self {
-            Self::Conversation => (
-                400,
-                "The conversation parameter is not supported; continue with previous_response_id or send the full input.",
-                "invalid_request_error",
-                "conversation",
-                "unsupported_parameter",
-            ),
-            Self::NotFound => (
-                400,
-                "The previous response was not found; send the full conversation input without previous_response_id.",
-                "invalid_request_error",
-                "previous_response_id",
-                "previous_response_not_found",
-            ),
-            Self::Background => (
-                400,
-                "A background response must be stored; send store: true or leave background unset.",
-                "invalid_request_error",
-                "background",
-                "unsupported_parameter",
-            ),
-            Self::WarmUp => (
-                400,
-                "generate: false is accepted only on the Responses WebSocket; send the request without generate.",
-                "invalid_request_error",
-                "generate",
-                "unsupported_parameter",
-            ),
-            Self::Unsupported => (
-                400,
-                "The previous response cannot be continued; send the full conversation input without previous_response_id.",
-                "invalid_request_error",
-                "previous_response_id",
-                "unsupported_value",
-            ),
-            Self::Storage => (
-                503,
-                "Stream storage is exhausted.",
-                "server_error",
-                "previous_response_id",
-                "stream.storage_exhausted",
-            ),
-            Self::Defect => (
-                500,
-                "The request could not be prepared.",
-                "server_error",
-                "",
-                "server_error",
-            ),
-        };
-        let mut detail = crate::http::gojson::Obj::new()
-            .str("message", message)
-            .str("type", kind);
-        detail = if param.is_empty() {
-            detail.raw("param", "null")
-        } else {
-            detail.str("param", param)
-        };
-        let detail = detail.str("code", code).finish();
-        (status, crate::http::gojson::Obj::new().raw("error", &detail).finish())
-    }
-}
-
-fn stored_error(error: ck_stream::Error) -> Refused {
-    match error {
-        ck_stream::Error::Gone => Refused::NotFound,
-        ck_stream::Error::StorageExhausted | ck_stream::Error::Io(_) => Refused::Storage,
-        _ => Refused::Defect,
-    }
-}
-
 /// The Responses provider parameter `name`, if the request names it.
 fn responses_parameter(doc: &Document, x: usize, name: &str) -> codec::Result<Option<usize>> {
     let Some(responses) = doc

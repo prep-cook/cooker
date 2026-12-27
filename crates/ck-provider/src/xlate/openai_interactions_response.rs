@@ -1,23 +1,18 @@
-//! Gemini Interactions responses -> OpenAI Chat Completions responses, and OpenAI Chat
-//! Completions responses -> Interactions responses
-//! (internal/translator/openai/interactions/chat-completions: openai_interactions_response.go
-//! and interactions_openai_response.go).
+//! Gemini Interactions responses -> OpenAI Chat Completions responses
+//! (internal/translator/openai/interactions/chat-completions:
+//! openai_interactions_response.go).
 
 use std::collections::HashMap;
 
 use crate::json::{self as gj, Kind, Res};
 
-use crate::xlate::common::{format_rfc3339_utc, now_nanos, now_unix, sse_event, trim_space};
+use crate::xlate::common::{now_nanos, now_unix, trim_space};
 use crate::xlate::gemini_interactions::first_existing;
 use crate::xlate::openai_interactions::{
-    antigravity_name_to_client, antigravity_name_to_upstream, first_nonblank, is_antigravity, json_string_value,
-    reasoning_texts, text_step, tool_call_step,
+    antigravity_name_to_client, first_nonblank, is_antigravity, json_string_value,
 };
 use crate::xlate::stream::GoStream;
 use crate::xlate::{Error, ResponseCtx};
-
-mod to_interactions;
-pub(crate) use to_interactions::{openai_to_interactions_non_stream, openai_to_interactions_stream};
 
 fn string(res: &Res<'_>) -> Vec<u8> {
     res.bytes().into_owned()
@@ -406,36 +401,6 @@ pub(crate) fn interactions_to_openai_non_stream(ctx: &ResponseCtx<'_>, body: &[u
     }
     set_chat_usage(&mut out, "usage", &interactions_usage(&root));
     Ok(out)
-}
-
-// ---------------------------------------------------------------------------------------
-// OpenAI Chat -> Interactions
-
-/// setInteractionsUsageFromOpenAIChat.
-fn set_interactions_usage(out: &mut Vec<u8>, path: &str, usage: &Res<'_>) {
-    if !usage.exists() {
-        return;
-    }
-    for (source, keys) in [
-        ("prompt_tokens", &["input_tokens", "total_input_tokens"][..]),
-        ("completion_tokens", &["output_tokens", "total_output_tokens"]),
-        ("total_tokens", &["total_tokens"]),
-        (
-            "prompt_tokens_details.cached_tokens",
-            &["cached_tokens", "total_cached_tokens"],
-        ),
-        (
-            "completion_tokens_details.reasoning_tokens",
-            &["reasoning_tokens", "total_thought_tokens"],
-        ),
-    ] {
-        let value = usage.get(source);
-        if value.exists() {
-            for key in keys {
-                gj::set_int(out, &format!("{path}.{key}"), value.int());
-            }
-        }
-    }
 }
 
 #[cfg(test)]

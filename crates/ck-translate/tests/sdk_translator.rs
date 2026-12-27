@@ -39,9 +39,12 @@ fn registered_pairs_match_go() {
         // Rust registers request, stream and non-stream together; so does Go.
         assert_eq!(go, r["stream"].as_bool().unwrap());
         assert_eq!(go, r["non_stream"].as_bool().unwrap());
+        // No Interactions client is served, so Go's converters for one are not ported; the
+        // passthrough stays, as the native Interactions executors run through it.
+        let unserved = client == Format::Interactions && upstream != Format::Interactions;
         assert_eq!(
             pair(client, upstream).is_some(),
-            go,
+            go && !unserved,
             "{client:?} -> {upstream:?} registration"
         );
         assert_eq!(

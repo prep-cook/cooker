@@ -159,3 +159,11 @@ async fn eviction_keeps_the_new_turn_but_refuses_the_first() {
     assert_eq!(refused["error"]["code"], "previous_response_not_found");
     assert_eq!(server.sent.load(Ordering::Relaxed), 10);
 }
+
+#[test]
+fn a_storage_refusal_blames_no_parameter() {
+    let (status, body) = Refused::Storage.parts();
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((status, &body["error"]["param"]), (503, &Value::Null));
+    assert_eq!(body["error"]["code"], "stream.storage_exhausted");
+}

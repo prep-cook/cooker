@@ -118,8 +118,6 @@ fn crates/ck-provider/src/xlate/claude_chat_response.rs::non_stream 112
 fn crates/ck-provider/src/xlate/claude_gemini.rs::convert 92
 fn crates/ck-provider/src/xlate/claude_gemini.rs::copy_generation_config 103
 fn crates/ck-provider/src/xlate/claude_gemini/response.rs::<State as GoStream>::line 97
-fn crates/ck-provider/src/xlate/claude_interactions/response.rs::<State as GoStream>::line 89
-fn crates/ck-provider/src/xlate/claude_interactions/response.rs::non_stream 105
 fn crates/ck-provider/src/xlate/claude_responses/tools.rs::append_descriptors 120
 fn crates/ck-provider/src/xlate/claude_responses_response/emit.rs::State::finalize_func_item 108
 fn crates/ck-provider/src/xlate/claude_responses_response/events.rs::State::block_start 164
@@ -133,14 +131,11 @@ fn crates/ck-provider/src/xlate/codex_chat_response.rs::State::convert 214
 fn crates/ck-provider/src/xlate/codex_chat_response/non_stream.rs::non_stream 157
 fn crates/ck-provider/src/xlate/codex_claude_response.rs::State::translate 182
 fn crates/ck-provider/src/xlate/codex_claude_response/non_stream.rs::non_stream 92
-fn crates/ck-provider/src/xlate/codex_interactions/request.rs::convert 124
-fn crates/ck-provider/src/xlate/codex_interactions.rs::non_stream 84
 fn crates/ck-provider/src/xlate/common/claude_sse.rs::claude_messages_json_to_sse 114
 fn crates/ck-provider/src/xlate/common/tool_alignment.rs::align_openai_tool_call_messages_with 102
 fn crates/ck-provider/src/xlate/gemini_chat_response.rs::State::candidate 88
 fn crates/ck-provider/src/xlate/gemini_claude_response.rs::State::part 86
 fn crates/ck-provider/src/xlate/gemini_claude_response.rs::non_stream 126
-fn crates/ck-provider/src/xlate/gemini_interactions/input.rs::Input::step_inner 106
 fn crates/ck-provider/src/xlate/gemini_web_search/citations.rs::merge_grounding_metadata 162
 fn crates/ck-provider/src/xlate/gemini_web_search/citations.rs::url_citations 82
 fn crates/ck-provider/src/xlate/interactions_claude/request.rs::Input::message 102
@@ -154,8 +149,6 @@ fn crates/ck-provider/src/xlate/openai_responses_response.rs::State::choice 100
 fn crates/ck-provider/src/xlate/openai_responses_response/completion.rs::State::completed_event 96
 fn crates/ck-provider/src/xlate/openai_responses_response/completion.rs::State::finalize_open_items 119
 fn crates/ck-provider/src/xlate/openai_responses_response/non_stream.rs::non_stream 156
-fn crates/ck-provider/src/xlate/responses_interactions.rs::interactions_to_responses 99
-fn crates/ck-provider/src/xlate/responses_interactions_response/to_interactions.rs::<ToInteractions as GoStream>::line 101
 fn crates/ck-provider/src/xlate/responses_interactions_response/step_events.rs::ToResponses::resolve_index 98
 fn crates/ck-provider/src/xlate/responses_interactions_response/step_events.rs::ToResponses::step_delta 105
 fn crates/ck-provider/src/xlate/responses_interactions_response/step_stop.rs::ToResponses::step_stop 188

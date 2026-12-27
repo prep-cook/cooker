@@ -105,7 +105,7 @@ impl Protocol {
             return super::refused(error);
         }
         let model = if image {
-            crate::inference::images::XAI_DEFAULT_MODEL
+            ck_provider::xai_media::IMAGE_MODEL
         } else {
             videos::XAI_MODEL
         };

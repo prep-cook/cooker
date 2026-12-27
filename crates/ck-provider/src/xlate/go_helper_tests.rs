@@ -288,19 +288,6 @@ fn replay_antigravity(fun: &str, a: &[Value], r: &[Value]) -> Option<(Vec<u8>, V
             });
             (got, want())
         }
-        "rewriteInteractionsFunctionNames" => {
-            // Rust rewrites before wrapping the request (`contents`); Go after (`request.contents`).
-            let got = edit(arg(0), |raw| {
-                crate::xlate::antigravity_gemini::rewrite_function_names(
-                    raw,
-                    &names(&a[1]),
-                    "request.contents",
-                    &crate::xlate::antigravity_interactions::NAME_FIELDS,
-                    &["request.toolConfig.functionCallingConfig.allowedFunctionNames"],
-                )
-            });
-            (got, want())
-        }
         "normalizeAntigravityOpenAIThinkingConfig" => (
             edit(arg(0), crate::xlate::antigravity_chat::normalize_thinking_config),
             want(),
@@ -324,20 +311,6 @@ fn replay_tool_schemas(fun: &str, a: &[Value], r: &[Value]) -> Option<(Vec<u8>, 
             crate::xlate::codex_gemini::clean_parameters(&gj::parse(&arg(0))),
             want(),
         ),
-        "cleanedCodexToolParameters" => (
-            crate::xlate::codex_interactions::cleaned_parameters(&gj::parse(&arg(0))),
-            want(),
-        ),
-        "setInteractionsCodexRawIfDifferent" => {
-            let path = String::from_utf8(arg(1)).unwrap();
-            let value = arg(2);
-            (
-                edit(arg(0), |raw| {
-                    crate::xlate::codex_interactions::set_raw_if_different(raw, &path, &gj::parse(&value))
-                }),
-                want(),
-            )
-        }
         "normalizeToolParameters" => (crate::xlate::codex_claude::normalize_tool_parameters(&arg(0)), want()),
         _ => return None,
     })

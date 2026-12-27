@@ -10,6 +10,7 @@ use axum::response::Response;
 use ck_config::gostr::GoStr;
 use serde_json::{Map, Value, json};
 
+use super::model_router::Settings;
 use crate::{
     Runtime,
     http::{gojson, respond},
@@ -17,7 +18,7 @@ use crate::{
     runtime::config_publication::RoutingSnapshot,
 };
 use ck_config::Config;
-use ck_model_catalog::listing::openai_list;
+use ck_model_catalog::listing::{openai_list, token_limits};
 use ck_provider::credential::Credential;
 use ck_provider::exec::Caller;
 use ck_provider::registry::dynamic::{Registry, Spec};
@@ -53,6 +54,14 @@ impl Catalog {
             .available_with(rt.suspensions(&self.config, &self.credentials))
             .filter(|model| self.lists(model))
     }
+
+    /// A router shadows a registered model of the same name, just as in inference.
+    fn listed<'a>(&'a self, rt: &'a Runtime, routers: &'a Settings) -> impl Iterator<Item = &'a Spec> {
+        let listed = &routers.listed;
+        self.available(rt)
+            .filter(|model| !listed.iter().any(|router| router.id == model.id))
+            .chain(listed.iter().filter(|model| self.lists(model)))
+    }
 }
 
 const CLAUDE_MAX_INPUT: i64 = 200_000;
@@ -69,10 +78,11 @@ pub(crate) async fn unified(
     uri: OriginalUri,
     headers: HeaderMap,
 ) -> Response {
-    list(rt, snapshot, &caller, uri, headers, None).await
+    list(rt, snapshot, &caller, uri, headers, None)
 }
 
-async fn list(
+/// The catalog this client asks for: all of it, or with `detail` that model's entry of it.
+fn list(
     rt: Arc<Runtime>,
     snapshot: RoutingSnapshot,
     caller: &Caller,
@@ -99,36 +109,54 @@ async fn list(
             .unwrap_or(false)
     };
     if header("user-agent").is_some_and(|ua| ua.go_lower().contains("grok-shell")) {
-        let list = grok_list(catalog.available(&rt));
-        return answer(respond::gin_json(200, list), detail).await;
+        let mut models = catalog.available(&rt);
+        return found(match detail {
+            None => Some(grok_list(models)),
+            Some(id) => models.find(|m| m.id == id).map(grok_entry),
+        });
     }
     if let Some(version) = query_value(&uri, "client_version") {
         rt.wake_codex_catalog();
-        return answer(
-            crate::inference::codex_models::response(&rt, &catalog, &version),
-            detail,
-        )
-        .await;
+        return found(crate::inference::codex_models::body(&rt, &catalog, &version, detail));
     }
     let routers = super::model_router::settings(&catalog.config);
-    let listed = routers.listed.iter().filter(|model| catalog.lists(model));
-    let models = catalog.available(&rt).chain(listed);
+    let models = catalog.listed(&rt, &routers);
     if anthropic {
         // Detail lookups see the full catalog; a cursor would hide the requested model.
         let page = match detail.is_none().then(|| ClaudePage::parse(&uri)).transpose() {
             Ok(page) => page,
             Err(message) => return respond::gin_json(400, errors::claude_body(400, &message)),
         };
-        match claude_list(models, disable_cloaking(), page.as_ref()) {
-            Ok(body) => answer(respond::gin_json(200, body), detail).await,
+        let shown = ClaudeShown {
+            config: &catalog.config,
+            disable_cloaking: disable_cloaking(),
+            detail,
+        };
+        match claude_list(models, &shown, page.as_ref()) {
+            Ok(Some(body)) => respond::gin_json(200, body),
+            Ok(None) => crate::http::errors::anthropic(404, "Model not found"),
             Err(message) => respond::gin_json(400, errors::claude_body(400, &message)),
         }
     } else {
-        answer(
-            respond::gin_json(200, gojson::sorted(&openai_list(models, Some(&catalog.config)))),
-            detail,
-        )
-        .await
+        let list = openai_list(models, Some(&catalog.config));
+        let shown = match detail {
+            None => Some(&list),
+            Some(id) => list["data"]
+                .as_array()
+                .and_then(|data| data.iter().find(|model| model["id"] == id)),
+        };
+        found(shown.map(gojson::sorted))
+    }
+}
+
+/// The answer of a catalog lookup in OpenAI's form; `None` is a model the list does not have.
+fn found(body: Option<String>) -> Response {
+    match body {
+        Some(body) => respond::gin_json(200, body),
+        None => respond::gin_json(
+            404,
+            r#"{"error":{"code":"model_not_found","message":"Model not found","type":"invalid_request_error"}}"#.into(),
+        ),
     }
 }
 
@@ -172,42 +200,6 @@ impl ClaudePage {
     }
 }
 
-/// Go `WriteModelListResponse`: with `detail`, the answer is that model's entry from the
-/// final list.
-async fn answer(response: Response, detail: Option<&str>) -> Response {
-    let Some(id) = detail else {
-        return response;
-    };
-    if response.status() != axum::http::StatusCode::OK {
-        return response;
-    }
-    let (mut parts, body) = response.into_parts();
-    let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
-        return Response::from_parts(parts, axum::body::Body::empty());
-    };
-    let (status, body) = model_detail(body, id);
-    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-    parts.status = axum::http::StatusCode::from_u16(status).unwrap_or_default();
-    Response::from_parts(parts, axum::body::Body::from(body))
-}
-
-/// The status and body Go writes for a model detail lookup in a final model list.
-fn model_detail(body: bytes::Bytes, id: &str) -> (u16, bytes::Bytes) {
-    match select_detail(&body, id) {
-        Ok(Some(entry)) => (200, body.slice_ref(entry)),
-        Ok(None) => (
-            404,
-            bytes::Bytes::from_static(
-                br#"{"error":{"code":"model_not_found","message":"Model not found","type":"invalid_request_error"}}"#,
-            ),
-        ),
-        Err(()) => (
-            502,
-            bytes::Bytes::from_static(br#"{"error":{"message":"Invalid model catalog","type":"api_error"}}"#),
-        ),
-    }
-}
-
 /// `GET /v1/models/*model`: the entry for `model` from the catalog `GET /v1/models` would
 /// answer this client (Go `ModelDetailIDContextKey`).
 pub(crate) async fn detail(
@@ -219,63 +211,7 @@ pub(crate) async fn detail(
     headers: HeaderMap,
 ) -> Response {
     let id = model.map(|Path(model)| model).unwrap_or_default();
-    list(rt, snapshot, &caller, uri, headers, Some(&id)).await
-}
-
-/// Go `WriteModelListResponse` with a detail ID: the first entry of `data`, then
-/// `models`, whose `id` (or `slug` when the ID is empty) equals `id`, as its raw bytes.
-/// `Err` when the catalog does not decode as Go's `{data, models []json.RawMessage}`.
-pub(crate) fn select_detail<'a>(body: &'a [u8], id: &str) -> Result<Option<&'a [u8]>, ()> {
-    use ck_provider::json::{self, Kind};
-    // encoding/json: a key matches a field case-insensitively, each match is decoded in
-    // document order (so the last one wins), and one mismatched type fails the decode.
-    fn fields<'a>(object: &'a [u8], names: [&str; 2], mut f: impl FnMut(usize, &'a [u8])) {
-        json::object_members(object, |key, _, value| {
-            if let Some(key) = json::go_unquote(&[b"\"", key, b"\""].concat()) {
-                (0..2).filter(|&i| key.go_eq_fold(names[i])).for_each(|i| f(i, value));
-            }
-            true
-        });
-    }
-    if !json::std_valid(body) {
-        return Err(());
-    }
-    let top = json::parse(body);
-    if top.kind == Kind::Null {
-        return Ok(None);
-    }
-    if !top.is_object() {
-        return Err(());
-    }
-    let (mut lists, mut mismatched) = ([None, None], false);
-    fields(body, ["data", "models"], |i, value| match json::parse(value) {
-        items if items.is_array() => lists[i] = Some(items),
-        items if items.kind == Kind::Null => lists[i] = None,
-        _ => mismatched = true,
-    });
-    if mismatched {
-        return Err(());
-    }
-    for item in lists.iter().flatten().flat_map(|list| list.array()) {
-        let std::borrow::Cow::Borrowed(raw) = item.raw else {
-            continue;
-        };
-        if !item.is_object() {
-            continue;
-        }
-        // A string sets the field and null leaves it alone; anything else fails the entry.
-        let (mut found, mut mismatched) = ([String::new(), String::new()], false);
-        fields(raw, ["id", "slug"], |i, value| match json::go_unquote(value) {
-            Some(text) => found[i] = text,
-            None => mismatched |= value != b"null",
-        });
-        let [entry_id, slug] = found;
-        let entry_id = if entry_id.is_empty() { slug } else { entry_id };
-        if !mismatched && !entry_id.is_empty() && entry_id == id {
-            return Ok(Some(raw));
-        }
-    }
-    Ok(None)
+    list(rt, snapshot, &caller, uri, headers, Some(&id))
 }
 
 /// Go `c.Request.URL.Query()[key]` present, with `c.Query(key)`'s first value.
@@ -301,92 +237,102 @@ fn cursor_positions(
     }
 }
 
+fn grok_entry(m: &Spec) -> String {
+    let name = if m.display_name.is_empty() {
+        &m.id
+    } else {
+        &m.display_name
+    };
+    let mut entry = gojson::Obj::new()
+        .str("id", &m.id)
+        .str("model", &m.id)
+        .str("name", name);
+    if m.context_length > 0 {
+        entry = entry.raw("context_window", &m.context_length.to_string());
+    }
+    entry = entry.str("api_backend", "responses").raw("supported_in_api", "true");
+    let efforts: Vec<String> = m
+        .thinking
+        .iter()
+        .flat_map(|t| &t.levels)
+        .map(|level| level.trim())
+        .filter(|level| !level.is_empty())
+        .map(|level| gojson::Obj::new().str("value", level).finish())
+        .collect();
+    if !efforts.is_empty() {
+        entry = entry.raw("reasoning_efforts", &format!("[{}]", efforts.join(",")));
+    }
+    entry.finish()
+}
+
 /// Go `grokbuild.BuildResponse` over `GetAvailableModelInfos` (sorted by trimmed ID),
 /// marshalled in struct field order.
 pub fn grok_list<'a>(models: impl Iterator<Item = &'a Spec>) -> String {
     let mut models: Vec<&Spec> = models.collect();
     models.sort_by(|a, b| a.id.trim().cmp(b.id.trim()));
-    let data: Vec<String> = models
-        .into_iter()
-        .map(|m| {
-            let name = if m.display_name.is_empty() {
-                &m.id
-            } else {
-                &m.display_name
-            };
-            let mut entry = gojson::Obj::new()
-                .str("id", &m.id)
-                .str("model", &m.id)
-                .str("name", name);
-            if m.context_length > 0 {
-                entry = entry.raw("context_window", &m.context_length.to_string());
-            }
-            entry = entry.str("api_backend", "responses").raw("supported_in_api", "true");
-            let efforts: Vec<String> = m
-                .thinking
-                .iter()
-                .flat_map(|t| &t.levels)
-                .map(|level| level.trim())
-                .filter(|level| !level.is_empty())
-                .map(|level| gojson::Obj::new().str("value", level).finish())
-                .collect();
-            if !efforts.is_empty() {
-                entry = entry.raw("reasoning_efforts", &format!("[{}]", efforts.join(",")));
-            }
-            entry.finish()
-        })
-        .collect();
+    let data: Vec<String> = models.into_iter().map(grok_entry).collect();
     gojson::Obj::new()
         .str("object", "list")
         .raw("data", &format!("[{}]", data.join(",")))
         .finish()
 }
 
+/// What shapes the Anthropic catalog besides its page.
+struct ClaudeShown<'a> {
+    config: &'a Config,
+    disable_cloaking: bool,
+    /// Answer this id's entry alone.
+    detail: Option<&'a str>,
+}
+
+/// One entry with its sort keys: the display name, then the listed id. `limits` are the
+/// context and output token limits, 0 where unknown.
+fn claude_entry(m: &Spec, limits: (i64, i64), disable_cloaking: bool) -> (String, String, Value) {
+    let id = if disable_cloaking {
+        m.id.clone()
+    } else {
+        crate::inference::claude::ensure_dd(&m.id)
+    };
+    let display = if m.display_name.is_empty() {
+        m.id.clone()
+    } else {
+        m.display_name.clone()
+    };
+    let mut entry = Map::new();
+    entry.insert("id".into(), id.clone().into());
+    entry.insert("object".into(), "model".into());
+    entry.insert("owned_by".into(), m.owned_by.clone().into());
+    entry.insert("created_at".into(), rfc3339(m.created.max(0)).into());
+    entry.insert("type".into(), "model".into());
+    entry.insert("display_name".into(), display.clone().into());
+    let or = |known: i64, default: i64| if known > 0 { known } else { default };
+    entry.insert("max_input_tokens".into(), or(limits.0, CLAUDE_MAX_INPUT).into());
+    entry.insert("max_tokens".into(), or(limits.1, CLAUDE_MAX_OUTPUT).into());
+    (display, id, Value::Object(entry))
+}
+
 /// Go `convertModelToMap(model, "claude")` plus `claudemodels.BuildResponse`. With
 /// `page`, the answer is that slice of the ordered catalog: `after_id` returns the page
 /// after that entry, `before_id` the page ending just before it, and `has_more`
 /// reports whether results remain in the requested direction. Every entry carries
-/// `created_at` (epoch when unknown) as the documented field set requires.
+/// `created_at` (epoch when unknown) as the documented field set requires. `Ok(None)` is a
+/// detail lookup of a model the catalog does not have.
 fn claude_list<'a>(
     models: impl Iterator<Item = &'a Spec>,
-    disable_cloaking: bool,
+    shown: &ClaudeShown<'_>,
     page: Option<&ClaudePage>,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
+    let models: Vec<&Spec> = models.collect();
+    let limits = token_limits(shown.config, &models);
     let mut data: Vec<(String, String, Value)> = models
-        .map(|m| {
-            let id = if disable_cloaking {
-                m.id.clone()
-            } else {
-                crate::inference::claude::ensure_dd(&m.id)
-            };
-            let display = if m.display_name.is_empty() {
-                m.id.clone()
-            } else {
-                m.display_name.clone()
-            };
-            let mut entry = Map::new();
-            entry.insert("id".into(), id.clone().into());
-            entry.insert("object".into(), "model".into());
-            entry.insert("owned_by".into(), m.owned_by.clone().into());
-            entry.insert("created_at".into(), rfc3339(m.created.max(0)).into());
-            entry.insert("type".into(), "model".into());
-            entry.insert("display_name".into(), display.clone().into());
-            let input = if m.context_length > 0 {
-                m.context_length
-            } else {
-                CLAUDE_MAX_INPUT
-            };
-            let output = if m.max_completion_tokens > 0 {
-                m.max_completion_tokens
-            } else {
-                CLAUDE_MAX_OUTPUT
-            };
-            entry.insert("max_input_tokens".into(), input.into());
-            entry.insert("max_tokens".into(), output.into());
-            (display, id, Value::Object(entry))
-        })
+        .into_iter()
+        .zip(limits)
+        .map(|(m, limits)| claude_entry(m, limits, shown.disable_cloaking))
         .collect();
     data.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    if let Some(id) = shown.detail {
+        return Ok(data.iter().find(|d| d.1 == id).map(|d| gojson::sorted(&d.2)));
+    }
     let (data, has_more) = match page {
         None => (data, false),
         Some(page) => {
@@ -417,12 +363,12 @@ fn claude_list<'a>(
     let first = data.first().map(|d| d.1.clone()).map_or(Value::Null, Value::String);
     let last = data.last().map(|d| d.1.clone()).map_or(Value::Null, Value::String);
     let data: Vec<Value> = data.into_iter().map(|d| d.2).collect();
-    Ok(gojson::sorted(&json!({
+    Ok(Some(gojson::sorted(&json!({
         "data": data,
         "has_more": has_more,
         "first_id": first,
         "last_id": last
-    })))
+    }))))
 }
 
 /// `time.Unix(s, 0).UTC().Format(time.RFC3339)`.
@@ -447,26 +393,32 @@ pub fn rfc3339(seconds: i64) -> String {
     )
 }
 
-/// Go `convertModelToMap(model, "gemini")`.
+/// The name a Gemini model is looked up by, before it is made a resource name.
+fn gemini_name(m: &Spec) -> &str {
+    if m.name.is_empty() { &m.id } else { &m.name }
+}
+
+/// Go `convertModelToMap(model, "gemini")` as `/v1beta/models` lists and looks up a model.
 fn gemini_entry(m: &Spec) -> Map<String, Value> {
+    let name = gemini_name(m);
+    let resource = if name.is_empty() || name.starts_with("models/") {
+        name.to_owned()
+    } else {
+        format!("models/{name}")
+    };
     let mut entry = Map::new();
-    entry.insert(
-        "name".into(),
-        if m.name.is_empty() {
-            m.id.clone()
-        } else {
-            m.name.clone()
-        }
-        .into(),
-    );
+    entry.insert("name".into(), resource.into());
     let mut put = |k: &str, v: Value, keep: bool| {
         if keep {
             entry.insert(k.into(), v);
         }
     };
     put("version", m.version.clone().into(), !m.version.is_empty());
-    put("displayName", m.display_name.clone().into(), !m.display_name.is_empty());
-    put("description", m.description.clone().into(), !m.description.is_empty());
+    // A client's model picker shows these two, so a model without them shows its name.
+    for (key, text) in [("displayName", &m.display_name), ("description", &m.description)] {
+        let text = if text.is_empty() { name } else { text };
+        put(key, text.into(), !text.is_empty());
+    }
     put("inputTokenLimit", m.input_token_limit.into(), m.input_token_limit > 0);
     put(
         "outputTokenLimit",
@@ -487,11 +439,10 @@ fn gemini_entry(m: &Spec) -> Map<String, Value> {
             *method = "generateContent".into();
         }
     }
-    put(
-        "supportedGenerationMethods",
-        methods.into(),
-        !m.supported_generation_methods.is_empty(),
-    );
+    if methods.is_empty() {
+        methods.push("generateContent".into());
+    }
+    put("supportedGenerationMethods", methods.into(), true);
     put(
         "supportedInputModalities",
         m.supported_input_modalities.clone().into(),
@@ -512,27 +463,10 @@ pub(crate) async fn gemini_list(
     Extension(caller): Extension<Caller>,
 ) -> Response {
     let catalog = Catalog::from_snapshot(&rt, snapshot, &caller);
+    let routers = super::model_router::settings(&catalog.config);
     let models: Vec<Value> = catalog
-        .available(&rt)
-        .map(|m| {
-            let mut entry = gemini_entry(m);
-            if let Some(name) = entry.get("name").and_then(Value::as_str).map(str::to_owned)
-                && !name.is_empty()
-            {
-                if !name.starts_with("models/") {
-                    entry.insert("name".into(), format!("models/{name}").into());
-                }
-                for key in ["displayName", "description"] {
-                    if entry.get(key).and_then(Value::as_str).is_none_or(str::is_empty) {
-                        entry.insert(key.into(), name.clone().into());
-                    }
-                }
-            }
-            entry
-                .entry("supportedGenerationMethods")
-                .or_insert_with(|| json!(["generateContent"]));
-            Value::Object(entry)
-        })
+        .listed(&rt, &routers)
+        .map(|m| Value::Object(gemini_entry(m)))
         .collect();
     respond::gin_json(200, gojson::sorted(&json!({ "models": models })))
 }
@@ -546,21 +480,14 @@ pub(crate) async fn gemini_get(
 ) -> Response {
     let action = action.trim_start_matches('/');
     let catalog = Catalog::from_snapshot(&rt, snapshot, &caller);
-    let found = catalog.available(&rt).map(gemini_entry).find(|entry| {
-        let name = entry.get("name").and_then(Value::as_str).unwrap_or_default();
-        name == action || name == format!("models/{action}")
+    let routers = super::model_router::settings(&catalog.config);
+    let found = catalog.listed(&rt, &routers).find(|m| {
+        let name = gemini_name(m);
+        name == action || name.strip_prefix("models/") == Some(action)
     });
     match found {
-        Some(mut entry) => {
-            if let Some(name) = entry.get("name").and_then(Value::as_str).map(str::to_owned)
-                && !name.is_empty()
-                && !name.starts_with("models/")
-            {
-                entry.insert("name".into(), format!("models/{name}").into());
-            }
-            respond::gin_json(200, gojson::sorted(&Value::Object(entry)))
-        }
-        None => respond::error_detail(404, "Not Found", "not_found"),
+        Some(model) => respond::gin_json(200, gojson::sorted(&Value::Object(gemini_entry(model)))),
+        None => crate::http::errors::gemini(404, "Not Found"),
     }
 }
 

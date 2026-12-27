@@ -348,6 +348,35 @@ async fn a_minute_counts_admitted_requests_and_follows_a_changed_entry() {
     server.abort();
 }
 
+type Socket = tokio_tungstenite::WebSocketStream<TcpStream>;
+
+/// A Responses WebSocket of the key `held`.
+async fn socket(addr: SocketAddr) -> Socket {
+    let mut request = format!("ws://{addr}/v1/responses").into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", "Bearer held".parse().unwrap());
+    let stream = TcpStream::connect(addr).await.unwrap();
+    tokio_tungstenite::client_async(request, stream).await.unwrap().0
+}
+
+/// Sends a turn that names `model` and reads to its `error` event.
+async fn failed_turn(client: &mut Socket, model: &str) -> serde_json::Value {
+    let turn = format!(r#"{{"type":"response.create","model":"{model}","input":"hi","store":false}}"#);
+    client.send(Message::text(turn)).await.unwrap();
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), client.next()).await;
+        let message = message.unwrap().unwrap().unwrap();
+        let Ok(text) = message.to_text() else { continue };
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(text) else {
+            continue;
+        };
+        if event["type"] == "error" {
+            return event;
+        }
+    }
+}
+
 /// Each turn of a Responses WebSocket is a request; the socket itself is none.
 #[tokio::test]
 async fn a_websocket_turn_is_held_to_its_key() {
@@ -355,29 +384,11 @@ async fn a_websocket_turn_is_held_to_its_key() {
     let access = "{key: held, models: [fast], requests-per-minute: 1, max-concurrent-requests: 1}";
     let models = "{name: gpt-5.4, alias: fast}, {name: gpt-5.5, alias: slow}";
     let (_rt, addr, server) = serving(&config(access, "codex", &upstream, models)).await;
-    let mut request = format!("ws://{addr}/v1/responses").into_client_request().unwrap();
-    request
-        .headers_mut()
-        .insert("authorization", "Bearer held".parse().unwrap());
-    let stream = TcpStream::connect(addr).await.unwrap();
-    let (mut client, _) = tokio_tungstenite::client_async(request, stream).await.unwrap();
+    let mut client = socket(addr).await;
     let mut errors = Vec::new();
     for model in ["slow", "fast", "fast"] {
-        let turn = format!(r#"{{"type":"response.create","model":"{model}","input":"hi","store":false}}"#);
-        client.send(Message::text(turn)).await.unwrap();
         // Every turn here fails: the upstream answers 501.
-        let error = loop {
-            let message = tokio::time::timeout(Duration::from_secs(10), client.next()).await;
-            let message = message.unwrap().unwrap().unwrap();
-            let Ok(text) = message.to_text() else { continue };
-            let Ok(event) = serde_json::from_str::<serde_json::Value>(text) else {
-                continue;
-            };
-            if event["type"] == "error" {
-                break event;
-            }
-        };
-        errors.push((error, upstream.requests()));
+        errors.push((failed_turn(&mut client, model).await, upstream.requests()));
     }
     let [(model, before), (failed, asked), (full, after)] = &errors[..] else {
         panic!("{errors:?}");
@@ -391,5 +402,26 @@ async fn a_websocket_turn_is_held_to_its_key() {
         .as_str()
         .and_then(|wait| wait.parse::<u64>().ok());
     assert!(wait.is_some_and(|wait| (1..=60).contains(&wait)), "{full}");
+    server.abort();
+}
+
+/// A cooldown is refused on a socket with its wait, as it is over HTTP.
+#[tokio::test]
+async fn a_websocket_cooldown_refusal_carries_its_retry_after() {
+    let limited = Reply::status(429, "application/json", BOOM).header("retry-after", "120");
+    let upstream = StreamUpstream::start([limited]).await;
+    let models = "{name: up-model, alias: fast}";
+    let text = config("{key: held}", "openai-compatibility", &upstream, models);
+    let (_rt, addr, server) = serving(&text).await;
+    let mut client = socket(addr).await;
+    failed_turn(&mut client, "fast").await;
+    let cooling = failed_turn(&mut client, "fast").await;
+    assert_eq!(cooling["status"], 429, "{cooling}");
+    assert_eq!(cooling["error"]["code"], "model_cooldown", "{cooling}");
+    let wait = cooling["headers"]["Retry-After"]
+        .as_str()
+        .and_then(|wait| wait.parse::<u64>().ok());
+    assert!(wait.is_some_and(|wait| wait > 0), "{cooling}");
+    assert_eq!(upstream.requests(), 1);
     server.abort();
 }
