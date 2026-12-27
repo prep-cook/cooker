@@ -11,7 +11,7 @@
 //! A fresh complete image replaces the private checkpoint and published file;
 //! neither destination is an input to normal encoding.
 //! Each completed write publishes an immutable, standalone snapshot at `--db`.
-//! The private recovery checkpoint lives in OS tmp storage. History redacts secrets;
+//! The private recovery checkpoint lives beside `--db`. History redacts secrets;
 //! logical deletion does not promise physical disk erasure.
 
 mod commit;

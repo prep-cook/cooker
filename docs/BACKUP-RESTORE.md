@@ -25,14 +25,14 @@ A crash can lose usage not yet saved, including that of requests already answere
    container, using separate storage. Back up or document how to reprovision any external
    inputs your instance needs, such as TLS certificate/key files or local catalog files.
    Record locations, not key values. Do not copy locks, the SQLite workspace under
-   `TMPDIR`, the stream runtime directory, or the generated `<db>.credentials` cache
+   `.cooker-work`, the stream runtime directory, or the generated `<db>.credentials` cache
    as backup inputs. Cooker recreates that cache from SQLite.
 
 ## Restore into independent storage
 
 1. Keep the original storage untouched. Verify the checksum and restore the file into
    fresh private storage with permissions for the cooker user. Point `--db` at the
-   restored file. Start with a fresh temporary workspace and runtime directory.
+   restored file. Start with no `.cooker-work` directory beside it and a fresh runtime directory.
    For a rehearsal, do not mount the original YAML, database or credential paths.
    The initialized SQLite database does not require the YAML to exist.
 2. Before reopening traffic, reconcile changes since the backup: newer

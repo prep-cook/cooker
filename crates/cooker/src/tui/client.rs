@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+use crate::management_client::normalize_base_url;
+
 mod errors;
 mod owner;
 
@@ -29,21 +31,6 @@ pub struct CredentialSource {
 pub struct CredentialSources {
     pub auth_dir: std::path::PathBuf,
     pub documents: BTreeMap<String, CredentialSource>,
-}
-
-/// Go `NewClientWithBaseURL`'s base URL rules.
-pub fn normalize_base_url(raw: &str) -> String {
-    let base = raw.trim();
-    if base.is_empty() {
-        return "http://127.0.0.1:8317".into();
-    }
-    let lower = base.go_lower();
-    let base = if lower.starts_with("http://") || lower.starts_with("https://") {
-        base.to_owned()
-    } else {
-        format!("http://{base}")
-    };
-    base.trim_end_matches('/').to_owned()
 }
 
 /// Go `url.QueryEscape`.

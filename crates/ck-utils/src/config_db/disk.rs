@@ -1,4 +1,4 @@
-//! Immutable snapshots at `--db`, with a private recoverable checkpoint in OS tmp.
+//! Immutable snapshots at `--db`, with a private recoverable checkpoint in the caller's root.
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -182,7 +182,9 @@ pub fn open_workspace(path: &Path, create: bool, root: PathBuf) -> anyhow::Resul
     ))
 }
 
-fn canonical_path(path: &Path, create: bool) -> anyhow::Result<PathBuf> {
+/// The one name of the database at `path`, for everything named after it: links are resolved,
+/// also above a file that does not exist yet. With `create`, missing parents are made.
+pub fn canonical_path(path: &Path, create: bool) -> anyhow::Result<PathBuf> {
     if path.exists() {
         return std::fs::canonicalize(path).context("resolve config database path");
     }

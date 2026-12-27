@@ -1,12 +1,15 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use ck_provider::proxy::MAX_ERROR_BODY;
+use futures_util::StreamExt as _;
 use serde_json::Value;
-use url::Url;
+use url::{Host, Url};
 use wreq::{Method, RequestBuilder};
 
-/// Go `NewClientWithBaseURL`'s base URL rules.
-fn normalize_base_url(raw: &str) -> String {
+/// The management address as written; without a scheme it is `http` for `localhost` and
+/// loopback addresses and `https` for any other host, because requests carry the management key.
+pub(crate) fn normalize_base_url(raw: &str) -> String {
     let base = raw.trim();
     if base.is_empty() {
         return "http://127.0.0.1:8317".into();
@@ -14,10 +17,39 @@ fn normalize_base_url(raw: &str) -> String {
     let lower = base.to_ascii_lowercase();
     let base = if lower.starts_with("http://") || lower.starts_with("https://") {
         base.to_owned()
-    } else {
+    } else if is_loopback(base) {
         format!("http://{base}")
+    } else {
+        format!("https://{base}")
     };
     base.trim_end_matches('/').to_owned()
+}
+
+fn is_loopback(address: &str) -> bool {
+    match Url::parse(&format!("http://{address}"))
+        .ok()
+        .as_ref()
+        .and_then(Url::host)
+    {
+        Some(Host::Domain(name)) => name == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        // An IPv4 loopback address written as IPv6 is one too.
+        Some(Host::Ipv6(ip)) => ip.to_canonical().is_loopback(),
+        None => false,
+    }
+}
+
+/// The body as JSON; nothing when it cannot be read whole within the size limit.
+async fn answer(response: wreq::Response) -> Option<Value> {
+    let mut body = std::pin::pin!(response.bytes_stream());
+    let mut bytes = Vec::new();
+    while let Some(chunk) = body.next().await {
+        bytes.extend_from_slice(&chunk.ok()?);
+        if bytes.len() > MAX_ERROR_BODY {
+            return None;
+        }
+    }
+    serde_json::from_slice(&bytes).ok()
 }
 
 pub(crate) struct Client {
@@ -100,7 +132,8 @@ impl Client {
         if !self.secret.is_empty() && why.contains(&self.secret) {
             return String::new();
         }
-        why
+        // A terminal would obey escape sequences in the server's text.
+        why.replace(char::is_control, " ")
     }
 
     async fn request(&self, path: &str, import: Option<(u64, String, bool)>) -> Result<Value> {
@@ -127,16 +160,15 @@ impl Client {
             }
             if !response.status().is_success() {
                 let status = response.status().as_u16();
-                let why = match response.json::<Value>().await {
-                    Ok(answer) if stage == "import" => self.refusal(&answer),
+                let why = match answer(response).await {
+                    Some(body) if stage == "import" => self.refusal(&body),
                     _ => String::new(),
                 };
                 bail!("management {stage}: HTTP {status}{why}");
             }
-            response
-                .json()
+            answer(response)
                 .await
-                .map_err(|_| anyhow::anyhow!("invalid management {stage} response"))
+                .with_context(|| format!("invalid management {stage} response"))
         };
         tokio::time::timeout(Duration::from_secs(10), exchange)
             .await
@@ -156,5 +188,84 @@ mod tests {
         let sent = &request.headers()["authorization"];
         assert_eq!(sent.as_bytes(), "Bearer 密钥".as_bytes());
         assert!(sent.is_sensitive(), "the key would show in debug output");
+    }
+
+    #[test]
+    fn only_loopback_gets_plain_http_without_a_scheme() {
+        for local in [
+            "localhost:8317",
+            "LocalHost",
+            "127.0.0.1:8317",
+            "127.9.8.7",
+            "[::1]:8317",
+            "[::ffff:127.0.0.1]:8317",
+        ] {
+            assert_eq!(normalize_base_url(local), format!("http://{local}"));
+        }
+        for remote in [
+            "proxy.example.com",
+            "192.168.1.2:8317",
+            "[2001:db8::1]:8317",
+            "0.0.0.0:8317",
+            "[::]:8317",
+            "[::ffff:192.168.1.2]:8317",
+            "localhost.example.com",
+            "127.0.0.1.example.com",
+            "127.0.0.1@proxy.example.com",
+        ] {
+            assert_eq!(normalize_base_url(remote), format!("https://{remote}"));
+        }
+        assert_eq!(
+            normalize_base_url(" HTTP://proxy.example.com/ "),
+            "HTTP://proxy.example.com"
+        );
+    }
+
+    #[test]
+    fn a_refusal_holds_no_control_characters() {
+        let answer = serde_json::json!({"errors": [{
+            "detail": "bad\u{1b}]52;c;x\u{7}", "resource": "a\rb", "pointers": ["/c\u{9b}2J"],
+        }]});
+        let shown = Client::new("", "fake-key").refusal(&answer);
+        assert_eq!(shown, ": bad ]52;c;x  (a b /c 2J)");
+    }
+
+    /// Imports through `app`, served on this computer, and returns the error that ends it.
+    async fn import_error(app: axum::Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let error = Client::new(&base, "")
+            .import_config("{}".into(), true)
+            .await
+            .unwrap_err();
+        server.abort();
+        error.to_string()
+    }
+
+    fn oversized(mut body: Value) -> axum::Json<Value> {
+        body["pad"] = "a".repeat(MAX_ERROR_BODY).into();
+        axum::Json(body)
+    }
+
+    #[tokio::test]
+    async fn an_answer_over_the_size_limit_is_refused() {
+        let app = axum::Router::new().fallback(|| async { oversized(serde_json::json!({"revisions": []})) });
+        assert_eq!(import_error(app).await, "invalid management revisions response");
+    }
+
+    #[tokio::test]
+    async fn an_error_answer_over_the_size_limit_is_not_shown() {
+        let app = axum::Router::new().fallback(|method: axum::http::Method| async move {
+            if method == axum::http::Method::GET {
+                return (
+                    axum::http::StatusCode::OK,
+                    axum::Json(serde_json::json!({"revisions": []})),
+                );
+            }
+            let refusal = serde_json::json!({"errors": [{"detail": "refused"}]});
+            (axum::http::StatusCode::BAD_REQUEST, oversized(refusal))
+        });
+        assert_eq!(import_error(app).await, "management import: HTTP 400");
     }
 }

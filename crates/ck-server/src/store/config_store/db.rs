@@ -29,7 +29,7 @@ impl ConfigStore {
         super::published::open(path, create)
     }
 
-    /// Fixtures choose a private namespace; production always uses OS tmp.
+    /// Fixtures choose a private namespace; production uses one beside the database.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn open_in(path: &Path, create: bool, root: PathBuf) -> anyhow::Result<Self> {
         super::published::open_in(path, create, root)
