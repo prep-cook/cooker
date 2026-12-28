@@ -84,7 +84,7 @@ pub fn account_models(
             build_config_models(&configured, owned_by, kind, metadata, now)
         }
     };
-    let models = match provider.as_str() {
+    let mut models = match provider.as_str() {
         "gemini" | "gemini-interactions" => with_config(channel("gemini"), "google", "gemini", "gemini"),
         "vertex" if matches!(c.source, Source::Config { .. }) => {
             with_config(channel("vertex"), "google", "vertex", "vertex")
@@ -104,19 +104,7 @@ pub fn account_models(
                 build_config_models(&configured, "openai", "openai", "codex", now)
             }
         }
-        "codex" => {
-            let plan = c
-                .attributes
-                .get("plan_type")
-                .map(|p| p.trim().go_lower())
-                .unwrap_or_default();
-            codex_channel(match plan.as_str() {
-                "plus" => "codex-plus",
-                "team" | "business" | "go" => "codex-team",
-                "free" => "codex-free",
-                _ => "codex-pro",
-            })
-        }
+        "codex" => codex_sign_in(c),
         "kimi" | "kimi-ai" | "kimi.ai" | "kimi.com" => channel("kimi"),
         "xai" => with_config(static_channel("xai"), "xai", "xai", "xai"),
         "meta" => with_config(channel("meta"), "meta", "meta", "meta"),
@@ -130,9 +118,27 @@ pub fn account_models(
         "devin" => static_channel("devin"),
         _ => Vec::new(),
     };
+    if provider == "vertex" {
+        set_vertex_methods(c, &mut models);
+    }
     let models = apply_excluded(models, &excluded);
     let models = apply_aliases(&oauth_aliases_for(aliases, c), models);
     apply_prefix(models, credential_prefix(c), cfg.routing.force_model_prefix)
+}
+
+fn set_vertex_methods(c: &Credential, models: &mut [Spec]) {
+    for model in models {
+        let target = if model.metadata_model_id.is_empty() {
+            &model.id
+        } else {
+            &model.metadata_model_id
+        };
+        if !crate::vertex_exec::VertexCapability::for_model(c, target).supports_count_tokens() {
+            model
+                .supported_generation_methods
+                .retain(|method| method != "countTokens");
+        }
+    }
 }
 
 /// The model names an auth file lists (Go d9451cb6): a comma-separated string, an

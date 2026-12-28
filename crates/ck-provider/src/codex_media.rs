@@ -1,13 +1,6 @@
-//! Codex images under the execution contract: a request or
-//! execution model naming a gpt-image-* model goes to the backend's own Images endpoint
-//! ("direct"), any other becomes a
-//! Responses request that forces the `image_generation` tool on the images main model. The
-//! images codec encodes both bodies from this destination's fence; the executor adds the
-//! direct model, the prompt cache key, the tool body's thinking and Codex rules, and the
-//! payload rules last. The answer streams through the images ingress, which
-//! publishes the main model's usage and the tool's under its `tool:<model>` scope.
+//! Codex Images attempts use the endpoint selected by the request fence.
+//! The Responses path reports usage for the main model and for the image tool.
 
-use crate::codec::document::Document;
 use crate::codec::images;
 use crate::codec::{BodyMode, Media};
 use crate::exec::{ExecError, encoding};
@@ -16,38 +9,12 @@ use crate::format::Format;
 use crate::codex::{CodexExecutor, ErrorBody};
 use crate::codex_capture::Wire;
 use crate::codex_exec::{CodexIngress, DESTINATION, observed};
-use crate::codex_images::{SOURCE, direct_route, models, tool_body};
+use crate::codex_images::{SOURCE, models, tool_body};
 use crate::codex_json::set_str_if_different;
 use crate::codex_replay::Scope;
 use crate::codex_request::{self as request, Settings, View};
 use crate::media_exec;
 use crate::types::{Attempt, Request, Streams, Upstream};
-
-/// What decides whether an image attempt goes direct, as the capability and the execution both
-/// read it (`codexDirectOpenAIImageRouteModel`): the request's model, else the execution model,
-/// naming a gpt-image-* model, so an alias resolved to a custom upstream name still goes direct.
-/// Sign in with ChatGPT has no direct endpoint.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Route {
-    siwc: bool,
-    /// The execution model names a gpt-image-* model.
-    execution: bool,
-}
-
-impl Route {
-    pub(crate) fn of(attempt: &Attempt<'_>) -> Self {
-        Self {
-            siwc: View::for_request(attempt.credential, attempt.cfg).siwc,
-            execution: direct_route([attempt.model]).is_some(),
-        }
-    }
-
-    /// Whether the attempt for `doc` goes direct.
-    pub(crate) fn direct(self, doc: &Document) -> crate::codec::Result<bool> {
-        let requested = media_exec::requested_model(doc)?;
-        Ok(!self.siwc && (self.execution || direct_route([requested.as_str()]).is_some()))
-    }
-}
 
 /// One upstream call: where it goes, what it sends, and how its answer reads.
 struct ImageCall {
@@ -83,7 +50,7 @@ impl CodexExecutor {
         };
         let document = request.validated().view().document;
         let requested = media_exec::requested_model(document).map_err(encoding)?;
-        let (model, tool) = models(&settings, view.siwc, &requested, attempt.model);
+        let (model, tool) = models(&settings, &view, &requested, attempt.model);
         let call = match tool {
             None => shape.direct(streams.request, media, model)?,
             Some(tool) => shape.tool(streams.request, &model, &tool)?,

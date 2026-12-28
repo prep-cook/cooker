@@ -327,6 +327,25 @@ impl Registry {
         })
     }
 
+    /// A method belongs in the catalog if the registrations that serve it are listable.
+    pub fn lists_generation_method(
+        &self,
+        model: &str,
+        method: &str,
+        state: &impl Fn(&str, &str) -> Suspension,
+    ) -> bool {
+        let Some(&index) = self.index.get(model) else {
+            return false;
+        };
+        listable(self.models[index].clients.iter().filter_map(|id| {
+            let spec = self.clients.get(id)?.models.get(model)?;
+            spec.supported_generation_methods
+                .iter()
+                .any(|m| m == method)
+                .then(|| state(id, model))
+        }))
+    }
+
     /// Go `GetAvailableModelsByProvider`: the models `provider`'s credentials
     /// registered that are still listable counting only that provider's credentials,
     /// each with the first such credential's model info. Registration order (Go's is

@@ -1,12 +1,12 @@
 //! The loopback-port listener that redirects a provider callback to the main one.
 
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::PoisonError;
 use std::time::Duration;
 
 use super::Management;
-use crate::net::listener::is_connection_error;
+use crate::net::listener::{CallbackEndpoint, is_connection_error};
 
 /// A running callback forwarder (Go `callbackForwarder`).
 pub(crate) struct Forwarder {
@@ -18,12 +18,12 @@ pub(crate) struct Forwarder {
 /// the main listener's provider callback. A forwarder already on that port is stopped
 /// (and its listener released) first. Errors carry Go's message for the 500 answer.
 pub(super) async fn start_forwarder(state: &Management, port: u16, path: &str) -> Result<u64, &'static str> {
-    let cfg = state.rt.config();
-    if cfg.port == 0 {
-        return Err("callback server unavailable");
-    }
-    let tls = cfg.tls().enabled;
-    let target = format!("{}://127.0.0.1:{}{path}", if tls { "https" } else { "http" }, cfg.port);
+    let endpoint = state
+        .callback_listener
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .ok_or("callback server unavailable")?;
+    let target = callback_target(endpoint, path);
     let previous = state
         .forwarders
         .lock()
@@ -33,8 +33,7 @@ pub(super) async fn start_forwarder(state: &Management, port: u16, path: &str) -
         previous.task.abort();
         let _ = previous.task.await;
     }
-    // The running listener keeps the address it started with, whatever is published later.
-    let address = bind_address(crate::net::listener::host(&state.startup));
+    let address = bind_address(endpoint.local.ip());
     let listener = tokio::net::TcpListener::bind((address, port))
         .await
         .map_err(|_| "failed to start callback server")?;
@@ -67,12 +66,27 @@ pub(super) async fn start_forwarder(state: &Management, port: u16, path: &str) -
     Ok(id)
 }
 
-/// Loopback where the server listens on loopback only, so that no other computer reaches
-/// this listener either; else every IPv4 interface.
-fn bind_address(server_host: &str) -> &'static str {
-    let loopback =
-        server_host.eq_ignore_ascii_case("localhost") || server_host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    if loopback { "127.0.0.1" } else { "0.0.0.0" }
+fn callback_target(endpoint: CallbackEndpoint, path: &str) -> String {
+    let mut local = endpoint.local;
+    // A forwarded port may be reachable only over IPv4 loopback.
+    if local.ip().is_unspecified() {
+        local.set_ip(if endpoint.ipv6_only {
+            Ipv6Addr::LOCALHOST.into()
+        } else {
+            Ipv4Addr::LOCALHOST.into()
+        });
+    }
+    let scheme = if endpoint.tls { "https" } else { "http" };
+    format!("{scheme}://{local}{path}")
+}
+
+/// Do not expose the provider's forwarding port remotely for a loopback-only server.
+fn bind_address(ip: IpAddr) -> Ipv4Addr {
+    if ip.to_canonical().is_loopback() {
+        Ipv4Addr::LOCALHOST
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    }
 }
 
 /// The next connection. An accept error does not end the listener: it is waited out as
@@ -174,6 +188,8 @@ mod tests {
     use super::*;
     #[cfg(target_os = "linux")]
     use crate::store::config_store::ConfigStore;
+    #[cfg(target_os = "linux")]
+    use std::net::SocketAddr;
 
     #[test]
     fn forwarder_redirect_keeps_the_query() {
@@ -199,31 +215,95 @@ mod tests {
 
     #[test]
     fn forwarder_listens_on_loopback_only_where_the_server_does() {
-        for host in ["127.0.0.1", "127.0.0.2", "::1", "LocalHost"] {
-            assert_eq!(bind_address(host), "127.0.0.1", "{host}");
+        for host in ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"] {
+            assert_eq!(bind_address(host.parse().unwrap()), Ipv4Addr::LOCALHOST, "{host}");
         }
-        for host in ["", "0.0.0.0", "::", "192.0.2.1", "gateway.example.invalid"] {
-            assert_eq!(bind_address(host), "0.0.0.0", "{host}");
+        for host in ["0.0.0.0", "::", "192.0.2.1"] {
+            assert_eq!(bind_address(host.parse().unwrap()), Ipv4Addr::UNSPECIFIED, "{host}");
         }
     }
 
-    /// A first client key moves the listener to every interface at the next start only.
+    #[test]
+    fn listed_served_forwarder_preserves_scheme_and_reaches_wildcard_binds() {
+        for (bind, want) in [
+            ("0.0.0.0:1234", "https://127.0.0.1:1234"),
+            ("[::]:1234", "https://127.0.0.1:1234"),
+            ("[::1]:1234", "https://[::1]:1234"),
+            ("192.0.2.1:1234", "https://192.0.2.1:1234"),
+        ] {
+            let endpoint = CallbackEndpoint {
+                local: bind.parse().unwrap(),
+                tls: true,
+                ipv6_only: false,
+            };
+            assert_eq!(callback_target(endpoint, "/callback"), format!("{want}/callback"));
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn the_forwarder_follows_the_running_listener_not_the_published_config() {
+    async fn listed_served_forwarder_uses_the_running_listener() {
+        let listener = crate::net::listener::bind("127.0.0.2", 0).unwrap();
+        assert_forwarded_to(listener, Ipv4Addr::new(127, 0, 0, 2).into()).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn listed_served_forwarder_prefers_ipv4_for_dual_stack() {
+        let listener = crate::net::listener::bind("", 0).unwrap();
+        assert!(listener.local_addr().unwrap().is_ipv6());
+        assert_forwarded_to(listener, Ipv4Addr::LOCALHOST.into()).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn listed_served_forwarder_keeps_ipv6_for_ipv6_only() {
+        let socket = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, None).unwrap();
+        socket.set_only_v6(true).unwrap();
+        socket.bind(&"[::]:0".parse::<SocketAddr>().unwrap().into()).unwrap();
+        socket.listen(1).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        assert_forwarded_to(socket.into(), Ipv6Addr::LOCALHOST.into()).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn assert_forwarded_to(listener: std::net::TcpListener, ip: IpAddr) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
         let rt = crate::testing::runtime("").await;
         let state = Management::new(rt, std::sync::Arc::new(ConfigStore::memory_with("")));
+        let main = listener.local_addr().unwrap();
+        let mut server = std::pin::pin!(crate::net::listener::serve(
+            tokio::net::TcpListener::from_std(listener).unwrap(),
+            axum::Router::new(),
+            None,
+            state.clone(),
+            std::future::pending(),
+        ));
+        assert!(futures_util::poll!(&mut server).is_pending());
         state
-            .commit_with(|store| store.import_yaml("access: {api-keys: [one]}\n", "test", ""))
+            .commit_with(|store| store.import_yaml("server: {port: 8318}\naccess: {api-keys: [one]}\n", "test", ""))
             .unwrap();
-        assert_eq!(crate::net::listener::host(&state.rt.config()), "", "as published");
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = free.local_addr().unwrap().port();
         drop(free);
         let id = start_forwarder(&state, port, "/codex/callback").await.unwrap();
-        // This binds only while the forwarder holds one loopback address, not every address.
-        std::net::TcpListener::bind(("127.0.0.2", port)).expect("the forwarder is on loopback");
+        if main.ip().is_loopback() {
+            std::net::TcpListener::bind(("127.0.0.2", port)).expect("the forwarder is on loopback");
+        }
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        client
+            .write_all(b"GET /?code=c HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).await.unwrap();
         stop_forwarder(&state, port, id);
+        let target = SocketAddr::new(ip, main.port());
+        assert!(
+            response.contains(&format!("Location: http://{target}/codex/callback?code=c\r\n")),
+            "{response}"
+        );
     }
 
     #[tokio::test(start_paused = true)]

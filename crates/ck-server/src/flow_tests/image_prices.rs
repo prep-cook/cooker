@@ -16,6 +16,50 @@ const DRAWN: &str = concat!(
     "\"tool_usage\":{\"image_gen\":{\"input_tokens\":50,\"output_tokens\":1056,\"total_tokens\":1106}}}}\n\n",
 );
 
+#[tokio::test]
+async fn listed_served_codex_sign_in_checks_prices_and_sends_the_image_tool() {
+    use crate::store::credential_store::CredentialDb;
+    use ck_config::Config;
+
+    let upstream = StreamUpstream::start([Reply::sse(DRAWN)]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let db = CredentialDb::initialize(Arc::new(
+        crate::testing::config_store(&dir.path().join("cooker.db")).unwrap(),
+    ))
+    .unwrap();
+    let mut config = Config::parse("multimedia: {gpt-image-2-base-model: gpt-fixture-image-base}\noauth: {model-alias: {codex: [{name: gpt-image-2, alias: painter}]}}\n").unwrap();
+    config.auth_dir = db.auth_dir();
+    let path = config.auth_dir.join("codex.json");
+    let bytes = br#"{"type":"codex","plan_type":"plus","access_token":"fixture"}"#;
+    db.save(&path, bytes).unwrap();
+    let mut credential = ck_provider::credentials::from_file(&config.auth_dir, &path, bytes)
+        .unwrap()
+        .unwrap();
+    credential.attributes.insert("base_url".into(), upstream.url());
+    let rt = crate::testing::runtime_with_db(config, vec![credential], db);
+    let request = ("/v1/images/generations", r#"{"model":"painter","prompt":"a cat"}"#);
+    let tool_rate = "{match: gpt-image-2, input: 1, output: 1}";
+    super::chat_rejection::usd_limit(&rt, "1", tool_rate);
+    let denied = ask(&rt, request).await;
+    assert!(
+        denied.starts_with("HTTP/1.1 403 ") && denied.contains("no price"),
+        "{denied}"
+    );
+    assert_eq!(upstream.requests(), 0);
+    super::chat_rejection::usd_limit(
+        &rt,
+        "1",
+        &format!("{tool_rate}, {{match: gpt-fixture-image-base, input: 1, output: 1}}"),
+    );
+    let accepted = ask(&rt, request).await;
+    assert!(accepted.starts_with("HTTP/1.1 200 "), "{accepted}");
+    let sent = upstream.captured();
+    assert_eq!(sent[0].path, "/responses");
+    let body: serde_json::Value = serde_json::from_slice(&sent[0].body).unwrap();
+    assert_eq!(body["model"], "gpt-fixture-image-base");
+    assert_eq!(body["tools"][0]["model"], "gpt-image-2");
+}
+
 /// The configured model is never sent: the request names the main model of images.
 #[tokio::test]
 async fn an_image_costs_what_the_model_that_was_sent_costs() {

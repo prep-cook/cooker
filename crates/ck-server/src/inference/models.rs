@@ -409,21 +409,11 @@ pub fn rfc3339(seconds: i64) -> String {
     )
 }
 
-/// The name a Gemini model is looked up by, before it is made a resource name.
-fn gemini_name(m: &Spec) -> &str {
-    if m.name.is_empty() { &m.id } else { &m.name }
-}
-
-/// Go `convertModelToMap(model, "gemini")` as `/v1beta/models` lists and looks up a model.
-fn gemini_entry(m: &Spec) -> Map<String, Value> {
-    let name = gemini_name(m);
-    let resource = if name.is_empty() || name.starts_with("models/") {
-        name.to_owned()
-    } else {
-        format!("models/{name}")
-    };
+/// A Gemini resource name must contain the registered ID, not the upstream name.
+fn gemini_entry(m: &Spec, count_tokens: bool) -> Map<String, Value> {
+    let name: &str = if m.name.is_empty() { &m.id } else { &m.name };
     let mut entry = Map::new();
-    entry.insert("name".into(), resource.into());
+    entry.insert("name".into(), format!("models/{}", m.id).into());
     let mut put = |k: &str, v: Value, keep: bool| {
         if keep {
             entry.insert(k.into(), v);
@@ -455,8 +445,14 @@ fn gemini_entry(m: &Spec) -> Map<String, Value> {
             *method = "generateContent".into();
         }
     }
+    if !count_tokens {
+        methods.retain(|method| method != "countTokens");
+    }
     if methods.is_empty() {
         methods.push("generateContent".into());
+    }
+    if count_tokens && !methods.iter().any(|method| method == "countTokens") {
+        methods.push("countTokens".into());
     }
     put("supportedGenerationMethods", methods.into(), true);
     put(
@@ -472,6 +468,16 @@ fn gemini_entry(m: &Spec) -> Map<String, Value> {
     entry
 }
 
+fn gemini_entries<'a>(catalog: &'a Catalog, rt: &'a Runtime, routers: &'a Settings) -> impl Fn(&Spec) -> Value + 'a {
+    let state = rt.suspensions(&catalog.config, &catalog.credentials);
+    move |m| {
+        Value::Object(gemini_entry(
+            m,
+            routers.router(&m.id).is_none() && catalog.registry.lists_generation_method(&m.id, "countTokens", &state),
+        ))
+    }
+}
+
 /// `GET /v1beta/models` (Go `GeminiModels`).
 pub(crate) async fn gemini_list(
     State(rt): State<Arc<Runtime>>,
@@ -482,7 +488,7 @@ pub(crate) async fn gemini_list(
     let routers = super::model_router::settings(&catalog.config);
     let models: Vec<Value> = catalog
         .listed(&rt, &routers)
-        .map(|m| Value::Object(gemini_entry(m)))
+        .map(gemini_entries(&catalog, &rt, &routers))
         .collect();
     respond::gin_json(200, gojson::sorted(&json!({ "models": models })))
 }
@@ -497,12 +503,9 @@ pub(crate) async fn gemini_get(
     let action = action.trim_start_matches('/');
     let catalog = Catalog::from_snapshot(&rt, snapshot, &caller);
     let routers = super::model_router::settings(&catalog.config);
-    let found = catalog.listed(&rt, &routers).find(|m| {
-        let name = gemini_name(m);
-        name == action || name.strip_prefix("models/") == Some(action)
-    });
+    let found = catalog.listed(&rt, &routers).find(|m| m.id == action);
     match found {
-        Some(model) => respond::gin_json(200, gojson::sorted(&Value::Object(gemini_entry(model)))),
+        Some(model) => respond::gin_json(200, gojson::sorted(&gemini_entries(&catalog, &rt, &routers)(model))),
         None => crate::http::errors::gemini(404, "Not Found"),
     }
 }

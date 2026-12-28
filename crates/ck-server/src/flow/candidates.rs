@@ -45,7 +45,7 @@ impl Run<'_> {
             self.credentials = self.call.observation.as_ref().map(|_| Arc::new(credentials));
             self.epoch = epoch;
         }
-        // Baseline WithDisallowFreeAuth: never pick a free Codex plan for a gpt-image tool model.
+        // Free plans cannot serve the Codex image models.
         let disallow_free = matches!(self.call.protocol, Protocol::Image { .. })
             && crate::inference::images::is_codex_tool_model(&self.call.model);
         // `soonest-reset` ranks by the quota windows the executors last observed.
@@ -59,12 +59,7 @@ impl Run<'_> {
                     && codex_alpha::admits(self.call.protocol, self.rt, &self.config, credential)
                     && !(store.grant_blocks(credential)
                         || store.suspending(credential)
-                        || disallow_free
-                            && credential.provider.trim().eq_ignore_ascii_case("codex")
-                            && credential
-                                .attributes
-                                .get("plan_type")
-                                .is_some_and(|plan| plan.trim().eq_ignore_ascii_case("free")))
+                        || disallow_free && ck_provider::codex_images::free_plan(credential))
             })
             .cloned()
             .map(|mut c| {

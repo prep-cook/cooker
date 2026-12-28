@@ -2,6 +2,34 @@
 
 use super::*;
 
+pub(super) async fn listen(server: &Served) -> (SocketAddr, impl Future<Output = std::io::Result<()>> + use<>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local = listener.local_addr().unwrap();
+    // The tests call the router directly, so the listener need not accept connections.
+    let mut serving = Box::pin(crate::net::listener::serve(
+        listener,
+        server.app.clone(),
+        None,
+        server.state.clone(),
+        std::future::pending(),
+    ));
+    assert!(futures_util::poll!(&mut serving).is_pending());
+    (local, serving)
+}
+
+#[tokio::test]
+async fn listed_served_devin_uses_the_running_port() {
+    let server = offline();
+    let (local, serving) = listen(&server).await;
+    let started = server.start("devin").await;
+    let redirect = started.address.query_pairs().find(|(name, _)| name == "redirect_uri");
+    assert_eq!(redirect.unwrap().1, format!("http://{local}/callback"));
+    drop(serving);
+    let (status, refusal) = server.keyed(Method::POST, START, r#"{"provider":"devin"}"#).await;
+    assert_eq!(status, 500, "{refusal}");
+    assert_eq!(refusal["errors"][0]["detail"], "callback server unavailable");
+}
+
 /// The addresses of the Go recording, with each parameter but the random ones.
 #[tokio::test]
 async fn a_sign_in_opens_the_recorded_address() {

@@ -152,6 +152,7 @@ fn claude_envelope(status: u16, text: &str, normalize_type: bool, redact_message
 
 fn safe_claude_code(code: &str) -> Option<&'static str> {
     match code {
+        "claude_code_version_too_old" => Some("claude_code_version_too_old"),
         "compaction_unavailable" => Some("compaction_unavailable"),
         "compaction_block_misplaced" => Some("compaction_block_misplaced"),
         "compaction_signature_invalid" => Some("compaction_signature_invalid"),
@@ -389,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_reconstruction_keeps_documented_codes_and_drops_the_rest() {
+    fn listed_served_claude_reconstruction_keeps_documented_codes() {
         // (status, upstream body, type, message, details.error_code)
         let rows = [
             (
@@ -405,6 +406,13 @@ mod tests {
                 "overloaded_error",
                 "try later",
                 Some("compaction_unavailable"),
+            ),
+            (
+                400,
+                r#"{"error":{"type":"invalid_request_error","message":"update client","details":{"error_code":"claude_code_version_too_old","account":"secret"}}}"#,
+                "invalid_request_error",
+                "update client",
+                Some("claude_code_version_too_old"),
             ),
             (409, "conflict", "conflict_error", "conflict", None),
             (

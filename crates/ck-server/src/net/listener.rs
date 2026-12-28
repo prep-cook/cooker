@@ -2,7 +2,7 @@
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use axum::Router;
 use btls::ssl::{AlpnError, Ssl, SslAcceptor, SslFiletype, SslMethod, select_next_proto};
@@ -127,6 +127,25 @@ pub fn tls_acceptor(cfg: &Config) -> anyhow::Result<Option<Arc<SslAcceptor>>> {
 /// how much longer than the responses management waits for its own work.
 pub(crate) const CLOSE_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
+#[derive(Clone, Copy)]
+pub(crate) struct CallbackEndpoint {
+    pub(crate) local: SocketAddr,
+    pub(crate) tls: bool,
+    pub(crate) ipv6_only: bool,
+}
+
+struct CallbackListener<'a>(&'a Management);
+
+impl Drop for CallbackListener<'_> {
+    fn drop(&mut self) {
+        self.0
+            .callback_listener
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+}
+
 /// Serve HTTP and management RESP on the same socket. On shutdown, stop accepting,
 /// cancel protocol detection and RESP, and gracefully drain accepted HTTP exchanges until
 /// the runtime cuts them; a connection still open `CLOSE_WITHIN` later is dropped.
@@ -137,6 +156,17 @@ pub async fn serve(
     management: Arc<Management>,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> io::Result<()> {
+    let local = listener.local_addr()?;
+    let ipv6_only = local.is_ipv6() && socket2::SockRef::from(&listener).only_v6()?;
+    *management
+        .callback_listener
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(CallbackEndpoint {
+        local,
+        tls: tls.is_some(),
+        ipv6_only,
+    });
+    let callback = CallbackListener(&management);
     let work = TaskTracker::new();
     let stop = CancellationToken::new();
     let _stop_on_drop = stop.clone().drop_guard();
@@ -165,6 +195,7 @@ pub async fn serve(
             }
         }
     }
+    drop(callback);
     drop(listener);
     stop.cancel();
     work.close();

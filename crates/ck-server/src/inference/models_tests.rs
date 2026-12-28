@@ -49,11 +49,70 @@ fn imagen_is_listed_with_the_action_that_is_served() {
             supported_generation_methods: vec!["predict".into()],
             ..Spec::default()
         };
-        gemini_entry(&spec)["supportedGenerationMethods"].clone()
+        gemini_entry(&spec, false)["supportedGenerationMethods"].clone()
     };
     assert_eq!(listed("imagen-4.0-generate-001", ""), json!(["generateContent"]));
     assert_eq!(listed("painter", "imagen-4.0-generate-001"), json!(["generateContent"]));
     assert_eq!(listed("other-model", ""), json!(["predict"]));
+}
+
+async fn gemini_catalog(app: &axum::Router, path: &str, status: u16) -> Value {
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let response = app
+        .clone()
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), status, "{path}");
+    serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn listed_served_gemini_uses_registered_names() {
+    let rt = crate::testing::runtime(
+        "routing: {force-model-prefix: true}\napi-keys: {gemini: [{prefix: team, keys: [{api-key: fixture}]}]}\n",
+    )
+    .await;
+    let app = crate::routes::router(rt);
+    let list = gemini_catalog(&app, "/v1beta/models", 200).await;
+    let entries = list["models"].as_array().unwrap();
+    let entry = entries
+        .iter()
+        .find(|row| row["name"] == "models/team/gemini-2.5-pro")
+        .unwrap();
+    assert_eq!(
+        *entry,
+        gemini_catalog(&app, "/v1beta/models/team/gemini-2.5-pro", 200).await
+    );
+    gemini_catalog(&app, "/v1beta/models/gemini-2.5-pro", 404).await;
+}
+
+#[tokio::test]
+async fn listed_served_vertex_count_needs_a_serving_account() {
+    for (other, count) in [("", false), ("      base-url: http://127.0.0.1:9\n", true)] {
+        let custom = if other.is_empty() {
+            String::new()
+        } else {
+            format!("    - name: custom\n{other}      keys: [{{api-key: fixture-custom}}]\n")
+        };
+        let config =
+            format!("api-keys:\n  vertex:\n{custom}    - name: google\n      keys: [{{api-key: fixture-google}}]\n");
+        let app = crate::routes::router(crate::testing::runtime(&config).await);
+        let list = gemini_catalog(&app, "/v1beta/models", 200).await;
+        let entry = list["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "models/gemini-2.5-pro")
+            .unwrap();
+        let methods = entry["supportedGenerationMethods"].as_array().unwrap();
+        assert!(methods.iter().any(|method| method == "generateContent"));
+        assert_eq!(methods.iter().any(|method| method == "countTokens"), count);
+        assert_eq!(*entry, gemini_catalog(&app, "/v1beta/models/gemini-2.5-pro", 200).await);
+    }
 }
 
 /// Ids, `first_id`, `last_id` and `has_more` of a page, or the error's message.

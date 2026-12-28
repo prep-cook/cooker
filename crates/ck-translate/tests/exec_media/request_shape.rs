@@ -150,15 +150,18 @@ fn codex_model_and_login_routes() -> [Case; 4] {
             &[],
         ),
         (
-            "Codex login sends its own User-Agent to the Images endpoint",
+            "Codex sign-in runs the image tool on Responses",
             Provider::CodexLogin,
             "gpt-image-2",
             ask(Media::ImageGenerate, GENERATE),
-            Reply::json(IMAGES_JSON),
+            Reply::sse(codex_tool_events()),
             "POST",
-            "/images/generations",
-            json!({"model":"gpt-image-2"}),
-            &[("user-agent", None), ("chatgpt-account-id", Some("acct-1"))],
+            "/responses",
+            json!({"model":"gpt-5.4-mini","tools":[{"type":"image_generation","action":"generate","model":"gpt-image-2","size":"1024x1024"}]}),
+            &[
+                ("user-agent", Some("client-ua/1")),
+                ("chatgpt-account-id", Some("acct-1")),
+            ],
         ),
     ]
 }

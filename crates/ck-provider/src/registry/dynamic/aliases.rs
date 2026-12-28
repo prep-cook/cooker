@@ -100,8 +100,12 @@ pub(super) fn oauth_aliases_for(cfg_aliases: &ChannelAliases, c: &Credential) ->
 }
 
 pub(super) fn excluded_for(cfg: &Config, c: &Credential) -> Vec<String> {
-    if let Some(list) = c.attributes.get("excluded_models").filter(|v| !v.trim().is_empty()) {
-        return list.split(',').map(str::to_owned).collect();
+    if let Some(list) = c.attributes.get("excluded_models") {
+        return list
+            .split(',')
+            .filter(|rule| !rule.is_empty())
+            .map(str::to_owned)
+            .collect();
     }
     if is_api_key(c) {
         return Vec::new();

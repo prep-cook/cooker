@@ -100,7 +100,11 @@ fn model(model: &str, registry: &Registry) -> Result<String, Box<Response>> {
                     .lookup(model)
                     .is_some_and(|info| info.kind == "openai-image")
             },
-            |info| info.kind == "openai-image",
+            |info| {
+                info.kind == "openai-image"
+                    || is_codex_tool_model(&info.metadata_model_id)
+                    || xai_model(&info.metadata_model_id).is_some()
+            },
         )
     {
         let codex = codex_images::MODELS.map(|(id, _)| id).join(", ");
@@ -257,6 +261,22 @@ pub(crate) fn multipart_boundary(content_type: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_served_images_accept_registered_aliases() {
+        let config = ck_config::Config::parse(
+            "api-keys: {codex: [{base-url: 'https://api.openai.com/v1', keys: [{api-key: fixture}], models: [{name: gpt-image-2, alias: painter}, {name: gpt-5.4, alias: writer}]}]}",
+        ).unwrap();
+        let credentials: Vec<_> = ck_provider::credentials::from_config(&config)
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+        let registry = Registry::build(&config, &credentials);
+        assert!(registry.info("painter", None).is_some());
+        let request = br#"{"model":"painter","prompt":"a cat"}"#;
+        assert_eq!(json_request(Mode::Generate, request, &registry).unwrap().1.0, "painter");
+        assert!(model("writer", &registry).is_err());
+    }
 
     #[test]
     fn image_references_are_rewritten_between_the_bytes_as_sent() {

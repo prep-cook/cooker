@@ -194,16 +194,14 @@ fn file_attributes(path: &Path, meta: &Map<String, Json>, weight: Option<i64>) -
     if let Some(names) = openapi_models(meta) {
         attrs.insert("openapi_models".into(), names);
     }
-    // Invalid rules must not drop the credential: keep the valid entries and warn (Go
-    // 1a28c61e). Only the credential's own rules are stored; the global
-    // `oauth-excluded-models` apply at registration when there are none (Go b015f208).
     let (per_account, invalid) = excluded_models_from_metadata(meta);
+    let valid_override = invalid.is_none() && meta.get("excluded_models").is_some_and(|v| !v.is_null());
     if let Some(error) = invalid {
         let file = path.file_name().unwrap_or_default().to_string_lossy();
         tracing::warn!(%error, "ignoring invalid excluded models in auth file {file}");
     }
     let combined = excluded_union(&[&per_account]);
-    if !combined.is_empty() {
+    if valid_override || !combined.is_empty() {
         attrs.insert("excluded_models".into(), combined.join(","));
     }
     attrs.insert("auth_kind".into(), "oauth".into());

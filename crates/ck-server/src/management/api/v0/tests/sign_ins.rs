@@ -283,6 +283,7 @@ async fn token_exchange_failures_report_status_without_provider_text() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let server = with_provider(&base);
+    let (_, _listener) = address::listen(&server).await;
     for provider in ["claude", "devin"] {
         let started = server.start(provider).await;
         let callback = format!("{CALLBACK}?state={}&code=c", started.state);

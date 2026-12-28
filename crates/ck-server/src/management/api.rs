@@ -18,7 +18,7 @@ use ck_provider::credentials;
 use serde_json::{Value, json};
 
 use crate::Runtime;
-use crate::net::listener::CLOSE_WITHIN;
+use crate::net::listener::{CLOSE_WITHIN, CallbackEndpoint};
 use crate::routes::public;
 use crate::store::config_store::ConfigStore;
 
@@ -56,6 +56,8 @@ pub struct Management {
     pub(crate) credential_changes: Arc<tokio::sync::Notify>,
     /// Settings actually used to construct the listener and runtime.
     startup: Arc<Config>,
+    /// The endpoint owned by the listening task, not by the published configuration.
+    pub(crate) callback_listener: Mutex<Option<CallbackEndpoint>>,
     // ponytail: one lock for config and auth disk operations; split only if management
     // throughput matters. The watcher shares it, preventing stale disk publication.
     pub(crate) disk: Mutex<()>,
@@ -238,6 +240,7 @@ impl Management {
             published: Mutex::new(published),
             credential_changes: Arc::default(),
             startup: cfg,
+            callback_listener: Mutex::default(),
             disk: Mutex::new(()),
             fallbacks: Mutex::default(),
             disabled_via_api: Mutex::default(),
