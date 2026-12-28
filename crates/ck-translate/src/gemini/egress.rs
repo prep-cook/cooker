@@ -507,7 +507,7 @@ impl Egress {
             e.string(if kind == Kind::Cancelled {
                 "Request cancelled"
             } else {
-                "Incomplete upstream response"
+                codec::upstream_timeout_message(status.into()).unwrap_or("Incomplete upstream response")
             })?;
             e.bytes(b",\"status\":")?;
             e.string(gemini_status(status))?;

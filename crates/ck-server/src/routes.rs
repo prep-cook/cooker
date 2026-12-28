@@ -105,6 +105,7 @@ pub fn http_service(rt: &Arc<Runtime>, management: Arc<Management>) -> Router {
     let service = crate::observability::error_log::router(&management, service);
     let service = crate::http::body_limit::layer(rt, service);
     let service = crate::observability::api::router(rt, service);
+    let service = service.layer(middleware::from_fn(crate::http::early_close::advertise));
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     let service = crate::net::heap_trim::layer(service);
     service

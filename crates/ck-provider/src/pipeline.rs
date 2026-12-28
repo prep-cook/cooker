@@ -236,15 +236,20 @@ enum Expired {
     Total,
 }
 
+impl Expired {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Header => "upstream sent no response headers in time",
+            Self::Idle => "upstream stream idle timeout",
+            Self::Total => "upstream attempt exceeded its time limit",
+        }
+    }
+}
+
 /// An expired deadline: a transport fault, which fails over before commitment and cools no
 /// credential.
 fn timed_out(expired: Expired, scope: FailureScope) -> ExecError {
-    let message = match expired {
-        Expired::Header => "upstream sent no response headers in time",
-        Expired::Idle => "upstream stream idle timeout",
-        Expired::Total => "upstream attempt exceeded its time limit",
-    };
-    ExecError::local(504, scope, message)
+    ExecError::local(504, scope, expired.message())
 }
 
 /// The failure of a private exchange whose reply passes its limit.
@@ -343,6 +348,7 @@ async fn produce<I: ResponseIngress>(
             terminal = &mut stopped => return stopped_outcome(terminal).map_err(Into::into),
             expired = expiry(deadlines.map(|deadlines| deadlines.next(last))) => {
                 let scope = deadlines.map_or(FailureScope::Transport, |d| d.scope);
+                tracing::warn!("{}", expired.message());
                 return cut(ingress, writer, timed_out(expired, scope)).await.map_err(Into::into);
             }
             () = until(flush) => (ingress.flush(&mut writer), false),

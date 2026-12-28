@@ -591,3 +591,6 @@ async fn a_client_that_leaves_ends_its_judge() {
     .unwrap();
     server.abort();
 }
+
+#[path = "client_leaves/idle.rs"]
+mod idle;

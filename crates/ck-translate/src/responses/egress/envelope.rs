@@ -16,16 +16,26 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         self.owed |= self.sequence == 0;
         self.created(owner, output)?;
         self.terminal = true;
+        let status = crate::boundary::error_status(kind, &record)?;
+        let message = codec::upstream_timeout_message(status.into()).unwrap_or("Response failed");
         if kind == Kind::Error && record.member(record.root(), "type")?.is_some() {
-            let payload = b",\"code\":\"server_error\",\"message\":\"Response failed\",\"param\":null";
-            self.emit(owner, "error", |e| e.bytes(payload), output)?;
+            self.emit(
+                owner,
+                "error",
+                |e| {
+                    e.bytes(b",\"code\":\"server_error\",\"message\":")?;
+                    e.string(message)?;
+                    e.bytes(b",\"param\":null")
+                },
+                output,
+            )?;
         }
         let doc = &mut self.document;
         let root = doc.root();
         doc.set(root, "status", Value::Text("failed"))?;
         let error = doc.set(root, "error", Value::Object)?;
         doc.set(error, "code", Value::Text("server_error"))?;
-        doc.set(error, "message", Value::Text("Response failed"))?;
+        doc.set(error, "message", Value::Text(message))?;
         order_array(doc, doc.required(root, "output")?, "output_index", owner)?;
         let response = encode::scratch(owner, |e| write_response(doc, &self.shown, e))?;
         if self.mode == BodyMode::Buffered {
