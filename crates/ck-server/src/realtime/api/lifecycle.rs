@@ -296,7 +296,9 @@ fn failed(error: codec::Error) -> End {
 /// The terminal a projection failure ends the session with.
 fn lost(error: codec::Error) -> Terminal {
     match error {
-        codec::Error::Storage(ck_stream::Error::StorageExhausted) => Terminal::StorageExhausted,
+        codec::Error::Storage(ck_stream::Error::StoreFull | ck_stream::Error::StorageExhausted) => {
+            Terminal::StorageExhausted
+        }
         _ => Terminal::UpstreamError,
     }
 }

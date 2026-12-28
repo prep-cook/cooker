@@ -14,6 +14,23 @@ fn store() -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
+// Dropping a reader also touches its stream, so check these reads before dropping it.
+#[test]
+fn attach_and_pending_reads_advance_the_clock_before_detach() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::default());
+    let store = Store::with_clock(Config::new(dir.path().join("pool")), clock.clone()).unwrap();
+    let writer = store.create().unwrap();
+    clock.advance(Duration::from_secs(1));
+    let mut reader = store.reader(writer.id(), 0).unwrap();
+    assert_eq!(writer.stream().last_read(), clock.now());
+    for _ in 0..2 {
+        clock.advance(Duration::from_secs(1));
+        assert!(matches!(reader.try_next(), Poll::Pending));
+        assert_eq!(writer.stream().last_read(), clock.now());
+    }
+}
+
 #[test]
 fn empty_store_stops_running_maintenance_after_startup() {
     let (_dir, store) = store();
@@ -313,6 +330,7 @@ fn interleave(transition: Transition) {
     let mut victim = store.create().unwrap();
     let mut canonical = store.create().unwrap();
     canonical.append(&[2; 10]).unwrap();
+    canonical.finish(Terminal::Done);
     let mut scratch_owner = store.create().unwrap();
     let _scratch = scratch_owner.begin_scratch(FRAME_BYTES).unwrap();
     let mut allocating = store.create().unwrap();
@@ -325,19 +343,23 @@ fn interleave(transition: Transition) {
                 ready.send(()).unwrap();
                 planned_signal.recv().unwrap();
             };
+            let mut closer = victim.allocator();
             match transition {
                 Transition::Rollback => {
                     let reservation = victim.begin_record(2 * FRAME_BYTES, 0, 0).unwrap();
+                    closer.finish(Terminal::Cancelled);
                     wait();
                     drop(reservation);
                 }
                 Transition::ReleasePrefix => {
                     let end = victim.append(&[1; 2 * FRAME_BYTES]).unwrap().end;
+                    closer.finish(Terminal::Cancelled);
                     wait();
                     victim.release_before(end).unwrap();
                 }
                 Transition::Invalidate => {
                     victim.append(&[1; 2 * FRAME_BYTES]).unwrap();
+                    closer.finish(Terminal::Cancelled);
                     wait();
                     victim.finish(Terminal::Gone);
                 }
@@ -390,7 +412,7 @@ fn admission_is_refused_while_every_slot_is_claimed() {
     let store = Store::open(config).unwrap();
     // A racing admission holds the only slot and has not entered the cache yet.
     let slot = store.inner.pool.claim_slot().unwrap();
-    assert!(matches!(store.create(), Err(Error::StorageExhausted)));
+    assert!(matches!(store.create(), Err(Error::StoreFull)));
     drop(slot);
     assert!(store.create().is_ok());
 }
@@ -424,4 +446,68 @@ fn a_final_record_keeps_its_frame_from_a_concurrent_allocation() {
         lease.visit(|chunk| last.extend_from_slice(chunk)).unwrap();
     }
     assert_eq!(last, b"counters");
+}
+
+#[test]
+fn pressure_only_visits_idle_exchanges() {
+    for need in [Need::Slot, Need::Frames(1), Need::Metadata(1)] {
+        let (_dir, store) = store();
+        let mut request = store.create().unwrap();
+        request.append(b"request").unwrap();
+        request.finish(Terminal::Done);
+        let mut response = store.create_dependent(&request).unwrap();
+        response.append(b"prefix").unwrap();
+        let mut finished = store.create().unwrap();
+        finished.append(b"finished").unwrap();
+        finished.finish(Terminal::Done);
+        let mut waiting = store.egress_reader(response.id(), 1).unwrap();
+        assert!(waiting.try_next().is_pending());
+        let free = || store.limits().total_metadata_bytes - store.inner.retention.metadata.load(Ordering::Acquire);
+        let pressure = || match need {
+            Need::Slot => Need::Slot,
+            Need::Frames(n) => Need::Frames(n),
+            Need::Metadata(_) => Need::Metadata(free() + 1),
+        };
+        assert_eq!(store.inner.cache.lock().idle.len(), 1);
+        assert!(store.inner.evict(None, pressure()));
+        assert!(matches!(store.reader(finished.id(), 0), Err(Error::Gone)));
+        assert!(waiting.try_next().is_pending());
+        drop(waiting);
+        assert!(!store.inner.evict(None, pressure()), "producer still running");
+        response.append(b"answer").unwrap();
+        let reader = store.egress_reader(response.id(), 1).unwrap();
+        response.finish(Terminal::Done);
+        assert!(!store.inner.evict(None, pressure()), "reader still attached");
+        drop(reader);
+        let resumed = store.reader(request.id(), 0).unwrap();
+        assert!(!store.inner.evict(None, pressure()), "resume holds the exchange");
+        drop(resumed);
+        assert!(store.inner.evict(None, pressure()));
+        assert!(matches!(store.reader(request.id(), 0), Err(Error::Gone)));
+        assert!(matches!(store.reader(response.id(), 0), Err(Error::Gone)));
+    }
+}
+
+#[test]
+fn twenty_thousand_running_exchanges_stay_out_of_the_victim_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::new(dir.path().join("pool"));
+    assert!(config.header_slots >= 40_000);
+    config.header_slots = 40_000;
+    config.pool_bytes = Some(4 * FRAME_BYTES);
+    config.max_event_bytes = FRAME_BYTES;
+    let store = Store::open(config).unwrap();
+    let mut running = Vec::new();
+    for _ in 0..20_000 {
+        let mut request = store.create().unwrap();
+        request.finish(Terminal::Done);
+        running.push(store.create_dependent(&request).unwrap());
+    }
+    assert!(store.inner.cache.lock().idle.is_empty());
+    assert!(matches!(store.create(), Err(Error::StoreFull)));
+    let mut last = running.pop().unwrap();
+    last.finish(Terminal::Done);
+    assert_eq!(store.inner.cache.lock().idle.len(), 1);
+    let _new = store.create().unwrap();
+    assert!(matches!(store.reader(last.id(), 0), Err(Error::Gone)));
 }

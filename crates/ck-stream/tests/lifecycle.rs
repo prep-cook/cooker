@@ -26,7 +26,7 @@ fn lease(reader: &mut ck_stream::Reader) -> ck_stream::Lease {
 }
 
 #[tokio::test]
-async fn producer_cancellation_wakes_on_eviction_shutdown_expiry_and_explicit_cancel() {
+async fn pressure_spares_the_producer_until_shutdown_expiry_or_explicit_cancel() {
     for (case, expected) in [Terminal::Gone, Terminal::Shutdown, Terminal::Gone, Terminal::Cancelled]
         .into_iter()
         .enumerate()
@@ -54,7 +54,12 @@ async fn producer_cancellation_wakes_on_eviction_shutdown_expiry_and_explicit_ca
         match case {
             0 => {
                 let mut allocating = store.create().unwrap();
-                allocating.append(&[2; 4 * FRAME_BYTES]).unwrap();
+                assert!(matches!(
+                    allocating.append(&[2; 4 * FRAME_BYTES]),
+                    Err(Error::StoreFull)
+                ));
+                assert!(!task.is_finished());
+                writer.finish(Terminal::Gone);
             }
             1 => store.shutdown().unwrap(),
             2 => {
@@ -170,7 +175,7 @@ fn concurrent_readers_keep_distinct_cursors_and_independent_pins() {
 
 #[test]
 fn invalidation_delivers_gone_once_to_every_attached_reader_then_eof() {
-    for eviction in [false, true] {
+    for pressure in [false, true] {
         let (_dir, store, _) = store(4);
         let mut writer = store.create().unwrap();
         writer.append(&[1; FRAME_BYTES]).unwrap();
@@ -179,11 +184,15 @@ fn invalidation_delivers_gone_once_to_every_attached_reader_then_eof() {
         let pinned = lease(&mut readers[0]);
         let bytes = pinned.chunk(pinned.record().start).unwrap();
         let mut allocating = store.create().unwrap();
-        if eviction {
-            allocating.append(&[3; 3 * FRAME_BYTES]).unwrap();
-        } else {
-            writer.finish(Terminal::Gone);
+        if pressure {
+            writer.finish(Terminal::Done);
+            assert!(matches!(
+                allocating.append(&[3; 3 * FRAME_BYTES]),
+                Err(Error::StoreFull)
+            ));
+            assert_eq!(pinned.chunk(pinned.record().start).unwrap(), bytes);
         }
+        writer.finish(Terminal::Gone);
         for reader in &mut readers {
             assert!(matches!(
                 reader.try_next(),
@@ -194,9 +203,9 @@ fn invalidation_delivers_gone_once_to_every_attached_reader_then_eof() {
         }
         assert_eq!(bytes, &[1; FRAME_BYTES]);
         assert!(matches!(pinned.chunk(pinned.record().start), Err(Error::Gone)));
-        assert_eq!(store.used_frames(), if eviction { 4 } else { 1 });
+        assert_eq!(store.used_frames(), 1);
         drop(pinned);
-        assert_eq!(store.used_frames(), if eviction { 3 } else { 0 });
+        assert_eq!(store.used_frames(), 0);
     }
 }
 
@@ -207,6 +216,7 @@ fn invalidation_racing_append_and_reservation_rollback_releases_frames_once() {
         let mut writer = store.create().unwrap();
         writer.append(b"prefix").unwrap();
         let start = Barrier::new(2);
+        let mut discard = writer.allocator();
         let (invalidated, invalidation) = mpsc::channel();
         std::thread::scope(|scope| {
             let start = &start;
@@ -226,10 +236,14 @@ fn invalidation_racing_append_and_reservation_rollback_releases_frames_once() {
             } else {
                 let mut allocating = store.create().unwrap();
                 allocating.append(&[3; 4 * FRAME_BYTES]).unwrap();
-                // Filling the pool forces eviction even if append completed first.
-                allocating.append(&[3; 4 * FRAME_BYTES]).unwrap();
+                assert!(matches!(
+                    allocating.append(&[3; 4 * FRAME_BYTES]),
+                    Err(Error::StoreFull)
+                ));
+                discard.finish(Terminal::Gone);
                 allocating.finish(Terminal::Gone);
             }
+            drop(discard);
             invalidated.send(()).unwrap();
         });
         assert_eq!(store.used_frames(), 0);
@@ -238,6 +252,7 @@ fn invalidation_racing_append_and_reservation_rollback_releases_frames_once() {
         let mut writer = store.create().unwrap();
         writer.append(&[1; FRAME_BYTES]).unwrap();
         let reserved = Barrier::new(2);
+        let mut discard = writer.allocator();
         let (invalidated, invalidation) = mpsc::channel();
         std::thread::scope(|scope| {
             let reserved = &reserved;
@@ -253,9 +268,14 @@ fn invalidation_racing_append_and_reservation_rollback_releases_frames_once() {
                 store.shutdown().unwrap();
             } else {
                 let mut allocating = store.create().unwrap();
-                allocating.append(&[3; 3 * FRAME_BYTES]).unwrap();
+                assert!(matches!(
+                    allocating.append(&[3; 3 * FRAME_BYTES]),
+                    Err(Error::StoreFull)
+                ));
+                discard.finish(Terminal::Gone);
                 allocating.finish(Terminal::Gone);
             }
+            drop(discard);
             invalidated.send(()).unwrap();
         });
         assert_eq!(
@@ -274,6 +294,7 @@ fn attach_and_each_pending_wait_refresh_eviction_recency() {
         first.append(&[1; FRAME_BYTES]).unwrap();
         let mut second = store.create().unwrap();
         second.append(&[2; FRAME_BYTES]).unwrap();
+        second.finish(Terminal::Done);
         clock.advance(Duration::from_secs(1));
         let mut reader = store.reader(first.id(), 1).unwrap();
         if waiting {
@@ -282,10 +303,13 @@ fn attach_and_each_pending_wait_refresh_eviction_recency() {
             clock.advance(Duration::from_secs(1));
             assert!(matches!(reader.try_next(), Poll::Pending));
         }
+        drop(reader);
+        first.finish(Terminal::Done);
         let mut allocating = store.create().unwrap();
         allocating.append(&[3; 3 * FRAME_BYTES]).unwrap();
         assert!(matches!(store.reader(second.id(), 0), Err(Error::Gone)));
-        assert!(matches!(reader.try_next(), Poll::Pending));
+        let mut retained = store.reader(first.id(), 0).unwrap();
+        assert_eq!(lease(&mut retained).record().sequence, 0);
     }
 }
 

@@ -300,7 +300,7 @@ pub(crate) fn background(
     let created_at = now();
     let info = running(model, created_at);
     if !rt.responses.start(turn.id, scope, info, cancel) {
-        return Err(Refused::Storage);
+        return Err(Refused::StoreFull);
     }
     Ok(pending(turn.id, model, created_at, "queued"))
 }

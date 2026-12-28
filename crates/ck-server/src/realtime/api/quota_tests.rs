@@ -29,7 +29,7 @@ fn config(key: Option<&str>) -> Config {
     .unwrap()
 }
 
-async fn socket(proxy: &str, key: &str) -> wreq::ws::WebSocketResponse {
+pub(super) async fn socket(proxy: &str, key: &str) -> wreq::ws::WebSocketResponse {
     wreq::Client::new()
         .websocket(format!(
             "ws{}/v1/realtime?model=gpt-realtime",
@@ -50,7 +50,7 @@ pub(super) async fn next_data(socket: &mut wreq::ws::WebSocket) -> WireMessage {
     }
 }
 
-async fn runtime(upstream: axum::Router) -> (Arc<Runtime>, String) {
+pub(super) async fn runtime(upstream: axum::Router) -> (Arc<Runtime>, String) {
     let (executor, credential) = upstream_fixture(upstream).await;
     let rt = realtime_test_runtime(config(Some("original-key")), vec![credential], executor).await;
     let proxy = serve(crate::router(rt.clone())).await;

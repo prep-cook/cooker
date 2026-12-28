@@ -91,7 +91,10 @@ impl Run<'_> {
         };
         if self.call.protocol.format() == Format::OpenAIResponse {
             self.withhold_foreign(&mut owned, credential)
-                .map_err(|error| Unsent::Skip(skip(&error)))?;
+                .map_err(|error| match error {
+                    codec::Error::Storage(_) => Unsent::Stop(codec_stop(error)),
+                    _ => Unsent::Skip(skip(&error)),
+                })?;
             responses_state::withdraw_background(&mut owned.document)
                 .map_err(|error| Unsent::Stop(codec_stop(error)))?;
         }

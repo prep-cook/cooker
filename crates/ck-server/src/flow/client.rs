@@ -265,6 +265,40 @@ impl Protocol {
         }
     }
 
+    pub(super) fn admission_failure(self, failure: &Failure) -> Response {
+        if matches!(failure, Failure::Exec(error) if error.stream_failure == Some(super::StreamFailure::StoreFull)) {
+            return self.busy();
+        }
+        self.failure(failure)
+    }
+
+    pub(crate) fn busy(self) -> Response {
+        let busy = errors::BUSY;
+        let mut response = match self.format() {
+            Format::Claude => crate::http::errors::anthropic_body(
+                busy.status,
+                serde_json::json!({
+                    "type": "error", "error": {"type": "api_error", "message": busy.message,
+                        "details": {"error_code": busy.code}}
+                })
+                .to_string(),
+            ),
+            Format::Gemini => respond::json(
+                busy.status,
+                "application/json",
+                serde_json::json!({
+                    "error": {"code": busy.status, "message": busy.message,
+                        "status": ck_translate::gemini::egress::gemini_status(busy.status),
+                        "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": busy.code}]}
+                })
+                .to_string(),
+            ),
+            _ => busy.openai(),
+        };
+        response.headers_mut().insert(axum::http::header::RETRY_AFTER, 1.into());
+        response
+    }
+
     pub(super) fn failure(self, failure: &Failure) -> Response {
         match self {
             Self::Chat

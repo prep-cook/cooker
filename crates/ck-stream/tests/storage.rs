@@ -232,10 +232,14 @@ fn pressure_evicts_oldest_read_not_oldest_created_and_never_reuses_a_lease() {
     second.append(&vec![2; FRAME_BYTES]).unwrap();
     let mut second_reader = store.reader(second.id(), 0).unwrap();
     let pinned = lease(&mut second_reader);
+    second.finish(Terminal::Done);
+    drop(second_reader);
     let borrowed = pinned.chunk(pinned.record().start).unwrap();
     clock.advance(Duration::from_secs(1));
     let mut first_reader = store.reader(first.id(), 0).unwrap();
     drop(lease(&mut first_reader));
+    drop(first_reader);
+    first.finish(Terminal::Done);
     let mut allocating = store.create().unwrap();
     allocating.append(&vec![3; 3 * FRAME_BYTES]).unwrap();
     // second was read least recently, but its lease means eviction would return nothing.
@@ -243,7 +247,7 @@ fn pressure_evicts_oldest_read_not_oldest_created_and_never_reuses_a_lease() {
     assert_eq!(borrowed, vec![2; FRAME_BYTES]);
     assert_eq!(pinned.chunk(pinned.record().start).unwrap(), borrowed);
     drop(pinned);
-    assert!(matches!(second_reader.try_next(), Poll::Pending));
+    terminal(&mut store.reader(second.id(), 1).unwrap(), Terminal::Done);
     assert_eq!(store.used_frames(), 4);
 }
 
@@ -257,7 +261,7 @@ fn pinned_capacity_fails_visibly_without_overwrite_and_keeps_prefix() {
     let bytes = pinned.chunk(pinned.record().start).unwrap();
     let mut second = store.create().unwrap();
     let mut failed_reader = store.reader(second.id(), 0).unwrap();
-    assert!(matches!(second.append(b"cannot fit"), Err(Error::StorageExhausted)));
+    assert!(matches!(second.append(b"cannot fit"), Err(Error::StoreFull)));
     terminal(&mut failed_reader, Terminal::StorageExhausted);
     // The pinned stream would return no frame, so pressure leaves it readable.
     assert!(matches!(reader.try_next(), Poll::Pending));
@@ -293,7 +297,7 @@ fn pressure_never_invalidates_streams_that_free_nothing() {
     let scratch = owner.begin_scratch(4 * FRAME_BYTES).unwrap();
     let mut waiting = store.create().unwrap();
     let mut allocating = store.create().unwrap();
-    assert!(matches!(allocating.append(&[1; 10]), Err(Error::StorageExhausted)));
+    assert!(matches!(allocating.append(&[1; 10]), Err(Error::StoreFull)));
     assert!(store.reader(owner.id(), 0).is_ok());
     assert!(store.reader(waiting.id(), 0).is_ok());
     drop(scratch);
@@ -309,15 +313,17 @@ fn pressure_skips_leased_victims_until_their_frames_can_return() {
     }
     let mut reader = store.reader(pinned.id(), 0).unwrap();
     let leases: Vec<_> = (0..4).map(|_| lease(&mut reader)).collect();
+    pinned.finish(Terminal::Done);
+    drop(reader);
     let mut waiting = store.create().unwrap();
     let mut allocating = store.create().unwrap();
-    assert!(matches!(allocating.append(&[1; 10]), Err(Error::StorageExhausted)));
+    assert!(matches!(allocating.append(&[1; 10]), Err(Error::StoreFull)));
     assert!(store.reader(waiting.id(), 0).is_ok());
     assert_eq!(leases[3].chunk(leases[3].record().start).unwrap(), &[7; FRAME_BYTES]);
     drop(leases);
     // Without leases the least recently read stream returns its frames and is evicted.
     waiting.append(&[2; 10]).unwrap();
-    terminal(&mut reader, Terminal::Gone);
+    assert!(matches!(store.reader(pinned.id(), 0), Err(Error::Gone)));
 }
 
 #[test]
@@ -329,10 +335,11 @@ fn pressure_fails_without_eviction_when_victims_cannot_cover_the_reservation() {
     let pin = lease(&mut reader);
     let mut small = store.create().unwrap();
     small.append(&[8; 10]).unwrap();
+    small.finish(Terminal::Done);
     let mut allocating = store.create().unwrap();
     assert!(matches!(
         allocating.begin_scratch(2 * FRAME_BYTES),
-        Err(Error::StorageExhausted)
+        Err(Error::StoreFull)
     ));
     assert!(store.reader(small.id(), 0).is_ok());
     assert!(pin.chunk(pin.record().start).is_ok());
@@ -346,7 +353,7 @@ fn header_slot_exhaustion_evicts_the_least_recently_read_stream() {
     config.pool_bytes = Some(64 * FRAME_BYTES);
     config.max_event_bytes = FRAME_BYTES;
     config.workers = 1;
-    assert_eq!(config.header_slots, 4096);
+    config.header_slots = 4;
     let clock = Arc::new(ManualClock::default());
     let store = Store::with_clock(config, clock.clone()).unwrap();
     let finished = || {
@@ -357,17 +364,20 @@ fn header_slot_exhaustion_evicts_the_least_recently_read_stream() {
     let first = finished();
     let mut second = store.create().unwrap();
     let kept = second.append(b"kept").unwrap();
+    second.finish(Terminal::Done);
     let mut second_reader = store.reader(second.id(), 0).unwrap();
-    let rest: Vec<_> = (2..4096).map(|_| finished()).collect();
+    let rest: Vec<_> = (2..4).map(|_| finished()).collect();
     clock.advance(Duration::from_secs(1));
     drop(store.reader(first, 0).unwrap());
     let mut admitted = store.create().unwrap();
     admitted.append(b"reuses the freed header slot").unwrap();
-    terminal(&mut second_reader, Terminal::Gone);
+    assert_eq!(lease(&mut second_reader).record(), kept);
+    terminal(&mut second_reader, Terminal::Done);
     assert_eq!(second.committed(), kept.end);
-    assert!(matches!(store.reader(second.id(), 0), Err(Error::Gone)));
+    assert!(store.reader(second.id(), 0).is_ok());
     assert!(store.reader(first, 0).is_ok());
-    assert!(store.reader(rest[0], 0).is_ok());
+    assert!(matches!(store.reader(rest[0], 0), Err(Error::Gone)));
+    assert!(store.reader(rest[1], 0).is_ok());
 }
 
 #[tokio::test]

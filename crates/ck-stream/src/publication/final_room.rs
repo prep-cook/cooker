@@ -42,8 +42,8 @@ impl Stream {
 impl Writer {
     /// Holds room for one final record of at most `len` bytes: the pool frames it spans from a
     /// frame boundary, prefaulted for `len` bytes, their frames of the exchange quota and the
-    /// table room of one record. While it is held, a failed charge on this stream returns
-    /// `StorageExhausted` without ending the stream, and other exchanges cannot take the frames.
+    /// table room of one record. While it is held, a failed charge does not end the stream,
+    /// and other exchanges cannot take the frames.
     /// The producer calls [`Self::release_final`] and writes its final record, which goes into
     /// those frames, then finishes the stream with the terminal it chooses. Any terminal frees
     /// an unused room.

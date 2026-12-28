@@ -19,6 +19,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use ck_provider::codex_live::{self as live, BodyError, LiveTarget};
+use ck_translate::realtime::Events;
 use futures_util::StreamExt;
 
 use super::calls::Call;
@@ -135,6 +136,10 @@ pub(super) async fn call(
     let Some(relay) = relay else {
         return no_relay();
     };
+    let reserved = match session::reserve(&rt, &principal.request, Events::Realtime, Some(&requested)) {
+        Ok(reserved) => reserved,
+        Err(response) => return *response,
+    };
     let selection_headers = principal.selection_headers(&headers);
     let lease = match select_oauth(
         &rt,
@@ -161,6 +166,7 @@ pub(super) async fn call(
             call,
         },
         relay,
+        reserved,
         lease,
         body,
     )
@@ -204,6 +210,7 @@ impl CallRequest {
 async fn dispatch_call(
     request: CallRequest,
     relay: Arc<dyn super::relay::MediaRelay>,
+    reserved: session::Reserved,
     lease: crate::flow::Lease,
     body: Vec<u8>,
 ) -> Response {
@@ -265,18 +272,12 @@ async fn dispatch_call(
         Ok(answer) => answer,
         Err(message) => return traced(live_error(502, message)),
     };
-    traced(
-        finish_call(
-            request,
-            media,
-            held,
-            answer,
-            session_id,
-            Picked { credential, selection },
-            observation,
-        )
-        .await,
-    )
+    let picked = Picked {
+        credential,
+        selection,
+        reserved,
+    };
+    traced(finish_call(request, media, held, answer, session_id, picked, observation).await)
 }
 
 async fn setup_media(
@@ -345,6 +346,7 @@ async fn read_call_answer(upstream: ck_provider::proxy::Upstream) -> Result<Call
 
 /// The credential a call dispatched with, and how it was picked.
 struct Picked {
+    reserved: session::Reserved,
     credential: Arc<ck_provider::credential::Credential>,
     selection: (&'static str, String),
 }
@@ -371,7 +373,6 @@ async fn finish_call(
         upstream_content_type,
         mut data,
     } = answer;
-    let Picked { credential, selection } = picked;
     let realtime = uri.path().starts_with("/v1/realtime");
     let success = (200..300).contains(&status);
     let mut on_failure: Option<Box<dyn FnOnce() + Send>> = None;
@@ -396,7 +397,7 @@ async fn finish_call(
         let stored = live_state.calls.put(
             &call_id,
             Call {
-                auth_id: credential.id.clone(),
+                auth_id: picked.credential.id.clone(),
                 session_id,
                 owner_key: principal.key.clone(),
                 owner_provider: principal.provider.clone(),
@@ -416,7 +417,7 @@ async fn finish_call(
             // the call; weak, so the call can drop.
             let calls = Arc::downgrade(&live_state.calls);
             let (id, token) = (stored.call_id.clone(), stored.token);
-            start_call_channel(&request, &stored, media, credential, selection);
+            start_call_channel(&request, &stored, media, picked);
             on_failure = Some(Box::new(move || {
                 if let Some(calls) = calls.upgrade() {
                     calls.complete_token(&id, token, "response_write_failed");
@@ -429,13 +430,7 @@ async fn finish_call(
     RealtimeAttempt::call_answer(observation, &request.rt, status, retained, response)
 }
 
-fn start_call_channel(
-    request: &CallRequest,
-    stored: &Call,
-    media: Arc<dyn MediaSession>,
-    credential: Arc<ck_provider::credential::Credential>,
-    selection: (&'static str, String),
-) {
+fn start_call_channel(request: &CallRequest, stored: &Call, media: Arc<dyn MediaSession>, picked: Picked) {
     let CallRequest {
         rt,
         live_state,
@@ -449,21 +444,27 @@ fn start_call_channel(
     let calls = Arc::downgrade(&live_state.calls);
     let (id, token) = (stored.call_id.clone(), stored.token);
     if let Some(events) = media.events() {
+        let meter = principal.meter(rt, &picked.credential, &call.model);
         let opened = Opened {
             rt: rt.clone(),
             settings: live_state.settings,
-            events: ck_translate::realtime::Events::Realtime,
-            model: Some(requested.clone()),
+            events: Events::Realtime,
             upstream_model: call.model.clone(),
-            credential: credential.clone(),
+            credential: picked.credential,
             call_id: Some(id.clone()),
-            facts: principal.facts(headers, axum::http::Method::POST, uri.path(), requested, selection),
-            meter: principal.meter(rt, &credential, &call.model),
+            facts: principal.facts(
+                headers,
+                axum::http::Method::POST,
+                uri.path(),
+                requested,
+                picked.selection,
+            ),
+            meter,
             hangup: stored.ended.clone(),
         };
 
         rt.tasks.spawn(async move {
-            let cause = session::run_call(opened, events, &*media).await;
+            let cause = session::run_call(opened, picked.reserved, events, &*media).await;
             if let Some(calls) = calls.upgrade() {
                 calls.complete_token(&id, token, cause);
             }

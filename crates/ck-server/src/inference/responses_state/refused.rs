@@ -15,6 +15,7 @@ pub enum Refused {
     Unsupported,
     /// The expanded request exceeds stream storage.
     Storage,
+    StoreFull,
     /// Retrieval was asked for events by this query parameter; it answers one JSON object.
     Events(&'static str),
     Defect,
@@ -64,7 +65,7 @@ impl Refused {
                 "previous_response_id",
                 "unsupported_value",
             ),
-            Self::Storage => (
+            Self::Storage | Self::StoreFull => (
                 503,
                 "Stream storage is exhausted.",
                 "server_error",
@@ -101,6 +102,7 @@ impl Refused {
 
 pub(super) fn stored_error(error: ck_stream::Error) -> Refused {
     match error {
+        ck_stream::Error::StoreFull => Refused::StoreFull,
         ck_stream::Error::Gone => Refused::NotFound,
         ck_stream::Error::StorageExhausted | ck_stream::Error::Io(_) => Refused::Storage,
         _ => Refused::Defect,

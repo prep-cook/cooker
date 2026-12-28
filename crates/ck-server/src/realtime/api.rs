@@ -25,6 +25,8 @@ mod capture_tests;
 mod client_key;
 #[cfg(feature = "media-relay")]
 mod dialer;
+#[cfg(test)]
+mod full_store_tests;
 mod hangup;
 mod http;
 mod lifecycle;

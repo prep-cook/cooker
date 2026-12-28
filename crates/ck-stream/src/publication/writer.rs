@@ -91,10 +91,11 @@ impl Writer {
     /// Keeps the stream out of eviction and expiry until it is invalidated, so its records
     /// outlive allocations by other exchanges and idle time: a live session's metadata stays
     /// readable for its accounting after the session ends. Allocations that would need its
-    /// frames fail with `StorageExhausted` instead. Its owner ends it with `finish(Terminal::Gone)`
+    /// frames fail with `StoreFull` instead. Its owner ends it with `finish(Terminal::Gone)`
     /// once its readers are done, which removes it from the cache; until then it stays.
     pub fn keep_cached(&self) {
         self.stream.kept.store(true, Ordering::Release);
+        self.stream.retention.refresh(&self.stream);
     }
 
     /// Client egress demand. Resolves with a new count once a client egress reader
@@ -144,7 +145,7 @@ impl Writer {
         let result = self
             .stream
             .with_metadata(|| self.reserve_locked(len, kind, correlation));
-        if matches!(result, Err(Error::StorageExhausted | Error::Io(_))) {
+        if matches!(result, Err(Error::StoreFull | Error::StorageExhausted | Error::Io(_))) {
             self.stream.exhausted();
         }
         result

@@ -14,6 +14,7 @@ pub(super) type StartRefusal = (ExecError, Option<Rejection>);
 type StartedAttempt = Result<(Arc<Streams>, HeaderMap, u16, Option<Exchange>), StartRefusal>;
 
 pub(super) enum Start {
+    Busy,
     Unavailable,
     Ended(Terminal),
     Sent(Box<StartedAttempt>, Option<ck_data_control::lcp::Match>),
@@ -84,6 +85,11 @@ struct Progress<'a> {
 }
 
 impl Progress<'_> {
+    /// The stream pool filled up before anything went upstream: no attempt was made.
+    fn unsent_full(&self, error: &ExecError) -> bool {
+        !self.usage.sent() && error.stream_failure == Some(StreamFailure::StoreFull)
+    }
+
     fn new(picked: Picked, queue: &crate::observability::usage::UsageQueue) -> Self {
         let started_at = Instant::now();
         let (usage, telemetry) = usage_record::observe(queue, started_at);
@@ -144,7 +150,7 @@ impl Finalizer {
         let Parts {
             streams,
             publication,
-            usage_reader,
+            mut usage_reader,
             mut wire,
             mut attempt,
             started,
@@ -171,8 +177,17 @@ impl Finalizer {
         let client_session = this.client_session(&picked);
         let usage_handle = wire.response.allocator();
         let mut seen = Progress::new(picked, this.rt.usage_queue());
-        let client = client_session.as_deref();
-        let answer = this.send(target, wire, client, &streams, &mut seen).await;
+        let answer = this
+            .send(target, wire, client_session.as_deref(), &streams, &mut seen)
+            .await;
+        if answer.as_ref().is_err_and(|error| seen.unsent_full(error)) {
+            // Everything is free before the client hears of it: it may send its next request at once.
+            drop((usage_reader, usage_handle, publication, streams, seen));
+            drop(this);
+            drop(attempt);
+            let _ = started.send(Start::Busy);
+            return;
+        }
         // Count adapters may refuse a locally unsupported endpoint after refencing.
         if this.bind_dispatch && counting && !answer.as_ref().is_err_and(ck_provider::pipeline::refused_local_count) {
             this.bind(&mut seen.picked);
@@ -180,21 +195,12 @@ impl Finalizer {
         // Read here: the start below takes the pick.
         let session = this.call.session.get().cloned().unwrap_or_default();
         let session = session.picked(seen.picked.lcp.as_ref());
-        let mut result = match answer {
-            Err(error) => {
-                this.report_refusal(&error, started, &mut seen);
-                Err(error)
-            }
-            Ok((begun, transport)) => {
-                let producer = this.report_answer(target, begun, &streams, started, &mut seen);
-                this.producer_end(producer, transport, &streams, &mut seen).await
-            }
-        };
+        let mut result = this.answered(target, answer, &streams, started, &mut seen).await;
         #[cfg(test)]
         hold(&this.rt.before_settlement).await;
         let binding = this.native_binding(&mut result, &mut seen);
         // Every outcome above left the response stream with a terminal, so the reader ends.
-        let (mut usage, facts) = usage_snapshot::read(usage_handle, usage_reader).await;
+        let (mut usage, facts) = usage_snapshot::read(usage_handle, &mut usage_reader).await;
         seen.take_reported(&mut usage);
         let (debit_scope, debit, cost) = this.account(target, seen.usage.noted_model().as_deref(), &usage);
         let settled: Outcome = this.rt.control.complete(attempt.completion, debit, cost);
@@ -210,10 +216,10 @@ impl Finalizer {
         gate.send_replace(true);
         let _ = outcome.send(result.clone());
         let unfinished = this.unfinished(&streams, &result);
-        // The request ID, then this share of the streams (the client body may hold the other).
         drop(settled);
         drop(attempt.request);
-        drop(streams);
+        // Even without a client, the usage reader protects the exchange through settlement.
+        drop((usage_reader, streams));
         // A committed attempt's selection result is the producer's outcome. One cut off because
         // its client left, or by a shutdown, has none: its lease is dropped.
         if let Some(lease) = lease.await.ok().filter(|_| !unfinished) {

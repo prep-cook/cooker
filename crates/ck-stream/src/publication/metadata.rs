@@ -25,7 +25,7 @@ impl Stream {
                         return Err(Error::Gone);
                     }
                     if !self.retention.make_room(self.id, bytes) {
-                        return Err(Error::StorageExhausted);
+                        return Err(Error::StoreFull);
                     }
                 }
             }

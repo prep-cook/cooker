@@ -53,29 +53,63 @@ impl Hasher for IdHasher {
 struct Entry {
     stream: Arc<Stream>,
     queued: Duration,
+    dependents: Vec<u64>,
+    idle_key: Option<(Duration, u64)>,
 }
 
 #[derive(Default)]
 pub(crate) struct Cache {
     streams: HashMap<u64, Entry, BuildHasherDefault<IdHasher>>,
     order: BTreeSet<(Duration, u64)>,
+    /// Pressure considers whole idle exchanges. Expiry still considers individual streams.
+    idle: BTreeSet<((Duration, u64), u64)>,
 }
 
 impl Cache {
     fn insert(&mut self, stream: Arc<Stream>) {
         let queued = stream.last_read();
         self.order.insert((queued, stream.id));
-        self.streams.insert(stream.id, Entry { stream, queued });
+        if let Some(request) = stream.request() {
+            self.unqueue(request.id);
+            self.streams.get_mut(&request.id).unwrap().dependents.push(stream.id);
+        }
+        self.streams.insert(
+            stream.id,
+            Entry {
+                stream,
+                queued,
+                dependents: Vec::new(),
+                idle_key: None,
+            },
+        );
     }
 
     fn get(&self, id: u64) -> Option<Arc<Stream>> {
         self.streams.get(&id).map(|entry| entry.stream.clone())
     }
 
-    fn remove(&mut self, id: u64) -> Option<Arc<Stream>> {
+    fn take(&mut self, id: u64) -> Option<Entry> {
         let entry = self.streams.remove(&id)?;
         self.order.remove(&(entry.queued, id));
-        Some(entry.stream)
+        if let Some(key) = entry.idle_key {
+            self.idle.remove(&(key, id));
+        }
+        Some(entry)
+    }
+
+    /// Unlike pressure, expiry and explicit removal can leave part of a unit cached.
+    fn remove(&mut self, id: u64) {
+        let Some(entry) = self.take(id) else { return };
+        if let Some(request) = entry.stream.request()
+            && let Some(parent) = self.streams.get_mut(&request.id)
+        {
+            parent.dependents.retain(|&child| child != id);
+            self.refresh(request.id);
+        }
+        // An explicitly discarded request can leave independent responses behind.
+        for child in entry.dependents {
+            self.refresh(child);
+        }
     }
 
     fn requeue(&mut self, key: (Duration, u64), read: Duration) {
@@ -119,6 +153,16 @@ pub(crate) struct Retention {
 }
 
 impl Retention {
+    pub(crate) fn refresh(&self, stream: &Stream) {
+        if let Some(owner) = self.owner.upgrade() {
+            let mut cache = owner.cache.lock();
+            let root = stream
+                .request()
+                .filter(|request| cache.streams.contains_key(&request.id));
+            cache.refresh(root.map_or(stream.id, |request| request.id));
+        }
+    }
+
     pub(crate) fn make_room(&self, exclude: u64, bytes: usize) -> bool {
         self.owner
             .upgrade()
@@ -209,8 +253,9 @@ impl Inner {
                 cursor = Some((read, id));
                 continue;
             }
-            cache.remove(id);
             stream.invalidate_locked(&mut state);
+            drop(state);
+            cache.remove(id);
         }
     }
 
@@ -302,7 +347,7 @@ impl Inner {
                 Ok(frame) => return Ok(frame),
                 Err(error) if error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none() => {
                     if !self.evict(Some(exclude), Need::Frames(remaining)) {
-                        return Err(Error::StorageExhausted);
+                        return Err(Error::StoreFull);
                     }
                 }
                 // tmpfs refused growth (ENOSPC) or a cold prefault (EFAULT). Evicted frames are
@@ -429,8 +474,7 @@ impl Store {
     }
 
     fn admit(&self, request: Option<&Arc<Stream>>) -> Result<Writer, Error> {
-        // Header slots bound the live streams, not the cache: when none is free, evict the least
-        // recently read stream exactly as under frame pressure. Invalidation frees its slot.
+        // Invalidation frees slots even while handles to an evicted exchange still exist.
         let slot = loop {
             if self.inner.closed.load(Ordering::Acquire) {
                 return Err(Error::Closed);
@@ -439,7 +483,7 @@ impl Store {
                 break slot;
             }
             if !self.inner.evict(request.map(|request| request.id), Need::Slot) {
-                return Err(Error::StorageExhausted);
+                return Err(Error::StoreFull);
             }
         };
         // Allocate before taking the cache lock, which every admission and lookup waits on:
@@ -452,7 +496,7 @@ impl Store {
             checked_add(&NEXT_ID, 1).ok_or(Error::StorageExhausted)
         }
         // Linked under the cache lock, which eviction and expiry hold until they invalidate.
-        .and_then(|id| request.map_or(Ok(id), |request| request.depend(&request.state.lock()).map(|()| id)))?;
+        .and_then(|id| request.map_or(Ok(id), |request| request.depend().map(|()| id)))?;
         let now = self.inner.retention.clock.now();
         Arc::get_mut(&mut storage)
             .expect("unshared allocation")
@@ -502,9 +546,8 @@ impl Store {
         self.inner.closed.store(true, Ordering::Release);
         {
             let _retention = self.inner.retention.retain();
-            let mut cache = self.inner.cache.lock();
-            cache.order.clear();
-            for Entry { stream, .. } in std::mem::take(&mut cache.streams).into_values() {
+            let cache = std::mem::take(&mut *self.inner.cache.lock());
+            for Entry { stream, .. } in cache.streams.into_values() {
                 stream.finish(Terminal::Shutdown);
             }
         }

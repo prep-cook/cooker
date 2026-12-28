@@ -497,9 +497,10 @@ fn not_utf8(executor: &str) -> ExecError {
 /// The attempt failure of a scratch storage error.
 fn stored(error: ck_stream::Error) -> ExecError {
     match error {
-        ck_stream::Error::StorageExhausted | ck_stream::Error::Io(_) | ck_stream::Error::Gone => {
-            ExecError::stored(&error)
-        }
+        ck_stream::Error::StoreFull
+        | ck_stream::Error::StorageExhausted
+        | ck_stream::Error::Io(_)
+        | ck_stream::Error::Gone => ExecError::stored(&error),
         error => defect(&format!("scratch storage failed: {error}")),
     }
 }

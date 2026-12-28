@@ -35,14 +35,20 @@ impl Reader {
                 if let Err(error) = stream.try_charge_metadata(READER_BYTES) {
                     return (Err(error), false);
                 }
+                let idle = state.idle();
+                if idle {
+                    stream.idle.store(false, Ordering::Release);
+                }
                 state.readers += 1;
-                (Ok(()), true)
+                (Ok(idle), true)
             })
         });
-        if matches!(result, Err(Error::StorageExhausted)) {
+        if matches!(result, Err(Error::StoreFull | Error::StorageExhausted)) {
             stream.exhausted();
         }
-        result?;
+        if result? {
+            stream.retention.refresh(&stream);
+        }
         Ok(Self {
             stream,
             next: after,
@@ -133,11 +139,18 @@ impl Reader {
 
 impl Drop for Reader {
     fn drop(&mut self) {
-        self.stream.retention.reading(&self.stream, |state| {
+        let idle = self.stream.retention.reading(&self.stream, |state| {
             state.readers -= 1;
             self.stream.release_metadata(READER_BYTES);
-            ((), true)
+            let idle = state.idle();
+            if idle {
+                self.stream.idle.store(true, Ordering::Release);
+            }
+            (idle, true)
         });
+        if idle {
+            self.stream.retention.refresh(&self.stream);
+        }
     }
 }
 

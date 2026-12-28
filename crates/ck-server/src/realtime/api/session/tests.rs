@@ -108,7 +108,6 @@ async fn full(usage_fits: bool) -> Full {
         rt: rt.clone(),
         settings: Realtime::default(),
         events: Events::Realtime,
-        model: None,
         upstream_model: "gpt-realtime".into(),
         credential: Arc::new(credential),
         call_id: None,
@@ -272,7 +271,7 @@ async fn settle_log(opened: Opened, ended: Ended, held: sessions::Held) -> Strin
         Instant::now(),
         "rt_pending",
         ended,
-        Some(held),
+        held,
         None,
         Transport::Socket(Liveness::default(), settings),
     )

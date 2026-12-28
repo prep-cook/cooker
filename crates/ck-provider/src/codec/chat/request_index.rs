@@ -164,6 +164,8 @@ mod tests {
     #[test]
     fn growth_past_the_quota_fails_before_allocating() {
         let pool = Pool::new(1024);
+        // The first finished stream allocates the store's list of finished streams.
+        drop(pool.store.create().unwrap());
         let mut owner = pool.store.create().unwrap();
         let mut permit = owner.reserve_metadata(0).unwrap();
         let mut index: Index<(usize, u32, u64), usize> = Index::new();

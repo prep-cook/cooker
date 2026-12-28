@@ -65,6 +65,7 @@ impl Run<'_> {
         };
         let (started, gate, publication, mut flight) = self.launch(lease, prepared, ask, *sent);
         let start = match started.await {
+            Ok(Start::Busy) => return Ran::Stop(ExecError::stream(StreamFailure::StoreFull), flight.lease.take()),
             // Selection and provider execution run on different tasks. A credential may
             // be revoked in between, with no upstream response (or usage) to report.
             Ok(Start::Ended(terminal)) => {

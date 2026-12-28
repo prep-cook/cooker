@@ -7,6 +7,27 @@ use tokio::task::JoinHandle;
 use super::*;
 
 impl Finalizer {
+    /// Reports the start of the attempt and waits for its end.
+    pub(super) async fn answered(
+        &self,
+        target: &Target,
+        answer: Result<(Started, Option<TurnCancel>), ExecError>,
+        streams: &Arc<Streams>,
+        started: oneshot::Sender<Start>,
+        seen: &mut Progress<'_>,
+    ) -> Result<(), ExecError> {
+        match answer {
+            Err(error) => {
+                self.report_refusal(&error, started, seen);
+                Err(error)
+            }
+            Ok((begun, transport)) => {
+                let producer = self.report_answer(target, begun, streams, started, seen);
+                self.producer_end(producer, transport, streams, seen).await
+            }
+        }
+    }
+
     /// Tells the handler that the upstream did not answer.
     pub(super) fn report_refusal(&self, error: &ExecError, started: oneshot::Sender<Start>, seen: &mut Progress<'_>) {
         if self.call.protocol == Protocol::Chat {

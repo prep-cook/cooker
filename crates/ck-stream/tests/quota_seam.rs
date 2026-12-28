@@ -197,10 +197,7 @@ fn scratch_partial_pool_failure_rolls_back_and_reports_terminal() {
     let borrowed = pinned.chunk(0).unwrap();
     let mut writer = store.create().unwrap();
     let mut reader = store.reader(writer.id(), 0).unwrap();
-    assert!(matches!(
-        writer.begin_scratch(2 * FRAME_BYTES),
-        Err(Error::StorageExhausted)
-    ));
+    assert!(matches!(writer.begin_scratch(2 * FRAME_BYTES), Err(Error::StoreFull)));
     // The one free frame was rolled back; the scratch-held owner returns nothing to evict.
     assert_eq!(store.used_frames(), 3);
     assert_eq!(borrowed, &[2; FRAME_BYTES]);

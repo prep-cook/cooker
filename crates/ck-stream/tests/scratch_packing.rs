@@ -146,10 +146,7 @@ fn mixed_leases_fail_at_the_frame_cap_and_roll_back() {
     let held = lease(&mut owner, &[8; 4 * FRAME_BYTES]).unwrap();
     let mut writer = store.create().unwrap();
     let small = lease(&mut writer, b"small").unwrap();
-    assert!(matches!(
-        writer.begin_scratch(2 * FRAME_BYTES),
-        Err(Error::StorageExhausted)
-    ));
+    assert!(matches!(writer.begin_scratch(2 * FRAME_BYTES), Err(Error::StoreFull)));
     assert_eq!(store.used_frames(), 5);
     assert_eq!(contents(&small), b"small");
     drop(small);

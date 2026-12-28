@@ -97,6 +97,14 @@ fn an_allocation_failure_after_the_terminal_keeps_the_terminal() {
     assert!(next.begin_scratch(FRAME_BYTES).is_ok());
 }
 
+fn check_refusal(refused: Error, pinned: usize, label: &str) {
+    if pinned > 0 {
+        assert!(matches!(refused, Error::StoreFull), "{label}: {refused:?}");
+    } else {
+        assert!(matches!(refused, Error::StorageExhausted), "{label}: {refused:?}");
+    }
+}
+
 /// With room held for a final record, records stop one frame early and a refused one leaves the
 /// stream running; the final record then fits even when another exchange holds the rest of the
 /// pool, and the producer picks the terminal. Without it, the refusal ends the stream.
@@ -169,7 +177,7 @@ fn room_held_for_a_final_record_survives_a_full_quota_and_pool() {
                 Err(error) => break error,
             }
         };
-        assert!(matches!(refused, Error::StorageExhausted), "{label}: {refused:?}");
+        check_refusal(refused, pinned, &label);
         assert_eq!(appended, records, "{label}: half-frame records before the refusal");
         producer.release_final();
         let final_record = vec![7; last_bytes];
