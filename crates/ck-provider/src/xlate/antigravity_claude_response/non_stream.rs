@@ -7,32 +7,18 @@ pub(crate) fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, 
     let names = disambiguated_tool_name_map(ctx.original_request);
     let model = model_name(ctx.translated_request);
     let root = gj::parse(body);
-    let usage = |key: &str| root.get(&format!("response.usageMetadata.{key}")).int();
-    let (prompt, candidates, thoughts, total, cached) = (
-        usage("promptTokenCount"),
-        usage("candidatesTokenCount"),
-        usage("thoughtsTokenCount"),
-        usage("totalTokenCount"),
-        usage("cachedContentTokenCount"),
-    );
-    let mut output = candidates.wrapping_add(thoughts);
-    if output == 0 && total > 0 {
-        output = total.wrapping_sub(prompt).max(0);
-    }
+    let usage = root.get("response.usageMetadata");
     let mut out = br#"{"id":"","type":"message","role":"assistant","model":"","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}"#.to_vec();
     gj::set_str(&mut out, "id", root.get("response.responseId").bytes());
     gj::set_str(&mut out, "model", root.get("response.modelVersion").bytes());
-    gj::set_int(&mut out, "usage.input_tokens", prompt);
-    gj::set_int(&mut out, "usage.output_tokens", output);
-    if cached > 0 {
-        gj::set_int(&mut out, "usage.cache_read_input_tokens", cached);
-    }
+    set_usage(&mut out, &usage);
+    let finish = finish_cause(&root.get("response"));
     if translates_grounding(ctx.original_request, ctx.translated_request) {
         let gm = grounding_metadata(&root);
         if gm.exists() {
             let content = web_search_content(&web_search_tool_use_id(), &text_content(&root), &gm);
             gj::set_raw(&mut out, "content", content);
-            gj::set_str(&mut out, "stop_reason", "end_turn");
+            gj::set_str(&mut out, "stop_reason", stop_reason(finish.as_ref(), false));
             gj::set_int(&mut out, "usage.server_tool_use.web_search_requests", 1);
             return Ok(out);
         }
@@ -165,18 +151,34 @@ pub(crate) fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, 
     if !acc.blocks.is_empty() {
         gj::set_raw(&mut out, "content", gj::join(&acc.blocks));
     }
-    let stop_reason = if has_tool_call {
-        "tool_use"
-    } else if root.get("response.candidates.0.finishReason").bytes().as_ref() == b"MAX_TOKENS" {
-        "max_tokens"
-    } else {
-        "end_turn"
-    };
-    gj::set_str(&mut out, "stop_reason", stop_reason);
-    if prompt == 0 && output == 0 && !root.get("response.usageMetadata").exists() {
+    gj::set_str(&mut out, "stop_reason", stop_reason(finish.as_ref(), has_tool_call));
+    if !usage.exists() {
         gj::delete(&mut out, "usage");
     }
     Ok(out)
+}
+
+fn set_usage(out: &mut Vec<u8>, usage: &Res<'_>) {
+    let prompt = usage.get("promptTokenCount").int();
+    let tool_use = usage.get("toolUsePromptTokenCount");
+    let input = prompt.wrapping_add(tool_use.int());
+    let cached = usage.get("cachedContentTokenCount").int();
+    let total = usage.get("totalTokenCount");
+    let mut output = usage
+        .get("candidatesTokenCount")
+        .int()
+        .wrapping_add(usage.get("thoughtsTokenCount").int());
+    if output == 0 && total.int() > 0 {
+        output = total.int().wrapping_sub(input).max(0);
+    }
+    gj::set_int(out, "usage.input_tokens", input);
+    gj::set_int(out, "usage.output_tokens", output);
+    if cached > 0 {
+        gj::set_int(out, "usage.cache_read_input_tokens", cached);
+    }
+    if tool_use.exists() && total.exists() {
+        gj::set_int(out, "usage.x_ck.total_tokens", total.int());
+    }
 }
 
 /// The non-stream content blocks being assembled.

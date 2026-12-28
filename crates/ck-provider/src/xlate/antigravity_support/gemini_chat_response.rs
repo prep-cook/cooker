@@ -38,26 +38,34 @@ pub(crate) fn base(raw: &[u8], template: &[u8], created: &mut i64) -> Vec<u8> {
     }
     let usage = gj::get(raw, "usageMetadata");
     if usage.exists() {
-        let thoughts = usage.get("thoughtsTokenCount").int();
-        gj::set_int(
-            &mut out,
-            "usage.completion_tokens",
-            usage.get("candidatesTokenCount").int().wrapping_add(thoughts),
-        );
-        let total = usage.get("totalTokenCount");
-        if total.exists() {
-            gj::set_int(&mut out, "usage.total_tokens", total.int());
-        }
-        gj::set_int(&mut out, "usage.prompt_tokens", usage.get("promptTokenCount").int());
-        if thoughts > 0 {
-            gj::set_int(&mut out, "usage.completion_tokens_details.reasoning_tokens", thoughts);
-        }
-        let cached = usage.get("cachedContentTokenCount").int();
-        if cached > 0 {
-            gj::set_int(&mut out, "usage.prompt_tokens_details.cached_tokens", cached);
-        }
+        set_usage(&mut out, &usage);
     }
     out
+}
+
+pub(crate) fn set_usage(t: &mut Vec<u8>, usage: &Res<'_>) {
+    let cached = usage.get("cachedContentTokenCount").int();
+    let thoughts = usage.get("thoughtsTokenCount").int();
+    gj::set_int(
+        t,
+        "usage.completion_tokens",
+        usage.get("candidatesTokenCount").int().wrapping_add(thoughts),
+    );
+    let total = usage.get("totalTokenCount");
+    if total.exists() {
+        gj::set_int(t, "usage.total_tokens", total.int());
+    }
+    let prompt = usage
+        .get("promptTokenCount")
+        .int()
+        .wrapping_add(usage.get("toolUsePromptTokenCount").int());
+    gj::set_int(t, "usage.prompt_tokens", prompt);
+    if thoughts > 0 {
+        gj::set_int(t, "usage.completion_tokens_details.reasoning_tokens", thoughts);
+    }
+    if cached > 0 {
+        gj::set_int(t, "usage.prompt_tokens_details.cached_tokens", cached);
+    }
 }
 
 /// The part's text: `text`, or a transcription's text when there is none.
@@ -100,7 +108,6 @@ pub(crate) fn image_payload(index: usize, url: &[u8]) -> Vec<u8> {
 
 /// ConvertGeminiResponseToOpenAINonStream.
 pub fn non_stream(ctx: &ResponseCtx<'_>, raw: &[u8]) -> Result<Vec<u8>, Error> {
-    let names = common::sanitized_tool_name_map(ctx.original_request);
     let mut created = 0;
     let mut out = base(
         raw,
@@ -108,9 +115,20 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, raw: &[u8]) -> Result<Vec<u8>, Error> {
         &mut created,
     );
     let candidates = gj::get(raw, "candidates");
-    if !candidates.is_array() {
+    if !candidates.is_array() || !candidates.get("0").exists() {
+        let response = gj::parse(raw);
+        if crate::gemini_stream::prompt_blocked(&response) {
+            let choice = br#"[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"content_filter","native_finish_reason":""}]"#;
+            gj::set_raw(&mut out, "choices", choice);
+            gj::set_str(
+                &mut out,
+                "choices.0.native_finish_reason",
+                response.get("promptFeedback.blockReason").bytes(),
+            );
+        }
         return Ok(out);
     }
+    let names = common::sanitized_tool_name_map(ctx.original_request);
     let mut choices = vec![];
     candidates.each(|_, candidate| {
         let mut choice = br#"{"index":0,"message":{"role":"assistant","content":null,"reasoning_content":null,"tool_calls":null},"finish_reason":null,"native_finish_reason":null}"#.to_vec();

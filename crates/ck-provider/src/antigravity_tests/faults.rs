@@ -194,6 +194,7 @@ fn stream_counts_keep_the_last_report_of_each() {
         serde_json::json!({"response": {"cpaUsageMetadata": {"candidatesTokenCount": 1, "thoughtsTokenCount": 2}}}),
         serde_json::json!({"response": {"candidates": []}}),
         serde_json::json!({"response": {"usageMetadata": {"candidatesTokenCount": 4, "totalTokenCount": 10}}}),
+        serde_json::json!({"response": {"usageMetadata": {"cachedContentTokenCount": 2, "candidatesTokenCount": 4}}}),
     ];
     let after = |count: usize| noted(Format::OpenAI, &events[..count]);
     assert_eq!(after(0), None);
@@ -201,6 +202,7 @@ fn stream_counts_keep_the_last_report_of_each() {
     assert_eq!(after(2), Some([Some(3), Some(3), Some(6)]));
     assert_eq!(after(3), after(2));
     assert_eq!(after(4), Some([Some(3), Some(6), Some(10)]));
+    assert_eq!(after(5), after(4));
 }
 
 /// What is no whole number from 0 up is a count the upstream did not send.
@@ -304,4 +306,124 @@ async fn a_rate_limit_keeps_its_retry_after_header() {
             assert_eq!(served.load(SeqCst), sent + 1, "{op} {attempt}");
         }
     }
+}
+
+async fn mock_buffered_messages(body: &str) -> (Result<ExecResponse, ExecError>, crate::exec::UsageSink) {
+    let mock = Mock::start(&serde_json::json!({"status": 200, "body": body})).await;
+    let mut s = scenario("gemini_execute_basic").clone();
+    s["attributes"] = serde_json::json!({"base_url": format!("http://{}", mock.addr())});
+    s["source"] = "claude".into();
+    s["model"] = "claude-sonnet-4-6".into();
+    s["payload"] = r#"{"max_tokens":8,"messages":[{"role":"user","content":"hello"}]}"#.into();
+    let req = request(&s);
+    let usage = req.usage.clone();
+    let result = AntigravityExecutor::default()
+        .execute_reported(&credential(&s, ""), req, &Config::default())
+        .await;
+    (result, usage)
+}
+
+#[tokio::test]
+async fn antigravity_answer_buffered_requires_a_finish_reason() {
+    for finished in [false, true] {
+        let mut body = "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"First,\"}]}}]}}\n\n".to_owned();
+        if finished {
+            body.push_str("data: {\"response\":{\"candidates\":[{\"finishReason\":\"STOP\"}]}}\n\n");
+        }
+        let (result, _) = mock_buffered_messages(&body).await;
+        if finished {
+            let ResponseBody::Buffered(answer) = result.unwrap().body else {
+                panic!("expected a buffered answer")
+            };
+            assert_eq!(gj::get(&answer, "content.0.text").bytes().as_ref(), b"First,");
+        } else {
+            let error = result.err().expect("accepted an unfinished answer");
+            assert_eq!(error.status, 502);
+            assert_eq!(error.scope, crate::exec::FailureScope::Credential);
+        }
+    }
+}
+
+/// The stream's error reaches a buffered client as it reaches a streaming one, also after a finish.
+#[tokio::test]
+async fn antigravity_answer_buffered_reports_an_error_event() {
+    let finish =
+        r#"{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"x"}]},"finishReason":"STOP"}]}}"#;
+    for (before, code) in [("", 429), ("", 400), (finish, 503)] {
+        let error = format!(r#"{{"error":{{"code":{code},"message":"upstream said no"}}}}"#);
+        let (result, _) = mock_buffered_messages(&format!("data: {before}\n\ndata: {error}\n\n")).await;
+        let answer = result.err().expect("an error event passed as an answer");
+        assert_eq!(answer.status, code);
+        assert_eq!(answer.body.as_ref(), error.as_bytes());
+    }
+}
+
+/// An event may take several lines, and usage may follow the finish in an event of its own.
+#[tokio::test]
+async fn antigravity_answer_buffered_reads_split_events_and_late_usage() {
+    let text = r#"{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"First,"}]}}]}}"#;
+    let counts = r#""usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":2,"totalTokenCount":10}"#;
+    let candidates = r#""candidates":[{"finishReason":"STOP"}]"#;
+    let split = format!("data: {{\"response\":\ndata: {{{candidates},{counts}}}}}\n\n");
+    let late = format!(
+        "data: {{\"traceId\":\"late-usage\",\"response\":{{{candidates}}}}}\n\n\
+         data: {{\"traceId\":\"late-usage\",\"response\":{{{counts}}}}}\n\n"
+    );
+    for end in [split, late] {
+        let (result, _) = mock_buffered_messages(&format!("data: {text}\n\n{end}")).await;
+        let ResponseBody::Buffered(answer) = result.unwrap().body else {
+            panic!("expected a buffered answer")
+        };
+        assert_eq!(gj::get(&answer, "content.0.text").bytes().as_ref(), b"First,", "{end}");
+        assert_eq!(gj::get(&answer, "usage.input_tokens").int(), 8, "{end}");
+        assert_eq!(gj::get(&answer, "usage.output_tokens").int(), 2, "{end}");
+    }
+}
+
+/// Text before a block leaves no unfinished candidate that would hide the block.
+#[test]
+fn antigravity_answer_merges_a_late_block_without_a_candidate() {
+    let text = r#"{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"First,"}]}}]}}"#;
+    let block = r#"{"response":{"promptFeedback":{"blockReason":"SAFETY"}}}"#;
+    let merged = crate::antigravity_request::merge_stream(format!("{text}\n{block}\n").as_bytes());
+    assert!(!gj::get(&merged, "response.candidates").exists());
+    assert_eq!(
+        gj::get(&merged, "response.promptFeedback.blockReason").bytes().as_ref(),
+        b"SAFETY"
+    );
+}
+
+#[tokio::test]
+async fn antigravity_answer_buffered_accepts_prompt_block() {
+    for reason in ["BLOCK_REASON_UNSPECIFIED", "SAFETY"] {
+        let body = format!(
+            "data: {{\"response\":{{\"promptFeedback\":{{\"blockReason\":\"{reason}\"}}}}}}\n\n\
+             data: {{\"response\":{{\"usageMetadata\":{{\"promptTokenCount\":8,\"totalTokenCount\":8}}}}}}\n\n"
+        );
+        let (result, _) = mock_buffered_messages(&body).await;
+        if reason == "BLOCK_REASON_UNSPECIFIED" {
+            assert_eq!(result.err().expect("accepted an unfinished answer").status, 502);
+        } else {
+            let ResponseBody::Buffered(answer) = result.unwrap().body else {
+                panic!("expected a buffered answer")
+            };
+            assert_eq!(gj::get(&answer, "stop_reason").bytes().as_ref(), b"refusal");
+            assert!(gj::get(&answer, "content").array().is_empty());
+            assert_eq!(gj::get(&answer, "usage.input_tokens").int(), 8);
+        }
+    }
+}
+
+#[tokio::test]
+async fn antigravity_answer_incomplete_buffered_notes_reported_usage() {
+    let body = concat!(
+        "data: {\"response\":{\"usageMetadata\":{\"promptTokenCount\":8,\"toolUsePromptTokenCount\":2}}}\n\n",
+        "data: {\"response\":{\"usageMetadata\":{\"candidatesTokenCount\":1,\"totalTokenCount\":11}}}\n\n",
+    );
+    let (result, usage) = mock_buffered_messages(body).await;
+    assert_eq!(result.err().expect("accepted an unfinished answer").status, 502);
+    let reported = usage.reported().expect("upstream usage was not noted");
+    assert_eq!(reported.input_tokens, Some(10));
+    assert_eq!(reported.output_tokens, Some(1));
+    assert_eq!(reported.total_tokens, Some(11));
 }

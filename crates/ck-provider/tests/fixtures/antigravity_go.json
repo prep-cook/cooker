@@ -2465,7 +2465,10 @@
         "body": "data: [DONE]\n\n"
       },
       "request": "POST /v1internal:streamGenerateContent?alt=sse HTTP/1.1\r\nHost: UPSTREAM\r\nUser-Agent: antigravity/hub/2.9.1 darwin/arm64\r\nContent-Length: 267\r\nAuthorization: Bearer ya29.fake-ag\r\nContent-Type: application/json\r\nAccept-Encoding: gzip\r\n\r\n{\"project\":\"proj-ag\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"pro empty ag\"}]}],\"sessionId\":\"-2639203010993971157\"},\"model\":\"gemini-3-pro-preview\",\"userAgent\":\"antigravity\",\"requestType\":\"agent\",\"requestId\":\"agent-273b2c73-6b7c-45cc-a7e7-734b6d085c41\"}",
-      "output": "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":0,\"candidatesTokenCount\":0,\"totalTokenCount\":0}}",
+      "error": {
+        "status": 502,
+        "message": "Upstream answer ended without a finish reason."
+      },
       "usage": {
         "input_tokens": 0,
         "output_tokens": 0,
@@ -2474,7 +2477,7 @@
         "total_tokens": 0,
         "response_model": "",
         "reasoning_effort": "",
-        "failed": false
+        "failed": true
       }
     },
     {

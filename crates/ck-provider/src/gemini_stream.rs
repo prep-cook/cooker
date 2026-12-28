@@ -68,6 +68,13 @@ fn take_stop(trace: &[u8], now: Instant, consume: bool) -> bool {
     present
 }
 
+pub(crate) fn prompt_blocked(response: &gj::Res<'_>) -> bool {
+    let block = response.get("promptFeedback.blockReason");
+    let reason = block.bytes();
+    let reason = trim_space(&reason);
+    block.kind == gj::Kind::String && !reason.is_empty() && reason != b"BLOCK_REASON_UNSPECIFIED"
+}
+
 fn finish_reason(json: &[u8]) -> gj::Res<'_> {
     let reason = gj::get(json, "candidates.0.finishReason");
     if reason.exists() {

@@ -258,29 +258,44 @@ impl AntigravityExecutor {
         }
         let mut lines = gemini::captured_lines(proxy::lines(upstream.body, gemini::MAX_LINE), req.capture().clone());
         let mut buffer = Vec::new();
+        let mut counts = super::stream::Counts::default();
         let mut pending = Vec::new();
         while let Some(line) = lines.next().await {
             let line = line?;
             if let Some(frame) = gemini::join_payload(&mut pending, &line)
                 && let Some(payload) = sse::json_payload(&frame)
-                && gj::get(payload, "error.code").int() == 403
-                && terms_violation(403, payload)
             {
-                return Err(upstream_error(403, &headers, Bytes::copy_from_slice(payload)));
+                if let Some(error) = gemini::antigravity_error_event(payload, &headers) {
+                    req.capture()
+                        .record(crate::exec::CaptureEvent::ResponseError(&String::from_utf8_lossy(
+                            &error.body,
+                        )));
+                    return Err(error);
+                }
+                if let Some(usage) = super::stream::reported_usage(payload, true) {
+                    counts.merge(&usage);
+                    req.usage.note_reported(counts.canonical());
+                }
+                // One line per event: a payload sent over several lines has breaks between its members.
+                buffer.extend(payload.iter().map(|b| if *b == b'\n' { b' ' } else { *b }));
+                buffer.push(b'\n');
             }
             if let Some(accumulator) = accumulator.as_mut() {
                 accumulator.observe_sse_line(&line);
             }
-            let filtered = sse::filter_sse_usage_metadata(&line);
-            if let Some(payload) = sse::json_payload(&filtered) {
-                buffer.extend_from_slice(payload);
-                buffer.push(b'\n');
-            }
+        }
+        let merged = ag::merge_stream(&buffer);
+        let response = gj::get(&merged, "response");
+        if crate::gostr::trim_space(&response.get("candidates.0.finishReason").bytes()).is_empty()
+            && !sse::prompt_blocked(&response)
+        {
+            let message = "Upstream answer ended without a finish reason.";
+            req.capture().record(crate::exec::CaptureEvent::ResponseError(message));
+            return Err(gemini::status_err(502, message));
         }
         if let Some(accumulator) = accumulator {
             accumulator.commit();
         }
-        let merged = ag::merge_stream(&buffer);
         let merged = self
             .resolve_grounding(credential, cfg, req.source_format, &req, &prepared.translated, merged)
             .await;

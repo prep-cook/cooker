@@ -164,7 +164,7 @@ async fn execute_and_collect(
 fn check_response(
     name: &str,
     s: &Value,
-    (client, alt): (Format, bool),
+    client: Format,
     (output, streamed, error): &CollectedResponse,
     want_error: Option<&serde_json::Map<String, Value>>,
 ) {
@@ -199,7 +199,8 @@ fn check_response(
         &answered(output.unwrap_or("<none>")),
         &answered(&ruled(name, s["output"].as_str().unwrap_or("<none>"))),
     );
-    let want_stream = client_bytes(client, alt, s["chunks"].as_array().map_or(&[][..], Vec::as_slice));
+    // The response ingress consumes SSE even when the client asks for JSON.
+    let want_stream = client_bytes(client, false, s["chunks"].as_array().map_or(&[][..], Vec::as_slice));
     assert_same(
         name,
         "stream",
@@ -351,10 +352,10 @@ async fn replay_go_scenarios(scenarios: &[Value]) -> usize {
         let reports = Arc::new(UsageReports::default());
         let captures = Arc::new(Captures::default());
         req.usage = reports.sink().with_capture(captures.sink());
-        let (client, alt) = (req.response_format, req.alt.as_deref().is_some_and(|a| !a.is_empty()));
+        let client = req.response_format;
         let response = execute_and_collect(&executor, &cred, req, &cfg, s["cancel_when_idle"] == true).await;
         let want_error = s["error"].as_object();
-        check_response(name, s, (client, alt), &response, want_error);
+        check_response(name, s, client, &response, want_error);
         let wire = check_request(name, s, &mock, &reports, &cred);
         let mut events = check_capture_events(name, s, wire.as_deref(), &captures, want_error);
         crate::gemini::tests::check_refused_capture(name, s, &mut events);

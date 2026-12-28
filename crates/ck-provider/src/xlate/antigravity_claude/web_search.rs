@@ -85,6 +85,9 @@ pub(crate) fn web_search_request(model: &str, raw: &[u8]) -> Vec<u8> {
         );
     }
     set_stop_sequence_array(&mut out, &gj::get(raw, "stop_sequences"));
+    if provider(model) == Provider::Gemini {
+        set_response_schema(&mut out, raw);
+    }
     out
 }
 

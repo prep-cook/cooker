@@ -18,15 +18,31 @@ const MAX_USAGE_BYTES: u64 = 16 * 1024;
 
 impl State {
     /// Merges a partial `usageMetadata` into the retained snapshot: supplied members replace
-    /// their old values, omitted members keep them. Publishes the merged snapshot.
+    /// their old values. An explicit total holds until a count changes; the cached count is part of
+    /// the prompt's and leaves the total.
     pub(super) fn usage(&mut self, owner: &mut Writer, doc: &Document, usage: usize) -> Result<()> {
         super::super::object(doc, usage)?;
         let mut next = super::super::mapped(owner, |e| doc.write(usage, e))?;
         if let Some(previous) = self.usage.take() {
             let old = next.absorb(previous)?;
             let mut supplied = HashSet::new();
+            let (mut recounted, mut unknown) = (false, false);
             for current in next.children(next.root())? {
-                supplied.insert(name_text(&next, next.node(current)?.name.ok_or(Error::Schema)?)?);
+                let name = name_text(&next, next.node(current)?.name.ok_or(Error::Schema)?)?;
+                if matches!(
+                    name.as_str(),
+                    "promptTokenCount" | "candidatesTokenCount" | "thoughtsTokenCount" | "toolUsePromptTokenCount"
+                ) {
+                    let count = next.unsigned(current).ok();
+                    let before = next.member(old, &name)?.and_then(|n| next.unsigned(n).ok());
+                    recounted |= count != before;
+                    unknown |= count.is_none();
+                }
+                supplied.insert(name);
+            }
+            // With a count withdrawn, the old total is still the best that is known.
+            if recounted && !unknown {
+                supplied.insert("totalTokenCount".into());
             }
             let mut field = next.node(old)?.first;
             while let Some(n) = field {
@@ -120,10 +136,9 @@ fn known(doc: &Document, parent: usize, key: &str) -> Result<Option<u64>> {
 }
 
 /// Writes `canonical` as the reported `base` plus `addend`: Gemini counts tool-use prompt tokens
-/// apart from the prompt and thoughts apart from the candidates, and bills both. An omitted
-/// addend adds nothing; a null one, or one that is not an unsigned integer, leaves the sum
-/// unknown rather than failing the snapshot. Returns the name when the sum added a reported
-/// addend, so it is derived.
+/// apart from the prompt and thoughts apart from the candidates, and bills both. Either may be
+/// omitted; an addend that is null or not an unsigned integer leaves the sum unknown rather than
+/// failing the snapshot. Returns the name when the sum added a reported addend, so it is derived.
 fn sum(
     doc: &Document,
     root: usize,
@@ -132,13 +147,15 @@ fn sum(
     canonical: &'static str,
     e: &mut Encoder<'_, '_>,
 ) -> Result<Option<&'static str>> {
-    let Some(base) = known(doc, root, base)? else {
-        return Ok(None);
-    };
-    let (total, derived) = match doc.member(root, addend)? {
-        None => (base, None),
-        Some(node) => match doc.unsigned(node) {
-            Ok(addend) => (base.checked_add(addend).ok_or(Error::Schema)?, Some(canonical)),
+    let base = known(doc, root, base)?;
+    let (total, derived) = match (base, doc.member(root, addend)?) {
+        (None, None) => return Ok(None),
+        (Some(base), None) => (base, None),
+        (base, Some(node)) => match doc.unsigned(node) {
+            Ok(addend) => (
+                base.unwrap_or(0).checked_add(addend).ok_or(Error::Schema)?,
+                Some(canonical),
+            ),
             Err(Error::Schema) => return Ok(None),
             Err(error) => return Err(error),
         },

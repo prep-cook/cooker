@@ -394,7 +394,7 @@ impl State {
         self.emit_late_citations(out);
 
         let outputs = self.output_snapshot(self.message_status);
-        if !outputs.is_empty() {
+        if !outputs.is_empty() || incomplete_details == Some(CONTENT_FILTER_DETAILS) {
             gj::set_raw(&mut completed, "response.output", gj::join(&outputs));
         }
         if self.ws_done {
@@ -510,7 +510,7 @@ impl GoStream for State {
         if self.completed {
             return Ok(out);
         }
-        let finish_reason = root.get("candidates.0.finishReason").bytes();
+        let finish_reason = finish_reason(&root);
         if !finish_reason.is_empty() && self.finish_reason.is_empty() {
             self.finish_reason = finish_reason.into_owned();
         }

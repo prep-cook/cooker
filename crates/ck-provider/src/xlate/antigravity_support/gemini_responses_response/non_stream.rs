@@ -19,7 +19,7 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> 
     let mut resp =
         br#"{"id":"","object":"response","created_at":0,"status":"completed","background":false,"error":null,"incomplete_details":null}"#
             .to_vec();
-    let (_, status, incomplete_details) = terminal_state(&root.get("candidates.0.finishReason").bytes());
+    let (_, status, incomplete_details) = terminal_state(&finish_reason(&root));
     gj::set_str(&mut resp, "status", status);
     if let Some(details) = incomplete_details {
         gj::set_raw(&mut resp, "incomplete_details", details);
@@ -392,7 +392,7 @@ pub fn non_stream(ctx: &ResponseCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> 
     if has_grounding && !ws_appended {
         outputs.push(ws_item);
     }
-    if !outputs.is_empty() {
+    if !outputs.is_empty() || incomplete_details == Some(CONTENT_FILTER_DETAILS) {
         gj::set_raw(&mut resp, "output", gj::join(&outputs));
     }
     if has_grounding {

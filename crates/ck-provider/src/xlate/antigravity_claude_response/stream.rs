@@ -52,15 +52,17 @@ impl Sent {
         }
     }
 
-    /// The Anthropic usage object of these counts: input leaves the cache out (Go 912a038b)
-    /// and output is candidates plus thoughts. The total, which Anthropic usage has no member
-    /// for, goes to the gateway's `x_ck.total_tokens`. A count the upstream did not send stays
-    /// out, and nothing is derived from the total. A tool-use prompt, which has no member either,
-    /// is counted in the total when the upstream left that out.
+    /// Messages separates cache reads from uncached input, which includes tool prompts.
+    /// The response ingress reads the upstream total from `x_ck.total_tokens`.
     pub(super) fn usage(&self) -> Vec<u8> {
         let mut usage = b"{}".to_vec();
-        if let Some(prompt) = self.prompt {
-            let input = prompt.wrapping_sub(self.cached.unwrap_or(0)).max(0);
+        if self.prompt.is_some() || self.tool_use.is_some() {
+            let input = self
+                .prompt
+                .unwrap_or(0)
+                .wrapping_sub(self.cached.unwrap_or(0))
+                .max(0)
+                .wrapping_add(self.tool_use.unwrap_or(0));
             gj::set_int(&mut usage, "input_tokens", input);
         }
         if let Some(cached) = self.cached {
@@ -95,8 +97,7 @@ struct Stream {
     has_first_response: bool,
     response_type: u8,
     pub(super) index: i64,
-    has_finish_reason: bool,
-    finish_reason: Vec<u8>,
+    finish_cause: Option<FinishCause>,
     has_usage: bool,
     sent_final: bool,
     has_tool_use: bool,
@@ -325,13 +326,7 @@ impl Stream {
             self.stop_event();
             self.response_type = NONE;
         }
-        let stop_reason = if self.has_tool_use {
-            "tool_use"
-        } else if self.finish_reason == b"MAX_TOKENS" {
-            "max_tokens"
-        } else {
-            "end_turn"
-        };
+        let stop_reason = stop_reason(self.finish_cause.as_ref(), self.has_tool_use);
         let mut delta =
             format!(r#"{{"type":"message_delta","delta":{{"stop_reason":"{stop_reason}","stop_sequence":null}}}}"#)
                 .into_bytes();
@@ -421,17 +416,15 @@ impl Stream {
                 self.part(&part);
             }
         }
-        let finish = gj::get(raw, "response.candidates.0.finishReason");
-        if finish.exists() {
-            self.has_finish_reason = true;
-            self.finish_reason = finish.bytes().into_owned();
+        if let Some(cause) = finish_cause(&gj::get(raw, "response")) {
+            self.finish_cause = Some(cause);
         }
         if gj::get(raw, "response.usageMetadata").exists() {
             self.has_usage = true;
         }
         if self.web_search_mode
             && !self.has_web_search_tool
-            && self.has_finish_reason
+            && self.finish_cause.is_some()
             && !self.web_search_text.is_empty()
         {
             let text = std::mem::take(&mut self.web_search_text);
@@ -440,7 +433,7 @@ impl Stream {
             self.response_type = CONTENT;
             self.has_content = true;
         }
-        if self.has_usage && self.has_finish_reason {
+        if self.has_usage && self.finish_cause.is_some() {
             self.final_events(false);
         }
         vec![std::mem::take(&mut self.out)]

@@ -106,17 +106,7 @@ impl Driven {
         let Some(payload) = sse::json_payload(line) else {
             return Emit::default();
         };
-        // Go v8.0.27 (4e4dede4): an `error` object ends the stream with its code (502
-        // outside 400 to 599) and the payload as the message.
-        let error = gj::get(payload, "error");
-        if error.exists() {
-            let code = error.get("code").int();
-            let status = u16::try_from(code)
-                .ok()
-                .filter(|c| (400..=599).contains(c))
-                .unwrap_or(502);
-            let error =
-                crate::antigravity::upstream_error(status, &Default::default(), Bytes::copy_from_slice(payload));
+        if let Some(error) = antigravity_error_event(payload, &Default::default()) {
             self.output
                 .capture
                 .record(CaptureEvent::ResponseError(&String::from_utf8_lossy(&error.body)));
@@ -127,6 +117,24 @@ impl Driven {
         }
         self.output.translate(payload)
     }
+}
+
+/// Go v8.0.27 (4e4dede4): an `error` object ends an Antigravity answer with its code (502
+/// outside 400 to 599) and the payload as the message.
+pub(crate) fn antigravity_error_event(payload: &[u8], headers: &http::HeaderMap) -> Option<ExecError> {
+    let error = gj::get(payload, "error");
+    if !error.exists() {
+        return None;
+    }
+    let status = u16::try_from(error.get("code").int())
+        .ok()
+        .filter(|code| (400..=599).contains(code))
+        .unwrap_or(502);
+    Some(crate::antigravity::upstream_error(
+        status,
+        headers,
+        Bytes::copy_from_slice(payload),
+    ))
 }
 
 /// The Antigravity stream loop's line handling before a payload is used (Go v8.0.27,

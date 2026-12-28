@@ -30,7 +30,7 @@ mod output;
 pub(crate) use output::{Emit, Output};
 mod lines;
 use lines::is_terminal_chunk;
-pub(crate) use lines::{antigravity_payloads, gemini_lines, join_payload};
+pub(crate) use lines::{antigravity_error_event, antigravity_payloads, gemini_lines, join_payload};
 
 /// Providers this executor serves (`NewGeminiExecutor`, `NewGeminiInteractionsExecutor`).
 pub const PROVIDERS: [&str; 2] = ["gemini", "gemini-interactions"];
