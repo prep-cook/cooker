@@ -30,7 +30,12 @@ pub(super) async fn serve(
     };
     let (mut upload, mut owned) = match client_fence(rt, &call, identity, media) {
         Ok(fenced) => fenced,
-        Err(failure) => return local((failure.status(), call.protocol.admission_failure(&failure))),
+        Err(failure) => {
+            if matches!(&failure, Failure::Exec(error) if error.stream_failure == Some(StreamFailure::StoreFull)) {
+                request.withdraw();
+            }
+            return local((failure.status(), call.protocol.admission_failure(&failure)));
+        }
     };
     if let Some(obs) = &call.observation {
         obs.request_shape(&owned.document, &call.headers, call.stream);
@@ -49,7 +54,7 @@ pub(super) async fn serve(
             Ok(turn) => turn,
             Err(refusal) => {
                 upload.finish(Terminal::Gone);
-                return local(turn_refusal(call.protocol, refusal));
+                return local(turn_refusal(&request, call.protocol, refusal));
             }
         }
     } else {
@@ -66,7 +71,7 @@ pub(super) async fn serve(
         let cancel = rt.response_shutdown.child_token();
         let queued = match responses_state::background(rt, call.scope.clone(), turn, &call.model, cancel.clone()) {
             Ok(queued) => queued,
-            Err(refusal) => return local(turn_refusal(call.protocol, refusal)),
+            Err(refusal) => return local(turn_refusal(&request, call.protocol, refusal)),
         };
         let rt = rt.clone();
         rt.tasks.clone().spawn(async move {
@@ -83,9 +88,12 @@ pub(super) async fn serve(
     foreground(rt, request, call, snapshot, registry, prepared).await
 }
 
-fn turn_refusal(protocol: Protocol, refusal: responses_state::Refused) -> Local {
+fn turn_refusal(request: &RequestContext, protocol: Protocol, refusal: responses_state::Refused) -> Local {
     let response = match refusal {
-        responses_state::Refused::StoreFull => protocol.busy(),
+        responses_state::Refused::StoreFull => {
+            request.withdraw();
+            protocol.busy()
+        }
         _ => refusal.response(),
     };
     (response.status().as_u16(), response)
@@ -365,6 +373,9 @@ impl Run<'_> {
             }
             None => {
                 let outcome = self.attempts(routed, explicit).await;
+                if self.number == 0 && matches!(outcome, AttemptOutcome::Busy) {
+                    self.request.withdraw();
+                }
                 self.render(outcome)
             }
         };

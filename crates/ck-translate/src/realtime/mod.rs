@@ -269,7 +269,7 @@ impl Projector for Session {
         let checked = self
             .check(opcode, payload)
             .and_then(|()| match self.client.envelope.text(T::Type).get() {
-                Some("response.create") => route.response(),
+                Some("response.create") => route.response(self.client.envelope.text(T::EventId).get()),
                 _ => Ok(()),
             });
         match checked {
@@ -332,6 +332,7 @@ impl Projector for Session {
         // client request, so no request is recorded and every Realtime response starts as the
         // upstream's own.
         match (sender, event) {
+            (Sender::Upstream, "error") => route.response_refused(envelope.text(T::ErrorEventId).get()),
             (Sender::Upstream, "response.created") => {
                 if let Some(id) = envelope.text(T::ResponseObjectId).get() {
                     route.started(id, None);

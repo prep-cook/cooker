@@ -289,7 +289,7 @@ impl DataControl {
     /// [`DataControl::admit`] for a request within an open session, which holds the place: it
     /// only counts towards the minute of its key.
     pub fn admit_within(&self, key: KeyRecord<'_>) -> Result<RequestContext, Refused> {
-        self.admit_with(key, |places, id| places.count(id, Instant::now()).map(|()| None))
+        self.admit_with(key, |places, id| places.count(id, Instant::now()))
     }
 
     /// `take` takes what the request needs of the places of its key.
@@ -434,6 +434,13 @@ impl RequestContext {
     /// key. Its other place is free once the request is dropped.
     pub fn withdraw(&self) {
         self.request.withdraw();
+    }
+
+    /// Keep a turn's admission for later usage reports without holding another request ID
+    /// for the lifetime of the session.
+    pub fn into_session_turn(mut self, session: &Self) -> Self {
+        self.request = session.request.clone();
+        self
     }
 
     /// Whether this request requires a price for each target.

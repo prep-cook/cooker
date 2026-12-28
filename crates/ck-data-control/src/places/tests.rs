@@ -81,10 +81,14 @@ fn a_request_within_a_session_counts_towards_the_minute_alone() {
     let now = Instant::now();
     let places = places("{key: k, requests-per-minute: 2, max-concurrent-requests: 1}");
     let _session = take(&places, now).unwrap();
-    assert_eq!(places.count("key-2", now), Ok(()), "the session has the only place");
-    assert_eq!(places.count("key-2", now), Err(Full::Minute { wait: MINUTE }));
-    assert_eq!(places.count("key-2", now + MINUTE), Ok(()));
-    assert_eq!(places.count("key-1", now), Ok(()), "a key without a limit");
+    let turn = places.count("key-2", now).unwrap().unwrap();
+    assert_eq!(places.count("key-2", now).err(), Some(Full::Minute { wait: MINUTE }));
+    turn.withdraw();
+    drop(turn);
+    assert!(places.count("key-2", now).is_ok());
+    assert_eq!(take(&places, now).err(), Some(Full::AtOnce));
+    assert!(places.count("key-2", now + MINUTE).is_ok());
+    assert!(places.count("key-1", now).unwrap().is_none());
 }
 
 #[test]

@@ -195,6 +195,9 @@ async fn sideband(inbound: Inbound, style: Sideband, call_id: String) -> Respons
         Claim::Missing => return live_error(404, "Codex live session not found"),
     };
     let call = guard.call.clone();
+    let Some(meter) = call.meter.clone() else {
+        return live_error(404, "Codex live session not found");
+    };
     if let Some(rejection) = sideband_scope(&principal, &call) {
         return rejection;
     }
@@ -202,7 +205,7 @@ async fn sideband(inbound: Inbound, style: Sideband, call_id: String) -> Respons
         return socket_limit(&live, Some(&call_id));
     };
     let selection_headers = principal.selection_headers(&headers);
-    let reserved = match session::reserve(&rt, &principal.request, Events::Sideband, None) {
+    let mut reserved = match session::reserve(&rt, &principal.request, Events::Sideband, None) {
         Ok(reserved) => reserved,
         Err(response) => return *response,
     };
@@ -226,12 +229,13 @@ async fn sideband(inbound: Inbound, style: Sideband, call_id: String) -> Respons
         rt.executors
             .codex
             .live_websocket(&target, &url, live::protocol_headers(&headers), subprotocols(&headers));
-    let upstream = match dial.await {
+    let connect = async {
+        let refusal = |status| live_error(status, "Codex live sideband upstream unavailable");
+        dial.await.map_err(|error| Box::new(dial_failed(error, refusal)))
+    };
+    let upstream = match reserved.connect(&rt, &credential, connect).await {
         Ok(upstream) => upstream,
-        Err(error) => {
-            let refusal = |status| live_error(status, "Codex live sideband upstream unavailable");
-            return with_trace(dial_failed(error, refusal), &trace);
-        }
+        Err(error) => return with_trace(*error, &trace),
     };
     let Some(ws) = ws.ok().filter(|_| acceptable_handshake(&headers)) else {
         return with_trace(bad_handshake(), &trace);
@@ -244,7 +248,7 @@ async fn sideband(inbound: Inbound, style: Sideband, call_id: String) -> Respons
         credential: credential.clone(),
         call_id: Some(call_id.clone()),
         facts: sideband_facts(&principal, &headers, &call, &lease),
-        meter: principal.meter(&rt, &credential, ""),
+        meter,
         hangup: call.ended.clone(),
     };
     upgrade(ws, upstream, opened, reserved, move || end_sideband(guard, slot, lease))
@@ -347,9 +351,10 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         return refusal;
     }
     let Some(slot) = live.sockets.take(&principal.key) else {
+        principal.request.withdraw();
         return socket_limit(&live, None);
     };
-    let reserved = match session::reserve(&rt, &principal.request, Events::Realtime, Some(&requested)) {
+    let mut reserved = match session::reserve(&rt, &principal.request, Events::Realtime, Some(&requested)) {
         Ok(reserved) => reserved,
         Err(response) => return *response,
     };
@@ -374,13 +379,18 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         .executors
         .codex
         .live_websocket(&target, &url, live::direct_headers(&headers), subprotocols(&headers));
-    let mut upstream = match dial.await {
-        Ok(upstream) => upstream,
-        Err(error) => return traced(dial_failed(error, direct_dial_failure)),
+    let meter = principal.meter(&rt, &credential, &selection_model);
+    let connect = async {
+        let mut upstream = dial
+            .await
+            .map_err(|error| Box::new(dial_failed(error, direct_dial_failure)))?;
+        apply_session(&mut upstream, &secret_session, &meter).await?;
+        Ok(upstream)
     };
-    if let Err(error) = apply_secret_session(&mut upstream, &secret_session).await {
-        return traced(*error);
-    }
+    let upstream = match reserved.connect(&rt, &credential, connect).await {
+        Ok(upstream) => upstream,
+        Err(error) => return traced(*error),
+    };
     let Some(ws) = ws.ok().filter(|_| acceptable_handshake(&headers)) else {
         return traced(bad_handshake());
     };
@@ -392,14 +402,10 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         credential: credential.clone(),
         call_id: None,
         facts: socket_facts(&principal, &headers, &requested, &lease),
-        meter: principal.meter(&rt, &credential, &selection_model),
+        meter,
         hangup: CancellationToken::new(),
     };
-    // Go `selection.Retain()` until the session closes.
-    upgrade(ws, upstream, opened, reserved, move || {
-        drop(slot);
-        drop(lease);
-    })
+    upgrade(ws, upstream, opened, reserved, move || drop((slot, lease)))
 }
 
 /// The refusal of a direct session with the model `requested`, by its client secret or its key.
@@ -441,8 +447,17 @@ fn direct_dial_failure(status: u16) -> Response {
     realtime_error(status, "Codex Realtime WebSocket upstream unavailable", code)
 }
 
-async fn apply_secret_session(upstream: &mut LiveSocket, secret_session: &[u8]) -> Result<(), Box<Response>> {
-    if !secret_session.is_empty() {
+async fn apply_session(
+    upstream: &mut LiveSocket,
+    secret_session: &[u8],
+    meter: &session::Meter,
+) -> Result<(), Box<Response>> {
+    if meter.initially_limited || !secret_session.is_empty() {
+        let secret_session = if secret_session.is_empty() {
+            b"{}"
+        } else {
+            secret_session
+        };
         let Ok(session) = live::session_update(secret_session) else {
             return Err(Box::new(crate::http::errors::openai(
                 500,
@@ -455,6 +470,7 @@ async fn apply_secret_session(upstream: &mut LiveSocket, secret_session: &[u8]) 
         let mut update = br#"{"type":"session.update","session":"#.to_vec();
         update.extend_from_slice(&ck_provider::json::compact(&session, true));
         update.push(b'}');
+        meter.configure(&mut update);
         let update = String::from_utf8_lossy(&update).into_owned();
         if upstream.socket.send(up::Message::text(update)).await.is_err() {
             return Err(Box::new(realtime_error(

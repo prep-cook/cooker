@@ -52,6 +52,8 @@ pub(super) async fn settle(
             usage.replace(scope, snapshot);
         }
         publish(rt, record, meter, held, usage);
+    } else if let Some((scope, snapshot)) = unpublished_usage {
+        meter.charge(scope.as_deref(), &snapshot);
     }
     counts
 }

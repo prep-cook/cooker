@@ -29,6 +29,7 @@ pub(super) use meter::Meter;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::client_key::Watch;
 use axum::extract::ws::{self, WebSocket};
 use axum::http::{HeaderMap, Method};
 use bytes::Bytes;
@@ -42,7 +43,6 @@ use ck_provider::exec::Caller;
 use ck_provider::exec_session::{Close, Frame, FrameSink, LiveUpstream};
 use ck_stream::Terminal;
 use ck_translate::realtime::{self, Admission, Events, Start};
-use futures_util::future::BoxFuture;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::Mutex as AsyncMutex;
@@ -145,8 +145,7 @@ struct ClientRx {
     hangup: CancellationToken,
     /// [`Facts::models`].
     models: Option<Vec<String>>,
-    /// [`Meter::key_ended`].
-    key_ended: BoxFuture<'static, ()>,
+    key: Watch,
 }
 
 impl ClientRx {
@@ -162,7 +161,7 @@ impl ClientRead for ClientRx {
             tokio::select! {
                 biased;
                 () = self.hangup.cancelled() => return self.stop(Stop::Hangup),
-                () = &mut self.key_ended => return self.stop(Stop::KeyEnded),
+                update = self.key.next() => return update.or_else(|| self.stop(Stop::KeyEnded)),
                 () = tokio::time::sleep_until(self.deadline) => {
                     let since = lock(&self.live).last_pong.unwrap_or(self.started);
                     return self.stop(Stop::ReadTimeout { idle: since.elapsed() });
@@ -281,7 +280,7 @@ pub(super) async fn run(opened: Opened, reserved: Reserved, downstream: WebSocke
         started,
         hangup: opened.hangup.clone(),
         models: opened.facts.models.clone(),
-        key_ended: opened.meter.key_ended(),
+        key: opened.meter.watch(opened.events != Events::Sideband),
     };
     let write = ClientTx {
         sink: sink.clone(),
@@ -302,6 +301,36 @@ pub(super) struct Reserved {
     session: sessions::Session<realtime::Session>,
 }
 
+impl Reserved {
+    /// Register before dispatch so removal during negotiation also ends the session.
+    pub(super) fn register(
+        &mut self,
+        rt: &Runtime,
+        credential: &Credential,
+    ) -> Result<(), Box<axum::response::Response>> {
+        self.session.removed = rt.store.live_socket(credential).ok_or_else(removed)?;
+        Ok(())
+    }
+
+    pub(super) async fn connect(
+        &mut self,
+        rt: &Runtime,
+        credential: &Credential,
+        dial: impl Future<Output = Result<LiveSocket, Box<axum::response::Response>>>,
+    ) -> Result<LiveSocket, Box<axum::response::Response>> {
+        self.register(rt, credential)?;
+        self.session
+            .removed
+            .run_until_cancelled(dial)
+            .await
+            .ok_or_else(removed)?
+    }
+}
+
+fn removed() -> Box<axum::response::Response> {
+    Box::new(super::live_error(503, "auth_not_found: no auth available"))
+}
+
 pub(super) fn reserve(
     rt: &Runtime,
     request: &RequestContext,
@@ -312,6 +341,7 @@ pub(super) fn reserve(
     match open(rt, &id, &request.id().to_string(), events, model) {
         Ok(session) => Ok(Reserved { id, session }),
         Err(ck_provider::codec::Error::Storage(ck_stream::Error::StoreFull)) => {
+            request.withdraw();
             Err(Box::new(crate::flow::Protocol::Chat.busy()))
         }
         Err(error) => {

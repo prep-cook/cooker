@@ -43,6 +43,7 @@ mod session;
 mod socket;
 #[cfg(feature = "media-relay")]
 mod tunnel;
+mod vad;
 
 use std::sync::Arc;
 
@@ -257,7 +258,7 @@ impl Principal {
         }
     }
 
-    /// The meter of a session this caller opens; `charges` is false for a call's sideband.
+    /// The meter belongs to the session, not the transport.
     fn meter(&self, rt: &Arc<Runtime>, credential: &Arc<Credential>, model: &str) -> Arc<session::Meter> {
         session::Meter::new(rt, self.issuer.clone(), self.request.clone(), credential.clone(), model)
     }

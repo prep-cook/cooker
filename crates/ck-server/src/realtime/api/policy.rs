@@ -9,7 +9,7 @@ use axum::response::Response;
 use ck_data_control::select::{RouteMatch, Selection, SessionKeys};
 use ck_data_control::{Full, KeyRecord, Refused, RequestContext, allowed};
 use ck_provider::candidate::ProviderCandidate;
-use ck_provider::codex_live::{DEFAULT_MODEL, DEFAULT_STANDARD_MODEL};
+use ck_provider::codex_live::{DEFAULT_MODEL, DEFAULT_STANDARD_MODEL, codex_model};
 use ck_provider::credential::Credential;
 use ck_provider::json;
 use ck_provider::registry::dynamic::auth_kind;
@@ -49,11 +49,11 @@ pub(crate) fn can_select_live(
     credential: &Arc<Credential>,
     key: &ck_config::ClientKey,
 ) -> bool {
-    if ![DEFAULT_STANDARD_MODEL, DEFAULT_MODEL]
-        .into_iter()
-        .any(|model| allowed(key.models.as_deref(), model))
-        || key.cost_limited() && !rt.costs.priced(snapshot.view.config(), credential, DEFAULT_MODEL)
-    {
+    let models = key.models.as_deref();
+    let live = allowed(models, DEFAULT_STANDARD_MODEL)
+        || allowed(models, DEFAULT_MODEL)
+        || models.is_some_and(|names| names.iter().any(|name| codex_model(name) == DEFAULT_MODEL));
+    if !live || key.cost_limited() && !rt.costs.priced(snapshot.view.config(), credential, DEFAULT_MODEL) {
         return false;
     }
     let Some(candidate) = oauth_candidate(rt, snapshot, credential) else {
@@ -89,7 +89,10 @@ pub(super) fn admit_record(
     record: KeyRecord<'_>,
     req: &Request,
 ) -> Result<Arc<RequestContext>, Box<Response>> {
-    let admitted = if opens_session(req) {
+    let admitted = if req.method() == Method::POST && req.uri().path().ends_with("/hangup") {
+        // Authentication already resolved the key. Hangup checks ownership and starts no work.
+        rt.control.private_exchange().map_err(Refused::Busy)
+    } else if opens_session(req) {
         rt.control.admit(record)
     } else {
         rt.control.admit_uncounted(record)

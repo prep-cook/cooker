@@ -29,6 +29,7 @@ use ck_config::Config;
 use ck_data_control::DataControl;
 use ck_provider::candidate::Rules;
 use ck_provider::credential::{Credential, Source};
+use tokio_util::sync::CancellationToken;
 
 use crate::store::cooldowns::{Backend, Writer};
 
@@ -130,6 +131,7 @@ pub struct CredentialStore {
     /// Ends the upstream WebSocket sessions a removed credential serves (set by the
     /// runtime to [`ck_provider::executors::Executors::credential_session_closer`]).
     pub(crate) session_closer: std::sync::OnceLock<SessionCloser>,
+    live_sockets: Mutex<HashMap<String, CancellationToken>>,
     /// Takes Go's error event of each failed attempt (set by the runtime).
     pub(crate) error_events: std::sync::OnceLock<Arc<crate::observability::usage::UsageQueue>>,
     /// What a refresh of each credential starts under, registered with every change to
@@ -251,6 +253,7 @@ impl CredentialStore {
             unauthorized: Mutex::default(),
             unauthorized_noted: tokio::sync::watch::Sender::new(()),
             session_closer: std::sync::OnceLock::new(),
+            live_sockets: Mutex::default(),
             error_events: std::sync::OnceLock::new(),
             registrations: Mutex::new(registrations),
             suspending: Mutex::default(),
@@ -361,11 +364,27 @@ impl CredentialStore {
         locks.entry(id.to_owned()).or_default().clone()
     }
 
+    /// Register before the dial, under the same lock as removal. A stale selection must
+    /// not open a socket after its sign-in has already left the set.
+    pub(crate) fn live_socket(&self, credential: &Credential) -> Option<CancellationToken> {
+        let mut sockets = self.live_sockets.lock().unwrap_or_else(PoisonError::into_inner);
+        self.can_dispatch(credential)
+            .then(|| sockets.entry(credential.id.clone()).or_default().clone())
+    }
+
     /// Go `Service.removeAuth` (1e37b52b): a credential that left the set ends only the
     /// upstream WebSocket sessions it serves. Runs with the set's locks released.
     fn close_sessions(&self, removed: Vec<String>) {
-        if let Some(close) = self.session_closer.get() {
-            for id in removed {
+        for id in removed {
+            let token = self
+                .live_sockets
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&id);
+            if let Some(token) = token {
+                token.cancel();
+            }
+            if let Some(close) = self.session_closer.get() {
                 close(&id);
             }
         }

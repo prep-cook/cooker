@@ -56,6 +56,7 @@ pub(crate) struct Place {
     /// with the same id.
     key: Arc<KeyPlaces>,
     admitted: Instant,
+    running: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -85,26 +86,30 @@ impl Places {
     /// A place for a request of the key `id` that arrives at `now`; `None` for a key without a
     /// limit. Both limits are checked and the place is taken under one lock.
     pub(crate) fn take(&self, id: &str, now: Instant) -> Result<Option<Place>, Full> {
+        self.reserve(id, now, true)
+    }
+
+    /// A session holds the concurrent place. Its turn only needs a reversible minute entry.
+    pub(crate) fn count(&self, id: &str, now: Instant) -> Result<Option<Place>, Full> {
+        self.reserve(id, now, false)
+    }
+
+    fn reserve(&self, id: &str, now: Instant, running: bool) -> Result<Option<Place>, Full> {
         let Some(key) = lock(&self.0).get(id).cloned() else {
             return Ok(None);
         };
         let mut taken = lock(&key.0);
-        if taken.at_once.is_some_and(|most| taken.running >= most) {
+        if running && taken.at_once.is_some_and(|most| taken.running >= most) {
             return Err(Full::AtOnce);
         }
         taken.count(now)?;
-        taken.running += 1;
+        taken.running += u64::from(running);
         drop(taken);
-        Ok(Some(Place { key, admitted: now }))
-    }
-
-    /// Counts a request that arrives at `now` within a session, which has the place, towards the
-    /// minute of the key `id`.
-    pub(crate) fn count(&self, id: &str, now: Instant) -> Result<(), Full> {
-        let Some(key) = lock(&self.0).get(id).cloned() else {
-            return Ok(());
-        };
-        lock(&key.0).count(now)
+        Ok(Some(Place {
+            key,
+            admitted: now,
+            running,
+        }))
     }
 }
 
@@ -142,7 +147,9 @@ impl Place {
 
 impl Drop for Place {
     fn drop(&mut self) {
-        lock(&self.key.0).running -= 1;
+        if self.running {
+            lock(&self.key.0).running -= 1;
+        }
     }
 }
 

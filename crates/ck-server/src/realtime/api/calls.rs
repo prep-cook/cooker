@@ -28,6 +28,8 @@ pub(super) struct Call {
     pub owner_provider: String,
     /// The model the client asked for.
     pub model: String,
+    /// The data channel and sideband can both report the same response.
+    pub meter: Option<Arc<super::session::Meter>>,
     /// The ephemeral key's `sess_` identity when one created it.
     pub secret_principal: String,
     /// Cancelled when the call ends; its sideband session ends with it.
