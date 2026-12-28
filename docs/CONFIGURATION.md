@@ -324,7 +324,7 @@ How the server picks an account for each request. [MULTI-ACCOUNT.md](MULTI-ACCOU
 |---|---|
 | `strategy` | One of `random` (the default when unset), `round-robin`, `fill-first`, `weighted-round-robin` or `soonest-reset`. cooker refuses a config with any other word. [Routing strategies](MULTI-ACCOUNT.md#routing-strategies) explains each strategy. |
 | `session-affinity` | `true`, the default when unset, keeps a conversation on the account that served its first request. |
-| `session-affinity-ttl` | How long a conversation stays bound to its account, `"1h"` by default. cooker keeps at most 65,536 of these bindings; beyond that the oldest are dropped before their time. |
+| `session-affinity-ttl` | How long a conversation stays bound to its account, `"1h"` by default. cooker keeps at most 65,536 bindings of session IDs. A conversation without one is recognised by its messages; cooker keeps up to 220,000 of these bindings, one for each turn, and fewer once they take 64 MB, as when many callers share the server or clients often change their last turn. Beyond a limit the least recently used are dropped before their time. |
 | `session-affinity-subagents` | `true`, the default, applies session affinity to subagent requests too. |
 | `force-model-prefix` | `false` by default. `true` lists a model of an account or entry with a `prefix` only as `<prefix>/<model>`. |
 | `retry.request-retry` | Extra rounds over the accounts after a failed attempt, `0` by default. |

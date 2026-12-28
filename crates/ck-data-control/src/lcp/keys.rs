@@ -60,8 +60,8 @@ pub(crate) fn fallback_environment(fingerprints: &[Fingerprint], min_prefix: usi
     Some(hash.finalize().into())
 }
 
-pub(crate) fn last_window(fingerprints: &[Fingerprint]) -> Vec<Fingerprint> {
-    fingerprints[fingerprints.len().saturating_sub(PROBE_WINDOW)..].to_vec()
+pub(crate) fn last_window(fingerprints: &[Fingerprint]) -> &[Fingerprint] {
+    &fingerprints[fingerprints.len().saturating_sub(PROBE_WINDOW)..]
 }
 
 /// The key of one prefix of a trajectory: how many turns it spans and the hash chain over
@@ -73,7 +73,7 @@ pub(crate) struct PrefixKey {
 }
 
 /// Each hash chains the previous one with the next turn.
-fn chain(fingerprints: &[Fingerprint]) -> impl Iterator<Item = PrefixKey> {
+pub(super) fn chain(fingerprints: &[Fingerprint]) -> impl Iterator<Item = PrefixKey> {
     let mut previous = [0u8; 32];
     fingerprints.iter().enumerate().map(move |(i, fp)| {
         let mut hash = Sha256::new();
@@ -89,6 +89,7 @@ fn chain(fingerprints: &[Fingerprint]) -> impl Iterator<Item = PrefixKey> {
 }
 
 /// The key of every prefix, shortest first.
+#[cfg(test)]
 pub(crate) fn rolling_prefix_keys(fingerprints: &[Fingerprint]) -> Vec<PrefixKey> {
     chain(fingerprints).collect()
 }

@@ -6,6 +6,7 @@
 pub mod affinity;
 pub mod balance;
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -453,9 +454,10 @@ impl Selector {
 
     /// Keeps the bindings and quota state of `ids` alone.
     pub fn reconcile(&self, ids: &[&str]) {
+        let kept: HashSet<_> = ids.iter().copied().collect();
         let mut inner = self.lock();
-        inner.affinity.retain(|id| ids.contains(&id));
-        inner.lcp.retain(|id| ids.contains(&id));
+        inner.affinity.retain(|id| kept.contains(id));
+        inner.lcp.retain(|id| kept.contains(id));
         self.upstream.reconcile(ids);
     }
 }
@@ -532,6 +534,53 @@ pub fn strategy(load_balancer: bool, configured: Configured) -> Strategy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconcile_keeps_only_current_accounts_in_both_affinity_tables() {
+        let selector = Selector::new(
+            Routing::default(),
+            Arc::new(Upstream::new(Default::default(), fastrand::Rng::with_seed(0))),
+        );
+        let ids: Vec<_> = (0..1000).map(|id| format!("account-{id}")).collect();
+        let keep: Vec<_> = ids.iter().map(String::as_str).collect();
+        let now = Instant::now();
+        let ttl = Duration::from_secs(3600);
+        let bindings = (0..4000u32).map(|i| {
+            let mut fingerprint = [0; 32];
+            fingerprint[..4].copy_from_slice(&i.to_le_bytes());
+            let prepared = lcp::Prepared {
+                fingerprints: vec![fingerprint],
+                min_prefix: 1,
+                ..Default::default()
+            };
+            let key = ("provider".into(), "model".into(), i.to_string(), "caller".into());
+            let auth = keep.get(i as usize % 1001).copied();
+            (key, prepared, auth)
+        });
+        {
+            let mut inner = selector.lock();
+            for (key, prepared, auth) in bindings.clone() {
+                let auth = auth.unwrap_or("removed");
+                inner.affinity.bind(auth, &[key], now, ttl);
+                inner.lcp.bind("scope", &prepared, auth, now).unwrap();
+            }
+            let lookups = std::cell::Cell::new(0);
+            let accounts: HashSet<_> = keep.iter().copied().chain(["removed"]).collect();
+            inner.lcp.retain(|auth| {
+                lookups.set(lookups.get() + 1);
+                accounts.contains(auth)
+            });
+            assert_eq!(lookups.get(), bindings.len());
+        }
+        selector.reconcile(&keep);
+        for (key, prepared, auth) in bindings {
+            assert_eq!(selector.affinity_get(&key, now).as_deref(), auth);
+            assert_eq!(
+                selector.lcp_find("scope", &prepared, now).map(|m| m.auth).as_deref(),
+                auth
+            );
+        }
+    }
 
     #[test]
     fn configured_strategies_map_one_to_one_and_load_balancers_are_random() {

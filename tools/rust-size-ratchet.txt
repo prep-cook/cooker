@@ -1,7 +1,6 @@
 # Items over the caps when the gate was adopted (tools/check-rust-size.py).
 fn crates/ck-config/src/resources/document.rs::split 129
 fn crates/ck-config/src/validate.rs::parse_duration 84
-fn crates/ck-data-control/src/lcp.rs::Matcher::bind_locked 82
 fn crates/ck-provider/src/antigravity_replay/accumulate.rs::Accumulator::observe_part 131
 fn crates/ck-provider/src/antigravity_request/merge.rs::merge_stream 111
 fn crates/ck-provider/src/claude/alias.rs::plan 123
