@@ -14,7 +14,7 @@ const DEADLINE: Duration = Duration::from_secs(5);
 const ORDINARY: &str = "fixture/1";
 const CODEX: &str = "codex_cli_rs/0.130.0";
 
-fn effective_values(runtime: &Runtime) -> ([String; 3], [bool; 3]) {
+fn effective_values(runtime: &Runtime) -> ([String; 4], [bool; 4]) {
     let running = runtime.model_updater.running.lock().unwrap();
     let running = running.as_ref().expect("model updater is not running");
     (
@@ -92,7 +92,7 @@ impl Fixture {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let yaml = format!(
             "client: {{codex: {{optimize-multi-agent-v2: true}}}}\n\
-             models: {{catalog: '{base}/models', devin-catalog: '{base}/devin'}}\n"
+             models: {{catalog: '{base}/models', devin-catalog: '{base}/devin', prices: off}}\n"
         );
         let runtime = crate::testing::runtime(&yaml).await;
         assert!(runtime.config().catalog_sources()[1].is_empty());
@@ -182,8 +182,8 @@ impl Fixture {
 fn effective_sources_match_go() {
     let explicit = "https://example.com/catalog.json";
     for local in [false, true] {
-        for mask in 0..8 {
-            let sources: [String; 3] = std::array::from_fn(|i| {
+        for mask in 0..16 {
+            let sources: [String; 4] = std::array::from_fn(|i| {
                 if mask & (1 << i) == 0 {
                     String::new()
                 } else {
@@ -235,7 +235,7 @@ async fn local_model_restores_all_embedded_catalogs_after_explicit_sources_publi
     // No test default is injected: scheduling any unset source as remote would panic
     // before I/O. Also check Codex and Devin are not waiting lazily for a provider wake.
     runtime.start_model_updater(true);
-    let embedded = || ([EMBED.into(), EMBED.into(), EMBED.into()], [false; 3]);
+    let embedded = || ([EMBED.into(), EMBED.into(), EMBED.into(), EMBED.into()], [false; 4]);
     assert_eq!(effective_values(&runtime), embedded());
     wait_for_catalogs(true, &bytes).await;
 
@@ -244,9 +244,9 @@ async fn local_model_restores_all_embedded_catalogs_after_explicit_sources_publi
         serde_json::to_string(&file).unwrap()
     ))
     .unwrap();
-    let expected = explicit.catalog_sources();
+    let expected = effective_sources(explicit.catalog_sources(), true);
     assert!(runtime.publish_config(explicit));
-    assert_eq!(effective_values(&runtime), (expected, [false; 3]));
+    assert_eq!(effective_values(&runtime), (expected, [false; 4]));
     wait_for_catalogs(false, &bytes).await;
 
     assert!(runtime.publish_config(ck_config::Config::parse("").unwrap()));
@@ -354,4 +354,111 @@ async fn antigravity_successor_waits_for_previous_reader_to_drop() {
     timeout(DEADLINE, a).await.unwrap().unwrap();
     second.cancel();
     timeout(DEADLINE, b).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn model_prices_refresh_reuses_etag_keeps_last_good_list_and_honors_off() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::observability::model_prices::Origin;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use ck_config::model_prices::Rules;
+
+    let _serial = crate::testing::CATALOGS.lock().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let url = "http://127.0.0.1:1/prices";
+    let requests = Arc::new(AtomicUsize::new(0));
+    let app = axum::Router::new().route(
+        "/prices",
+        axum::routing::get(move |headers: HeaderMap| {
+            let at = requests.fetch_add(1, Ordering::Relaxed);
+            async move {
+                if at == 0 {
+                    assert!(!headers.contains_key("if-none-match"));
+                    return (
+                        [("etag", "\"good\"")],
+                        r#"{"openai":{"models":{"new-fixture-model":{"cost":{"input":1,"output":2}},"gpt-5.4":{"cost":{"input":6,"output":12}}}}}"#,
+                    )
+                        .into_response();
+                }
+                assert_eq!(headers["if-none-match"], "\"good\"");
+                match at {
+                    1 => StatusCode::NOT_MODIFIED.into_response(),
+                    2 => ([("etag", "\"bad\"")], "not JSON").into_response(),
+                    3 => ([("etag", "\"bad\"")], "{}").into_response(),
+                    _ => ([("etag", "\"bad\"")], vec![b' '; (8 << 20) + 1]).into_response(),
+                }
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let runtime = crate::testing::runtime(&format!(
+        "models: {{prices: '{url}'}}\nrequests: {{proxy-url: '{proxy}'}}\n"
+    ))
+    .await;
+    let weak = Arc::downgrade(&runtime);
+    let stop = CancellationToken::new();
+    let mut etag = None;
+    let state = || runtime.costs.list.read().unwrap().clone();
+    let read = |model| state().resolve("codex", model, 0, &Rules::default(), None);
+    let model = "new-fixture-model";
+    assert_eq!(read(model).price, None);
+    for at in 0..5 {
+        refresh(&weak, Refresh::Prices, url, url, &stop, false, &mut etag).await;
+        assert_eq!(etag.as_deref(), Some("\"good\""));
+        assert_eq!(state().source(), url);
+        assert!(state().updated_at().is_some());
+        assert_eq!(state().error.is_some(), at >= 2);
+        assert_eq!(
+            read(model).price,
+            Some([1_000_000_000, 2_000_000_000, 1_000_000_000, 1_000_000_000])
+        );
+        assert_eq!(read(model).origin, Some(Origin::List));
+        assert_eq!(read("gpt-5.4").origin, Some(Origin::List));
+        assert_eq!(read("gpt-5.4").price.unwrap()[0], 6_000_000_000);
+        assert_eq!(read("gpt-5.4-mini").origin, Some(Origin::BuiltIn));
+    }
+    assert!(runtime.publish_config(ck_config::Config::parse("models: {prices: off}").unwrap()));
+    runtime.start_model_updater(true);
+    assert_eq!(state().source(), "built_in");
+    assert_eq!(state().error, None);
+    assert_eq!(state().updated_at(), None);
+    assert_eq!(read(model).price, None);
+    assert_eq!(read("gpt-5.4").price.unwrap()[0], 2_500_000_000);
+    timeout(DEADLINE, runtime.finish_shutdown()).await.unwrap().unwrap();
+    server.abort();
+}
+
+#[tokio::test]
+async fn model_prices_read_an_explicit_file_with_local_model_and_stop_when_switched_off() {
+    let _serial = crate::testing::CATALOGS.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("prices.json");
+    std::fs::write(
+        &file,
+        br#"{"openai":{"models":{"fixture-local":{"cost":{"output":5}}}}}"#,
+    )
+    .unwrap();
+    let source = serde_json::to_string(&file).unwrap();
+    let configured = format!("models: {{prices: {source}}}");
+    let runtime = crate::testing::runtime(&configured).await;
+    runtime.start_model_updater(true);
+    let state = || runtime.costs.list.read().unwrap().clone();
+    timeout(DEADLINE, async {
+        while state().updated_at().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let rules = ck_config::model_prices::Rules::default();
+    let read = || state().resolve("codex", "fixture-local", 0, &rules, None).price;
+    assert_eq!(state().source(), file.to_str().unwrap());
+    assert_eq!(read(), Some([0, 5_000_000_000, 0, 0]));
+    assert!(runtime.publish_config(ck_config::Config::parse("models: {prices: off}").unwrap()));
+    assert_eq!(read(), None);
+    assert_eq!(state().source(), "built_in");
+    timeout(DEADLINE, runtime.finish_shutdown()).await.unwrap().unwrap();
 }

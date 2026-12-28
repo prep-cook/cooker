@@ -5,7 +5,7 @@ use std::path::Path;
 use ck_provider::registry::{MODELS_JSON, codex_client_models, devin};
 
 pub fn embedded_catalog_sources(root: &Path) -> String {
-    let mut yaml = "\nmodels:\n".to_owned();
+    let mut yaml = "\nmodels:\n  prices: off\n".to_owned();
     for (key, data) in [
         ("catalog", MODELS_JSON.as_bytes()),
         ("codex-catalog", codex_client_models::CLIENT_MODELS_JSON.as_bytes()),

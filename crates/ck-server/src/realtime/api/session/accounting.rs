@@ -71,6 +71,7 @@ fn publish(
     let scoped = usage.scoped().map(|(scope, report)| (Some(scope), report));
     let reports: Vec<_> = own.into_iter().chain(scoped).collect();
     (rt.costs).attempt(
+        &rt.config(),
         credential,
         upstream_model,
         facts.request.record(),

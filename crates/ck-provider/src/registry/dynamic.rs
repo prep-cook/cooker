@@ -209,6 +209,7 @@ mod tests {
             label: String::new(),
             attributes: attrs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
             metadata: meta.as_object().unwrap().clone(),
+            group_prices: None,
             revision: 0,
         };
         let oauth = account(
@@ -241,6 +242,7 @@ mod tests {
             label: String::new(),
             attributes: attrs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
             metadata: meta.as_object().unwrap().clone(),
+            group_prices: None,
             revision: 0,
         };
         c.attributes.insert("auth_kind".into(), "apikey".into());

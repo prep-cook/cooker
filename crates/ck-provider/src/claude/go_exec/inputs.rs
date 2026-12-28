@@ -70,6 +70,7 @@ pub(super) fn recorded_credential(auth: &Value) -> Credential {
             .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
             .collect(),
         metadata: auth["metadata"].as_object().cloned().unwrap_or_default(),
+        group_prices: None,
         revision: 0,
     }
 }

@@ -14,10 +14,10 @@ pub fn openai_compat_names(cfg: &Config) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn openai_compat(cfg: &Config, ids: &mut Ids) -> Vec<Credential> {
-    let mut out = Vec::new();
+pub(super) fn openai_compat(cfg: &Config, ids: &mut Ids, out: &mut Vec<(Credential, Option<KeyLocation>)>) {
+    const FAMILY: &str = "openai-compatibility";
     let mut index = 0;
-    for group in groups(cfg, "openai-compatibility") {
+    for (group_index, group) in groups(cfg, FAMILY).iter().enumerate() {
         let Some(g) = group.as_mapping() else { continue };
         let base = text(g.get("base-url")).trim().to_owned();
         if base.is_empty() {
@@ -35,20 +35,7 @@ pub(super) fn openai_compat(cfg: &Config, ids: &mut Ids) -> Vec<Credential> {
             name.go_lower()
         };
         let provider = openai_compat_provider(&provider_name);
-        let group_key = Key {
-            index: i,
-            priority: int(g.get("priority")).unwrap_or(0),
-            prefix: normalize_prefix(&text(g.get("prefix"))),
-            headers: headers(g.get("headers")),
-            disable_cooling: boolean(g.get("disable-cooling")),
-            request_retry: int(g.get("request-retry")),
-            rules: g
-                .get("request-scoped-errors")
-                .and_then(Value::as_sequence)
-                .cloned()
-                .unwrap_or_default(),
-            ..Key::default()
-        };
+        let group_key = group_key(g, i);
         let models: Vec<(String, String)> = g
             .get("models")
             .and_then(Value::as_sequence)
@@ -64,7 +51,7 @@ pub(super) fn openai_compat(cfg: &Config, ids: &mut Ids) -> Vec<Credential> {
             .into_iter()
             .flatten()
             .collect();
-        let mut push = |entry: Option<&Value>| {
+        let mut push = |key_index, entry: Option<&Value>| {
             let key = entry.map(|e| text(e.get("api-key"))).unwrap_or_default();
             let key = key.trim();
             let proxy = entry.map(|e| text(e.get("proxy-url"))).unwrap_or_default();
@@ -88,16 +75,39 @@ pub(super) fn openai_compat(cfg: &Config, ids: &mut Ids) -> Vec<Credential> {
                 d.attrs.insert("api_key".into(), key.into());
             }
             (d.provider, d.label, d.section) = (provider.clone(), name.clone(), "openai-compatibility");
-            out.push(d.finish(None, &models, &group_raw_models));
+            out.push((
+                d.finish(None, &models, &group_raw_models),
+                Some(KeyLocation {
+                    family: FAMILY,
+                    group: group_index,
+                    key: key_index,
+                }),
+            ));
         };
         if entries.is_empty() {
-            push(None);
+            push(0, None);
         }
-        for entry in entries {
-            push(Some(entry));
+        for (i, entry) in entries.into_iter().enumerate() {
+            push(i, Some(entry));
         }
     }
-    out
+}
+
+fn group_key(g: &serde_yaml_ng::Mapping, index: usize) -> Key {
+    Key {
+        index,
+        priority: int(g.get("priority")).unwrap_or(0),
+        prefix: normalize_prefix(&text(g.get("prefix"))),
+        headers: headers(g.get("headers")),
+        disable_cooling: boolean(g.get("disable-cooling")),
+        request_retry: int(g.get("request-retry")),
+        rules: g
+            .get("request-scoped-errors")
+            .and_then(Value::as_sequence)
+            .cloned()
+            .unwrap_or_default(),
+        ..Key::default()
+    }
 }
 
 /// One sanitized `api-keys.<family>` entry (Go `cfg.GeminiKey[i]`, `cfg.CodexKey[i]`,

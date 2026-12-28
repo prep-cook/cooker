@@ -35,6 +35,7 @@ fn credential(s: &Value, cfg: &Config) -> Credential {
             .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
             .collect(),
         metadata,
+        group_prices: None,
         revision: 0,
     };
     c.refresh_derived();

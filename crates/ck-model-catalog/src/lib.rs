@@ -10,7 +10,7 @@
 //!   fetch, built from the Codex client catalog store.
 //! - `metadata`: the catalog fallback. It fills the listing fields a registered model leaves
 //!   unknown, from bundled models.dev and modelparams.dev snapshots, under the `metadata`
-//!   config block. `metadata::prices` reads the list prices of the same models.dev snapshot.
+//!   config block. `metadata::prices` reads list prices from the bundled and refreshed models.dev data.
 
 pub mod catalog_sources;
 pub mod codex_catalog;

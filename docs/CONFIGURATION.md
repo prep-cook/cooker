@@ -414,8 +414,40 @@ A listener change cancels the old listener's requests. The listener serves at mo
 | Setting | What it does |
 |---|---|
 | `catalog`, `codex-catalog`, `devin-catalog` | Where the model catalog (`models.json`), the Codex client catalog and the Devin catalog come from: an absolute local path or an `http`/`https` URL. An empty value keeps the default, a download from the CLIProxyAPI project's mirrors that is refreshed every three hours; `--local-model` uses the embedded catalog instead. Any other value, such as a relative path, `~/models.json` or a `file://` URL, refuses the config. |
+| `prices` | An absolute path or an HTTP(S) URL serving the models.dev JSON format. Empty uses `https://models.dev/api.json`; `off` uses only the built-in list. `--local-model` replaces an empty source with the built-in list but honors an explicit source. |
+
+The server checks the price source at startup and every three hours. For URLs it uses `requests.proxy-url`, or the environment proxy when that setting is empty. It sends `If-None-Match` when the last accepted response had an `ETag`. A failed read, a body larger than 8 MiB, malformed JSON or a list without a usable input or output rate leaves the last good list in use. The server uses the built-in list for models missing from the refreshed list. The refreshed list changes prices, not which models the server serves.
 
 When a model lists supported reasoning levels, an unsupported standard level snaps to the nearest supported level in this order: `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Ties choose the lower level. Requests below or above the supported range use its lowest or highest level. This applies within a provider family and across families; `none`, `auto`, budgets and models without a level list keep their existing handling. Unknown level strings are not snapped.
+
+## model-prices
+
+Set `model-prices` to override token rates in US dollars per million tokens. Rules match the upstream model name without its thinking suffix. Matching ignores case. `*` matches any run of text, including `/`, and consecutive `*` act as one. The server rejects duplicate `match` patterns within a list, ignoring case. All matching rules apply in file order. A later rule replaces only the rates it names. An omitted rate keeps the lower layer's rate, including any long-input tier; `0` makes that rate free at every input size.
+
+```yaml
+model-prices:
+  - match: 'vendor/*'
+    input: 1.25
+    output: 5
+    cache-read: 0.2
+    cache-write: 0
+api-keys:
+  openai-compatibility:
+    - name: my-provider
+      base-url: https://example.invalid/v1
+      keys: [{api-key: example-key}]
+      models: [{name: vendor/example}]
+      prices:
+        multiplier: 1.2
+        models:
+          - {match: 'vendor/example', output: 6}
+```
+
+Every upstream API key group can set `prices`. Its `models` list follows the same rules as `model-prices` and takes precedence. The group's `multiplier` applies to all other rates, whether they came from `model-prices` or the list. The multiplier defaults to `1`. Subscription accounts have no group multiplier or group rules. The separate `price` setting on model routers does not affect these costs.
+
+If neither input nor output has a rate, the tokens are unpriced. Otherwise, an absent input or output rate counts as zero, and an absent cache rate uses the effective input rate. Rates must be between `0` and `1000000`, and multipliers between `0` and `1000`. Values must be finite YAML numbers. The server multiplies and rounds each effective rate to nine decimal places, with ties rounded up. It adds the token charges for each usage report before rounding that sum to the nearest nano-dollar, with ties rounded up.
+
+The server prices an attempt when it ends. It uses the API key group prices the selected credential carried, even if you edit or disable the group during the attempt. It uses the list and `model-prices` in force at settlement. Changes do not alter stored costs or client key token counts.
 
 ## model-catalog
 

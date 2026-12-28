@@ -4,6 +4,8 @@
 
 ## Version
 
+The current version is `0.16`.
+
 `GET /admin` needs no key. It answers `versions`, each with its `id`, `status`, `version` (`0.N`) and `links`, and `passkeys`. It answers 404 while management is disabled.
 
 ## Access
@@ -165,20 +167,30 @@ curl -H "Authorization: Bearer $CK_MANAGEMENT_KEY" 'http://127.0.0.1:8317/admin/
 
 ## Usage
 
-These routes report what client keys and upstream API keys used and what it costs at list prices, and hand out usage records. They take the key or a dashboard session.
+These routes report what client keys and upstream API keys used and their recorded costs, and hand out usage records. They take the key or a dashboard session.
 
 `GET /admin/v0/usage/client-keys` shows where each client key stands, from memory. It takes `limit` and `marker` as below. The answer has `client_keys`, each with the `id` of its `client-key` resource (not the key itself), `used` and `limit` in tokens (both null for a key without a [limit](CONFIGURATION.md#limits-of-a-client-key), which is not counted), `resets_at` (null for never) and `state`: `ready`, `limit_reached`, `expired` or `disabled`; and `links`. It refuses `400 invalid_query`.
 
-`GET /admin/v0/usage/costs?from=YYYY-MM-DD&to=YYYY-MM-DD&group=day|client_key|provider|model` adds up the tokens of the requests and what the same tokens cost at the list price of the model maker's own API. The amount is not a bill: a subscription, a discount or another seller costs something else.
+`GET /admin/v0/usage/costs?from=YYYY-MM-DD&to=YYYY-MM-DD&group=day|client_key|provider|model` adds up the tokens of the requests and their costs at settlement. The amount is an estimate, not an upstream bill.
 
 - `from` and `to` are days in the server's local time, both included, at most 90 days. Without `to` the last day is today, without `from` the first is 29 days before the last. `group` is `day` when absent.
-- The answer has `from`, `to`, `group`, `prices_as_of` (the date of the price list built into the server), the sums of all rows, and `rows`, each with its `value` and the same sums. The rows are not paged.
+- The answer has `from`, `to`, `group`, `prices_as_of` (the date of the price list in use now), the sums of all rows, and `rows`, each with its `value` and the same sums. The rows are not paged.
 - The sums are `requests`, `input_tokens` (cached parts included), `cached_input_tokens`, `cache_write_tokens`, `output_tokens` (reasoning included, and tokens that the upstream counts only in its total), `cost_usd` (a decimal string) and `unpriced_tokens`: the tokens of models without a known price, which `cost_usd` leaves out.
 - Every attempt that reports usage counts as one request when it ends, with or without a limit on its key, so a request that was tried again can count more than once. With `group=client_key`, `value` is empty for requests without a client key. The model is the one the client asked for; past 500 models in a day, further ones are counted as `other`.
-- An attempt is priced when it ends, by the model sent upstream: an image that a Codex account draws with the image tool costs the tokens of the main model and of the tool's, each at its own price. Uncached input, cache reads, cache writes and output have their own prices, and a long input the dearer ones that some models have. The price list has one price for cache writes and none for priority or batch service.
+- An attempt is priced when it ends, by the model sent upstream: an image that a Codex account draws with the image tool costs the tokens of the main model and of the tool's, each at its own price. Uncached input, cache reads, cache writes and output have their own prices, and a long input the dearer ones that some models have. The server stores costs once at settlement. See [which prices apply](CONFIGURATION.md#model-prices). It does not price priority or batch service separately.
 - `observability.usage.usage-statistics-enabled` does not affect these counts. They are kept for 90 days and saved within about a minute; a crash loses what was counted since the last save.
 
 It refuses `400 invalid_query`.
+
+`GET /admin/v0/model-prices` shows current base-tier token rates. It takes `limit` (at least 1) and `marker`, returns `links` with the next page when there is one, and refuses `400 invalid_query`.
+
+- `list` shows the active `source` (the path, URL without credentials or query, or `built_in`). `as_of` is the UTC date the refreshed list was accepted or the date of the built-in list. `updated_at` is when the refreshed list was accepted (UTC), or null. `error` is the most recent refresh error, or null. An unchanged response keeps the accepted date and time.
+- `models` has one row per upstream model and provider or key group that serves it. `provider` is the provider key, `key_group` is the `provider` resource ID or null, and `model` is the upstream name before aliases and prefixes.
+- `price` gives the effective rates as decimal strings in US dollars per million tokens: `input`, `output`, `cache_read` and `cache_write`. A missing cache rate uses the effective input rate. `price` is null when neither input nor output has a known rate.
+- `default` has the same four fields and units, but gives only the rates named by the list, before overrides, the multiplier or fallbacks. Each unnamed rate is null. The whole object is null only when the list names neither an input nor an output rate.
+- `multiplier` is the configured multiplier or null. `origin` is the highest layer that supplied a rate: `key_group`, `model`, `list`, `built_in`, or null when unpriced. The multiplier alone does not change the origin.
+
+Change prices through the [configuration routes](#configuration-and-credential-sources). The `models` and `model-prices` settings and the provider resource's `prices` field use the [configuration format](CONFIGURATION.md#model-prices). In `model-prices` and `prices.models`, `match` ignores case and `*` can span `/`. The server rejects duplicate patterns within each list and points to the second entry's `match`.
 
 `GET /admin/v0/usage/upstream-keys` counts the requests of each upstream API key since the server started. It takes `limit` (at least 1) and `marker`. The answer has `upstream_keys`, each with `provider`, `auth_index` (not the key itself), `success`, `failed` and `recent_requests` (the same windows as [credentials](#credentials)), and `links`. `cooldowns` lists why the server does not choose the key now and until when, in the form of a credential's `cooldowns`; it is empty when nothing holds the key back. It refuses `400 invalid_query`.
 

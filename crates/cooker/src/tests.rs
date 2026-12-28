@@ -262,7 +262,7 @@ async fn serve_proactively_refreshes_a_due_oauth_credential() {
     let (proxy_addr, connects, proxy) = refresh_attempt_proxy().await;
     let root = scratch();
     let file = root.path().join("config.yaml");
-    std::fs::write(&file, "server: {host: 127.0.0.1, port: 0}\n").unwrap();
+    std::fs::write(&file, "server: {host: 127.0.0.1, port: 0}\nmodels: {prices: off}\n").unwrap();
     let (config_store, mut config) = load_config(&root.path().join("cooker.db"), &file, FirstImport::Required).unwrap();
     let backend = CredentialDb::initialize(config_store.clone()).unwrap();
     config.auth_dir = backend.auth_dir();
@@ -298,7 +298,7 @@ async fn serve_proactively_refreshes_a_due_oauth_credential() {
                 backend,
                 ServeOptions {
                     management: Default::default(),
-                    local_model: false,
+                    local_model: true,
                 },
                 async move {
                     let _ = stopped.await;

@@ -4,7 +4,8 @@
       "fields": {
         "catalog": "string",
         "codex-catalog": "string",
-        "devin-catalog": "string"
+        "devin-catalog": "string",
+        "prices": "string"
       }
     },
     "routing": {
@@ -528,6 +529,23 @@
         "gemini": {
           "list": {
             "fields": {
+              "prices": {
+                "fields": {
+                  "multiplier": "decimal",
+                  "models": {
+                    "description": "Match upstream model names without regard to case. `*` matches any run of text, including `/`; consecutive `*` act as one. Patterns must be unique within the list, ignoring case.",
+                    "list": {
+                      "fields": {
+                        "match": "string",
+                        "input": "decimal",
+                        "output": "decimal",
+                        "cache-read": "decimal",
+                        "cache-write": "decimal"
+                      }
+                    }
+                  }
+                }
+              },
               "name": "string",
               "base-url": "string",
               "priority": "int",
@@ -657,6 +675,23 @@
         "interactions": {
           "list": {
             "fields": {
+              "prices": {
+                "fields": {
+                  "multiplier": "decimal",
+                  "models": {
+                    "description": "Match upstream model names without regard to case. `*` matches any run of text, including `/`; consecutive `*` act as one. Patterns must be unique within the list, ignoring case.",
+                    "list": {
+                      "fields": {
+                        "match": "string",
+                        "input": "decimal",
+                        "output": "decimal",
+                        "cache-read": "decimal",
+                        "cache-write": "decimal"
+                      }
+                    }
+                  }
+                }
+              },
               "name": "string",
               "base-url": "string",
               "priority": "int",
@@ -786,6 +821,23 @@
         "vertex": {
           "list": {
             "fields": {
+              "prices": {
+                "fields": {
+                  "multiplier": "decimal",
+                  "models": {
+                    "description": "Match upstream model names without regard to case. `*` matches any run of text, including `/`; consecutive `*` act as one. Patterns must be unique within the list, ignoring case.",
+                    "list": {
+                      "fields": {
+                        "match": "string",
+                        "input": "decimal",
+                        "output": "decimal",
+                        "cache-read": "decimal",
+                        "cache-write": "decimal"
+                      }
+                    }
+                  }
+                }
+              },
               "name": "string",
               "base-url": "string",
               "priority": "int",
@@ -883,6 +935,23 @@
         "codex": {
           "list": {
             "fields": {
+              "prices": {
+                "fields": {
+                  "multiplier": "decimal",
+                  "models": {
+                    "description": "Match upstream model names without regard to case. `*` matches any run of text, including `/`; consecutive `*` act as one. Patterns must be unique within the list, ignoring case.",
+                    "list": {
+                      "fields": {
+                        "match": "string",
+                        "input": "decimal",
+                        "output": "decimal",
+                        "cache-read": "decimal",
+                        "cache-write": "decimal"
+                      }
+                    }
+                  }
+                }
+              },
               "name": "string",
               "base-url": "string",
               "priority": "int",
@@ -1019,6 +1088,23 @@
         "claude": {
           "list": {
             "fields": {
+              "prices": {
+                "fields": {
+                  "multiplier": "decimal",
+                  "models": {
+                    "description": "Match upstream model names without regard to case. `*` matches any run of text, including `/`; consecutive `*` act as one. Patterns must be unique within the list, ignoring case.",
+                    "list": {
+                      "fields": {
+                        "match": "string",
+                        "input": "decimal",
+                        "output": "decimal",
+                        "cache-read": "decimal",
+                        "cache-write": "decimal"
+                      }
+                    }
+                  }
+                }
+              },
               "name": "string",
               "base-url": "string",
               "priority": "int",
@@ -1165,6 +1251,23 @@
         "xai": {
           "list": {
             "fields": {
+              "prices": {
+                "fields": {
+                  "multiplier": "decimal",
+                  "models": {
+                    "description": "Match upstream model names without regard to case. `*` matches any run of text, including `/`; consecutive `*` act as one. Patterns must be unique within the list, ignoring case.",
+                    "list": {
+                      "fields": {
+                        "match": "string",
+                        "input": "decimal",
+                        "output": "decimal",
+                        "cache-read": "decimal",
+                        "cache-write": "decimal"
+                      }
+                    }
+                  }
+                }
+              },
               "name": "string",
               "base-url": "string",
               "priority": "int",
@@ -1298,6 +1401,23 @@
         "meta": {
           "list": {
             "fields": {
+              "prices": {
+                "fields": {
+                  "multiplier": "decimal",
+                  "models": {
+                    "description": "Match upstream model names without regard to case. `*` matches any run of text, including `/`; consecutive `*` act as one. Patterns must be unique within the list, ignoring case.",
+                    "list": {
+                      "fields": {
+                        "match": "string",
+                        "input": "decimal",
+                        "output": "decimal",
+                        "cache-read": "decimal",
+                        "cache-write": "decimal"
+                      }
+                    }
+                  }
+                }
+              },
               "name": "string",
               "base-url": "string",
               "priority": "int",
@@ -1429,6 +1549,23 @@
         "openai-compatibility": {
           "list": {
             "fields": {
+              "prices": {
+                "fields": {
+                  "multiplier": "decimal",
+                  "models": {
+                    "description": "Match upstream model names without regard to case. `*` matches any run of text, including `/`; consecutive `*` act as one. Patterns must be unique within the list, ignoring case.",
+                    "list": {
+                      "fields": {
+                        "match": "string",
+                        "input": "decimal",
+                        "output": "decimal",
+                        "cache-read": "decimal",
+                        "cache-write": "decimal"
+                      }
+                    }
+                  }
+                }
+              },
               "name": "string",
               "priority": "int",
               "disabled": "bool",
@@ -1516,6 +1653,18 @@
         "api-key": "string",
         "url": "string",
         "cache-file": "string"
+      }
+    },
+    "model-prices": {
+      "description": "Match upstream model names without regard to case. `*` matches any run of text, including `/`; consecutive `*` act as one. Patterns must be unique within the list, ignoring case.",
+      "list": {
+        "fields": {
+          "match": "string",
+          "input": "decimal",
+          "output": "decimal",
+          "cache-read": "decimal",
+          "cache-write": "decimal"
+        }
       }
     },
     "model-catalog": {

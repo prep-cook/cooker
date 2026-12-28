@@ -79,6 +79,7 @@ fn credential(base_url: &str) -> Credential {
             ("api_key".to_owned(), TOKEN.to_owned()),
         ]),
         metadata: serde_json::Map::new(),
+        group_prices: None,
         revision: 1,
     }
 }

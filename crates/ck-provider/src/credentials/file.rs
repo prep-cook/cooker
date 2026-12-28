@@ -144,6 +144,7 @@ pub fn from_document(auth_dir: &Path, path: &Path, mut meta: Map<String, Json>) 
         label: String::new(),
         attributes: attrs,
         metadata: meta,
+        group_prices: None,
         revision: 0,
     };
     cred.refresh_derived();
@@ -255,6 +256,7 @@ pub fn upload_fallback(auth_dir: &Path, path: &Path, data: &[u8]) -> Option<Cred
         label,
         attributes,
         metadata: meta,
+        group_prices: None,
         revision: 0,
     };
     crate::candidate::warn_on_invalid_rules(&credential);

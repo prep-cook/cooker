@@ -1,4 +1,4 @@
-//! What the requests used, and what the same tokens cost at the makers' list prices, by day,
+//! What the requests used, and what the same tokens cost at the prices that applied at settlement, by day,
 //! client-facing model, client key and provider. Every attempt that reports usage counts,
 //! whether or not its key has a limit; nobody is charged from here.
 //!
@@ -12,12 +12,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
 use anyhow::Context as _;
 use chrono::{Days, NaiveDate};
-use ck_model_catalog::metadata::prices::{self, Tokens};
+use ck_config::Config;
+use ck_model_catalog::metadata::prices::Tokens;
 use ck_provider::credential::Credential;
 use ck_provider::thinking::split_suffix;
 use ck_provider::usage_snapshot::CanonicalUsage;
@@ -25,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use super::model_prices::{self, PriceList};
 use super::usage_record::identity::executor_identity;
 use crate::store::config_store::ConfigStore;
 
@@ -119,10 +121,14 @@ pub(crate) enum Group {
     Model,
 }
 
+#[cfg(test)]
+type TestPrice = fn(&str, &str, Tokens) -> Option<u64>;
+
 pub(crate) struct Costs {
     store: Arc<ConfigStore>,
-    /// The cost of a provider's model in nano-dollars; `None` without a known price.
-    pub(crate) price: fn(&str, &str, Tokens) -> Option<u64>,
+    pub(crate) list: RwLock<PriceList>,
+    #[cfg(test)]
+    pub(crate) price: Option<TestPrice>,
     /// No request takes this lock. It is taken before that of `counted`.
     kept: Mutex<Kept>,
     counted: Mutex<Counted>,
@@ -164,6 +170,20 @@ fn slot<'m, V: Default>(map: &'m mut BTreeMap<String, V>, key: &str) -> &'m mut 
 }
 
 impl Costs {
+    pub(crate) fn with_prices<T>(&self, config: &Config, read: impl FnOnce(&PriceList) -> T) -> T {
+        // An installed configuration can reach settlement before the updater is notified.
+        if config
+            .document
+            .get("models")
+            .and_then(|models| models.get("prices"))
+            .and_then(serde_yaml_ng::Value::as_str)
+            == Some("off")
+        {
+            return read(&PriceList::default());
+        }
+        read(&self.list.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Goes on from the days saved in `store` that are not too old.
     pub(crate) fn load(store: Arc<ConfigStore>) -> anyhow::Result<Arc<Self>> {
         let mut days = (store.usage_days().iter())
@@ -174,7 +194,9 @@ impl Costs {
         days.retain(|day, _| *day >= oldest);
         Ok(Arc::new(Self {
             store,
-            price: |provider, model, tokens| prices::find(provider, model).map(|prices| prices.cost(tokens)),
+            list: RwLock::default(),
+            #[cfg(test)]
+            price: None,
             kept: Mutex::new(Kept {
                 days,
                 changed: BTreeSet::new(),
@@ -210,6 +232,7 @@ impl Costs {
     /// inside a Tokio runtime.
     pub(crate) fn attempt(
         self: &Arc<Self>,
+        config: &Config,
         credential: &Credential,
         upstream_model: &str,
         client_key: Option<&str>,
@@ -224,10 +247,20 @@ impl Costs {
             requests: 1,
             ..Counts::default()
         };
-        for (scope, report) in reports {
-            let priced = priced_model(*scope, upstream_model);
-            counts.add(&Counts::of(report, |tokens| (self.price)(&provider, priced, tokens)));
-        }
+        self.with_prices(config, |list| {
+            let group = credential.group_prices.as_deref();
+            for (scope, report) in reports {
+                let priced = priced_model(*scope, upstream_model);
+                counts.add(&Counts::of(report, |tokens| {
+                    #[cfg(test)]
+                    if let Some(price) = self.price {
+                        return price(&provider, priced, tokens);
+                    }
+                    let resolved = list.resolve(&provider, priced, tokens.input, &config.model_prices.models, group);
+                    resolved.price.map(|price| model_prices::cost(price, tokens))
+                }));
+            }
+        });
         let today = chrono::Local::now().date_naive();
         // The thinking suffix is an option of the request, not another model.
         self.count(

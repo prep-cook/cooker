@@ -30,6 +30,7 @@ use crate::routes::{REDIRECT, public};
 
 pub(super) mod credentials;
 mod logs;
+mod model_prices;
 mod passkeys;
 mod quota;
 mod quota_probes;
@@ -39,7 +40,7 @@ mod usage_costs;
 
 /// N of `Ck-API-Version: 0.N`, which is also the document's `info.version`. Every change to
 /// `api/openapi.json` raises it; tools/changelog.py checks that.
-pub const API_VERSION: &str = "0.15";
+pub const API_VERSION: &str = "0.16";
 /// The header that names [`API_VERSION`], in answers and in requests.
 pub const API_VERSION_HEADER: &str = "ck-api-version";
 
@@ -244,6 +245,7 @@ fn operations(
         .routes(routes!(usage::reset_upstream_key_cooldown).map(&guard))
         .routes(routes!(usage::drain_usage_queue).map(&guard))
         .routes(routes!(usage_costs::usage_costs).map(&guard))
+        .routes(routes!(model_prices::list_model_prices).map(&guard))
         .routes(routes!(quota::fetch_credential_quota).map(&guard))
         .routes(routes!(quota_probes::create_probe).map(&guard))
         .merge(config::operations(&guard))
@@ -364,6 +366,23 @@ fn complete_operations(api: &mut OpenApi) {
     }
 }
 
+// Describe the whole property so the description also covers the null case.
+#[cfg(test)]
+fn describe_nullable_price_fields(api: &mut OpenApi) {
+    let schemas = &mut api.components.get_or_insert_default().schemas;
+    let Some(RefOr::T(Schema::Object(row))) = schemas.get_mut("ModelPriceRow") else {
+        return;
+    };
+    for field in row.properties.values_mut() {
+        if let RefOr::T(Schema::OneOf(variants)) = field
+            && let Some(RefOr::Ref(reference)) = variants.items.first_mut()
+            && !reference.description.is_empty()
+        {
+            variants.description = Some(std::mem::take(&mut reference.description));
+        }
+    }
+}
+
 /// The statuses that the layers in front of every handler answer, added to each operation:
 /// the body limit (413), shutdown (503) and under `/admin/v0` the guard (401, 403). One that
 /// asks for the dashboard's header alone, or declares that it needs no key, has no credential
@@ -409,6 +428,7 @@ pub(crate) fn document() -> String {
     let mut api = operations(|it| it, |it| it, |it| it, |it| it, |it| it, |it| it).into_openapi();
     add_shared_errors(&mut api);
     complete_operations(&mut api);
+    describe_nullable_price_fields(&mut api);
     describe_version(&mut api);
     serde_json::to_string_pretty(&api).expect("a document of strings and maps") + "\n"
 }

@@ -94,6 +94,7 @@ fn fixture_credential() -> Credential {
         label: String::new(),
         attributes: Default::default(),
         metadata: Default::default(),
+        group_prices: None,
         revision: 1,
     }
 }

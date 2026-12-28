@@ -20,6 +20,7 @@ pub mod gostr;
 mod gostr_tables;
 pub mod metadata;
 pub mod model_catalog;
+pub mod model_prices;
 mod native_continuation;
 mod realtime;
 pub mod resources;
@@ -74,6 +75,10 @@ pub struct Config {
     pub port: u16,
     /// `access.api-keys`. Empty disables client auth; a list of disabled or expired keys does not.
     pub client_keys: Vec<ClientKey>,
+    /// Price rules of this snapshot, compiled before it can serve attempts.
+    pub model_prices: model_prices::ModelPrices,
+    /// Resource ids in document order, by API key family.
+    pub provider_group_ids: std::collections::BTreeMap<String, Vec<String>>,
     /// `server.trusted-proxies`, validated. Go applies it at startup only.
     pub trusted_proxies: Vec<String>,
     /// Empty after parsing. A server or CLI command sets it to the credential working
@@ -123,10 +128,9 @@ impl PartialEq for Derived {
 impl Eq for Derived {}
 
 impl Config {
-    /// `models.catalog`, `models.codex-catalog` and `models.devin-catalog` (Go
-    /// `CatalogSources`); empty when unset.
-    pub fn catalog_sources(&self) -> [String; 3] {
-        ["catalog", "codex-catalog", "devin-catalog"].map(|name| {
+    /// The configured source of each catalog, empty when unset.
+    pub fn catalog_sources(&self) -> [String; 4] {
+        ["catalog", "codex-catalog", "devin-catalog", "prices"].map(|name| {
             self.document
                 .get("models")
                 .and_then(|models| models.get(name))
@@ -259,6 +263,8 @@ impl Config {
             host,
             port,
             client_keys,
+            model_prices: model_prices::ModelPrices::read(document.value())?,
+            provider_group_ids: Default::default(),
             trusted_proxies,
             auth_dir: PathBuf::new(),
             routing,

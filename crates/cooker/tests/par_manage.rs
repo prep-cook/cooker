@@ -68,7 +68,7 @@ fn private_directory(catalog: Option<&str>, extra: &str) -> tempfile::TempDir {
         format!(
             "server: {{host: 127.0.0.1, port: 0}}\nmanagement: {{secret-key: {KEY}}}\n\
              access: {{api-keys: [fake-client]}}\n\
-             models: {{catalog: {general}, codex-catalog: {codex}, devin-catalog: {devin}}}\n\
+             models: {{catalog: {general}, codex-catalog: {codex}, devin-catalog: {devin}, prices: off}}\n\
              api-keys:\n  claude:\n    - base-url: http://127.0.0.1:9\n      keys: [{{api-key: fake-upstream-key}}]\n{extra}"
         ),
     )

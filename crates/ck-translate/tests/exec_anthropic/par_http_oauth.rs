@@ -24,6 +24,7 @@ fn oauth() -> Credential {
         label: "local fixture".into(),
         attributes: [("proxy_url".to_string(), "http://127.0.0.1:1".to_string())].into(),
         metadata: metadata.as_object().unwrap().clone(),
+        group_prices: None,
         revision: 1,
     }
 }

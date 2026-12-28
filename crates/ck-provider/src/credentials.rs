@@ -28,8 +28,8 @@ use decode::*;
 mod synthesize;
 use synthesize::*;
 pub use synthesize::{
-    KeyLocation, config_key_location, entry_names, excluded_models_from_metadata, from_config, openai_compat_provider,
-    synthesize,
+    KeyLocation, config_key_location, entry_names, excluded_models_from_metadata, from_config, key_group_locations,
+    openai_compat_provider, synthesize,
 };
 mod compat;
 use compat::*;

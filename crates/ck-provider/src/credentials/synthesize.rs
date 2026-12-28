@@ -123,6 +123,7 @@ impl Draft {
             label: self.label,
             attributes: self.attrs,
             metadata: self.meta,
+            group_prices: None,
             revision: 0,
         }
     }
@@ -237,13 +238,36 @@ type Synthesized = Vec<(Credential, Option<KeyLocation>)>;
 /// [`from_config`] with where each credential's key lives, `None` as
 /// [`config_key_location`] says.
 pub fn synthesize(cfg: &Config) -> Vec<(Credential, Option<KeyLocation>)> {
+    let mut credentials = synthesize_with_locations(cfg);
+    for (_, location) in &mut credentials {
+        if location.is_some_and(|at| at.family == "openai-compatibility") {
+            *location = None;
+        }
+    }
+    credentials
+}
+
+/// Each configured credential's group, including compatibility groups without keys.
+pub fn key_group_locations(cfg: &Config) -> std::sync::Arc<std::collections::HashMap<String, KeyLocation>> {
+    cfg.derived(|cfg| {
+        synthesize_with_locations(cfg)
+            .into_iter()
+            .filter_map(|(c, at)| Some((c.id, at?)))
+            .collect()
+    })
+}
+
+fn synthesize_with_locations(cfg: &Config) -> Synthesized {
     let mut ids = Ids::default();
     let mut out = Synthesized::new();
     gemini_keys(cfg, &mut ids, &mut out);
     claude_keys(cfg, &mut ids, &mut out);
     openai_style_keys(cfg, &mut ids, &mut out);
-    out.extend(openai_compat(cfg, &mut ids).into_iter().map(|c| (c, None)));
+    openai_compat(cfg, &mut ids, &mut out);
     vertex_keys(cfg, &mut ids, &mut out);
+    for (credential, location) in &mut out {
+        credential.group_prices = location.and_then(|at| cfg.model_prices.shared_group(at.family, at.group));
+    }
     out
 }
 

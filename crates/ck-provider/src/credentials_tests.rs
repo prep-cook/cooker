@@ -164,6 +164,32 @@ fn the_example_upstream_is_one_credential() {
     assert_eq!(creds(UPSTREAM)[0].attributes["api_key"], "sk-up");
 }
 
+#[test]
+fn synthesize_shares_model_prices_between_keys_in_the_same_group() {
+    let cfg = Config::parse(
+        r#"api-keys:
+  codex:
+    - keys: [{api-key: a}, {api-key: b}]
+      base-url: https://fixture.invalid
+      prices: {multiplier: 2}
+    - keys: [{api-key: c}]
+      base-url: https://fixture.invalid
+  openai-compatibility:
+    - name: keyless
+      base-url: https://fixture.invalid
+      keys: []
+      prices: {multiplier: 3}
+"#,
+    )
+    .unwrap();
+    let credentials = from_config(&cfg);
+    let shared = |index: usize| credentials[index].group_prices.as_ref().unwrap();
+    assert!(std::sync::Arc::ptr_eq(shared(0), shared(1)));
+    assert_eq!(shared(0).multiplier.unwrap().to_string(), "2");
+    assert!(credentials[2].group_prices.is_none());
+    assert_eq!(shared(3).multiplier.unwrap().to_string(), "3");
+}
+
 /// Go `buildCodexConfigModels`: name-only entries register under their name, an
 /// alias with its display name.
 #[test]
@@ -287,6 +313,7 @@ fn vertex_openapi_models_follow_go() {
             label: String::new(),
             attributes: BTreeMap::new(),
             metadata: meta,
+            group_prices: None,
             revision: 0,
         };
         let (kind, value) = dynamic::account_info(&c);

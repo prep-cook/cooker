@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use ck_config::model_prices::GroupPrices;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -34,6 +36,8 @@ pub struct Credential {
     pub label: String,
     /// Config-derived attributes, never persisted to the credential file.
     pub attributes: BTreeMap<String, String>,
+    /// The API key group rates retained for attempts that use this credential.
+    pub group_prices: Option<Arc<GroupPrices>>,
     /// The full credential JSON. Source of truth for provider fields.
     pub metadata: Map<String, Value>,
     /// Store-wide monotonic stamp set on every accepted change, never reused even after
@@ -91,6 +95,7 @@ impl Credential {
             label: channel.to_owned(),
             attributes: BTreeMap::from([("runtime_only".to_owned(), "true".to_owned())]),
             metadata,
+            group_prices: None,
             revision: 0,
         }
     }

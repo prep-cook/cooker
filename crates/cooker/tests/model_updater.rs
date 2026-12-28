@@ -57,7 +57,7 @@ fn start_service(
         root.join("config.yaml"),
         format!(
             "server: {{host: 127.0.0.1, port: 0}}\naccess: {{api-keys: [catalog-test]}}\n\
-             models: {{catalog: {}, codex-catalog: {}, devin-catalog: {}}}\n\
+             models: {{catalog: {}, codex-catalog: {}, devin-catalog: {}, prices: off}}\n\
              api-keys:\n  claude:\n    - base-url: http://127.0.0.1:9\n      keys: [{{api-key: fake-upstream-key}}]\n",
             serde_json::to_string(source_url).unwrap(),
             serde_json::to_string(&codex).unwrap(),

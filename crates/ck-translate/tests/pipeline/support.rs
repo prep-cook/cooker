@@ -255,6 +255,7 @@ impl Fixture {
                 label: "stub".into(),
                 attributes: Default::default(),
                 metadata: Default::default(),
+                group_prices: None,
                 revision: 1,
             },
             cfg: Config::default(),

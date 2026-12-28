@@ -1,11 +1,10 @@
-//! `GET /admin/v0/usage/costs`: the tokens of the requests, and what they cost at list prices.
+//! `GET /admin/v0/usage/costs`: the tokens of the requests, and their recorded costs.
 
 use std::sync::Arc;
 
 use axum::extract::State;
 use axum::response::Json;
 use chrono::{Days, Local, NaiveDate};
-use ck_model_catalog::metadata::prices;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -34,7 +33,7 @@ pub(super) struct CostQuery {
     group: Option<String>,
 }
 
-/// Tokens, and what they cost at the list price of the maker's own API.
+/// Tokens and what they cost when the attempt settled.
 #[derive(Serialize, ToSchema)]
 pub(crate) struct UsageCost {
     /// Attempts whose upstream reported usage. A request that was tried again can count more
@@ -75,8 +74,8 @@ pub(crate) struct UsageCosts {
     to: String,
     /// What a row stands for.
     group: &'static str,
-    /// Date of the list prices. They come with the server and apply to a request when it ends.
-    prices_as_of: &'static str,
+    /// Date of the list in use now. Stored costs are not recalculated.
+    prices_as_of: String,
     /// The sums of all rows.
     #[serde(flatten)]
     total: UsageCost,
@@ -117,10 +116,10 @@ fn days(query: &CostQuery, today: NaiveDate) -> Result<(NaiveDate, NaiveDate), R
     }
 }
 
-/// Usage and list prices
+/// Usage and recorded costs
 ///
-/// The tokens of the requests per day, client key, provider or model, and what the same tokens
-/// cost at the maker's own API. The amount is a list price, not a bill. Answered from memory.
+/// Tokens and costs per day, client key, provider or model. The cost is an estimate set at
+/// settlement, not an upstream bill. Answered from memory.
 #[utoipa::path(
     get,
     path = "/admin/v0/usage/costs",
@@ -159,7 +158,7 @@ pub(super) async fn usage_costs(
         from: from.to_string(),
         to: to.to_string(),
         group,
-        prices_as_of: prices::as_of(),
+        prices_as_of: state.rt.costs.with_prices(&state.rt.config(), |list| list.as_of()),
         total: (&total).into(),
         rows: rows.collect(),
     }))

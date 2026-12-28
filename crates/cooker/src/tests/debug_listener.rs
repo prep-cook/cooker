@@ -17,7 +17,7 @@ async fn serve_respects_the_pprof_feature() {
     std::fs::write(
         &file,
         format!(
-            "server: {{host: 127.0.0.1, port: 0}}\naccess: {{api-keys: [test-key]}}\nobservability:\n  pprof: {{enable: true, addr: '{debug}'}}\n"
+            "server: {{host: 127.0.0.1, port: 0}}\nmodels: {{prices: off}}\naccess: {{api-keys: [test-key]}}\nobservability:\n  pprof: {{enable: true, addr: '{debug}'}}\n"
         ),
     )
     .unwrap();
@@ -30,7 +30,7 @@ async fn serve_respects_the_pprof_feature() {
         let assembly = assemble(Arc::new(config.clone()), store.clone()).await.unwrap();
         let options = ServeOptions {
             management: Default::default(),
-            local_model: false,
+            local_model: true,
         };
         let shutdown = async move {
             let _ = stopped.await;
