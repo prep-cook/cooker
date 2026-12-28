@@ -31,6 +31,13 @@ impl Server {
                 }
             }),
         );
+        let app = app.route(
+            "/v1/responses/compact",
+            axum::routing::post(|| async {
+                axum::Json(json!({"id":"c","object":"response.compaction","output":[],
+                    "usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}))
+            }),
+        );
         let upstream = tokio::spawn(axum::serve(listener, app).into_future());
         let text = format!(
             "access: {{api-keys: [client, other]}}\napi-keys:\n  openai-compatibility:\n    - name: upstream\n      base-url: http://{address}/v1\n      keys: [{{api-key: dummy-local}}]\n      models: [{{name: model-a, alias: fast}}]\n"
@@ -158,6 +165,78 @@ async fn eviction_keeps_the_new_turn_but_refuses_the_first() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(refused["error"]["code"], "previous_response_not_found");
     assert_eq!(server.sent.load(Ordering::Relaxed), 10);
+}
+
+#[tokio::test]
+async fn a_stored_response_retries_after_metadata_pressure() {
+    let server = Server::new(131_072).await;
+    let id = server.turn(None).await;
+    let path = format!("/v1/responses/{id}");
+    let owner = HistoryScope::Key(Sha256::digest(b"client").into());
+    let stored = server
+        .rt
+        .responses
+        .lookup(&owner, ResponseId::parse(&id).unwrap(), None)
+        .unwrap();
+    let store = &server.rt.streams;
+    let _reader = store.reader(stored.streams.response.id(), 0).unwrap();
+    // Fill the shared budget without evicting the turn or depending on its size.
+    let mut held = Vec::new();
+    let mut bytes = store.limits().max_metadata_bytes;
+    while bytes > 0 {
+        let mut writer = store.create().unwrap();
+        match writer.reserve_metadata(bytes) {
+            Ok(permit) => held.push((writer, permit)),
+            Err(ck_stream::Error::StoreFull) => bytes /= 2,
+            Err(error) => panic!("{error}"),
+        }
+    }
+    let request = Request::get(&path).header(AUTH.0, AUTH.1).body(Body::empty()).unwrap();
+    let response = crate::router(server.rt.clone()).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()["retry-after"], "1");
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["code"], "server_busy");
+    drop(held);
+    let (status, body) = server.call("GET", &path, AUTH, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["id"], id);
+}
+
+#[tokio::test]
+async fn stored_compaction_is_not_a_background_turn() {
+    let server = Server::new(16).await;
+    let body = json!({"model":"fast","input":"hi","background":true});
+    let (status, created) = server.call("POST", "/v1/responses/compact", AUTH, body).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_ne!(created["background"], true);
+    let path = format!("/v1/responses/{}", created["id"].as_str().unwrap());
+    let (status, stored) = server.call("GET", &path, AUTH, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    let (cancel, _) = server.call("POST", &format!("{path}/cancel"), AUTH, Value::Null).await;
+    assert_eq!((stored["background"] == true, cancel), (false, StatusCode::BAD_REQUEST));
+}
+
+#[test]
+fn a_socket_turn_that_asks_for_background_is_stored_as_foreground() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(ck_stream::Config::new(dir.path().join("pool"))).unwrap();
+    let mut upload = store.create().unwrap();
+    let body = br#"{"x_ck":{"provider_parameters":{"responses":{"background":true}}}}"#;
+    let mut source = codec::source::Source::new(&mut upload).unwrap();
+    source.push_bytes(&mut upload, body).unwrap();
+    let request = OwnedRequest {
+        document: Document::parse(&mut upload, source, body.len() as u64).unwrap(),
+        media: codec::media::Registry::new(&mut upload).unwrap(),
+        operation: Operation::Generate,
+    };
+    let x = request.document.required(request.document.root(), "x_ck").unwrap();
+    let config = ck_config::Config::default();
+    let socket = new_turn(&request, x, true, &config).unwrap_or_else(|error| panic!("{:?}", error.parts()));
+    assert!(socket.stored);
+    assert!(!socket.background);
+    assert!(matches!(new_turn(&request, x, false, &config), Ok(turn) if turn.background));
 }
 
 #[test]

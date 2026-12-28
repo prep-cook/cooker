@@ -237,14 +237,14 @@ pub(super) fn response_egress(
 }
 
 /// Re-render the retained canonical response, using its own request to echo client fields.
-pub(crate) async fn retrieve_response(rt: &Runtime, stored: StoredTurn) -> Option<Response> {
+pub(crate) async fn retrieve_response(rt: &Runtime, stored: StoredTurn) -> codec::Result<Response> {
     let StoredTurn {
         streams, turn, shown, ..
     } = stored;
     let store = &*rt.streams;
-    let owned = rebuild(store, &streams.upload, Operation::Generate).ok()?;
+    let owned = rebuild(store, &streams.upload, Operation::Generate)?;
     let mut handle = streams.response.allocator();
-    let reader = store.egress_reader(handle.id(), 0).ok()?;
+    let reader = store.egress_reader(handle.id(), 0)?;
     let egress = response_egress(
         &mut handle,
         turn,
@@ -252,8 +252,7 @@ pub(crate) async fn retrieve_response(rt: &Runtime, stored: StoredTurn) -> Optio
         owned.view(),
         false,
         shown.as_deref(),
-    )
-    .ok()?;
+    )?;
     let mut delivery = Delivery {
         observation: None,
         uncommitted: None,
@@ -268,6 +267,11 @@ pub(crate) async fn retrieve_response(rt: &Runtime, stored: StoredTurn) -> Optio
         units: None,
         streams,
     };
-    let first = delivery.first().await.ok()?;
-    Some(delivery.respond(first, resume::Framing::Json))
+    let first = delivery.first().await.map_err(|reason| match reason {
+        Uncommitted::Codec(error) => error,
+        Uncommitted::Terminal(Terminal::Gone) => ck_stream::Error::Gone.into(),
+        Uncommitted::Terminal(Terminal::StorageExhausted) => ck_stream::Error::StorageExhausted.into(),
+        Uncommitted::Error | Uncommitted::Terminal(_) => codec::Error::Truncated,
+    })?;
+    Ok(delivery.respond(first, resume::Framing::Json))
 }

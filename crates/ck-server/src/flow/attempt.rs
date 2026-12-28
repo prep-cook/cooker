@@ -197,11 +197,11 @@ impl Run<'_> {
     ) -> Option<Arc<Publication>> {
         let turn = self.turn.filter(|turn| turn.stored || self.call.socket.is_some())?;
         let claim = match &self.cancel {
-            Some(cancel) if self.call.background(turn) && self.call.stream => Claim::Running {
+            Some(cancel) if turn.background && self.call.stream => Claim::Running {
                 model: self.call.model.as_str().into(),
                 cancel: cancel.clone(),
             },
-            _ if self.call.background(turn) => Claim::Queued,
+            _ if turn.background => Claim::Queued,
             _ => Claim::Reserve,
         };
         Some(Arc::new(Publication::new(
@@ -260,7 +260,7 @@ impl Run<'_> {
             || self.admitted.limited()
                 && !self.private
                 && self.call.protocol.operation() != Operation::CountTokens
-                && !self.turn.is_some_and(|turn| self.call.background(turn))
+                && !self.turn.is_some_and(|turn| turn.background)
     }
 
     /// The native continuation state of an HTTP Responses attempt whose provider may keep one.

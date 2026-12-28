@@ -62,7 +62,7 @@ pub(super) async fn serve(
         turn,
         cancel: call.turn_cancel(turn),
     };
-    if let Some(turn) = turn.filter(|turn| call.background(*turn) && !call.stream) {
+    if let Some(turn) = turn.filter(|turn| turn.background && !call.stream) {
         let cancel = rt.response_shutdown.child_token();
         let queued = match responses_state::background(rt, call.scope.clone(), turn, &call.model, cancel.clone()) {
             Ok(queued) => queued,

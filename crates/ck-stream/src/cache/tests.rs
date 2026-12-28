@@ -449,8 +449,42 @@ fn a_final_record_keeps_its_frame_from_a_concurrent_allocation() {
 }
 
 #[test]
+fn a_second_eviction_uses_frames_freed_by_the_first() {
+    let (_dir, store) = store();
+    let mut idle = store.create().unwrap();
+    idle.append(&[0; 2 * FRAME_BYTES]).unwrap();
+    idle.finish(Terminal::Done);
+    let mut active = store.create().unwrap();
+    active.append(&[0; 2 * FRAME_BYTES]).unwrap();
+    let mut first = store.create().unwrap();
+    let mut second = store.create().unwrap();
+    // Both allocations saw the full pool before the first took the fence.
+    assert!(store.inner.pool.allocate(1).is_err());
+    first.append(b"first").unwrap();
+    assert!(store.inner.evict(Some(second.id()), Need::Frames(1)));
+    second.append(b"second").unwrap();
+}
+
+#[test]
+fn a_second_eviction_uses_the_slot_freed_by_the_first() {
+    let (_dir, store) = store();
+    let mut request = store.create().unwrap();
+    let mut response = store.create_dependent(&request).unwrap();
+    request.finish(Terminal::Done);
+    response.finish(Terminal::Done);
+    let _active: Vec<_> = (2..store.limits().header_slots)
+        .map(|_| store.create().unwrap())
+        .collect();
+    assert!(store.inner.pool.claim_slot().is_none());
+    // The first admission evicts a pair and claims only one of its slots.
+    let _first = store.create().unwrap();
+    assert!(store.inner.evict(None, Need::Slot));
+    let _second = store.create().unwrap();
+}
+
+#[test]
 fn pressure_only_visits_idle_exchanges() {
-    for need in [Need::Slot, Need::Frames(1), Need::Metadata(1)] {
+    for need in [Need::Slot, Need::Frames(1), Need::ResidentFrames(1), Need::Metadata(1)] {
         let (_dir, store) = store();
         let mut request = store.create().unwrap();
         request.append(b"request").unwrap();
@@ -462,15 +496,18 @@ fn pressure_only_visits_idle_exchanges() {
         finished.finish(Terminal::Done);
         let mut waiting = store.egress_reader(response.id(), 1).unwrap();
         assert!(waiting.try_next().is_pending());
+        let _slots: Vec<_> = std::iter::from_fn(|| store.inner.pool.claim_slot()).collect();
         let free = || store.limits().total_metadata_bytes - store.inner.retention.metadata.load(Ordering::Acquire);
         let pressure = || match need {
             Need::Slot => Need::Slot,
-            Need::Frames(n) => Need::Frames(n),
+            Need::Frames(_) => Need::Frames((store.capacity_frames() - store.used_frames()) as usize + 1),
+            Need::ResidentFrames(count) => Need::ResidentFrames(count),
             Need::Metadata(_) => Need::Metadata(free() + 1),
         };
         assert_eq!(store.inner.cache.lock().idle.len(), 1);
         assert!(store.inner.evict(None, pressure()));
         assert!(matches!(store.reader(finished.id(), 0), Err(Error::Gone)));
+        let _replacement = store.create().unwrap();
         assert!(waiting.try_next().is_pending());
         drop(waiting);
         assert!(!store.inner.evict(None, pressure()), "producer still running");

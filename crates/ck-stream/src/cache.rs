@@ -355,7 +355,7 @@ impl Inner {
                 Err(error)
                     if !evicted_for_tmpfs
                         && matches!(error.raw_os_error(), Some(libc::ENOSPC | libc::EFAULT))
-                        && self.evict(Some(exclude), Need::Frames(remaining)) =>
+                        && self.evict(Some(exclude), Need::ResidentFrames(remaining)) =>
                 {
                     evicted_for_tmpfs = true;
                 }

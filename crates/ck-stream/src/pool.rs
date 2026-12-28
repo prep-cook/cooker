@@ -456,6 +456,10 @@ impl Pool {
         unsafe { std::slice::from_raw_parts(source, len) }
     }
 
+    pub(crate) fn has_slot(&self) -> bool {
+        self.slots.available_permits() != 0
+    }
+
     /// A live stream's place in the store; dropping it frees the place.
     pub(crate) fn claim_slot(&self) -> Option<OwnedSemaphorePermit> {
         self.slots.clone().try_acquire_owned().ok()

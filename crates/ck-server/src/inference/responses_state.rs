@@ -40,6 +40,7 @@ pub(crate) fn scope(record: KeyRecord<'_>, caller: &Caller) -> HistoryScope {
 pub(crate) struct Turn {
     pub id: ResponseId,
     pub stored: bool,
+    /// Whether the turn runs without its client, regardless of what the request asked.
     pub background: bool,
     pub previous: Option<ResponseId>,
     /// `generate: false`: a socket's client prepares its next turn and asks for no answer.
@@ -260,7 +261,7 @@ fn new_turn(owned: &OwnedRequest, x: usize, socket: bool, config: &ck_config::Co
     Ok(Turn {
         id: ResponseId::random(),
         stored,
-        background,
+        background: background && owned.operation == Operation::Generate && !socket,
         previous: None,
         warm_up,
     })
@@ -375,7 +376,9 @@ async fn answer(rt: &Runtime, view: &ck_data_control::View, caller: Caller, text
             };
             pending(id, &info.model, info.created_at, status)
         }
-        Resource::Stored(stored) => flow::retrieve_response(rt, stored).await.unwrap_or_else(not_found),
+        Resource::Stored(stored) => flow::retrieve_response(rt, stored)
+            .await
+            .unwrap_or_else(retrieval_error),
         Resource::Deleted(cancel) => {
             if let Some(cancel) = cancel {
                 cancel.cancel();
@@ -390,6 +393,18 @@ async fn answer(rt: &Runtime, view: &ck_data_control::View, caller: Caller, text
         Resource::NotBackground => error(400, "Only a background response can be cancelled."),
     }
 }
+
+fn retrieval_error(error: codec::Error) -> Response {
+    let codec::Error::Storage(error) = error else {
+        return Refused::Defect.response();
+    };
+    match stored_error(error) {
+        Refused::NotFound => not_found(),
+        Refused::StoreFull | Refused::Storage => flow::Protocol::Responses { codex: false }.busy(),
+        other => other.response(),
+    }
+}
+
 /// The Responses provider parameter `name`, if the request names it.
 fn responses_parameter(doc: &Document, x: usize, name: &str) -> codec::Result<Option<usize>> {
     let Some(responses) = doc
