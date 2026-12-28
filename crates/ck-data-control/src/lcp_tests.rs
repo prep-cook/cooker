@@ -265,7 +265,7 @@ mod matcher {
         let l = m.limits();
         assert_eq!(
             (l.ttl, l.max_turns, l.max_groups, l.max_prefixes),
-            (Duration::from_secs(3600), 10, 4096, 10)
+            (Duration::from_secs(3600), 10, DEFAULT_MAX_GROUPS, 10)
         );
     }
 }
@@ -421,3 +421,141 @@ mod compaction_work {
         assert_eq!((found.unwrap().auth.as_str(), visited), ("kept", 1 + 99 - 63));
     }
 }
+
+fn conversation(id: u32, messages: u32) -> Prepared {
+    let fingerprints = std::iter::once([255; 32])
+        .chain((0..messages).map(|turn| {
+            let mut fp = [0; 32];
+            fp[..4].copy_from_slice(&id.to_le_bytes());
+            fp[4..8].copy_from_slice(&turn.to_le_bytes());
+            fp
+        }))
+        .collect();
+    Prepared {
+        fingerprints,
+        min_prefix: 2,
+        ..Prepared::default()
+    }
+}
+
+#[test]
+fn twenty_thousand_conversations_keep_their_account_for_the_ttl() {
+    let mut matcher = Matcher::default();
+    let now = Instant::now();
+    let before_expiry = now + matcher.limits().ttl - Duration::from_secs(1);
+    for id in 0..20_000 {
+        let auth = format!("synthetic-credential-{id:032x}");
+        for turn in 0..10 {
+            matcher
+                .bind("scope", &conversation(id, 1 + 2 * turn), &auth, now)
+                .unwrap();
+        }
+    }
+    for id in 0..20_000 {
+        let next = matcher.find("scope", &conversation(id, 21), before_expiry);
+        assert_eq!(
+            next.map(|found| found.auth),
+            Some(format!("synthetic-credential-{id:032x}")),
+            "conversation {id}"
+        );
+    }
+}
+
+#[test]
+fn capacity_evicts_the_least_recently_used_binding() {
+    let mut matcher = Matcher::new(Limits {
+        max_groups: 2,
+        ..Limits::default()
+    });
+    let now = Instant::now();
+    let (a, b, c) = (conversation(0, 3), conversation(1, 3), conversation(2, 3));
+    matcher.bind("scope", &a, "a", now).unwrap();
+    matcher.bind("scope", &b, "b", now).unwrap();
+    matcher.find("scope", &a, now).unwrap();
+    matcher.bind("scope", &c, "c", now).unwrap();
+    assert!(matcher.find("scope", &b, now).is_none());
+    assert_eq!(matcher.find("scope", &a, now).unwrap().auth, "a");
+    assert_eq!(matcher.find("scope", &c, now).unwrap().auth, "c");
+}
+
+#[test]
+fn an_earlier_turn_can_be_repeated_edited_or_compacted() {
+    let mut matcher = Matcher::default();
+    let now = Instant::now();
+    let original = conversation(0, 9);
+    let shorter = conversation(0, 5);
+    let session = matcher.bind("scope", &shorter, "a", now).unwrap().session;
+    matcher.bind("scope", &original, "a", now).unwrap();
+    let repeated = matcher.find("scope", &shorter, now).unwrap();
+    assert_eq!(
+        (repeated.session.as_str(), repeated.prefix_length),
+        (session.as_str(), 6)
+    );
+    let mut edited = shorter.clone();
+    edited.fingerprints[4] = [123; 32];
+    let fork = matcher.find("scope", &edited, now).unwrap();
+    assert_eq!((fork.auth.as_str(), fork.fork, fork.prefix_length), ("a", true, 4));
+    let mut compacted = shorter;
+    compacted.fingerprints.splice(1..4, [[123; 32]]);
+    let found = matcher.find("scope", &compacted, now).unwrap();
+    assert_eq!(
+        (found.auth.as_str(), found.compaction, found.parent),
+        ("a", true, session)
+    );
+    assert!(matcher.find("other", &compacted, now).is_none());
+}
+
+#[test]
+fn a_shared_prefix_reranks_after_refresh_removal_and_expiry() {
+    let mut matcher = Matcher::default();
+    let now = Instant::now();
+    let ttl = matcher.limits().ttl;
+    let (a, b, c) = (prepared(&[1, 2, 3], 1), prepared(&[1, 4, 5], 1), prepared(&[1, 6], 1));
+    let common = prepared(&[1], 1);
+    matcher.bind("scope", &a, "a", now).unwrap();
+    matcher.bind("scope", &b, "b", now).unwrap();
+    assert_eq!(matcher.find("scope", &common, now).unwrap().auth, "b");
+    assert!(matcher.touch("scope", &a, "a", now));
+    assert_eq!(matcher.find("scope", &common, now).unwrap().auth, "a");
+    assert!(matcher.remove("scope", &a.fingerprints, "a", 0, now));
+    assert_eq!(matcher.find("scope", &common, now).unwrap().auth, "b");
+    matcher.bind("scope", &a, "a", now + ttl / 2).unwrap();
+    // The extension refreshes its best prefix once; use a longer delay for the repeat.
+    matcher.bind("scope", &c, "c", now + ttl / 2).unwrap();
+    assert!(matcher.touch("scope", &c, "c", now + ttl));
+    assert_eq!(matcher.find("scope", &common, now + ttl + ttl / 2).unwrap().auth, "c");
+}
+
+#[test]
+fn a_tail_outside_the_path_is_replaced_on_touch() {
+    let mut matcher = Matcher::new(Limits {
+        max_turns: 3,
+        ..Limits::default()
+    });
+    let now = Instant::now();
+    let mut parent = prepared(&[1, 2, 3], 1);
+    parent.tails = vec![[6; 32], [8; 32], [9; 32]];
+    matcher.bind("scope", &parent, "a", now).unwrap();
+    let old = prepared(&[7, 8, 9], 1);
+    let new = prepared(&[7, 10, 11], 1);
+    assert!(matcher.find("scope", &old, now).unwrap().compaction);
+    parent.tails = vec![[6; 32], [10; 32], [11; 32]];
+    assert!(matcher.touch("scope", &parent, "a", now));
+    assert!(matcher.find("scope", &old, now).is_none());
+    assert!(matcher.find("scope", &new, now).unwrap().compaction);
+}
+
+#[test]
+fn variable_binding_bytes_also_evict_the_oldest() {
+    let mut matcher = Matcher::default();
+    let now = Instant::now();
+    let auth = "synthetic".repeat(125_000);
+    for id in 0..40 {
+        matcher.bind("scope", &conversation(id, 1), &auth, now).unwrap();
+    }
+    assert!(matcher.find("scope", &conversation(0, 1), now).is_none());
+    assert!(matcher.find("scope", &conversation(39, 1), now).is_some());
+}
+
+#[path = "lcp/maintenance_tests.rs"]
+mod maintenance;
