@@ -1,12 +1,11 @@
-//! Upstream WebSocket error frames and URLs, against Go's answers
-//! (`tests/fixtures/codex_ws_errors.json`).
+//! Upstream WebSocket errors and URL comparisons.
 //! The transport's turns are covered by `crates/ck-translate/tests/exec_codex/socket.rs`.
 
 use super::*;
 use serde_json::Value;
 
 #[test]
-fn error_frames_match_go() {
+fn error_frames_match_expected_outcomes() {
     let cases: Vec<Value> =
         serde_json::from_str(include_str!("../tests/fixtures/codex_ws_errors.json")).expect("fixture");
     assert_eq!(cases.len(), 15);
@@ -97,6 +96,7 @@ fn quota_and_turn_limit_frames_are_429() {
         r#"{"type":"error","status":429,"headers":{"retry-after":"30"},"error":{"code":"turn_rate_limit_exceeded"}}"#,
         r#"{"type":"error","status":503,"error":{"code":"turn_rate_limit_exceeded","headers":{"Retry-After":30}}}"#,
         r#"{"type":"error","status":429,"body":{"headers":{"retry-after":"30"},"error":{"code":"turn_rate_limit_exceeded"}}}"#,
+        r#"{"type":"error","status":429,"body":{"headers":{"retry-after":"30"},"error":{"code":"rate_limit_exceeded"}}}"#,
     ] {
         let got = ws_error(payload, false).expect("classified");
         assert_eq!((got.status, got.scope), (429, FailureScope::Model), "{payload}");

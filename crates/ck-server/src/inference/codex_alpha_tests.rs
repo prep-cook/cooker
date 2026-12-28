@@ -243,3 +243,51 @@ async fn alpha_search_serves_eligible_credentials_and_fails_over_before_answerin
         check(case).await;
     }
 }
+
+#[tokio::test]
+async fn codex_retry_after_keeps_the_account_cooling() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let (url, upstream) = serve(axum::Router::new().route(
+        "/responses",
+        axum::routing::post(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            async {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [("retry-after", "90"), ("content-type", "application/json")],
+                    r#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#,
+                )
+            }
+        }),
+    ))
+    .await;
+    let rt = crate::testing::runtime(&format!(
+        "access: {{api-keys: [test-key]}}\n\
+         api-keys:\n  codex:\n    - name: plain\n      base-url: {url}\n      \
+         keys: [{{api-key: sk-FAKE}}]\n      models: [{{name: gpt-5.5}}]\n"
+    ))
+    .await;
+    let (proxy, server) = serve(crate::router(rt)).await;
+    let client = wreq::Client::new();
+    let send = || {
+        client
+            .post(format!("{proxy}/v1/responses"))
+            .header("authorization", "Bearer test-key")
+            .header("content-type", "application/json")
+            .body(r#"{"model":"gpt-5.5","input":"hello"}"#)
+            .send()
+    };
+    let first = send().await.unwrap();
+    assert_eq!(first.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(first.text().await.unwrap().contains("slow down"));
+    let second = send().await.unwrap();
+    assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+    let wait: u64 = second.headers()["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!((85..=90).contains(&wait), "cooldown was {wait}s");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    server.abort();
+    upstream.abort();
+}

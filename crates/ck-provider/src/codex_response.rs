@@ -232,7 +232,7 @@ pub(crate) fn status_error(status: u16, body: &[u8], headers: HeaderMap, model_l
     status_error_raw(code, &classified, headers, model_level_cooling)
 }
 
-/// A plain `statusErr{code, msg}` with Go's retry hint and credential scope.
+/// A status error with its retry hint and credential scope.
 pub(crate) fn status_error_raw(code: u16, message: &str, headers: HeaderMap, model_level_cooling: bool) -> ExecError {
     let account = is_account_quota(message);
     let turn_limit = is_turn_rate_limit(message);
@@ -241,7 +241,7 @@ pub(crate) fn status_error_raw(code: u16, message: &str, headers: HeaderMap, mod
         code = 400;
     }
     let mut retry_after = usage_retry_after(code, message, SystemTime::now());
-    if retry_after.is_none() && turn_limit {
+    if retry_after.is_none() && code == 429 {
         let header = headers.get(http::header::RETRY_AFTER);
         retry_after = header.and_then(|v| v.to_str().ok()).and_then(after);
     }
