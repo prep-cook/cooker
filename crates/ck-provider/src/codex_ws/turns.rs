@@ -70,10 +70,10 @@ impl Turns for CodexExecutor {
         let target = Target::new(attempt.credential, url, attempt.cfg);
         let usage = request.client.usage;
         report(usage, true, &shaped.text);
+        let ingress = generation(streams.response, attempt)?.with_tools(&shaped.text);
         let frame = request_frame(shaped.text);
         let wire = Wire::new(usage.capture(), attempt.credential);
         let scratch = streams.response.allocator();
-        let ingress = generation(streams.response, attempt)?;
         let session = self.ws.session(connection);
         let guard = session.turn.clone().lock_owned().await;
         wire.ws_request(&target.url, &headers, frame.as_bytes());

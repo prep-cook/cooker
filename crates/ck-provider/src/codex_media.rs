@@ -51,9 +51,14 @@ impl CodexExecutor {
         let document = request.validated().view().document;
         let requested = media_exec::requested_model(document).map_err(encoding)?;
         let (model, tool) = models(&settings, &view, &requested, attempt.model);
-        let call = match tool {
+        let call = match &tool {
             None => shape.direct(streams.request, media, model)?,
-            Some(tool) => shape.tool(streams.request, &model, &tool)?,
+            Some(tool) => shape.tool(streams.request, &model, tool)?,
+        };
+        let tool = if tool.is_some() && settings.payload.has_rules() {
+            images::response::sent_tool(call.body.as_bytes())
+        } else {
+            tool
         };
         let usage = request.client.usage;
         let wire = Wire::new(usage.capture(), attempt.credential);
@@ -73,7 +78,7 @@ impl CodexExecutor {
             .await?;
         upstream.body = observed(upstream.body, usage.clone(), wire);
         // After the send, so an attempt the upstream refused leaves its stream empty.
-        let ingress = images::Ingress::new(
+        let mut ingress = images::Ingress::new(
             streams.response,
             attempt.identity,
             call.wire,
@@ -81,6 +86,7 @@ impl CodexExecutor {
             media_exec::IMAGES_LIMIT,
         )
         .map_err(encoding)?;
+        ingress.set_tool_model(tool);
         Ok(Upstream {
             status: upstream.status,
             headers: upstream.headers,

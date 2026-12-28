@@ -1,10 +1,13 @@
 use super::*;
+use crate::codec::event::{Direction, Emitter, Identity, LocalId, Scope};
+use ck_stream::{Config, FRAME_BYTES, Store, Terminal};
 
 #[test]
 fn empty_root_uses_latest_choice_counts_and_retains_root_metadata() {
     let mut usage = Usage::default();
     let root = CanonicalUsage {
         service_tier: Some("priority".into()),
+        cache_write_5m_tokens: Some(0),
         dimensions: vec![("audio_tokens", Dimension::Count(5))],
         final_snapshot: true,
         ..CanonicalUsage::default()
@@ -22,6 +25,11 @@ fn empty_root_uses_latest_choice_counts_and_retains_root_metadata() {
                 input_tokens: Some(3),
                 output_tokens: Some(output),
                 total_tokens: Some(77),
+                input_uncached_tokens: Some(1),
+                cache_read_tokens: Some(1),
+                cache_write_tokens: Some(1),
+                cache_write_5m_tokens: Some(1),
+                reasoning_tokens: Some(1),
                 ..CanonicalUsage::default()
             },
         );
@@ -33,6 +41,10 @@ fn empty_root_uses_latest_choice_counts_and_retains_root_metadata() {
             input_tokens: Some(3),
             output_tokens: Some(3),
             total_tokens: Some(6),
+            input_uncached_tokens: Some(1),
+            cache_read_tokens: Some(1),
+            cache_write_tokens: Some(1),
+            reasoning_tokens: Some(2),
             ..root
         })
     );
@@ -62,10 +74,7 @@ fn root_keeps_explicit_zero_in_each_count_position() {
     }
 }
 
-#[tokio::test]
-async fn a_late_service_tier_can_cross_frames() {
-    use crate::codec::event::{Direction, Emitter, Identity, LocalId, Scope};
-    use ck_stream::{Config, FRAME_BYTES, Store, Terminal};
+fn stream() -> (std::path::PathBuf, Store, Writer, Emitter) {
     let dir = std::env::temp_dir().join(format!("ck-usage-{}", uuid::Uuid::new_v4()));
     let mut cfg = Config::new(dir.clone());
     cfg.pool_bytes = Some(32 * FRAME_BYTES);
@@ -73,14 +82,64 @@ async fn a_late_service_tier_can_cross_frames() {
     cfg.max_metadata_bytes = 64 * 1024;
     cfg.header_slots = 4;
     cfg.workers = 1;
-    let mut store = Store::with_clock(cfg, std::sync::Arc::new(ck_stream::ManualClock::default())).unwrap();
-    let mut writer = store.create().unwrap();
-    let mut emitter = Emitter::new(Identity {
+    let store = Store::with_clock(cfg, std::sync::Arc::new(ck_stream::ManualClock::default())).unwrap();
+    let writer = store.create().unwrap();
+    let emitter = Emitter::new(Identity {
         request_id: LocalId::new("r").unwrap(),
         stream_id: LocalId::new("s").unwrap(),
         attempt: 0,
         direction: Direction::Response,
     });
+    (dir, store, writer, emitter)
+}
+
+#[tokio::test]
+async fn a_full_metadata_budget_preserves_usage() {
+    let (dir, mut store, mut writer, mut emitter) = stream();
+    emitter
+        .emit(
+            &mut writer,
+            Kind::ResponseStart,
+            Scope::default(),
+            |e| e.bytes(br#","model":"m""#),
+            |_| Ok(()),
+        )
+        .unwrap();
+    // A second stream takes the next frame. Reading the usage now also needs a frame list.
+    let mut other = store.create().unwrap();
+    other.append(b"other").unwrap();
+    let pad = vec![b'x'; FRAME_BYTES];
+    emitter
+        .emit(
+            &mut writer,
+            Kind::Usage,
+            Scope::default(),
+            |e| {
+                e.bytes(br#","pad":""#)?;
+                e.bytes(&pad)?;
+                e.bytes(br#"","usage":{"total_tokens":7,"final":true}"#)
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    let reader = store.reader(writer.id(), 0).unwrap();
+    writer.finish(Terminal::Done);
+    let mut allocator = writer.allocator();
+    let mut held = allocator.reserve_metadata(0).unwrap();
+    for step in [1024, 32, 1] {
+        while held.resize(held.bytes() + step).is_ok() {}
+    }
+    let (usage, facts) = read(allocator, reader).await;
+    drop((held, writer, other));
+    store.shutdown().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(facts.model.as_deref(), Some("m"));
+    assert_eq!(usage.attempt().and_then(|u| u.total_tokens), Some(7));
+}
+
+#[tokio::test]
+async fn a_late_service_tier_can_cross_frames() {
+    let (dir, mut store, mut writer, mut emitter) = stream();
     // A tierless chunk fits in the stream, but decoding its nodes would exhaust metadata.
     let mut tierless = br#","choices":[],"pad":[0"#.to_vec();
     tierless.extend_from_slice(&b",0".repeat(4095));

@@ -298,3 +298,26 @@ fn metadata_growth_takes_only_required_entries_before_eviction() {
         assert_eq!(total(&writer), limit);
     }
 }
+
+#[test]
+fn isolated_decoding_has_its_own_ceiling_and_releases_it() {
+    let (_dir, store) = small_store();
+    let mut writer = store.create().unwrap();
+    writer.append(b"finished").unwrap();
+    let mut reader = store.reader(writer.id(), 0).unwrap();
+    writer.finish(Terminal::Done);
+    let mut other = store.create().unwrap();
+    let limit = store.limits().max_metadata_bytes;
+    let _held = other.reserve_metadata(limit - total(&writer)).unwrap();
+    assert!(matches!(writer.allocator().reserve_metadata(1), Err(Error::StoreFull)));
+    let mut decoder = reader.isolated_decoder(&writer);
+    let mut all = decoder.reserve_metadata(limit).unwrap();
+    assert!(matches!(decoder.reserve_metadata(1), Err(Error::StorageExhausted)));
+    all.resize(limit - 1).unwrap();
+    assert!(matches!(all.resize(usize::MAX), Err(Error::StorageExhausted)));
+    assert_eq!(all.bytes(), limit - 1);
+    let last = decoder.reserve_metadata(1).unwrap();
+    drop((last, all));
+    assert!(decoder.reserve_metadata(limit).is_ok());
+    assert_eq!(total(&writer), limit);
+}

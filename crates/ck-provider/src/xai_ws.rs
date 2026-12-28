@@ -24,8 +24,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use crate::codec::BodyMode;
+use crate::codec::images::response::sent_tool;
 use crate::codec::responses::response::Ingress;
-use crate::codec::{BodyMode, Operation};
 use crate::credential::Credential;
 use crate::exec::{CaptureEvent, CaptureSink, ExecError, FailureScope, UpstreamRequest, UsageSink, encoding};
 use crate::format::Format;
@@ -452,12 +453,12 @@ impl Turns for XaiExecutor {
         let usage = request.client.usage.clone();
         let capture = WsCapture::new(&usage, credential, &target.url, &headers, &frame);
         let warmup = generate_false(&frame);
-        let ingress = Ingress::new(
+        let ingress = Ingress::generation(
             streams.response,
             attempt.identity,
-            Operation::Generate,
             BodyMode::Streaming,
             MAX_LINE as u64,
+            sent_tool(&frame),
         )
         .map_err(encoding)?;
         let events = Events::new(ingress, prepared, self.replay.clone(), &upload);

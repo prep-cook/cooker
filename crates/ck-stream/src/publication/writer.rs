@@ -20,6 +20,7 @@ pub struct Writer {
     pub(super) stream: Arc<Stream>,
     /// False for an allocation handle.
     pub(super) producer: bool,
+    pub(super) isolated: bool,
 }
 
 impl Writer {
@@ -28,6 +29,7 @@ impl Writer {
             inner,
             stream,
             producer: true,
+            isolated: false,
         }
     }
 
@@ -41,6 +43,7 @@ impl Writer {
             inner: self.inner.clone(),
             stream: self.stream.clone(),
             producer: false,
+            isolated: false,
         }
     }
 

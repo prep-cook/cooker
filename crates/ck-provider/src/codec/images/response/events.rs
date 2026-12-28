@@ -416,7 +416,15 @@ impl State {
         }
         if let Some(report) = tool_report(doc, response)? {
             let protocol = self.wire.protocol();
-            publish_tool(&mut self.emitter, protocol, owner, doc, response, report)?;
+            publish_tool(
+                &mut self.emitter,
+                protocol,
+                owner,
+                doc,
+                response,
+                report,
+                self.tool_model.as_deref(),
+            )?;
         }
         Ok(())
     }

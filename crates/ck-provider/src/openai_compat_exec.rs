@@ -9,6 +9,7 @@
 use crate::codec::chat::request::{ChatCapability, Egress as ChatEgress};
 use crate::codec::chat::response::Ingress as ChatIngress;
 use crate::codec::document::Document;
+use crate::codec::images::response::sent_tool;
 use crate::codec::responses::request::{Egress as ResponsesEgress, ResponsesCapability};
 use crate::codec::responses::response::Ingress as ResponsesIngress;
 use crate::codec::{self, BodyMode, Capability, Media, Operation, RequestEgress, RequestView};
@@ -180,9 +181,10 @@ impl OpenAICompatExecutor {
         .map_err(encoding)?;
         // The gateway's generated Accept differs by framing, not by checkpoint identity.
         stream_headers(&mut headers, stream);
+        let image_tool = sent_tool(&body);
         let upstream = post(&route, attempt, request, RESPONSES_PATH, &model, body, headers).await?;
         if (200..300).contains(&upstream.status) {
-            return native_answer(upstream, streams.response, attempt, request, wire, stream);
+            return native_answer(upstream, streams.response, attempt, request, wire, stream, image_tool);
         }
         if !matches!(upstream.status, 404 | 405 | 501) {
             return Err(refusal(upstream, &wire, request.native).await);
@@ -260,20 +262,15 @@ fn native_answer(
     request: &Request<'_>,
     wire: Wire,
     stream: bool,
+    image_tool: Option<String>,
 ) -> Result<Upstream<RelayIngress>, ExecError> {
     let mode = if stream {
         BodyMode::Streaming
     } else {
         BodyMode::Buffered
     };
-    let mut ingress = ResponsesIngress::new(
-        writer,
-        attempt.identity,
-        Operation::Generate,
-        mode,
-        compat::MAX_LINE as u64,
-    )
-    .map_err(encoding)?;
+    let mut ingress = ResponsesIngress::generation(writer, attempt.identity, mode, compat::MAX_LINE as u64, image_tool)
+        .map_err(encoding)?;
     wire.observe(request.native, &mut ingress, stream);
     Ok(Upstream {
         status: upstream.status,

@@ -198,6 +198,8 @@ pub(crate) struct Stream {
     /// The request stream this response stream depends on; it charges that stream's quota.
     request: Option<Arc<Stream>>,
     quota: Quota,
+    /// A single record's decoding workspace, independent of the shared metadata pool.
+    decoding: AtomicUsize,
 }
 
 impl Stream {
@@ -227,6 +229,7 @@ impl Stream {
             detached: AtomicU64::new(0),
             held: AtomicUsize::new(0),
             quota: Quota::default(),
+            decoding: AtomicUsize::new(0),
             state: Mutex::new(State {
                 slot: Some(slot),
                 holding: request.is_some(),
@@ -349,7 +352,7 @@ impl Stream {
 
     /// Reference every frame of a published record for a new lease, or name the terminal
     /// that ends the reader instead.
-    fn pin(&self, state: &mut State, record: Record) -> Result<Pinned, ChargeError> {
+    fn pin(&self, state: &mut State, record: Record, isolated: bool) -> Result<Pinned, ChargeError> {
         let first = (record.start.frame - state.base_frame) as usize;
         let last = (record.last_frame() - state.base_frame) as usize;
         let frames = (first..=last).map(|index| state.frames[index].pool);
@@ -375,11 +378,15 @@ impl Stream {
         }
         // A scattered list outlives its reader, so it is charged until the lease frees it.
         let bytes = (last - first + 1) * std::mem::size_of::<u32>();
-        self.try_charge_metadata(bytes)?;
+        if isolated {
+            charge(&self.decoding, bytes, self.limits.max_metadata_bytes)?;
+        } else {
+            self.try_charge_metadata(bytes)?;
+            state.external_metadata += bytes;
+        }
         let frames: Box<[u32]> = frames.flatten().collect();
         frames.iter().for_each(|&index| self.pool.retain(index));
-        state.external_metadata += bytes;
-        Ok(Pinned::Many(frames))
+        Ok(Pinned::Many(frames, isolated))
     }
 
     /// Give up the stream's reference to a frame; leases keep it pinned until they end.

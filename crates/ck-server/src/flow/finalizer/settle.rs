@@ -27,13 +27,10 @@ fn add(a: Usage, b: Usage) -> Usage {
 }
 
 impl Progress<'_> {
-    /// Puts the counts the upstream itself last reported, where the executor noted them, in place
-    /// of those a cut attempt published: a translator may hold counts back until its answer ends,
-    /// which a cut answer never does. What was published besides counts stays.
+    /// The executor merges counts across events. A translator may publish just the last event's
+    /// counts, or none if the answer was cut. Keep the other facts it published.
     pub(super) fn take_reported(&self, usage: &mut usage_snapshot::Usage) {
-        if self.cut
-            && let Some(reported) = self.usage.reported()
-        {
+        if let Some(reported) = self.usage.reported() {
             let published = usage.attempt().cloned().unwrap_or_default();
             let counted = usage_snapshot::CanonicalUsage {
                 service_tier: published.service_tier,

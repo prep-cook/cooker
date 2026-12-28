@@ -169,6 +169,7 @@ impl CodexExecutor {
     ) -> Result<Upstream<CodexIngress>, ExecError> {
         let (view, settings) = shape.view();
         let mut body = shape.generate(upload, &view, &settings, call, &self.replay)?;
+        let ingress = ingress.with_tools(&body.text);
         let upstream = self
             .post_shaped(&view, &settings, &mut body, call, shape.request.client.usage)
             .await?;
@@ -249,6 +250,15 @@ pub enum CodexIngress {
     Responses(Box<Ingress>),
     Alpha(Box<crate::codec::search::Ingress>),
     Images(Box<images::Ingress>),
+}
+
+impl CodexIngress {
+    pub(crate) fn with_tools(mut self, body: &str) -> Self {
+        if let Self::Responses(ingress) = &mut self {
+            ingress.sent_tools(body.as_bytes());
+        }
+        self
+    }
 }
 
 impl ResponseIngress for CodexIngress {
