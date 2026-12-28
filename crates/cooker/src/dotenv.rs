@@ -98,21 +98,14 @@ fn quoted(src: &str, quote: char) -> Result<(String, &str), &'static str> {
     Err("unterminated quoted value")
 }
 
-/// Loads `<cwd>/.env`: a missing file is silent, any other failure warns and sets nothing.
+/// Loads `<cwd>/.env`: a missing file is silent, any other failure sets nothing.
 /// Must run before other threads start.
-pub fn load_from_working_dir() {
-    let Ok(wd) = std::env::current_dir() else { return };
+pub fn load_from_working_dir() -> Result<(), String> {
+    let Ok(wd) = std::env::current_dir() else { return Ok(()) };
     let vars = match std::fs::read_to_string(wd.join(".env")) {
-        Ok(text) => parse(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-        Err(e) => Err(e.to_string()),
-    };
-    let vars = match vars {
-        Ok(vars) => vars,
-        Err(e) => {
-            tracing::warn!(error = %e, "failed to load .env file");
-            return;
-        }
+        Ok(text) => parse(&text)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
     };
     for (key, value) in vars {
         if std::env::var_os(&key).is_some() {
@@ -121,6 +114,7 @@ pub fn load_from_working_dir() {
         // SAFETY: called from `main` before the Tokio runtime or any other thread starts.
         unsafe { std::env::set_var(&key, &value) };
     }
+    Ok(())
 }
 
 #[cfg(test)]

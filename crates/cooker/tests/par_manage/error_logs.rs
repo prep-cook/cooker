@@ -421,6 +421,29 @@ async fn request_logging_keeps_the_error_log() {
 }
 
 #[tokio::test]
+async fn first_run_file_logging_uses_the_startup_log_directory() {
+    let root = private_directory(None, "");
+    std::fs::remove_dir(root.path().join("logs")).unwrap();
+    let service = Service::start_in(root).await;
+    // A newly writable local directory must not change where the API reads or writes.
+    std::fs::create_dir(service.logs()).unwrap();
+    service.reload(json!({"logging-to-file": true})).await;
+    assert_eq!(service.status(Method::POST, "/v1/messages", &[]).await, 401);
+    let (status, log) = service.read("/admin/v0/logs").await;
+    assert_eq!(status, 200, "{log}");
+    let log: Value = serde_json::from_str(&log).unwrap();
+    assert!(
+        log["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| { line.as_str().unwrap().ends_with("\"/v1/messages\"") }),
+        "{log}"
+    );
+    assert!(!service.logs().join("main.log").exists());
+}
+
+#[tokio::test]
 async fn commercial_mode_writes_no_error_log() {
     let root = private_directory(None, "");
     let config = root.path().join("config.yaml");

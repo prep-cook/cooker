@@ -189,6 +189,42 @@ mod tests {
         assert!(matches!(frame(&mut body).await, Some(Err(_))), "the error is sticky");
     }
 
+    #[tokio::test]
+    async fn first_run_logs_an_oversized_declared_body_with_its_request_id() {
+        use tower::ServiceExt as _;
+
+        let config = "server: {max-request-body-bytes: 4}\n";
+        let rt = crate::testing::runtime(config).await;
+        let dir = tempfile::tempdir().unwrap();
+        let management = crate::management::api::Management::with_options(
+            rt.clone(),
+            Arc::new(crate::store::config_store::ConfigStore::memory_with(config)),
+            crate::management::api::Options {
+                log_dir: Some(dir.path().into()),
+                ..Default::default()
+            },
+        );
+        let app = crate::routes::http_service(&rt, management.clone());
+        let request = Request::post("/v1/messages")
+            .header("content-length", "5")
+            .body(Body::from("12345"))
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 413);
+        let id = response.headers()["request-id"].to_str().unwrap();
+        management.shutdown().await;
+        let files = std::fs::read_dir(dir.path())
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(files.len(), 1);
+        let log = std::fs::read(files[0].path()).unwrap();
+        let facts: serde_json::Value = serde_json::from_slice(&log).unwrap();
+        assert_eq!(facts["request_id"], id);
+        assert_eq!(facts["status"], 413);
+        assert_eq!(facts["attempts"], serde_json::json!([]));
+    }
+
     /// `/admin` gets its own error format for the early refusal; other routes keep Go's.
     #[tokio::test]
     async fn a_declared_length_over_the_limit_answers_admin_in_its_format() {

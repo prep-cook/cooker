@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 struct Release(Option<std::sync::mpsc::Sender<()>>);
@@ -31,7 +32,6 @@ async fn response(stream: &mut tokio::net::TcpStream) -> u16 {
 }
 
 pub(super) async fn shutdown_driver(publication_unavailable: bool) {
-    use std::sync::atomic::{AtomicBool, Ordering};
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().to_path_buf();
     let store = Arc::new(ConfigStore::open(&root.join("service.db")).unwrap());
@@ -67,8 +67,14 @@ pub(super) async fn shutdown_driver(publication_unavailable: bool) {
         config,
         store.clone(),
         backend,
-        "fake-driver-password".into(),
-        false,
+        cooker::ServeOptions {
+            management: ck_server::management::api::Options {
+                local_password: "fake-driver-password".into(),
+                standalone: true,
+                ..Default::default()
+            },
+            local_model: false,
+        },
         async {
             let _ = stopped.await;
         },
@@ -86,12 +92,7 @@ pub(super) async fn shutdown_driver(publication_unavailable: bool) {
         assert!((&mut writing).await.unwrap().unwrap().status().is_success());
         std::fs::rename(root.join("service.db"), root.join("old.db")).unwrap();
         std::fs::create_dir(root.join("service.db")).unwrap();
-        let failed = wreq::Client::builder().no_proxy().build().unwrap()
-            .post(format!("http://{address}/admin/v0/config/apply")).bearer_auth("fake-driver-password")
-            .header("If-Match", format!("\"{}\"", revision + 1))
-            .json(&serde_json::json!({"ops":[{"op":"put","kind":"setting","id":"routing","spec":{"retry":{"request-retry":11}}}]}))
-            .send().await.unwrap();
-        assert_eq!(failed.status().as_u16(), 500);
+        refuse_a_save(address, revision + 1).await;
     }
     stop.send(()).unwrap();
     expect_connection_closed(&mut keep_alive).await;
@@ -109,6 +110,15 @@ pub(super) async fn shutdown_driver(publication_unavailable: bool) {
         .unwrap();
     drop(observer);
     assert_recovered_checkpoint(&root, &workspace, publication_unavailable, stopped, writing).await;
+}
+
+async fn refuse_a_save(address: SocketAddr, revision: u64) {
+    let failed = wreq::Client::builder().no_proxy().build().unwrap()
+        .post(format!("http://{address}/admin/v0/config/apply")).bearer_auth("fake-driver-password")
+        .header("If-Match", format!("\"{}\"", revision))
+        .json(&serde_json::json!({"ops":[{"op":"put","kind":"setting","id":"routing","spec":{"retry":{"request-retry":11}}}]}))
+        .send().await.unwrap();
+    assert_eq!(failed.status().as_u16(), 500);
 }
 
 async fn open_keep_alive(address: SocketAddr) -> tokio::net::TcpStream {

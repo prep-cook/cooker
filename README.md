@@ -34,26 +34,24 @@ cooker receives requests from coding tools and SDKs, picks an account or API key
 
 ## Install
 
-You need Docker with Buildx. Build the image and prepare a data directory that the image's user can write to:
+You need Linux 5.14 or newer and Docker with Buildx. Build the image:
 
 ```sh
 docker buildx build --load -t cooker:local .
-mkdir -m 700 -p data data/observations
-sudo chown -R 10001:10001 data
 ```
 
-Start it with a strong dashboard password:
+Start it with a strong dashboard password and a named volume for its data:
 
 ```sh
 docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 \
-  -v "$PWD/data:/data" \
+  -v cooker-data:/data \
   --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 \
   -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' \
   cooker:local
 curl http://127.0.0.1:8317/healthz
 ```
 
-Keep the port on `127.0.0.1` until you have added a client key: without one, anyone who can reach the port can use your accounts. [Installing cooker](docs/INSTALL.md) covers the volume, request records and a build without Docker. Read [Back up and restore](docs/BACKUP-RESTORE.md) before you move the data directory.
+Keep the port on `127.0.0.1` until you have added a client key: without one, anyone who can reach the port can use your accounts. [Installing cooker](docs/INSTALL.md) covers the volume, request records and a build without Docker. Read [Back up and restore](docs/BACKUP-RESTORE.md) before you move the data volume.
 
 ## Connect a tool
 

@@ -2762,7 +2762,7 @@
           "code": "unexpected_status",
           "status": 502,
           "title": "a remote server answered with an unexpected status",
-          "detail": "status 200",
+          "detail": "status 404",
           "links": []
         }
       ]

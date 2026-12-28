@@ -207,9 +207,32 @@ pub(super) fn populate(address: *mut u8, len: usize) -> io::Result<()> {
     // SAFETY: Pool supplies a page-aligned address and length inside a live,
     // writable file mapping. This call populates pages without exposing references.
     if unsafe { libc::madvise(address.cast(), len, libc::MADV_POPULATE_WRITE) } < 0 {
-        return Err(io::Error::last_os_error());
+        return Err(populate_error(io::Error::last_os_error()));
     }
     Ok(())
+}
+
+fn populate_error(error: io::Error) -> io::Error {
+    if error.raw_os_error() == Some(libc::EINVAL) {
+        return io::Error::new(
+            error.kind(),
+            format!("the stream pool requires MADV_POPULATE_WRITE (Linux 5.14 or newer): {error}"),
+        );
+    }
+    error
+}
+
+#[cfg(test)]
+#[test]
+fn first_run_unsupported_population_names_the_kernel_requirement() {
+    let unsupported = populate_error(io::Error::from_raw_os_error(libc::EINVAL));
+    let message = unsupported.to_string();
+    assert!(
+        message.contains("MADV_POPULATE_WRITE") && message.contains("Linux 5.14"),
+        "{message}"
+    );
+    let other = populate_error(io::Error::from_raw_os_error(libc::ENOMEM));
+    assert_eq!(other.raw_os_error(), Some(libc::ENOMEM));
 }
 
 #[cfg(test)]

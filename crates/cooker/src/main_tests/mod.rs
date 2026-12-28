@@ -350,8 +350,14 @@ async fn standalone_server_starts_without_any_secret() {
         config,
         store,
         backend,
-        "fake-tui-password".into(),
-        false,
+        cooker::ServeOptions {
+            management: ck_server::management::api::Options {
+                local_password: "fake-tui-password".into(),
+                standalone: true,
+                ..Default::default()
+            },
+            local_model: false,
+        },
         async {
             let _ = stopped.await;
         },

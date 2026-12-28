@@ -78,6 +78,33 @@ fn a_warning_before_the_runtime_starts_goes_to_the_log_file() {
 }
 
 #[test]
+fn first_run_rust_log_from_dotenv_filters_startup_warnings() {
+    let root = scratch("dotenv-log");
+    std::fs::write(root.path().join(".env"), "RUST_LOG=error\n").unwrap();
+    for ambient in [None, Some("warn")] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cooker"));
+        command
+            .args(["--log-file", "process.log", "--vertex-import", "missing-key.json"])
+            .current_dir(root.path())
+            .env_clear()
+            .env("HOME", root.path())
+            .env("TOKIO_WORKER_THREADS", "none");
+        if let Some(ambient) = ambient {
+            command.env("RUST_LOG", ambient);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let log = std::fs::read_to_string(root.path().join("process.log")).unwrap();
+        assert!(log.contains("missing-key.json"), "{log}");
+        assert_eq!(
+            log.contains("ignoring TOKIO_WORKER_THREADS"),
+            ambient.is_some(),
+            "{log}"
+        );
+    }
+}
+
+#[test]
 fn a_missing_working_dir_fails_before_anything_runs() {
     let output = Command::new(env!("CARGO_BIN_EXE_cooker"))
         .args(["--working-dir=/nonexistent/cooker-wd", "--vertex-import", "x.json"])

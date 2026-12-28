@@ -323,20 +323,20 @@ impl Served {
     }
 }
 
-/// A loopback release page answering `status` with `location`.
-async fn release_page(status: StatusCode, location: &'static str) -> String {
-    let answer = move || async move { (status, [(header::LOCATION, location)]) };
+/// A loopback release list answering `status` with a JSON body.
+async fn release_page(status: StatusCode, body: &'static str) -> String {
+    let answer = move || async move { (status, [(header::CONTENT_TYPE, "application/json")], body) };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/latest", listener.local_addr().unwrap());
-    let app = Router::new().route("/latest", axum::routing::any(answer));
+    let app = Router::new().route("/latest", axum::routing::get(answer));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     url
 }
 
 #[tokio::test]
 async fn latest_version_answers_the_release_tag() {
-    let tag = "https://github.com/prep-cook/cooker/releases/tag/v1.2.3";
-    let server = served(KEY, &release_page(StatusCode::FOUND, tag).await, false);
+    let releases = r#"[{"tag_name":"v1.2.3","draft":false,"published_at":"2026-05-01T00:00:00Z"}]"#;
+    let server = served(KEY, &release_page(StatusCode::OK, releases).await, false);
     let (status, headers, body) = server.call(Method::GET, VERSION, Some(KEY)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
@@ -356,8 +356,9 @@ async fn latest_version_answers_the_release_tag() {
 
 #[tokio::test]
 async fn latest_version_errors_use_the_common_schema() {
-    let elsewhere = release_page(StatusCode::FOUND, "https://example.invalid/").await;
-    let page = release_page(StatusCode::OK, "").await;
+    let missing = release_page(StatusCode::NOT_FOUND, "").await;
+    let draft = r#"[{"tag_name":"v2.0.0","draft":true,"published_at":null}]"#;
+    let unpublished = release_page(StatusCode::OK, draft).await;
     for (url, disabled, status, code, detail) in [
         (
             "http://127.0.0.1:1/latest",
@@ -373,9 +374,9 @@ async fn latest_version_errors_use_the_common_schema() {
             "request_failed",
             "Could not check the latest release.",
         ),
-        (page.as_str(), false, 502, "unexpected_status", "status 200"),
+        (missing.as_str(), false, 502, "unexpected_status", "status 404"),
         (
-            elsewhere.as_str(),
+            unpublished.as_str(),
             false,
             502,
             "invalid_response",

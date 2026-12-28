@@ -226,7 +226,6 @@ async fn wait_for_cloud_deploy(needed: &str) {
 
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
-    ck_server::observability::logging::init();
     match cli::cli() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -247,8 +246,9 @@ async fn run(args: Args, config_store: Arc<ConfigStore>, mut config: Config) -> 
         tracing::info!("Cloud deploy mode: Configuration detected; starting service");
     }
     let backend = initialize_credentials(config_store.clone(), &mut config)?;
-    // Go ConfigureLogOutput and SetLogLevel, before any login command.
-    ck_server::observability::logging::configure(&config);
+    use ck_server::observability::logging;
+    let log_dir = logging::resolve_log_dir(&config);
+    logging::configure(&config, &log_dir);
     tracing::info!(commit = COMMIT, built = BUILD_DATE, "{VERSION}");
     if login::command_mode(&args) {
         return login::command(&args, &config, backend).await.map(|_| ());
@@ -260,19 +260,19 @@ async fn run(args: Args, config_store: Arc<ConfigStore>, mut config: Config) -> 
     if args.local_model {
         tracing::info!("local model mode: empty model catalog sources use embedded catalogs");
     }
+    let options = cooker::ServeOptions {
+        management: ck_server::management::api::Options {
+            local_password: args.password,
+            standalone: args.standalone,
+            log_dir: Some(log_dir),
+            ..Default::default()
+        },
+        local_model: args.local_model,
+    };
     if args.standalone {
-        return standalone_tui(config, config_store, backend, args.password, args.local_model).await;
+        return standalone_tui(config, config_store, backend, options).await;
     }
-    serve(
-        config,
-        config_store,
-        backend,
-        args.password,
-        args.local_model,
-        shutdown_signal(),
-        None,
-    )
-    .await
+    serve(config, config_store, backend, options, shutdown_signal(), None).await
 }
 
 /// Go's TUI client mode: a pure management client; the server runs elsewhere.
@@ -366,10 +366,10 @@ async fn standalone_tui(
     config: Config,
     config_store: Arc<ConfigStore>,
     backend: Arc<CredentialDb>,
-    password: String,
-    local_model: bool,
+    mut options: cooker::ServeOptions,
 ) -> anyhow::Result<()> {
-    let password = standalone_password(password)?;
+    let password = standalone_password(std::mem::take(&mut options.management.local_password))?;
+    options.management.local_password = password.clone();
     let (quiet, out) = QuietStdio::start().context("prepare standalone TUI terminal")?;
     let hook = ck_server::observability::logging::capture(2000);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -377,15 +377,7 @@ async fn standalone_tui(
         let _ = stopped.await;
     };
     let (listening, listener) = tokio::sync::oneshot::channel();
-    let server = tokio::spawn(serve(
-        config,
-        config_store,
-        backend,
-        password.clone(),
-        local_model,
-        shutdown,
-        Some(listening),
-    ));
+    let server = tokio::spawn(serve(config, config_store, backend, options, shutdown, Some(listening)));
     let result = async {
         let address = listener.await.context("embedded TUI server did not bind")?;
         let base = standalone_base_url(address).map_err(anyhow::Error::msg)?;
@@ -440,8 +432,7 @@ async fn serve(
     config: Config,
     config_store: Arc<ConfigStore>,
     backend: Arc<CredentialDb>,
-    password: String,
-    local_model: bool,
+    options: cooker::ServeOptions,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     listening: Option<tokio::sync::oneshot::Sender<(SocketAddr, bool)>>,
 ) -> anyhow::Result<()> {
@@ -459,14 +450,6 @@ async fn serve(
     .await?;
     #[cfg(not(debug_assertions))]
     let assembly = cooker::assemble(config.clone(), config_store.clone()).await?;
-    let options = cooker::ServeOptions {
-        management: ck_server::management::api::Options {
-            local_password: password,
-            standalone: listening.is_some(),
-            ..Default::default()
-        },
-        local_model,
-    };
     let served = cooker::serve(&config, &assembly, config_store, backend, options, shutdown, listening).await;
     let saved = assembly
         .shutdown()

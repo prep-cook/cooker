@@ -102,8 +102,8 @@ pub fn http_service(rt: &Arc<Runtime>, management: Arc<Management>) -> Router {
     let service = app(rt.clone(), admin::router(management.clone()));
     let service = service.layer(middleware::from_fn(admin::cors));
     let service = admin::keyless_guard(rt, service);
-    let service = crate::observability::error_log::router(&management, service);
     let service = crate::http::body_limit::layer(rt, service);
+    let service = crate::observability::error_log::router(&management, service);
     let service = crate::observability::api::router(rt, service);
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     let service = crate::net::heap_trim::layer(service);

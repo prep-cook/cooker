@@ -55,8 +55,8 @@ const SERVER: &[Case] = &[
         body: "",
         setup: || {
             release(
-                StatusCode::FOUND,
-                "https://github.com/prep-cook/cooker/releases/tag/v9.8.7",
+                StatusCode::OK,
+                r#"[{"tag_name":"v9.8.7","draft":false,"published_at":"2026-05-01T00:00:00Z"}]"#,
             )
         },
     },
@@ -65,7 +65,7 @@ const SERVER: &[Case] = &[
         status: 502,
         path: VERSION,
         body: "",
-        setup: || release(StatusCode::OK, ""),
+        setup: || release(StatusCode::NOT_FOUND, ""),
     },
     Case {
         operation: "getApiVersion",
@@ -101,8 +101,8 @@ const MEMORY: &str = "reads the accepted state in memory, which no fault of the 
 type Exemption = (&'static str, u16, &'static str);
 
 /// A server whose release page answers `status` with `location`.
-fn release(status: StatusCode, location: &'static str) -> BoxFuture<'static, Served> {
-    async move { served(KEY, &release_page(status, location).await, false) }.boxed()
+fn release(status: StatusCode, body: &'static str) -> BoxFuture<'static, Served> {
+    async move { served(KEY, &release_page(status, body).await, false) }.boxed()
 }
 
 /// A server without a management key.
