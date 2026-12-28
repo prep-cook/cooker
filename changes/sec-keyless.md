@@ -1,4 +1,0 @@
-Security
-
-- While no client key is configured, the client API refuses, with 403, requests that a browser sent for another web site, preflights and WebSocket upgrades included, so a web page open on the same computer can no longer use the accounts or read the answers. Command line tools and SDKs work as before. With a client key nothing changes, and adding or removing keys applies to the next request.
-- Without a client key, the client API also refuses a `Host` that is not an IP address, `localhost` or a name in `management.allowed-hosts`, so a name pointed at this server gains nothing. Before you upgrade a server without a client key that programs reach by a domain or machine name, such as a container name or a reverse proxy, add the name to `management.allowed-hosts` or configure a client key. A web app on another site needs a client key.

@@ -1,6 +1,6 @@
 # Installing cooker
 
-cooker is a single executable, `cooker`, with the dashboard built in. No image or release of this version is published yet: build it from source, as a Docker image or with Cargo. This version has not passed final acceptance; see the [root README](../README.md). Configuration and OAuth credentials are persisted in SQLite. It requires a private, writable, persistent database directory. A YAML file is an optional import for the first start only; credentials are added through sign-in or the management API.
+cooker is a single executable, `cooker`, with the dashboard built in. It comes as a Docker image; you can also build it with Cargo. It is an alpha version: a later one may not read its data. Configuration and OAuth credentials are persisted in SQLite. It requires a private, writable, persistent database directory. A YAML file is an optional import for the first start only; credentials are added through sign-in or the management API.
 
 ## Requirements
 
@@ -8,7 +8,12 @@ Run cooker on Linux 5.14 or newer. Its stream pool requires `MADV_POPULATE_WRITE
 
 ## Docker
 
-No image is published yet. Until the first release, build the image in a checkout and use it as `cooker:local`:
+```sh
+image='ghcr.io/prep-cook/cooker:0.1.0-alpha.1'
+docker pull "$image"
+```
+
+To build the image from a checkout instead:
 
 ```sh
 docker buildx build --load -t cooker:local .
@@ -17,13 +22,6 @@ image=cooker:local
 
 The build compiles BoringSSL; on a small machine add `--build-arg BUILD_JOBS=1`.
 Optionally add `--build-arg CK_COMMIT="$(git rev-parse HEAD)" --build-arg CK_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"` to the build command to embed the commit and build date.
-
-After the first release, pin the version you want instead of building, with its number in place of `<version>`:
-
-```sh
-image='ghcr.io/prep-cook/cooker:<version>'
-docker pull "$image"
-```
 
 The image runs as uid and gid 10001, uses `/data` as its working directory and starts `cooker` with no default arguments. It serves port 8317 by default. Without `--config`, a first start imports `./config.yaml` (`/data/config.yaml`) when it exists, and the database is `cooker.db` beside it (`/data/cooker.db`).
 

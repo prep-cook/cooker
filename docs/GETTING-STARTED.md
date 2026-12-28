@@ -4,14 +4,14 @@ This guide connects a coding tool to your own accounts or API keys through cooke
 
 ## 1. Start it
 
-You need Linux 5.14 or newer and Docker with Buildx. Build the image from a checkout, then start it with a named volume and a dashboard password:
+You need Linux 5.14 or newer and Docker. Get the image, then start it with a named volume and a dashboard password:
 
 ```sh
-docker buildx build --load -t cooker:local .
-docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 -v cooker-data:/data --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' cooker:local
+docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.1
+docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 -v cooker-data:/data --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' ghcr.io/prep-cook/cooker:0.1.0-alpha.1
 ```
 
-[INSTALL.md](INSTALL.md#docker) covers the build, the volume and an optional initial `config.yaml`. An empty volume starts with the default settings on port 8317 and creates `/data/cooker.db`. If `/data/config.yaml` exists, the first start imports it; later starts use the database. Two settings control access:
+[INSTALL.md](INSTALL.md#docker) covers building the image yourself, the volume and an optional initial `config.yaml`. An empty volume starts with the default settings on port 8317 and creates `/data/cooker.db`. If `/data/config.yaml` exists, the first start imports it; later starts use the database. Two settings control access:
 
 - `CK_MANAGEMENT_PASSWORD` (or `management.secret-key` in the imported config) is the dashboard password. Without either, the management API, and therefore the dashboard sign-in, returns 403 for every request.
 - An entry under `access.api-keys` is a client key your tools send to the proxy. Add it in the dashboard or in the initial `config.yaml`. Until there is one, anyone who can reach the published port can use the proxy, so keep the port published on `127.0.0.1` as above.

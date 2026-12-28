@@ -58,8 +58,6 @@ python3 -I tools/changelog.py check --base origin/master --head HEAD
 
 The first form parses every fragment in `changes/`. The second also compares the branch with its merge base and applies the shipped-path rule; add `--label no-changelog` to simulate the label. The parser's tests run with `python3 -I -m unittest discover -s tools`.
 
-`release` needs a `CHANGELOG.md` with an `## [Unreleased]` section. This generation has none yet, so add it before the first release.
-
 To collect fragments for a release:
 
 ```sh

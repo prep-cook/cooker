@@ -15,7 +15,7 @@
 
 </div>
 
-> **開發中。** cooker 尚未通過最終驗收，也尚未發布任何映像檔或版本。下列命令會從原始碼建置映像檔。
+> **Alpha 版。** cooker 目前只用模擬的供應商測試過，尚未用真實帳號測試。之後的 alpha 版可能無法讀取先前版本的資料。
 
 cooker 接收來自程式設計工具與 SDK 的請求，挑選可提供該模型的帳號或 API 金鑰，再將請求傳送給該供應商。它的管理頁 [gnocchi](https://github.com/prep-cook/gnocchi) 會顯示 cooker 的運作情形，並可變更其設定。cooker 以內含 gnocchi 的 Linux Docker 映像檔執行，並將設定儲存在 SQLite。
 
@@ -24,9 +24,9 @@ cooker 接收來自程式設計工具與 SDK 的請求，挑選可提供該模�
 ## 功能
 
 - **用戶端：** 支援 OpenAI、Anthropic 與 Gemini 協定，適用於 Claude Code、Codex CLI、Gemini CLI、OpenCode、Cursor 與 Zed 等工具。參閱[用戶端設定](docs/CLIENTS.md)。
-- **帳號：** 登入 Claude、Codex、Antigravity、Kimi、xAI、Devin 或 Meta，或新增 Vertex AI。
+- **帳號：** 登入 Claude、Codex、Antigravity、GitHub Copilot、Kimi、xAI、Devin 或 Meta，或新增 Vertex AI。
 - **API 金鑰：** Claude、Codex、Gemini、Vertex AI、xAI、Meta 與相容於 OpenAI 的服務。
-- **用戶端金鑰：** 每把金鑰都可以設定到期時間、token 上限，或停用。參閱[用戶端金鑰的限制](docs/CONFIGURATION.md#limits-of-a-client-key)。
+- **用戶端金鑰：** 每把金鑰都可以設定到期時間、token 或美元上限，或停用。參閱[用戶端金鑰的限制](docs/CONFIGURATION.md#limits-of-a-client-key)。
 - **路由：** 五種策略、工作階段綁定，以及對達到上限的帳號設定冷卻。參閱[多個帳號](docs/MULTI-ACCOUNT.md)。
 - **模型：** 別名、排除的模型，以及會變更請求欄位的規則。
 - **管理：** gnocchi 管理頁，以及位於 `/admin/v0` 底下的[管理 API](docs/API.md)。
@@ -34,26 +34,24 @@ cooker 接收來自程式設計工具與 SDK 的請求，挑選可提供該模�
 
 ## 安裝
 
-你需要具備 Buildx 的 Docker。建置映像檔，並準備一個映像檔使用者可寫入的資料目錄：
+你需要 Linux 5.14 或更新版本，以及 Docker。下載映像檔：
 
 ```sh
-docker buildx build --load -t cooker:local .
-mkdir -m 700 -p data data/observations
-sudo chown -R 10001:10001 data
+docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.1
 ```
 
-以高強度的管理頁密碼啟動：
+設定一個高強度的管理頁密碼，並用具名磁碟區保存資料，然後啟動：
 
 ```sh
 docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 \
-  -v "$PWD/data:/data" \
+  -v cooker-data:/data \
   --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 \
   -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' \
-  cooker:local
+  ghcr.io/prep-cook/cooker:0.1.0-alpha.1
 curl http://127.0.0.1:8317/healthz
 ```
 
-在新增用戶端金鑰之前，請將連接埠保持在 `127.0.0.1`：沒有用戶端金鑰時，任何能連線到該連接埠的人都能使用你的帳號。[安裝 cooker](docs/INSTALL.md) 說明磁碟區、請求記錄，以及不使用 Docker 的建置方式。移動資料目錄之前，請先閱讀[備份與還原](docs/BACKUP-RESTORE.md)。
+在新增用戶端金鑰之前，請將連接埠保持在 `127.0.0.1`：沒有用戶端金鑰時，任何能連線到該連接埠的人都能使用你的帳號。[安裝 cooker](docs/INSTALL.md) 說明磁碟區、請求記錄，以及不使用 Docker 的建置方式。移動資料磁碟區之前，請先閱讀[備份與還原](docs/BACKUP-RESTORE.md)。
 
 ## 連接工具
 

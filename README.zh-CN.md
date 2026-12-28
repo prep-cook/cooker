@@ -15,7 +15,7 @@
 
 </div>
 
-> **开发中。** cooker 尚未通过最终验收，其镜像和发布版本均未发布。下面的命令从源代码构建镜像。
+> **Alpha 版。** cooker 目前只用模拟的供应商测试过，尚未用真实账号测试。之后的 alpha 版可能无法读取先前版本的数据。
 
 cooker 接收来自编程工具和 SDK 的请求，选择一个可为该模型提供服务的账号或 API 密钥，并将请求发送给该供应商。它的管理页 [gnocchi](https://github.com/prep-cook/gnocchi) 展示 cooker 的运行情况，并用于更改其设置。cooker 以包含 gnocchi 的 Linux Docker 镜像形式运行，并将配置保存在 SQLite 中。
 
@@ -24,9 +24,9 @@ cooker 接收来自编程工具和 SDK 的请求，选择一个可为该模型�
 ## 功能
 
 - **客户端：** 支持 OpenAI、Anthropic 和 Gemini 协议，适用于 Claude Code、Codex CLI、Gemini CLI、OpenCode、Cursor 和 Zed 等工具。参见[客户端设置](docs/CLIENTS.md)。
-- **账号：** 登录 Claude、Codex、Antigravity、Kimi、xAI、Devin 或 Meta，或添加 Vertex AI。
+- **账号：** 登录 Claude、Codex、Antigravity、GitHub Copilot、Kimi、xAI、Devin 或 Meta，或添加 Vertex AI。
 - **API 密钥：** Claude、Codex、Gemini、Vertex AI、xAI、Meta 和兼容 OpenAI 的服务。
-- **客户端密钥：** 每个密钥都可以设置到期时间、token 上限，或停用。参见[客户端密钥的限制](docs/CONFIGURATION.md#limits-of-a-client-key)。
+- **客户端密钥：** 每个密钥都可以设置到期时间、token 或美元上限，或停用。参见[客户端密钥的限制](docs/CONFIGURATION.md#limits-of-a-client-key)。
 - **路由：** 五种策略、会话粘性，以及账号达到限额后的冷却。参见[多个账号](docs/MULTI-ACCOUNT.md)。
 - **模型：** 别名、排除模型，以及更改请求字段的规则。
 - **管理：** gnocchi 管理页和 `/admin/v0` 下的[管理 API](docs/API.md)。
@@ -34,26 +34,24 @@ cooker 接收来自编程工具和 SDK 的请求，选择一个可为该模型�
 
 ## 安装
 
-需要带 Buildx 的 Docker。构建镜像，并准备一个镜像用户可写入的数据目录：
+需要 Linux 5.14 或更高版本，以及 Docker。下载镜像：
 
 ```sh
-docker buildx build --load -t cooker:local .
-mkdir -m 700 -p data data/observations
-sudo chown -R 10001:10001 data
+docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.1
 ```
 
-使用强管理页密码启动它：
+设置一个强管理页密码，并用命名卷保存数据，然后启动：
 
 ```sh
 docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 \
-  -v "$PWD/data:/data" \
+  -v cooker-data:/data \
   --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 \
   -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' \
-  cooker:local
+  ghcr.io/prep-cook/cooker:0.1.0-alpha.1
 curl http://127.0.0.1:8317/healthz
 ```
 
-在添加客户端密钥之前，请将端口保持在 `127.0.0.1` 上：没有客户端密钥时，任何能访问该端口的人都可以使用你的账号。[安装 cooker](docs/INSTALL.md) 介绍了卷、请求记录以及不使用 Docker 的构建。在移动数据目录之前，请阅读[备份与恢复](docs/BACKUP-RESTORE.md)。
+在添加客户端密钥之前，请将端口保持在 `127.0.0.1` 上：没有客户端密钥时，任何能访问该端口的人都可以使用你的账号。[安装 cooker](docs/INSTALL.md) 介绍了卷、请求记录以及不使用 Docker 的构建。在移动数据卷之前，请阅读[备份与恢复](docs/BACKUP-RESTORE.md)。
 
 ## 连接工具
 
