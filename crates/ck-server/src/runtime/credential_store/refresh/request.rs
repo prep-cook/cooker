@@ -12,15 +12,28 @@ impl Runtime {
         cfg: &Arc<Config>,
         refused: bool,
     ) -> Result<Arc<Credential>, ExecError> {
-        let (rt, credential, cfg) = (self.clone(), credential.clone(), cfg.clone());
+        let failed = refused.then_some(credential.revision);
+        let refused = refused.then(|| credential.clone());
+        self.prepare_tracked(credential.id.clone(), cfg.clone(), failed, false, refused)
+            .await
+            .map(RefreshAdmission::credential)
+    }
+
+    /// Keep the grant and its commit alive if the caller disconnects between them.
+    pub(super) async fn prepare_tracked(
+        self: &Arc<Self>,
+        id: String,
+        cfg: Arc<Config>,
+        failed: Option<u64>,
+        management: bool,
+        refused: Option<Arc<Credential>>,
+    ) -> Result<RefreshAdmission, ExecError> {
+        let rt = self.clone();
         self.codex_refreshes
             .tasks
             .spawn(async move {
-                let failed = refused.then_some(credential.revision);
-                let refused = refused.then_some(&*credential);
-                rt.prepare_credential_with(&credential.id, &cfg, failed, false, refused, None)
+                rt.prepare_credential_with(&id, &cfg, failed, management, refused.as_deref(), None)
                     .await
-                    .map(RefreshAdmission::credential)
             })
             .await
             .map_err(|_| ExecError::local(500, FailureScope::Request, "credential preparation failed"))?

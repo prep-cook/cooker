@@ -60,7 +60,7 @@ impl XaiExecutor {
         };
         client.usage.usage_required();
         let upstream = self
-            .media_send(call, method, &path, body, false)
+            .media_send(call, method, &path, body, SendKind::Regular)
             .await
             .map_err(|mut error| {
                 // A sent create can have created a job even if it failed; no alternate target.

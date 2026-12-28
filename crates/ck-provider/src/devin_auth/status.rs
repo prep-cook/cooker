@@ -12,8 +12,8 @@ pub struct UserStatus {
     pub org_id: String,
     pub org_name: String,
     pub plan: String,
-    pub daily_quota_remaining_percent: i64,
-    pub weekly_quota_remaining_percent: i64,
+    pub daily_quota_remaining_percent: Option<i64>,
+    pub weekly_quota_remaining_percent: Option<i64>,
     pub daily_quota_reset_at: Option<DateTime<Utc>>,
     pub weekly_quota_reset_at: Option<DateTime<Utc>>,
     pub plan_start: Option<DateTime<Utc>>,
@@ -27,14 +27,14 @@ impl UserStatus {
         if !self.plan.is_empty() {
             out.push(("plan", self.plan.clone()));
         }
-        out.push((
-            "daily_quota_remaining_percent",
-            format!("{}%", self.daily_quota_remaining_percent),
-        ));
-        out.push((
-            "weekly_quota_remaining_percent",
-            format!("{}%", self.weekly_quota_remaining_percent),
-        ));
+        for (key, percent) in [
+            ("daily_quota_remaining_percent", self.daily_quota_remaining_percent),
+            ("weekly_quota_remaining_percent", self.weekly_quota_remaining_percent),
+        ] {
+            if let Some(percent) = percent {
+                out.push((key, format!("{percent}%")));
+            }
+        }
         for (key, at) in [
             ("daily_quota_reset_at", self.daily_quota_reset_at),
             ("weekly_quota_reset_at", self.weekly_quota_reset_at),
@@ -175,6 +175,9 @@ fn parse_user(data: &[u8], status: &mut UserStatus) {
 }
 
 fn parse_plan_status(data: &[u8], status: &mut UserStatus) {
+    // Protobuf omits zero-valued scalars even when the plan status is present.
+    status.daily_quota_remaining_percent.get_or_insert(0);
+    status.weekly_quota_remaining_percent.get_or_insert(0);
     let _ = fields(data, |num, field| match field {
         Field::Bytes(b) => match num {
             1 => parse_plan_info(b, status),
@@ -193,8 +196,8 @@ fn parse_plan_status(data: &[u8], status: &mut UserStatus) {
             _ => {}
         },
         Field::Varint(v) => match num {
-            14 => status.daily_quota_remaining_percent = v as i64,
-            15 => status.weekly_quota_remaining_percent = v as i64,
+            14 => status.daily_quota_remaining_percent = Some(v as i64),
+            15 => status.weekly_quota_remaining_percent = Some(v as i64),
             17 if v > 0 => status.daily_quota_reset_at = unix(v as i64),
             18 if v > 0 => status.weekly_quota_reset_at = unix(v as i64),
             _ => {}

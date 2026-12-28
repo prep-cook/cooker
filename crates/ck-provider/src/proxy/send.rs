@@ -83,6 +83,7 @@ pub async fn send_routed(
         timeout,
         true,
         timing,
+        None,
     )
     .await;
     upstream(raw)
@@ -98,7 +99,31 @@ pub async fn send_request(
     body: Option<Bytes>,
     timeout: Option<std::time::Duration>,
 ) -> Result<Upstream, ExecError> {
-    upstream(exchange(route, method, url, headers, body, timeout, true, None).await)
+    upstream(exchange(route, method, url, headers, body, timeout, true, None, None).await)
+}
+
+/// A job submission reports when failover could create a second job.
+pub(crate) async fn send_submission(
+    route: &(dyn Fn(&url::Url) -> Result<Route, ExecError> + Sync),
+    url: &str,
+    headers: GoHeaders,
+    body: Bytes,
+    usage: &UsageSink,
+) -> Result<Upstream, ExecError> {
+    upstream(
+        exchange(
+            route,
+            wreq::Method::POST,
+            url,
+            headers,
+            Some(body),
+            None,
+            true,
+            None,
+            Some(usage),
+        )
+        .await,
+    )
 }
 
 /// What [`send_request`] makes of an exchange: errors and body errors sanitised.
@@ -232,7 +257,7 @@ pub async fn send_request_raw(
     body: Option<Bytes>,
     timeout: Option<std::time::Duration>,
 ) -> Result<RawUpstream, SendError> {
-    exchange(route, method, url, headers, body, timeout, true, None).await
+    exchange(route, method, url, headers, body, timeout, true, None, None).await
 }
 
 /// [`send`] for a response body the caller reads line by line: a body cut short fails
@@ -259,6 +284,7 @@ pub async fn send_scanned(
         timeout,
         true,
         None,
+        None,
     )
     .await
     .map(RawUpstream::scanned)
@@ -282,7 +308,7 @@ pub async fn request_once(
             order: None,
         })
     };
-    upstream(exchange(&route, method, url, headers, body, timeout, false, None).await)
+    upstream(exchange(&route, method, url, headers, body, timeout, false, None, None).await)
 }
 
 #[tokio::test]

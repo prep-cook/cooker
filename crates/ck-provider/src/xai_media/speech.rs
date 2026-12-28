@@ -120,7 +120,7 @@ impl XaiExecutor {
                 wreq::Method::POST,
                 "/tts",
                 Some(call.rules(SPEECH_SOURCE, upload)?),
-                true,
+                SendKind::Speech,
             )
             .await?;
         let (content_type, length) = media_exec::entity(&upstream.headers);

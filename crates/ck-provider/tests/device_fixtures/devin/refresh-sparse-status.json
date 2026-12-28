@@ -62,10 +62,7 @@
       "type": "devin"
     },
     "quota_before": null,
-    "quota_signals": {
-      "daily_quota_remaining_percent": "0%",
-      "weekly_quota_remaining_percent": "0%"
-    },
+    "quota_signals": {},
     "same_auth": false
   }
 }

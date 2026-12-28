@@ -392,3 +392,42 @@ async fn non_ascii_header_values_are_sent() {
     server.await.unwrap();
     assert_eq!(saw.lock().unwrap().user_agent, "团队-agent");
 }
+
+#[tokio::test]
+async fn job_submission_resends_a_refused_http2_stream() {
+    use std::time::Duration;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut conn = http2::server::handshake(socket).await.unwrap();
+        let (_, mut refused) = conn.accept().await.unwrap().unwrap();
+        refused.send_reset(http2::Reason::REFUSED_STREAM);
+        let (request, mut accepted) = conn.accept().await.unwrap().unwrap();
+        let mut body = request.into_body();
+        tokio::spawn(async move {
+            assert_eq!(body.data().await.unwrap().unwrap(), "hello");
+            assert!(body.data().await.is_none());
+            accepted.send_response(http::Response::new(()), true).unwrap();
+        });
+        while conn.accept().await.is_some() {}
+    });
+    let client = wreq::Client::builder().no_proxy().http2_only().build().unwrap();
+    let route = |_: &url::Url| {
+        Ok(Route {
+            client: client.clone(),
+            order: None,
+        })
+    };
+    let usage = UsageSink::default();
+    let upstream = tokio::time::timeout(
+        Duration::from_secs(5),
+        send_submission(&route, &url, GoHeaders::new(), Bytes::from_static(b"hello"), &usage),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(upstream.status, 200);
+    server.abort();
+}

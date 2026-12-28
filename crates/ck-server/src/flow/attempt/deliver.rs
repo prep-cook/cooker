@@ -22,7 +22,7 @@ impl Run<'_> {
         ask: Ask<'_>,
         sent: &mut bool,
     ) -> Ran {
-        let _ = flight.outcome.await;
+        let _ = flight.settled().await;
         if error.status == 426 && self.warms_up() {
             // The upstream has no socket to warm up, which is no result of the account: its lease
             // goes without one.
@@ -51,7 +51,7 @@ impl Run<'_> {
     /// client's response with it.
     pub(super) async fn deliver(
         &self,
-        flight: Flight,
+        mut flight: Flight,
         mut delivery: Delivery,
         framing: resume::Framing,
         identity: Identity,
@@ -64,7 +64,7 @@ impl Run<'_> {
                 if matches!(reason, Uncommitted::Codec(_)) {
                     delivery.handle.finish(Terminal::Cancelled);
                 }
-                let settled = flight.outcome.await;
+                let settled = flight.settled().await;
                 if rejected_native(flight.native.as_ref()) {
                     return Ran::Repair(flight.lease.take());
                 }

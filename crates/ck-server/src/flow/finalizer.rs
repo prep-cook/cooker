@@ -45,6 +45,20 @@ pub(super) struct Finalizer {
     pub(super) rt: Arc<Runtime>,
 }
 
+pub(super) struct Settled {
+    pub(super) result: Result<(), ExecError>,
+    pub(super) job_submitted: bool,
+}
+
+impl Settled {
+    fn new(result: Result<(), ExecError>, usage: &ck_provider::exec::UsageSink) -> Self {
+        Self {
+            result,
+            job_submitted: usage.job_submitted(),
+        }
+    }
+}
+
 /// What the attempt holds until one step of its finalizer uses it or lets it go.
 pub(super) struct Parts {
     pub(super) streams: Arc<Streams>,
@@ -54,7 +68,7 @@ pub(super) struct Parts {
     pub(super) attempt: ck_data_control::Attempt<Target>,
     /// The attempt's start: its streams and the upstream's response headers, or the refusal.
     pub(super) started: oneshot::Sender<Start>,
-    pub(super) outcome: oneshot::Sender<Result<(), ExecError>>,
+    pub(super) outcome: oneshot::Sender<Settled>,
     /// The settlement gate: opened once the attempt is settled in memory. Dropped unopened
     /// (an unwinding finalizer), it releases its waiters too.
     pub(super) settled: watch::Sender<bool>,
@@ -214,7 +228,7 @@ impl Finalizer {
         // may send its next request at once, so the place of this one is free by then.
         attempt.request.leave();
         gate.send_replace(true);
-        let _ = outcome.send(result.clone());
+        let _ = outcome.send(Settled::new(result.clone(), &seen.usage));
         let unfinished = this.unfinished(&streams, &result);
         drop(settled);
         drop(attempt.request);

@@ -1,5 +1,9 @@
 //! One request and response exchange and the connections it dials.
 
+use std::cell::Cell;
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll};
+
 use super::*;
 
 /// One request and, with `follow_redirects`, the redirects it is answered with, as
@@ -16,6 +20,7 @@ pub(super) async fn exchange(
     timeout: Option<std::time::Duration>,
     follow_redirects: bool,
     timing: Option<&UsageSink>,
+    submission: Option<&UsageSink>,
 ) -> Result<RawUpstream, SendError> {
     let local = |error, url: &str| SendError::local(error, url, None);
     let invalid = || {
@@ -125,16 +130,10 @@ pub(super) async fn exchange(
             });
         }
         // A timed hop learns from the connection hook whether it dialled.
-        let (response, dialled) = match timing {
-            Some(_) => {
-                DIALLED
-                    .scope(std::cell::Cell::new(false), async {
-                        let response = builder.send().await;
-                        (response, DIALLED.with(std::cell::Cell::get))
-                    })
-                    .await
-            }
-            None => (builder.send().await, false),
+        let (response, dialled) = match (submission, timing) {
+            (Some(usage), _) => (send_job_hop(builder, usage).await, false),
+            (None, Some(_)) => send_timed_hop(builder).await,
+            (None, None) => (builder.send().await, false),
         };
         let response = response.map_err(|error| SendError::Transport {
             error,
@@ -281,6 +280,40 @@ pub(super) async fn exchange(
     })
 }
 
+async fn send_timed_hop(builder: wreq::RequestBuilder) -> (wreq::Result<wreq::Response>, bool) {
+    DIALLED
+        .scope(Cell::new(false), async {
+            let response = builder.send().await;
+            (response, DIALLED.with(Cell::get))
+        })
+        .await
+}
+
+async fn send_job_hop(builder: wreq::RequestBuilder, usage: &UsageSink) -> wreq::Result<wreq::Response> {
+    let mut send = pin!(builder.send());
+    // The header deadline can drop the send before it returns a connect error. A dial
+    // still pending on this poll means the request hasn't reached an HTTP connection.
+    std::future::poll_fn(|cx| {
+        CONNECTING.sync_scope(Cell::new(false), || {
+            let result = send.as_mut().poll(cx);
+            match &result {
+                // A gateway timeout can hide a job that the origin accepted.
+                Poll::Ready(Ok(response)) => {
+                    let status = response.status();
+                    usage.set_job_submitted(status.is_success() || matches!(status.as_u16(), 504 | 524));
+                }
+                Poll::Ready(Err(error)) => {
+                    usage.set_job_submitted(!error.is_connect() && !error.is_proxy_connect());
+                }
+                Poll::Pending if !CONNECTING.with(Cell::get) => usage.set_job_submitted(true),
+                Poll::Pending => {}
+            }
+            result
+        })
+    })
+    .await
+}
+
 /// Whether a query parameter of `url` or a header holds a credential, by its name.
 fn carries_credential(url: &url::Url, headers: &GoHeaders) -> bool {
     let holds = |name: &str, value: &str| {
@@ -309,7 +342,10 @@ fn carries_credential(url: &url::Url, headers: &GoHeaders) -> bool {
 tokio::task_local! {
     /// Set by [`watch_connections`]' hook: the timed hop being sent dialled a
     /// connection.
-    static DIALLED: std::cell::Cell<bool>;
+    static DIALLED: Cell<bool>;
+    /// Set on each poll that still waits for the connector. If a pooled connection wins,
+    /// the pending dial moves to a background task and no longer sets this flag.
+    static CONNECTING: Cell<bool>;
 }
 
 /// The connection hook of the clients that timed requests use (Claude's native client
@@ -345,18 +381,37 @@ impl<S> tower::Layer<S> for Dials {
 #[derive(Clone)]
 struct Dialling<S>(pub(super) S);
 
-impl<S: tower::Service<R>, R> tower::Service<R> for Dialling<S> {
+impl<S: tower::Service<R>, R> tower::Service<R> for Dialling<S>
+where
+    S::Future: Unpin,
+{
     type Response = S::Response;
     type Error = S::Error;
-    type Future = futures_util::future::Inspect<S::Future, fn(&Result<S::Response, S::Error>)>;
+    type Future = Dial<S::Future>;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), S::Error>> {
         self.0.poll_ready(cx)
     }
 
     fn call(&mut self, target: R) -> Self::Future {
-        use futures_util::FutureExt;
-        self.0.call(target).inspect(dialled::<S::Response, S::Error>)
+        Dial(self.0.call(target))
+    }
+}
+
+struct Dial<F>(F);
+
+impl<F: Future<Output = Result<T, E>> + Unpin, T, E> Future for Dial<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let result = Pin::new(&mut self.0).poll(cx);
+        match &result {
+            Poll::Pending => {
+                let _ = CONNECTING.try_with(|connecting| connecting.set(true));
+            }
+            Poll::Ready(result) => dialled(result),
+        }
+        result
     }
 }
 

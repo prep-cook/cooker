@@ -37,8 +37,13 @@ impl XaiExecutor {
         let job = job.ok_or_else(|| encoding(codec::Error::Schema))?;
         let admission = call.admit_job(&self.jobs, JobKind::Video, &job)?;
         let path = format!("/videos/{}", path_escape(&job));
-        let polled = self.media_send(call, wreq::Method::GET, &path, None, false).await?;
+        let polled = self
+            .media_send(call, wreq::Method::GET, &path, None, SendKind::Regular)
+            .await?;
         let polled = crate::proxy::read_all(polled.body, VIDEO_LIMIT as usize, true).await?;
+        let mut content =
+            video::content::Pending::new(streams.response, call.attempt.identity, &job).map_err(encoding)?;
+        charge_content(streams.response, &mut content, &job, &polled, admission)?;
         let url = content_url(&polled)?;
         if !call.request.can_resend() {
             return Err(ExecError::local(
@@ -49,9 +54,7 @@ impl XaiExecutor {
         }
         let download = self.download_content(call, &url).await?;
         let (mime, length) = media_exec::entity(&download.headers);
-        let mut ingress = video::content::Download::new(streams.response, call.attempt.identity, &job, mime, length)
-            .map_err(encoding)?;
-        charge_content(streams.response, &mut ingress, &job, &polled, admission)?;
+        let ingress = content.start(streams.response, mime, length).map_err(encoding)?;
         Ok((
             download.status,
             download.headers,
@@ -104,7 +107,7 @@ impl XaiExecutor {
 /// Publishes the usage the poll reported as the job's charge, if the job is still uncharged.
 fn charge_content(
     response: &mut ck_stream::Writer,
-    ingress: &mut video::content::Download,
+    content: &mut video::content::Pending,
     job: &str,
     polled: &[u8],
     admission: Admission,
@@ -121,7 +124,7 @@ fn charge_content(
             slot: None,
             admission: Some(admission),
         };
-        ingress
+        content
             .charge(response, &decoded, video::Dialect::Xai, &mut ledger)
             .map_err(encoding)?;
     }

@@ -484,3 +484,32 @@ fn sensitive_words_drop_matching_lines_then_obfuscate() {
     // A line containing a word is dropped; nothing is left to obfuscate.
     assert_eq!(sanitize_system_prompt(b"keep\nhas secret\nend", Some(&m)), b"keep\nend");
 }
+
+#[test]
+fn user_status_defaults_quota_only_when_plan_status_is_present() {
+    fn status(plan: Option<&[u8]>) -> Vec<(&'static str, String)> {
+        let mut user = Vec::new();
+        pb::bytes(&mut user, 7, b"fixture@example.invalid");
+        if let Some(plan) = plan {
+            pb::bytes(&mut user, 13, plan);
+        }
+        let mut response = Vec::new();
+        pb::bytes(&mut response, 1, &user);
+        parse_user_status(&response).unwrap().quota_signals()
+    }
+    assert!(status(None).is_empty());
+    assert_eq!(
+        status(Some(&[])),
+        [
+            ("daily_quota_remaining_percent", "0%".into()),
+            ("weekly_quota_remaining_percent", "0%".into()),
+        ]
+    );
+    assert_eq!(
+        status(Some(&[15 << 3, 25])),
+        [
+            ("daily_quota_remaining_percent", "0%".into()),
+            ("weekly_quota_remaining_percent", "25%".into()),
+        ]
+    );
+}

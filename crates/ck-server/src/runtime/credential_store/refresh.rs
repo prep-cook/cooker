@@ -313,10 +313,13 @@ impl Runtime {
     /// Runs the executor's single-flighted preparation now, due or not (management
     /// refresh, Go `RefreshAuthFile`). Returns the committed credential, with the hash of the
     /// document stored for it unless there was nothing to store.
-    pub async fn refresh_credential(&self, id: &str) -> Result<(Arc<Credential>, Option<[u8; 32]>), ExecError> {
+    pub async fn refresh_credential(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Result<(Arc<Credential>, Option<[u8; 32]>), ExecError> {
         let cfg = self.config();
         let revision = self.store.get(id).map(|c| c.revision);
-        self.prepare_credential_with(id, &cfg, revision, true, None, None)
+        self.prepare_tracked(id.to_owned(), cfg, revision, true, None)
             .await
             .map(RefreshAdmission::saved)
     }

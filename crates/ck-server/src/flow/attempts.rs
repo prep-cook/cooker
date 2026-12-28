@@ -463,7 +463,7 @@ impl Run<'_> {
                     (error, rejection)
                 }
             };
-            let (outcome, stop) = self.verdict(&lease.candidate.credential, upstream, &error);
+            let (outcome, stop) = self.verdict(&lease, upstream, &error);
             // A credential-wide quota ends this credential's model pool.
             let last_here = stop || i + 1 == models.len() || classify::credential_scoped(&error);
             let error = Paired {
@@ -518,12 +518,8 @@ impl Run<'_> {
     }
 
     /// What a failed attempt means for its credential, and whether it stops the request.
-    fn verdict(
-        &self,
-        credential: &ck_provider::credential::Credential,
-        upstream: &str,
-        error: &ExecError,
-    ) -> (Selected, bool) {
+    fn verdict(&self, lease: &Lease, upstream: &str, error: &ExecError) -> (Selected, bool) {
+        let credential = &lease.candidate.credential;
         let action = self.rules.error_action(credential, error);
         // A missing operation endpoint is not evidence that the credential should cool.
         let operation = self.call.protocol.operation();
@@ -537,16 +533,17 @@ impl Run<'_> {
         } else {
             Selected::Failure(classified)
         };
-        let stop = if self.private || self.call.protocol.is_deferred() || self.call.job_pin.is_some() {
-            // A sent job operation must not be replayed against another target.
-            true
-        } else if action.matched {
-            action.stop
-        } else if let Some(class) = compact {
-            class == classify::CompactClass::ClientFault
-        } else {
-            classify::is_request_invalid(error)
-        };
+        let stop =
+            if lease.job_submitted || self.private || self.call.protocol.is_deferred() || self.call.job_pin.is_some() {
+                // A sent job operation must not be replayed against another target.
+                true
+            } else if action.matched {
+                action.stop
+            } else if let Some(class) = compact {
+                class == classify::CompactClass::ClientFault
+            } else {
+                classify::is_request_invalid(error)
+            };
         (outcome, stop)
     }
 }

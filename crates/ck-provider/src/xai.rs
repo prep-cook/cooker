@@ -38,7 +38,6 @@ pub fn is_http_url(raw: &str) -> bool {
         .is_ok_and(|u| matches!(u.scheme.as_str(), "http" | "https") && !(u.hostname.is_empty() && u.port.is_empty()))
 }
 
-#[derive(Default)]
 pub struct XaiExecutor {
     pub(crate) clients: Clients,
     pub(crate) replay: Arc<replay::Store>,
@@ -46,6 +45,17 @@ pub struct XaiExecutor {
     pub(crate) ws: Arc<crate::xai_ws::Ws>,
     /// Media and deferred jobs this process created or charged (xai_media.rs).
     pub(crate) jobs: crate::xai_media::JobTable,
+}
+
+impl Default for XaiExecutor {
+    fn default() -> Self {
+        Self {
+            clients: Clients::default().timed(),
+            replay: Default::default(),
+            ws: Default::default(),
+            jobs: Default::default(),
+        }
+    }
 }
 
 // --- credentials and endpoints (xai_executor_request.go) ---------------------------------

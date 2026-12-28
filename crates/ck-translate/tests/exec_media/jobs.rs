@@ -154,7 +154,10 @@ async fn video_content_downloads_the_file_and_charges_the_job_once() {
                 let error = outcome.expect_err("the download fails");
                 assert_eq!((error.status, error.scope), (status, FailureScope::Request), "step {i}");
                 assert!(String::from_utf8_lossy(&error.body).starts_with(text), "step {i}");
-                assert!(records.is_empty(), "step {i}: nothing published");
+                assert!(
+                    records.iter().map(|(event, _)| event.as_str()).eq(["response.start"]),
+                    "step {i}: {records:?}"
+                );
             }
         }
     }
@@ -163,7 +166,7 @@ async fn video_content_downloads_the_file_and_charges_the_job_once() {
 }
 
 /// A public upstream that names a file on a private network: the content request fails without
-/// the address in its text and publishes nothing, so the next one still charges the job.
+/// the address in its text or any media records, but charges the job before refusing the file.
 #[tokio::test]
 async fn video_content_refuses_a_private_address_from_a_public_upstream() {
     let file = StreamUpstream::start([Reply::ok("video/mp4", "mp4-bytes")]).await;
@@ -196,10 +199,17 @@ async fn video_content_refuses_a_private_address_from_a_public_upstream() {
                 String::from_utf8_lossy(&error.body),
                 "xAI video response named an address on a private network"
             );
-            assert!(records.is_empty(), "nothing published");
+            assert!(
+                records
+                    .iter()
+                    .map(|(event, _)| event.as_str())
+                    .eq(["response.start", "usage"]),
+                "{records:?}"
+            );
+            assert_eq!(usages(&records)[0]["scope"], "job:vid_1");
         } else {
             outcome.unwrap();
-            assert!(usages(&records).iter().any(|record| record["scope"] == "job:vid_1"));
+            assert!(usages(&records).is_empty());
         }
     }
     assert_eq!(file.requests(), 1);
