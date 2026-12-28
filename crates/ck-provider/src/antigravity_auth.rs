@@ -24,6 +24,9 @@ use crate::antigravity_version as version;
 use crate::meta_wire::{self, Slot};
 use crate::proxy::{self, GoClients, GoHeaders, Proxy, Upstream};
 
+mod failure;
+pub use failure::AuthError;
+use failure::read_auth;
 mod prepare;
 use prepare::*;
 pub(crate) use prepare::{must_prepare, needs_prepare, parse_retry_delay, prepare, project_id};
@@ -58,59 +61,6 @@ const TOKEN_SAFETY_WINDOW: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
 pub(crate) const ACQUISITION_TIMEOUT: Duration = Duration::from_secs(30);
 const ONBOARD_ATTEMPTS: u32 = 5;
 const ONBOARD_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// A failed auth step: Go's error text, and the status of an `HTTPStatusError` (or a
-/// `statusErr`), with its retry hint.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AuthError {
-    pub status: Option<u16>,
-    pub message: String,
-    pub retry_after: Option<Duration>,
-    transport: bool,
-}
-
-impl AuthError {
-    fn plain(message: impl Into<String>) -> Self {
-        Self {
-            status: None,
-            message: message.into(),
-            retry_after: None,
-            transport: false,
-        }
-    }
-
-    fn http(status: u16, message: impl Into<String>) -> Self {
-        Self {
-            status: Some(status),
-            ..Self::plain(message)
-        }
-    }
-
-    fn load_code_assist_io(step: &str, error: &ExecError) -> Self {
-        Self {
-            transport: error.scope == FailureScope::Transport,
-            ..Self::plain(format!("{step}: {}", transport_text(error)))
-        }
-    }
-
-    /// Go's `fmt.Errorf("%s: %w", prefix, err)`: the status survives wrapping.
-    fn wrap(self, prefix: &str) -> Self {
-        Self {
-            message: format!("{prefix}: {}", self.message),
-            ..self
-        }
-    }
-}
-
-impl std::fmt::Display for AuthError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-fn transport_text(error: &ExecError) -> String {
-    String::from_utf8_lossy(&error.body).into_owned()
-}
 
 /// `CredentialFileName`.
 pub fn credential_file_name(email: &str) -> String {
@@ -343,27 +293,23 @@ impl OAuth {
         let mut headers = GoHeaders::new();
         headers.set("Content-Type", "application/x-www-form-urlencoded");
         let upstream = self
-            .post(
+            .request_auth(
+                &format!("{STEP}: execute request"),
                 &self.token_endpoint,
                 headers,
-                form.into_bytes(),
+                Some(form.into_bytes()),
                 Some(ACQUISITION_TIMEOUT),
             )
-            .await
-            .map_err(|e| AuthError::plain(format!("{STEP}: execute request: {}", transport_text(&e))))?;
+            .await?;
         let status = upstream.status;
         if !(200..300).contains(&status) {
-            let body = proxy::read_all(upstream.body, 8 << 10, false)
-                .await
-                .map_err(|e| AuthError::plain(format!("{STEP}: read response: {}", transport_text(&e))))?;
+            let body = read_auth(&format!("{STEP}: read response"), upstream, 8 << 10).await?;
             return Err(AuthError::http(
                 status,
                 status_message(STEP, status, &token_error_code(&body)),
             ));
         }
-        let body = proxy::read_all(upstream.body, proxy::MAX_ERROR_BODY, false)
-            .await
-            .map_err(|e| AuthError::plain(format!("{STEP}: decode response: {}", transport_text(&e))))?;
+        let body = read_auth(&format!("{STEP}: decode response"), upstream, proxy::MAX_ERROR_BODY).await?;
         Tokens::decode(&body, true, "TokenResponse")
             .map_err(|e| AuthError::plain(format!("{STEP}: decode response: {e}")))
     }
@@ -378,26 +324,21 @@ impl OAuth {
         let mut headers = GoHeaders::new();
         headers.set("Authorization", format!("Bearer {access_token}"));
         headers.set("User-Agent", version::request_user_agent(""));
-        let upstream = proxy::request(
-            &self.client,
-            wreq::Method::GET,
-            &self.userinfo_endpoint,
-            headers,
-            None,
-            Some(ACQUISITION_TIMEOUT),
-        )
-        .await
-        .map_err(|e| AuthError::plain(format!("{STEP}: execute request: {}", transport_text(&e))))?;
+        let upstream = self
+            .request_auth(
+                &format!("{STEP}: execute request"),
+                &self.userinfo_endpoint,
+                headers,
+                None,
+                Some(ACQUISITION_TIMEOUT),
+            )
+            .await?;
         let status = upstream.status;
         if !(200..300).contains(&status) {
-            let body = proxy::read_all(upstream.body, 8 << 10, false)
-                .await
-                .map_err(|e| AuthError::plain(format!("{STEP}: read response: {}", transport_text(&e))))?;
+            let body = read_auth(&format!("{STEP}: read response"), upstream, 8 << 10).await?;
             return Err(AuthError::http(status, status_message(STEP, status, &body)));
         }
-        let body = proxy::read_all(upstream.body, proxy::MAX_ERROR_BODY, false)
-            .await
-            .map_err(|e| AuthError::plain(format!("{STEP}: decode response: {}", transport_text(&e))))?;
+        let body = read_auth(&format!("{STEP}: decode response"), upstream, proxy::MAX_ERROR_BODY).await?;
         let mut email = String::new();
         let mut fields = [("email", Slot::Str(&mut email))];
         first_json_value(&body)
@@ -420,13 +361,10 @@ impl OAuth {
         headers.set("User-Agent", version::request_user_agent(""));
         let url = format!("{}/{API_VERSION}:loadCodeAssist", self.api_endpoint);
         let upstream = self
-            .post(&url, headers, body, None)
-            .await
-            .map_err(|e| AuthError::load_code_assist_io("execute request", &e))?;
+            .request_auth("execute request", &url, headers, Some(body), None)
+            .await?;
         let status = upstream.status;
-        let data = proxy::read_all(upstream.body, proxy::MAX_ERROR_BODY, false)
-            .await
-            .map_err(|e| AuthError::load_code_assist_io("read response", &e))?;
+        let data = read_auth("read response", upstream, proxy::MAX_ERROR_BODY).await?;
         if !(200..300).contains(&status) {
             return Err(AuthError::http(
                 status,
@@ -477,20 +415,29 @@ impl OAuth {
             headers.set("Content-Type", "application/json");
             headers.set("User-Agent", user_agent.clone());
             headers.set("X-Goog-Api-Client", version::GOOG_API_CLIENT_UA);
+            let mut received_status = None;
             let read = async {
                 let upstream = self
-                    .post(&url, headers, body.clone(), None)
-                    .await
-                    .map_err(|e| AuthError::plain(format!("execute request: {}", transport_text(&e))))?;
+                    .request_auth("execute request", &url, headers, Some(body.clone()), None)
+                    .await?;
                 let status = upstream.status;
-                let data = proxy::read_all(upstream.body, proxy::MAX_ERROR_BODY, false)
-                    .await
-                    .map_err(|e| AuthError::plain(format!("read response: {}", transport_text(&e))))?;
+                received_status = Some(status);
+                let data = read_auth("read response", upstream, proxy::MAX_ERROR_BODY).await?;
                 Ok::<_, AuthError>((status, data))
             };
             let (status, data) = tokio::time::timeout(ONBOARD_ATTEMPT_TIMEOUT, read)
                 .await
-                .map_err(|_| AuthError::plain("execute request: context deadline exceeded"))??;
+                .map_err(|_| match received_status {
+                    Some(status) if !(200..300).contains(&status) => {
+                        AuthError::http(status, status_message("read response", status, b""))
+                    }
+                    _ => AuthError::timeout("execute request: context deadline exceeded"),
+                })?
+                .map_err(|mut error| {
+                    // Only the project lookup itself can be retried after a refresh.
+                    error.retry_project = false;
+                    error
+                })?;
             if status == 200 {
                 let response = decode_map(&data).map_err(|e| AuthError::plain(format!("decode response: {e}")))?;
                 let response = response.unwrap_or_default();

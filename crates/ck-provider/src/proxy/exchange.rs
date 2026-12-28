@@ -17,10 +17,7 @@ pub(super) async fn exchange(
     follow_redirects: bool,
     timing: Option<&UsageSink>,
 ) -> Result<RawUpstream, SendError> {
-    let local = |error: ExecError, url: &str| SendError::Local {
-        error,
-        url: url.to_owned(),
-    };
+    let local = |error, url: &str| SendError::local(error, url, None);
     let invalid = || {
         local(
             ExecError::local(500, FailureScope::Request, "invalid upstream URL"),
@@ -161,6 +158,7 @@ pub(super) async fn exchange(
         if !follow_redirects || !matches!(status, 301 | 302 | 303 | 307 | 308) || location.is_empty() {
             break (response, auto_gzip, dialled);
         }
+        let redirect = |error, url: &str| SendError::local(error, url, Some(status));
         // Go's `URL.Parse(loc)`; a Go-URL hop fails without a host ("no Host in request
         // URL") or where wreq would rewrite its target. The error names no part of it.
         let (next, next_go) = match &go {
@@ -171,7 +169,7 @@ pub(super) async fn exchange(
                     Some((routed, (next, target)))
                 });
                 let (next, next_go) = resolved.ok_or_else(|| {
-                    local(
+                    redirect(
                         ExecError::local(500, FailureScope::Transport, "invalid redirect target"),
                         &hop_url,
                     )
@@ -180,7 +178,7 @@ pub(super) async fn exchange(
             }
             None => {
                 let next = current.join(&location).map_err(|_| {
-                    local(
+                    redirect(
                         // The text names no part of the location, which may carry
                         // credentials in its userinfo or query, as every capture would.
                         ExecError::local(500, FailureScope::Transport, "failed to parse Location header"),
@@ -191,7 +189,7 @@ pub(super) async fn exchange(
             }
         };
         if sent >= 10 {
-            return Err(local(
+            return Err(redirect(
                 ExecError::local(500, FailureScope::Transport, "stopped after 10 redirects"),
                 &location,
             ));
@@ -205,7 +203,7 @@ pub(super) async fn exchange(
         // The next origin could read the body and any credential the request carries.
         let private = user_info || (sends_body && include_body);
         if origin(&next) != origin(&initial) && (private || carries_credential(&initial, &headers)) {
-            return Err(local(
+            return Err(redirect(
                 ExecError::local(
                     502,
                     FailureScope::Transport,

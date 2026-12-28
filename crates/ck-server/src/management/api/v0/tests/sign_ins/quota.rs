@@ -32,7 +32,7 @@ async fn a_devin_sign_in_shows_the_quota_it_read() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["type"] == "devin")
+        .find(|row| row["provider"] == "devin")
         .unwrap_or_else(|| panic!("no devin credential: {list}"));
     assert_eq!(
         devin["quota"]["signals"],

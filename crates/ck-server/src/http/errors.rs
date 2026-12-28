@@ -38,12 +38,26 @@ pub(crate) fn renderer(uri: &Uri, headers: &HeaderMap) -> fn(u16, &str) -> Respo
 /// An OpenAI error in this server's own words. A reason a client may act on is its `code`;
 /// `kind`, its `type`, is only the class of the error.
 pub(crate) fn openai(status: u16, message: &str, kind: &str, param: Option<&str>, code: Option<&str>) -> Response {
-    let member = |detail: Obj, name: &str, value: Option<&str>| match value {
-        Some(value) => detail.str(name, value),
-        None => detail.raw(name, "null"),
-    };
-    let detail = Obj::new().str("message", message).str("type", kind);
-    let detail = member(member(detail, "param", param), "code", code).finish();
+    openai_members(
+        status,
+        &[
+            ("message", Some(message)),
+            ("type", Some(kind)),
+            ("param", param),
+            ("code", code),
+        ],
+    )
+}
+
+/// Catalog errors omit the parameter and have their own member order.
+pub(crate) fn openai_members(status: u16, fields: &[(&str, Option<&str>)]) -> Response {
+    let detail = fields
+        .iter()
+        .fold(Obj::new(), |detail, (name, value)| match value {
+            Some(value) => detail.str(name, value),
+            None => detail.raw(name, "null"),
+        })
+        .finish();
     super::respond::gin_json(status, Obj::new().raw("error", &detail).finish())
 }
 

@@ -240,6 +240,12 @@ async fn list(server: &Server<'_>, path: &str, step: &Value, at: &str, show: imp
     assert!(got["observed_at"].is_string(), "{at}");
     let mut want = step["response"]["files"].clone();
     for file in want.as_array_mut().unwrap() {
+        let fields = file.as_object_mut().unwrap();
+        fields.shift_remove("type");
+        fields.shift_remove("modtime");
+        if fields["runtime_only"] != true {
+            fields.shift_remove("created_at");
+        }
         // Go lists a credential no executor serves as active; cooker lists it as an error, so
         // it is not mistaken for a usable account.
         let provider = file["provider"].as_str().unwrap_or_default();
@@ -277,7 +283,11 @@ async fn upload(server: &Server<'_>, path: &str, body: String, step: &Value, at:
     let got = server.call("POST", path, &headers, body).await;
     assert_eq!(got.status, go, "{at}: {}", got.body);
     let refusal = |go: &Value, here: &Value| {
-        let (go, here) = (go.as_str().unwrap(), here.as_str().unwrap());
+        let (mut go, here) = (go.as_str().unwrap(), here.as_str().unwrap());
+        // Go quotes the refused header line, which may hold a token; cooker names the reason only.
+        if go.starts_with("invalid multipart form: ") {
+            go = go.split_once(": \"").map_or(go, |(reason, _)| reason);
+        }
         // A JSON parser words its errors its own way; the prefix is Go's.
         let parser = "invalid auth file: ";
         assert!(

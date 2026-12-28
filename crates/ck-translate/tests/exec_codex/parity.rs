@@ -232,7 +232,7 @@ async fn supported_option(key: &str, value: serde_json::Value, tools: bool, prot
         let upstream = StreamUpstream::start([Reply::sse(sse())]).await;
         let (streams, mut exchange) = (Streams::new(), exchange(&upstream));
         if siwc {
-            exchange.credential.attributes.insert("use_siwc".into(), "true".into());
+            exchange.credential.metadata.insert("use_siwc".into(), true.into());
             exchange
                 .credential
                 .metadata
@@ -240,7 +240,10 @@ async fn supported_option(key: &str, value: serde_json::Value, tools: bool, prot
         }
         let (started, id, _request) = run(&streams, &exchange, protocol, Operation::Generate, &body, 9).await;
         finish(&streams, started.unwrap(), id).await.0.unwrap();
-        let sent = json_body(&upstream.captured()[0]);
+        let captured = upstream.captured();
+        let token = if siwc { "Bearer fake-siwc" } else { "Bearer sk-up" };
+        assert_eq!(captured[0].header("authorization"), Some(token), "stream {stream}");
+        let sent = json_body(&captured[0]);
         if key == "include" {
             let include = sent[key].as_array().unwrap();
             assert!(include.contains(&value[0]), "{sent}");

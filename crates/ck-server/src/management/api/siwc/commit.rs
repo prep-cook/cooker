@@ -157,7 +157,8 @@ mod tests {
     use super::super::tests::{account_jwt, codex_file, fixture, started_state};
     use super::super::{CallbackRequest, bind, callback};
     use super::*;
-    use crate::management::api::v0::credential_sources::{BatchAttempt, credential_batch_locked};
+    use crate::management::api::v0::credential_sources::BatchAttempt::Done;
+    use crate::management::api::v0::credential_sources::{apply_credential_batch, delete_locked};
     use std::path::Path;
     use std::time::Duration;
 
@@ -183,11 +184,8 @@ mod tests {
         let hash = |path: &Path| auth_files::hash(&std::fs::read(path).unwrap());
         for operation in ["upload", "delete", "delete-batch"] {
             let (dir, file, state) = fixture(Some(base.clone()));
-            state
-                .rt
-                .store()
-                .credential_backend()
-                .save(&file.with_file_name("other.json"), codex_file("other").as_bytes())
+            let db = state.rt.store().credential_backend();
+            db.save(&file.with_file_name("other.json"), codex_file("other").as_bytes())
                 .unwrap();
             let sid = started_state(&state, bind(state.clone(), "codex.json".into()).await);
             let reupload = codex_file("reuploaded");
@@ -208,14 +206,15 @@ mod tests {
                             .save(&file, reupload.as_bytes())
                             .unwrap();
                     } else if operation == "delete" {
-                        auth_files::delete_locked(&state, "codex.json", &hash(&file)).unwrap();
+                        let done = delete_locked(&state, "codex.json", &hash(&file));
+                        assert!(matches!(done, Ok(Done(()))), "{operation}");
                     } else {
                         let deletions = ["codex.json", "other.json"].map(|name| {
                             let path = file.with_file_name(name);
                             (hash(&path), path)
                         });
-                        let done = credential_batch_locked(&state, &(Vec::new(), deletions.into()));
-                        assert!(matches!(done, Ok(BatchAttempt::Done(_))), "{operation}");
+                        let done = apply_credential_batch(&state, &[], &deletions, false);
+                        assert!(matches!(done, Ok(Done(()))), "{operation}");
                     }
                 }
             });
@@ -347,7 +346,7 @@ mod tests {
                 .credential_backend()
                 .save(&file, document.as_bytes())
                 .unwrap();
-            state.publish((*state.rt.config()).clone(), None);
+            state.reconcile_credentials(None);
             let sid = started_state(&state, bind(state.clone(), "codex.json".into()).await);
             let flow = state.oauth.siwc(&sid).unwrap();
             let tokens = Tokens {

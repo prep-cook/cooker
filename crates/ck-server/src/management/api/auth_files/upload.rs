@@ -54,9 +54,6 @@ fn check_form(state: &Management, files: &[multipart::FilePart]) -> Result<Check
     let named = |p: &multipart::FilePart| sensitive_name(state, p.filename.trim(), p.filename.trim());
     let noted = |p: &multipart::FilePart| sensitive_note(state, multipart::go_base(p.filename.trim()), &p.data);
     let proxied = |p: &multipart::FilePart| added_unusable_proxy(state, multipart::go_base(p.filename.trim()), &p.data);
-    if files.is_empty() {
-        return Err(Refusal::invalid("no files uploaded"));
-    }
     if files.iter().any(named) {
         return Err(sensitive(SENSITIVE_NAME));
     }
@@ -88,10 +85,17 @@ fn check_form(state: &Management, files: &[multipart::FilePart]) -> Result<Check
         };
         match checked {
             Ok(bytes) => documents.push((name, bytes)),
-            Err(refused) if files.len() == 1 => return Err(refused),
-            Err(Refusal { detail, .. }) => failed.push(RefusedFile { name, detail }),
+            Err(refused) => failed.push((name, refused)),
         }
     }
+    if documents.is_empty() {
+        let first = failed.into_iter().next().map(|(_, refusal)| refusal);
+        return Err(first.unwrap_or_else(|| Refusal::invalid("no files uploaded")));
+    }
+    let failed = failed
+        .into_iter()
+        .map(|(name, Refusal { code, detail, .. })| RefusedFile { name, code, detail })
+        .collect();
     Ok((documents, failed))
 }
 
@@ -135,24 +139,22 @@ pub(in crate::management::api) async fn upload(
     });
     let (documents, failed) = checked.await.map_err(|refused| refused.answer(state))?;
     let saved: Vec<String> = documents.iter().map(|(name, _)| name.clone()).collect();
-    if !documents.is_empty() {
-        let dir = state.rt.store().credential_backend().auth_dir();
-        let documents = documents.into_iter().map(|(name, bytes)| {
-            let path = dir.join(&name);
-            let (if_match, if_none_match) = match &condition {
-                Condition::New => (None, true),
-                Condition::Replace(hash) => (Some(hash.clone()), false),
-            };
-            let document = credential_sources::CredentialDocument {
-                name,
-                data: String::new(),
-                if_match,
-                if_none_match,
-            };
-            (document, path, bytes)
-        });
-        credential_sources::commit_credentials(state, (documents.collect(), Vec::new())).await?;
-    }
+    let dir = state.rt.store().credential_backend().auth_dir();
+    let documents = documents.into_iter().map(|(name, bytes)| {
+        let path = dir.join(&name);
+        let (if_match, if_none_match) = match &condition {
+            Condition::New => (None, true),
+            Condition::Replace(hash) => (Some(hash.clone()), false),
+        };
+        let document = credential_sources::CredentialDocument {
+            name,
+            data: String::new(),
+            if_match,
+            if_none_match,
+        };
+        (document, path, bytes)
+    });
+    credential_sources::commit_credentials(state, (documents.collect(), Vec::new())).await?;
     Ok(Uploaded { saved, failed })
 }
 
@@ -187,6 +189,12 @@ pub(in crate::management::api) fn prepare_upload(
     // after Go's `NormalizeCredentialMetadata`, so an error names the canonical key.
     let mut canonical = meta.clone();
     credentials::normalize_metadata(&mut canonical);
+    if canonical
+        .get("use_siwc")
+        .is_some_and(|v| !v.is_null() && !v.is_boolean())
+    {
+        return Err((true, "invalid auth file: use_siwc must be a boolean or null".into()));
+    }
     if let (_, Some(e)) = credentials::excluded_models_from_metadata(&canonical) {
         return Err((true, format!("invalid auth file: {e}")));
     }

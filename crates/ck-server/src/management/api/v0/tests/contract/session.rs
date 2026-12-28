@@ -28,6 +28,20 @@ pub(super) const DASHBOARD_SESSION: &[Case] = &[
     },
     Case {
         operation: "createSession",
+        status: 400,
+        path: SESSION,
+        body: r#"{"remeber": true}"#,
+        setup: || async { keyed() }.boxed(),
+    },
+    Case {
+        operation: "createSession",
+        status: 400,
+        path: SESSION,
+        body: r#"{"Remember": true}"#,
+        setup: || async { keyed() }.boxed(),
+    },
+    Case {
+        operation: "createSession",
         status: 409,
         path: SESSION,
         body: "",

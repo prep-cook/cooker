@@ -169,8 +169,8 @@ pub(crate) async fn list(
 ///
 /// Stores one document that is the body, or the files of a form, together. `If-None-Match: *`
 /// stores documents of new names; `If-Match` with the hash of the stored document replaces it
-/// by the one file sent. When some files of a form are refused, the others are stored and the
-/// answer is 207.
+/// by the one file sent. If no file passes validation, the first refusal is the error. A 207
+/// lists the files stored and gives the name, code and detail of each refusal.
 #[utoipa::path(
     post,
     path = "/admin/v0/credentials",
@@ -205,7 +205,7 @@ pub(crate) async fn upload(
     AdminQuery(query): AdminQuery<UploadQuery>,
     UploadCondition(condition): UploadCondition,
     headers: HeaderMap,
-    read: body_limit::Read,
+    read: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Result<Response, AdminError> {
     let content_type = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
     let content_type = content_type.unwrap_or_default();
@@ -217,18 +217,16 @@ pub(crate) async fn upload(
             invalid("could not read request body".into())
         }
     };
+    let body = read.map_err(unread)?;
     let sent = if multipart::is_form(content_type) {
-        let body = multipart::body(read, content_type).map_err(|failed| match failed {
-            multipart::Failed::Read(rejection) => unread(rejection),
-            multipart::Failed::Form(413, _) => {
-                AdminError::new(&state, 413, "body_too_large", "request body exceeds the limit")
-            }
-            multipart::Failed::Form(_, e) => invalid(format!("invalid multipart form: {e}")),
+        let files = multipart::form_files(content_type, &body).map_err(|e| {
+            // A missing header separator can make the parser quote the credential document.
+            let reason = e.split('"').next().unwrap_or_default().trim_end_matches([':', ' ']);
+            invalid(format!("invalid multipart form: {reason}"))
         })?;
-        let files = multipart::form_files(content_type, &body);
-        Sent::Form(files.map_err(|e| invalid(format!("invalid multipart form: {e}")))?)
+        Sent::Form(files)
     } else {
-        Sent::Document(query.name.unwrap_or_default(), read.body.map_err(unread)?)
+        Sent::Document(query.name.unwrap_or_default(), body)
     };
     let uploaded = auth_files::upload(&state, sent, condition).await?;
     let status = if uploaded.failed.is_empty() {
@@ -312,7 +310,8 @@ pub(crate) async fn patch(
 
 /// Delete a credential
 ///
-/// Deletes the document of one credential. A credential without a document is not found.
+/// A credential without a document is not found. The server waits for a refresh before
+/// checking the hash again. It returns 409 if retries are exhausted or shutdown ends the wait.
 #[utoipa::path(
     delete,
     path = "/admin/v0/credentials/{id}",
@@ -341,8 +340,7 @@ pub(crate) async fn delete(
     CredentialId(id): CredentialId,
     DocumentHash(expected): DocumentHash,
 ) -> Result<StatusCode, AdminError> {
-    let deleted = auth_files::delete(&state, id, expected).await;
-    deleted.map_err(|refused| refused.answer(&state))?;
+    auth_files::delete(&state, id, expected).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

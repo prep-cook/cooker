@@ -41,20 +41,14 @@ pub fn identifier(cfg: &Config) -> String {
         .unwrap_or_else(|| DEFAULT_IDENTIFIER.to_owned())
 }
 
-/// Go `codexUseSIWC`: the `use_siwc` attribute (`strconv.ParseBool`), else the metadata
-/// bool or string.
+/// A non-boolean is not a setting. Keep explicit `false` distinct from an unset flag.
+pub(crate) fn flag(credential: &crate::credential::Credential) -> Option<bool> {
+    credential.metadata.get("use_siwc").and_then(Value::as_bool)
+}
+
+/// Whether requests use the Sign in with ChatGPT tokens.
 pub fn enabled(credential: &crate::credential::Credential) -> bool {
-    let attribute = credential
-        .attributes
-        .get("use_siwc")
-        .and_then(|raw| parse_bool(raw.trim()))
-        .unwrap_or(false);
-    attribute
-        || match credential.metadata.get("use_siwc") {
-            Some(Value::Bool(b)) => *b,
-            Some(Value::String(s)) => parse_bool(s.trim()).unwrap_or(false),
-            _ => false,
-        }
+    flag(credential) == Some(true)
 }
 
 /// Go `codexSIWCAccessToken`: `siwc.access_token`, else `siwc.access`, trimmed.
@@ -123,15 +117,6 @@ pub fn user_agent(cfg: &Config) -> String {
         crate::kimi_http::go_os(),
         crate::kimi_http::go_arch()
     )
-}
-
-/// Go `strconv.ParseBool`.
-pub(crate) fn parse_bool(s: &str) -> Option<bool> {
-    match s {
-        "1" | "t" | "T" | "true" | "TRUE" | "True" => Some(true),
-        "0" | "f" | "F" | "false" | "FALSE" | "False" => Some(false),
-        _ => None,
-    }
 }
 
 /// Go `IsValidUUID`: a canonical 36-character UUID, any case, surrounding space ignored.

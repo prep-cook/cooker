@@ -285,8 +285,7 @@ impl Edit {
                 return refuse("excluded_models must be a string array or null");
             }
         }
-        // A flag that every reader of it understands.
-        let flag = value.is_null() || go_bool(Some(value)).is_some();
+        let flag = value.is_null() || value.is_boolean();
         if root(path) == "use_siwc" && !(path == "use_siwc" && flag) {
             return refuse("use_siwc must be a boolean or null");
         }
@@ -454,6 +453,7 @@ mod tests {
             r#"{"use_siwc":1}"#,
             r#"{"use_siwc":1.5}"#,
             r#"{"use_siwc":"yes"}"#,
+            r#"{"use_siwc":"true"}"#,
             r#"{"use_siwc":{}}"#,
             r#"{"use_siwc.on":true}"#,
         ] {
@@ -469,7 +469,7 @@ mod tests {
         let saved = on_disk(&dir, "a.json");
         assert_eq!(saved["access_token"], "renewed");
         assert_eq!(saved.get("use_siwc"), Some(&Value::Null));
-        for value in ["true", r#""false""#, "null"] {
+        for value in ["true", "false", "null"] {
             edit(&state, "a.json", &format!(r#"{{"use_siwc":{value}}}"#))
                 .await
                 .unwrap();

@@ -21,7 +21,7 @@ use url::Url;
 
 use crate::proxy::Proxy;
 use crate::tls::Transport;
-use crate::upstream::into_response;
+use crate::upstream::{into_response, token_scope};
 
 mod device_pool;
 use device_pool::{canonical_pool, ensure_device_pool};
@@ -37,6 +37,7 @@ use refusal::{HTTP_FAILURE, failure_text};
 pub const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 pub const SCOPE: &str = "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload";
 pub const REDIRECT_URI: &str = "http://localhost:54545/callback";
+pub(crate) const TOKEN_TIMEOUT: &str = "Claude token acquisition timed out";
 const TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
 const PROFILE_URL: &str = "https://api.anthropic.com/api/oauth/profile";
 const ROLES_URL: &str = "https://api.anthropic.com/api/oauth/claude_cli/roles";
@@ -111,18 +112,49 @@ impl OAuth {
         }
     }
 
-    async fn json(&self, request: wreq::RequestBuilder) -> Result<Value, ExecError> {
-        let response = request
-            .send()
-            .await
-            .map_err(|_| ExecError::local(502, FailureScope::Transport, "OAuth transport failed"))?;
-        let backoff = if response.status().as_u16() == 429 {
+    async fn json(
+        &self,
+        request: wreq::RequestBuilder,
+        login_deadline: Option<tokio::time::Instant>,
+    ) -> Result<Value, ExecError> {
+        let login = login_deadline.is_some();
+        let sent = request.send();
+        let response = match login_deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, sent)
+                .await
+                .map_err(|_| acquisition_error(TOKEN_TIMEOUT))?,
+            None => sent.await,
+        };
+        let response = response.map_err(|error| {
+            if login && error.is_timeout() {
+                acquisition_error(TOKEN_TIMEOUT)
+            } else {
+                ExecError::local(502, FailureScope::Transport, "OAuth transport failed")
+            }
+        })?;
+        let status = response.status().as_u16();
+        let backoff = if status == 429 {
             Some(refresh_backoff(response.headers()))
         } else {
             None
         };
         // Never expose a control-plane body: providers may echo tokens in errors.
-        let response = into_response(response).await.map_err(|error| {
+        let read = into_response(response, login);
+        let response = match login_deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, read)
+                .await
+                .unwrap_or_else(|_| Err(acquisition_error(TOKEN_TIMEOUT))),
+            None => read.await,
+        };
+        let response = response.map_err(|error| {
+            if login && !error.upstream {
+                if (200..300).contains(&status) {
+                    return error;
+                }
+                let mut refusal = ExecError::local(status, token_scope(status), HTTP_FAILURE);
+                refusal.retry_after = backoff;
+                return refusal;
+            }
             let mut safe = ExecError::local(error.status, error.scope, failure_text(error.status, &error.body));
             safe.retry_after = backoff.or(error.retry_after);
             safe
@@ -158,17 +190,21 @@ impl OAuth {
             self.request(wreq::Method::GET, &self.profile_url)?
                 .header("authorization", format!("Bearer {token}").into_bytes())
                 .header("cache-control", "no-cache"),
+            None,
         )
         .await
     }
 
     async fn tokens(&self, body: Vec<u8>, previous_refresh: &str, login: bool) -> Result<MetadataPatch, ExecError> {
-        let value = tokio::time::timeout(
-            Duration::from_secs(30),
-            self.json(self.request(wreq::Method::POST, &self.token_url)?.body(body)),
-        )
-        .await
-        .map_err(|_| acquisition_error("Claude token acquisition timed out"))??;
+        let request = self.request(wreq::Method::POST, &self.token_url)?.body(body);
+        let timeout = Duration::from_secs(30);
+        let value = if login {
+            self.json(request, Some(tokio::time::Instant::now() + timeout)).await?
+        } else {
+            tokio::time::timeout(timeout, self.json(request, None))
+                .await
+                .map_err(|_| acquisition_error(TOKEN_TIMEOUT))??
+        };
         let access = value["access_token"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
@@ -217,6 +253,7 @@ impl OAuth {
                     self.request(wreq::Method::GET, &self.roles_url)?
                         .header("authorization", format!("Bearer {access}").into_bytes())
                         .header("cache-control", "no-cache"),
+                    None,
                 )
                 .await
             })

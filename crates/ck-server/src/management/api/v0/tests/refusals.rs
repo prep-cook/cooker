@@ -361,7 +361,7 @@ async fn the_probe_does_not_bypass_a_proxy_that_cannot_be_built() {
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", upstream.local_addr().unwrap());
     let unbuildable = format!("http://user:{}@127.0.0.1:9", "p".repeat(70000));
-    let probe = |proxy: Option<&str>| json!({"method": "GET", "url": url, "proxy_url": proxy}).to_string();
+    let probe = |proxy: &str| json!({"method": "GET", "url": url, "proxy_url": proxy}).to_string();
     let call = |body| {
         send(
             &server,
@@ -373,7 +373,7 @@ async fn the_probe_does_not_bypass_a_proxy_that_cannot_be_built() {
         )
     };
     let own = tokio::select! {
-        answer = call(probe(Some(&unbuildable))) => answer,
+        answer = call(probe(&unbuildable)) => answer,
         _ = upstream.accept() => panic!("the request's proxy was bypassed"),
     };
     assert_eq!(own.0, 502, "{}", own.1);
@@ -384,7 +384,7 @@ async fn the_probe_does_not_bypass_a_proxy_that_cannot_be_built() {
         200
     );
     let stored = tokio::select! {
-        answer = call(probe(None)) => answer,
+        answer = call(probe("")) => answer,
         _ = upstream.accept() => panic!("the configured proxy was bypassed"),
     };
     assert_eq!(stored.0, 502, "{}", stored.1);

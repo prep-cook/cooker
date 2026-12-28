@@ -171,9 +171,13 @@ fn list(
 fn found(body: Option<String>) -> Response {
     match body {
         Some(body) => respond::gin_json(200, body),
-        None => respond::gin_json(
+        None => errors::openai_members(
             404,
-            r#"{"error":{"code":"model_not_found","message":"Model not found","type":"invalid_request_error"}}"#.into(),
+            &[
+                ("code", Some("model_not_found")),
+                ("message", Some("Model not found")),
+                ("type", Some("invalid_request_error")),
+            ],
         ),
     }
 }

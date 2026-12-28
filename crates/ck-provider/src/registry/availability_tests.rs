@@ -13,10 +13,9 @@ fn golden() -> Value {
     serde_json::from_str(include_str!("../../../ck-server/tests/fixtures/server_go.json")).unwrap()
 }
 
-/// Go `Auth.AuthKind` goldens (`authKinds`), recorded at v8.0.35, where a true
-/// `use_siwc` classifies the credential as OAuth first (7b0319fb).
+/// A boolean true flag classifies as OAuth before the other credential fields.
 #[test]
-fn auth_kind_matches_go() {
+fn auth_kind_uses_only_boolean_siwc_flags() {
     let fixture: Value = serde_json::from_str(include_str!("../../tests/fixtures/server_go_v8.0.35.json")).unwrap();
     let cases = fixture["auth_kind"].as_array().unwrap();
     assert_eq!(cases.len(), 26);
@@ -36,7 +35,14 @@ fn auth_kind_matches_go() {
             metadata: case["metadata"].as_object().cloned().unwrap_or_default(),
             revision: 0,
         };
-        let want = case["kind"].as_str().unwrap();
+        let want = if case["kind"] == "oauth"
+            && case["metadata"]["use_siwc"] != true
+            && (case["attributes"]["use_siwc"].is_string() || case["metadata"]["use_siwc"].is_number())
+        {
+            "apikey"
+        } else {
+            case["kind"].as_str().unwrap()
+        };
         assert_eq!(super::auth_kind(&c).unwrap_or(""), want, "case {case}");
         assert_eq!(super::is_api_key(&c), want == "apikey");
     }

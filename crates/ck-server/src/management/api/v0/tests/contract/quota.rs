@@ -134,7 +134,21 @@ pub(super) const CASES: &[Case] = &[
     fetch(501, "/admin/v0/credentials/plain.json/quota/fetch"),
     fetch(502, "/admin/v0/credentials/failing.json/quota/fetch"),
     probe(200, r#"{"method":"GET","url":"http://upstream.invalid/usage"}"#),
-    probe(400, "{}"),
+    probe(
+        400,
+        r#"{"method":"GET","url":"http://upstream.invalid/usage","headers":{}}"#,
+    ),
+    probe(400, r#"{"METHOD":"GET","url":"http://upstream.invalid/usage"}"#),
+    probe(
+        400,
+        r#"{"method":"GET","method":"GET","url":"http://upstream.invalid/usage"}"#,
+    ),
+    probe(400, r#"{"method":"GET","url":"http://upstream.invalid/usage"} {}"#),
+    probe(400, r#"["GET","http://upstream.invalid/usage"]"#),
+    probe(
+        400,
+        r#"{"method":"GET","url":"http://upstream.invalid/usage","header":{"x":1}}"#,
+    ),
     probe(
         502,
         r#"{"method":"GET","url":"http://127.0.0.1:1/","proxy_url":"direct"}"#,

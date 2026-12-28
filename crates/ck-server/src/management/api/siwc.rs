@@ -189,21 +189,7 @@ pub(super) fn summary(c: &Credential, entry: &mut std::collections::BTreeMap<&'s
         return;
     }
     entry.insert("siwc_bind_supported", eligible(c).into());
-    // Go `IsCodexUseSIWC`: a true attribute wins, else the file's flag.
-    let flag = |v: &Value| match v {
-        Value::Bool(b) => Some(*b),
-        Value::String(s) => super::auth_files::go_parse_bool(s.trim()),
-        Value::Number(n) => n.as_f64().map(|f| f != 0.0),
-        _ => None,
-    };
-    let use_siwc = c
-        .attributes
-        .get("use_siwc")
-        .and_then(|a| super::auth_files::go_parse_bool(a.trim()))
-        .filter(|b| *b)
-        .or_else(|| c.metadata.get("use_siwc").and_then(flag))
-        .unwrap_or(false);
-    entry.insert("use_siwc", use_siwc.into());
+    entry.insert("use_siwc", ck_provider::codex_siwc::enabled(c).into());
     let section = c.metadata.get("siwc").and_then(Value::as_object);
     let bound = section
         .is_some_and(|s| non_empty(s, "access_token") && non_empty(s, "refresh_token") && non_empty(s, "client_id"));
@@ -249,7 +235,7 @@ mod tests {
                     .credential_backend()
                     .save(&file, new.as_bytes())
                     .unwrap();
-                state.publish((*state.rt.config()).clone(), None);
+                state.reconcile_credentials(None);
             }
         });
         locked.await.unwrap();

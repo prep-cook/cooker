@@ -261,18 +261,13 @@ fn collection_rows(f: &Fixture, tag: &str, export: &Value, text: &str) -> Vec<Ro
             "/name",
         ),
         (
-            "apply message",
-            apply(json!({"ops": [honest], "message": text})),
-            "/message",
-        ),
-        (
             "apply message in the query",
             replace(&format!("/admin/v0/config/apply{message}")).json(&json!({"ops": [honest]})),
             "/message",
         ),
         (
             "dry run",
-            apply(json!({"ops": [put("new", text)], "dry_run": true})),
+            replace("/admin/v0/config/apply?dry_run=true").json(&json!({"ops": [put("new", text)]})),
             "/description",
         ),
         (

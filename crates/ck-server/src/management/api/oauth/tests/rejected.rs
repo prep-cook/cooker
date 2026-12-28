@@ -74,7 +74,7 @@ async fn terminal_builtin_login_missing_claude_account_does_not_block_writers() 
     let path = db.auth_dir().join("claude-existing.json");
     let original = br#"{"type":"claude","email":"existing@example.test","access_token":"R0","opaque":"keep"}"#;
     db.save(&path, original).unwrap();
-    state.publish((*state.rt.config()).clone(), None);
+    state.reconcile_credentials(None);
     state.oauth.register("missing-account", "claude");
     let mut patch = ck_provider::credential::MetadataPatch::default();
     patch.set.insert("access_token".into(), "discarded-login".into());
@@ -129,7 +129,7 @@ async fn terminal_builtin_login_invalid_xai_weight_does_not_block_writers() {
     // source even though synthesis rejects its metadata weight.
     let original = br#"{"type":"xai","weight":1000001,"access_token":"R0"}"#;
     db.save(&path, original).unwrap();
-    state.publish((*state.rt.config()).clone(), None);
+    state.reconcile_credentials(None);
     assert!(state.rt.store().get("xai-w.json").is_none());
     state.oauth.register("invalid-weight", "xai");
     let record = ck_provider::xai_auth::LoginRecord {
@@ -184,7 +184,7 @@ async fn terminal_builtin_login_withholds_only_its_unchanged_valid_destination()
         .unwrap();
     let other = db.auth_dir().join("xai-other.json");
     db.save(&other, br#"{"type":"xai","access_token":"other"}"#).unwrap();
-    state.publish((*state.rt.config()).clone(), None);
+    state.reconcile_credentials(None);
     let old = state.rt.store().get("xai-w.json").unwrap();
     let unaffected = state.rt.store().get("xai-other.json").unwrap();
     assert!(!state.rt.store().tokens_rejected(&old));
@@ -231,7 +231,7 @@ async fn terminal_builtin_login_withholds_only_its_unchanged_valid_destination()
     );
     db.save(&path, br#"{"type":"xai","access_token":"replacement","weight":1}"#)
         .unwrap();
-    state.publish((*state.rt.config()).clone(), None);
+    state.reconcile_credentials(None);
     let adopted = state.rt.store().get("xai-w.json").unwrap();
     assert_eq!(adopted.str("access_token"), Some("replacement"));
     assert!(!state.rt.store().tokens_rejected(&adopted));
@@ -382,7 +382,7 @@ async fn terminal_builtin_login_captured_source_replaced_by_grant_does_not_block
     let (root, state, db) = sqlite_state("terminal-source");
     let path = db.auth_dir().join("codex.json");
     db.save(&path, br#"{"type":"codex","access_token":"D0"}"#).unwrap();
-    state.publish((*state.rt.config()).clone(), None);
+    state.reconcile_credentials(None);
     let attempts = fail_captured_save(&state).await;
     let old = state.rt.store().get("codex.json").unwrap();
     assert!(state.rt.store().tokens_rejected(&old));
@@ -401,7 +401,7 @@ async fn terminal_builtin_login_captured_source_replaced_by_grant_does_not_block
         .config_store()
         .import_yaml("server: {port: 8319}\n", "test", "unrelated")
         .unwrap();
-    state.publish((*state.rt.config()).clone(), None);
+    state.reconcile_credentials(None);
     let adopted = state.rt.store().get("codex.json").unwrap();
     assert_eq!(adopted.str("access_token"), Some("D1"));
     assert!(

@@ -1,6 +1,6 @@
 Security
 
-- A multipart upload may have 100 header fields and 64 KiB of headers per part, and its errors quote no more than the start of a line.
+- A multipart upload may have 100 header fields and 64 KiB of headers per part, and credential upload errors do not quote malformed headers.
 - A request body that needs no management key has to arrive within 30 seconds.
 - A credential document with a huge `expires_in` or expiry time no longer makes the credential list fail.
 - The OAuth callback forwarder listens on loopback when the server does, and an accept error no longer stops it.

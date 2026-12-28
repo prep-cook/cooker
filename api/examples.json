@@ -76,7 +76,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -217,7 +217,19 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "409": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "credential_busy",
+          "status": 409,
+          "title": "another writer holds the credential; send the request again",
+          "detail": "credential refresh in progress; retry deletion",
           "links": []
         }
       ]
@@ -344,7 +356,19 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
+          "links": []
+        }
+      ]
+    },
+    "409": {
+      "errors": [
+        {
+          "request_id": "01900000-0000-7000-8000-000000000000",
+          "code": "credential_busy",
+          "status": 409,
+          "title": "another writer holds the credential; send the request again",
+          "detail": "credential refresh in progress; retry deletion",
           "links": []
         }
       ]
@@ -469,7 +493,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -560,7 +584,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -622,7 +646,7 @@
           "code": "invalid_body",
           "status": 400,
           "title": "the request body cannot be read or parsed",
-          "detail": "missing method",
+          "detail": "invalid JSON request body",
           "links": []
         }
       ]
@@ -658,7 +682,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -747,7 +771,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -865,7 +889,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1003,7 +1027,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1063,7 +1087,7 @@
           "code": "store_failed",
           "status": 500,
           "title": "the config store could not complete the request",
-          "detail": "rename temp auth file: Is a directory (os error 21)",
+          "detail": "the config store could not complete the request",
           "links": []
         }
       ]
@@ -1138,7 +1162,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1213,7 +1237,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1292,7 +1316,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1379,7 +1403,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1478,7 +1502,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1571,7 +1595,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1661,7 +1685,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1766,7 +1790,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1802,7 +1826,7 @@
           "code": "quota.probe_failed",
           "status": 502,
           "title": "the quota probe failed",
-          "detail": "quota probe failed: probe request failed: Get \"ftp://upstream.invalid/usage\": unsupported protocol scheme \"ftp\"",
+          "detail": "quota probe failed: probe request to ftp://upstream.invalid/usage failed: expected an HTTP or HTTPS URL",
           "links": []
         }
       ]
@@ -1883,7 +1907,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -1984,7 +2008,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2032,7 +2056,7 @@
         {
           "id": "v0",
           "status": "EXPERIMENTAL",
-          "version": "0.14",
+          "version": "0.15",
           "links": [
             {
               "rel": "self",
@@ -2164,7 +2188,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2263,7 +2287,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2370,7 +2394,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2405,13 +2429,11 @@
       "account_type": "oauth",
       "auth_index": "0123456789abcdef",
       "cooldowns": [],
-      "created_at": "2026-01-01T00:00:00Z",
       "disabled": false,
       "document_hash": "8a3c9dfab6450ecbb19f0c2708f9b2602c2fa310b7a7e836bb9caeccdb753e9b",
       "failed": 0,
       "id": "a.json",
       "label": "claude",
-      "modtime": "2026-01-01T00:00:00Z",
       "name": "a.json",
       "path": "/data/credentials/a.json",
       "provider": "claude",
@@ -2420,104 +2442,104 @@
       },
       "recent_requests": [
         {
-          "failed": 0,
+          "start": "2025-12-31T20:50:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:00:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:10:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:20:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:30:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:40:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:50:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:00:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:10:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:20:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:30:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:40:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:50:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:00:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:10:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:20:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:30:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:40:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:50:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2026-01-01T00:00:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         }
       ],
       "runtime_only": false,
@@ -2526,7 +2548,6 @@
       "status": "active",
       "status_message": "",
       "success": 0,
-      "type": "claude",
       "unavailable": false,
       "updated_at": "2026-01-01T00:00:00Z"
     },
@@ -2573,7 +2594,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2646,7 +2667,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2711,7 +2732,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2811,7 +2832,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2886,7 +2907,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -2977,7 +2998,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3017,102 +3038,102 @@
           "failed": 0,
           "recent_requests": [
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T20:50:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T21:00:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T21:10:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T21:20:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T21:30:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T21:40:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T21:50:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T22:00:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T22:10:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T22:20:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T22:30:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T22:40:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T22:50:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T23:00:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T23:10:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T23:20:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T23:30:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T23:40:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2025-12-31T23:50:00Z",
               "success": 0,
               "failed": 0
             },
             {
-              "time": "00:00-00:10",
+              "start": "2026-01-01T00:00:00Z",
               "success": 0,
               "failed": 0
             }
@@ -3165,7 +3186,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3284,7 +3305,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3378,7 +3399,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3532,7 +3553,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3647,7 +3668,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3738,7 +3759,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3840,7 +3861,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3925,7 +3946,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -3962,13 +3983,11 @@
           "account_type": "oauth",
           "auth_index": "0123456789abcdef",
           "cooldowns": [],
-          "created_at": "2026-01-01T00:00:00Z",
           "disabled": false,
           "document_hash": "8a3c9dfab6450ecbb19f0c2708f9b2602c2fa310b7a7e836bb9caeccdb753e9b",
           "failed": 0,
           "id": "a.json",
           "label": "claude",
-          "modtime": "2026-01-01T00:00:00Z",
           "name": "a.json",
           "path": "/data/credentials/a.json",
           "provider": "claude",
@@ -3977,104 +3996,104 @@
           },
           "recent_requests": [
             {
-              "failed": 0,
+              "start": "2025-12-31T20:50:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T21:00:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T21:10:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T21:20:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T21:30:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T21:40:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T21:50:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T22:00:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T22:10:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T22:20:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T22:30:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T22:40:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T22:50:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T23:00:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T23:10:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T23:20:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T23:30:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T23:40:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T23:50:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2026-01-01T00:00:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             }
           ],
           "runtime_only": false,
@@ -4083,7 +4102,6 @@
           "status": "active",
           "status_message": "",
           "success": 0,
-          "type": "claude",
           "unavailable": false,
           "updated_at": "2026-01-01T00:00:00Z"
         },
@@ -4091,13 +4109,11 @@
           "account_type": "oauth",
           "auth_index": "0123456789abcdef",
           "cooldowns": [],
-          "created_at": "2026-01-01T00:00:00Z",
           "disabled": false,
           "document_hash": "0d451eeb002ee6bf6e53c76d05199619f171abb2355d0b1103ef0603337f372c",
           "failed": 0,
           "id": "b.json",
           "label": "example",
-          "modtime": "2026-01-01T00:00:00Z",
           "name": "b.json",
           "path": "/data/credentials/b.json",
           "provider": "example",
@@ -4106,104 +4122,104 @@
           },
           "recent_requests": [
             {
-              "failed": 0,
+              "start": "2025-12-31T20:50:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T21:00:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T21:10:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T21:20:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T21:30:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T21:40:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T21:50:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T22:00:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T22:10:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T22:20:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T22:30:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T22:40:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T22:50:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T23:00:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T23:10:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T23:20:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T23:30:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T23:40:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2025-12-31T23:50:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             },
             {
-              "failed": 0,
+              "start": "2026-01-01T00:00:00Z",
               "success": 0,
-              "time": "00:00-00:10"
+              "failed": 0
             }
           ],
           "runtime_only": false,
@@ -4212,7 +4228,6 @@
           "status": "error",
           "status_message": "unsupported credential type",
           "success": 0,
-          "type": "example",
           "unavailable": true,
           "updated_at": "2026-01-01T00:00:00Z"
         }
@@ -4263,7 +4278,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -4357,7 +4372,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -4471,7 +4486,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -4557,7 +4572,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -4682,7 +4697,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -4824,7 +4839,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -4942,7 +4957,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5084,7 +5099,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5131,13 +5146,11 @@
       "account_type": "oauth",
       "auth_index": "0123456789abcdef",
       "cooldowns": [],
-      "created_at": "2026-01-01T00:00:00Z",
       "disabled": false,
       "document_hash": "098c595a08bd23ada7ff32b2a969fffc50ea1d9d4a64f790966e46e080ae873e",
       "failed": 0,
       "id": "a.json",
       "label": "claude",
-      "modtime": "2026-01-01T00:00:00Z",
       "name": "a.json",
       "path": "/data/credentials/a.json",
       "provider": "claude",
@@ -5146,104 +5159,104 @@
       },
       "recent_requests": [
         {
-          "failed": 0,
+          "start": "2025-12-31T20:50:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:00:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:10:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:20:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:30:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:40:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:50:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:00:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:10:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:20:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:30:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:40:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:50:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:00:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:10:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:20:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:30:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:40:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:50:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2026-01-01T00:00:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         }
       ],
       "runtime_only": false,
@@ -5252,7 +5265,6 @@
       "status": "active",
       "status_message": "",
       "success": 0,
-      "type": "claude",
       "unavailable": false,
       "updated_at": "2026-01-01T00:00:00Z"
     },
@@ -5299,7 +5311,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5388,7 +5400,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5467,7 +5479,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5560,7 +5572,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5740,7 +5752,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5851,7 +5863,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -5956,7 +5968,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -6062,7 +6074,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -6164,7 +6176,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -6211,13 +6223,11 @@
       "account_type": "oauth",
       "auth_index": "0123456789abcdef",
       "cooldowns": [],
-      "created_at": "2026-01-01T00:00:00Z",
       "disabled": false,
       "document_hash": "f70c65d8ad678e2f807c46f2fbac3634649460d77550515be8a103baf56f8660",
       "failed": 0,
       "id": "a.json",
       "label": "claude",
-      "modtime": "2026-01-01T00:00:00Z",
       "name": "a.json",
       "note": "spare",
       "path": "/data/credentials/a.json",
@@ -6228,104 +6238,104 @@
       },
       "recent_requests": [
         {
-          "failed": 0,
+          "start": "2025-12-31T20:50:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:00:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:10:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:20:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:30:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:40:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T21:50:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:00:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:10:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:20:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:30:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:40:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T22:50:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:00:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:10:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:20:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:30:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:40:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2025-12-31T23:50:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         },
         {
-          "failed": 0,
+          "start": "2026-01-01T00:00:00Z",
           "success": 0,
-          "time": "00:00-00:10"
+          "failed": 0
         }
       ],
       "runtime_only": false,
@@ -6334,7 +6344,6 @@
       "status": "active",
       "status_message": "",
       "success": 0,
-      "type": "claude",
       "unavailable": false,
       "updated_at": "2026-01-01T00:00:00Z"
     },
@@ -6393,7 +6402,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]
@@ -6473,6 +6482,7 @@
       "failed": [
         {
           "name": "new.txt",
+          "code": "invalid_credential",
           "detail": "file must be .json"
         }
       ]
@@ -6520,7 +6530,7 @@
           "code": "api.version_mismatch",
           "status": 406,
           "title": "the request names another version of the API",
-          "detail": "this server speaks Ck-API-Version 0.14; send that value once, or no such header",
+          "detail": "this server speaks Ck-API-Version 0.15; send that value once, or no such header",
           "links": []
         }
       ]

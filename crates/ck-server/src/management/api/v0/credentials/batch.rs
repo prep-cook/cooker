@@ -35,7 +35,8 @@ const TWICE: &str = "a credential is named twice";
 /// Delete or switch credentials
 ///
 /// Deletes the named credentials together, or switches them off or on together. When one hash
-/// is not that of the stored document, nothing is changed.
+/// is not that of the stored document, nothing is changed. A deletion waits for a refresh,
+/// then checks every hash again. It returns 409 if retries are exhausted or shutdown ends the wait.
 #[utoipa::path(
     post,
     path = "/admin/v0/credentials/batch",
@@ -49,6 +50,7 @@ const TWICE: &str = "a credential is named twice";
         (status = 401, response = Errors),
         (status = 403, response = Errors),
         (status = 404, response = Errors),
+        (status = 409, response = Errors),
         (status = 412, response = Errors),
         (status = 413, response = Errors),
         (status = 428, response = Errors),

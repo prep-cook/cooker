@@ -1,11 +1,13 @@
 //! The pages of a list: at most `limit` items, from the one after `marker` on.
 
+use std::num::NonZeroUsize;
+
 use serde::Deserialize;
 use utoipa::IntoParams;
 
 use crate::management::api::Management;
 use crate::management::api::admin::AdminError;
-use crate::management::api::v0::Link;
+use crate::management::api::v0::{Link, config_page};
 
 /// The most items of a page.
 const MAX_LIMIT: usize = 1000;
@@ -35,21 +37,13 @@ pub(super) fn page<T>(
         let detail = "limit must be from 1 to 1000";
         return Err(AdminError::new(state, 400, "invalid_query", detail));
     }
-    if items.len() <= limit {
+    let Some(marker) = config_page::take(items, NonZeroUsize::new(limit), |item| id(item).to_owned()) else {
         return Ok(Vec::new());
-    }
-    items.truncate(limit);
-    let mut query = url::form_urlencoded::Serializer::new(String::new());
-    for (name, value) in filters {
-        query.extend_pairs(value.map(|value| (name, value)));
-    }
-    query.append_pair("limit", &limit.to_string());
-    query.append_pair("marker", items.last().map_or("", id));
-    let next = Link {
-        rel: "next",
-        href: format!("?{}", query.finish()).into(),
     };
-    Ok(vec![next])
+    let mut query: Vec<_> = filters.iter().map(|(k, v)| (*k, v.map(str::to_owned))).collect();
+    query.push(("limit", Some(limit.to_string())));
+    query.push(("marker", Some(marker)));
+    Ok(vec![config_page::link("next", "", &query)])
 }
 
 /// Drops the models up to the one that `marker` names.
@@ -59,9 +53,6 @@ pub(super) fn skip_models<T>(
     marker: Option<&str>,
     id: impl Fn(&T) -> &str,
 ) -> Result<(), AdminError> {
-    let Some(marker) = marker else { return Ok(()) };
-    let at = models.iter().position(|model| id(model) == marker);
-    let at = at.ok_or_else(|| AdminError::new(state, 400, "invalid_query", "the marker names no model"))?;
-    models.drain(..=at);
-    Ok(())
+    config_page::skip(models, marker, id)
+        .ok_or_else(|| AdminError::new(state, 400, "invalid_query", "the marker names no model"))
 }

@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ck_provider::exec::{ExecError, FailureScope};
 use ck_provider::login_store::LoginSave;
+
+use super::super::errors::{LoginFailure, failed_step};
 
 use super::super::{
     ANTHROPIC_CALLBACK_PORT, Management, Outcome, admit_grant_work, exec_text, fail_session, global_proxy,
@@ -60,10 +63,26 @@ pub(in super::super) async fn start_claude(state: Arc<Management>, webui: bool) 
                     )
                     .await
                 }
-                Err(_) => Outcome::Failed("Failed to exchange authorization code for tokens".into()),
+                Err(error) => Outcome::Failed(failed_step(
+                    "claude",
+                    "Failed to exchange authorization code for tokens",
+                    cause(&error),
+                )),
             };
             settle(&worker, &login.state, outcome).await;
         }
     });
     Ok(StartedSignIn::new(id, "claude", "browser", url))
+}
+
+fn cause(error: &ExecError) -> LoginFailure {
+    if error.body.as_ref() == b"Claude token acquisition timed out" {
+        LoginFailure::Timeout
+    } else if error.scope == FailureScope::Transport {
+        LoginFailure::Transport
+    } else if error.body.starts_with(b"Claude OAuth acquisition failed") {
+        LoginFailure::Http(error.status)
+    } else {
+        LoginFailure::InvalidResponse
+    }
 }

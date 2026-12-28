@@ -123,11 +123,7 @@ impl<S> Drop for Counted<S> {
 
 /// `io.ReadAll` up to `limit` bytes; with `lossy`, a read error keeps what arrived
 /// (Go's error paths ignore it).
-pub async fn read_all(
-    mut body: BoxStream<'static, Result<Bytes, ExecError>>,
-    limit: usize,
-    lossy: bool,
-) -> Result<Bytes, ExecError> {
+pub async fn read_all<E>(mut body: BoxStream<'_, Result<Bytes, E>>, limit: usize, lossy: bool) -> Result<Bytes, E> {
     let mut out = bytes::BytesMut::new();
     while out.len() < limit {
         match body.next().await {

@@ -6,23 +6,22 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::extract::rejection::BytesRejection;
-use axum::http::{Method, StatusCode};
-use axum::response::Response;
+use axum::http::Method;
 use ck_config::go_url;
 use ck_config::gostr::GoStr;
 use ck_provider::credentials;
 use ck_provider::proxy::{self, GoHeaders, Proxy, Route, Upstream};
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
 use super::Errors;
-use crate::management::api::admin::AdminError;
-use crate::management::api::api_call::{bind_struct, client_for, token_for};
-use crate::management::api::{Management, json_ordered, read_status};
+use crate::management::api::Management;
+use crate::management::api::admin::{AdminError, extract::LimitedBody};
+use crate::management::api::api_call::{client_for, token_for};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 /// ponytail: Go reads the upstream body without a bound; 64 MiB keeps a hostile
@@ -30,9 +29,9 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_BODY: usize = 64 << 20;
 const MAX_HEADERS: usize = 16_384;
 
-/// One HTTP request to make. Member names are matched as Go's `encoding/json` matches
-/// them, so case does not count.
-#[derive(Default, ToSchema)]
+/// One HTTP request to make. Member names are case-sensitive.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ProbeRequest {
     /// `auth_index` of the credential whose token `$TOKEN$` stands for and whose proxy
     /// is used. Without it no token is substituted.
@@ -45,14 +44,29 @@ pub(crate) struct ProbeRequest {
     /// `direct` or a proxy URL for this request. Empty: the credential's proxy, else the
     /// global one, else a direct connection.
     #[schema(required = false)]
+    #[serde(default)]
     proxy_url: String,
     /// Request headers. `Host` sets the host of the request. `$TOKEN$` in a value is
     /// replaced by the credential's token.
     #[schema(value_type = std::collections::BTreeMap<String, String>, required = false)]
-    header: Option<Vec<(String, String)>>,
+    #[serde(default, deserialize_with = "probe_headers")]
+    header: Vec<(String, String)>,
     /// Request body; none when empty. `$TOKEN$` is replaced by the credential's token.
     #[schema(required = false)]
+    #[serde(default)]
     data: String,
+}
+
+// Preserve insertion order before header names are canonicalized for the outgoing request.
+fn probe_headers<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<(String, String)>, D::Error> {
+    Option::<Map<String, Value>>::deserialize(de)?
+        .into_iter()
+        .flatten()
+        .map(|(name, value)| match value {
+            Value::String(value) => Ok((name, value)),
+            _ => Err(D::Error::custom("expected a header value string")),
+        })
+        .collect()
 }
 
 /// What the probed server answered.
@@ -77,58 +91,6 @@ fn failed(detail: &'static str) -> Refusal {
     (502, "request_failed", detail)
 }
 
-/// A probe request, one JSON object and nothing after it: every member applied in order with
-/// field names matched exactly first and then under Unicode case folding in struct order; null
-/// leaves a string as it was, clears a pointer and nils the header map; a later header object
-/// merges into the map; any type mismatch fails the bind.
-fn decode(body: &[u8]) -> Option<ProbeRequest> {
-    const FIELDS: [&str; 6] = ["auth_index", "method", "url", "proxy_url", "header", "data"];
-    let members = bind_struct(body, &FIELDS)?;
-    let mut req = ProbeRequest::default();
-    let text = |v: &Value, slot: &mut String| -> Option<()> {
-        match v {
-            Value::String(s) => *slot = s.clone(),
-            Value::Null => {}
-            _ => return None,
-        }
-        Some(())
-    };
-    for (field, v) in members {
-        match field {
-            0 => {
-                req.auth_index = match v {
-                    Value::String(s) => Some(s),
-                    Value::Null => None,
-                    _ => return None,
-                }
-            }
-            1 => text(&v, &mut req.method)?,
-            2 => text(&v, &mut req.url)?,
-            3 => text(&v, &mut req.proxy_url)?,
-            4 => match v {
-                Value::Null => req.header = None,
-                Value::Object(m) => {
-                    let header = req.header.get_or_insert_with(Vec::new);
-                    for (k, v) in m {
-                        let v = match v {
-                            Value::String(s) => s,
-                            Value::Null => String::new(),
-                            _ => return None,
-                        };
-                        match header.iter_mut().find(|(name, _)| *name == k) {
-                            Some(slot) => slot.1 = v,
-                            None => header.push((k, v)),
-                        }
-                    }
-                }
-                _ => return None,
-            },
-            _ => text(&v, &mut req.data)?,
-        }
-    }
-    Some(req)
-}
-
 /// A request ready to be sent.
 struct Outgoing {
     client: wreq::Client,
@@ -139,8 +101,7 @@ struct Outgoing {
 }
 
 /// The request to send for `body`, with the token in its place.
-fn prepare(state: &Management, body: &[u8]) -> Result<Outgoing, Refusal> {
-    let mut req = decode(body).ok_or(invalid("invalid body"))?;
+fn prepare(state: &Management, mut req: ProbeRequest) -> Result<Outgoing, Refusal> {
     let method = req.method.trim().go_upper();
     if method.is_empty() {
         return Err(invalid("missing method"));
@@ -173,7 +134,7 @@ fn prepare(state: &Management, body: &[u8]) -> Result<Outgoing, Refusal> {
     let unknown = !auth_index.is_empty() && credential.is_none();
     substitute(&mut req, &token, unknown)?;
     let method = Method::from_bytes(method.as_bytes()).map_err(|_| invalid("failed to build request"))?;
-    let headers = req.header.take().unwrap_or_default();
+    let headers = req.header;
     // ponytail: `http::HeaderMap` panics past 32768 entries where Go's map would not;
     // such a request is refused instead of sent.
     if headers.len() > MAX_HEADERS {
@@ -212,7 +173,7 @@ fn substitute(req: &mut ProbeRequest, token: &str, unknown: bool) -> Result<(), 
         };
         (400, "probe.no_token", detail)
     };
-    for (_, value) in req.header.iter_mut().flatten() {
+    for (_, value) in &mut req.header {
         if value.contains("$TOKEN$") {
             if token.is_empty() {
                 return Err(missing());
@@ -314,57 +275,14 @@ async fn answered(upstream: Upstream) -> Result<Probe, Refusal> {
 )]
 pub(crate) async fn create_probe(
     State(state): State<Arc<Management>>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, AdminError> {
-    let refuse = |(status, code, detail): Refusal| AdminError::new(&state, status, code, detail);
-    let body = body.map_err(|rejection| {
-        refuse(match read_status(&rejection) {
-            StatusCode::PAYLOAD_TOO_LARGE => (413, "body_too_large", "invalid body"),
-            _ => invalid("invalid body"),
-        })
-    })?;
-    let outgoing = prepare(&state, &body).map_err(refuse)?;
-    let probe = send(outgoing).await.map_err(refuse)?;
-    // Written with Go's string escapes, as the answer always was.
-    let probe = serde_json::to_value(probe).expect("strings, lists and maps");
-    Ok(json_ordered(StatusCode::OK, &probe))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn decodes_one_object_with_folded_names() {
-        assert!(decode(b"").is_none());
-        assert!(decode(b"  ").is_none());
-        assert!(decode(b"[]").is_none());
-        assert!(decode(br#"{"method":1}"#).is_none());
-        assert!(decode(br#"{"method":"GET"} {}"#).is_none(), "one value only");
-        assert!(decode(br#"{"header":{"a":1}}"#).is_none());
-        let r = decode(br#"{"METHOD":"get","AUTH_INDEX":"c","authIndex":"p","header":{"x":null}} "#).unwrap();
-        assert_eq!(r.method, "get");
-        assert_eq!(r.auth_index.as_deref(), Some("c"));
-        assert_eq!(r.header.unwrap(), [("x".to_owned(), String::new())]);
-        assert_eq!(decode(b"null").unwrap().method, "");
-        // Go applies every duplicate member: a type error anywhere fails, null keeps a
-        // string, header objects merge.
-        assert!(decode(br#"{"method":1,"method":"GET"}"#).is_none());
-        assert_eq!(decode(br#"{"method":"GET","method":null}"#).unwrap().method, "GET");
-        let merged = decode(br#"{"header":{"a":"1","b":"x"},"header":{"b":"2"}}"#).unwrap();
-        assert_eq!(
-            merged.header.unwrap(),
-            [("a".to_owned(), "1".to_owned()), ("b".to_owned(), "2".to_owned())]
-        );
-        assert!(
-            decode(br#"{"header":{"a":"1"},"header":null}"#)
-                .unwrap()
-                .header
-                .is_none()
-        );
-        assert_eq!(
-            decode(br#"{"auth_index":"x","auth_index":null}"#).unwrap().auth_index,
-            None
-        );
+    body: LimitedBody<{ usize::MAX }>,
+) -> Result<Json<Probe>, AdminError> {
+    let invalid_body = || AdminError::new(&state, 400, "invalid_body", "invalid JSON request body");
+    if body.0.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(invalid_body());
     }
+    let req: ProbeRequest = body.json(&state, None)?;
+    let refuse = |(status, code, detail): Refusal| AdminError::new(&state, status, code, detail);
+    let outgoing = prepare(&state, req).map_err(refuse)?;
+    send(outgoing).await.map(Json).map_err(refuse)
 }

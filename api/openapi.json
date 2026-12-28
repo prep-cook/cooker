@@ -3,7 +3,7 @@
   "info": {
     "title": "Cooker management API",
     "description": "The `/admin/v0` operations. EXPERIMENTAL.",
-    "version": "0.14"
+    "version": "0.15"
   },
   "paths": {
     "/admin": {
@@ -1384,7 +1384,7 @@
           "credential-sources"
         ],
         "summary": "Write and delete credential documents",
-        "description": "The whole batch is committed, or nothing: a stale or a missing condition of one item\nrefuses all of them.",
+        "description": "The whole batch is committed, or nothing: a stale or a missing condition of one item\nrefuses all of them. A deletion waits for a refresh, then checks every hash again.\nIt returns 409 if retries are exhausted or shutdown ends the wait.",
         "operationId": "batchCredentialSources",
         "parameters": [
           {
@@ -1434,6 +1434,9 @@
             "$ref": "#/components/responses/Errors"
           },
           "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
             "$ref": "#/components/responses/Errors"
           },
           "412": {
@@ -1552,7 +1555,7 @@
           "credentials"
         ],
         "summary": "Upload credentials",
-        "description": "Stores one document that is the body, or the files of a form, together. `If-None-Match: *`\nstores documents of new names; `If-Match` with the hash of the stored document replaces it\nby the one file sent. When some files of a form are refused, the others are stored and the\nanswer is 207.",
+        "description": "Stores one document that is the body, or the files of a form, together. `If-None-Match: *`\nstores documents of new names; `If-Match` with the hash of the stored document replaces it\nby the one file sent. If no file passes validation, the first refusal is the error. A 207\nlists the files stored and gives the name, code and detail of each refusal.",
         "operationId": "uploadCredentials",
         "parameters": [
           {
@@ -1687,7 +1690,7 @@
           "credentials"
         ],
         "summary": "Delete or switch credentials",
-        "description": "Deletes the named credentials together, or switches them off or on together. When one hash\nis not that of the stored document, nothing is changed.",
+        "description": "Deletes the named credentials together, or switches them off or on together. When one hash\nis not that of the stored document, nothing is changed. A deletion waits for a refresh,\nthen checks every hash again. It returns 409 if retries are exhausted or shutdown ends the wait.",
         "operationId": "batchCredentials",
         "parameters": [
           {
@@ -1739,6 +1742,9 @@
             "$ref": "#/components/responses/Errors"
           },
           "406": {
+            "$ref": "#/components/responses/Errors"
+          },
+          "409": {
             "$ref": "#/components/responses/Errors"
           },
           "412": {
@@ -1904,7 +1910,7 @@
           "credentials"
         ],
         "summary": "Delete a credential",
-        "description": "Deletes the document of one credential. A credential without a document is not found.",
+        "description": "A credential without a document is not found. The server waits for a refresh before\nchecking the hash again. It returns 409 if retries are exhausted or shutdown ends the wait.",
         "operationId": "deleteCredential",
         "parameters": [
           {
@@ -2478,7 +2484,7 @@
             "schema": {
               "type": "integer",
               "format": "int64",
-              "minimum": 0
+              "minimum": 1
             }
           },
           {
@@ -2627,7 +2633,7 @@
             "schema": {
               "type": "integer",
               "format": "int64",
-              "minimum": 0
+              "minimum": 1
             }
           },
           {
@@ -4310,7 +4316,7 @@
             "schema": {
               "type": "integer",
               "format": "int64",
-              "minimum": 0
+              "minimum": 1
             }
           },
           {
@@ -4469,7 +4475,7 @@
             "schema": {
               "type": "integer",
               "format": "int64",
-              "minimum": 0
+              "minimum": 1
             }
           },
           {
@@ -4536,7 +4542,7 @@
             "schema": {
               "type": "integer",
               "format": "int64",
-              "minimum": 0
+              "minimum": 1
             }
           },
           {
@@ -4728,7 +4734,7 @@
         "type": "string",
         "description": "The version of `/admin/v0`: `0.N`.",
         "enum": [
-          "0.14"
+          "0.15"
         ]
       },
       "BatchResult": {
@@ -4863,14 +4869,6 @@
           "ops"
         ],
         "properties": {
-          "dry_run": {
-            "type": "boolean",
-            "description": "Only answer what the operations would change."
-          },
-          "message": {
-            "type": "string",
-            "description": "Note of the revision, unless the query names one."
-          },
           "ops": {
             "type": "array",
             "items": {
@@ -5544,7 +5542,6 @@
           "status",
           "status_message",
           "success",
-          "type",
           "unavailable"
         ],
         "properties": {
@@ -5569,7 +5566,7 @@
           },
           "created_at": {
             "type": "string",
-            "description": "When the document was last written, or the credential was first seen."
+            "description": "When the server first saw this runtime-only credential. Absent for stored documents."
           },
           "disabled": {
             "type": "boolean",
@@ -5615,17 +5612,13 @@
               "type": "string"
             }
           },
-          "modtime": {
-            "type": "string",
-            "description": "When the document was last written."
-          },
           "name": {
             "type": "string",
             "description": "File name of the document, or `id` without one."
           },
           "next_retry_after": {
             "type": "string",
-            "description": "When a credential that cools down is tried again."
+            "description": "When the server can retry the credential, in UTC (RFC 3339)."
           },
           "note": {
             "type": "string",
@@ -5655,7 +5648,7 @@
           "recent_requests": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/RecentRequests"
+              "$ref": "#/components/schemas/UsageBucket"
             },
             "description": "The last twenty ten-minute windows, oldest first."
           },
@@ -5707,10 +5700,6 @@
           "supports_quota": {
             "type": "boolean",
             "description": "Whether the document declares a quota request of its own."
-          },
-          "type": {
-            "type": "string",
-            "description": "Type of the document; the same as `provider`."
           },
           "unavailable": {
             "type": "boolean",
@@ -6752,7 +6741,7 @@
       },
       "ProbeRequest": {
         "type": "object",
-        "description": "One HTTP request to make. Member names are matched as Go's `encoding/json` matches\nthem, so case does not count.",
+        "description": "One HTTP request to make. Member names are case-sensitive.",
         "required": [
           "method",
           "url"
@@ -6788,7 +6777,8 @@
             "type": "string",
             "description": "Absolute URL, with a scheme and a host."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "ProviderKey": {
         "type": "object",
@@ -6942,41 +6932,19 @@
           }
         }
       },
-      "RecentRequests": {
-        "type": "object",
-        "description": "The requests of one ten-minute window.",
-        "required": [
-          "failed",
-          "success",
-          "time"
-        ],
-        "properties": {
-          "failed": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Failed requests.",
-            "minimum": 0
-          },
-          "success": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Successful requests.",
-            "minimum": 0
-          },
-          "time": {
-            "type": "string",
-            "description": "The window in the server's time zone, such as `10:20-10:30`."
-          }
-        }
-      },
       "RefusedFile": {
         "type": "object",
         "description": "A file of a form that was not stored.",
         "required": [
           "name",
+          "code",
           "detail"
         ],
         "properties": {
+          "code": {
+            "type": "string",
+            "description": "Error code from the management error catalog."
+          },
           "detail": {
             "type": "string",
             "description": "Why it was refused."
@@ -7004,7 +6972,8 @@
             "description": "Keep the session for 30 days instead of 7.",
             "default": false
           }
-        }
+        },
+        "additionalProperties": false
       },
       "SignInCallback": {
         "type": "object",
@@ -7074,13 +7043,6 @@
           "provider"
         ],
         "properties": {
-          "domain": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The Kimi site, for `kimi` alone: `kimi.com`, which is the default, or `kimi.ai`."
-          },
           "provider": {
             "type": "string",
             "description": "`claude`, `codex`, `antigravity`, `kimi`, `kimi-ai`, `meta`, `xai`, `devin` or `copilot`."
@@ -7328,9 +7290,9 @@
       },
       "UsageBucket": {
         "type": "object",
-        "description": "The requests of ten minutes.",
+        "description": "The requests of one ten-minute window.",
         "required": [
-          "time",
+          "start",
           "success",
           "failed"
         ],
@@ -7338,18 +7300,19 @@
           "failed": {
             "type": "integer",
             "format": "int64",
-            "description": "Requests that failed.",
+            "description": "Failed requests.",
             "minimum": 0
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Start of the window in UTC (RFC 3339)."
           },
           "success": {
             "type": "integer",
             "format": "int64",
-            "description": "Requests that succeeded.",
+            "description": "Successful requests.",
             "minimum": 0
-          },
-          "time": {
-            "type": "string",
-            "description": "The ten minutes in the server's local time, such as `10:20-10:30`."
           }
         }
       },

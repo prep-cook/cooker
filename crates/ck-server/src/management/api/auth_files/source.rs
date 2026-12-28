@@ -46,5 +46,5 @@ pub(in crate::management::api) fn read_file(state: &Management, path: &Path) -> 
 
 /// Re-synthesizes the store from disk and the current config (callers hold `disk`).
 pub(super) fn resync(state: &Management) {
-    state.publish((*state.rt.config()).clone(), None);
+    state.reconcile_credentials(None);
 }

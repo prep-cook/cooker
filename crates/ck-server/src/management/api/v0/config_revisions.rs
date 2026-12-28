@@ -1,6 +1,6 @@
 //! `/admin/v0/config/revisions`: the history of the configuration, and its restore.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -99,8 +99,7 @@ pub(super) async fn list_config_revisions(
             .config
             .revisions(limit + 1, page.marker)
             .map_err(|_| AdminError::store(state))?;
-        let older = list.len() > limit as usize;
-        list.truncate(limit as usize);
+        let older = config_page::take(&mut list, NonZeroUsize::new(limit as usize), |item| item.rev);
         let mut links = Vec::new();
         let link = |rel, marker: Option<u64>| {
             let query = [
@@ -109,8 +108,8 @@ pub(super) async fn list_config_revisions(
             ];
             config_page::link(rel, "revisions", &query)
         };
-        if let Some(last) = list.last().filter(|_| older) {
-            links.push(link("next", Some(last.rev)));
+        if older.is_some() {
+            links.push(link("next", older));
         }
         if let Some(marker) = page.marker {
             // The page before holds the `limit` revisions from the marker up; the one past

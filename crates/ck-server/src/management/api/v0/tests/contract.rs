@@ -376,12 +376,6 @@ fn unrandomized(mut address: url::Url) -> String {
     address.into()
 }
 
-/// A span of the clock such as `10:20-10:30`, the label of a bucket of requests.
-fn is_span(text: &str) -> bool {
-    let time = |part: &str| chrono::NaiveTime::parse_from_str(part, "%H:%M").is_ok();
-    text.split_once('-').is_some_and(|(from, to)| time(from) && time(to))
-}
-
 /// Replaces what differs between runs or releases: ids, times, release versions, the temporary
 /// directory and what is derived from it. The API version stays as served.
 fn fix(value: &mut Value) {
@@ -401,8 +395,6 @@ fn fix(value: &mut Value) {
                 *text = "2026-01-01T00:00:00Z".to_owned();
             } else if chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok() {
                 *text = "2026-01-01".to_owned();
-            } else if is_span(text) {
-                *text = "00:00-00:10".to_owned();
             } else if numbered || text == management::access::VERSION {
                 *text = "v1.2.3".to_owned();
             } else if let Some(address) = url::Url::parse(text).ok().filter(|address| address.query().is_some()) {
@@ -412,6 +404,14 @@ fn fix(value: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(fix),
         Value::Object(map) => {
             map.values_mut().for_each(fix);
+            // Keep the ten-minute spacing when replacing the clock with a fixed date.
+            if let Some(Value::Array(windows)) = map.get_mut("recent_requests") {
+                let end = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap();
+                for (back, window) in windows.iter_mut().rev().enumerate() {
+                    let start = end - chrono::Duration::minutes(back as i64 * 10);
+                    window["start"] = start.to_rfc3339_opts(chrono::SecondsFormat::Secs, true).into();
+                }
+            }
             for (field, fixed) in [
                 ("auth_index", "0123456789abcdef"),
                 // Of a passkey ceremony; the user is the one member with a `displayName`.
@@ -450,6 +450,7 @@ fn examples(answers: &[Answer]) -> String {
 
 #[tokio::test]
 async fn every_answer_matches_the_document_and_the_examples_are_current() {
+    let _catalogs = crate::testing::CATALOGS.lock().await;
     let api = committed();
     let answers = answers(&api).await;
     assert_eq!(check(&api, &answers, &EXEMPT.concat()), Vec::<String>::new());
@@ -459,10 +460,16 @@ async fn every_answer_matches_the_document_and_the_examples_are_current() {
         std::fs::write(&path, &generated).unwrap();
     }
     let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    let differs = (committed != generated).then(|| {
+        let pairs = committed.lines().zip(generated.lines()).enumerate();
+        pairs
+            .map(|(at, (old, new))| (at + 1, old, new))
+            .find(|(_, old, new)| old != new)
+    });
     assert!(
-        committed == generated,
-        "api/examples.json is out of date: run `UPDATE_EXAMPLES=1 cargo test --locked -p ck-server --lib \
-         v0::tests::contract`, and commit the file"
+        differs.is_none(),
+        "api/examples.json is out of date, first at {differs:?}: run `UPDATE_EXAMPLES=1 cargo test --locked \
+         -p ck-server --lib v0::tests::contract`, and commit the file"
     );
 }
 

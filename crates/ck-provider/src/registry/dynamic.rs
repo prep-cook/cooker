@@ -25,7 +25,7 @@ use ck_config::Config;
 
 mod spec;
 use spec::*;
-pub use spec::{Spec, account_info, auth_kind, credential_prefix, is_api_key, provider_key, thinking_value, uses_siwc};
+pub use spec::{Spec, account_info, auth_kind, credential_prefix, is_api_key, provider_key, thinking_value};
 mod config;
 use config::*;
 pub use config::{ConfigModel, config_models, normalize_thinking};

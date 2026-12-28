@@ -1,15 +1,4 @@
-//! Replays `fixtures/quota_probe_go.json` against the Rust management router: the
-//! declarative `quota_probe` of `POST /admin/v0/credentials/{id}/quota/fetch` (response
-//! mapping, malformed upstream answers, token substitution, URL and header refusals) and
-//! that the `reset-quota` route is gone, checking every response and every request the probe
-//! sent to the local upstream.
-//!
-//! The fixture is a slice of the Go recording made by the removed plugin-route generator
-//! at 6fecc6e: its upstream routes, credentials, plugin-free config and the steps those
-//! credentials answered. No plugin handled them, so the slice needs no generator; edit the
-//! fixture by hand when the contract changes. Its fetch steps hold the same quotas and
-//! texts in the shape of `/admin/v0`. Replay drops the recorded `oauth.auth-dir`
-//! line (`without_auth_dir`) and stages the credentials in `Config::auth_dir`.
+//! Exercise quota decoding and the requests sent by credential probes on loopback.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -114,7 +103,7 @@ fn response_for(route: &Value) -> String {
     };
     let mut response = format!(
         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n",
-        text.len()
+        route["ContentLength"].as_u64().unwrap_or(text.len() as u64)
     );
     if let Some(location) = route["Location"].as_str().filter(|l| !l.is_empty()) {
         response.push_str(&format!("Location: {location}\r\n"));
@@ -193,14 +182,6 @@ async fn start(dirs: &Dirs, yaml: &str) -> String {
     serve(rt.clone(), Management::new(rt, store)).await
 }
 
-/// The recorded bodies of this route have no usable `auth_index`. The credential is part of the
-/// path now, so nothing takes such a body.
-async fn reset_quota(client: &wreq::Client, base: &str) -> u16 {
-    let old = client.post(format!("{base}/v0/management/reset-quota"));
-    let answer = old.bearer_auth("fake-secret").send().await.unwrap();
-    answer.status().as_u16()
-}
-
 /// Sends one recorded request and returns the answer in the recording's shape.
 async fn http_step(client: &wreq::Client, base: &str, dirs: &Dirs, args: &Value, i: usize) -> Value {
     let method = wreq::Method::from_bytes(args["method"].as_str().unwrap().as_bytes()).unwrap();
@@ -247,9 +228,9 @@ fn current_spelling(body: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn quota_probe_fetch_matches_go() {
-    let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/quota_probe_go.json")).unwrap();
-    let work = Path::new("/var/tmp").join(format!("quota-probe-go-{}", uuid::Uuid::new_v4()));
+async fn quota_probe_fetch_preserves_requests_and_reports_safe_failures() {
+    let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/quota_probe.json")).unwrap();
+    let work = Path::new("/var/tmp").join(format!("quota-probe-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&work).unwrap();
     let dirs = Dirs {
         auths: work.join("auths"),
@@ -262,7 +243,7 @@ async fn quota_probe_fetch_matches_go() {
     let mut failures = Vec::new();
     for (i, step) in fixture["steps"].as_array().unwrap().iter().enumerate() {
         let args = &step["args"];
-        let got = match step["op"].as_str().unwrap() {
+        let mut got = match step["op"].as_str().unwrap() {
             "config" => {
                 base = start(&dirs, args.as_str().unwrap()).await;
                 Value::Null
@@ -286,16 +267,27 @@ async fn quota_probe_fetch_matches_go() {
                 let seen = std::mem::take(&mut *dirs.upstream.seen.lock().unwrap());
                 serde_json::from_str(&dirs.normalize(&Value::Array(seen).to_string())).unwrap()
             }
-            "http" if args["path"] == "/v0/management/reset-quota" => {
-                assert_eq!(reset_quota(&client, &base).await, 404, "step {i}");
-                continue;
-            }
             "http" => http_step(&client, &base, &dirs, args, i).await,
             other => panic!("unknown step {other}"),
         };
+        if let Some(code) = step["result"]["code"].as_str() {
+            let body: Value = serde_json::from_str(got["body"].as_str().unwrap()).unwrap();
+            let error = &body["errors"][0];
+            assert_eq!(error["code"], code, "step {i}");
+            let got = got.as_object_mut().unwrap();
+            got.remove("body");
+            got.insert("code".into(), error["code"].clone());
+            if step["result"].get("detail").is_some() {
+                got.insert("detail".into(), error["detail"].clone());
+            }
+            if let Some(cause) = step["result"]["cause"].as_str() {
+                assert!(error["detail"].as_str().unwrap().contains(cause), "step {i}: {error}");
+                got.insert("cause".into(), cause.into());
+            }
+        }
         if step["result"] != got {
             failures.push(format!(
-                "step {i} {} {}\n  go:   {}\n  rust: {}",
+                "step {i} {} {}\n  want: {}\n  got:  {}",
                 step["op"], args, step["result"], got
             ));
         }
@@ -304,7 +296,7 @@ async fn quota_probe_fetch_matches_go() {
     let _ = std::fs::remove_dir_all(&work);
     assert!(
         failures.is_empty(),
-        "{} step(s) differ from Go:\n{}",
+        "{} step(s) differ from the probe contract:\n{}",
         failures.len(),
         failures.join("\n")
     );

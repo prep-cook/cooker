@@ -99,16 +99,16 @@ fn siwc_edits() -> Vec<(&'static str, &'static str, Edit)> {
         ("use_siwc true", "siwc on", |c| {
             c.metadata.insert("use_siwc".into(), true.into());
         }),
-        ("use_siwc \"T\"", "siwc on", |c| {
+        ("use_siwc \"T\"", "base", |c| {
             c.metadata.insert("use_siwc".into(), "T".into());
         }),
-        ("use_siwc 0", "siwc off", |c| {
+        ("use_siwc 0", "base", |c| {
             c.metadata.insert("use_siwc".into(), 0.into());
         }),
         ("use_siwc junk", "base", |c| {
             c.metadata.insert("use_siwc".into(), "maybe".into());
         }),
-        ("use_siwc attribute", "siwc attribute", |c| {
+        ("use_siwc attribute", "base", |c| {
             c.attributes.insert("use_siwc".into(), "true".into());
         }),
         ("unrelated metadata", "base", |c| {

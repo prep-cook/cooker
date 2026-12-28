@@ -107,7 +107,7 @@ pub(super) fn upstream(raw: Result<RawUpstream, SendError>) -> Result<Upstream, 
 }
 
 /// The error [`send_request`] reports for a [`SendError`].
-fn sanitize(error: SendError) -> ExecError {
+pub(crate) fn sanitize(error: SendError) -> ExecError {
     match error {
         SendError::Transport { error, .. } => crate::upstream::transport_error(error),
         SendError::Local { error, .. } => error,
@@ -125,16 +125,36 @@ fn sanitize(error: SendError) -> ExecError {
 // a `Transport`; each renderer repeats what it makes of one. Fold it into `Transport`
 // if wreq ever exposes that constructor.
 pub enum SendError {
-    Transport { error: wreq::Error, url: String },
-    Local { error: ExecError, url: String },
-    Timeout { url: String },
+    Transport {
+        error: wreq::Error,
+        url: String,
+    },
+    Local {
+        error: ExecError,
+        url: String,
+        /// The provider's status if its redirect could not be followed.
+        redirect_status: Option<u16>,
+    },
+    Timeout {
+        url: String,
+    },
+}
+
+impl SendError {
+    pub(super) fn local(error: ExecError, url: &str, redirect_status: Option<u16>) -> Self {
+        Self::Local {
+            error,
+            url: url.to_owned(),
+            redirect_status,
+        }
+    }
 }
 
 impl std::fmt::Debug for SendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (name, error, url) = match self {
             Self::Transport { error, url } => ("Transport", Some(format!("{error:?}")), url),
-            Self::Local { error, url } => ("Local", Some(format!("{error:?}")), url),
+            Self::Local { error, url, .. } => ("Local", Some(format!("{error:?}")), url),
             Self::Timeout { url } => ("Timeout", None, url),
         };
         let mut out = f.debug_struct(name);

@@ -26,6 +26,9 @@ use ck_quota::{Image, Store, TokioClock};
 
 use crate::Runtime;
 
+/// Held by a test that replaces the process's model catalogs, and by one whose result shows them.
+pub(crate) static CATALOGS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The saved counts, in memory.
 #[derive(Default)]
 pub(crate) struct Counts {

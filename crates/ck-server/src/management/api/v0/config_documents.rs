@@ -29,12 +29,6 @@ pub(super) struct ExportQuery {
 pub(super) struct ConfigApply {
     /// The operations, applied in order.
     ops: Vec<Op>,
-    /// Note of the revision, unless the query names one.
-    #[serde(default)]
-    message: String,
-    /// Only answer what the operations would change.
-    #[serde(default)]
-    dry_run: bool,
 }
 
 /// The whole configuration as one document, in the sections of the YAML file, with
@@ -104,15 +98,11 @@ pub(super) struct ExportedResource {
 )]
 pub(super) async fn apply_config(
     State(state): State<Arc<Management>>,
-    AdminQuery(mut query): AdminQuery<WriteQuery>,
+    AdminQuery(query): AdminQuery<WriteQuery>,
     Conditions { condition, .. }: Conditions<false>,
     bytes: LimitedBody,
 ) -> Result<Response, AdminError> {
     let apply: ConfigApply = bytes.json(&state, None)?;
-    query.dry_run |= apply.dry_run;
-    if query.message.is_empty() {
-        query.message = apply.message;
-    }
     write(state, query, apply.ops, None, condition).await
 }
 

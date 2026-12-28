@@ -35,7 +35,6 @@ fn attachment(path: &Path, name: &str) -> Result<Response, Refusal> {
     for (name, value) in [
         (header::CONTENT_DISPOSITION, disposition),
         (header::CONTENT_TYPE, content_type),
-        (header::ACCEPT_RANGES, "bytes".to_owned()),
         (header::LAST_MODIFIED, modified),
     ] {
         if let Ok(v) = HeaderValue::from_str(&value) {

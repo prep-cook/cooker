@@ -9,14 +9,10 @@ use ck_provider::credential::{Credential, Source};
 use ck_provider::credentials;
 
 use super::{Management, auth_files};
-use crate::Runtime;
 
 impl Management {
     /// Reconciles documents against the installed config without publishing a new policy.
-    pub(crate) fn publish(&self, cfg: Config, files: Option<credentials::AuthScan>) {
-        if !Runtime::accepts_config(&cfg) {
-            return;
-        }
+    pub(crate) fn reconcile_credentials(&self, files: Option<credentials::AuthScan>) {
         // A credential-only reload cannot republish entries synthesized from a config
         // that a concurrent management install has just replaced.
         let _commit = self.rt.config_commit.lock().unwrap_or_else(PoisonError::into_inner);

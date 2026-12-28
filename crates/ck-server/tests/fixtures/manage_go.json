@@ -20645,23 +20645,11 @@
           "method": "POST",
           "path": "/requests/api-call",
           "body": "{\"method\":\"GET\",\"method\":null,\"url\":\"$ECHO/echo\"}",
-          "status": 200,
+          "status": 400,
           "response": {
-            "body": "{\"body\":\"\",\"content_length\":0,\"headers\":{\"Accept-Encoding\":[\"gzip\"],\"User-Agent\":[\"Go-http-client/1.1\"]},\"host\":\"<listener>\",\"method\":\"GET\",\"path\":\"/echo\",\"query\":\"\"}\n",
-            "header": {
-              "Content-Length": [
-                "167"
-              ],
-              "Content-Type": [
-                "application/json"
-              ],
-              "Date": [
-                "Sun, 25 Oct 2026 10:47:07 GMT"
-              ]
-            },
-            "status_code": 200
+            "error": "invalid body"
           },
-          "raw_json": "{\"status_code\":200,\"header\":{\"Content-Length\":[\"167\"],\"Content-Type\":[\"application/json\"],\"Date\":[\"Sun, 25 Oct 2026 10:47:07 GMT\"]},\"body\":\"{\\\"body\\\":\\\"\\\",\\\"content_length\\\":0,\\\"headers\\\":{\\\"Accept-Encoding\\\":[\\\"gzip\\\"],\\\"User-Agent\\\":[\\\"Go-http-client/1.1\\\"]},\\\"host\\\":\\\"\\u003clistener\\u003e\\\",\\\"method\\\":\\\"GET\\\",\\\"path\\\":\\\"/echo\\\",\\\"query\\\":\\\"\\\"}\\n\"}",
+          "raw_json": "{\"error\":\"invalid body\"}",
           "resp_headers": {
             "Content-Type": "application/json; charset=utf-8"
           },
@@ -20730,23 +20718,11 @@
           "method": "POST",
           "path": "/requests/api-call",
           "body": "{\"method\":\"GET\",\"url\":\"$ECHO/echo\",\"header\":{\"X-Custom\":\"a\",\"Authorization\":\"x\"},\"header\":{\"X-Custom\":\"b\"}}",
-          "status": 200,
+          "status": 400,
           "response": {
-            "body": "{\"body\":\"\",\"content_length\":0,\"headers\":{\"Accept-Encoding\":[\"gzip\"],\"Authorization\":[\"x\"],\"User-Agent\":[\"Go-http-client/1.1\"],\"X-Custom\":[\"b\"]},\"host\":\"<listener>\",\"method\":\"GET\",\"path\":\"/echo\",\"query\":\"\"}\n",
-            "header": {
-              "Content-Length": [
-                "206"
-              ],
-              "Content-Type": [
-                "application/json"
-              ],
-              "Date": [
-                "Sun, 25 Oct 2026 10:47:07 GMT"
-              ]
-            },
-            "status_code": 200
+            "error": "invalid body"
           },
-          "raw_json": "{\"status_code\":200,\"header\":{\"Content-Length\":[\"206\"],\"Content-Type\":[\"application/json\"],\"Date\":[\"Sun, 25 Oct 2026 10:47:07 GMT\"]},\"body\":\"{\\\"body\\\":\\\"\\\",\\\"content_length\\\":0,\\\"headers\\\":{\\\"Accept-Encoding\\\":[\\\"gzip\\\"],\\\"Authorization\\\":[\\\"x\\\"],\\\"User-Agent\\\":[\\\"Go-http-client/1.1\\\"],\\\"X-Custom\\\":[\\\"b\\\"]},\\\"host\\\":\\\"\\u003clistener\\u003e\\\",\\\"method\\\":\\\"GET\\\",\\\"path\\\":\\\"/echo\\\",\\\"query\\\":\\\"\\\"}\\n\"}",
+          "raw_json": "{\"error\":\"invalid body\"}",
           "resp_headers": {
             "Content-Type": "application/json; charset=utf-8"
           },

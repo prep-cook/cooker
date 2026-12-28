@@ -5,17 +5,10 @@ use super::*;
 use super::replay::Replay;
 use std::collections::HashMap;
 
-const TIMES: &[&str] = &[
-    "observed_at",
-    "modtime",
-    "created_at",
-    "updated_at",
-    "last_refresh",
-    "retry_at",
-];
+const TIMES: &[&str] = &["observed_at", "created_at", "updated_at", "last_refresh", "retry_at"];
 
 /// Per-side values that cannot match: auth indexes (path-derived), timestamps,
-/// sizes (Go rewrites files with sorted keys) and local bucket labels.
+/// sizes (Go rewrites files with sorted keys) and the start of each window.
 fn normalize(v: &Value, names: &HashMap<String, String>) -> Value {
     match v {
         Value::Object(m) => Value::Object(
@@ -24,7 +17,11 @@ fn normalize(v: &Value, names: &HashMap<String, String>) -> Value {
                     let v = match (k.as_str(), v) {
                         (t, Value::String(_)) if TIMES.contains(&t) => json!("<time>"),
                         ("size", Value::Number(_)) => json!("<size>"),
-                        ("time", Value::String(_)) => json!("<label>"),
+                        ("time" | "start", Value::String(_))
+                            if m.contains_key("success") && m.contains_key("failed") =>
+                        {
+                            return ("start".to_owned(), json!("<time>"));
+                        }
                         ("auth_index", Value::String(s)) => {
                             json!(format!(
                                 "<index:{}>",
@@ -95,7 +92,7 @@ async fn go_credential_management_replay() {
     assert_eq!(compared, 186);
     eprintln!("credentials: {bytes_compared} of {compared} steps compared byte for byte");
     // The requests of the credential routes are answered under /admin/v0: `moved` compares them.
-    assert_eq!(bytes_compared, 42, "steps compared byte for byte");
+    assert_eq!(bytes_compared, 26, "steps compared byte for byte");
 }
 
 /// The recording rounded numbers when it loaded the files. Keep the original
@@ -260,14 +257,11 @@ fn assert_raw(body: &str, raw: &str, headers: &HashMap<String, String>, step: &V
 fn assert_answer(replay: &mut Replay, req_path: &str, body: &str, step: &Value, at: &str) -> bool {
     let got: Value = serde_json::from_str(body).unwrap();
     let mut bytes_compared = false;
-    // gin's exact bytes wherever the values agree exactly; key order always.
-    if let Some(raw) = step["raw_json"].as_str() {
-        // `recent_requests` labels are the last twenty 10-minute windows of
-        // the wall clock, so a response carrying them equals Go's recording
-        // only when the test runs in the window it was recorded in
-        // (api_call_and_usage[28], GET /observability/usage/api-keys, at
-        // 06:18 UTC). They are compared normalized below, never as bytes.
-        if got == step["response"] && !raw.contains(r#""recent_requests":"#) {
+    // Probes use the management JSON format; compare their values and upstream wire.
+    if req_path != "/requests/api-call"
+        && let Some(raw) = step["raw_json"].as_str()
+    {
+        if got == step["response"] {
             assert_eq!(body, raw, "{at}: bytes");
             bytes_compared = true;
         }
