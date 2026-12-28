@@ -477,8 +477,7 @@ fn file_credentials_store_only_their_own_excluded_models() {
     };
     for raw in [
         r#"{"type":"claude"}"#,
-        r#"{"type":"claude","excluded_models":[]}"#,
-        r#"{"type":"claude","excluded_models":[" ","\t"]}"#,
+        r#"{"type":"claude","excluded_models":null}"#,
         r#"{"type":"claude","excluded_models":123}"#,
         r#"{"type":"claude","excluded_models":{"x":1}}"#,
         r#"{"type":"claude","excluded_models":[null]}"#,
@@ -486,6 +485,8 @@ fn file_credentials_store_only_their_own_excluded_models() {
         assert_eq!(rules(raw), None, "{raw}: global rules apply at registration");
     }
     let own = |raw: &str, want: &str| assert_eq!(rules(raw).as_deref(), Some(want), "{raw}");
+    own(r#"{"type":"claude","excluded_models":[]}"#, "");
+    own(r#"{"type":"claude","excluded_models":[" ","\t"]}"#, "");
     own(r#"{"type":"claude","excluded_models":["Own-Model"]}"#, "own-model");
     own(r#"{"type":"claude","excluded_models":["Model-A",null,1]}"#, "model-a");
     own(

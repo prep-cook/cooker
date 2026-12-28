@@ -1,10 +1,7 @@
 //! Codex Images API (codex_openai_images.go) model routing, which `codex_media` serves on the
 //! execution contract.
 //!
-//! A gpt-image-* model goes straight to the backend's own `/images/*` endpoint
-//! ("direct"). Any other model becomes a Responses request that forces the
-//! `image_generation` tool on the images main model (`multimedia.gpt-image-2-base-model`
-//! when it names a `gpt-` model, else gpt-5.4-mini).
+//! API keys can use a direct Images endpoint. Sign-ins run an image tool through Responses.
 
 use crate::exec::ExecError;
 pub use crate::media_exec::requested_model;
@@ -22,11 +19,16 @@ pub fn priced_models(
 ) -> (String, Option<String>) {
     let view = request::View::new(credential);
     let settings = Settings::scoped(cfg, &view);
-    models(&settings, view.siwc, requested, execution)
+    models(&settings, &view, requested, execution)
 }
 
-pub(crate) fn models(settings: &Settings, siwc: bool, requested: &str, execution: &str) -> (String, Option<String>) {
-    if !siwc && let Some(route) = direct_route([requested, execution]) {
+pub(crate) fn models(
+    settings: &Settings,
+    view: &request::View<'_>,
+    requested: &str,
+    execution: &str,
+) -> (String, Option<String>) {
+    if let Some(route) = Route::of(view, execution).direct(requested) {
         (resolve_direct(route, execution, settings), None)
     } else {
         (
@@ -34,6 +36,40 @@ pub(crate) fn models(settings: &Settings, siwc: bool, requested: &str, execution
             Some(tool_model(requested, execution)),
         )
     }
+}
+
+/// Sign-ins use the image tool even when the request names an Images endpoint model.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Route {
+    direct_allowed: bool,
+    execution: Option<&'static str>,
+}
+
+impl Route {
+    pub(crate) fn of(view: &request::View<'_>, execution: &str) -> Self {
+        let direct_allowed = view.api_key && !view.siwc;
+        Self {
+            direct_allowed,
+            execution: direct_allowed.then(|| direct_model(execution)).flatten(),
+        }
+    }
+
+    pub(crate) fn direct(self, requested: &str) -> Option<&'static str> {
+        if self.direct_allowed {
+            direct_model(requested).or(self.execution)
+        } else {
+            None
+        }
+    }
+}
+
+/// A free plan cannot serve the Codex image models.
+pub fn free_plan(credential: &crate::credential::Credential) -> bool {
+    credential.provider.trim().eq_ignore_ascii_case("codex")
+        && credential
+            .attributes
+            .get("plan_type")
+            .is_some_and(|plan| plan.trim().eq_ignore_ascii_case("free"))
 }
 
 /// `codexOpenAIImagesMainModel`.
@@ -62,19 +98,18 @@ pub fn is_model(model: &str) -> bool {
 /// The Images API's source format name in payload rules and thinking.
 pub(crate) const SOURCE: &str = "openai-image";
 
-/// The first of `models` that names a gpt-image-* model the backend serves directly, as its
-/// base model.
-pub(crate) fn direct_route<'a>(models: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    models.into_iter().map(image_base_model).find(|m| is_model(m))
+fn direct_model(model: &str) -> Option<&'static str> {
+    let base = image_base_model(model);
+    MODELS.iter().find_map(|(id, _)| (*id == base).then_some(*id))
 }
 
 /// `directOpenAIImageModel`: the upstream model of a direct route `route`, the gpt-image-* model
 /// a route named, for the execution model `model`. A name the credential's config lists is sent
 /// as it is; otherwise a gpt-image-* model loses its routing prefix and case (51bde0ff).
-pub(crate) fn resolve_direct(route: String, model: &str, settings: &Settings) -> String {
+fn resolve_direct(route: &str, model: &str, settings: &Settings) -> String {
     let model = request::base_model(model).trim().to_owned();
     if model.is_empty() {
-        return route;
+        return route.to_owned();
     }
     let configured = settings.key_models.iter().any(|m| {
         let field = |k: &str| m.get(k).and_then(serde_json::Value::as_str).unwrap_or_default().trim();
@@ -112,7 +147,10 @@ pub(crate) fn main_model(configured: &str) -> &str {
 }
 
 /// `codexOpenAIImageToolModel`.
-pub(crate) fn tool_model(request_model: &str, route_model: &str) -> String {
+fn tool_model(request_model: &str, route_model: &str) -> String {
+    if let Some(target) = direct_model(route_model) {
+        return target.to_owned();
+    }
     [request_model.trim(), route_model.trim()]
         .into_iter()
         .find(|m| !m.is_empty())
@@ -156,6 +194,22 @@ pub(crate) fn tool_body(body: &str, main_model: &str, siwc: bool) -> Result<Stri
 mod tests {
     use super::*;
 
+    #[test]
+    fn listed_served_codex_sign_in_prices_the_configured_image_base() {
+        let cfg = ck_config::Config::parse("multimedia: {gpt-image-2-base-model: gpt-5.4}").unwrap();
+        let credential = crate::credentials::from_document(
+            std::path::Path::new("/auth"),
+            std::path::Path::new("/auth/codex.json"),
+            serde_json::from_str(r#"{"type":"codex","access_token":"fixture"}"#).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            priced_models(&cfg, &credential, "gpt-image-2", "gpt-image-2"),
+            ("gpt-5.4".into(), Some("gpt-image-2".into()))
+        );
+    }
+
     /// Go `TestCodexImagePayloadPreservesResolvedAlias` and the model column of
     /// `TestCodexImageResolvedModelOnWire` (its payload-rule rows need the media payload
     /// finalizer, 868e137): a configured upstream name is sent as it is, and only an
@@ -164,7 +218,9 @@ mod tests {
     #[test]
     fn direct_images_keep_the_resolved_upstream_model() {
         let direct = |requested: &str, resolved: &str, settings: &Settings| {
-            direct_route([requested, resolved]).map(|route| resolve_direct(route, resolved, settings))
+            direct_model(requested)
+                .or_else(|| direct_model(resolved))
+                .map(|route| resolve_direct(route, resolved, settings))
         };
         assert_eq!(
             direct("gpt-image-2", "openai/gpt-image-2-cpr", &Settings::default()).as_deref(),
@@ -236,7 +292,7 @@ mod tests {
     fn image_26_models_go_direct() {
         for model in ["gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"] {
             let route = format!("openai/{}", model.to_ascii_uppercase());
-            assert_eq!(direct_route([route.as_str()]).as_deref(), Some(model));
+            assert_eq!(direct_model(&route), Some(model));
         }
     }
 }

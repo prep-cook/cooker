@@ -20,6 +20,7 @@ async fn a_devin_sign_in_shows_the_quota_it_read() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let server = with_provider(&base);
+    let (_, _listener) = super::address::listen(&server).await;
     let started = server.start("devin").await;
     let callback = format!("{CALLBACK}?state={}&code=c", started.state);
     let (status, body) = server.open(Method::GET, &callback, "").await;

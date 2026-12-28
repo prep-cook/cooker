@@ -49,6 +49,22 @@ pub enum VertexCapability {
     OpenApi,
 }
 
+impl VertexCapability {
+    pub(crate) fn for_model(credential: &Credential, model: &str) -> Self {
+        if vertex_openapi::should_execute(credential, model) {
+            Self::OpenApi
+        } else {
+            Self::Gemini {
+                google_key: google_api_key(credential),
+            }
+        }
+    }
+
+    pub(crate) fn supports_count_tokens(&self) -> bool {
+        matches!(self, Self::Gemini { google_key: false })
+    }
+}
+
 impl Capability for VertexCapability {
     fn destination(&self) -> &'static str {
         match self {
@@ -61,8 +77,9 @@ impl Capability for VertexCapability {
         match self {
             // Vertex accepts an API key only for generation, and its count request has no
             // cached content, which changes the count.
-            Self::Gemini { google_key }
-                if view.operation == Operation::CountTokens && (*google_key || cached_content(view.document)?) =>
+            Self::Gemini { .. }
+                if view.operation == Operation::CountTokens
+                    && (!self.supports_count_tokens() || cached_content(view.document)?) =>
             {
                 Err(codec::Error::Unsupported)
             }
@@ -122,13 +139,7 @@ impl Execute for VertexExecutor {
     type Ingress = VertexIngress;
 
     fn capability(&self, attempt: &Attempt<'_>) -> VertexCapability {
-        if vertex_openapi::should_execute(attempt.credential, attempt.model) {
-            VertexCapability::OpenApi
-        } else {
-            VertexCapability::Gemini {
-                google_key: google_api_key(attempt.credential),
-            }
-        }
+        VertexCapability::for_model(attempt.credential, attempt.model)
     }
 
     async fn execute(

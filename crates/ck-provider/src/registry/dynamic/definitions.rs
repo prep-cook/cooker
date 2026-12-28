@@ -58,7 +58,23 @@ pub(super) fn codex_channel(name: &str) -> Vec<Spec> {
         .collect()
 }
 
-/// Go `WithCodexBuiltins`' models: the Images API models every Codex catalog carries.
+pub(super) fn codex_sign_in(credential: &Credential) -> Vec<Spec> {
+    if crate::codex_images::free_plan(credential) {
+        return channel("codex-free");
+    }
+    let plan = credential
+        .attributes
+        .get("plan_type")
+        .map(|p| p.trim().go_lower())
+        .unwrap_or_default();
+    codex_channel(match plan.as_str() {
+        "plus" => "codex-plus",
+        "team" | "business" | "go" => "codex-team",
+        _ => "codex-pro",
+    })
+}
+
+/// Images API models for accounts that can serve them.
 fn codex_builtins() -> Vec<Spec> {
     crate::codex_images::MODELS
         .map(|(id, display_name)| Spec {

@@ -550,7 +550,23 @@ mod tests {
     }
 
     #[test]
-    fn matching_credentials_list_the_later_models() {
+    fn listed_served_account_can_clear_global_exclusions() {
+        let cfg = Config::parse("oauth: {excluded-models: {codex: [gpt-6.2-sol]}}").unwrap();
+        for (fields, listed) in [
+            ("", false),
+            (r#", "excluded_models": null"#, false),
+            (r#", "excluded_models": []"#, true),
+            (r#", "excluded_models": ["gpt-6.2-astra"]"#, true),
+        ] {
+            let meta = serde_json::from_str(&format!(r#"{{"type":"codex"{fields}}}"#)).unwrap();
+            let codex = file("x.json", meta, &[("plan_type", "plus")]);
+            let r = Registry::build(&cfg, std::slice::from_ref(&codex));
+            assert_eq!(r.client_supports(&codex.id, "gpt-6.2-sol"), listed, "{fields}");
+        }
+    }
+
+    #[test]
+    fn listed_served_codex_catalog_matches_plan() {
         let cfg = Config::default();
         let claude = file("c.json", serde_json::json!({"type":"claude"}), &[]);
         let r = Registry::build(&cfg, &[claude]);
@@ -564,8 +580,8 @@ mod tests {
             for id in ["gpt-6.2-astra", "gpt-6.2-sol"] {
                 assert_eq!(!r.providers(id).is_empty(), gpt62, "{plan} {id}");
             }
-            for id in ["gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"] {
-                assert_eq!(r.providers(id), ["codex"], "{plan} {id}");
+            for (id, _) in crate::codex_images::MODELS {
+                assert_eq!(!r.providers(id).is_empty(), plan != "free", "{plan} {id}");
             }
         }
     }

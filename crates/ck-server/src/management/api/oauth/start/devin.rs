@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use ck_provider::credential::AccountId;
 use ck_provider::devin_auth::{AuthRecord, ExchangeError, save_record};
@@ -17,10 +17,12 @@ use super::{AdminError, StartedSignIn};
 /// `/callback` (Devin only accepts `http://127.0.0.1:<port>/callback`).
 pub(super) async fn start_devin(state: Arc<Management>) -> Result<StartedSignIn, AdminError> {
     use ck_provider::devin_auth::{DevinAuth, generate_pkce};
-    let port = state.rt.config().port;
-    if port == 0 {
-        return Err(start_failed(&state, "callback server unavailable"));
-    }
+    let endpoint = state
+        .callback_listener
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .ok_or_else(|| start_failed(&state, "callback server unavailable"))?;
+    let port = endpoint.local.port();
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let Ok(pkce) = generate_pkce() else {
         return Err(start_failed(&state, "failed to generate PKCE codes"));

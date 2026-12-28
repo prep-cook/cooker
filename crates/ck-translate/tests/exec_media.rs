@@ -413,6 +413,24 @@ async fn refused_media_requests_send_nothing() {
     }
 }
 
+#[tokio::test]
+async fn codex_sign_in_refuses_multiple_images_before_sending() {
+    let upstream = StreamUpstream::start([Reply::sse(codex_tool_events())]).await;
+    let streams = Streams::new();
+    let provider = Provider::CodexLogin;
+    let exchange = exchange(provider, &upstream, "gpt-image-2");
+    let ask = ask(
+        Media::ImageGenerate,
+        r#"{"model":"gpt-image-2","prompt":"a cat","n":2}"#,
+    );
+    let mut held = decoded(&streams, ask);
+    assert!(matches!(
+        run(provider, &streams, &exchange, &mut held, ask).await,
+        Err(codec::Error::Unsupported)
+    ));
+    assert_eq!(upstream.requests(), 0);
+}
+
 /// An upstream refusal is the attempt's failure, scoped for failover, with nothing published;
 /// a cut or malformed answer ends in one error and no result or usage.
 #[tokio::test]

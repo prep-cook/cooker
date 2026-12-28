@@ -41,7 +41,7 @@ pub const DESTINATION: &str = "codex";
 #[derive(Clone, Copy, Default)]
 pub struct CodexCapability {
     alpha: bool,
-    images: crate::codex_media::Route,
+    images: crate::codex_images::Route,
 }
 
 impl Capability for CodexCapability {
@@ -66,7 +66,8 @@ impl Capability for CodexCapability {
             Operation::AlphaSearch => crate::codec::search::check_request(view.document),
             Operation::Media(Media::ImageGenerate | Media::ImageEdit) => {
                 // The tool's main model does not change what the body can express.
-                let target = if self.images.direct(view.document)? {
+                let requested = crate::media_exec::requested_model(view.document)?;
+                let target = if self.images.direct(&requested).is_some() {
                     images::Destination::OpenAi
                 } else {
                     images::Destination::Codex("")
@@ -85,7 +86,7 @@ impl Execute for CodexExecutor {
     fn capability(&self, attempt: &Attempt<'_>) -> CodexCapability {
         CodexCapability {
             alpha: self.alpha_allowed(attempt.credential, attempt.cfg),
-            images: crate::codex_media::Route::of(attempt),
+            images: crate::codex_images::Route::of(&View::new(attempt.credential), attempt.model),
         }
     }
 
