@@ -1,7 +1,7 @@
 //! Single HTTP/TLS and RESP listener with graceful HTTP drain.
 
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 
 use axum::Router;
@@ -25,9 +25,14 @@ pub fn host(config: &Config) -> &str {
 /// no usable IPv6. Other errors, such as the port being in use, are returned.
 pub fn bind(host: &str, port: u16) -> io::Result<std::net::TcpListener> {
     if !host.is_empty() {
-        let listener = std::net::TcpListener::bind((host, port))?;
-        listener.set_nonblocking(true)?;
-        return Ok(listener);
+        let mut failure = io::Error::new(io::ErrorKind::InvalidInput, "the host has no address");
+        for addr in (host, port).to_socket_addrs()? {
+            match listen(Domain::for_address(addr), addr, false) {
+                Ok(listener) => return Ok(listener),
+                Err(e) => failure = e,
+            }
+        }
+        return Err(failure);
     }
     match listen(Domain::IPV6, SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)), true) {
         Err(e) if no_ipv6(&e) => listen(Domain::IPV4, SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)), false),
@@ -55,6 +60,7 @@ fn listen(domain: Domain, addr: SocketAddr, dual_stack: bool) -> io::Result<std:
     #[cfg(not(windows))]
     socket.set_reuse_address(true)?;
     socket.bind(&addr.into())?;
+    // Connections that wait to be accepted; past it a client's next try comes a second later.
     socket.listen(1024)?;
     socket.set_nonblocking(true)?;
     Ok(socket.into())

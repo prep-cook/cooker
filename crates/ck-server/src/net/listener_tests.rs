@@ -52,6 +52,22 @@ fn self_signed(dir: &std::path::Path) -> (String, String) {
     (cert.display().to_string(), key_path.display().to_string())
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_burst_of_connections_waits_to_be_accepted_on_a_named_host() {
+    for host in ["127.0.0.1", "localhost"] {
+        let listener = bind(host, 0).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let burst: Vec<_> = (0..400)
+            .map(|i| {
+                std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(900))
+                    .unwrap_or_else(|e| panic!("{host}, connection {i}: {e}"))
+            })
+            .collect();
+        assert_eq!(burst.len(), 400);
+    }
+}
+
 #[test]
 fn tls_settings_follow_go_start() {
     assert!(tls_acceptor(&cfg("{}\n")).unwrap().is_none());
