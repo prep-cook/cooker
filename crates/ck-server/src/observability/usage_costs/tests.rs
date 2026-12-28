@@ -232,11 +232,18 @@ async fn an_attempt_counts_once_with_the_tokens_of_its_tools() {
     let (account, scope) = (account(), Some("tool:no-such-image-model"));
     let model = "no-such-model";
     let reports = [(None, &own), (scope, &tool)];
-    costs.attempt(&account, model, Some("key-1"), "asked(high)", &reports);
+    costs.attempt(
+        &Config::default(),
+        &account,
+        model,
+        Some("key-1"),
+        "asked(high)",
+        &reports,
+    );
     for report in [&total, &more_in_total, &nothing] {
-        costs.attempt(&account, model, None, "asked", &[(None, report)]);
+        costs.attempt(&Config::default(), &account, model, None, "asked", &[(None, report)]);
     }
-    costs.attempt(&account, model, None, "asked", &[]);
+    costs.attempt(&Config::default(), &account, model, None, "asked", &[]);
     let keys = costs.report(all(), Group::ClientKey);
     let expected = Counts {
         requests: 1,
@@ -267,11 +274,11 @@ async fn an_attempt_counts_once_with_the_tokens_of_its_tools() {
 async fn a_tool_and_the_main_model_each_have_their_own_price() {
     let dir = tempfile::tempdir().unwrap();
     let mut costs = costs(&dir.path().join("cooker.db"));
-    Arc::get_mut(&mut costs).unwrap().price = |_, model, tokens| match model {
+    Arc::get_mut(&mut costs).unwrap().price = Some(|_, model, tokens| match model {
         "main" => Some(tokens.input + 10 * tokens.output),
         "painter" => Some(100 * tokens.input + 1_000 * tokens.output),
         _ => None,
-    };
+    });
     let report = |input, output| CanonicalUsage {
         input_tokens: Some(input),
         output_tokens: Some(output),
@@ -283,7 +290,7 @@ async fn a_tool_and_the_main_model_each_have_their_own_price() {
         (Some("tool:painter"), &tool),
         (Some("tool:unknown"), &unknown),
     ];
-    costs.attempt(&account(), "main(high)", None, "asked", &reports);
+    costs.attempt(&Config::default(), &account(), "main(high)", None, "asked", &reports);
     let expected = Counts {
         requests: 1,
         input_tokens: 9,

@@ -73,6 +73,7 @@ fn credential(fx: &Value, url: &str) -> Credential {
                 .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
                 .collect(),
             metadata,
+            group_prices: None,
             revision: 0,
         }
     } else {

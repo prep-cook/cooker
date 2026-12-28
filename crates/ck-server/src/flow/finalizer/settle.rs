@@ -126,7 +126,7 @@ impl Finalizer {
         let key = self.line.reference.as_deref();
         let credential = &target.candidate.credential;
         let model = sent.unwrap_or(&target.upstream_model);
-        (self.rt.costs).attempt(credential, model, key, &self.line.route, &reports);
+        (self.rt.costs).attempt(&self.rt.config(), credential, model, key, &self.line.route, &reports);
         let job = (reports.iter()).find_map(|(scope, _)| scope.filter(|scope| scope.starts_with("job:")));
         (job, reports.iter().map(|(_, report)| counts(report)).reduce(add))
     }

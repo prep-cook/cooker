@@ -7,6 +7,9 @@ use super::*;
 use crate::observability::capture::dispatcher::Dispatcher;
 use crate::observability::usage_costs::Counts;
 
+mod model_prices;
+use model_prices::model_prices;
+
 const LOGS: &str = "/admin/v0/logs";
 const ERRORS: &str = "/admin/v0/logs/errors";
 const KEYS: &str = "/admin/v0/usage/upstream-keys";
@@ -238,6 +241,8 @@ pub(super) const LOGS_USAGE: &[Case] = &[
         "/admin/v0/usage/client-keys?state=ready",
         client_keys,
     ),
+    case("listModelPrices", 200, "/admin/v0/model-prices?limit=1", model_prices),
+    case("listModelPrices", 400, "/admin/v0/model-prices?limit=0", model_prices),
     case("getUsageCosts", 200, COSTS, costs),
     case("getUsageCosts", 400, "/admin/v0/usage/costs?group=week", costs),
     case("getUpstreamKeyUsage", 200, KEYS, one_key),

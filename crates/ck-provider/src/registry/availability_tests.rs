@@ -33,6 +33,7 @@ fn auth_kind_uses_only_boolean_siwc_flags() {
                 .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
                 .collect(),
             metadata: case["metadata"].as_object().cloned().unwrap_or_default(),
+            group_prices: None,
             revision: 0,
         };
         let want = if case["kind"] == "oauth"

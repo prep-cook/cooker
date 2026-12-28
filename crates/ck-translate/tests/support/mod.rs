@@ -222,6 +222,7 @@ pub fn credential(provider: &str, base_url: &str, api_key: &str) -> Credential {
             ("api_key".to_owned(), api_key.to_owned()),
         ]),
         metadata: Default::default(),
+        group_prices: None,
         revision: 1,
     }
 }

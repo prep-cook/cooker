@@ -245,6 +245,7 @@ fn capture_credential(base_url: &str) -> Credential {
         ]
         .into(),
         metadata: Default::default(),
+        group_prices: None,
         revision: 0,
     }
 }

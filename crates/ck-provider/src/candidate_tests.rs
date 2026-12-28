@@ -106,6 +106,7 @@ fn cred(id: &str, extra: Value) -> Credential {
         label: "claude".into(),
         attributes: Default::default(),
         metadata,
+        group_prices: None,
         revision: 0,
     }
 }

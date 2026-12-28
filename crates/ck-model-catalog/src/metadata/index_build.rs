@@ -141,7 +141,7 @@ fn price_rows(record: u32, raw: &Map<String, Value>) -> Vec<[u32; 6]> {
     let row = |above: u32, cost: &Value| {
         let nanos = |key: &str| Some((cost.get(key)?.as_f64()? * 1000.0).round() as u32);
         let input = nanos("input")?;
-        let cached = |key| nanos(key).unwrap_or(input);
+        let cached = |key| nanos(key).unwrap_or(u32::MAX);
         Some([
             record,
             above,

@@ -1,4 +1,4 @@
-//! Read and apply the three model catalogs using the existing provider stores.
+//! Fetch or read model catalogs under the same transport and size limits.
 
 use std::time::{Duration, Instant};
 
@@ -7,6 +7,7 @@ use ck_provider::proxy::{self, GoHeaders, Upstream};
 use ck_provider::registry::{self, codex_client_models, devin};
 
 use crate::codex_catalog::check_template_sizes;
+use crate::metadata::prices::LivePrices;
 
 const MODELS_URLS: [&str; 2] = [
     "https://raw.githubusercontent.com/router-for-me/models/refs/heads/main/models.json",
@@ -21,7 +22,9 @@ const DEVIN_URLS: [&str; 2] = [
     "https://models.router-for.me/devin_models.json",
 ];
 
-/// Go `maxCodexClientModelsSize`, also used for the other catalog reads.
+pub const PRICES_URL: &str = "https://models.dev/api.json";
+
+/// The largest accepted catalog body, including when its length is not known up front.
 const MAX_SIZE: usize = 8 << 20;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Requests one catalog read may make, redirects included, as Go's client allows.
@@ -31,7 +34,7 @@ const MAX_HOPS: usize = 10;
 /// accept this spelling; `--local-model` maps only empty configured sources to it.
 pub const EMBED: &str = "embed";
 
-/// The order of the three sources returned by `Config::catalog_sources`.
+/// The provider catalogs, in configuration order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Catalog {
     Models,
@@ -125,17 +128,67 @@ enum ReadError {
 
 async fn read_source(source: &str) -> Result<Vec<u8>, ReadError> {
     let data = if ck_config::go_is_abs(source, cfg!(windows)) {
-        let source = source.to_owned();
-        tokio::task::spawn_blocking(move || read_file(&source))
-            .await
-            .map_err(|_| ReadError::File)??
+        read_local(source).await?
     } else {
         read_remote(source).await?
     };
+    limited(data)
+}
+
+fn limited(data: Vec<u8>) -> Result<Vec<u8>, ReadError> {
     if data.len() > MAX_SIZE {
         return Err(ReadError::TooLarge);
     }
     Ok(data)
+}
+
+async fn read_local(source: &str) -> Result<Vec<u8>, ReadError> {
+    let source = source.to_owned();
+    tokio::task::spawn_blocking(move || read_file(&source))
+        .await
+        .map_err(|_| ReadError::File)?
+}
+
+pub enum PriceRefresh {
+    NotModified,
+    Updated { prices: LivePrices, etag: Option<String> },
+}
+
+/// The caller keeps the prior validator until a replacement is both valid and published.
+pub async fn fetch_prices(source: &str, etag: Option<&str>, proxy_url: &str) -> Result<PriceRefresh, &'static str> {
+    fetch_price_source(source, etag, proxy_url)
+        .await
+        .map_err(|reason| match reason {
+            ReadError::Invalid => "price list is invalid or has no usable prices",
+            ReadError::TooLarge => "price list exceeds the size limit",
+            _ => "could not read the price list",
+        })
+}
+
+async fn fetch_price_source(source: &str, etag: Option<&str>, proxy_url: &str) -> Result<PriceRefresh, ReadError> {
+    let (data, etag) = if ck_config::go_is_abs(source, cfg!(windows)) {
+        (limited(read_local(source).await?)?, None)
+    } else {
+        let client = match proxy::Proxy::parse(proxy_url) {
+            proxy::Proxy::Inherit => proxy::default_client(),
+            proxy::Proxy::Invalid => return Err(ReadError::Request),
+            proxy => proxy::GoClients::new(proxy::Hooks::default())
+                .try_get(&proxy)
+                .ok_or(ReadError::Request)?,
+        };
+        let response = get(&client, source, etag, &[]).await?;
+        if response.status == 304 && etag.is_some() {
+            return Ok(PriceRefresh::NotModified);
+        }
+        let etag = response
+            .headers
+            .get("etag")
+            .and_then(|tag| std::str::from_utf8(tag.as_bytes()).ok())
+            .map(str::to_owned);
+        (limited(read_body(response).await?)?, etag)
+    };
+    let prices = LivePrices::parse(&data).ok_or(ReadError::Invalid)?;
+    Ok(PriceRefresh::Updated { prices, etag })
 }
 
 fn read_file(source: &str) -> Result<Vec<u8>, ReadError> {
@@ -160,7 +213,10 @@ fn read_file(source: &str) -> Result<Vec<u8>, ReadError> {
 }
 
 async fn read_remote(source: &str) -> Result<Vec<u8>, ReadError> {
-    let response = get(source).await?;
+    read_body(get(&proxy::default_client(), source, None, &MODELS_URLS).await?).await
+}
+
+async fn read_body(response: Upstream) -> Result<Vec<u8>, ReadError> {
     if response.status != 200 {
         return Err(ReadError::Status(response.status));
     }
@@ -172,15 +228,19 @@ async fn read_remote(source: &str) -> Result<Vec<u8>, ReadError> {
 
 /// GETs `source`, following redirects only to an approved origin: the source's own or a
 /// built-in catalog's. A catalog host could otherwise send the server anywhere it reaches.
-async fn get(source: &str) -> Result<Upstream, ReadError> {
+async fn get(
+    client: &wreq::Client,
+    source: &str,
+    etag: Option<&str>,
+    redirects: &[&str],
+) -> Result<Upstream, ReadError> {
     let mut url = Escaped::parse(source).ok_or(ReadError::Rewritten)?;
     // http.NewRequest drops an empty port on the first hop.
     url.remove_empty_port();
     let approved: Vec<_> = std::iter::once(source)
-        .chain(MODELS_URLS)
+        .chain(redirects.iter().copied())
         .filter_map(|approved| origin(&Escaped::parse(approved)?))
         .collect();
-    let client = proxy::default_client();
     // One deadline for every hop.
     let deadline = Instant::now() + FETCH_TIMEOUT;
     let mut next = source.to_owned();
@@ -188,8 +248,11 @@ async fn get(source: &str) -> Result<Upstream, ReadError> {
         proxy::go_target(&url).ok_or(ReadError::Rewritten)?;
         let mut headers = GoHeaders::new();
         headers.exact_target();
+        if let Some(etag) = etag {
+            headers.set("If-None-Match", etag);
+        }
         let left = deadline.saturating_duration_since(Instant::now());
-        let response = proxy::request_once(&client, wreq::Method::GET, &next, headers, None, Some(left))
+        let response = proxy::request_once(client, wreq::Method::GET, &next, headers, None, Some(left))
             .await
             .map_err(|_| ReadError::Request)?;
         if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {

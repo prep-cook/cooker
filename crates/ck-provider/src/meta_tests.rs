@@ -79,6 +79,7 @@ fn meta_credential(fx: &Value, origin: &str, url: &str) -> Credential {
         label: String::new(),
         attributes: Default::default(),
         metadata,
+        group_prices: None,
         revision: 0,
     };
     c.refresh_derived();

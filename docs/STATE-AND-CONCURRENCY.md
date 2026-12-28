@@ -72,7 +72,7 @@ A crash loses what was counted since the last save. A normal stop saves it.
 Modules: `ck-server/src/observability/usage_costs.rs`, `ck-server/src/store/config_store/usage_days.rs`.
 
 - `Costs` keeps the counts of the last 90 days in memory behind two mutexes: `counted` for what was counted since a save or a report last moved it, `kept` for the days themselves. `kept` is taken first.
-- The end of an attempt takes only `counted`. It waits at most for the counts of other attempts and for the move, which swaps one map. Reports are added up, and days copied for a save, under `kept`.
+- Settlement reads the current config and price list before locking `counted`. The catalog updater publishes each valid price list under a separate lock. Settlement releases that lock before counting. Reports are added up, and days copied for a save, under `kept`.
 - The first count after a save starts one task, which saves the changed days a minute later, one save at a time, through the owner gate. Neither mutex is held while the database is written.
 - Older days are dropped when they are loaded and whenever the days are read, and deleted from the database by the next save.
 - A failed save is tried again a minute later. It does not affect requests.

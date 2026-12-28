@@ -100,6 +100,7 @@ fn check_scalar(value: &Value, kind: &str, path: &str) -> anyhow::Result<()> {
         // A duration, or a whole number of seconds.
         "seconds" => value.is_string() || value.as_i64().is_some(),
         "bool" => value.is_bool(),
+        "decimal" => value.is_number(),
         "int" | "port" => value.as_i64().is_some(), // Config bounds listener ports separately.
         "version" => value.as_i64() == Some(8),
         "image-mode" => value.is_bool() || matches!(value.as_str(), Some("chat" | "passthrough")),

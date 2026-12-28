@@ -199,8 +199,7 @@ impl CredentialStore {
     }
 }
 
-/// The set `credentials` make of `inner`'s: an unchanged one keeps its revision, any other
-/// gets a fresh one.
+/// An unchanged credential keeps its revision. A price edit does not change dispatch or outcomes.
 fn reconciled_set(inner: &mut Inner, credentials: Vec<Credential>) -> Vec<Arc<Credential>> {
     let mut next = Vec::with_capacity(credentials.len());
     let mut by_id = HashMap::with_capacity(inner.creds.len());
@@ -209,7 +208,11 @@ fn reconciled_set(inner: &mut Inner, credentials: Vec<Credential>) -> Vec<Arc<Cr
     }
     for mut cred in credentials {
         match by_id.get(cred.id.as_str()).filter(|c| unchanged(c, &cred)) {
-            Some(&existing) => next.push(existing.clone()),
+            Some(&existing) if existing.group_prices == cred.group_prices => next.push(existing.clone()),
+            Some(&existing) => {
+                cred.revision = existing.revision;
+                next.push(Arc::new(cred));
+            }
             None => {
                 inner.generation += 1;
                 cred.revision = inner.generation;

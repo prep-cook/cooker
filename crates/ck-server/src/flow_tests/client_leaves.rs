@@ -97,13 +97,13 @@ const GEMINI: Case = Case {
 
 /// An upstream that begins its answer, or holds it back, and then waits for the test or for its
 /// connection to close.
-struct Held {
-    base: String,
+pub(super) struct Held {
+    pub(super) base: String,
     /// Whether each request got a streamed answer, once its answer began.
     asked: mpsc::UnboundedReceiver<bool>,
     /// When the gateway closed a connection; the upstream never closes one itself.
     closed: mpsc::UnboundedReceiver<std::time::Instant>,
-    finish: Arc<Notify>,
+    pub(super) finish: Arc<Notify>,
 }
 
 /// Without an `opening` the `ending` is a whole HTTP answer.
@@ -147,6 +147,10 @@ async fn held(opening: Option<&'static str>, ending: &'static str) -> Held {
         closed,
         finish,
     }
+}
+
+pub(super) async fn hold_responses_reply() -> Held {
+    held(Some(RESPONSES.opening), RESPONSES.ending).await
 }
 
 pub(super) async fn read_request(stream: &mut TcpStream) -> String {

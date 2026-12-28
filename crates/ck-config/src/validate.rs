@@ -95,13 +95,19 @@ fn host_and_port(text: &str) -> bool {
 /// with a host. Go walks a map, so with several invalid sources it names any one of
 /// them; this names the first in field order.
 pub fn catalog_sources(section: Option<&Value>) -> Result<()> {
-    for name in ["catalog", "codex-catalog", "devin-catalog"] {
+    for name in ["catalog", "codex-catalog", "devin-catalog", "prices"] {
         let source = text(section, name, "");
-        if source.is_empty() || go_is_abs(&source, cfg!(windows)) {
+        if source.is_empty() || (name == "prices" && source == "off") || go_is_abs(&source, cfg!(windows)) {
             continue;
         }
         let url = go_url::parse(&source);
         if !url.is_some_and(|u| matches!(u.scheme.as_str(), "http" | "https") && !u.hostname().is_empty()) {
+            if name == "prices" {
+                return Err(crate::ValidationPath::at(
+                    anyhow::anyhow!("models.prices must be off, an http(s) URL or an absolute local path"),
+                    "/models/prices".to_owned(),
+                ));
+            }
             bail!("models.{name} must be an http(s) URL or an absolute local path");
         }
     }

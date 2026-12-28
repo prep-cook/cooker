@@ -20,6 +20,26 @@ fn reconcile_keeps_unchanged_revisions_and_never_reuses_old_ones() {
     );
 }
 
+#[test]
+fn model_prices_reload_publishes_new_group_prices_without_changing_dispatch_revision() {
+    let synthesize = |multiplier| {
+        let config = Config::parse(&format!(
+            "api-keys:\n  codex:\n    - keys: [{{api-key: fixture}}]\n      base-url: https://fixture.invalid\n      prices: {{multiplier: {multiplier}}}\n"
+        ))
+        .unwrap();
+        ck_provider::credentials::from_config(&config)
+    };
+    let store = test_store(synthesize(1));
+    let old = store.snapshot()[0].clone();
+    store.reconcile(synthesize(2));
+    let new = store.get(&old.id).unwrap();
+    assert_eq!(old.revision, new.revision);
+    assert!(store.can_dispatch(&old));
+    let multiplier = |c: &Credential| c.group_prices.as_ref().unwrap().multiplier.unwrap().to_string();
+    assert_eq!(multiplier(&old), "1");
+    assert_eq!(multiplier(&new), "2");
+}
+
 /// Relay sessions have no file or config entry: a set replacement keeps them.
 #[test]
 fn reconcile_keeps_runtime_only_credentials() {

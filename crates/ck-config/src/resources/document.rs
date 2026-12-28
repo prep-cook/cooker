@@ -113,9 +113,16 @@ pub fn config(resources: &[Resource]) -> Result<(Config, String), Fault> {
     let text = serde_yaml_ng::to_string(&yaml).map_err(|e| Fault::new(None, e.to_string()))?;
     let mut cfg = Config::parse(&text).map_err(|error| validation_fault(resources, error))?;
     // One entry each: `check` refused a blank key, which the reader would drop.
-    let keys = in_order(resources).into_iter().filter(|r| r.kind == Kind::ClientKey);
+    let ordered = in_order(resources);
+    let keys = ordered.iter().filter(|r| r.kind == Kind::ClientKey);
     for (key, r) in cfg.client_keys.iter_mut().zip(keys) {
         key.id.clone_from(&r.id);
+    }
+    for group in ordered.into_iter().filter(|r| r.kind == Kind::Provider) {
+        cfg.provider_group_ids
+            .entry(group.group().to_owned())
+            .or_default()
+            .push(group.id.clone());
     }
     Ok((cfg, text))
 }
