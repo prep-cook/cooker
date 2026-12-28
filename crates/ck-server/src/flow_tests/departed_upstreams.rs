@@ -14,6 +14,8 @@ use super::client_leaves::{METERED, PLAIN, assert_client_left, read_request, rea
 use super::*;
 use crate::testing::Counts;
 
+#[path = "departed_upstreams/buffered.rs"]
+mod buffered;
 #[path = "departed_upstreams/cut_at_limit.rs"]
 mod cut_at_limit;
 
@@ -169,7 +171,7 @@ enum Upstream {
         asked: mpsc::UnboundedReceiver<()>,
         /// Bytes to send, the body in chunked framing.
         feed: mpsc::UnboundedSender<String>,
-        /// The gateway closed the connection; the upstream never closes it.
+        /// The connection closed.
         closed: mpsc::UnboundedReceiver<()>,
     },
     Relay {
@@ -199,7 +201,10 @@ fn http_upstream(listener: TcpListener) -> Upstream {
                     asks.send(()).unwrap();
                 }
                 // The gateway may have closed once the answer's last event arrived.
-                Some(bytes) = parts.recv() => drop(write.write_all(bytes.as_bytes()).await),
+                bytes = parts.recv() => match bytes {
+                    Some(bytes) => drop(write.write_all(bytes.as_bytes()).await),
+                    None => break,
+                },
             }
         }
         let _ = closes.send(());

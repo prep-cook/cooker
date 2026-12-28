@@ -22,8 +22,6 @@ impl Emit {
 pub(crate) struct Output {
     pub(super) translator: Box<dyn StreamTranslator>,
     pub(super) client: Format,
-    /// A Gemini client asked for `alt`: chunks are written bare.
-    pub(super) raw: bool,
     /// The attempt's request capture, for errors a stream loop finds in a payload.
     pub(super) capture: CaptureSink,
     /// A terminal chunk, or an upstream payload with a finish reason, was already produced.
@@ -45,7 +43,6 @@ impl Output {
         Self {
             translator,
             client,
-            raw: alt(req).is_some(),
             capture: req.capture().clone(),
             delivered: false,
             replay: None,
@@ -101,7 +98,6 @@ impl Output {
             Ok(out) => out,
             Err(_) => return self.failed(),
         };
-        self.frame(&mut out);
         self.post_process(&mut out);
         if !self.delivered {
             let finished = ["candidates.0.finishReason", "response.candidates.0.finishReason"]
@@ -131,8 +127,7 @@ impl Output {
     /// upstream transport ends, before any synthetic `[DONE]`. Go writes these chunks
     /// without the usage post-processing of translated chunks.
     pub(super) fn finalize(&mut self) -> Emit {
-        let mut out = self.translator.finalize_tool_input();
-        self.frame(&mut out);
+        let out = self.translator.finalize_tool_input();
         self.checked(out)
     }
 
@@ -142,7 +137,6 @@ impl Output {
             Ok(out) => out,
             Err(_) => return self.failed(),
         };
-        self.frame(&mut out);
         self.post_process(&mut out);
         self.checked(out)
     }
@@ -150,7 +144,6 @@ impl Output {
     /// `responsesSSEFramer.Flush` before a terminal error.
     pub(crate) fn flush_frames(&mut self) -> Vec<Bytes> {
         let mut out = self.translator.flush_frames();
-        self.frame(&mut out);
         self.post_process(&mut out);
         out
     }
@@ -173,29 +166,6 @@ impl Output {
             out: Vec::new(),
             stop: Some(bad_gateway()),
         }
-    }
-
-    /// Gemini clients: translators frame chunks as SSE `data:` events; with `alt` the Go
-    /// handler writes the chunk itself.
-    pub(super) fn frame(&self, out: &mut Vec<Bytes>) {
-        if self.client == Format::Gemini {
-            for chunk in out.iter_mut() {
-                let bare = chunk
-                    .strip_prefix(b"data: ")
-                    .and_then(|c| c.strip_suffix(b"\n\n"))
-                    .map_or_else(|| chunk.clone(), Bytes::copy_from_slice);
-                *chunk = if self.raw {
-                    bare
-                } else {
-                    let mut framed = Vec::with_capacity(bare.len() + 8);
-                    framed.extend_from_slice(b"data: ");
-                    framed.extend_from_slice(&bare);
-                    framed.extend_from_slice(b"\n\n");
-                    Bytes::from(framed)
-                };
-            }
-        }
-        out.retain(|c| !c.is_empty());
     }
 
     /// Responses usage details on translated chunks.

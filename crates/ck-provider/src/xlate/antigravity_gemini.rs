@@ -42,6 +42,8 @@ pub(crate) fn convert(model: &str, input: &[u8]) -> Vec<u8> {
 /// The translation of a token count, which takes a fragment of a conversation: a function
 /// response without its call stays in the contents.
 pub(crate) fn translate_count(ctx: &RequestCtx<'_>, body: &[u8]) -> Result<Vec<u8>, Error> {
+    let wrapped = gj::get(body, crate::gemini_exec::COUNT_WRAPPER);
+    let body = if wrapped.exists() { wrapped.raw() } else { body };
     super::translate_registered(Format::Gemini, Format::Antigravity, ctx, body, |body| {
         Ok(envelope(ctx.model, body, true))
     })
@@ -457,12 +459,15 @@ impl Stream {
             self.saw_response = has_response_payload(raw);
         }
         if !self.saw_finish_reason {
-            self.saw_finish_reason = ["response.candidates", "candidates"].iter().any(|p| {
-                gj::get(raw, *p)
-                    .array()
-                    .iter()
-                    .any(|c| !c.get("finishReason").bytes().is_empty())
-            });
+            // A blocked prompt has no candidate to finish.
+            self.saw_finish_reason = crate::gemini_stream::prompt_blocked(&gj::get(raw, "response"))
+                || crate::gemini_stream::prompt_blocked(&gj::parse(raw))
+                || ["response.candidates", "candidates"].iter().any(|p| {
+                    gj::get(raw, *p)
+                        .array()
+                        .iter()
+                        .any(|c| !c.get("finishReason").bytes().is_empty())
+                });
         }
         if self.model_version.is_empty() {
             self.model_version = first_string(raw, ["response.modelVersion", "modelVersion"]);
@@ -512,5 +517,23 @@ impl GoStream for Stream {
         }
         let chunk = restore_names(restore_usage(response.raw.to_vec()), &self.names, &NAME_FIELDS);
         Ok(vec![chunk])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_answer_count_unwraps_the_prompt() {
+        let ctx = RequestCtx {
+            model: "gemini-3-flash",
+        };
+        let bare = br#"{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}"#;
+        let wrapped = [b"{\"generateContentRequest\":".as_slice(), bare, b"}"].concat();
+        assert_eq!(
+            translate_count(&ctx, &wrapped).unwrap(),
+            translate_count(&ctx, bare).unwrap()
+        );
     }
 }

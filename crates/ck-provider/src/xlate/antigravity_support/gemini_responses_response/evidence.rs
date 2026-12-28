@@ -79,7 +79,8 @@ pub(super) struct Usage {
     pub(super) candidates: i64,
     pub(super) thoughts: i64,
     pub(super) tool_use: i64,
-    pub(super) total: i64,
+    /// 0 while the upstream has not sent one for the counts so far.
+    total: i64,
     pub(super) cached: i64,
 }
 
@@ -93,12 +94,12 @@ impl Usage {
             return false;
         }
         self.present = true;
+        let before = (self.input(), self.output());
         for (name, value) in [
             ("promptTokenCount", &mut self.prompt),
             ("candidatesTokenCount", &mut self.candidates),
             ("thoughtsTokenCount", &mut self.thoughts),
             ("toolUsePromptTokenCount", &mut self.tool_use),
-            ("totalTokenCount", &mut self.total),
             ("cachedContentTokenCount", &mut self.cached),
         ] {
             let v = metadata.get(name);
@@ -106,18 +107,29 @@ impl Usage {
                 *value = v.int();
             }
         }
+        let total = metadata.get("totalTokenCount").int();
+        if total != 0 || before != (self.input(), self.output()) {
+            self.total = total;
+        }
         true
+    }
+
+    fn input(&self) -> i64 {
+        self.prompt.wrapping_add(self.tool_use)
+    }
+
+    fn output(&self) -> i64 {
+        self.candidates.wrapping_add(self.thoughts)
     }
 
     pub(super) fn json(&self) -> Vec<u8> {
         let mut out = br#"{"input_tokens":0,"input_tokens_details":{"cached_tokens":0},"output_tokens":0,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":0}"#.to_vec();
-        let output = self.candidates.wrapping_add(self.thoughts);
+        let (input, output) = (self.input(), self.output());
         let total = match self.total {
-            // A total the upstream left out is the sum of its counts, not a reported 0.
-            0 => self.prompt.wrapping_add(self.tool_use).wrapping_add(output),
+            0 => input.wrapping_add(output),
             total => total,
         };
-        gj::set_int(&mut out, "input_tokens", self.prompt);
+        gj::set_int(&mut out, "input_tokens", input);
         gj::set_int(&mut out, "input_tokens_details.cached_tokens", self.cached);
         gj::set_int(&mut out, "output_tokens", output);
         gj::set_int(&mut out, "output_tokens_details.reasoning_tokens", self.thoughts);
@@ -129,6 +141,17 @@ impl Usage {
 pub(super) const MALFORMED_FUNCTION_CALL_ERROR: &str =
     r#"{"code":"server_error","message":"The upstream returned a malformed function call"}"#;
 
+pub(super) const CONTENT_FILTER_DETAILS: &str = r#"{"reason":"content_filter"}"#;
+
+pub(super) fn finish_reason<'a>(root: &Res<'a>) -> std::borrow::Cow<'a, [u8]> {
+    if !root.get("candidates.0").exists() && crate::gemini_stream::prompt_blocked(root) {
+        // A prompt block has no candidate to carry the filter finish reason.
+        std::borrow::Cow::Borrowed(b"SAFETY")
+    } else {
+        root.get("candidates.0.finishReason").bytes()
+    }
+}
+
 pub(super) fn terminal_state(finish_reason: &[u8]) -> (&'static str, &'static str, Option<&'static str>) {
     match FinishCause::from_wire(trim_space(finish_reason)) {
         FinishCause::Limit => (
@@ -136,11 +159,7 @@ pub(super) fn terminal_state(finish_reason: &[u8]) -> (&'static str, &'static st
             "incomplete",
             Some(r#"{"reason":"max_output_tokens"}"#),
         ),
-        FinishCause::Filter => (
-            "response.incomplete",
-            "incomplete",
-            Some(r#"{"reason":"content_filter"}"#),
-        ),
+        FinishCause::Filter => ("response.incomplete", "incomplete", Some(CONTENT_FILTER_DETAILS)),
         FinishCause::MalformedCall => ("response.failed", "failed", None),
         _ => ("response.completed", "completed", None),
     }
@@ -151,5 +170,49 @@ pub(super) fn output_status(response_status: &str) -> &str {
         "incomplete"
     } else {
         response_status
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_answer_responses_count_tool_prompts() {
+        let mut usage = Usage::default();
+        usage.merge(&gj::parse(br#"{"cpaUsageMetadata":{"promptTokenCount":100,"toolUsePromptTokenCount":7,"cachedContentTokenCount":30}}"#));
+        usage.merge(&gj::parse(
+            br#"{"usageMetadata":{"candidatesTokenCount":50,"thoughtsTokenCount":20,"totalTokenCount":180}}"#,
+        ));
+        let json = usage.json();
+        assert_eq!(
+            [
+                "input_tokens",
+                "input_tokens_details.cached_tokens",
+                "output_tokens",
+                "total_tokens"
+            ]
+            .map(|path| gj::get(&json, path).int()),
+            [107, 30, 70, 180],
+        );
+    }
+
+    #[test]
+    fn antigravity_answer_responses_total_describes_its_own_counts() {
+        let total = |events: &[&str]| {
+            let mut usage = Usage::default();
+            for event in events {
+                usage.merge(&gj::parse(format!(r#"{{"usageMetadata":{event}}}"#).as_bytes()));
+            }
+            gj::get(&usage.json(), "total_tokens").int()
+        };
+        let first = r#"{"promptTokenCount":3,"totalTokenCount":5}"#;
+        assert_eq!(
+            total(&[r#"{"promptTokenCount":100,"candidatesTokenCount":50,"totalTokenCount":null}"#]),
+            150
+        );
+        assert_eq!(total(&[first, r#"{"candidatesTokenCount":1000}"#]), 1003);
+        assert_eq!(total(&[first, r#"{"cachedContentTokenCount":2}"#]), 5);
+        assert_eq!(total(&[first, r#"{"promptTokenCount":3}"#]), 5);
     }
 }

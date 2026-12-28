@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::codec::gemini::response::FinishCause;
 use crate::json::{self as gj, GoValue, Res};
 use crate::signature::{self as sig, Provider};
 use sha2::{Digest, Sha256};
@@ -44,6 +45,23 @@ fn push_event(out: &mut Vec<u8>, event: &str, payload: &[u8]) {
     out.extend_from_slice(b"\ndata: ");
     out.extend_from_slice(payload);
     out.extend_from_slice(b"\n\n\n");
+}
+
+fn finish_cause(response: &Res<'_>) -> Option<FinishCause> {
+    if crate::gemini_stream::prompt_blocked(response) {
+        return Some(FinishCause::Filter);
+    }
+    let finish = response.get("candidates.0.finishReason");
+    finish.exists().then(|| FinishCause::from_wire(&finish.bytes()))
+}
+
+fn stop_reason(cause: Option<&FinishCause>, used_tool: bool) -> &'static str {
+    match cause {
+        Some(FinishCause::Filter) => "refusal",
+        _ if used_tool => "tool_use",
+        Some(FinishCause::Limit) => "max_tokens",
+        _ => "end_turn",
+    }
 }
 
 fn model_name(translated: &[u8]) -> String {
@@ -108,5 +126,86 @@ pub(crate) fn report_usage(answer: &mut Vec<u8>, upstream: &[u8]) {
         if count.exists() {
             gj::set_int(answer, &format!("usage.{key}"), count.int());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONTEXT: ResponseCtx<'static> = ResponseCtx {
+        model: "gemini-3-flash",
+        original_request: b"{}",
+        translated_request: br#"{"model":"gemini-3-flash"}"#,
+    };
+
+    #[test]
+    fn antigravity_answer_messages_report_refusal() {
+        let mut reasons = Vec::new();
+        for reason in ["SAFETY", "IMAGE_RECITATION", "MAX_TOKENS", "STOP"] {
+            let raw = format!(
+                r#"{{"response":{{"candidates":[{{"content":{{"parts":[{{"text":"some text"}}]}},"finishReason":"{reason}"}}],"usageMetadata":{{"candidatesTokenCount":2}}}}}}"#
+            );
+            let buffered = non_stream(&CONTEXT, raw.as_bytes()).unwrap();
+            let chunks = go_stream(&CONTEXT).line(raw.as_bytes()).unwrap();
+            let delta = chunks[0]
+                .split(|b| *b == b'\n')
+                .filter_map(crate::gemini_stream::json_payload)
+                .find(|p| gj::get(p, "type").bytes().as_ref() == b"message_delta")
+                .unwrap();
+            reasons.push([
+                String::from_utf8_lossy(&gj::get(&buffered, "stop_reason").bytes()).into_owned(),
+                String::from_utf8_lossy(&gj::get(delta, "delta.stop_reason").bytes()).into_owned(),
+            ]);
+        }
+        assert_eq!(
+            reasons,
+            [["refusal"; 2], ["refusal"; 2], ["max_tokens"; 2], ["end_turn"; 2]]
+        );
+    }
+
+    #[test]
+    fn antigravity_answer_messages_report_prompt_block() {
+        for (reason, want) in [("BLOCK_REASON_UNSPECIFIED", "end_turn"), ("SAFETY", "refusal")] {
+            let raw = format!(r#"{{"response":{{"promptFeedback":{{"blockReason":"{reason}"}}}}}}"#);
+            let buffered = non_stream(&CONTEXT, raw.as_bytes()).unwrap();
+            let mut stream = go_stream(&CONTEXT);
+            let mut chunks = stream.line(raw.as_bytes()).unwrap();
+            chunks.extend(stream.line(b"[DONE]").unwrap());
+            let delta = chunks
+                .iter()
+                .flat_map(|chunk| chunk.split(|b| *b == b'\n'))
+                .filter_map(crate::gemini_stream::json_payload)
+                .find(|p| gj::get(p, "type").bytes().as_ref() == b"message_delta")
+                .unwrap();
+            assert_eq!(
+                [
+                    gj::get(&buffered, "stop_reason").bytes(),
+                    gj::get(delta, "delta.stop_reason").bytes()
+                ],
+                [want.as_bytes(); 2],
+            );
+        }
+    }
+
+    #[test]
+    fn antigravity_answer_messages_count_tool_prompts() {
+        let raw = br#"{"response":{"usageMetadata":{"promptTokenCount":100,"toolUsePromptTokenCount":7,"cachedContentTokenCount":30,"candidatesTokenCount":50,"thoughtsTokenCount":20,"totalTokenCount":180}}}"#;
+        let mut sent = Sent::default();
+        sent.merge(raw);
+        let buffered = non_stream(&CONTEXT, raw).unwrap();
+        let counts = |usage: Res<'_>| {
+            [
+                "input_tokens",
+                "cache_read_input_tokens",
+                "output_tokens",
+                "x_ck.total_tokens",
+            ]
+            .map(|path| usage.get(path).int())
+        };
+        assert_eq!(
+            [counts(gj::get(&buffered, "usage")), counts(gj::parse(&sent.usage()))],
+            [[107, 30, 70, 180], [77, 30, 70, 180]]
+        );
     }
 }

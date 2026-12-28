@@ -48,6 +48,7 @@ struct Stream {
     saw_response: bool,
     saw_tool_call: bool,
     saw_finish_reason: bool,
+    prompt_blocked: bool,
     upstream_finish: Vec<u8>,
     model_version: Vec<u8>,
     response_id: Vec<u8>,
@@ -57,31 +58,14 @@ struct Stream {
 
 const CHUNK: &[u8] = br#"{"id":"","object":"chat.completion.chunk","created":12345,"model":"model","choices":[{"index":0,"delta":{"role":null,"content":null,"reasoning_content":null},"finish_reason":null,"native_finish_reason":null}]}"#;
 
-/// setOpenAIUsageMetadata: completion tokens include thoughts (Go ab151f5d).
-fn set_usage(t: &mut Vec<u8>, usage: &Res<'_>) {
-    let cached = usage.get("cachedContentTokenCount").int();
-    let thoughts = usage.get("thoughtsTokenCount").int();
-    gj::set_int(
-        t,
-        "usage.completion_tokens",
-        usage.get("candidatesTokenCount").int().wrapping_add(thoughts),
-    );
-    let total = usage.get("totalTokenCount");
-    if total.exists() {
-        gj::set_int(t, "usage.total_tokens", total.int());
-    }
-    gj::set_int(t, "usage.prompt_tokens", usage.get("promptTokenCount").int());
-    if thoughts > 0 {
-        gj::set_int(t, "usage.completion_tokens_details.reasoning_tokens", thoughts);
-    }
-    if cached > 0 {
-        gj::set_int(t, "usage.prompt_tokens_details.cached_tokens", cached);
-    }
-}
-
 impl Stream {
     fn set_finish(&self, t: &mut Vec<u8>) {
-        let reason = FinishCause::from_wire(&self.upstream_finish).chat(self.saw_tool_call);
+        let cause = if self.prompt_blocked {
+            FinishCause::Filter
+        } else {
+            FinishCause::from_wire(&self.upstream_finish)
+        };
+        let reason = cause.chat(self.saw_tool_call);
         let native = if self.upstream_finish.is_empty() {
             b"stop"
         } else {
@@ -101,13 +85,13 @@ impl Stream {
             gj::set_str(&mut t, "id", &self.response_id);
         }
         if !self.pending_usage.is_empty() {
-            set_usage(&mut t, &gj::parse(&self.pending_usage));
+            gemini_chat_response::set_usage(&mut t, &gj::parse(&self.pending_usage));
         }
         self.set_finish(&mut t);
         t
     }
 
-    fn part(&mut self, t: &mut Vec<u8>, part: &Res<'_>) {
+    fn part(&mut self, t: &mut Vec<u8>, part: &Res<'_>, text_parts: &mut [Option<Vec<u8>>; 2]) {
         let text = part.get("text");
         let call = part.get("functionCall");
         let mut signature = part.get("thoughtSignature");
@@ -123,13 +107,10 @@ impl Stream {
             return;
         }
         if text.exists() {
-            let path = if part.get("thought").bool() {
-                "choices.0.delta.reasoning_content"
-            } else {
-                "choices.0.delta.content"
-            };
-            gj::set_str(t, path, text.bytes());
-            gj::set_str(t, "choices.0.delta.role", "assistant");
+            let thought = usize::from(part.get("thought").bool());
+            text_parts[thought]
+                .get_or_insert_with(Vec::new)
+                .extend_from_slice(&text.bytes());
         } else if call.exists() {
             self.saw_tool_call = true;
             let index = self.function_index;
@@ -214,10 +195,17 @@ impl GoStream for Stream {
         let finish = gj::get(raw, "response.candidates.0.finishReason");
         if finish.exists() {
             self.upstream_finish = finish.bytes().into_owned();
+        } else {
+            let response = gj::get(raw, "response");
+            if !response.get("candidates.0").exists() && crate::gemini_stream::prompt_blocked(&response) {
+                self.prompt_blocked = true;
+                self.saw_response = true;
+                self.upstream_finish = response.get("promptFeedback.blockReason").bytes().into_owned();
+            }
         }
         let usage = gj::get(raw, "response.usageMetadata");
         if usage.exists() {
-            set_usage(&mut t, &usage);
+            gemini_chat_response::set_usage(&mut t, &usage);
         } else {
             let pending = gj::get(raw, "response.cpaUsageMetadata");
             if pending.exists() {
@@ -226,8 +214,20 @@ impl GoStream for Stream {
         }
         let parts = gj::get(raw, "response.candidates.0.content.parts");
         if parts.is_array() {
+            let mut text_parts = [None, None];
             for part in parts.array() {
-                self.part(&mut t, &part);
+                self.part(&mut t, &part, &mut text_parts);
+            }
+            if text_parts.iter().any(Option::is_some) {
+                gj::set_str(&mut t, "choices.0.delta.role", "assistant");
+            }
+            for (path, text) in ["choices.0.delta.content", "choices.0.delta.reasoning_content"]
+                .into_iter()
+                .zip(text_parts)
+            {
+                if let Some(text) = text {
+                    gj::set_str(&mut t, path, text);
+                }
             }
         }
         if !self.upstream_finish.is_empty() && usage.exists() {
@@ -235,5 +235,43 @@ impl GoStream for Stream {
             self.saw_finish_reason = true;
         }
         Ok(vec![t])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_answer_chat_keeps_all_parts_in_a_delta() {
+        let mut stream = Stream::default();
+        let chunks = stream.line(br#"{"response":{"candidates":[{"content":{"parts":[{"text":"one "},{"thought":true,"text":"think "},{"text":"two"},{"thought":true,"text":"again"}]}}]}}"#).unwrap();
+        assert_eq!(chunks.len(), 1);
+        let delta = gj::get(&chunks[0], "choices.0.delta");
+        assert_eq!(delta.get("content").bytes().as_ref(), b"one two");
+        assert_eq!(delta.get("reasoning_content").bytes().as_ref(), b"think again");
+    }
+
+    #[test]
+    fn antigravity_answer_chat_counts_tool_prompts() {
+        let raw = br#"{"response":{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"toolUsePromptTokenCount":7,"cachedContentTokenCount":30,"candidatesTokenCount":50,"thoughtsTokenCount":20,"totalTokenCount":180}}}"#;
+        let ctx = ResponseCtx {
+            model: "gemini-3-flash",
+            original_request: b"{}",
+            translated_request: b"{}",
+        };
+        let buffered = non_stream(&ctx, raw).unwrap();
+        let chunks = Stream::default().line(raw).unwrap();
+        let counts = |body: &[u8]| {
+            let usage = gj::get(body, "usage");
+            [
+                "prompt_tokens",
+                "prompt_tokens_details.cached_tokens",
+                "completion_tokens",
+                "total_tokens",
+            ]
+            .map(|path| usage.get(path).int())
+        };
+        assert_eq!([counts(&buffered), counts(&chunks[0])], [[107, 30, 70, 180]; 2]);
     }
 }

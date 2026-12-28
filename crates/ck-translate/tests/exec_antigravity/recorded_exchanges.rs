@@ -30,6 +30,38 @@ pub(super) fn scenario(name: &str) -> Value {
 }
 
 #[tokio::test]
+async fn a_blocked_buffered_antigravity_chat_answer_has_a_filtered_choice() {
+    let s = scenario("openai_pro_execute_merges_stream");
+    for candidates in ["", r#", "candidates": []"#] {
+        let answer = format!(
+            "data: {{\"response\":{{\"promptFeedback\":{{\"blockReason\":\"SAFETY\"}}}}}}\n\n\
+             data: {{\"response\":{{\"usageMetadata\":{{\"promptTokenCount\":8,\"totalTokenCount\":8}}{candidates}}}}}\n\n"
+        );
+        let upstream = StreamUpstream::start([Reply::sse(answer)]).await;
+        let streams = Streams::new();
+        let run = run_on(&streams, &s, &upstream, UsageSink::default()).await;
+        let (outcome, published, mut owner) = produce(&streams, run.started.unwrap()).await;
+        outcome.unwrap();
+        assert_eq!(published.terminal, Some(Terminal::Done));
+        let records = String::from_utf8(published.bytes()).unwrap();
+        assert!(
+            records
+                .lines()
+                .any(|line| line.contains(r#""native_finish_reason":"SAFETY""#)),
+            "{records}"
+        );
+        let answer = delivered(&streams, &mut owner, run.client, run.operation, run.streaming);
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        let choices = answer["choices"].as_array().unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0]["message"]["role"], "assistant");
+        assert_eq!(choices[0]["message"]["content"], "");
+        assert_eq!(choices[0]["finish_reason"], "content_filter");
+        assert_eq!(answer["usage"]["prompt_tokens"], 8);
+    }
+}
+
+#[tokio::test]
 async fn a_split_antigravity_answer_publishes_its_served_model() {
     let s = scenario("gemini_stream");
     let served = "gemini-served";
@@ -276,7 +308,21 @@ async fn replay(s: &Value) {
     if operation == Operation::Generate {
         assert_usage(name, &published, s);
     }
-    let delivered = delivered(&streams, &mut owner, client, operation, streaming);
+    let delivered = if client == Client::Gemini && streaming && s["alt"] == "json" {
+        let mut egress = gemini::egress::Egress::for_response(
+            &mut owner,
+            identity(Direction::Response),
+            operation,
+            ck_provider::codec::gemini::response::Framing::JsonArray,
+            |_| {},
+        )
+        .unwrap();
+        let delivered = deliver(&streams, &mut owner, &mut egress);
+        assert!(serde_json::from_str::<Value>(&delivered).unwrap().is_array(), "{name}");
+        delivered
+    } else {
+        delivered(&streams, &mut owner, client, operation, streaming)
+    };
     assert_client_output(name, &delivered, s);
 }
 
@@ -302,11 +348,6 @@ const DEVIATIONS: &[(&str, &str)] = &[
     (
         "image_model_execute",
         "the canonical stream decodes inline media, and the recorded image data `iVBOR` is not base64",
-    ),
-    (
-        "gemini_stream_alt",
-        "with `alt` on a stream the Antigravity steps answer in JSON framing, which the Gemini \
-         response ingress (SSE) does not read",
     ),
     (
         "go_stream_empty_gemini",

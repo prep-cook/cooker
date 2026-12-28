@@ -105,8 +105,9 @@ fn convert(model: &str, raw: &[u8]) -> Result<Vec<u8>, crate::xlate::Error> {
     set_sampling(&mut out, raw);
     set_stop_sequence_array(&mut out, &gj::get(raw, "stop_sequences"));
     drops.result()?;
-    let out = attach_default_safety_settings(out, "request.safetySettings");
+    let mut out = attach_default_safety_settings(out, "request.safetySettings");
     if provider(model) == Provider::Gemini {
+        set_response_schema(&mut out, raw);
         return Ok(sig::sanitize_gemini_request_thought_signatures(
             &out,
             "request.contents",
@@ -195,6 +196,15 @@ fn set_sampling(out: &mut Vec<u8>, raw: &[u8]) {
         if v.kind == Kind::Number {
             gj::set_f64(out, &format!("request.generationConfig.{to}"), v.num);
         }
+    }
+}
+
+fn set_response_schema(out: &mut Vec<u8>, raw: &[u8]) {
+    let format = gj::get(raw, "output_config.format");
+    let schema = format.get("schema");
+    if format.get("type").bytes().as_ref() == b"json_schema" && schema.is_object() {
+        gj::set_str(out, "request.generationConfig.responseMimeType", "application/json");
+        gj::set_raw(out, "request.generationConfig.responseSchema", schema.raw());
     }
 }
 
@@ -322,6 +332,18 @@ mod tests {
         assert_eq!(
             gj::get(&out, "request.generationConfig.stopSequences").raw.as_ref(),
             br#"["END","STOP"]"#
+        );
+    }
+
+    #[test]
+    fn antigravity_answer_messages_forward_json_schema() {
+        let raw = br#"{"messages":[{"role":"user","content":"query"}],"output_config":{"format":{"type":"json_schema","schema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}}}}"#;
+        let out = convert("gemini-3-flash", raw).unwrap();
+        let config = gj::get(&out, "request.generationConfig");
+        assert_eq!(config.get("responseMimeType").bytes().as_ref(), b"application/json");
+        assert_eq!(
+            config.get("responseSchema").raw,
+            gj::get(raw, "output_config.format.schema").raw
         );
     }
 

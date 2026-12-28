@@ -98,7 +98,7 @@ impl AntigravityExecutor {
 /// The counts an answer's events reported last, read for accounting: what is no whole number
 /// from 0 up is a count not sent, which the translators read as a number, as Go does.
 #[derive(Default)]
-struct Counts {
+pub(super) struct Counts {
     prompt: Option<u64>,
     cached: Option<u64>,
     candidates: Option<u64>,
@@ -108,10 +108,11 @@ struct Counts {
 }
 
 impl Counts {
-    /// Component counts carry over, but a total only describes the counts up to that event.
-    fn merge(&mut self, usage: &gj::Res<'_>) {
+    /// Component counts carry over, but a total only holds until a count changes. The
+    /// cached count is part of the prompt's and leaves the total.
+    pub(super) fn merge(&mut self, usage: &gj::Res<'_>) {
         let mut total = None;
-        let mut reported = false;
+        let mut recounted = false;
         for (field, key) in [
             (&mut self.prompt, "promptTokenCount"),
             (&mut self.cached, "cachedContentTokenCount"),
@@ -127,17 +128,17 @@ impl Counts {
                 _ => continue,
             };
             if let Some(count) = std::str::from_utf8(digits).ok().and_then(|d| d.parse().ok()) {
+                recounted |= key != "cachedContentTokenCount" && *field != Some(count);
                 *field = Some(count);
-                reported = true;
             }
         }
-        if reported {
+        if recounted {
             self.total = total;
         }
     }
 
     /// Input includes the cache and what tools put in. A total the upstream did not send is the sum of its counts.
-    fn canonical(&self) -> CanonicalUsage {
+    pub(super) fn canonical(&self) -> CanonicalUsage {
         let sum = |counts: &[Option<u64>]| counts.iter().copied().flatten().reduce(u64::saturating_add);
         CanonicalUsage {
             input_tokens: sum(&[self.prompt, self.tool_use]),
@@ -172,7 +173,7 @@ pub(super) fn note_counts(usage: UsageSink, client: Format) -> impl FnMut(&Resul
 /// The usage object of an event's `response`, or of the event itself if it has none and `bare`
 /// events count. The payload filter renames `usageMetadata` before the answer's end; the pattern
 /// finds both names.
-fn reported_usage(payload: &[u8], bare: bool) -> Option<gj::Res<'_>> {
+pub(super) fn reported_usage(payload: &[u8], bare: bool) -> Option<gj::Res<'_>> {
     let has = |path: &str| gj::get(payload, path).exists();
     let paths = if has("response.*sageMetadata") {
         ["response.usageMetadata", "response.cpaUsageMetadata"]

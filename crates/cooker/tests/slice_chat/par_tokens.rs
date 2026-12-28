@@ -34,6 +34,10 @@ struct Case {
 }
 
 fn start(family: &str, model: &str, mock: &Mock) -> Service {
+    start_with_limit(family, model, mock, false)
+}
+
+fn start_with_limit(family: &str, model: &str, mock: &Mock, usd: bool) -> Service {
     let base = match family {
         "claude" | "gemini" | "vertex" | "interactions" => mock.base_url().trim_end_matches("/v1").to_owned(),
         _ => mock.base_url(),
@@ -46,12 +50,19 @@ fn start(family: &str, model: &str, mock: &Mock) -> Service {
             "api-keys:\n  {family}:\n    - name: up\n      base-url: {base}\n      keys: [{{api-key: {UPSTREAM_KEY}}}]\n      models: [{{name: {model}, alias: pub}}]\n"
         )
     };
+    let (limit, prices) = if usd {
+        (
+            "usd: 1".to_owned(),
+            "model-prices: [{match: '*', input: 1, output: 2}]\n",
+        )
+    } else {
+        (format!("tokens: {BALANCE}"), "")
+    };
     let mut service = Service::with_config(|port| {
         format!(
-            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{api-keys: [{CLIENT_KEY}]}}\n{upstreams}",
+            "server: {{host: 127.0.0.1, port: {port}}}\nmanagement: {{secret-key: {MANAGEMENT_KEY}}}\nobservability: {{usage: {{usage-statistics-enabled: true}}}}\naccess: {{api-keys: [{{key: {CLIENT_KEY}, limit: {{{limit}, reset: never}}}}]}}\n{upstreams}{prices}",
         )
     });
-    service.limit(CLIENT_KEY, BALANCE);
     service.start();
     if family == "antigravity" {
         let credential = json!({"type":"antigravity","access_token":"fake-access","refresh_token":"fake-refresh",
@@ -393,6 +404,55 @@ fn gemini_family_thoughts_and_tool_use_are_counted() {
         for family in ["gemini", "vertex"] {
             let label = format!("{family} {label}");
             cases.extend(every_client(&label, family, "gemini-2.5-pro", reply, &tokens, 177));
+        }
+    }
+    check(cases);
+}
+
+#[test]
+fn gemini_partial_usage_replaces_a_stale_total() {
+    let mut first = gemini_body(None);
+    let mut cases = Vec::new();
+    for family in ["gemini", "vertex"] {
+        for (label, usage, output, total) in [
+            ("count only", json!({"candidatesTokenCount":1000}), Some(1000), 1003),
+            ("thoughts only", json!({"thoughtsTokenCount":1000}), Some(1000), 1003),
+            ("metadata only", json!({"trafficType":"ON_DEMAND"}), None, 3),
+            ("cached only", json!({"cachedContentTokenCount":2}), None, 5),
+            ("same count", json!({"promptTokenCount":3}), None, 5),
+            (
+                "new total",
+                json!({"candidatesTokenCount":1000,"totalTokenCount":2000}),
+                Some(1000),
+                2000,
+            ),
+        ] {
+            let cached = usage.get("cachedContentTokenCount");
+            // A total that has to stay may be more than the prompt, so that a sum would differ.
+            let before = if output.is_none() { total } else { 3 };
+            first["usageMetadata"] = json!({"promptTokenCount":3,"totalTokenCount":before});
+            let mut tokens = json!({"input_tokens":3,"total_tokens":total});
+            tokens["cache_read_tokens_present"] = json!(cached.is_some());
+            if let Some(cached) = cached {
+                tokens["cache_read_tokens"] = cached.clone();
+            }
+            if let Some(output) = output {
+                tokens["output_tokens"] = json!(output);
+            }
+            if let Some(thoughts) = usage.get("thoughtsTokenCount") {
+                tokens["reasoning_tokens"] = thoughts.clone();
+            }
+            cases.push(Case {
+                label: format!("{family} {label}"),
+                family,
+                model: "gemini-2.5-pro",
+                path: CHAT,
+                stream: true,
+                reply: sse(&[first.clone(), gemini_body(Some(&usage))]),
+                tokens,
+                debit: total,
+                told: Value::Null,
+            });
         }
     }
     check(cases);
