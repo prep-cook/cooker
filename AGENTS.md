@@ -8,7 +8,7 @@ cooker is an efficient AI gateway. Its focus is request routing and credential s
 ## Rule priority
 
 Within a level, the more specific rule wins, then the newer owner statement.
-The owners are Zakkaus, xz-dev, Glassyiris and JohnsonRan. Any one is an owner for rulings and production-step approval. Publishing a release or replacing Core's running proxy additionally requires Vayun's explicit approval.
+The owners are Zakkaus, xz-dev, Glassyiris and JohnsonRan. Any one is an owner for rulings and production-step approval. Publishing a release is such a step. Replacing Core's running proxy additionally requires Vayun's explicit approval.
 Record each owner ruling that governs code in `docs/DECISIONS.md` as rule, reason and place, unless the code or another document already says it. A ruling that grants an exception gets a row in `REQUIREMENTS.md`, "Exceptions", instead. Write no quotes, names or history in either.
 
 1. Hard limits: the Secrets rules below; explicit approval from an owner for each production step; no live-upstream test traffic without approval from an owner; no bypassing signing, review or gates. A flaky-test quarantine needs an owner and a date.
