@@ -109,7 +109,7 @@ fn answer(rt: &Runtime, refusals: &Refusals, req: &Request) -> Response {
         }
     };
     let standing = rt.control.quota().standing(&key.id);
-    let shows_accounts = view.config().document["access"]["show-account-quota"].as_bool() == Some(true);
+    let shows_accounts = view.config().show_account_quota();
     let body = Usage {
         state: state(key, standing, Utc::now()),
         limit: key.limit.zip(standing).map(|(limit, standing)| Limit {

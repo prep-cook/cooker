@@ -22,13 +22,7 @@ pub(super) async fn start_forwarder(state: &Management, port: u16, path: &str) -
     if cfg.port == 0 {
         return Err("callback server unavailable");
     }
-    let tls = cfg
-        .document
-        .get("server")
-        .and_then(|s| s.get("tls"))
-        .and_then(|t| t.get("enable"))
-        .and_then(serde_yaml_ng::Value::as_bool)
-        .unwrap_or(false);
+    let tls = cfg.tls().enabled;
     let target = format!("{}://127.0.0.1:{}{path}", if tls { "https" } else { "http" }, cfg.port);
     let previous = state
         .forwarders

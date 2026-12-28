@@ -40,12 +40,7 @@ type ChannelAliases = HashMap<String, Vec<OAuthAlias>>;
 /// table once; one without a table takes no lock.
 pub fn global_aliases(cfg: &Config) -> Arc<ChannelAliases> {
     static NONE: LazyLock<Arc<ChannelAliases>> = LazyLock::new(Arc::default);
-    match cfg
-        .document
-        .get("oauth")
-        .and_then(|o| o.get("model-alias"))
-        .and_then(serde_yaml_ng::Value::as_mapping)
-    {
+    match cfg.oauth_model_aliases() {
         Some(map) => cfg.derived(|_| channel_aliases(map)),
         None => NONE.clone(),
     }

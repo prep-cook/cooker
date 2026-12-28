@@ -18,7 +18,6 @@ use crate::Runtime;
 
 use super::{CACHE_LIMIT, Catalog, File, Model, load};
 
-const DEFAULT_URL: &str = "https://artificialanalysis.ai/api/v2/language/models/free";
 const TTL: Duration = Duration::from_secs(24 * 3600);
 const RETRY: Duration = Duration::from_secs(3600);
 const PAGE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -43,19 +42,16 @@ pub(crate) struct Generation {
 
 impl Source {
     fn from_config(config: &Config) -> Self {
-        let aa = &config.document["artificial-analysis"];
-        let text = |name| aa[name].as_str().unwrap_or_default().trim();
-        let url = text("url");
-        let cache = text("cache-file");
+        let aa = config.benchmarks();
         Self {
-            key: text("api-key").to_owned(),
-            url: if url.is_empty() { DEFAULT_URL } else { url }.to_owned(),
-            cache: (!cache.is_empty()).then(|| PathBuf::from(cache)),
+            key: aa.api_key.to_owned(),
+            url: aa.url.to_owned(),
+            cache: aa.cache_file.map(Path::to_path_buf),
         }
     }
 
     fn fetch_enabled(&self) -> bool {
-        !self.key.is_empty() && (!cfg!(test) || self.url != DEFAULT_URL)
+        !self.key.is_empty() && (!cfg!(test) || self.url != ck_config::DEFAULT_BENCHMARK_URL)
     }
 }
 

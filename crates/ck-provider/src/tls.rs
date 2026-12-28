@@ -10,8 +10,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ck_config::Config;
-
 use crate::proxy::{Hooks, Proxy};
 use wreq::tls::session::LruTlsSessionCache;
 use wreq::tls::{AlpnProtocol, ExtensionType, KeyShare, TlsOptions, TlsVersion};
@@ -32,23 +30,6 @@ pub struct Transport {
 }
 
 type ClientsKey = (Proxy, Option<Duration>);
-
-/// `requests.tls-handshake-timeout-seconds` (Go `SDKConfig.TLSHandshakeTimeout`, v8.0.35
-/// 345cc9d5 and b3dc6c3f): the bound on TLS establishment through the Claude Code and
-/// Chrome transports. 0 or less turns it off; Go saturates values past its duration range.
-/// Read from each request's config snapshot, so a reload applies to the next dial.
-pub(crate) fn handshake_timeout(cfg: &Config) -> Option<Duration> {
-    let seconds = cfg
-        .document
-        .get("requests")?
-        .get("tls-handshake-timeout-seconds")?
-        .as_i64()?;
-    u64::try_from(seconds).ok().filter(|s| *s > 0).map(|s| match s {
-        // Past time.Duration's range Go saturates at math.MaxInt64 nanoseconds.
-        s if s > i64::MAX as u64 / 1_000_000_000 => Duration::from_nanos(i64::MAX as u64),
-        s => Duration::from_secs(s),
-    })
-}
 
 /// Bounds TLS establishment with `handshake`.
 // ponytail: wreq has no handshake-only hook, so the bound also covers DNS, the TCP connect
@@ -336,7 +317,7 @@ mod tests {
 
     #[test]
     fn handshake_timeout_reads_the_requests_key() {
-        let read = |yaml: &str| handshake_timeout(&ck_config::Config::parse(yaml).unwrap());
+        let read = |yaml: &str| ck_config::Config::parse(yaml).unwrap().tls_handshake_timeout();
         assert_eq!(
             read("requests:\n  tls-handshake-timeout-seconds: 7\n"),
             Some(Duration::from_secs(7))

@@ -92,28 +92,13 @@ const HEAD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
 /// The length of the client's HTTP/2 connection preface.
 const H2_PREFACE: usize = 24;
 
-/// The configured TLS settings (`server.tls`).
-fn tls_settings(cfg: &Config) -> (bool, String, String) {
-    let tls = cfg.document.get("server").and_then(|s| s.get("tls"));
-    let get = |k: &str| tls.and_then(|t| t.get(k));
-    let text = |k: &str| {
-        get(k)
-            .and_then(serde_yaml_ng::Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
-    };
-    let enable = get("enable").and_then(serde_yaml_ng::Value::as_bool).unwrap_or(false);
-    (enable, text("cert"), text("key"))
-}
-
 /// Go's TLS setup in `Server.Start`: `None` when `server.tls.enable` is off; an error,
 /// worded as Go's, when the certificate or key path is empty or the pair does not load.
 // ponytail: load failures carry BoringSSL's reason, not Go's `tls.LoadX509KeyPair`
 // text; the "failed to start HTTPS server: " prefix and the startup abort match.
 pub fn tls_acceptor(cfg: &Config) -> anyhow::Result<Option<Arc<SslAcceptor>>> {
-    let (enable, cert, key) = tls_settings(cfg);
-    if !enable {
+    let ck_config::Tls { enabled, cert, key } = cfg.tls();
+    if !enabled {
         return Ok(None);
     }
     if cert.is_empty() || key.is_empty() {
@@ -122,12 +107,12 @@ pub fn tls_acceptor(cfg: &Config) -> anyhow::Result<Option<Arc<SslAcceptor>>> {
     let fail = |e: &dyn std::fmt::Display| anyhow::anyhow!("failed to start HTTPS server: {e}");
     let read = |path: &str| std::fs::read(path).map_err(|e| fail(&format!("open {path}: {e}")));
     // Read first so a missing file reports the path, as Go's os.ReadFile error does.
-    read(&cert)?;
-    read(&key)?;
+    read(cert)?;
+    read(key)?;
     let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).map_err(|e| fail(&e))?;
-    builder.set_certificate_chain_file(&cert).map_err(|e| fail(&e))?;
+    builder.set_certificate_chain_file(cert).map_err(|e| fail(&e))?;
     builder
-        .set_private_key_file(&key, SslFiletype::PEM)
+        .set_private_key_file(key, SslFiletype::PEM)
         .map_err(|e| fail(&e))?;
     builder
         .check_private_key()

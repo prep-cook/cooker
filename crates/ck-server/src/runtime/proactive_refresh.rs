@@ -40,13 +40,7 @@ impl ProactiveRefresh {
     }
 
     fn workers(&self, cfg: &Config) -> Arc<Semaphore> {
-        let limit = cfg
-            .document
-            .get("oauth")
-            .and_then(|o| o.get("auth-auto-refresh-workers"))
-            .and_then(serde_yaml_ng::Value::as_i64)
-            .filter(|n| *n > 0)
-            .map_or(16, |n| (n as usize).min(Semaphore::MAX_PERMITS));
+        let limit = cfg.auth_auto_refresh_workers().min(Semaphore::MAX_PERMITS);
         let mut workers = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
         if workers.as_ref().is_none_or(|(previous, _)| *previous != limit) {
             *workers = Some((limit, Arc::new(Semaphore::new(limit))));

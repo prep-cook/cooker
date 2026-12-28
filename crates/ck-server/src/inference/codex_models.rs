@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use ck_config::Config;
 use ck_model_catalog::codex_catalog::{self, ModelFacts};
 use ck_provider::json::GoValue;
 use ck_provider::registry::ModelInfo;
@@ -30,13 +29,6 @@ const APPLY_PATCH_PROVIDERS: [&str; 11] = [
     "copilot",
 ];
 
-fn flag(cfg: &Config, path: &[&str]) -> bool {
-    path.iter()
-        .try_fold(&cfg.document, |v, k| v.get(*k))
-        .and_then(serde_yaml_ng::Value::as_bool)
-        .unwrap_or(false)
-}
-
 /// The catalog as sent, or with `detail` the entry with that slug; `None` when there is none.
 pub(super) fn body(rt: &Runtime, catalog: &Catalog, client_version: &str, detail: Option<&str>) -> Option<String> {
     let cfg = &catalog.config;
@@ -52,7 +44,7 @@ pub(super) fn body(rt: &Runtime, catalog: &Catalog, client_version: &str, detail
                     && (APPLY_PATCH_PROVIDERS.contains(&p.as_str()) || ck_provider::openai_compat::handles(p))
             })
     };
-    let capability: Option<&dyn Fn(&str) -> bool> = if flag(cfg, &["client", "codex", "enable-apply-patch"]) {
+    let capability: Option<&dyn Fn(&str) -> bool> = if cfg.codex_enable_apply_patch() {
         Some(&apply_patch)
     } else {
         None
@@ -60,7 +52,7 @@ pub(super) fn body(rt: &Runtime, catalog: &Catalog, client_version: &str, detail
     // Go `SupportsNativeToolSearchForModel`, consulted while upstream.claude.tool-search
     // is on: every enabled credential serving the model (else its unprefixed ID) is a
     // Claude credential with native tool search for its execution model.
-    let native = flag(cfg, &["upstream", "claude", "tool-search"]).then(|| {
+    let native = cfg.claude_tool_search().then(|| {
         (
             &catalog.credentials,
             dynamic::global_aliases(cfg),

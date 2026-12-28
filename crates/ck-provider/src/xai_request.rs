@@ -61,16 +61,6 @@ fn bad_request(message: impl Into<String>) -> ExecError {
     ExecError::local(400, FailureScope::Request, message)
 }
 
-/// `upstream.xai.inject-x-search`, shared by OAuth and API-key credentials.
-pub(crate) fn inject_x_search(cfg: &Config) -> bool {
-    cfg.document
-        .get("upstream")
-        .and_then(|p| p.get("xai"))
-        .and_then(|x| x.get("inject-x-search"))
-        .and_then(serde_yaml_ng::Value::as_bool)
-        .unwrap_or(false)
-}
-
 /// Refuses tools whose namespace names would be repeated past
 /// [`MAX_REPEATED_NAMESPACE_BYTES`]; to run before anything qualifies a nested tool's name.
 pub(crate) fn check_namespace_bytes(body: &[u8]) -> Result<(), ExecError> {
@@ -121,7 +111,7 @@ pub(crate) fn shape_tools(
     cfg: &Config,
     apply_patch: &mut apply_patch::State,
 ) -> Result<(Vec<u8>, Tools), ExecError> {
-    let will_inject = inject_x_search(cfg);
+    let will_inject = cfg.xai_inject_x_search();
     let fold = should_fold_namespace_tools(&body, will_inject);
     let namespace_tools = collect_namespace_refs(&body, fold);
     for (name, r) in &namespace_tools {

@@ -239,16 +239,13 @@ pub fn problems<C: std::borrow::Borrow<Credential>>(cfg: &ck_config::Config, cre
         }
     };
     let names = crate::credentials::entry_names(cfg);
-    let routers = cfg.document["model-routers"].as_sequence().into_iter().flatten();
-    let blocks = std::iter::once(("routing.providers".to_owned(), &cfg.document["routing"]["providers"])).chain(
-        routers.map(|r| {
-            let name = r["name"].as_str().unwrap_or_default().trim();
-            (format!("model-routers {name:?} providers"), &r["providers"])
-        }),
-    );
+    let routers = cfg.model_routers().map(|router| {
+        let name = router.name_for_diagnostics();
+        (format!("model-routers {name:?} providers"), router.provider_selectors())
+    });
+    let blocks = std::iter::once(("routing.providers".to_owned(), cfg.routing_provider_selectors())).chain(routers);
     let mut out = Vec::new();
-    for (at, block) in blocks {
-        let (exclude, order, repeated) = ck_config::routing::parse_providers(block);
+    for (at, (exclude, order, repeated)) in blocks {
         for s in repeated {
             out.push(format!("{at}: {s:?} is listed twice in order; its first tier applies"));
         }

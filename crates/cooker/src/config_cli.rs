@@ -168,13 +168,7 @@ pub(crate) fn run(
                 !host.contains(['\r', '\n']),
                 "configured listener host contains line breaks"
             );
-            let tls = config
-                .document
-                .get("server")
-                .and_then(|server| server.get("tls"))
-                .and_then(|tls| tls.get("enable"))
-                .and_then(|enable| enable.as_bool())
-                .unwrap_or(false);
+            let tls = config.tls().enabled;
             println!("{host}\n{}\n{tls}", config.port);
         }
     }

@@ -60,13 +60,7 @@ pub fn set_hint(id: &str, hint: Hint) {
 
 /// `antigravityCreditsRetryEnabled`.
 pub fn enabled(cfg: &Config) -> bool {
-    cfg.document
-        .get("oauth")
-        .and_then(|o| o.get("providers"))
-        .and_then(|p| p.get("antigravity"))
-        .and_then(|a| a.get("antigravity-credits"))
-        .and_then(serde_yaml_ng::Value::as_bool)
-        .unwrap_or(false)
+    cfg.antigravity_credits()
 }
 
 /// The credential copy a credits attempt runs with.

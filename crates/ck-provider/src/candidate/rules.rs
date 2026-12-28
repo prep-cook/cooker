@@ -28,12 +28,8 @@ impl Rules {
 /// Go `cfg.OpenAICompatibility` for cooling: enabled entries with a base URL (Go
 /// `SanitizeOpenAICompatibility`), in config order, with their `disable-cooling`.
 pub fn compat_cooling(cfg: &ck_config::Config) -> Vec<(String, Option<bool>)> {
-    cfg.document
-        .get("api-keys")
-        .and_then(|k| k.get("openai-compatibility"))
-        .and_then(serde_yaml_ng::Value::as_sequence)
-        .into_iter()
-        .flatten()
+    cfg.api_key_groups("openai-compatibility")
+        .iter()
         .filter(|g| {
             g.get("base-url")
                 .and_then(serde_yaml_ng::Value::as_str)

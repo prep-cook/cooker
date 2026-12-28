@@ -9,7 +9,7 @@ use ck_config::Config;
 use tokio::sync::oneshot;
 
 use super::mdns::Responder;
-use super::{DiscoveryConfig, ServiceSpec, build_service_spec};
+use super::{ServiceSpec, build_service_spec};
 
 const REFRESH: Duration = Duration::from_secs(15);
 
@@ -73,7 +73,7 @@ impl State {
         if changed {
             self.last_error = None;
         }
-        let d = DiscoveryConfig::from_document(&cfg.document);
+        let d = cfg.discovery();
         if !d.enabled {
             self.stop(Some("discovery: stopping mDNS advertisement (disabled by config)"))
                 .await;

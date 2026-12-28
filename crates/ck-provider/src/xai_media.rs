@@ -28,11 +28,12 @@ use crate::xai_exec;
 use crate::xai_response::{self as response, text};
 
 mod jobs;
+pub use jobs::JobBinding;
 use jobs::JobLedger;
 #[cfg(test)]
 pub(crate) use jobs::Slot;
 pub(crate) use jobs::{Admission, jobs_full, unknown_job};
-pub use jobs::{JobBinding, JobKind, JobTable};
+pub(crate) use jobs::{JobKind, JobTable};
 mod image_jobs;
 mod speech;
 use speech::{speech_model_unavailable, speech_voice};
