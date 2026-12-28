@@ -79,3 +79,44 @@ async fn early_close_idle_streams_report_an_upstream_timeout() {
     let log = std::fs::read_to_string(logs.path()).unwrap();
     assert_eq!(log.matches("upstream stream idle timeout").count(), 4, "{log}");
 }
+
+#[tokio::test]
+async fn an_upstream_without_headers_is_a_gateway_timeout() {
+    for (case, kind) in [
+        (CHAT, "/error/type"),
+        (RESPONSES, "/error/type"),
+        (MESSAGES, "/error/type"),
+        (GEMINI, "/error/status"),
+    ] {
+        for stream in [false, true] {
+            let reply = Reply::sse(case.opening).pause_reply(Arc::new(tokio::sync::Notify::new()));
+            let upstream = StreamUpstream::start([reply]).await;
+            let rt = crate::testing::runtime(&format!(
+                "requests: {{upstream-timeouts: {{header-seconds: 1}}}}\napi-keys:\n  {}",
+                case.entry.replace("BASE", &upstream.url()),
+            ))
+            .await;
+            let path = (case.path)(stream);
+            let body = case.body.replacen('{', &format!(r#"{{"stream":{stream},"#), 1);
+            let request = axum::http::Request::post(path)
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap();
+            let response = tokio::time::timeout(WAIT, crate::routes::router(rt.clone()).oneshot(request))
+                .await
+                .unwrap()
+                .unwrap();
+            let status = response.status();
+            let answer = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            let answer: Value = serde_json::from_slice(&answer).unwrap();
+            assert_eq!(status, 504, "{path}: {answer}");
+            let expected = match path {
+                "/v1/messages" => "timeout_error",
+                "/v1/chat/completions" | "/v1/responses" => "server_error",
+                _ => "DEADLINE_EXCEEDED",
+            };
+            assert_eq!(answer.pointer(kind).unwrap(), expected, "{path}: {answer}");
+            rt.finish_shutdown().await.unwrap();
+        }
+    }
+}

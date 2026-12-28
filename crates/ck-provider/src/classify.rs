@@ -74,11 +74,11 @@ pub fn is_unauthorized(e: &ExecError) -> bool {
     !explicit_request_scoped(e) && go_status(e) == 401
 }
 
-/// Downstream status for a terminal error. Go answers status-less errors with 500.
+/// Downstream status for a terminal error. Without an upstream status it is 500, or 504 for a time limit.
 pub fn response_status(e: &ExecError) -> u16 {
     match go_status(e) {
-        0 => 500,
-        s => s,
+        0 if e.status != 504 => 500,
+        _ => e.status,
     }
 }
 

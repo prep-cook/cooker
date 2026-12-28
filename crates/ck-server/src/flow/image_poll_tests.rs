@@ -135,17 +135,23 @@ async fn media_jobs_do_not_fail_over_after_submission() {
         (CREATE, BODY, JOB, "grok-imagine-image"),
         (VIDEO_CREATE, VIDEO_BODY, VIDEO_JOB, "grok-imagine-video"),
     ] {
-        for (reply, message) in [
+        for (reply, status, message) in [
             (
                 Reply::json(job).pause_reply(Arc::new(Notify::new())),
+                504,
                 "upstream sent no response headers in time",
             ),
             (
                 Reply::json(job).first_byte_after(Duration::from_secs(3)),
+                504,
                 "upstream stream idle timeout",
             ),
-            (Reply::reset(), "upstream request failed"),
-            (Reply::json(job).short_by(1).cut_after(2), "upstream request failed"),
+            (Reply::reset(), 500, "upstream request failed"),
+            (
+                Reply::json(job).short_by(1).cut_after(2),
+                500,
+                "upstream request failed",
+            ),
         ] {
             let first = StreamUpstream::start([reply]).await;
             let second = StreamUpstream::start([Reply::json(job)]).await;
@@ -157,7 +163,10 @@ async fn media_jobs_do_not_fail_over_after_submission() {
             let response = receive(send(addr, route, body).await).await;
             assert_eq!(first.captured().len(), 1, "{route}: {response}");
             assert_eq!(second.requests(), 0, "{route}: {response}");
-            assert!(response.starts_with("HTTP/1.1 500 "), "{route}: {response}");
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{route}: {response}"
+            );
             assert!(response.contains(message), "{route}: {response}");
             server.abort();
             rt.finish_shutdown().await.unwrap();
