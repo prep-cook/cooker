@@ -318,8 +318,12 @@ impl Capability for ClientCapability {
     }
 }
 
-/// Publishes the sanitized failure a response ingress ends with: the code and message of
-/// invalid boundary input, with the failure's own status and `error` event scope.
+/// Safe client message for an upstream deadline, without the operator's deadline details.
+pub fn upstream_timeout_message(status: u64) -> Option<&'static str> {
+    (status == 504).then_some("Upstream timed out")
+}
+
+/// Publishes a sanitized failure with its status and scope.
 pub(crate) fn upstream_failure(
     emitter: &mut event::Emitter,
     owner: &mut Writer,
@@ -331,9 +335,15 @@ pub(crate) fn upstream_failure(
         event::Kind::Error,
         event::Scope::default(),
         |e| {
-            e.bytes(b",\"code\":\"stream.invalid_input\",\"status\":")?;
+            let timeout = upstream_timeout_message(u64::from(status));
+            if timeout.is_none() {
+                e.bytes(b",\"code\":\"stream.invalid_input\"")?;
+            }
+            e.bytes(b",\"status\":")?;
             e.unsigned(u64::from(status))?;
-            e.bytes(b",\"message\":\"Invalid boundary input\",\"scope\":")?;
+            e.bytes(b",\"message\":")?;
+            e.string(timeout.unwrap_or("Invalid boundary input"))?;
+            e.bytes(b",\"scope\":")?;
             e.string(scope)
         },
         |_| Ok(()),

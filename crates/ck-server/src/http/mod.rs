@@ -1,6 +1,7 @@
 //! HTTP body limits, JSON decoding and response helpers.
 
 pub mod body_limit;
+pub(crate) mod early_close;
 pub(crate) mod errors;
 pub(crate) mod gojson;
 pub(crate) mod respond;
@@ -47,3 +48,6 @@ mod tests {
         assert_eq!(super::percent_decode("/%E2%82%AC%ff"), "/€\u{fffd}");
     }
 }
+
+#[cfg(test)]
+mod early_close_tests;

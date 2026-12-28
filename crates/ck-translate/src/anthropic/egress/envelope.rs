@@ -230,11 +230,11 @@ impl Egress {
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
         let kind = super::super::error_type(record, record.member(record.root(), "type")?)?;
-        let kind = match (kind, record.member(record.root(), "status")?) {
-            (Some((kind, _)), _) => kind,
-            (None, Some(n)) => super::super::status_error_type(record.unsigned(n)?),
-            (None, None) => "api_error",
+        let status = match record.member(record.root(), "status")? {
+            Some(n) => record.unsigned(n)?,
+            None => 500,
         };
+        let kind = kind.map_or_else(|| super::super::status_error_type(status), |(kind, _)| kind);
         use ck_provider::codec::gemini::response::{MALFORMED_FUNCTION_CALL, MALFORMED_FUNCTION_CALL_MESSAGE};
         let malformed = match record.member(record.root(), "code")? {
             Some(n) => record.string_is(n, MALFORMED_FUNCTION_CALL)?,
@@ -243,7 +243,7 @@ impl Egress {
         let message = if malformed {
             MALFORMED_FUNCTION_CALL_MESSAGE
         } else {
-            "Response failed"
+            codec::upstream_timeout_message(status).unwrap_or("Response failed")
         };
         if malformed && self.mode == BodyMode::Streaming {
             for index in 0..self.blocks.len() {
