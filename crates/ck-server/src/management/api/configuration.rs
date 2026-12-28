@@ -116,6 +116,7 @@ impl Management {
     pub(super) fn subscribe_configuration(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let notify_owner = weak.clone();
+        let recovery_owner = weak.clone();
         let notify = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let installed = notify.clone();
         // Retain the original transition input until this whole adapter completes.
@@ -155,6 +156,13 @@ impl Management {
                         }
                     }
                     Ok(())
+                },
+                move || {
+                    if let Some(state) = recovery_owner.upgrade() {
+                        state.config.pin_configuration_owner(state.clone());
+                        state.reconcile_credentials(None);
+                        state.credential_changes.notify_one();
+                    }
                 },
                 move |view| {
                     // The initial view is announced once its installation succeeded

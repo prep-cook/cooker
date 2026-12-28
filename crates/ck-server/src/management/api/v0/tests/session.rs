@@ -312,3 +312,18 @@ async fn wrong_keys_count_with_the_guard_and_a_correct_one_resets_them() {
         assert!(error["detail"].as_str().unwrap().starts_with("IP banned"), "{error}");
     }
 }
+
+#[tokio::test]
+async fn reimport_only_ends_sessions_for_a_changed_password() {
+    let server = server();
+    let import = |password: &str| {
+        let yaml = format!("management: {{secret-key: {password}}}");
+        server.state.config.import_yaml(&yaml, "test", "").unwrap().written
+    };
+    assert!(import(KEY));
+    let held = sign_in(&server, None).await;
+    assert!(!import(KEY));
+    assert_eq!(status(&server, Method::GET, SESSION, &held.headers()).await, 204);
+    assert!(import("another-password"));
+    assert_eq!(status(&server, Method::GET, SESSION, &held.headers()).await, 401);
+}

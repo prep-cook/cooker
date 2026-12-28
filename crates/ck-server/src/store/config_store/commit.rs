@@ -40,7 +40,7 @@ impl ConfigStore {
             for r in &mut next {
                 let stored = current.iter().find(|c| c.kind == r.kind && c.id == r.id);
                 resources::resolve_secrets(r, stored).map_err(fault_422)?;
-                resources::hash_management_key(r).map_err(fault_422)?;
+                resources::hash_management_key(r, stored).map_err(fault_422)?;
                 if let Some(stored) = stored {
                     r.created_rev = stored.created_rev;
                     r.rev = stored.rev;
@@ -255,7 +255,7 @@ fn candidate(accepted: &State, resources: &[Resource], revision: Revision, shown
         .collect();
     history.sort_by(|a, b| (a.kind.name(), &a.id).cmp(&(b.kind.name(), &b.id)));
     candidate.changes.insert(rev, Arc::new(history));
-    key_usage::retain_counted(&mut candidate);
+    key_usage::retain_counted(&mut candidate, &accepted.resources);
     candidate
 }
 
@@ -409,7 +409,7 @@ fn apply(next: &mut Vec<Resource>, op: &Op) -> Result<(), CommitError> {
                 r.created_rev = e.created_rev;
             }
             resources::resolve_secrets(&mut r, existing).map_err(fault_422)?;
-            resources::hash_management_key(&mut r).map_err(fault_422)?;
+            resources::hash_management_key(&mut r, existing).map_err(fault_422)?;
             match at {
                 Some(i) => next[i] = r,
                 None => next.push(r),
@@ -430,7 +430,7 @@ fn apply(next: &mut Vec<Resource>, op: &Op) -> Result<(), CommitError> {
             let mut r = resources::redacted(&stored);
             merge_patch(&mut r.spec, patch);
             resources::resolve_secrets(&mut r, Some(&stored)).map_err(fault_422)?;
-            resources::hash_management_key(&mut r).map_err(fault_422)?;
+            resources::hash_management_key(&mut r, Some(&stored)).map_err(fault_422)?;
             next[i] = r;
         }
         Op::Delete { kind, id, if_rev } => {
@@ -549,7 +549,7 @@ fn from_document(doc: &Json, current: &[Resource]) -> Result<Vec<Resource>, Comm
     for r in &mut split {
         let stored = current.iter().find(|s| s.kind == r.kind && s.id == r.id);
         resources::resolve_secrets(r, stored).map_err(fault_422)?;
-        resources::hash_management_key(r).map_err(fault_422)?;
+        resources::hash_management_key(r, stored).map_err(fault_422)?;
     }
     Ok(split)
 }

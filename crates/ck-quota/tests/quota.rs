@@ -30,6 +30,7 @@ impl MemoryStore {
     fn with(records: &[(&str, u64)]) -> Arc<MemoryStore> {
         let store = MemoryStore::default();
         let record = |used| Record {
+            generation: 0,
             unit: ck_quota::Unit::Tokens,
             used,
             reset: Reset::Never,

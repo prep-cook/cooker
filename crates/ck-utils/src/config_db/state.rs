@@ -11,7 +11,7 @@ use serde::Serialize;
 use super::passkeys::{self, Passkey};
 use super::schema::{all, initialize, stored_kind};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Document {
     pub bytes: Arc<Vec<u8>>,
     pub rev: i64,
@@ -34,6 +34,8 @@ pub struct State {
     pub cooldowns: BTreeMap<String, String>,
     /// What each client key with a limit has used, by its id.
     pub key_usage: BTreeMap<String, String>,
+    /// First acceptable revision for an in-flight count. No writer survives a restart.
+    pub key_resets: BTreeMap<String, u64>,
     /// What all requests of a day used and would have cost, by its date (`YYYY-MM-DD`).
     pub usage_days: BTreeMap<String, Arc<str>>,
     pub passkeys: BTreeMap<String, Passkey>,
@@ -106,6 +108,7 @@ impl State {
             documents,
             cooldowns,
             key_usage,
+            key_resets: BTreeMap::new(),
             usage_days,
             passkeys: passkeys::read(conn)?,
         })

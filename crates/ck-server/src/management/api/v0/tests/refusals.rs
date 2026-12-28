@@ -264,6 +264,7 @@ async fn an_import_is_refused_like_a_write() {
             "/proxy-url",
         ),
         ("server:\n  port: 99999\n", 400, "invalid_value", "/port"),
+        ("server: {tls: {enable: true}}", 400, "invalid_value", "/tls/cert"),
         (
             "routing:\n  session-affinity-ttl: soon\n",
             400,

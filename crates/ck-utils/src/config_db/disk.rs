@@ -56,6 +56,7 @@ pub fn open_workspace(path: &Path, create: bool, root: PathBuf) -> anyhow::Resul
     // The native guard is the only cross-process exclusion: no shared SQL
     // coordinator spans the databases of one temporary namespace.
     let ownership = ownership(&path)?;
+    remove_abandoned_snapshot(&path)?;
     private_dir(&root)?;
     let directory = root.join(path_hash(&path));
     // Other namespaces may contain valid unacknowledged grants. Only their own
@@ -63,6 +64,7 @@ pub fn open_workspace(path: &Path, create: bool, root: PathBuf) -> anyhow::Resul
     private_dir(&directory)?;
     // Ownership depends on the native lock alone, never on what the directory holds.
     let live = directory.join("live.db");
+    remove_abandoned_snapshot(&live)?;
     let existing = match std::fs::metadata(&live) {
         Ok(metadata) if metadata.len() > 0 => match open_live(&live) {
             Ok(conn) => {
@@ -234,6 +236,21 @@ fn integrity_check_text_alone_does_not_indicate_corruption() {
     assert!(!corrupt(&anyhow::Error::msg(failed_check)));
 }
 
+// The owner gate serializes installs, so each destination needs just one construction name.
+fn snapshot_path(destination: &Path) -> PathBuf {
+    destination.with_file_name(format!(".cooker-snapshot-{}.tmp", path_hash(destination)))
+}
+
+fn remove_abandoned_snapshot(destination: &Path) -> std::io::Result<()> {
+    let path = snapshot_path(destination);
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() && owned(&metadata) => std::fs::remove_file(path),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Publishes the bootstrap snapshot of `conn` at `destination`.
 pub fn publish_bootstrap(conn: &Connection, destination: &Path) -> anyhow::Result<()> {
     install(
@@ -258,9 +275,11 @@ pub fn install(
     build: impl FnOnce(&Path) -> anyhow::Result<()>,
     replaced: impl FnOnce(),
 ) -> anyhow::Result<File> {
-    let temporary = destination.with_file_name(format!(".cooker-snapshot-{}.tmp", uuid::Uuid::new_v4()));
+    // An earlier install that could neither rename its file nor remove it left the name taken.
+    remove_abandoned_snapshot(destination)?;
+    let temporary = snapshot_path(destination);
+    let file = private_file(&temporary, "temporary database file")?;
     let result = (|| {
-        let file = private_file(&temporary, "temporary database file")?;
         build(&temporary)?;
         file.sync_all()?;
         #[cfg(any(test, feature = "testing"))]

@@ -50,6 +50,8 @@ pub enum Unit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
+    /// Configuration revision that started this count. A delayed save must not undo a reset.
+    pub generation: u64,
     pub unit: Unit,
     pub used: u64,
     /// The kind of period `used` was counted in: a count is worth nothing in another.
@@ -59,8 +61,9 @@ pub struct Record {
 }
 
 impl Record {
-    fn new(unit: Unit, reset: Reset, today: NaiveDate) -> Record {
+    fn new(unit: Unit, reset: Reset, today: NaiveDate, generation: u64) -> Record {
         Record {
+            generation,
             unit,
             used: 0,
             reset,
@@ -71,7 +74,7 @@ impl Record {
     /// Starts anew once a later period began. A clock that went back changes nothing.
     fn roll(&mut self, today: NaiveDate) {
         if self.reset.start(today) > self.since {
-            *self = Record::new(self.unit, self.reset, today);
+            *self = Record::new(self.unit, self.reset, today, self.generation);
         }
     }
 }
@@ -100,9 +103,12 @@ impl Standing {
     }
 }
 
-/// The persistence seam the assembly layer implements (with ck-utils). Both calls block and
-/// run on blocking threads.
+/// The persistence seam the assembly layer implements. Loads and saves run on blocking threads.
 pub trait Store: Send + Sync + 'static {
+    /// The installed configuration revision, read from memory. Stores without configuration use one generation.
+    fn generation(&self) -> u64 {
+        0
+    }
     /// The last saved image; empty when nothing was ever saved.
     fn load(&self) -> io::Result<Image>;
     /// Replaces the saved image durably; an error means it may not be durable.
@@ -253,6 +259,7 @@ pub struct Unsaved {
 /// The shared quota state. Cheap to clone.
 #[derive(Clone)]
 pub struct Quota {
+    store: std::sync::Weak<dyn Store>,
     inner: Arc<Inner>,
 }
 
@@ -360,8 +367,12 @@ pub async fn start(store: Arc<dyn Store>, clock: Arc<dyn Clock>) -> io::Result<(
         dirty: Notify::new(),
     });
     let (stop, stopped) = watch::channel(false);
+    let quota = Quota {
+        store: Arc::downgrade(&store),
+        inner: inner.clone(),
+    };
     let task = tokio::spawn(write(inner.clone(), store, clock, stopped));
-    Ok((Quota { inner: inner.clone() }, Writer { stop, task, inner }))
+    Ok((quota, Writer { stop, task, inner }))
 }
 
 /// The single writer: saves the latest whole image when memory is ahead, one blocking save at
@@ -424,6 +435,7 @@ impl Quota {
     /// without one goes away.
     pub fn configure(&self, limits: impl IntoIterator<Item = (String, Limit)>) {
         let today = self.inner.clock.today();
+        let generation = self.store.upgrade().map_or(0, |store| store.generation());
         let mut state = self.inner.lock();
         let before = state.image();
         let mut held = std::mem::take(&mut state.records);
@@ -440,7 +452,7 @@ impl Quota {
             };
             let record = held_record
                 .filter(|record| record.reset == limit.reset)
-                .unwrap_or_else(|| Record::new(limit.unit, limit.reset, today));
+                .unwrap_or_else(|| Record::new(limit.unit, limit.reset, today, generation));
             state.records.insert(id.clone(), record);
             state.limits.insert(
                 id,
@@ -522,6 +534,7 @@ impl Quota {
             used,
             reset,
             since,
+            ..
         } = *record;
         drop(state);
         let standing = Standing {

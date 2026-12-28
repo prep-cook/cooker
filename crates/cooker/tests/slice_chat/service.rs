@@ -126,6 +126,7 @@ impl Service {
             let import = cooker::FirstImport::Required;
             let (store, _) = cooker::load_config(&self.root.join("cooker.db"), &self.config, import).unwrap();
             let record = ck_quota::Record {
+                generation: 1,
                 unit: ck_quota::Unit::Tokens,
                 used: 1,
                 reset: ck_quota::Reset::Never,

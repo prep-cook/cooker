@@ -76,8 +76,6 @@ fn tls_settings_follow_go_start() {
             .unwrap()
             .is_none()
     );
-    let err = error("server: {tls: {enable: true, cert: ' ', key: k.pem}}\n");
-    assert_eq!(err, "failed to start HTTPS server: tls.cert or tls.key is empty");
     // A certificate path that does not open is named.
     let err = error("server:\n  tls: {enable: true, cert: /nonexistent/c.pem, key: /nonexistent/k.pem}\n");
     assert!(

@@ -12,6 +12,7 @@ fn counted(id: &str, used: u64, reset: Reset) -> (String, Record) {
     (
         id.to_owned(),
         Record {
+            generation: 1,
             unit: ck_quota::Unit::Tokens,
             used,
             reset,
@@ -229,4 +230,46 @@ fn unreadable_count_warns_once_and_keeps_other_keys() {
             .count(),
         1
     );
+}
+
+#[test]
+fn delayed_save_cannot_undo_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cooker.db");
+    let store = crate::testing::config_store(&path).unwrap();
+    write(&store, limited("ck-a", 10, "never"));
+    let delayed = Image::from([counted("a", 10, Reset::Never)]);
+    write(&store, limited("ck-a", 10, "day"));
+    write(&store, limited("ck-a", 10, "never"));
+    store.save(&delayed).unwrap();
+    drop(store);
+    let store = ConfigStore::open_existing(&path).unwrap();
+    assert!(ck_quota::Store::load(&store).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn new_count_after_reset_survives_a_delayed_save() {
+    let store = Arc::new(ConfigStore::memory());
+    write(&store, limited("ck-a", 10, "never"));
+    let (quota, writer) = ck_quota::start(store.clone(), Arc::new(TokioClock)).await.unwrap();
+    let configure = |reset| {
+        let limit = Limit {
+            unit: ck_quota::Unit::Tokens,
+            amount: 10,
+            reset,
+        };
+        quota.configure([("a".to_owned(), limit)]);
+    };
+    configure(Reset::Never);
+    charge(&quota, 10);
+    until(|| quota.revisions().saved > 0).await;
+    let delayed = ck_quota::Store::load(&*store).unwrap();
+    write(&store, limited("ck-a", 10, "day"));
+    configure(Reset::Day);
+    write(&store, limited("ck-a", 10, "never"));
+    configure(Reset::Never);
+    charge(&quota, 2);
+    writer.shutdown().await.unwrap();
+    store.save(&delayed).unwrap();
+    assert_eq!(ck_quota::Store::load(&*store).unwrap()["a"].used, 2);
 }

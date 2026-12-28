@@ -29,6 +29,7 @@ pub(super) struct Subscriptions {
     next: u64,
     callbacks: BTreeMap<u64, Callback>,
     installers: BTreeMap<u64, Callback>,
+    recovery: BTreeMap<u64, Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// Removing the owner's handle unregisters its callback, without taking the
@@ -45,6 +46,7 @@ impl Drop for ConfigurationSubscription {
             let removed = {
                 let mut subscriptions = subscriptions.lock().unwrap_or_else(PoisonError::into_inner);
                 if self.installer {
+                    subscriptions.recovery.remove(&self.id);
                     subscriptions.installers.remove(&self.id)
                 } else {
                     subscriptions.callbacks.remove(&self.id)
@@ -135,13 +137,33 @@ impl ConfigStore {
     pub(crate) fn install_configuration_and_notify(
         &self,
         install: impl Fn(Arc<ConfigurationView>) -> anyhow::Result<()> + Send + Sync + 'static,
+        recover_credentials: impl Fn() + Send + Sync + 'static,
         notify: impl Fn(Arc<ConfigurationView>) -> anyhow::Result<()> + Send + Sync + 'static,
     ) -> anyhow::Result<(ConfigurationSubscription, ConfigurationSubscription)> {
         let _writer = self.writer()?;
         let view = Self::configuration_view(&self.current(), ConfigurationChange::Initial)?;
         let installer = self.register_configuration_view(Arc::new(install), true, view.clone())?;
         let notification = self.register_configuration_view(Arc::new(notify), false, view)?;
+        self.subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recovery
+            .insert(installer.id, Arc::new(recover_credentials));
         Ok((installer, notification))
+    }
+
+    pub(super) fn recover_credentials(&self) {
+        let callbacks: Vec<_> = self
+            .subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recovery
+            .values()
+            .cloned()
+            .collect();
+        for callback in callbacks {
+            callback();
+        }
     }
 
     fn register_configuration(&self, callback: Callback, installer: bool) -> anyhow::Result<ConfigurationSubscription> {
