@@ -33,6 +33,7 @@ pub struct Failure {
     pub cloudflare: bool,
     pub invalid_grant: bool,
     pub credential_scoped: bool,
+    pub quota_exhausted: bool,
     /// The upstream suspended the account for breaking its terms of service.
     pub terms_violation: bool,
     pub action: Action,
@@ -65,6 +66,7 @@ pub fn observed(outcome: &Outcome, cooling_disabled: bool) -> Observed {
             cloudflare: f.cloudflare,
             invalid_grant: f.invalid_grant,
             credential_scoped: f.credential_scoped,
+            quota_exhausted: f.quota_exhausted,
             action: f.action,
             cooling_disabled,
         }),

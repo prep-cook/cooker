@@ -14,6 +14,12 @@ pub struct Record {
     pub auth_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// Keep the rule's decision rather than rematching the error against later rules.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forced: bool,
+    /// A short rate limit and a challenge also set `quota.exceeded` but cannot authorize payment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quota_exhausted: bool,
     #[serde(default, with = "rfc3339")]
     pub next_retry_after: Option<SystemTime>,
     #[serde(default, skip_serializing_if = "String::is_empty")]

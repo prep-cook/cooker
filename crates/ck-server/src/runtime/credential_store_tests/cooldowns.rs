@@ -572,3 +572,25 @@ fn a_listing_hides_an_alias_whose_model_cools() {
     rt.store.reset_cooldowns("alias.json");
     assert!(listed("mid"));
 }
+
+#[test]
+fn forced_cooldown_survives_restart() {
+    let config = Config::parse(
+        "routing:\n  cooldown: {save-cooldown-status: true, disable-cooling: true}\n\
+         oauth:\n  request-scoped-errors:\n    claude: [{status: 429, match: [quota], action: stop-and-cooldown}]\n",
+    )
+    .unwrap();
+    let credentials = vec![cred("forced.json", "claude", false)];
+    let db = private_backend(&credentials);
+    let rt = runtime_over(config.clone(), credentials.clone(), db.clone());
+    let mut error = ExecError::local(429, FailureScope::Model, "quota");
+    error.retry_after = Some(Duration::from_secs(600));
+    select_model(&rt.store, "claude", "m", &[]).unwrap().fail(error);
+    assert!(select_model(&rt.store, "claude", "m", &[]).is_none());
+    rt.store.clear_disabled_cooldowns();
+    assert!(select_model(&rt.store, "claude", "m", &[]).is_none());
+    rt.store.flush_cooldowns();
+    drop(rt);
+    let rt = runtime_over(config, credentials, db);
+    assert!(select_model(&rt.store, "claude", "m", &[]).is_none());
+}

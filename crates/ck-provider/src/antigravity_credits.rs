@@ -63,6 +63,14 @@ pub fn enabled(cfg: &Config) -> bool {
     cfg.antigravity_credits()
 }
 
+/// A short rate limit can be retried without spending credits.
+pub fn quota_exhausted(error: &crate::exec::ExecError) -> bool {
+    use crate::antigravity_request::{RateLimit, decide_429};
+
+    crate::classify::go_status(error) == 429
+        && decide_429(&error.body, error.retry_after) == RateLimit::FullQuotaExhausted
+}
+
 /// The credential copy a credits attempt runs with.
 pub fn request_on(credential: &Credential) -> Credential {
     let mut copy = credential.clone();

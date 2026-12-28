@@ -96,6 +96,8 @@ pub struct Failed {
     pub invalid_grant: bool,
     /// `classify::credential_scoped`: the failure cools the whole credential.
     pub credential_scoped: bool,
+    /// The provider confirmed exhausted quota, not just a temporary limit.
+    pub quota_exhausted: bool,
     /// What the request-scoped rules and the classification ask for.
     pub action: Action,
     /// The account's resolved cooling switch: its metadata, then its compatibility entry,
@@ -326,9 +328,9 @@ impl Upstream {
         self.lock().state.reconcile(ids);
     }
 
-    /// Drops the cooldowns of each credential whose "disabled or cooling disabled" flag is
-    /// set. Returns whether there were any.
-    pub fn clear_disabled(&self, credentials: &[(&str, bool)]) -> bool {
+    /// Each tuple gives the credential ID, whether it is disabled and whether cooling is off.
+    /// A forced cooldown ignores only the cooling switch.
+    pub fn clear_disabled(&self, credentials: &[(&str, bool, bool)]) -> bool {
         self.lock().state.clear_disabled(credentials)
     }
 
@@ -380,6 +382,11 @@ impl Upstream {
     /// A live quota cooldown on the model key or the credential.
     pub fn quota_cooling(&self, id: &str, model: &str, now: Instant) -> bool {
         self.lock().state.quota_cooling(id, model, now)
+    }
+
+    /// Only a confirmed quota refusal permits spending credits during a cooldown.
+    pub fn quota_exhausted(&self, id: &str, model: &str, now: Instant) -> bool {
+        self.lock().state.quota_exhausted(id, model, now)
     }
 
     /// For tests: no rotation state is kept.

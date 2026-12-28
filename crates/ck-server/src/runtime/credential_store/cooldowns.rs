@@ -76,8 +76,7 @@ impl CredentialStore {
             .clone()
     }
 
-    /// Go `RestoreCooldownStates`, while saving is on: live records of live credentials whose
-    /// cooling is enabled, then a rewrite that drops everything else.
+    /// Rewrite the snapshot after restoring it to drop obsolete records.
     fn restore_cooldowns(&self) {
         if !self.saves_cooldowns() {
             return;
@@ -109,7 +108,7 @@ impl CredentialStore {
             let Some(c) = creds.iter().find(|c| c.id == record.auth_id.trim()) else {
                 continue;
             };
-            if c.disabled || rules.cooling_disabled(c) {
+            if c.disabled || (rules.cooling_disabled(c) && !record.forced) {
                 continue;
             }
             upstream.restore(&c.id, record, now, wall);
@@ -134,8 +133,14 @@ impl CredentialStore {
             inner
                 .creds
                 .iter()
-                .filter(|c| !c.disabled && !rules.cooling_disabled(c))
-                .flat_map(|c| upstream.records(&c.id, &c.provider, now, wall))
+                .filter(|c| !c.disabled)
+                .flat_map(|c| {
+                    let cooling_off = rules.cooling_disabled(c);
+                    upstream
+                        .records(&c.id, &c.provider, now, wall)
+                        .into_iter()
+                        .filter(move |record| !cooling_off || record.forced)
+                })
                 .collect::<Vec<_>>()
         };
         records.sort_by(|a, b| (&a.provider, &a.auth_id, &a.model).cmp(&(&b.provider, &b.auth_id, &b.model)));
@@ -191,10 +196,10 @@ impl CredentialStore {
         let rules = self.rules();
         let cleared = {
             let inner = self.read();
-            let flags: Vec<(&str, bool)> = inner
+            let flags: Vec<_> = inner
                 .creds
                 .iter()
-                .map(|c| (c.id.as_str(), c.disabled || rules.cooling_disabled(c)))
+                .map(|c| (c.id.as_str(), c.disabled, rules.cooling_disabled(c)))
                 .collect();
             self.control.selector().upstream().clear_disabled(&flags)
         };

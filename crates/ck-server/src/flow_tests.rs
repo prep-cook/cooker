@@ -4,6 +4,10 @@ use std::time::Duration;
 
 use super::*;
 
+#[path = "flow/candidates_tests.rs"]
+mod candidate_tests;
+#[path = "flow/credits_tests.rs"]
+mod credit_tests;
 #[path = "flow/router/tests.rs"]
 mod model_router_tests;
 #[path = "../tests/support/stream_upstream.rs"]

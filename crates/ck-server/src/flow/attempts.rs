@@ -1,5 +1,6 @@
 //! One request's run over its candidates: retry rounds, selection, each candidate's models.
 
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use ck_provider::executors::Executors;
@@ -117,6 +118,8 @@ struct Rounds {
     skipped: Option<ExecError>,
     /// The credentials this round counts against the request's attempt limit.
     attempted: Vec<String>,
+    /// Quota refusals survive retry rounds even when cooling is disabled.
+    refused: HashSet<String>,
 }
 
 impl Rounds {
@@ -203,6 +206,7 @@ impl Run<'_> {
             last: None,
             skipped: None,
             attempted: Vec::new(),
+            refused: HashSet::new(),
         };
         loop {
             let pick_failure = match self.round(routed, &mut rounds, eager_affinity).await {
@@ -210,19 +214,22 @@ impl Run<'_> {
                 ControlFlow::Continue(failure) => failure,
             };
             let round_error = rounds.error(pick_failure, &routed.route);
-            let Some(status) = retry_status(&round_error.error).filter(|_| !self.private) else {
-                return self.exhausted_or_credits(routed, round_error, rounds.upstream).await;
-            };
-            let candidates = self.current(&routed.route).unwrap_or_default();
-            let Some(wait) = self.rt.control.selector().retry_wait(
-                &self.routing,
-                &rounds.route,
-                &refs(&candidates),
-                status,
-                &rounds.attempted,
-                Instant::now(),
-            ) else {
-                return self.exhausted_or_credits(routed, round_error, rounds.upstream).await;
+            let wait = retry_status(&round_error.error)
+                .filter(|_| !self.private)
+                .and_then(|status| {
+                    let candidates = self.current(&routed.route).unwrap_or_default();
+                    self.rt.control.selector().retry_wait(
+                        &self.routing,
+                        &rounds.route,
+                        &refs(&candidates),
+                        status,
+                        &rounds.attempted,
+                        Instant::now(),
+                    )
+                });
+            let Some(wait) = wait else {
+                let outcome = self.exhausted(round_error, rounds.upstream);
+                return self.exhausted_or_credits(routed, outcome, rounds.refused).await;
             };
             if !wait.is_zero()
                 && let Some(terminal) = self.ended_within(jitter(wait, self.routing.max_retry_interval)).await
@@ -334,14 +341,7 @@ impl Run<'_> {
         }
         let mut sent = false;
         let tried = self
-            .models(
-                lease,
-                &target.models,
-                &target.selection_model,
-                pooled,
-                target.shown.as_deref(),
-                &mut sent,
-            )
+            .models(lease, &target, pooled, &mut sent, &mut rounds.refused)
             .await;
         if sent {
             rounds.attempted.push(c.id.clone());
@@ -413,23 +413,23 @@ impl Run<'_> {
     pub(super) async fn models(
         &mut self,
         mut lease: Lease,
-        models: &[(String, Option<usize>)],
-        selection_model: &str,
+        target: &UpstreamModels,
         pooled: bool,
-        shown: Option<&str>,
         sent: &mut bool,
+        refused: &mut HashSet<String>,
     ) -> Tried {
+        let models = &target.models;
         let route_model = lease.candidate.route_model.clone();
         let mut last = None;
         let mut skip = None;
         let mut refreshed = false;
         for (i, (upstream, row)) in models.iter().enumerate() {
-            let state = registry::state_model(selection_model, &route_model, upstream, pooled);
+            let state = registry::state_model(&target.selection_model, &route_model, upstream, pooled);
             lease.execution_model = state.clone();
             let ask = Ask {
                 upstream,
                 row: *row,
-                shown,
+                shown: target.shown.as_deref(),
                 repair: false,
             };
             let (error, rejection) = match self.attempt_model(lease, ask, &mut refreshed, sent).await {
@@ -464,6 +464,9 @@ impl Run<'_> {
                 }
             };
             let (outcome, stop) = self.verdict(&lease, upstream, &error);
+            if matches!(&outcome, Selected::Failure(f) if f.quota_exhausted) {
+                refused.insert(lease.candidate.credential.id.clone());
+            }
             // A credential-wide quota ends this credential's model pool.
             let last_here = stop || i + 1 == models.len() || classify::credential_scoped(&error);
             let error = Paired {
