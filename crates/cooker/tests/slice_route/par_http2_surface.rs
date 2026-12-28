@@ -81,7 +81,8 @@ async fn par_http2_chat_streams_upstream_for_a_non_stream_client() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].body["stream"], true, "{}", sent[0].body);
     assert_eq!(sent[0].body["messages"][0]["role"], "user");
-    let got = post(&service, "/v1/chat/completions", &body(true)).await;
+    let got =
+        read(post_request(&service, "/v1/chat/completions", &body(true)).header("X-Ck-Stream-Cursor", "v1.e.0")).await;
     assert_eq!(got.header("content-type"), "text/event-stream");
     assert!(got.text.starts_with("data: {"), "{}", got.text);
     assert!(got.text.contains(r#""content":"hi""#), "{}", got.text);
@@ -300,7 +301,7 @@ async fn par_http2_routes_decode_before_selection() {
     let mut failures = Vec::new();
     for row in accepted_rows().into_iter().chain(refused_rows()) {
         up.clear();
-        let got = post(&service, &row.path, &row.body).await;
+        let got = read(post_request(&service, &row.path, &row.body).header("X-Ck-Stream-Cursor", "v1.e.0")).await;
         let sent = up.sent();
         let accepted = row.sends == 1;
         let mut wrong = got.status != row.status || !got.text.contains(row.reply) || sent.len() != row.sends;

@@ -36,7 +36,7 @@ pub fn passthrough_headers(cfg: &Config) -> bool {
         .unwrap_or(false)
 }
 
-/// Go `cpaReservedResponseHeaders`: headers CPA manages itself.
+/// Headers the gateway manages itself.
 pub fn reserved_response_header(name: &str) -> bool {
     [
         "access-control-allow-credentials",
@@ -45,6 +45,8 @@ pub fn reserved_response_header(name: &str) -> bool {
         "access-control-allow-origin",
         "access-control-expose-headers",
         "access-control-max-age",
+        "x-ck-stream-cursor",
+        "x-ck-stream-id",
         "x-ck-trace-id",
     ]
     .iter()

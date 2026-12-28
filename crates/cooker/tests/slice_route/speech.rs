@@ -106,7 +106,15 @@ fn raw_audio_resumes_from_a_byte_cursor() {
     let backup = Mock::start(vec![]);
     let mut service = start(&primary, &backup);
     for path in [SPEECH, TTS] {
-        let (head, body) = http::read_message(&mut wire(service.port, "POST", path, CLIENT_KEY, &[], INPUT)).unwrap();
+        let (head, body) = http::read_message(&mut wire(
+            service.port,
+            "POST",
+            path,
+            CLIENT_KEY,
+            &[("X-Ck-Stream-Cursor", "v1.b.0")],
+            INPUT,
+        ))
+        .unwrap();
         assert_eq!((status(&head), body.as_slice()), (200, AUDIO));
         assert_eq!(header(&head, "content-type").as_deref(), Some("audio/wav"));
         assert_eq!(header(&head, "cache-control").as_deref(), Some("no-store"));

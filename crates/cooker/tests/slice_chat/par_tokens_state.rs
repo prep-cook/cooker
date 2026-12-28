@@ -310,7 +310,7 @@ fn a_turn_shown_completed_is_at_once_continuable() {
         let (live, head, live_rest) = open(
             &service,
             "POST /v1/responses",
-            "Content-Type: application/json\r\n",
+            "Content-Type: application/json\r\nX-Ck-Stream-Cursor: v1.e.0\r\n",
             &body,
         );
         let id = http::header(&head, "x-ck-stream-id").expect("a stream id");

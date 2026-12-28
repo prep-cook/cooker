@@ -191,6 +191,7 @@ async fn check(case: Case) {
         .header("version", "0.150.0")
         .header("session_id", "s-1")
         .header("authorization", "Bearer test-key")
+        .header("x-ck-stream-cursor", "v1.b.0")
         .body(case.body)
         .send()
         .await

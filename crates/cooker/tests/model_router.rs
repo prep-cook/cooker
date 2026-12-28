@@ -64,8 +64,12 @@ fn import_and_restart(service: &mut Service) {
 }
 
 fn chat(service: &Service, key: &str, model: &str) -> Response {
+    chat_with(service, key, model, &[])
+}
+
+fn chat_with(service: &Service, key: &str, model: &str, headers: &[(&str, &str)]) -> Response {
     let body = json!({"model":model,"messages":[{"role":"user","content":"hello"}]});
-    post(service.port, Some(key), &body.to_string())
+    http::post_with(service.port, Some(key), headers, &body.to_string())
 }
 
 fn get(service: &Service, path: &str, extra: &str) -> Response {
@@ -152,7 +156,7 @@ fn assert_graded_chat_charge(judge: Reply) {
     };
     mock.push(Reply::HeldJson(200, answer));
     let reply = std::thread::scope(|scope| {
-        let call = scope.spawn(|| chat(&service, CLIENT_KEY, "smart"));
+        let call = scope.spawn(|| chat_with(&service, CLIENT_KEY, "smart", &[("X-Ck-Stream-Cursor", "v1.b.0")]));
         // A missing outer send (the fixed-base red) must report its actual HTTP reply.
         let first = service.wait_lines("demo", 1);
         let judge_settlement = if field(&first[0], "target").is_some() {

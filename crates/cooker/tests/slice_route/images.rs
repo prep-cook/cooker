@@ -140,7 +140,7 @@ fn xai_image_events_resume_at_the_cursor_without_another_send_or_debit() {
         service.port,
         PATH,
         Some(CLIENT_KEY),
-        &[],
+        &[("X-Ck-Stream-Cursor", "v1.e.0")],
         r#"{"model":"grok-imagine-image","prompt":"make two images","stream":true}"#,
     );
     assert_eq!(live.status, 200, "{}", live.body);
@@ -236,7 +236,16 @@ fn deferred_image_poll_enforces_owner_and_replays_pending_without_a_send() {
     assert_eq!(unknown.body, foreign.body.replace("img_1", "no-such-job"));
     assert_eq!(poll_get(&s, POLL, "unknown-key").status, 401);
     assert_eq!((a.seen().len(), b.seen().len()), (1, 0));
-    let pending = poll_get(&s, POLL, CLIENT_KEY);
+    let pending = super::management_http::request(
+        s.port,
+        "GET",
+        POLL,
+        "localhost",
+        &[
+            ("Authorization", &format!("Bearer {CLIENT_KEY}")),
+            ("X-Ck-Stream-Cursor", "v1.b.0"),
+        ],
+    );
     assert_eq!(pending.status, 202, "{}", pending.body);
     assert_eq!(
         pending.json(),

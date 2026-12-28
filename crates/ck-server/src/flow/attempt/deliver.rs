@@ -4,8 +4,8 @@ use super::*;
 use crate::flow::finalizer::StartRefusal;
 
 impl Run<'_> {
-    // The deferred Chat endpoint is not resumable.
-    pub(super) fn resumable(&self) -> bool {
+    // Only ordinary HTTP answers support transport resume.
+    pub(super) fn supports_resume(&self) -> bool {
         !self.call.protocol.is_deferred() && self.call.socket.is_none()
     }
 
@@ -76,12 +76,13 @@ impl Run<'_> {
         // producer's outcome.
         flight.lease.accepted();
         flight.lease.hand_over();
-        let id = self
-            .resumable()
+        let id = delivery
+            .units
+            .is_some()
             .then(|| self.register(&delivery, framing, identity, shown))
             .flatten();
         let mut response = delivery.respond(first, framing);
-        if self.resumable() {
+        if self.supports_resume() {
             response
                 .headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

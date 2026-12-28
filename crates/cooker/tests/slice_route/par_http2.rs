@@ -214,12 +214,14 @@ pub(super) async fn read(request: wreq::RequestBuilder) -> Got {
 }
 
 pub(super) async fn post(service: &Service, path: &str, body: &str) -> Got {
-    let url = format!("http://127.0.0.1:{}{path}", service.port);
-    let request = wreq::Client::new()
-        .post(url)
+    read(post_request(service, path, body)).await
+}
+
+pub(super) fn post_request(service: &Service, path: &str, body: &str) -> wreq::RequestBuilder {
+    wreq::Client::new()
+        .post(format!("http://127.0.0.1:{}{path}", service.port))
         .header("authorization", format!("Bearer {CLIENT_KEY}"))
-        .body(body.to_owned());
-    read(request).await
+        .body(body.to_owned())
 }
 
 pub(super) async fn get(service: &Service, path: &str, headers: &[(&str, &str)]) -> Got {

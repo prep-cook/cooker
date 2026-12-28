@@ -10,7 +10,7 @@ const MANAGEMENT_KEY: &str = "dummy-responses-management";
 const CHAT: &str = r#"{"id":"upstream-private","model":"model-a","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
 
 fn post(s: &Service, body: &str) -> Response {
-    http::post_to(s.port, "/v1/responses", Some(CLIENT_KEY), &[], body)
+    http::post_to(s.port, RESPONSES_PATH, Some(CLIENT_KEY), &[], body)
 }
 
 fn resource(s: &Service, method: &str, id: &str, key: &str) -> Response {
@@ -217,10 +217,11 @@ fn background_turns_publish_cancel_or_delete_once() {
 fn an_unstored_turn_and_an_unknown_turn_are_indistinguishable() {
     let mock = Mock::start(vec![Reply::Json(200, NATIVE.into())]);
     let service = start(&mock);
-    let response = post(&service, r#"{"model":"fast","input":"first","store":false}"#);
+    let headers = [(super::stream_resume::CURSOR, "v1.b.0")];
+    let input = r#"{"model":"fast","input":"first","store":false}"#;
+    let response = http::post_to(service.port, RESPONSES_PATH, Some(CLIENT_KEY), &headers, input);
     assert_eq!(response.status, 200, "{}", response.body);
-    let body: Value = serde_json::from_str(&response.body).unwrap();
-    let id = body["id"].as_str().unwrap();
+    let id = response.json()["id"].as_str().unwrap().to_owned();
     let stream = header(&response.head, super::stream_resume::STREAM).unwrap();
     let resume = |id| {
         super::stream_resume::get(
@@ -232,11 +233,11 @@ fn an_unstored_turn_and_an_unknown_turn_are_indistinguishable() {
     };
     let replay = resume(&stream);
     assert_eq!((replay.status, replay.body), (200, response.body));
-    let missed = resume(id);
+    let missed = resume(&id);
     assert_eq!(missed.status, 410);
     assert_eq!(missed.json()["error"]["code"], "stream.gone");
     let mut rejected = Vec::new();
-    for previous in [id, "resp_00000000000000000000000000000000", "bad-format"] {
+    for previous in [id.as_str(), "resp_00000000000000000000000000000000", "bad-format"] {
         assert_eq!(resource(&service, "GET", previous, CLIENT_KEY).status, 404);
         let request = serde_json::json!({"model":"fast","input":"second","previous_response_id":previous});
         let reply = post(&service, &request.to_string());

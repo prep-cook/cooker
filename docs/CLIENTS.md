@@ -394,6 +394,8 @@ An AI Studio request that the browser has already received cannot be stopped the
 
 For a non-streaming background response, poll `GET /v1/responses/{id}` with the ID from the create response. Each poll returns one JSON object. The route rejects `stream=true` and `starting_after` with `400`.
 
+Send `X-Ck-Stream-Cursor` on the original request you want to resume. Background Responses requests opt in automatically.
+
 You can resume only if the response returned an `X-Ck-Stream-Id` header. Keep that ID and the last event `id`, such as `v1.e.12`. Then send `GET /v1/streams?after=v1.e.12` with the same client key and the `X-Ck-Stream-Id` header. The answer stays available for a limited time after it ends; an expired one returns `410`.
 
 ## See what a key has left
