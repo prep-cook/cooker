@@ -201,7 +201,7 @@ fn spec_errors_match_go() {
     let cases = f["spec_errors"].as_array().unwrap();
     for case in &cases[..2] {
         let cfg = ck_config::Config::parse(&s(&case["in"])).unwrap();
-        let d = DiscoveryConfig::from_document(&cfg.document);
+        let d = cfg.discovery();
         assert!(d.enabled);
         let got = build_service_spec(&d, "", 8317, false, || "8F3B".into(), iface::filter).unwrap_err();
         assert_eq!(got, s(&case["out"]));
@@ -231,7 +231,7 @@ fn service_spec_follows_config_bind_host_and_tls() {
         "server:\n  discovery:\n    enabled: true\n    service-name: office\n    subtypes: [responses, bad.one, _messages]\n    auth-required: false\n    advertise-management: true\n",
     )
     .unwrap();
-    let d = DiscoveryConfig::from_document(&cfg.document);
+    let d = cfg.discovery();
     let spec = build_service_spec(&d, "", 8317, true, || "8f3b".into(), lan(&["192.0.2.2", "fe80::2"])).unwrap();
     assert_eq!(spec.instance_name, "office-8F3B");
     assert_eq!(spec.service_type, DEFAULT_SERVICE_TYPE);
@@ -273,7 +273,7 @@ fn service_spec_follows_config_bind_host_and_tls() {
     assert_eq!(err("192.0.2.9"), "discovery: no interface owns bind host \"192.0.2.9\"");
     // Defaults fill service type and subtypes.
     let parsed = ck_config::Config::parse("server:\n  discovery:\n    enabled: true\n    service-type: ''\n").unwrap();
-    let d = DiscoveryConfig::from_document(&parsed.document);
+    let d = parsed.discovery();
     assert!(d.enabled && d.auth_required.is_none());
     assert_eq!((d.service_type.as_str(), d.subtypes.len()), (DEFAULT_SERVICE_TYPE, 5));
 }

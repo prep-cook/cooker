@@ -186,12 +186,7 @@ pub(super) fn codex_plan(token: &str) -> String {
 /// Go `NormalizeOAuthExcludedModels` over `oauth.excluded-models`.
 pub fn oauth_excluded(cfg: &Config) -> HashMap<String, Vec<String>> {
     let mut out = HashMap::new();
-    if let Some(map) = cfg
-        .document
-        .get("oauth")
-        .and_then(|o| o.get("excluded-models"))
-        .and_then(Value::as_mapping)
-    {
+    if let Some(map) = cfg.oauth_excluded_models() {
         for (provider, models) in map {
             let provider = text(Some(provider)).trim().go_lower();
             let models = normalize_excluded(&strings(Some(models)));

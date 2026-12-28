@@ -14,8 +14,6 @@ use std::time::{Duration, Instant};
 
 use ck_config::Config;
 
-const DEFAULT_RETENTION_SECONDS: i64 = 60;
-const MAX_RETENTION_SECONDS: i64 = 3600;
 /// Record bytes the queue holds. A record takes a few KiB, so an undrained minute of
 /// hundreds of requests a second fits, while records of any size cannot exhaust memory.
 const MAX_QUEUED_BYTES: usize = 128 << 20;
@@ -127,7 +125,7 @@ impl Default for UsageQueue {
             // Go's package default; startup immediately applies the config value.
             statistics: AtomicBool::new(true),
             claude_cache: AtomicBool::new(false),
-            retention_seconds: AtomicI64::new(DEFAULT_RETENTION_SECONDS),
+            retention_seconds: AtomicI64::new(ck_config::DEFAULT_USAGE_RETENTION_SECONDS),
             records: Mutex::default(),
             usage_subscribers: std::sync::Arc::default(),
             error_subscribers: std::sync::Arc::default(),
@@ -139,35 +137,14 @@ impl UsageQueue {
     /// Applies one published config (Go server_reload.go): disabling the queue drops
     /// everything queued; retention is clamped to 1..=3600 seconds.
     pub fn configure(&self, management_enabled: bool, cfg: &Config) {
-        let usage = cfg.document.get("observability").and_then(|o| o.get("usage"));
-        let statistics = usage
-            .and_then(|u| u.get("usage-statistics-enabled"))
-            .and_then(serde_yaml_ng::Value::as_bool)
-            .unwrap_or(false);
-        self.claude_cache.store(
-            usage
-                .and_then(|u| u.get("claude-cache-telemetry"))
-                .and_then(serde_yaml_ng::Value::as_bool)
-                .unwrap_or(false),
-            Ordering::SeqCst,
-        );
-        let retention = usage
-            .and_then(|u| u.get("redis-usage-queue-retention-seconds"))
-            .and_then(serde_yaml_ng::Value::as_i64)
-            .unwrap_or(0);
-        self.statistics.store(statistics, Ordering::SeqCst);
+        let usage = cfg.usage();
+        self.claude_cache.store(usage.claude_cache_telemetry, Ordering::SeqCst);
+        self.statistics.store(usage.statistics, Ordering::SeqCst);
         {
             // What the old window has expired must not come back under a longer one.
             let mut records = self.lock();
             self.prune(&mut records, Instant::now());
-            self.retention_seconds.store(
-                if retention <= 0 {
-                    DEFAULT_RETENTION_SECONDS
-                } else {
-                    retention.min(MAX_RETENTION_SECONDS)
-                },
-                Ordering::SeqCst,
-            );
+            self.retention_seconds.store(usage.retention_seconds, Ordering::SeqCst);
         }
         self.enabled.store(management_enabled, Ordering::SeqCst);
         if !management_enabled {

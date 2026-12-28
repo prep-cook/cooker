@@ -28,7 +28,8 @@ mod routes;
 #[cfg(test)]
 mod tests;
 
-const DEFAULT_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 8316);
+#[cfg(test)]
+use ck_config::DEFAULT_PROFILER_ADDR as DEFAULT_ADDR;
 /// Connections being served, including those of a listener that was just replaced.
 const MAX_CONNECTIONS: usize = 16;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -250,17 +251,8 @@ fn is_exhaustion(error: &io::Error) -> bool {
 /// The address to listen on: `None` when disabled or when the address is not a numeric
 /// loopback one.
 fn settings(config: &Config) -> Option<SocketAddr> {
-    let pprof = config.document.get("observability")?.get("pprof")?;
-    if pprof.get("enable")?.as_bool() != Some(true) {
-        return None;
-    }
-    let addr = pprof.get("addr").and_then(|v| v.as_str()).unwrap_or("").trim();
-    if addr.is_empty() {
-        return Some(DEFAULT_ADDR);
-    }
-    let addr = addr.parse().ok().filter(|addr: &SocketAddr| addr.ip().is_loopback());
-    if addr.is_none() {
-        tracing::error!("observability.pprof.addr is not a numeric loopback address with a port; pprof stays off");
-    }
-    addr
+    config.profiler_addr().unwrap_or_else(|error| {
+        tracing::error!("{error}");
+        None
+    })
 }

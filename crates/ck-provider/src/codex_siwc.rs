@@ -19,7 +19,6 @@ pub(crate) use expiry::access_usable;
 pub use expiry::refresh_due;
 
 pub const DYNAMIC_CLIENT_ID: &str = "dynamic_agent_client";
-pub const DEFAULT_IDENTIFIER: &str = "CLIProxyAPI";
 pub const AUTHORIZE_URL: &str = "https://auth.openai.com/api/accounts/authorize";
 pub const TOKEN_URL: &str = "https://auth.openai.com/api/accounts/oauth/token";
 pub const RESOURCE: &str = "https://api.openai.com/v1";
@@ -33,12 +32,7 @@ const EXPIRY_MARGIN: TimeDelta = TimeDelta::minutes(3);
 /// `oauth.providers.codex.signin-with-chatgpt-identifier`, trimmed, else `CLIProxyAPI`
 /// (Go `EffectiveSignInWithChatGPTIdentifier`).
 pub fn identifier(cfg: &Config) -> String {
-    ["oauth", "providers", "codex", "signin-with-chatgpt-identifier"]
-        .iter()
-        .try_fold(&cfg.document, |node, key| node.get(*key))
-        .and_then(|v| Some(v.as_str()?.trim().to_owned()))
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| DEFAULT_IDENTIFIER.to_owned())
+    cfg.codex_siwc_identifier().to_owned()
 }
 
 /// A non-boolean is not a setting. Keep explicit `false` distinct from an unset flag.

@@ -11,9 +11,11 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ck_config::Config;
+#[cfg(test)]
+pub(crate) use ck_config::IceServer;
+pub(crate) use ck_config::RelayConfig;
 use ck_provider::exec_session::Frame;
 use futures_util::future::BoxFuture;
-use serde_yaml_ng::Value;
 use tokio::sync::mpsc;
 
 /// A relay failure: Go's `clienterror.HTTPStatusFromErrorOr(err, 502)` and its text.
@@ -116,97 +118,6 @@ pub(crate) trait MediaRelay: Send + Sync {
     fn new_session(&self, offer: String, route: Route, hold: Hold) -> BoxFuture<'_, NewSession>;
 }
 
-/// `config.CodexLiveMediaRelayConfig`, as `oauth.providers.codex.live-media-relay` holds it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct RelayConfig {
-    pub enabled: bool,
-    pub max_sessions: i64,
-    pub disable_private_remote_ips: bool,
-    pub public_ip: String,
-    pub udp_port_min: u16,
-    pub udp_port_max: u16,
-    pub ice_servers: Vec<IceServer>,
-}
-
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(crate) struct IceServer {
-    pub urls: Vec<String>,
-    pub username: String,
-    pub credential: String,
-}
-
-impl std::fmt::Debug for IceServer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("IceServer")
-            .field("urls", &self.urls)
-            .field("username", &ck_provider::redact::MASK)
-            .field("credential", &ck_provider::redact::MASK)
-            .finish()
-    }
-}
-
-#[cfg_attr(not(feature = "media-relay"), allow(dead_code))]
-impl RelayConfig {
-    /// `EffectiveMaxSessions`: 32 unless set.
-    pub fn max_sessions(&self) -> usize {
-        if self.max_sessions > 0 {
-            self.max_sessions as usize
-        } else {
-            32
-        }
-    }
-
-    /// Reads the section.
-    pub fn from_config(cfg: &Config) -> Self {
-        let section = ["oauth", "providers", "codex", "live-media-relay"]
-            .iter()
-            .try_fold(&cfg.document, |node, key| node.get(*key));
-        let Some(section) = section.filter(|s| !s.is_null()) else {
-            return Self::default();
-        };
-        let get = |key: &str| section.get(key).filter(|v| !v.is_null());
-        let boolean = |key: &str| get(key).and_then(Value::as_bool);
-        let text = |v: &Value| match v {
-            Value::String(s) => s.clone(),
-            Value::Number(n) => n.to_string(),
-            Value::Bool(b) => b.to_string(),
-            _ => String::new(),
-        };
-        let port = |key: &str| {
-            get(key)
-                .and_then(Value::as_u64)
-                .and_then(|p| u16::try_from(p).ok())
-                .unwrap_or(0)
-        };
-        let ice_servers = get("ice-servers")
-            .and_then(Value::as_sequence)
-            .map(|servers| {
-                servers
-                    .iter()
-                    .map(|s| IceServer {
-                        urls: s
-                            .get("urls")
-                            .and_then(Value::as_sequence)
-                            .map(|u| u.iter().map(text).collect())
-                            .unwrap_or_default(),
-                        username: s.get("username").map(text).unwrap_or_default(),
-                        credential: s.get("credential").map(text).unwrap_or_default(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Self {
-            enabled: boolean("enabled").unwrap_or(false),
-            max_sessions: get("max-sessions").and_then(Value::as_i64).unwrap_or(0),
-            disable_private_remote_ips: boolean("disable-private-remote-ips").unwrap_or(false),
-            public_ip: get("public-ip").map(text).unwrap_or_default(),
-            udp_port_min: port("udp-port-min"),
-            udp_port_max: port("udp-port-max"),
-            ice_servers,
-        }
-    }
-}
-
 /// Media sessions in flight, shared by every relay built over the process lifetime so a
 /// reload cannot exceed the limit (`mediaSessionLimiter`).
 #[cfg_attr(not(feature = "media-relay"), allow(dead_code))]
@@ -304,7 +215,7 @@ impl Relays {
         if let Some(fixed) = &self.fixed {
             return Some(fixed.clone());
         }
-        let config = RelayConfig::from_config(cfg);
+        let config = cfg.codex_live_media_relay();
         if let Some(current) = state.as_ref()
             && current.config == config
         {
@@ -385,14 +296,15 @@ mod tests {
 
     #[test]
     fn config_reads_section() {
-        let c = RelayConfig::from_config(&cfg(
+        let c = cfg(
             "oauth:\n  providers:\n    codex:\n      live-media-relay:\n        enabled: true\n        max-sessions: 2\n        public-ip: 203.0.113.9\n        udp-port-min: 40000\n        udp-port-max: 40010\n        disable-private-remote-ips: true\n        ice-servers:\n          - urls: [\"turn:turn.example:3478\"]\n            username: u\n            credential: c\n",
-        ));
+        )
+        .codex_live_media_relay();
         assert!(c.enabled && c.disable_private_remote_ips);
         assert_eq!((c.max_sessions(), c.udp_port_min, c.udp_port_max), (2, 40000, 40010));
         assert_eq!(c.public_ip, "203.0.113.9");
         assert_eq!(c.ice_servers[0].urls, ["turn:turn.example:3478"]);
-        assert_eq!(RelayConfig::from_config(&cfg("{}")), RelayConfig::default());
+        assert_eq!(cfg("{}").codex_live_media_relay(), RelayConfig::default());
         assert_eq!(RelayConfig::default().max_sessions(), 32);
     }
 

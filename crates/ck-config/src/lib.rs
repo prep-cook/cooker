@@ -40,13 +40,14 @@ pub use native_continuation::entry_native_continuation;
 pub use realtime::Realtime;
 pub use schema::ValidationPath;
 pub use schema::validate as validate_config_fields;
-pub use settings::Logs;
+pub use settings::{
+    Benchmarks, ClaudeHeaderDefaults, DEFAULT_BENCHMARK_URL, DEFAULT_PROFILER_ADDR, DEFAULT_SERVICE_TYPE,
+    DEFAULT_SUBTYPES, DEFAULT_USAGE_RETENTION_SECONDS, DiscoveryConfig, IceServer, ImageGeneration, Logs, ModelRouter,
+    PayloadRules, PoolSettings, RelayConfig, RouterModel, Tls, Usage,
+};
 pub use trusted::TrustedProxies;
 pub use upstream_timeouts::UpstreamTimeouts;
-pub use validate::{
-    catalog_sources as validate_catalog_sources, go_is_abs, parse_duration, parse_proxy_url, stream_bootstrap_timeout,
-    usable_proxy,
-};
+pub use validate::{go_is_abs, parse_duration, parse_proxy_url, stream_bootstrap_timeout, usable_proxy};
 pub use yaml::read_yaml;
 
 /// An empty setting leaves the reminder date in the host's local zone.

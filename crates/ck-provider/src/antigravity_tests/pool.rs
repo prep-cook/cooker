@@ -63,7 +63,7 @@ fn pool_settings_follow_go() {
         ),
     ];
     for (yaml, want) in cases {
-        assert_eq!(pool_settings(&Config::parse(yaml).unwrap()), want, "{yaml}");
+        assert_eq!(Config::parse(yaml).unwrap().antigravity_pool(), want, "{yaml}");
     }
 }
 

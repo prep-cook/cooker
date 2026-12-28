@@ -26,16 +26,6 @@ pub fn error_detail(status: u16, message: &str, kind: &str) -> Response {
     super::errors::openai(status, message, kind, None, None)
 }
 
-/// `requests.passthrough-headers` (Go `PassthroughHeadersEnabled`): upstream response
-/// headers reach the client. Off by default.
-pub fn passthrough_headers(cfg: &Config) -> bool {
-    cfg.document
-        .get("requests")
-        .and_then(|r| r.get("passthrough-headers"))
-        .and_then(serde_yaml_ng::Value::as_bool)
-        .unwrap_or(false)
-}
-
 /// Headers the gateway manages itself.
 pub fn reserved_response_header(name: &str) -> bool {
     [
@@ -104,7 +94,7 @@ pub fn filter_upstream_headers(src: &axum::http::HeaderMap) -> axum::http::Heade
 /// [`filter_upstream_headers`] with passthrough on, else only Kimi's request proof.
 pub fn sent_upstream_headers(cfg: &Config, provider: &str, upstream: &axum::http::HeaderMap) -> axum::http::HeaderMap {
     let filtered = filter_upstream_headers(upstream);
-    if passthrough_headers(cfg) {
+    if cfg.passthrough_headers() {
         return filtered;
     }
     let mut proof = axum::http::HeaderMap::new();

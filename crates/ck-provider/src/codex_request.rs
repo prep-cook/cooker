@@ -87,13 +87,7 @@ pub(crate) struct Settings {
 /// `oauth.providers.codex.chatgpt-keep-alive`, a cooker addition: off unless set to
 /// true.
 pub(crate) fn chatgpt_keep_alive(cfg: &Config) -> bool {
-    setting(cfg, &["oauth", "providers", "codex", "chatgpt-keep-alive"])
-        .and_then(serde_yaml_ng::Value::as_bool)
-        .unwrap_or(false)
-}
-
-fn setting<'a>(cfg: &'a Config, path: &[&str]) -> Option<&'a serde_yaml_ng::Value> {
-    path.iter().try_fold(&cfg.document, |v, k| v.get(*k))
+    cfg.codex_keep_alive()
 }
 
 impl Settings {
@@ -135,36 +129,19 @@ impl Settings {
 
     fn from_config(cfg: &Config) -> Self {
         // Shared settings (`upstream.codex`); the header defaults stay OAuth-only.
-        let codex = |k: &str| setting(cfg, &["upstream", "codex", k]);
-        let flag = |k: &str| codex(k).and_then(|v| v.as_bool()).unwrap_or(false);
-        let text = |path: &[&str]| {
-            setting(cfg, path)
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .trim()
-                .to_owned()
-        };
-        let image_generation = setting(cfg, &["multimedia", "disable-image-generation"])
-            .is_none_or(|v| v.is_null() || v.as_bool() == Some(false));
+        let (user_agent, beta_features) = cfg.codex_header_defaults();
         Self {
-            disable_cloaking: flag("disable-codex-cloaking"),
-            bootstrap_buffering: flag("stream-bootstrap-buffering"),
-            bootstrap_timeout: codex("stream-bootstrap-timeout")
-                .and_then(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .or_else(|| v.as_i64().map(|n| n.to_string()))
-                })
-                .and_then(|s| ck_config::stream_bootstrap_timeout(&s).flatten())
-                .filter(|d| !d.is_zero()),
-            model_level_cooling: flag("model-level-cooling"),
-            default_user_agent: text(&["oauth", "providers", "codex", "header-defaults", "user-agent"]),
-            default_beta_features: text(&["oauth", "providers", "codex", "header-defaults", "beta-features"]),
-            image_generation,
+            disable_cloaking: cfg.codex_disable_cloaking(),
+            bootstrap_buffering: cfg.codex_bootstrap_buffering(),
+            bootstrap_timeout: cfg.codex_bootstrap_timeout(),
+            model_level_cooling: cfg.codex_model_level_cooling(),
+            default_user_agent: user_agent.to_owned(),
+            default_beta_features: beta_features.to_owned(),
+            image_generation: cfg.disable_image_generation() == Some(ck_config::ImageGeneration::Off),
             payload: crate::payload::Rules::of(cfg),
             client: crate::wire_codex_client::Settings::from_config(cfg),
             key_models: Arc::default(),
-            image_base_model: text(&["multimedia", "gpt-image-2-base-model"]),
+            image_base_model: cfg.image_base_model().to_owned(),
             siwc_user_agent: crate::codex_siwc::user_agent(cfg),
         }
     }
@@ -196,7 +173,7 @@ impl<'a> View<'a> {
         Self {
             proxy: crate::proxy::Proxy::effective(credential, cfg),
             chatgpt_keep_alive: chatgpt_keep_alive(cfg),
-            handshake: crate::tls::handshake_timeout(cfg),
+            handshake: cfg.tls_handshake_timeout(),
             ..Self::new(credential)
         }
     }

@@ -11,10 +11,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ck_config::routing::{Routing, parse_providers};
-use ck_config::{Config, gostr::GoStr};
+use ck_config::routing::Routing;
+use ck_config::{Config, ModelRouter, gostr::GoStr};
 use ck_provider::registry::dynamic::{Registry, Spec, Suspension};
-use serde_yaml_ng::Value;
 
 use ranking::{Variant, cheaper, cheapest, effort, effort_shift, heuristic, requirement, split_suffix, variants};
 pub(crate) use ranking::{Variant as Rated, estimate_tokens, fresh_turn, last_user_text};
@@ -103,24 +102,16 @@ pub(crate) fn measured(model: &str, entry: Option<&Entry>, spec: &Spec, catalog:
         .collect()
 }
 
-fn text(value: &Value) -> String {
-    if value.is_null() {
-        String::new()
-    } else {
-        ck_config::go_string(value).trim().to_owned()
-    }
-}
-
 fn parse(config: &Config) -> Settings {
     let mut routers = Vec::new();
     let mut listed: Vec<Spec> = Vec::new();
-    for raw in config.document["model-routers"].as_sequence().into_iter().flatten() {
-        let name = text(&raw["name"]);
+    for raw in config.model_routers() {
+        let name = raw.name();
         if name.is_empty() || name == "auto" || listed.iter().any(|spec| spec.id == name) {
             tracing::warn!("model-routers: skipping an entry without a usable, unique name");
             continue;
         }
-        let judge = raw["judge"].as_str().map(str::trim).unwrap_or_default();
+        let judge = raw.judge();
         if judge.is_empty() {
             tracing::warn!("model-routers: {name}: skipped, a router needs a judge model");
             continue;
@@ -132,13 +123,13 @@ fn parse(config: &Config) -> Settings {
             display_name: name.clone(),
             ..Default::default()
         });
-        routers.push(parse_router(config, raw, &name, judge));
+        routers.push(parse_router(config, &raw, &name, judge));
     }
     Settings { routers, listed }
 }
 
-fn parse_router(config: &Config, raw: &Value, name: &str, judge: &str) -> Router {
-    let tier = match text(&raw["tier"]).go_lower().as_str() {
+fn parse_router(config: &Config, raw: &ModelRouter<'_>, name: &str, judge: &str) -> Router {
+    let tier = match raw.tier().go_lower().as_str() {
         "cost" => Tier::Cost,
         "quality" => Tier::Quality,
         "" | "balanced" => Tier::Balanced,
@@ -147,26 +138,17 @@ fn parse_router(config: &Config, raw: &Value, name: &str, judge: &str) -> Router
             Tier::Balanced
         }
     };
-    let entries = raw["models"]
-        .as_sequence()
-        .into_iter()
-        .flatten()
-        .filter_map(|value| {
-            let (model, aa, price) = if value.is_mapping() {
-                let price = value["price"]["input"].as_f64().zip(value["price"]["output"].as_f64());
-                (
-                    text(&value["model"]),
-                    text(&value["aa"]),
-                    price.map(|(input, output)| benchmarks::blend(input, output)),
-                )
-            } else {
-                (text(value), String::new(), None)
-            };
-            (!model.is_empty()).then_some(Entry { model, aa, price })
+    let entries = raw
+        .models()
+        .filter(|entry| !entry.model.is_empty())
+        .map(|entry| Entry {
+            model: entry.model,
+            aa: entry.benchmark,
+            price: entry.prices.map(|(input, output)| benchmarks::blend(input, output)),
         })
         .collect();
     let mut routing = config.routing.clone();
-    let (exclude, order, _) = parse_providers(&raw["providers"]);
+    let (exclude, order, _) = raw.provider_selectors();
     routing.providers.exclude.extend(exclude);
     if !order.is_empty() {
         routing.providers.order = order;
@@ -177,7 +159,7 @@ fn parse_router(config: &Config, raw: &Value, name: &str, judge: &str) -> Router
         judge: judge.to_owned(),
         entries,
         routing: Arc::new(routing),
-        fallback_models: raw["fallback-models"].as_u64().unwrap_or(0) as usize,
+        fallback_models: raw.fallback_models(),
     }
 }
 

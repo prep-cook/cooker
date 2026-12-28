@@ -112,16 +112,6 @@ fn list(
 ) -> Response {
     let api = negotiate(&uri, &headers);
     let catalog = Catalog::from_snapshot(&rt, snapshot, caller);
-    let disable_cloaking = || {
-        catalog
-            .config
-            .document
-            .get("upstream")
-            .and_then(|u| u.get("claude"))
-            .and_then(|c| c.get("disable-cloaking-model-list"))
-            .and_then(serde_yaml_ng::Value::as_bool)
-            .unwrap_or(false)
-    };
     if matches!(api, Api::Grok) {
         let mut models = catalog.available(&rt);
         return found(match detail {
@@ -143,7 +133,7 @@ fn list(
         };
         let shown = ClaudeShown {
             config: &catalog.config,
-            disable_cloaking: disable_cloaking(),
+            disable_cloaking: catalog.config.claude_disable_cloaking_model_list(),
             detail,
         };
         match claude_list(models, &shown, page.as_ref()) {

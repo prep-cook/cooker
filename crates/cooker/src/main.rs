@@ -181,9 +181,7 @@ fn worker_threads(config: Option<&Config>) -> usize {
             None => tracing::warn!("ignoring TOKIO_WORKER_THREADS={raw:?}: not a positive number"),
         }
     }
-    let configured = config
-        .and_then(|c| c.document.get("worker-threads")?.as_u64())
-        .and_then(positive);
+    let configured = config.and_then(Config::worker_threads);
     configured.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(2)))
 }
 
@@ -310,18 +308,7 @@ fn tui_client_base_url(db: &Path, config_file: &Path, first: FirstImport) -> any
 
 /// `management.base-url`, else the local server on its port (the default when it is 0).
 fn management_base_url(config: &Config) -> String {
-    let configured = config
-        .document
-        .get("management")
-        .and_then(|m| m.get("base-url"))
-        .and_then(serde_yaml_ng::Value::as_str)
-        .map(str::trim)
-        .filter(|url| !url.is_empty());
-    match configured {
-        Some(url) => url.to_owned(),
-        None if config.port > 0 => format!("http://127.0.0.1:{}", config.port),
-        None => format!("http://127.0.0.1:{}", ck_config::DEFAULT_PORT),
-    }
+    config.management_base_url()
 }
 
 /// Go's standalone TUI points stdout and stderr at /dev/null while it runs and draws on

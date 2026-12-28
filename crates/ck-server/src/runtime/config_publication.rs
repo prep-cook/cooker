@@ -82,15 +82,12 @@ impl ConfigFanout {
 /// `.signature-bypass-strict` (default false) into the translators' process-wide flags,
 /// at startup and on every publication.
 pub(crate) fn apply_signature_cache_config(config: &Config) {
-    let flag = |key: &str| config.document["oauth"]["providers"]["antigravity"][key].as_bool();
-    ck_provider::xlate::set_antigravity_signature_cache_config(
-        flag("signature-cache-enabled").unwrap_or(true),
-        flag("signature-bypass-strict").unwrap_or(false),
-    );
+    let (enabled, strict) = config.antigravity_signature_cache();
+    ck_provider::xlate::set_antigravity_signature_cache_config(enabled, strict);
 }
 
 fn unsupported_profiler(config: &Config) -> bool {
-    !cfg!(feature = "pprof") && config.document["observability"]["pprof"]["enable"].as_bool() == Some(true)
+    !cfg!(feature = "pprof") && config.profiler_enabled()
 }
 
 /// Report problems with the startup configuration or a new configuration being installed.
@@ -120,7 +117,7 @@ impl Runtime {
             tracing::warn!("rejected invalid payload rules: {error}");
             return false;
         }
-        match ck_config::validate_catalog_sources(config.document.get("models")) {
+        match config.validate_catalog_sources() {
             Ok(()) => true,
             Err(error) => {
                 tracing::warn!("rejected invalid model catalog sources: {error}");
@@ -229,7 +226,7 @@ impl Runtime {
         let previous = self.config();
         warn_problems(&config, Some(&previous), &self.store.snapshot());
         apply_signature_cache_config(&config);
-        let relay_changed = crate::aistudio_relay::relay_keys(&previous) != crate::aistudio_relay::relay_keys(&config);
+        let relay_changed = previous.aistudio_relay_keys() != config.aistudio_relay_keys();
         let rules = Arc::new(Rules::new(&config.routing, &config));
         let config = Arc::new(config);
         // The persistent owner's projection publishes policy and credentials together;

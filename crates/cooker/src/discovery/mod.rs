@@ -7,7 +7,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use serde_yaml_ng::Value as Yaml;
+use ck_config::{DEFAULT_SERVICE_TYPE, DEFAULT_SUBTYPES, DiscoveryConfig};
 
 pub mod advertise;
 pub mod cli;
@@ -21,16 +21,8 @@ pub use resolved::{
     sanitize_endpoint_path,
 };
 
-pub const DEFAULT_SERVICE_TYPE: &str = "_ai-gateway._tcp";
 pub const DEFAULT_DOMAIN: &str = "local.";
 pub const PRODUCT: &str = "cooker";
-const DEFAULT_SUBTYPES: [&str; 5] = [
-    "_chat-completions",
-    "_responses",
-    "_messages",
-    "_generate-content",
-    "_interactions",
-];
 const DEFAULT_INSTANCE_PREFIX: &str = "Cooker-";
 const MAX_TXT_RECORD_BYTES: usize = 255;
 const MAX_TXT_BYTES: usize = 400;
@@ -344,63 +336,6 @@ pub fn sanitize_subtype(sub: &str) -> String {
         && !label.ends_with('-')
         && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     if valid { sub } else { String::new() }
-}
-
-/// `discovery` / `server.discovery` settings as Go's loader leaves them.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct DiscoveryConfig {
-    pub enabled: bool,
-    pub service_name: String,
-    pub service_type: String,
-    pub subtypes: Vec<String>,
-    pub include: Vec<String>,
-    pub exclude: Vec<String>,
-    pub auth_required: Option<bool>,
-    pub advertise_management: bool,
-}
-
-/// A text setting; null is empty.
-fn scalar(v: &Yaml) -> Option<String> {
-    match v {
-        Yaml::Null => Some(String::new()),
-        Yaml::String(s) => Some(s.clone()),
-        _ => None,
-    }
-}
-
-/// A list of text settings; `None` when it is anything else.
-fn string_list(v: Option<&Yaml>) -> Option<Vec<String>> {
-    match v {
-        None | Some(Yaml::Null) => Some(Vec::new()),
-        Some(Yaml::Sequence(items)) => items.iter().map(scalar).collect(),
-        Some(_) => None,
-    }
-}
-
-impl DiscoveryConfig {
-    /// Reads `server.discovery` of the config document.
-    pub fn from_document(doc: &Yaml) -> Self {
-        let d = doc.get("server").and_then(|s| s.get("discovery"));
-        let get = |k: &str| d.and_then(|d| d.get(k));
-        let interfaces = get("interfaces");
-        let mut cfg = Self {
-            enabled: get("enabled").and_then(Yaml::as_bool).unwrap_or(false),
-            service_name: get("service-name").and_then(scalar).unwrap_or_default(),
-            service_type: get("service-type").and_then(scalar).unwrap_or_default(),
-            subtypes: string_list(get("subtypes")).unwrap_or_default(),
-            include: string_list(interfaces.and_then(|i| i.get("include"))).unwrap_or_default(),
-            exclude: string_list(interfaces.and_then(|i| i.get("exclude"))).unwrap_or_default(),
-            auth_required: get("auth-required").and_then(Yaml::as_bool),
-            advertise_management: get("advertise-management").and_then(Yaml::as_bool).unwrap_or(false),
-        };
-        if cfg.service_type.is_empty() {
-            cfg.service_type = DEFAULT_SERVICE_TYPE.into();
-        }
-        if cfg.subtypes.is_empty() {
-            cfg.subtypes = strings(&DEFAULT_SUBTYPES);
-        }
-        cfg
-    }
 }
 
 /// Go `ServiceSpec`.

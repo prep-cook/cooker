@@ -26,7 +26,7 @@ use crate::json as gj;
 use crate::thinking::parse_suffix;
 use crate::xlate::{RequestCtx, report_buffered_usage};
 use bytes::Bytes;
-use ck_config::Config;
+use ck_config::{Config, PoolSettings};
 use futures_util::StreamExt;
 use http::HeaderMap;
 
@@ -50,71 +50,6 @@ pub const PROVIDER: &str = auth::PROVIDER;
 
 /// `antigravityTransportCacheCapacity`: credential pools kept.
 const POOL_CAPACITY: usize = 8192;
-/// `antigravityDefaultIdleConnTimeout` and `antigravityMaxAllowedIdleConnTimeout`.
-const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(210);
-/// `antigravityDefaultMaxIdleConnsPerHost` and `antigravityMaxAllowedMaxIdleConnsPerHost`.
-const DEFAULT_MAX_IDLE: usize = 2;
-const MAX_MAX_IDLE: usize = 100;
-
-/// `antigravityPoolSettings` from `oauth.providers.antigravity.connection-pool`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PoolSettings {
-    /// The default: each connection closes after its response.
-    Short,
-    /// Per-credential keep-alive pools.
-    Pooled {
-        idle_timeout: Duration,
-        max_idle_per_host: usize,
-    },
-}
-
-/// `resolveAntigravityPoolSettings`: pooling only when `enabled: true`; a non-positive
-/// timeout or a negative idle count falls back to short mode, larger values are capped.
-pub(crate) fn pool_settings(cfg: &Config) -> PoolSettings {
-    let pool = cfg
-        .document
-        .get("oauth")
-        .and_then(|o| o.get("providers"))
-        .and_then(|p| p.get("antigravity"))
-        .and_then(|a| a.get("connection-pool"));
-    let field = |key: &str| pool.and_then(|p| p.get(key));
-    if field("enabled").and_then(serde_yaml_ng::Value::as_bool) != Some(true) {
-        return PoolSettings::Short;
-    }
-    let mut idle_timeout = DEFAULT_IDLE_TIMEOUT;
-    let raw = match field("idle-conn-timeout") {
-        Some(serde_yaml_ng::Value::String(s)) => s.trim().to_owned(),
-        Some(serde_yaml_ng::Value::Number(n)) => n.to_string(),
-        Some(serde_yaml_ng::Value::Bool(b)) => b.to_string(),
-        _ => String::new(),
-    };
-    if !raw.is_empty() {
-        match ck_config::parse_duration(&raw) {
-            None => tracing::warn!(
-                "antigravity executor: invalid idle-conn-timeout {raw:?}, using default {}",
-                ck_config::format_duration(DEFAULT_IDLE_TIMEOUT)
-            ),
-            Some(nanos) if nanos <= 0 => return PoolSettings::Short,
-            Some(nanos) => idle_timeout = Duration::from_nanos(nanos as u64).min(MAX_IDLE_TIMEOUT),
-        }
-    }
-    let mut max_idle_per_host = DEFAULT_MAX_IDLE;
-    if let Some(value) = field("max-idle-conns-per-host").and_then(serde_yaml_ng::Value::as_i64) {
-        if value < 0 {
-            return PoolSettings::Short;
-        }
-        // Go treats 0 as DefaultMaxIdleConnsPerHost (2).
-        max_idle_per_host = match value as usize {
-            0 => DEFAULT_MAX_IDLE,
-            n => n.min(MAX_MAX_IDLE),
-        };
-    }
-    PoolSettings::Pooled {
-        idle_timeout,
-        max_idle_per_host,
-    }
-}
 
 /// Executor-side state Go keeps process-wide.
 pub struct AntigravityExecutor {
@@ -346,7 +281,7 @@ impl AntigravityExecutor {
     /// `newAntigravityHTTPClient`: the credential's HTTP/1.1 clients for the configured
     /// pool settings.
     fn clients_for(&self, credential: &Credential, cfg: &Config) -> Arc<GoClients> {
-        let settings = pool_settings(cfg);
+        let settings = cfg.antigravity_pool();
         let PoolSettings::Pooled {
             idle_timeout,
             max_idle_per_host,
@@ -390,15 +325,7 @@ impl AntigravityExecutor {
     /// `getSensitiveWordMatcher` for `antigravity.sensitive-words` (v8
     /// `oauth.providers.antigravity.sensitive-words`), compiled once per word list.
     fn matcher(&self, cfg: &Config) -> Option<Arc<SensitiveWords>> {
-        let words: Vec<String> = cfg
-            .document
-            .get("oauth")
-            .and_then(|o| o.get("providers"))
-            .and_then(|p| p.get("antigravity"))
-            .and_then(|a| a.get("sensitive-words"))
-            .and_then(|w| w.as_sequence())
-            .map(|seq| seq.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-            .unwrap_or_default();
+        let words = cfg.antigravity_sensitive_words();
         if words.is_empty() {
             return None;
         }

@@ -15,12 +15,7 @@ const SHARED: &[&str] = &[
 ];
 
 pub(super) fn groups<'a>(cfg: &'a Config, family: &str) -> &'a [Value] {
-    cfg.document
-        .get("api-keys")
-        .and_then(|k| k.get(family))
-        .and_then(Value::as_sequence)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+    cfg.api_key_groups(family)
 }
 
 /// `expandV8Groups`: a key inherits the group's base-url and shared fields; a key's

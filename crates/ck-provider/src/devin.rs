@@ -256,15 +256,7 @@ impl DevinExecutor {
     /// `getSensitiveWordMatcher`: `devin.sensitive-words` (v8
     /// `oauth.providers.devin.sensitive-words`), compiled once per word list.
     fn matcher(&self, cfg: &Config) -> Option<Arc<SensitiveWords>> {
-        let words: Vec<String> = cfg
-            .document
-            .get("oauth")
-            .and_then(|o| o.get("providers"))
-            .and_then(|p| p.get("devin"))
-            .and_then(|d| d.get("sensitive-words"))
-            .and_then(|w| w.as_sequence())
-            .map(|seq| seq.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-            .unwrap_or_default();
+        let words = cfg.devin_sensitive_words();
         if words.is_empty() {
             return None;
         }

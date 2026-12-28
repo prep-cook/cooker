@@ -171,7 +171,7 @@ impl<'a> Ctx<'a> {
             credential,
             first_party: tokens::first_party(&base_url),
             proxy: Proxy::effective(credential, cfg),
-            handshake: crate::tls::handshake_timeout(cfg),
+            handshake: cfg.tls_handshake_timeout(),
             upstream_model: delegation.upstream_model.map_or_else(|| base.clone(), |f| f(&base)),
             kimi: kimi_upstream(&credential.provider, &base_url),
             log_provider: delegation.request_log_provider.unwrap_or("claude"),

@@ -54,15 +54,9 @@ pub struct Settings {
 
 impl Settings {
     pub fn from_config(cfg: &Config) -> Self {
-        let flag = |path: &[&str]| {
-            path.iter()
-                .try_fold(&cfg.document, |v, k| v.get(*k))
-                .and_then(serde_yaml_ng::Value::as_bool)
-                .unwrap_or(false)
-        };
         Self {
-            optimize_multi_agent_v2: flag(&["client", "codex", "optimize-multi-agent-v2"]),
-            orphan_delegation: flag(&["upstream", "codex", "orphan-delegation-compatibility"]),
+            optimize_multi_agent_v2: cfg.codex_optimize_multi_agent(),
+            orphan_delegation: cfg.codex_orphan_delegation(),
         }
     }
 }

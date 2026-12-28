@@ -33,22 +33,6 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const HEARTBEAT: Duration = Duration::from_secs(30);
 const MAX_MESSAGE: usize = 64 << 20;
 
-/// The keys that may register a browser: `oauth.providers.aistudio.relay-keys`, or none
-/// while the config has no client keys (an open gateway registers no relay).
-pub(crate) fn relay_keys(cfg: &Config) -> Vec<&str> {
-    if cfg.open_access() {
-        return Vec::new();
-    }
-    cfg.document
-        .get("oauth")
-        .and_then(|o| o.get("providers"))
-        .and_then(|p| p.get("aistudio"))
-        .and_then(|a| a.get("relay-keys"))
-        .and_then(serde_yaml_ng::Value::as_sequence)
-        .map(|keys| keys.iter().filter_map(serde_yaml_ng::Value::as_str).collect())
-        .unwrap_or_default()
-}
-
 /// The route, with the relay's session events wired to the runtime's credentials.
 pub(crate) fn routes(rt: &Arc<Runtime>) -> Router<Arc<Runtime>> {
     let weak = Arc::downgrade(rt);
@@ -90,7 +74,7 @@ fn observe(rt: &Weak<Runtime>, provider: &str, cause: Option<&str>) {
 /// no client keys, every browser is refused.
 async fn require_relay_key(State(rt): State<Arc<Runtime>>, mut req: Request, next: Next) -> Response {
     let config = rt.config();
-    let keys = relay_keys(&config);
+    let keys = config.aistudio_relay_keys();
     if keys.is_empty() {
         return crate::http::errors::local(&req, 403, "AI Studio relay registration is disabled");
     }
@@ -126,7 +110,7 @@ async fn upgrade(
                 // registration (refused) or stops the newly registered session.
                 let _commit = rt.config_commit.lock().unwrap_or_else(PoisonError::into_inner);
                 (!rt.relay_admission_closed.load(std::sync::atomic::Ordering::Relaxed)
-                    && relay_keys(&config) == relay_keys(&rt.config()))
+                    && config.aistudio_relay_keys() == rt.config().aistudio_relay_keys())
                 .then(|| rt.executors.google.aistudio.relay.connect())
             };
             if let Some((session, frames)) = registration {

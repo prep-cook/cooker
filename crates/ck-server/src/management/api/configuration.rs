@@ -195,8 +195,7 @@ fn startup_changed(before: &Config, after: &Config) -> bool {
         || tls(before) != tls(after)
         || before.commercial_mode() != after.commercial_mode()
         || before.realtime() != after.realtime()
-        || (std::env::var_os("TOKIO_WORKER_THREADS").is_none()
-            && before.document.get("worker-threads") != after.document.get("worker-threads"))
+        || (std::env::var_os("TOKIO_WORKER_THREADS").is_none() && before.worker_threads_changed(after))
 }
 
 #[cfg(test)]

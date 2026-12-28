@@ -191,15 +191,7 @@ pub(super) struct FilterRule {
     pub(super) params: Vec<String>,
 }
 
-/// Go `DisableImageGenerationMode`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ImageGeneration {
-    #[default]
-    Off,
-    All,
-    Chat,
-    Passthrough,
-}
+pub use ck_config::ImageGeneration;
 
 /// `requests.payload` and `multimedia.disable-image-generation`. Use [`Rules::of`] to
 /// share one parse per config snapshot.
@@ -241,11 +233,9 @@ impl Rules {
     }
 
     fn parse(cfg: &Config) -> Result<Self, RuleError> {
-        let doc = &cfg.document;
-        let payload = doc.get("requests").and_then(|r| r.get("payload"));
-        let section = |name: &str| sequence(payload.and_then(|p| p.get(name)));
-        let rules = |name: &str, raw| {
-            section(name)
+        let payload = cfg.payload_rules();
+        let rules = |section: &[Yaml], name, raw| {
+            section
                 .iter()
                 .enumerate()
                 .map(|(i, r)| {
@@ -264,7 +254,8 @@ impl Rules {
                 })
                 .collect::<Result<Vec<_>, RuleError>>()
         };
-        let filter = section("filter")
+        let filter = payload
+            .filter
             .iter()
             .enumerate()
             .map(|(i, r)| {
@@ -275,19 +266,13 @@ impl Rules {
                 })
             })
             .collect::<Result<_, RuleError>>()?;
-        let image_generation = match doc.get("multimedia").and_then(|m| m.get("disable-image-generation")) {
-            Some(Yaml::Bool(true)) => ImageGeneration::All,
-            Some(mode) if mode == "chat" => ImageGeneration::Chat,
-            Some(mode) if mode == "passthrough" => ImageGeneration::Passthrough,
-            _ => ImageGeneration::Off,
-        };
         Ok(Self {
-            default: rules("default", false)?,
-            default_raw: rules("default-raw", true)?,
-            overrides: rules("override", false)?,
-            override_raw: rules("override-raw", true)?,
+            default: rules(payload.default, "default", false)?,
+            default_raw: rules(payload.default_raw, "default-raw", true)?,
+            overrides: rules(payload.overrides, "override", false)?,
+            override_raw: rules(payload.override_raw, "override-raw", true)?,
             filter,
-            image_generation,
+            image_generation: cfg.disable_image_generation().unwrap_or_default(),
         })
     }
 

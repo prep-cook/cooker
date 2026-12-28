@@ -11,14 +11,8 @@ use crate::gostr::GoStr;
 
 /// The configured OAuth rules by lowercased provider.
 pub(super) fn oauth_error_rules(cfg: &ck_config::Config) -> HashMap<String, Vec<ErrorRule>> {
-    use serde_yaml_ng::Value as Yaml;
-    let channels = cfg
-        .document
-        .get("oauth")
-        .and_then(|o| o.get("request-scoped-errors"))
-        .and_then(Yaml::as_mapping);
     let mut out = HashMap::new();
-    for (channel, list) in channels.into_iter().flatten() {
+    for (channel, list) in cfg.oauth_error_rules().into_iter().flatten() {
         let channel = channel.as_str().unwrap_or_default().trim().go_lower();
         let raw = list
             .as_sequence()

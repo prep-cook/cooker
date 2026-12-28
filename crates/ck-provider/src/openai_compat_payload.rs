@@ -48,13 +48,8 @@ fn yaml_bool(v: Option<&serde_yaml_ng::Value>) -> bool {
 /// `cfg.OpenAICompatibility` after `SanitizeOpenAICompatibility`: entries without a
 /// base-url are dropped, so indexes match the synthesized `config_index` attribute.
 fn compat_entries(cfg: &Config) -> Vec<Arc<Compat>> {
-    let groups = cfg
-        .document
-        .get("api-keys")
-        .and_then(|k| k.get("openai-compatibility"))
-        .and_then(serde_yaml_ng::Value::as_sequence);
     let mut out = Vec::new();
-    for group in groups.into_iter().flatten() {
+    for group in cfg.api_key_groups("openai-compatibility") {
         if yaml_str(group.get("base-url")).trim().is_empty() {
             continue;
         }
