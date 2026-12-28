@@ -226,8 +226,11 @@ fn limits(config: &Config) -> impl Iterator<Item = (String, Limit)> + '_ {
             ck_config::Reset::Week => Reset::Week,
             ck_config::Reset::Month => Reset::Month,
         };
-        let tokens = limit.tokens;
-        Some((key.id.clone(), Limit { tokens, reset }))
+        let (unit, amount) = match limit.amount {
+            ck_config::LimitAmount::Tokens(tokens) => (ck_quota::Unit::Tokens, tokens),
+            ck_config::LimitAmount::NanoUsd(cost) => (ck_quota::Unit::NanoUsd, cost),
+        };
+        Some((key.id.clone(), Limit { unit, amount, reset }))
     })
 }
 
@@ -379,12 +382,13 @@ impl DataControl {
     /// Settles an attempt with the last cumulative usage snapshot, `None` when the upstream
     /// reported none. Memory only: it never waits for the store, so the
     /// client's completion gate may open as soon as it returns.
-    pub fn complete(&self, completion: Completion, usage: Option<Usage>) -> Outcome {
+    pub fn complete(&self, completion: Completion, usage: Option<Usage>, cost_nano_usd: u64) -> Outcome {
         let Completion { mut request, scope } = completion;
         request.leave();
         let settlement = scope.map(|mut scope| {
             if let Some(usage) = usage {
                 scope.observe(usage);
+                scope.cost_nano_usd = cost_nano_usd;
             }
             self.quota.settle(scope)
         });
@@ -430,6 +434,13 @@ impl RequestContext {
     /// key. Its other place is free once the request is dropped.
     pub fn withdraw(&self) {
         self.request.withdraw();
+    }
+
+    /// Whether this request requires a price for each target.
+    pub fn cost_limited(&self) -> bool {
+        self.admission
+            .as_ref()
+            .is_some_and(|a| a.unit == ck_quota::Unit::NanoUsd)
     }
 
     /// Whether what the request uses counts towards a limit.

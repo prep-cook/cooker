@@ -30,7 +30,7 @@ fn spend(control: &DataControl, id: &str, tokens: u64) {
         total: Some(tokens),
         ..Default::default()
     };
-    drop(control.complete(attempt.completion, Some(usage)));
+    drop(control.complete(attempt.completion, Some(usage), 0));
 }
 
 fn used(assembly: &Assembly, id: &str) -> Option<u64> {

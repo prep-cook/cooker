@@ -161,30 +161,25 @@ async fn run(
     let (upload, owned) = (prepared.upload, prepared.owned);
     let id = call.origin.request_id();
     let refuse = |failure: Failure| {
-        let response = call.protocol.failure(&failure);
         log::local(id, call.reference.as_deref(), failure.status(), call.began);
-        response
+        call.protocol.failure(&failure)
     };
-    let include_usage = match asks_for_usage(&call, &owned) {
-        Ok(include_usage) => include_usage,
+    let limited = request.cost_limited();
+    let (include_usage, image_model) = match request_options(&call, &owned, limited) {
+        Ok(options) => options,
         Err(error) => return refuse(refused(error)),
     };
-    // The OAuth alias table of this request's configuration.
     let aliases = registry::global_aliases(&config);
     let session = resolve_session(&call);
     // An image-only or speech-only model serves only its own routes.
-    if let Err(failure) = check_route_only(
-        gojson::trim(canonical_model_raw(&call.model)),
-        media_kind(call.protocol),
-    ) {
+    let model = gojson::trim(canonical_model_raw(&call.model));
+    if let Err(failure) = check_route_only(model, media_kind(call.protocol)) {
         return refuse(failure);
     }
-    let router_settings = router::eligible(&call).then(|| crate::inference::model_router::settings(&config));
-    let model_router = router_settings
-        .as_ref()
-        .and_then(|settings| settings.router(&call.model));
+    let settings = router::eligible(&call).then(|| crate::inference::model_router::settings(&config));
+    let router = settings.as_deref().and_then(|s| Some((s, s.router(&call.model)?)));
     let (route, targets) = route(&call, &registry, &snapshot.credentials, &config);
-    if unknown(&route) && model_router.is_none() {
+    if unknown(&route) && router.is_none() {
         return refuse(Failure::UnknownModel(call.model.clone()));
     }
     let routed = Arc::new(routed(&call, &config.routing, route, &session));
@@ -194,6 +189,12 @@ async fn run(
         admitted: &request,
         routing: routed.routing.clone(),
         private: false,
+        further_models: if limited {
+            policy::further_models(&call)
+        } else {
+            Vec::new()
+        },
+        image_model,
         router_tokens: None,
         upload: &upload,
         call: &call,
@@ -224,16 +225,17 @@ async fn run(
         selected: None,
         trace: None,
     };
-    let router = router_settings.as_deref().zip(model_router);
     run.answer(&routed, router, &snapshot, session.explicit).await
 }
 
-/// Whether the client asked for a usage chunk, which only Chat has an option for.
-fn asks_for_usage(call: &Call, owned: &OwnedRequest) -> codec::Result<bool> {
-    if call.protocol != Protocol::Chat {
-        return Ok(false);
+/// Read the same document as the executor before the first attempt takes it.
+fn request_options(call: &Call, owned: &OwnedRequest, cost_limited: bool) -> codec::Result<(bool, Option<String>)> {
+    let doc = owned.view().document;
+    match call.protocol {
+        Protocol::Chat => Ok((include_usage(doc)?, None)),
+        Protocol::Image { .. } if cost_limited => Ok((false, Some(ck_provider::codex_images::requested_model(doc)?))),
+        _ => Ok((false, None)),
     }
-    include_usage(owned.view().document)
 }
 
 /// The session, unrelated to the request ID. The usage records of `call` name it.
@@ -378,6 +380,10 @@ impl Run<'_> {
             response.headers_mut().insert("x-ck-trace-id", value);
         }
         if self.number == 0 {
+            // A price refusal takes no place in the minute. An upstream 403 still counts.
+            if self.admitted.cost_limited() && response.status() == 403 {
+                self.request.withdraw();
+            }
             log::local(id, call.reference.as_deref(), response.status().as_u16(), call.began);
         }
         response

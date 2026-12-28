@@ -410,7 +410,9 @@ curl -sS http://127.0.0.1:8317/v1/key/usage \
 ```json
 {
   "state": "ready",
-  "limit": {"tokens": 5000000, "used": 1240000, "remaining": 3760000, "reset": "month", "resets_at": "2027-01-01T00:00:00Z"},
+  "tokens": {"used": 1240000, "limit": 5000000},
+  "cost_usd": null,
+  "resets_at": "2027-01-01T00:00:00Z",
   "expires_at": "2027-01-26T00:00:00Z",
   "accounts": [
     {
@@ -423,7 +425,9 @@ curl -sS http://127.0.0.1:8317/v1/key/usage \
 ```
 
 - `state` is `ready`, `limit_reached`, `expired` or `disabled`. A key in any of these states gets this answer with status 200. A `limit_reached` key still gets the model lists, but a new request to a model gets 429. An `expired` or `disabled` key opens nothing else.
-- `limit` is `null` for a key without a limit. `resets_at` is `null` for a limit that never resets, and `expires_at` is `null` for a key that never expires.
+- `tokens` gives the token count and limit. For a dollar limit, `tokens` is `null` and `cost_usd` holds decimal strings, for example `{"used":"1.240000001","limit":"12.500000000"}`. This is an estimate, not a provider bill. Both fields are `null` without a limit.
+- `resets_at` is `null` if the count never resets or there is no limit. `expires_at` is `null` for a key that never expires.
+- A dollar limit requires an input and output price for the model. If the server returns 403 for a missing price, ask an operator to [set one](CONFIGURATION.md#model-prices).
 - `accounts` appears only when [`access.show-account-quota`](CONFIGURATION.md#access) is on. An account counts only if it can serve a request now for at least one model the key may request, including aliases, prefixed names and router names. Each provider entry reports the mean remaining quota and earliest reset for each window length, in seconds. `observed_at` is the time of the oldest report used. The lookup uses earlier upstream reports and makes no upstream request. If no eligible signed-in account has a report, `accounts` is empty. Entries name no account and give no account count. Provider API keys do not count.
 
 The answer comes from memory. It sends nothing upstream, costs nothing and leaves no usage record. An unknown or missing key gets 401. After ten such refusals within a minute, an address gets 429 with `Retry-After` until that minute has passed, also with a right key; an IPv6 address counts with its whole /64 network. Behind a reverse proxy, set [`server.trusted-proxies`](CONFIGURATION.md#server), or all clients count as one address. A server without client keys answers 404.

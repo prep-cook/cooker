@@ -92,11 +92,11 @@ fn server(config: &str, logs: Logs) -> (Served, PathBuf) {
     (server, dir)
 }
 
-/// Client keys in each state; `key-1` and `key-2` have used 7 tokens, `key-1` of its day.
+/// Client keys in each state; `key-1` used seven tokens today and `key-2` exceeded its USD limit.
 const LIMITED: &str = "access:
   api-keys:
     - {key: fake-a, limit: {tokens: 8, reset: day}}
-    - {key: fake-b, limit: {tokens: 7, reset: never}}
+    - {key: fake-b, limit: {usd: 0.07, reset: never}}
     - {key: fake-c, expires-at: '2026-01-02T03:04:05Z'}
     - {key: fake-d, disabled: true, expires-at: '2026-01-02T03:04:05Z'}
     - fake-e
@@ -112,6 +112,7 @@ fn client_keys() -> BoxFuture<'static, Served> {
                 input: Some(4),
                 output: Some(3),
             });
+            scope.cost_nano_usd = 70_000_001;
             quota.settle(scope);
         }
     };
@@ -323,12 +324,24 @@ async fn each_client_key_shows_its_count_and_state() {
     let midnight = daily.resets_at.expect("a daily count starts anew");
     let midnight = midnight.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let all = json_of(&server, Method::GET, CLIENT_KEYS, 200).await;
-    let entry = |id, used, limit, resets_at, state| json!({"id": id, "used": used, "limit": limit, "resets_at": resets_at, "state": state});
+    let entry = |id, tokens, cost, resets_at, state| json!({"id": id, "tokens": tokens, "cost_usd": cost, "resets_at": resets_at, "state": state});
     assert_eq!(
         all["client_keys"],
         json!([
-            entry("key-1", json!(7), json!(8), json!(midnight), "ready"),
-            entry("key-2", json!(7), json!(7), json!(null), "limit_reached"),
+            entry(
+                "key-1",
+                json!({"used":7,"limit":8}),
+                json!(null),
+                json!(midnight),
+                "ready"
+            ),
+            entry(
+                "key-2",
+                json!(null),
+                json!({"used":"0.070000001","limit":"0.070000000"}),
+                json!(null),
+                "limit_reached"
+            ),
             entry("key-3", json!(null), json!(null), json!(null), "expired"),
             entry("key-4", json!(null), json!(null), json!(null), "disabled"),
             entry("key-5", json!(null), json!(null), json!(null), "ready"),

@@ -26,6 +26,8 @@ pub(super) struct Call {
     /// Who created it: only the same client key may join or hang up.
     pub owner_key: String,
     pub owner_provider: String,
+    /// The model the client asked for.
+    pub model: String,
     /// The ephemeral key's `sess_` identity when one created it.
     pub secret_principal: String,
     /// Cancelled when the call ends; its sideband session ends with it.

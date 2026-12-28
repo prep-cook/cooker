@@ -17,7 +17,12 @@ pub(crate) enum Origin {
     BuiltIn,
 }
 
+pub(crate) const NO_PRICE: &str =
+    "The model has no price for both input and output. An operator can set one in model-prices.";
+
 pub(crate) struct Resolved {
+    /// Missing rates count as zero in reports but cannot enforce a spending limit.
+    pub(crate) both: bool,
     pub(crate) price: Option<Price>,
     pub(crate) origin: Option<Origin>,
     pub(crate) default: Option<[Option<u64>; 4]>,
@@ -110,6 +115,7 @@ impl PriceList {
                 .map(|rate| rate.rate(Decimal::ONE))
                 .or_else(|| own[i].or(base[i]).map(|rate| rate.rate(multiplier)))
         });
+        let both = effective[0].is_some() && effective[1].is_some();
         let price = complete(effective);
         let origin = price.and_then(|_| {
             if group_rates.iter().any(Option::is_some) {
@@ -122,7 +128,12 @@ impl PriceList {
         });
         let default =
             (base[0].is_some() || base[1].is_some()).then(|| base.map(|rate| rate.map(|r| r.rate(Decimal::ONE))));
-        Resolved { price, origin, default }
+        Resolved {
+            both,
+            price,
+            origin,
+            default,
+        }
     }
 }
 

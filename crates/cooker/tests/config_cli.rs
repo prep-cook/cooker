@@ -134,6 +134,7 @@ fn offline_roundtrip_keeps_secret_exports_private_and_never_changes_the_counts()
     std::fs::write(root.join("source.yaml"), source).unwrap();
     success(config(root, &["import", "source.yaml"]));
     let record = ck_quota::Record {
+        unit: ck_quota::Unit::Tokens,
         used: 7,
         reset: ck_quota::Reset::Never,
         since: None,
@@ -264,4 +265,19 @@ fn a_refused_value_is_named_by_its_field_and_never_printed() {
         }
     }
     assert!(!root.join("cooker.db").exists());
+}
+
+#[test]
+fn usd_limits_refuse_two_units_or_none_at_the_member() {
+    let dir = tempfile::tempdir_in("/var/tmp").unwrap();
+    let root = dir.path();
+    for (limit, field) in [
+        ("tokens: 1, usd: 2, ", "limit.usd"),
+        ("", "limit.tokens"),
+        ("usd: 0.0000001, ", "limit.usd"),
+    ] {
+        let source = format!("access: {{api-keys: [{{key: demo-key, limit: {{{limit}reset: day}}}}]}}\n");
+        std::fs::write(root.join("source.yaml"), source).unwrap();
+        refuses(config(root, &["import", "source.yaml"]), field);
+    }
 }

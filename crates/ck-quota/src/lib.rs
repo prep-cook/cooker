@@ -1,4 +1,4 @@
-//! The token counts of the client keys that have a limit: the only owner of the quota algorithm.
+//! The usage counts of the client keys that have a limit: the only owner of the quota algorithm.
 //!
 //! A count belongs to a client key's id, never to its value or a person. [`Quota::configure`]
 //! says which keys are limited; a key without a limit is neither counted nor held up by the
@@ -38,10 +38,19 @@ const LAST_RETRY: Duration = Duration::from_secs(30);
 /// holds no key values or identities. A key without a record has used nothing.
 pub type Image = BTreeMap<String, Record>;
 
+/// The unit of a key's count and limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    Tokens,
+    NanoUsd,
+}
+
 /// What one key used in its current period.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
+    pub unit: Unit,
     pub used: u64,
     /// The kind of period `used` was counted in: a count is worth nothing in another.
     pub reset: Reset,
@@ -50,8 +59,9 @@ pub struct Record {
 }
 
 impl Record {
-    fn new(reset: Reset, today: NaiveDate) -> Record {
+    fn new(unit: Unit, reset: Reset, today: NaiveDate) -> Record {
         Record {
+            unit,
             used: 0,
             reset,
             since: reset.start(today),
@@ -61,7 +71,7 @@ impl Record {
     /// Starts anew once a later period began. A clock that went back changes nothing.
     fn roll(&mut self, today: NaiveDate) {
         if self.reset.start(today) > self.since {
-            *self = Record::new(self.reset, today);
+            *self = Record::new(self.unit, self.reset, today);
         }
     }
 }
@@ -69,13 +79,15 @@ impl Record {
 /// The limit of one key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limit {
-    pub tokens: u64,
+    pub unit: Unit,
+    pub amount: u64,
     pub reset: Reset,
 }
 
 /// Where a limited key stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Standing {
+    pub unit: Unit,
     pub used: u64,
     pub limit: u64,
     /// When the count starts anew; `None` for a limit that never resets.
@@ -159,7 +171,7 @@ impl Charge {
 /// `quota_storage_unavailable`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    Exhausted,
+    Exhausted(Unit),
     StorageUnavailable,
 }
 
@@ -170,6 +182,8 @@ pub struct Scope {
     record: String,
     serial: u64,
     usage: Option<Usage>,
+    /// Cost of the final usage snapshot in the same units as the cost records.
+    pub cost_nano_usd: u64,
 }
 
 impl Scope {
@@ -191,6 +205,7 @@ impl Scope {
 /// `Clone`: one admission per request.
 #[derive(Debug)]
 pub struct Admission {
+    pub unit: Unit,
     record: String,
     serial: u64,
 }
@@ -207,6 +222,7 @@ impl Admission {
             record: self.record.clone(),
             serial: self.serial,
             usage: None,
+            cost_nano_usd: 0,
         }
     }
 }
@@ -214,7 +230,7 @@ impl Admission {
 /// A settled scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settlement {
-    /// What was added to the count: zero when the count the attempt was admitted under is gone.
+    /// Tokens of the settled reports: zero when the count the attempt was admitted under is gone.
     pub charge: Charge,
     pub used: u64,
 }
@@ -256,7 +272,7 @@ struct Inner {
 /// What only memory holds of a limited key.
 #[derive(Clone, Copy)]
 struct Counted {
-    tokens: u64,
+    amount: u64,
     /// Which count this is: an id that lost its limit and has one again has another count,
     /// which a request admitted before must not be charged to.
     serial: u64,
@@ -403,7 +419,7 @@ async fn write(
 }
 
 impl Quota {
-    /// Installs the limits in force. A key keeps its count while its limit has the same kind of
+    /// Installs the limits in force. A key keeps its count while its limit has the same unit and
     /// period; a new limit, or one with another period, starts at zero, and the count of a key
     /// without one goes away.
     pub fn configure(&self, limits: impl IntoIterator<Item = (String, Limit)>) {
@@ -413,19 +429,26 @@ impl Quota {
         let mut held = std::mem::take(&mut state.records);
         let known = std::mem::take(&mut state.limits);
         for (id, limit) in limits {
-            let serial = match known.get(&id) {
+            // Work already admitted counts in the period it finishes in, but never in another unit.
+            let held_record = held.remove(&id).filter(|record| record.unit == limit.unit);
+            let serial = match held_record.and_then(|_| known.get(&id)) {
                 Some(known) => known.serial,
                 None => {
                     state.serials += 1;
                     state.serials
                 }
             };
-            let record = (held.remove(&id))
+            let record = held_record
                 .filter(|record| record.reset == limit.reset)
-                .unwrap_or_else(|| Record::new(limit.reset, today));
+                .unwrap_or_else(|| Record::new(limit.unit, limit.reset, today));
             state.records.insert(id.clone(), record);
-            let tokens = limit.tokens;
-            state.limits.insert(id, Counted { tokens, serial });
+            state.limits.insert(
+                id,
+                Counted {
+                    amount: limit.amount,
+                    serial,
+                },
+            );
         }
         if state.image() != before {
             state.live += 1;
@@ -444,9 +467,10 @@ impl Quota {
             return Err(Refusal::StorageUnavailable);
         }
         if standing.reached() {
-            return Err(Refusal::Exhausted);
+            return Err(Refusal::Exhausted(standing.unit));
         }
         Ok(Some(Admission {
+            unit: standing.unit,
             record: id.to_owned(),
             serial,
         }))
@@ -467,9 +491,13 @@ impl Quota {
             };
         };
         record.roll(today);
-        record.used = record.used.saturating_add(charge.tokens());
+        let debit = match record.unit {
+            Unit::Tokens => charge.tokens(),
+            Unit::NanoUsd => scope.cost_nano_usd,
+        };
+        record.used = record.used.saturating_add(debit);
         let used = record.used;
-        if charge.tokens() > 0 {
+        if debit > 0 {
             state.live += 1;
             drop(state);
             self.inner.dirty.notify_one();
@@ -486,14 +514,20 @@ impl Quota {
     fn read(&self, id: &str) -> Option<(Standing, u64)> {
         let today = self.inner.clock.today();
         let mut state = self.inner.lock();
-        let Counted { tokens, serial } = *state.limits.get(id)?;
+        let Counted { amount, serial } = *state.limits.get(id)?;
         let record = state.records.get_mut(id)?;
         record.roll(today);
-        let Record { used, reset, since } = *record;
+        let Record {
+            unit,
+            used,
+            reset,
+            since,
+        } = *record;
         drop(state);
         let standing = Standing {
             used,
-            limit: tokens,
+            unit,
+            limit: amount,
             resets_at: since
                 .and_then(|since| reset.next(since))
                 .map(|day| period::begins(&Local, day)),

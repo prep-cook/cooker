@@ -1,6 +1,6 @@
 //! What a live session's responses are admitted under and charged to.
 //!
-//! Each `response.create` is a new request of the client key: past the key's token limit or its
+//! Each `response.create` is a new request of the client key: past the key's limit or its
 //! requests per minute it is refused, while a response under way finishes. It takes no place of
 //! the requests at once, because the session has one. A finished response is charged when its
 //! usage arrives, so the next admission counts it.
@@ -8,8 +8,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::observability::model_prices::NO_PRICE;
+use crate::observability::usage_costs::Counts;
 use ck_data_control::{Outcome, Refused, RequestContext};
 use ck_provider::codec::live::Refusal;
+use ck_provider::credential::Credential;
 use ck_provider::usage_snapshot::{CanonicalUsage, Usage};
 use ck_quota::Charge;
 use futures_util::future::BoxFuture;
@@ -21,8 +24,9 @@ use crate::net::access;
 pub(in super::super) struct Meter {
     rt: Arc<Runtime>,
     issuer: Issuer,
-    /// False for a call's sideband: it shows what the call's own session charges.
-    charges: bool,
+    credential: Arc<Credential>,
+    /// Empty for a sideband, whose call owns the usage.
+    model: String,
     state: Mutex<State>,
 }
 
@@ -30,14 +34,18 @@ struct State {
     /// The admission that usage is charged to: the session's own, then that of the last
     /// `response.create`.
     admitted: Arc<RequestContext>,
-    /// The tokens charged so far by usage scope; the session's own scope is the empty one.
-    charged: HashMap<String, u64>,
+    charged: HashMap<String, Charged>,
 }
 
-impl State {
-    /// The tokens `report` adds to what its scope was charged, now counted as charged; `None`
-    /// when it reports none. A repeated report adds nothing.
-    fn increase(&mut self, scope: &str, report: &CanonicalUsage) -> Option<u64> {
+#[derive(Default)]
+struct Charged {
+    tokens: u64,
+    /// Keep the actual quote so closing the session never reprices a finished response.
+    quote: Option<Counts>,
+}
+
+impl Charged {
+    fn increase(&mut self, report: &CanonicalUsage, price: bool, quote: impl FnOnce() -> Counts) -> Option<(u64, u64)> {
         let Charge::Reported(tokens) = Charge::of(Some(ck_quota::Usage {
             total: report.total_tokens,
             input: report.input_tokens,
@@ -45,19 +53,33 @@ impl State {
         })) else {
             return None;
         };
-        let charged = self.charged.entry(scope.to_owned()).or_default();
-        let increase = tokens.saturating_sub(*charged);
-        *charged += increase;
-        Some(increase)
+        let increase = tokens.saturating_sub(self.tokens);
+        self.tokens += increase;
+        let mut cost_nano_usd = 0;
+        if price && increase > 0 {
+            let mut next = quote();
+            let prior = self.quote.map_or(0, |q| q.cost_nano_usd);
+            cost_nano_usd = next.cost_nano_usd.saturating_sub(prior);
+            next.cost_nano_usd = prior + cost_nano_usd;
+            self.quote = Some(next);
+        }
+        Some((increase, cost_nano_usd))
     }
 }
 
 impl Meter {
-    pub fn new(rt: &Arc<Runtime>, issuer: Issuer, admitted: Arc<RequestContext>, charges: bool) -> Arc<Self> {
+    pub fn new(
+        rt: &Arc<Runtime>,
+        issuer: Issuer,
+        admitted: Arc<RequestContext>,
+        credential: Arc<Credential>,
+        model: &str,
+    ) -> Arc<Self> {
         Arc::new(Self {
             rt: rt.clone(),
             issuer,
-            charges,
+            credential,
+            model: model.to_owned(),
             state: Mutex::new(State {
                 admitted,
                 charged: HashMap::new(),
@@ -89,16 +111,15 @@ impl Meter {
         let admitted = self.rt.control.admit_within(record).map_err(|refused| match refused {
             Refused::Busy(_) => refusal("server_busy", "Too many requests are in flight; retry later."),
             Refused::Full(full) => refusal("rate_limit_exceeded", access::full(full).0),
-            Refused::Quota { reason, .. } => match reason {
-                ck_quota::Refusal::Exhausted => {
-                    refusal("insufficient_quota", "The API key has reached its token limit.")
-                }
-                ck_quota::Refusal::StorageUnavailable => refusal(
-                    "quota_storage_unavailable",
-                    "Quota storage is unavailable; requests on keys with a token limit resume once it is saved again.",
-                ),
-            },
+            Refused::Quota { reason, .. } => {
+                let error = crate::inference::errors::Refusal::quota(reason);
+                refusal(error.code, error.message)
+            }
         })?;
+        if admitted.cost_limited() && !self.model.is_empty() && !self.priced(&self.model) {
+            admitted.withdraw();
+            return Err(refusal("model_not_allowed", NO_PRICE));
+        }
         self.lock().admitted = Arc::new(admitted);
         Ok(())
     }
@@ -106,38 +127,69 @@ impl Meter {
     /// Charges a response or transcription that the session just reported. A report
     /// without an id replaces the one before it, so [`Self::settle`] charges the last.
     pub fn charge(&self, scope: Option<&str>, report: &CanonicalUsage) {
-        let Some(scope) = scope.filter(|_| self.charges) else {
+        let Some(scope) = scope.filter(|_| !self.model.is_empty()) else {
             return;
         };
         let mut state = self.lock();
-        let Some(tokens) = state.increase(scope, report).filter(|&tokens| tokens > 0) else {
-            return;
-        };
         let admitted = state.admitted.clone();
+        let charged = state.charged.entry(scope.to_owned()).or_default();
+        let usage = charged.increase(report, admitted.cost_limited(), || self.quote(Some(scope), report));
         drop(state);
-        let attempt = self.rt.control.attempt(&admitted, 1, ());
-        self.rt.control.complete(attempt.completion, total(tokens));
+        if let Some((tokens, cost)) = usage
+            && (tokens > 0 || cost > 0)
+        {
+            let attempt = self.rt.control.attempt(&admitted, 1, ());
+            self.rt.control.complete(attempt.completion, Some(total(tokens)), cost);
+        }
     }
 
-    /// Settles the ended session: charges what `usage` holds and was not charged before.
-    pub fn settle(&self, session: &RequestContext, usage: &Usage) -> Outcome {
+    fn quote(&self, scope: Option<&str>, report: &CanonicalUsage) -> Counts {
+        let config = self.rt.config();
+        self.rt.costs.with_prices(&config, |list| {
+            self.rt
+                .costs
+                .quote(&config, list, &self.credential, &self.model, (scope, report))
+        })
+    }
+
+    fn priced(&self, model: &str) -> bool {
+        self.rt.costs.priced(&self.rt.config(), &self.credential, model)
+    }
+
+    /// The reader keeps the last report per scope. Charge only what was not charged on arrival.
+    pub fn settle(&self, facts: &super::Facts, usage: &Usage) -> Outcome {
         let mut state = self.lock();
-        let own = usage.attempt().map(|report| ("", report));
-        let tokens = own
-            .into_iter()
-            .chain(usage.scoped())
-            .filter_map(|(scope, report)| state.increase(scope, report))
-            .reduce(u64::saturating_add);
+        let own = usage.attempt().map(|report| (None, report));
+        let scoped = usage.scoped().map(|(scope, report)| (Some(scope), report));
+        let mut counts = Counts::default();
+        let mut debit = None;
+        let mut cost = 0_u64;
+        let mut reported = false;
+        for (scope, report) in own.into_iter().chain(scoped) {
+            reported = true;
+            let charged = state.charged.entry(scope.unwrap_or_default().to_owned()).or_default();
+            let quote = || self.quote(scope, report);
+            if let Some((tokens, extra)) = charged.increase(report, true, quote) {
+                debit = Some(debit.unwrap_or(0_u64).saturating_add(tokens));
+                cost = cost.saturating_add(extra);
+            }
+            counts.add(&charged.quote.unwrap_or_else(quote));
+        }
         let admitted = state.admitted.clone();
         drop(state);
-        let attempt = self.rt.control.attempt_under(session, &admitted, 1, ());
-        self.rt.control.complete(attempt.completion, tokens.and_then(total))
+        if reported {
+            self.rt
+                .costs
+                .record(&self.credential, facts.request.record(), &facts.model, counts);
+        }
+        let attempt = self.rt.control.attempt_under(&facts.request, &admitted, 1, ());
+        self.rt.control.complete(attempt.completion, debit.map(total), cost)
     }
 }
 
-fn total(tokens: u64) -> Option<ck_quota::Usage> {
-    Some(ck_quota::Usage {
+fn total(tokens: u64) -> ck_quota::Usage {
+    ck_quota::Usage {
         total: Some(tokens),
         ..Default::default()
-    })
+    }
 }

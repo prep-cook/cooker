@@ -240,7 +240,7 @@ async fn a_later_turn_is_refused_once_the_key_is_off_expired_or_at_its_limit() {
     let limit = |tokens| {
         change(&|key| {
             key.expires_at = None;
-            key.limit.as_mut().unwrap().tokens = tokens;
+            key.limit.as_mut().unwrap().amount = ck_config::LimitAmount::Tokens(tokens);
         });
     };
     limit(8);

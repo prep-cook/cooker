@@ -64,7 +64,8 @@ impl Run<'_> {
         let candidate = route.candidate.as_ref();
         let selector = self.rt.control.selector();
         let now = Instant::now();
-        self.rt.store.can_dispatch(&candidate.credential)
+        self.priced(candidate, &route.upstream)
+            && self.rt.store.can_dispatch(&candidate.credential)
             && !selector.blocked(candidate, &candidate.model, now)
             && (candidate.model == route.state || !selector.blocked(candidate, &route.state, now))
     }

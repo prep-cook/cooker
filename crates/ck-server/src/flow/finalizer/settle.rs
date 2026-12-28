@@ -121,14 +121,16 @@ impl Finalizer {
         target: &Target,
         sent: Option<&str>,
         usage: &'u usage_snapshot::Usage,
-    ) -> (Option<&'u str>, Option<Usage>) {
+    ) -> (Option<&'u str>, Option<Usage>, u64) {
         let reports = self.reports(usage);
         let key = self.line.reference.as_deref();
         let credential = &target.candidate.credential;
         let model = sent.unwrap_or(&target.upstream_model);
-        (self.rt.costs).attempt(&self.rt.config(), credential, model, key, &self.line.route, &reports);
+        let cost_nano_usd =
+            (self.rt.costs).attempt(&self.rt.config(), credential, model, key, &self.line.route, &reports);
         let job = (reports.iter()).find_map(|(scope, _)| scope.filter(|scope| scope.starts_with("job:")));
-        (job, reports.iter().map(|(_, report)| counts(report)).reduce(add))
+        let debit = reports.iter().map(|(_, report)| counts(report)).reduce(add);
+        (job, debit, cost_nano_usd)
     }
 
     pub(super) fn usage_report<'r>(

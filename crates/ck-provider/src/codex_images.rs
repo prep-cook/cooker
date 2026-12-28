@@ -7,10 +7,34 @@
 //! when it names a `gpt-` model, else gpt-5.4-mini).
 
 use crate::exec::ExecError;
+pub use crate::media_exec::requested_model;
 use ck_config::gostr::GoStr;
 
 use crate::codex_json::{delete, set_bool_if_different, set_str_if_different};
 use crate::codex_request::{self as request, Settings};
+
+/// Models known before an image is sent: the direct endpoint's model, or the main model and its tool.
+pub fn priced_models(
+    cfg: &ck_config::Config,
+    credential: &crate::credential::Credential,
+    requested: &str,
+    execution: &str,
+) -> (String, Option<String>) {
+    let view = request::View::new(credential);
+    let settings = Settings::scoped(cfg, &view);
+    models(&settings, view.siwc, requested, execution)
+}
+
+pub(crate) fn models(settings: &Settings, siwc: bool, requested: &str, execution: &str) -> (String, Option<String>) {
+    if !siwc && let Some(route) = direct_route([requested, execution]) {
+        (resolve_direct(route, execution, settings), None)
+    } else {
+        (
+            main_model(&settings.image_base_model).to_owned(),
+            Some(tool_model(requested, execution)),
+        )
+    }
+}
 
 /// `codexOpenAIImagesMainModel`.
 const MAIN_MODEL: &str = "gpt-5.4-mini";

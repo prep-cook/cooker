@@ -533,3 +533,31 @@ async fn realtime_quota_save_failure_refuses_new_admissions_until_retry() {
     writer.shutdown().await.unwrap();
     assert_eq!(store.used(RECORD), 4);
 }
+
+#[tokio::test]
+async fn usd_realtime_keeps_the_cost_of_each_finished_response() {
+    use crate::observability::usage_costs::Group;
+    let config = |rate| {
+        Config::parse(&format!("access: {{api-keys: [{{key: {KEY}, limit: {{usd: 0.00018, reset: never}}}}]}}\nmodel-prices: [{{match: '*', input: 0, output: {rate}}}]\n")).unwrap()
+    };
+    let (executor, credential) = upstream_fixture(sixty_tokens_each(Arc::default())).await;
+    let rt = realtime_test_runtime(config(1), vec![credential], executor).await;
+    let proxy = serve(crate::router(rt.clone())).await;
+    let mut client = opened(&proxy).await;
+    let used = || rt.control.quota().standing(RECORD).unwrap().used;
+    assert_eq!(answered(&mut client, CREATE).await["type"], "response.done");
+    assert_eq!(used(), 60_000);
+    let mut next = config(2);
+    next.auth_dir = rt.config().auth_dir.clone();
+    assert!(rt.publish_config(next));
+    assert_eq!(answered(&mut client, CREATE).await["type"], "response.done");
+    assert_eq!(used(), 180_000);
+    let refused = answered(&mut client, CREATE).await;
+    assert_eq!(refused["error"]["code"], "insufficient_quota");
+    assert!(refused["error"]["message"].as_str().unwrap().contains("USD"));
+    client.send(WireMessage::Close(None)).await.unwrap();
+    let days = chrono::NaiveDate::MIN..=chrono::NaiveDate::MAX;
+    until(|| rt.costs.report(days.clone(), Group::ClientKey).contains_key(RECORD)).await;
+    assert_eq!(rt.costs.report(days, Group::ClientKey)[RECORD].cost_nano_usd, 180_000);
+    assert_eq!(used(), 180_000);
+}

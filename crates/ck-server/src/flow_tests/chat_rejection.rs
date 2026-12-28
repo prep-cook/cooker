@@ -172,3 +172,12 @@ async fn a_refused_attempt_is_settled_before_the_next_dispatch() {
     server.abort();
     writer.shutdown().await.unwrap();
 }
+
+/// Replace the token limit without changing the credential set of the fixture.
+pub(super) fn usd_limit(rt: &Runtime, amount: &str, rates: &str) {
+    let mut config = (*rt.config()).clone();
+    let parsed = Config::parse(&format!("access: {{api-keys: [plain-key, {{key: demo-key, limit: {{usd: {amount}, reset: never}}}}]}}\nmodel-prices: [{rates}]\n")).unwrap();
+    config.client_keys = parsed.client_keys;
+    config.model_prices = parsed.model_prices;
+    assert!(rt.publish_config(config));
+}

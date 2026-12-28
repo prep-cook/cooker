@@ -1,5 +1,5 @@
 //! `access.api-keys`: the keys clients present, each with its optional off switch, expiry,
-//! token limit, models and request limits.
+//! usage limit, models and request limits.
 
 use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
@@ -21,7 +21,7 @@ pub struct ClientKey {
     /// From this instant on the key is refused.
     pub expires_at: Option<DateTime<Utc>>,
     /// `None`: unlimited.
-    pub limit: Option<TokenLimit>,
+    pub limit: Option<KeyLimit>,
     /// The lowercased patterns of the models it may ask for (`wildcard`); `None`: every model.
     pub models: Option<Vec<String>>,
     /// How many requests of the key may be under way at once; `None`: any number.
@@ -30,10 +30,23 @@ pub struct ClientKey {
     pub requests_per_minute: Option<u64>,
 }
 
-/// How many input and output tokens a key may use before its count starts anew.
+impl ClientKey {
+    pub fn cost_limited(&self) -> bool {
+        self.limit
+            .is_some_and(|limit| matches!(limit.amount, LimitAmount::NanoUsd(_)))
+    }
+}
+
+/// A key counts exactly one unit throughout a period.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TokenLimit {
-    pub tokens: u64,
+pub enum LimitAmount {
+    Tokens(u64),
+    NanoUsd(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyLimit {
+    pub amount: LimitAmount,
     pub reset: Reset,
 }
 
@@ -109,7 +122,7 @@ pub(crate) fn client_keys(root: &Mapping) -> anyhow::Result<Vec<ClientKey>> {
         if let Some(settings) = settings {
             read.disabled = settings.get("disabled").is_some_and(on);
             read.expires_at = expiry(i, settings.get("expires-at"))?;
-            read.limit = settings.get("limit").map(|limit| token_limit(i, limit)).transpose()?;
+            read.limit = settings.get("limit").map(|limit| key_limit(i, limit)).transpose()?;
             read.models = settings.get("models").map(|models| patterns(i, models)).transpose()?;
             let number = |field: &str| Some(positive(i, &format!("/{field}"), Some(settings.get(field)?)));
             read.max_concurrent_requests = number("max-concurrent-requests").transpose()?;
@@ -180,8 +193,26 @@ fn patterns(i: usize, models: &Value) -> anyhow::Result<Vec<String>> {
         .collect()
 }
 
-fn token_limit(i: usize, limit: &Value) -> anyhow::Result<TokenLimit> {
-    let tokens = positive(i, "/limit/tokens", limit.get("tokens"))?;
+fn key_limit(i: usize, limit: &Value) -> anyhow::Result<KeyLimit> {
+    let amount = match (limit.get("tokens"), limit.get("usd")) {
+        (Some(_), Some(_)) => return Err(refused(i, "/limit/usd", "cannot be set with tokens")),
+        (None, Some(value)) => {
+            let usd = match value {
+                Value::Number(n) => crate::model_prices::decimal(&n.to_string(), 1_000_000),
+                _ => None,
+            }
+            .and_then(crate::model_prices::Decimal::positive_limit_nano_usd)
+            .ok_or_else(|| {
+                refused(
+                    i,
+                    "/limit/usd",
+                    "must be above 0 and at most 1000000, with at most 6 decimal places",
+                )
+            })?;
+            LimitAmount::NanoUsd(usd)
+        }
+        (tokens, None) => LimitAmount::Tokens(positive(i, "/limit/tokens", tokens)?),
+    };
     let reset = match limit.get("reset").and_then(Value::as_str) {
         Some("never") => Reset::Never,
         Some("day") => Reset::Day,
@@ -189,5 +220,5 @@ fn token_limit(i: usize, limit: &Value) -> anyhow::Result<TokenLimit> {
         Some("month") => Reset::Month,
         _ => return Err(refused(i, "/limit/reset", "must be never, day, week or month")),
     };
-    Ok(TokenLimit { tokens, reset })
+    Ok(KeyLimit { amount, reset })
 }

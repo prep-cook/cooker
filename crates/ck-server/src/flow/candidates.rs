@@ -2,14 +2,34 @@
 
 use super::*;
 
+pub(super) fn no_price() -> ExecError {
+    ExecError::local(403, FailureScope::Request, crate::observability::model_prices::NO_PRICE)
+}
+
 impl Run<'_> {
+    pub(super) fn priced(&self, candidate: &ProviderCandidate, alias: &str) -> bool {
+        if !self.admitted.cost_limited() || self.call.job_pin.is_some() {
+            return true;
+        }
+        let c = &candidate.credential;
+        let config = self.rt.config();
+        let priced = |model: &str| self.rt.costs.priced(&config, c, model);
+        if let Some(requested) = &self.image_model
+            && c.provider == "codex"
+        {
+            let (main, tool) = ck_provider::codex_images::priced_models(&self.config, c, requested, alias);
+            return priced(&main) && tool.as_deref().is_none_or(priced);
+        }
+        priced(alias) && self.further_models.iter().all(|model| priced(model))
+    }
+
     /// The candidates a pick chooses from: the store's current credentials that the
     /// request's registry admits for its route. They are rebuilt with the
     /// request's registry, aliases and rules whenever the credential set changed, so a
     /// removed, disabled or re-tokened credential is never sent to from an earlier copy, and
     /// a credential whose grant blocks it or whose suspension is being
     /// recorded is left out.
-    pub(super) fn current(&mut self, route: &RouteMatch) -> Vec<Arc<ProviderCandidate>> {
+    pub(super) fn current(&mut self, route: &RouteMatch) -> Result<Vec<Arc<ProviderCandidate>>, ()> {
         let store = &self.rt.store;
         if store.epoch() != self.epoch {
             let (epoch, credentials) = store.epoch_snapshot();
@@ -30,7 +50,8 @@ impl Run<'_> {
             && crate::inference::images::is_codex_tool_model(&self.call.model);
         // `soonest-reset` ranks by the quota windows the executors last observed.
         let ranked = self.routing.strategy == ck_config::routing::Strategy::SoonestReset;
-        self.candidates
+        let mut candidates: Vec<_> = self
+            .candidates
             .iter()
             .filter(|c| {
                 let credential = &c.credential;
@@ -53,7 +74,40 @@ impl Run<'_> {
                 }
                 c
             })
-            .collect()
+            .collect();
+        if self.admitted.cost_limited() && !candidates.is_empty() {
+            let now = Instant::now();
+            let upstream = self.rt.control.selector().upstream();
+            candidates.retain_mut(|c| {
+                let target = self.upstream_models(c, route);
+                let pooled = target.models.len() > 1;
+                let mut cooling = None;
+                for (model, _) in target.models {
+                    if !self.alias_admitted(c, &model) || !self.priced(c, &model) {
+                        continue;
+                    }
+                    if !pooled {
+                        return true;
+                    }
+                    let Some(wait) = upstream.wait(&c.credential.id, &model, now) else {
+                        return true;
+                    };
+                    if cooling.as_ref().is_none_or(|(best, _)| wait < *best) {
+                        cooling = Some((wait, model));
+                    }
+                }
+                // The pool itself has no cooldown. Select on its first priced model to reopen.
+                if let Some((_, model)) = cooling {
+                    Arc::make_mut(c).model = model;
+                    return true;
+                }
+                false
+            });
+            if candidates.is_empty() {
+                return Err(());
+            }
+        }
+        Ok(candidates)
     }
 
     /// The upstream models `candidate` serves `route` with.

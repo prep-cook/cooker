@@ -27,13 +27,8 @@ use crate::management::api::logs::Refusal;
 pub(crate) struct ClientKeyUsage {
     /// Id of its `client-key` resource. Not the key itself.
     id: String,
-    /// Input and output tokens used in the current period; null without a limit, as such a key
-    /// is not counted.
-    used: Option<u64>,
-    /// Tokens the key may use in a period; null for no limit.
-    limit: Option<u64>,
-    /// When the count starts anew; null for never.
-    resets_at: Option<String>,
+    #[serde(flatten)]
+    counts: crate::net::key_usage::KeyCounts,
     /// `ready`, `limit_reached`, `expired` or `disabled`: whether a new request with the key is
     /// served, and if not, why.
     state: &'static str,
@@ -50,7 +45,7 @@ pub(crate) struct ClientKeys {
 
 /// Usage per client key
 ///
-/// How many tokens each client key with a limit used, and whether the server serves the key.
+/// What each limited client key used in tokens or US dollars, and whether the server serves the key.
 /// Answered from memory.
 #[utoipa::path(
     get,
@@ -74,9 +69,7 @@ pub(super) async fn client_key_usage(
         let standing = state.rt.control.quota().standing(&key.id);
         ClientKeyUsage {
             id: key.id.clone(),
-            used: standing.map(|s| s.used),
-            limit: standing.map(|s| s.limit),
-            resets_at: standing.and_then(|s| Some(s.resets_at?.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))),
+            counts: crate::net::key_usage::KeyCounts::of(standing),
             state: crate::net::key_usage::state(key, standing, now),
         }
     });

@@ -246,3 +246,38 @@ async fn live_refuses_a_valid_realtime_secret_as_an_invalid_key() {
     assert_eq!(value["error"]["code"], "invalid_api_key");
     assert_eq!(upstream.dials.load(Ordering::Relaxed), 0);
 }
+
+#[tokio::test]
+async fn usd_realtime_refuses_an_unpriced_session_before_dialling() {
+    let (_rt, proxy, upstream) = start("{key: held, limit: {usd: 1, reset: day}}").await;
+    let (status, body) = connect(&proxy, "model=unknown-price").await.err().unwrap();
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains("no price"), "{body}");
+    assert_eq!(upstream.dials.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn usd_sideband_cannot_change_to_another_priced_model() {
+    let key = "{key: held, limit: {usd: 1, reset: never}}";
+    let (rt, proxy, mut upstream) = start(key).await;
+    let mut config = Config::parse(&format!(
+        "access: {{api-keys: [{key}]}}\nmodel-prices: [{{match: '*', input: 1, output: 1}}]\n"
+    ))
+    .unwrap();
+    config.auth_dir = rt.config().auth_dir.clone();
+    assert!(rt.publish_config(config));
+    assert_eq!(
+        posted(&proxy, "/v1/realtime/calls", &offer("gpt-realtime")).await.0,
+        201
+    );
+    let mut beside = connect(&proxy, "call_id=call-123").await.unwrap();
+    let update = r#"{"type":"session.update","session":{"type":"realtime","model":"gpt-realtime-mini"}}"#;
+    let voice =
+        r#"{"type":"session.update","session":{"type":"realtime","model":"gpt-realtime","instructions":"slowly"}}"#;
+    for event in [update, voice] {
+        beside.send(WireMessage::text(event)).await.unwrap();
+    }
+    assert_eq!(seen(&mut upstream).await, voice);
+    let refused = refusal(&mut beside).await;
+    assert_eq!(refused["param"], "session.model");
+}

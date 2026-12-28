@@ -13,6 +13,9 @@ pub(super) struct Run<'a> {
     pub(super) admitted: &'a RequestContext,
     pub(super) routing: Arc<ck_config::routing::Routing>,
     pub(super) private: bool,
+    pub(super) further_models: Vec<String>,
+    /// The image body can omit the model even when routing supplies a default.
+    pub(super) image_model: Option<String>,
     pub(super) router_tokens: Option<usize>,
     pub(super) upload: &'a Arc<Upload>,
     pub(super) call: &'a Arc<Call>,
@@ -200,7 +203,7 @@ impl Run<'_> {
             let Some(status) = retry_status(&round_error.error).filter(|_| !self.private) else {
                 return self.exhausted_or_credits(routed, round_error, rounds.upstream).await;
             };
-            let candidates = self.current(&routed.route);
+            let candidates = self.current(&routed.route).unwrap_or_default();
             let Some(wait) = self.rt.control.selector().retry_wait(
                 &self.routing,
                 &rounds.route,
@@ -247,7 +250,9 @@ impl Run<'_> {
             if limit > 0 && rounds.attempted.len() >= limit {
                 return ControlFlow::Continue(None);
             }
-            let candidates = self.current(&routed.route);
+            let Ok(candidates) = self.current(&routed.route) else {
+                return ControlFlow::Continue(Some(Failure::Exec(candidates::no_price())));
+            };
             let selection = ck_data_control::select::Selection {
                 routing: &self.routing,
                 route: &rounds.route,

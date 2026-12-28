@@ -76,7 +76,10 @@ async fn a_changed_amount_keeps_the_count_and_a_changed_period_starts_it_anew() 
     assert_eq!(used(&quota), 10);
     admit(&quota);
     set(5, Reset::Never);
-    assert_eq!(quota.admit("demo").unwrap_err(), Refusal::Exhausted);
+    assert_eq!(
+        quota.admit("demo").unwrap_err(),
+        Refusal::Exhausted(ck_quota::Unit::Tokens)
+    );
     eventually("the count saved", || store.saved_use("demo") == Some(10)).await;
     set(5, Reset::Month);
     assert_eq!(used(&quota), 0);
@@ -124,4 +127,59 @@ async fn a_request_admitted_before_its_key_was_removed_charges_no_later_count() 
     unlimited.observe(total(7));
     quota.configure([]);
     assert_eq!(quota.settle(unlimited).charge, Charge::Reported(0));
+}
+
+#[tokio::test]
+async fn usd_limits_keep_nanos_across_restart_and_drop_them_on_a_switch() {
+    use ck_quota::Unit;
+    let store = MemoryStore::with(&[]);
+    let calendar = Calendar::at("2026-12-26");
+    let usd = |amount| {
+        [(
+            "demo".into(),
+            Limit {
+                unit: Unit::NanoUsd,
+                amount,
+                reset: Reset::Day,
+            },
+        )]
+    };
+    let (quota, writer) = started_with(&store, 100, calendar.clone()).await;
+    let mut old = admit(&quota).scope();
+    old.observe(total(7));
+    old.cost_nano_usd = 777;
+    quota.configure(usd(1000));
+    quota.settle(old);
+    assert_eq!(used(&quota), 0);
+    let mut scope = admit(&quota).scope();
+    scope.observe(total(7));
+    scope.cost_nano_usd = 1001;
+    assert_eq!(quota.settle(scope).used, 1001);
+    writer.shutdown().await.unwrap();
+    let (quota, writer) = ck_quota::start(store.clone(), calendar.clone()).await.unwrap();
+    quota.configure(usd(1000));
+    assert_eq!(quota.admit("demo").unwrap_err(), Refusal::Exhausted(Unit::NanoUsd));
+    quota.configure(usd(2000));
+    admit(&quota);
+    assert_eq!(used(&quota), 1001);
+    calendar.turn("2026-12-27");
+    assert_eq!(used(&quota), 0);
+    let mut scope = admit(&quota).scope();
+    scope.observe(total(9));
+    scope.cost_nano_usd = 100;
+    quota.settle(scope);
+    quota.configure([("demo".into(), limit(10, Reset::Day))]);
+    assert_eq!(used(&quota), 0);
+    writer.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn changing_the_period_keeps_in_flight_charges() {
+    let (quota, _writer) = started(&Arc::default(), 10).await;
+    settle(&quota, total(2));
+    let mut running = admit(&quota).scope();
+    quota.configure([("demo".into(), limit(10, Reset::Month))]);
+    running.observe(total(3));
+    quota.settle(running);
+    assert_eq!(used(&quota), 3);
 }
