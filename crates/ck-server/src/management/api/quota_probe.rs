@@ -3,7 +3,7 @@
 //! normalized quota, directly or through a gjson path mapping. `quota/fetch` (v0/quota.rs) runs it.
 
 use ck_config::gostr::GoStr;
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use axum::body::Bytes;
@@ -16,10 +16,10 @@ use serde_json::{Map, Value};
 use super::Management;
 use types::{QuotaBucket, QuotaGroup, QuotaMetric, QuotaSubscription};
 
-pub(super) use types::QuotaFetchResponse;
+pub(super) use types::CredentialQuota;
 
-mod gojson;
 mod http;
+mod json;
 mod types;
 
 /// ponytail: Go reads the probe answer without a bound; the API-call limit applies.
@@ -27,7 +27,7 @@ const MAX_BODY: usize = 64 << 20;
 
 /// The HTTP request a probe names, ready to send.
 struct ProbeRequest {
-    method: String,
+    display_url: String,
     wire_method: axum::http::Method,
     url: String,
     headers: GoHeaders,
@@ -40,7 +40,7 @@ pub(super) async fn execute(
     state: &Management,
     auth: &Credential,
     probe: &Map<String, Value>,
-) -> Option<Result<QuotaFetchResponse, String>> {
+) -> Option<Result<CredentialQuota, String>> {
     let request = match probe_request(auth, probe)? {
         Ok(request) => request,
         Err(e) => return Some(Err(e)),
@@ -59,6 +59,8 @@ fn probe_request(auth: &Credential, probe: &Map<String, Value>) -> Option<Result
     if url.is_empty() {
         return None;
     }
+    // Report the configured URL, not the one carrying the substituted token.
+    let display_url = ck_provider::redact::url(&url);
     let method = match text("method").trim().go_upper() {
         m if m.is_empty() => "GET".to_owned(),
         m => m,
@@ -91,7 +93,7 @@ fn probe_request(auth: &Credential, probe: &Map<String, Value>) -> Option<Result
         return None;
     };
     // req.Header.Set for each string value: canonical names, the last value wins.
-    let mut header = gojson::Header::new();
+    let mut header = BTreeMap::new();
     for (key, value) in headers.into_iter().flatten() {
         if let Some(value) = value.as_str() {
             let value = if needs_token {
@@ -103,15 +105,12 @@ fn probe_request(auth: &Credential, probe: &Map<String, Value>) -> Option<Result
         }
     }
     // client.Do refuses what Go's transport would not send, before dialing.
-    if let Err(cause) = http::go_preflight(&url, &parsed, &header) {
-        return Some(Err(format!(
-            "probe request failed: {}",
-            http::go_url_error_text(&method, &url, &cause)
-        )));
+    if let Err(cause) = http::preflight(&url, &parsed, &header) {
+        return Some(Err(format!("probe request to {display_url} failed: {cause}")));
     }
     Some(Ok(ProbeRequest {
         headers: wire_headers(header),
-        method,
+        display_url,
         wire_method,
         url,
         data,
@@ -119,7 +118,7 @@ fn probe_request(auth: &Credential, probe: &Map<String, Value>) -> Option<Result
 }
 
 /// Go's request writer takes Host from the URL and frames the body itself.
-fn wire_headers(header: gojson::Header) -> GoHeaders {
+fn wire_headers(header: BTreeMap<String, Vec<String>>) -> GoHeaders {
     let mut go_headers = GoHeaders::new();
     for (name, values) in header {
         if !matches!(
@@ -163,8 +162,9 @@ async fn send_probe(
         Ok(u) => u,
         Err(e) => {
             return Err(format!(
-                "probe request failed: {}",
-                http::go_url_error(&request.method, e)
+                "probe request to {} failed: {}",
+                request.display_url,
+                http::send_cause(&e)
             ));
         }
     };
@@ -180,7 +180,13 @@ async fn send_probe(
         match chunk {
             Ok(chunk) if raw.len() + chunk.len() <= MAX_BODY => raw.extend_from_slice(&chunk),
             Ok(_) => return Err("read probe response: response too large".into()),
-            Err(e) => return Err(format!("read probe response: {}", http::go_read_error_text(&e))),
+            Err(e) => {
+                return Err(format!(
+                    "could not read probe response from {}: {}",
+                    request.display_url,
+                    http::body_cause(&e)
+                ));
+            }
         }
     }
     Ok((date, status, raw))
@@ -193,19 +199,15 @@ fn read_answer(
     status: u16,
     raw: &[u8],
     mapping: Option<&Map<String, Value>>,
-) -> Result<QuotaFetchResponse, String> {
+) -> Result<CredentialQuota, String> {
     if !(200..300).contains(&status) {
-        return Err(format!(
-            "probe returned status {status}: {}",
-            String::from_utf8_lossy(raw)
-        ));
+        return Err(format!("probe returned HTTP {status}"));
     }
-    if gojson::parse(raw).is_err() {
-        return Err("upstream probe response is not valid JSON".into());
-    }
+    let answer = json::from_slice(raw).map_err(|_| "upstream probe response is not valid JSON")?;
+    let summary = usable_summary(&answer);
     let offset = date.and_then(|d| server_offset_ms(&d)).unwrap_or(0);
     if let Some(mapping) = mapping {
-        return match map_response(raw, mapping) {
+        return match map_response(raw, mapping, summary) {
             Ok(mut out) => {
                 if out.server_time_offset_ms == 0 {
                     out.server_time_offset_ms = offset;
@@ -215,7 +217,12 @@ fn read_answer(
             Err(e) => Err(format!("probe response mapping failed: {e}")),
         };
     }
-    if let Some(mut out) = normalized_response(raw) {
+    if let Some(mut out) = types::normalized(&answer)
+        && (out.subscription.as_ref().is_some_and(|s| !s.plan.trim().is_empty())
+            || !out.groups.is_empty()
+            || !summary.is_empty())
+    {
+        out.summary = summary;
         if out.server_time_offset_ms == 0 {
             out.server_time_offset_ms = offset;
         }
@@ -251,167 +258,75 @@ fn numeric_fraction(res: &Res<'_>) -> Option<f64> {
             if s.is_empty() {
                 return None;
             }
-            gojson::parse_float(s)?
+            s.parse().ok()?
         }
         _ => return None,
     };
     value.is_finite().then_some(value)
 }
 
-/// The response's top-level members as Go's `map[string]json.RawMessage` holds them:
-/// the last of duplicate keys wins.
-fn members(raw: &[u8]) -> Option<Vec<(String, gojson::Node)>> {
-    // `Node` frees itself iteratively (it implements `Drop`), so its members are taken
-    // out rather than moved by the pattern.
-    let mut node = gojson::parse(raw).ok()?;
-    let gojson::Node::Object(members) = &mut node else {
-        return None;
-    };
-    // From the end, the first of a key is the one that wins.
-    let mut seen = HashSet::new();
-    let mut out: Vec<_> = std::mem::take(members)
-        .into_iter()
-        .rev()
-        .filter(|(key, _)| seen.insert(key.clone()))
-        .collect();
-    out.reverse();
-    Some(out)
-}
-
-/// Go `filterUsableQuotaSummary`: well-formed metrics of the `summary` array (the
-/// last `summary` member, else one spelled in another case).
-fn usable_summary(raw: &[u8]) -> Vec<QuotaMetric> {
-    let top = gjson::parse(raw);
-    if !top.is_object() {
-        return Vec::new();
-    }
-    let members = top.map();
-    let summary = members
-        .iter()
-        .rev()
-        .find(|(k, _)| k == b"summary")
-        .or_else(|| members.iter().find(|(k, _)| k.eq_ignore_ascii_case(b"summary")))
-        .map(|(_, v)| v.raw().to_vec());
-    let Some(summary) = summary else {
-        return Vec::new();
-    };
-    let parsed = gjson::parse(&summary);
-    if !parsed.is_array() {
-        return Vec::new();
-    }
+/// Keep only metrics with a name, a label and a finite numeric value.
+fn usable_summary(answer: &Value) -> Vec<QuotaMetric> {
+    let summary = answer.get("summary").or_else(|| {
+        answer
+            .as_object()?
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("summary"))
+            .map(|(_, v)| v)
+    });
     let mut out = Vec::new();
-    for metric in parsed.array() {
-        let key = metric.get("key");
-        let label = metric.get("label");
-        let value = metric.get("value");
-        let (key_text, label_text) = (key.str().trim().to_owned(), label.str().trim().to_owned());
-        if key.kind != Kind::String
-            || label.kind != Kind::String
-            || key_text.is_empty()
-            || label_text.is_empty()
-            || value.kind != Kind::Number
-            || !value.float().is_finite()
-        {
+    for metric in summary.and_then(Value::as_array).into_iter().flatten() {
+        let text = |key| metric.get(key).and_then(Value::as_str).unwrap_or_default().trim();
+        let (key, label) = (text("key"), text("label"));
+        let Some(value) = metric.get("value").and_then(Value::as_f64) else {
+            continue;
+        };
+        if key.is_empty() || label.is_empty() || !value.is_finite() {
             continue;
         }
         let mut m = QuotaMetric {
-            key: key_text,
-            label: label_text,
-            value: value.float(),
+            key: key.to_owned(),
+            label: label.to_owned(),
+            value,
+            unit: text("unit").to_owned(),
             ..Default::default()
         };
-        let unit = metric.get("unit");
-        if unit.kind == Kind::String {
-            m.unit = unit.str().trim().to_owned();
-        }
-        let format = metric.get("format");
-        if format.kind == Kind::String {
-            match format.str().trim() {
-                "number" => m.format = "number".into(),
-                "currency" => {
-                    let currency = metric.get("currency");
-                    if currency.kind == Kind::String {
-                        let code = currency.str().trim().go_upper();
-                        if super::iso_currency::CODES.binary_search(&code.as_str()).is_ok() {
-                            m.format = "currency".into();
-                            m.currency = code;
-                        }
-                    }
+        match text("format") {
+            "number" => m.format = "number".into(),
+            "currency" => {
+                let code = text("currency").go_upper();
+                if super::iso_currency::CODES.binary_search(&code.as_str()).is_ok() {
+                    m.format = "currency".into();
+                    m.currency = code;
                 }
-                _ => {}
             }
+            _ => {}
         }
         out.push(m);
     }
     out
 }
 
-/// The probe answer read as Go's `QuotaFetchResponse` (without `summary`, which is
-/// filtered separately), keeping only buckets with a usable remaining fraction.
-fn normalized_response(raw: &[u8]) -> Option<QuotaFetchResponse> {
-    let mut members = members(raw)?;
-    members.retain(|(k, _)| !k.eq_ignore_ascii_case("summary"));
-    // Go re-marshals the map before decoding: keys in sorted order.
-    members.sort_by(|a, b| a.0.cmp(&b.0));
-    let core = gojson::Node::Object(members);
-    let mut out = types::quota_fetch_from_value(&core).ok()?;
-    let has_plan = out.subscription.as_ref().is_some_and(|s| !s.plan.trim().is_empty());
-    let mut groups = Vec::new();
-    let raw_groups = gjson::get(raw, "groups");
-    if raw_groups.is_array() {
-        for (index, raw_group) in raw_groups.array().iter().enumerate() {
-            let Some(group) = out.groups.get(index) else { break };
-            let raw_buckets = raw_group.get("buckets");
-            if !raw_buckets.is_array() {
-                continue;
-            }
-            let mut buckets = Vec::new();
-            for (b, raw_bucket) in raw_buckets.array().iter().enumerate() {
-                let Some(bucket) = group.buckets.get(b) else { break };
-                let mut fraction = raw_bucket.get("remainingFraction");
-                if !fraction.exists() {
-                    fraction = raw_bucket.get("remaining_fraction");
-                }
-                if let Some(value) = numeric_fraction(&fraction) {
-                    let mut bucket = bucket.clone();
-                    bucket.remaining_fraction = value;
-                    buckets.push(bucket);
-                }
-            }
-            if !buckets.is_empty() {
-                let mut group = group.clone();
-                group.buckets = buckets;
-                groups.push(group);
-            }
-        }
-    }
-    out.groups = groups;
-    out.summary = usable_summary(raw);
-    (has_plan || !out.groups.is_empty() || !out.summary.is_empty()).then_some(out)
-}
-
 /// Go `mapProbeResponse`.
-fn map_response(raw: &[u8], mapping: &Map<String, Value>) -> Result<QuotaFetchResponse, String> {
-    let mut out = QuotaFetchResponse::default();
+fn map_response(
+    raw: &[u8],
+    mapping: &Map<String, Value>,
+    summary: Vec<QuotaMetric>,
+) -> Result<CredentialQuota, String> {
+    let mut out = CredentialQuota::default();
     let text = |m: &Map<String, Value>, key: &str| m.get(key).and_then(Value::as_str).map(str::to_owned);
     let found = |path: &str| {
         let res = gjson::get(raw, path);
         (res.exists() && !res.str().trim().is_empty()).then(|| res.str().into_owned())
     };
-    let mut subscription =
-        |f: &mut dyn FnMut(&mut QuotaSubscription)| f(out.subscription.get_or_insert_with(Default::default));
-    let mapped = |key: &str| {
-        let path = text(mapping, key).filter(|p| !p.is_empty())?;
-        found(&path)
-    };
-    if let Some(v) = mapped("plan") {
-        subscription(&mut |s| s.plan = v.clone());
-    }
-    if let Some(v) = mapped("tier_name") {
-        subscription(&mut |s| s.tier_name = v.clone());
-    }
-    if let Some(v) = mapped("tier_id") {
-        subscription(&mut |s| s.tier_id = v.clone());
+    let mapped = |key| found(&text(mapping, key).filter(|p| !p.is_empty())?);
+    let (plan, tier_name, tier_id) = (mapped("plan"), mapped("tier_name"), mapped("tier_id"));
+    if plan.is_some() || tier_name.is_some() || tier_id.is_some() {
+        out.subscription = Some(QuotaSubscription {
+            plan: plan.unwrap_or_default(),
+            tier_name: tier_name.unwrap_or_default(),
+            tier_id: tier_id.unwrap_or_default(),
+        });
     }
     if let Some(Value::Array(groups)) = mapping.get("groups") {
         for g in groups {
@@ -493,7 +408,7 @@ fn map_response(raw: &[u8], mapping: &Map<String, Value>) -> Result<QuotaFetchRe
         }
     }
     let has_plan = out.subscription.as_ref().is_some_and(|s| !s.plan.trim().is_empty());
-    out.summary = usable_summary(raw);
+    out.summary = summary;
     if out.groups.iter().all(|g| g.buckets.is_empty()) && !has_plan && out.summary.is_empty() {
         return Err("response mapping did not match any valid quota fields in upstream response".into());
     }
@@ -521,22 +436,32 @@ mod tests {
     }
 
     #[test]
-    fn the_last_duplicate_member_wins_at_its_place() {
-        let number = |n: &str| gojson::Node::Number(n.into());
-        let got = members(br#"{"a":1,"b":2,"a":3,"c":4,"b":5}"#).unwrap();
-        let want = [("a", "3"), ("c", "4"), ("b", "5")].map(|(key, n)| (key.to_owned(), number(n)));
-        assert_eq!(got, want);
-    }
-
-    #[test]
-    fn many_members_are_read_in_linear_time() {
-        // As many members as one answer may hold. Comparing each with every member kept so
-        // far takes far longer than the bound.
-        let all: Vec<_> = (0..99_999).map(|i| format!(r#""k{i:05}":0"#)).collect();
-        let body = format!("{{{}}}", all.join(","));
-        let started = std::time::Instant::now();
-        assert_eq!(members(body.as_bytes()).unwrap().len(), all.len());
-        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    fn normalized_quota_keeps_usable_metrics_and_explicit_zero() {
+        let raw = br#"{
+            "subscription":{"tier_name":"Pro","tierId":"t1","plan":null},
+            "server_time_offset_ms":5,
+            "summary":[{"key":"invalid"},{"key":"spend","label":"Spend","value":2,"format":"currency","currency":" usd "}],
+            "groups":[{"display_name":"G","buckets":[
+                {"remainingFraction":0.8,"remainingFraction":0,"remaining_fraction":0.5},
+                {"remaining_fraction":" 0.25 ","reset_time":"soon"},
+                {"remainingFraction":null},{"remainingFraction":"1e400"}
+            ]}]
+        }"#;
+        let r = read_answer(None, 200, raw, None).unwrap();
+        let sub = r.subscription.unwrap();
+        assert_eq!(
+            (sub.tier_name.as_str(), sub.tier_id.as_str(), sub.plan.as_str()),
+            ("Pro", "t1", "")
+        );
+        assert_eq!(r.server_time_offset_ms, 5);
+        assert_eq!(r.summary.len(), 1);
+        assert_eq!(r.summary[0].currency, "USD");
+        assert_eq!(r.groups[0].display_name, "G");
+        let buckets = &r.groups[0].buckets;
+        assert_eq!(buckets.len(), 2);
+        assert_eq!(buckets[0].remaining_fraction, 0.0);
+        assert_eq!(buckets[1].remaining_fraction, 0.25);
+        assert_eq!(buckets[1].reset_time, "soon");
     }
 
     #[test]
@@ -547,6 +472,28 @@ mod tests {
         assert_eq!(f("b"), Some(0.25));
         for k in ["c", "d", "e", "f", "g", "missing"] {
             assert_eq!(f(k), None, "{k}");
+        }
+    }
+
+    #[test]
+    fn the_number_of_values_is_limited() {
+        let mapping = Map::from_iter([("plan".into(), "subscription.plan".into())]);
+        for mapping in [None, Some(&mapping)] {
+            for (zeros, accepted) in [(99_996, true), (99_997, false)] {
+                let raw = format!(
+                    r#"{{"subscription":{{"plan":"pro"}},"padding":[{}0]}}"#,
+                    "0,".repeat(zeros - 1)
+                );
+                let answer = read_answer(None, 200, raw.as_bytes(), mapping);
+                if accepted {
+                    assert_eq!(answer.unwrap().subscription.unwrap().plan, "pro");
+                } else {
+                    assert_eq!(
+                        answer.err().as_deref(),
+                        Some("upstream probe response is not valid JSON")
+                    );
+                }
+            }
         }
     }
 }

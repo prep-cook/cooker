@@ -245,7 +245,13 @@ async fn siwc_requests_match_the_recordings() {
             Reply::sse(sse())
         };
         let upstream = StreamUpstream::start([reply]).await;
-        let (sent, outcome) = send(case, &upstream).await;
+        let mut case = case.clone();
+        if name == "missing_token" {
+            // Only a boolean enables sign-in. Keep this case on the missing-token path.
+            assert_eq!(case["metadata"]["use_siwc"], "true");
+            case["metadata"]["use_siwc"] = json!(true);
+        }
+        let (sent, outcome) = send(&case, &upstream).await;
         if let Some(message) = case["error"].as_str() {
             let error = outcome.expect_err("no token");
             assert_eq!(case["status"], error.status, "{name}");

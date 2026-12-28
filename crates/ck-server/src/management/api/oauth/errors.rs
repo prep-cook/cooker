@@ -58,6 +58,25 @@ pub(super) fn exec_text(e: &ExecError) -> String {
     String::from_utf8_lossy(&e.body).into_owned()
 }
 
+/// Only locally chosen causes may reach a session or the log.
+pub(super) enum LoginFailure {
+    Http(u16),
+    Transport,
+    Timeout,
+    InvalidResponse,
+}
+
+pub(super) fn failed_step(provider: &'static str, message: &'static str, failure: LoginFailure) -> String {
+    let cause = match failure {
+        LoginFailure::Http(status) => format!("HTTP {status}"),
+        LoginFailure::Transport => "transport failure".into(),
+        LoginFailure::Timeout => "timed out".into(),
+        LoginFailure::InvalidResponse => "invalid response".into(),
+    };
+    tracing::warn!(provider, step = message, %cause, "sign-in failed");
+    format!("{message}: {cause}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

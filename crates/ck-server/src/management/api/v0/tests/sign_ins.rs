@@ -73,6 +73,24 @@ fn serving(login_base: &str, panics: bool) -> Served {
     }
 }
 
+fn interrupted_response(gzip: bool) -> axum::response::Response {
+    use futures_util::StreamExt as _;
+
+    let initial = futures_util::stream::iter([Ok(axum::body::Bytes::from_static(b"{}  "))]);
+    let broken = futures_util::stream::once(async {
+        // Let the response headers and first chunk reach the client before the connection ends.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Err(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "test reset"))
+    });
+    let mut response = axum::response::Response::new(axum::body::Body::from_stream(initial.chain(broken)));
+    if gzip {
+        response
+            .headers_mut()
+            .insert("content-encoding", "gzip".parse().unwrap());
+    }
+    response
+}
+
 /// A server whose providers never answer.
 fn offline() -> Served {
     with_provider("http://127.0.0.1:1")
@@ -253,6 +271,30 @@ async fn a_sign_in_goes_from_its_start_to_its_end() {
     assert_eq!(said(&answer), (404, "not_found", WAITS_FOR_NONE));
     let (status, body) = server.keyed(Method::DELETE, &started.path, "").await;
     assert_eq!((status, body), (200, json!({"cancelled": false})));
+}
+
+#[tokio::test]
+async fn token_exchange_failures_report_status_without_provider_text() {
+    let refusal = || async { (axum::http::StatusCode::BAD_GATEWAY, "fake-upstream-detail") };
+    let app = Router::new()
+        .route("/v1/oauth/token", axum::routing::post(refusal))
+        .route("/auth/cli/token", axum::routing::post(refusal));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = with_provider(&base);
+    for provider in ["claude", "devin"] {
+        let started = server.start(provider).await;
+        let callback = format!("{CALLBACK}?state={}&code=c", started.state);
+        assert_eq!(server.open(Method::GET, &callback, "").await.0, 200);
+        let ended = server.ended(&started.path).await;
+        assert_eq!(ended["status"], "failed", "{ended}");
+        assert_eq!(
+            ended["error"],
+            "Failed to exchange authorization code for tokens: HTTP 502"
+        );
+    }
+    assert!(server.stored().is_empty());
 }
 
 #[tokio::test]
@@ -452,7 +494,7 @@ async fn an_answer_after_the_cancellation_stores_nothing() {
 async fn a_device_sign_in_answers_its_code_and_keeps_its_state() {
     let provider = Provider::new().await;
     let server = with_provider(&provider.base);
-    let body = r#"{"provider":"kimi","domain":"kimi.ai"}"#;
+    let body = r#"{"provider":"kimi-ai"}"#;
     let (status, started) = server.keyed(Method::POST, START, body).await;
     assert_eq!(status, 202, "{started}");
     let id = started["id"].as_str().unwrap();
@@ -469,13 +511,12 @@ async fn a_device_sign_in_answers_its_code_and_keeps_its_state() {
 }
 
 #[tokio::test]
-async fn a_kimi_sign_in_takes_only_the_documented_sites() {
+async fn a_kimi_sign_in_rejects_the_domain_member() {
     let server = offline();
-    for domain in ["ai", "kimi-ai", "com", "kimi", "api.kimi.ai"] {
-        let body = json!({"provider": "kimi", "domain": domain}).to_string();
+    for provider in ["kimi", "kimi-ai", "codex"] {
+        let body = json!({"provider": provider, "domain": "kimi.ai"}).to_string();
         let answer = server.keyed(Method::POST, START, &body).await;
-        let refusal = (400, "invalid_value", "domain must be kimi.com or kimi.ai");
-        assert_eq!(said(&answer), refusal, "{domain}");
+        assert_eq!(said(&answer), (400, "invalid_body", "invalid JSON request body"));
     }
 }
 

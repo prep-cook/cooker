@@ -167,7 +167,7 @@ pub async fn login(
     } else {
         options.callback_port
     };
-    let state = crate::oauth::random_hex(16).map_err(|e| transport_text(&e))?;
+    let state = crate::oauth::random_hex(16).map_err(|e| String::from_utf8_lossy(&e.body).into_owned())?;
     let listener = match crate::claude_login::listen_any(port) {
         Ok(listener) => listener,
         Err(_) => tokio::net::TcpListener::bind(("0.0.0.0", port))

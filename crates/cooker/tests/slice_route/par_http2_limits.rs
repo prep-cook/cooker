@@ -292,7 +292,7 @@ fn management_rows() -> [(&'static str, &'static str, Value); 1] {
     [(
         "POST",
         "/admin/v0/probes",
-        json!({"code":"body_too_large","detail":"invalid body"}),
+        json!({"code":"body_too_large","detail":"request body exceeds the limit"}),
     )]
 }
 

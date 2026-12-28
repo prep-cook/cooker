@@ -78,7 +78,7 @@ The answer to the options is due within 5 minutes, is at most 32 KiB, and counts
 | `POST /admin/v0/config/import` | Import a resource envelope or YAML. | Global revision |
 | `GET /admin/v0/credential-sources` | List the managed original documents and their content hashes; `?include_secrets=true` adds their bytes. | |
 | `POST /admin/v0/credential-sources/batch` | Save and delete managed credential documents atomically, without creating a configuration revision. | Each document's SHA-256, or `if_none_match` |
-| `POST /admin/v0/sign-ins` | Start a sign-in to a provider; answers its id and the provider's address to open. | |
+| `POST /admin/v0/sign-ins` | Start a sign-in to a provider; answers its id and the provider's address to open. Use `provider: "kimi-ai"` for kimi.ai and `provider: "kimi"` for kimi.com. | |
 | `GET /admin/v0/sign-ins/{id}` | Read whether a sign-in is pending, completed or failed. | |
 | `DELETE /admin/v0/sign-ins/{id}` | Cancel a pending sign-in; a later answer stores nothing. | |
 | `POST /admin/v0/sign-ins/{id}/callback` | Paste the address the browser ended on. | |
@@ -102,6 +102,14 @@ The answer to the options is due within 5 minutes, is at most 32 KiB, and counts
 | `POST /admin/v0/credentials/{id}/refresh` | Refresh the credential's tokens now. | Nothing: the refresh takes the stored document |
 | `POST /admin/v0/credentials/{id}/cooldown/reset` | End the credential's cooldowns. | Nothing: no document changes |
 
+A credential identifies its provider with `provider`. For a stored document, `updated_at` is the last write time. For credentials that live only in memory, `created_at` records when the server first saw them. `next_retry_after` is the credential cooldown's `retry_at` in UTC.
+
+Credentials and [upstream key usage](#usage) report `recent_requests` as twenty ten-minute windows, oldest first. Each has `start` (UTC, RFC 3339), `success` and `failed`. Identify a window by `start`. To display its range in local time, convert both `start` and the instant ten minutes later.
+
+The server returns 200 when it stores every file. A 207 lists the stored names in `saved` and each refusal's `name`, `code` and `detail` in `failed`. If no file passes validation, the server returns the first refusal as a standard error, not a list of files.
+
+All credential deletion routes wait for a refresh to release the document, then check every hash again. A stale hash returns 412 without deleting anything. If retries are exhausted or shutdown ends the wait, the server returns 409 `credential_busy`. Reread the hashes before retrying.
+
 The body of a `PATCH` is a JSON object of document fields; a name with dots, such as `meta.inner`, reaches into an object. Values are stored as written, `null` included: this is not the merge patch of configuration resources, so `{"note": null}` leaves `"note": null` in the document. Numbers that an edit does not change keep their text. These fields differ:
 
 | Field | What it takes |
@@ -111,7 +119,7 @@ The body of a `PATCH` is a JSON object of document fields; a name with dots, suc
 | `request_retry` | An integer; `null` or a negative number removes it. No dotted names. |
 | `headers` | An object of strings is merged into the stored headers, an empty value removing one. Anything else, `null` included, replaces them. |
 | `excluded_models` | An array of strings, or `null`. No dotted names. |
-| `use_siwc` | A boolean, a string such as `"true"`, or `null`. No dotted names. |
+| `use_siwc` | A boolean or `null`. Only `true` enables Sign in with ChatGPT. No dotted names. |
 | Fields a Codex sign-in owns | A signed-in Codex credential keeps its stored tokens, `account_id`, `last_refresh`, `email`, `expired`, `plan_type` and `siwc`; sign in again to change them. |
 
 ## Credential sources
@@ -125,6 +133,7 @@ These routes read and write the original credential documents, for a client that
 | Status | Codes |
 |---|---|
 | `400` | `invalid_query`, `invalid_body`, `invalid_credential_batch`, `invalid_credential`, `invalid_credential_target`, `sensitive_value`, `invalid_value` |
+| `409` | `credential_busy`: retries for a document lock needed for deletion were exhausted or shutdown ended the wait. |
 | `412` | `precondition_failed`: a document changed, exists or is gone. Read the list again. |
 | `428` | `precondition_required`: an item names no condition. |
 | `500` | `store_failed` |
@@ -171,7 +180,7 @@ These routes report what client keys and upstream API keys used and what it cost
 
 It refuses `400 invalid_query`.
 
-`GET /admin/v0/usage/upstream-keys` counts the requests of each upstream API key since the server started. It takes `limit` (at least 1) and `marker`. The answer has `upstream_keys`, each with `provider`, `auth_index` (not the key itself), `success`, `failed` and `recent_requests` (twenty spans of ten minutes, oldest first), and `links`. `cooldowns` lists why the server does not choose the key now and until when, in the form of a credential's `cooldowns`; it is empty when nothing holds the key back. It refuses `400 invalid_query`.
+`GET /admin/v0/usage/upstream-keys` counts the requests of each upstream API key since the server started. It takes `limit` (at least 1) and `marker`. The answer has `upstream_keys`, each with `provider`, `auth_index` (not the key itself), `success`, `failed` and `recent_requests` (the same windows as [credentials](#credentials)), and `links`. `cooldowns` lists why the server does not choose the key now and until when, in the form of a credential's `cooldowns`; it is empty when nothing holds the key back. It refuses `400 invalid_query`.
 
 `POST /admin/v0/usage/upstream-keys/{provider}/{auth_index}/cooldown/reset` ends the cooldowns of the key of that `provider` with that `auth_index`, both as the list writes them, and answers the `models` it covered; an unknown pair is 404.
 

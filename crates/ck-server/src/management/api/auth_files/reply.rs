@@ -1,8 +1,7 @@
-//! Refusals and Go time formatting.
+//! Refusals and UTC timestamps.
 use crate::management::api::Management;
 use crate::management::api::admin::AdminError;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 /// Why a credential operation did nothing. Plain data, as most of them end on a blocking
 /// thread, which does not know the request that the answer names.
@@ -29,7 +28,7 @@ impl Refusal {
     }
 
     /// The document is not the one that the request names.
-    pub(super) fn changed() -> Self {
+    pub(in crate::management::api) fn changed() -> Self {
         let detail = "the credential has changed since its document_hash was read";
         Self::new(412, "precondition_failed", detail)
     }
@@ -63,26 +62,17 @@ pub(in crate::management::api) fn now() -> String {
     go_time(chrono::Utc::now())
 }
 
-/// Go `time.Time` JSON: RFC 3339 with trailing fractional zeros removed.
-pub(super) fn go_time<Tz: chrono::TimeZone>(t: chrono::DateTime<Tz>) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    let text = t.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-    let Some(dot) = text.find('.') else { return text };
-    let end = text[dot..]
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .map_or(text.len(), |i| dot + i);
-    let fraction = text[dot + 1..end].trim_end_matches('0');
-    if fraction.is_empty() {
-        format!("{}{}", &text[..dot], &text[end..])
-    } else {
-        format!("{}.{fraction}{}", &text[..dot], &text[end..])
-    }
-}
-
-pub(super) fn local(t: SystemTime) -> String {
-    go_time(chrono::DateTime::<chrono::Local>::from(t))
+/// RFC 3339 in UTC, without trailing fractional zeros.
+pub(super) fn go_time(t: impl Into<chrono::DateTime<chrono::Utc>>) -> String {
+    let mut text = t.into().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+    let end = text
+        .trim_end_matches('Z')
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .len();
+    text.truncate(end);
+    text.push('Z');
+    text
 }
 
 #[cfg(test)]

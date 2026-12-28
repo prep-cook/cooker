@@ -110,17 +110,12 @@ async fn read_body(
     if protocol == Protocol::Video(VideoRoute::OpenAiCreate) {
         return videos::read_openai_create(req, headers, limit).await.map_err(invalid);
     }
-    if let Some(content_type) = form_type {
-        use crate::management::api::multipart::{self, Failed};
-        let Ok(read) = crate::http::body_limit::Read::from_request(req, &()).await;
-        return multipart::body(read, content_type).map_err(|failed| match failed {
-            Failed::Read(rejection) => Box::new(protocol.read_failed(&rejection)),
-            Failed::Form(status, error) => invalid((status, error)),
-        });
-    }
     let raw = Bytes::from_request(req, &())
         .await
         .map_err(|rejection| Box::new(protocol.read_failed(&rejection)))?;
+    if form_type.is_some() {
+        return Ok(raw);
+    }
     crate::inference::openai::decode_body(headers, raw, limit.0).map_err(invalid)
 }
 

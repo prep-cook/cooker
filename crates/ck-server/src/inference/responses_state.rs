@@ -494,13 +494,7 @@ fn not_found() -> Response {
 }
 
 fn error(status: u16, message: &str) -> Response {
-    let detail = crate::http::gojson::Obj::new()
-        .str("message", message)
-        .str("type", "invalid_request_error")
-        .raw("param", "null")
-        .raw("code", "null")
-        .finish();
-    crate::http::respond::gin_json(status, crate::http::gojson::Obj::new().raw("error", &detail).finish())
+    crate::http::errors::openai(status, message, "invalid_request_error", None, None)
 }
 
 #[cfg(test)]

@@ -21,6 +21,7 @@ async fn multipart_credential_upload_keeps_partial_success() {
     let reply: Value = response.json().await.unwrap();
     assert_eq!(reply["saved"], json!(["legacy-good.json"]));
     assert_eq!(reply["failed"][0]["name"], "legacy-bad.json");
+    assert_eq!(reply["failed"][0]["code"], "invalid_credential");
     assert_eq!(download_credential(&f, "legacy-good.json").await, data.as_bytes());
 }
 

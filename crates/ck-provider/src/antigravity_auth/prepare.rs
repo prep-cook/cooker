@@ -196,7 +196,7 @@ pub(crate) async fn prepare(
         let project = oauth.project_id(&access).await;
         if refreshed
             && let Err(error) = &project
-            && (error.transport || matches!(error.status, Some(408 | 500 | 502..=504)))
+            && (error.retry_project || matches!(error.status, Some(408 | 500 | 502..=504)))
         {
             tracing::warn!(status = error.status, "antigravity: retrying project lookup");
             return oauth.project_id(&access).await;

@@ -9,7 +9,7 @@ impl Served {
         let document =
             br#"{"type":"codex","account_id":"fake-account","access_token":"fake-at","refresh_token":"fake-rt"}"#;
         db.save(&db.auth_dir().join("codex.json"), document).unwrap();
-        self.state.publish((*self.state.rt.config()).clone(), None);
+        self.state.reconcile_credentials(None);
     }
 
     pub(super) async fn bind(&self) -> Started {

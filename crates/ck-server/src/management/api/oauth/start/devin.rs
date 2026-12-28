@@ -2,9 +2,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ck_provider::credential::AccountId;
-use ck_provider::devin_auth::{AuthRecord, save_record};
+use ck_provider::devin_auth::{AuthRecord, ExchangeError, save_record};
 use ck_provider::login_store::{LoginSave, save_login};
 
+use super::super::errors::{LoginFailure, failed_step};
 use super::super::sessions::Callback;
 use super::super::{
     CALLBACK_WAIT, Management, Outcome, admit_grant_work, cancelled, fail_session, login_client, next_callback,
@@ -52,30 +53,43 @@ pub(super) async fn start_devin(state: Arc<Management>) -> Result<StartedSignIn,
         if !admit_grant_work(&worker).await {
             return fail("credential recovery required");
         }
-        // Upstream errors can carry tokens or codes: only Go's fixed messages surface.
+        let fail_step = |message, cause| {
+            if worker.oauth.is_pending(&flow, "devin") {
+                fail_session(&worker, &flow, &failed_step("devin", message, cause));
+            }
+        };
         let exchanged = tokio::select! {
-            r = auth.exchange_code(&cb.code, &pkce.verifier) => r.ok(),
-            () = tokio::time::sleep_until(deadline) => None,
+            r = auth.exchange_code(&cb.code, &pkce.verifier) => r.map_err(exchange_cause),
+            () = tokio::time::sleep_until(deadline) => Err(LoginFailure::Timeout),
             () = cancelled(&worker, &flow, "devin") => return,
         };
         let token = match exchanged {
-            Some(token) if !token.trim().is_empty() => token,
-            _ => return fail("Failed to exchange authorization code for tokens"),
+            Ok(token) => token,
+            Err(cause) => return fail_step("Failed to exchange authorization code for tokens", cause),
         };
         if !worker.oauth.is_pending(&flow, "devin") {
             return;
         }
         let created = tokio::select! {
-            r = auth.create_auth_record(&token) => r.ok(),
-            () = tokio::time::sleep_until(deadline) => None,
+            r = auth.create_auth_record(&token) => r.map_err(|_| LoginFailure::InvalidResponse),
+            () = tokio::time::sleep_until(deadline) => Err(LoginFailure::Timeout),
             () = cancelled(&worker, &flow, "devin") => return,
         };
-        let Some(record) = created else {
-            return fail("Failed to create Devin authentication record");
+        let record = match created {
+            Ok(record) => record,
+            Err(cause) => return fail_step("Failed to create Devin authentication record", cause),
         };
         save_devin(&worker, &flow, record).await;
     });
     Ok(StartedSignIn::new(id, "devin", "browser", url))
+}
+
+fn exchange_cause(error: ExchangeError) -> LoginFailure {
+    match error {
+        ExchangeError::Http(status) => LoginFailure::Http(status),
+        ExchangeError::Send(_) | ExchangeError::Read(_) => LoginFailure::Transport,
+        ExchangeError::MissingToken => LoginFailure::InvalidResponse,
+    }
 }
 
 /// Saves the signed-in credential while its session is pending, then settles the session.

@@ -433,7 +433,9 @@ async fn code_exchange_matches_go_fixtures() {
         match go["err_body"].as_str() {
             // Go appends the token endpoint's body, which can carry the session token; it
             // is withheld because login logs this error.
-            Some(message) => crate::kimi_fixture::assert_go_message_without_body(name, &result.unwrap_err(), message),
+            Some(message) => {
+                crate::kimi_fixture::assert_go_message_without_body(name, &result.unwrap_err().to_string(), message)
+            }
             None => assert_eq!(result.unwrap(), go["body"].as_str().unwrap(), "{name}"),
         }
         let g = Captured::from_fixture(&fx["upstream"][0]);

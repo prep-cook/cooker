@@ -109,7 +109,7 @@ pub(super) fn not_the_dashboard(cfg: &Config, parts: &Parts, from: &Caller) -> O
 
 /// How long the session of a sign-in lasts, and where the browser sends its cookie.
 #[derive(serde::Deserialize, Default, utoipa::ToSchema)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct SignIn {
     /// Keep the session for 30 days instead of 7.
     remember: bool,

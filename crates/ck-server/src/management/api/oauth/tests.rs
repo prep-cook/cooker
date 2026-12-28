@@ -373,7 +373,7 @@ async fn a_copilot_sign_in_stays_pending_as_long_as_its_code() {
     };
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let (root, state, db) = sqlite_state_with("copilot-lifetime", options);
-    assert!(start(state.clone(), "copilot", None, false).await.is_ok());
+    assert!(start(state.clone(), "copilot", false).await.is_ok());
     let sid = state.oauth.lock().keys().next().unwrap().clone();
     let polled_until = Instant::now() + Duration::from_secs(3600);
     assert!(state.oauth.lock()[&sid].expires > polled_until);

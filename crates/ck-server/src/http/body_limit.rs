@@ -3,10 +3,9 @@
 //! refused before anything is read, and every other body ends in [`TooLarge`] as soon
 //! as it passes the limit, so whoever reads it (request capture, handlers)
 //! answers Go's 413 for its route.
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{FromRequest, FromRequestParts, Request, State};
+use axum::extract::{FromRequestParts, Request, State};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
 use axum::body::{Body, Bytes, HttpBody};
@@ -152,109 +151,6 @@ impl HttpBody for Capped {
 
     fn is_end_stream(&self) -> bool {
         !self.over && self.body.is_end_stream()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.body.size_hint()
-    }
-}
-
-/// A body read the way Go handlers read it under the limit: the bytes, or the read error
-/// together with the bytes that arrived before it, which the multipart reader scans before it
-/// reports the error.
-pub(crate) struct Read {
-    pub(crate) body: Result<Bytes, BytesRejection>,
-    /// The permitted prefix when the limit stopped the read, else empty.
-    pub(crate) prefix: Bytes,
-}
-
-impl<S: Send + Sync> FromRequest<S> for Read {
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
-        // Without a limit there is no prefix to keep.
-        if request.extensions().get::<Limit>().is_none_or(|l| l.0.is_none()) {
-            let body = Bytes::from_request(request, state).await;
-            return Ok(Read {
-                body,
-                prefix: Bytes::new(),
-            });
-        }
-        let (parts, body) = request.into_parts();
-        let (body, seen) = Tee::wrap(body);
-        let body = Bytes::from_request(Request::from_parts(parts, body), state).await;
-        let prefix = match &body {
-            Err(rejection) if is_too_large(rejection) => seen.prefix(),
-            _ => Bytes::new(),
-        };
-        Ok(Read { body, prefix })
-    }
-}
-
-#[cfg(test)]
-impl From<Bytes> for Read {
-    fn from(body: Bytes) -> Self {
-        Read {
-            body: Ok(body),
-            prefix: Bytes::new(),
-        }
-    }
-}
-
-/// Keeps a handle on each data frame that passes (no copy).
-struct Tee {
-    body: Body,
-    seen: Seen,
-}
-
-#[derive(Clone, Default)]
-struct Seen(Arc<Mutex<Vec<Bytes>>>);
-
-impl Seen {
-    /// The frames joined; one frame is returned as it is.
-    fn prefix(&self) -> Bytes {
-        let mut frames = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
-        match frames.len() {
-            1 => frames.pop().unwrap_or_default(),
-            _ => frames.concat().into(),
-        }
-    }
-}
-
-impl Tee {
-    /// `body`, wrapped, and the handle on what passes.
-    fn wrap(body: Body) -> (Body, Seen) {
-        let seen = Seen::default();
-        (
-            Body::new(Tee {
-                body,
-                seen: seen.clone(),
-            }),
-            seen,
-        )
-    }
-}
-
-impl HttpBody for Tee {
-    type Data = Bytes;
-    type Error = axum::Error;
-
-    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
-        let frame = ready!(Pin::new(&mut self.body).poll_frame(cx));
-        if let Some(Ok(frame)) = &frame
-            && let Some(data) = frame.data_ref()
-        {
-            self.seen
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(data.clone());
-        }
-        Poll::Ready(frame)
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.body.is_end_stream()
     }
 
     fn size_hint(&self) -> SizeHint {

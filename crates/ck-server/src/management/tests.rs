@@ -7,7 +7,7 @@ mod keyless;
 #[path = "tests/manage_go.rs"]
 mod manage_go;
 mod proxy_fields;
-#[path = "tests/quota_probe_go.rs"]
-mod quota_probe_go;
+#[path = "tests/quota_probe.rs"]
+mod quota_probe;
 #[path = "tests/sensitive_values.rs"]
 mod sensitive_values;

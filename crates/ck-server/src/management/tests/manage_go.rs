@@ -147,6 +147,11 @@ fn as_go_error(body: &str, recorded: &Value, at: &str) -> String {
     let code = match recorded["error"].as_str().unwrap() {
         "auth token not found" | "auth credential not found for auth_index" => "probe.no_token",
         "request failed" => "request_failed",
+        "invalid body" | "missing method" | "missing url" => {
+            assert_eq!(error["detail"], "invalid JSON request body", "{at}: {body}");
+            assert_eq!(error["code"], "invalid_body", "{at}: {body}");
+            return recorded.to_string();
+        }
         _ => "invalid_body",
     };
     assert_eq!(error["code"], code, "{at}: {body}");

@@ -55,3 +55,66 @@ async fn a_claude_sign_in_is_answered_on_its_registered_address_and_by_its_name(
         assert_eq!(server.ended(&started.path).await["error"], "Bad request", "{way}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn claude_token_failures_distinguish_transport_timeout_and_invalid_responses() {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse as _;
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    for (mode, cause) in [
+        (0, "transport failure"),
+        (1, "transport failure"),
+        (2, "invalid response"),
+        (3, "timed out"),
+        (4, "HTTP 503"),
+        (5, "HTTP 503"),
+    ] {
+        let asked = Arc::new(Notify::new());
+        let app = Router::new().fallback({
+            let asked = asked.clone();
+            move || {
+                let asked = asked.clone();
+                async move {
+                    match mode {
+                        0 | 1 => interrupted_response(mode == 1),
+                        2 => ([("content-encoding", "gzip")], "not a gzip stream").into_response(),
+                        4 => {
+                            let mut response = interrupted_response(false);
+                            *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+                            response
+                        }
+                        5 => (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            [("content-encoding", "gzip")],
+                            "not a gzip stream",
+                        )
+                            .into_response(),
+                        _ => {
+                            asked.notify_one();
+                            std::future::pending().await
+                        }
+                    }
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server = with_provider(&base);
+        let started = server.start("claude").await;
+        let callback = format!("{CALLBACK}?state={}&code=c", started.state);
+        assert_eq!(server.open(Method::GET, &callback, "").await.0, 200);
+        if mode == 3 {
+            asked.notified().await;
+            tokio::time::advance(Duration::from_secs(31)).await;
+        }
+        let ended = server.ended(&started.path).await;
+        assert_eq!(
+            ended["error"],
+            format!("Failed to exchange authorization code for tokens: {cause}")
+        );
+        assert!(server.stored().is_empty());
+    }
+}

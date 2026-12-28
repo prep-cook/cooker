@@ -10,7 +10,6 @@ use tokio::time::timeout;
 
 use super::*;
 
-static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const DEADLINE: Duration = Duration::from_secs(5);
 const ORDINARY: &str = "fixture/1";
 const CODEX: &str = "codex_cli_rs/0.130.0";
@@ -202,7 +201,7 @@ fn effective_sources_match_go() {
 
 #[tokio::test]
 async fn local_model_restores_all_embedded_catalogs_after_explicit_sources_publish() {
-    let _serial = SERIAL.lock().await;
+    let _serial = crate::testing::CATALOGS.lock().await;
     let bytes = custom_catalogs();
     let dir = LocalCatalogs(std::env::temp_dir().join(format!("ck-local-model-{}", uuid::Uuid::new_v4().simple())));
     std::fs::create_dir(&dir.0).unwrap();
@@ -260,7 +259,7 @@ async fn local_model_restores_all_embedded_catalogs_after_explicit_sources_publi
 
 #[tokio::test]
 async fn responses_http_wakes_default_codex_catalog_on_first_eligible_request() {
-    let _serial = SERIAL.lock().await;
+    let _serial = crate::testing::CATALOGS.lock().await;
     let fixture = Fixture::start().await;
     let rejected = fixture
         .client
@@ -299,7 +298,7 @@ async fn turn(socket: &mut wreq::ws::WebSocket) {
 
 #[tokio::test]
 async fn responses_websocket_wakes_default_codex_catalog_on_first_eligible_turn() {
-    let _serial = SERIAL.lock().await;
+    let _serial = crate::testing::CATALOGS.lock().await;
     let fixture = Fixture::start().await;
     let mut socket = fixture.socket(ORDINARY).await;
     turn(&mut socket).await;
@@ -321,7 +320,7 @@ async fn antigravity_successor_waits_for_previous_reader_to_drop() {
         }
     }
 
-    let _serial = SERIAL.lock().await;
+    let _serial = crate::testing::CATALOGS.lock().await;
     let first = CancellationToken::new();
     let second = CancellationToken::new();
     let (started, dropped, next) = (

@@ -9,63 +9,14 @@ use axum::response::{Json, Response};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+use super::config_page::{self, PageQuery, linked_page};
 use super::{Errors, Link};
 use crate::management::api::Management;
-use crate::management::api::admin::{AdminError, extract::AdminQuery};
+use crate::management::api::admin::{AdminError, blocking, extract::AdminQuery};
 use crate::management::api::logs::{self, Listing, Refusal};
 
 /// What the answer to a clear says.
 const CLEARED: &str = "Logs cleared successfully";
-
-/// The part of a listing to answer.
-#[derive(Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-#[serde(deny_unknown_fields)]
-pub(super) struct PageQuery {
-    /// Most entries to answer, at least 1; all of them when absent.
-    limit: Option<u64>,
-    /// `marker` of a `next` link: answers the entries after that one.
-    marker: Option<String>,
-}
-
-/// The entries of `all` that `query` asks for, and the `next` link of `resource` while some
-/// are left.
-pub(super) fn page<T>(
-    mut all: Vec<T>,
-    query: &PageQuery,
-    resource: &str,
-    id: impl Fn(&T) -> String,
-) -> Result<(Vec<T>, Vec<Link>), Refusal> {
-    if let Some(marker) = &query.marker {
-        let at = all.iter().position(|entry| id(entry) == *marker);
-        all.drain(..=at.ok_or_else(|| Refusal::query("invalid marker: no entry has it"))?);
-    }
-    let limit = match query.limit {
-        Some(0) => return Err(Refusal::query("invalid limit: must be greater than zero")),
-        Some(limit) => usize::try_from(limit).unwrap_or(usize::MAX),
-        None => usize::MAX,
-    };
-    let mut links = Vec::new();
-    if all.len() > limit {
-        all.truncate(limit);
-        if let Some(last) = all.last() {
-            links.push(next(resource, Some(limit), &id(last)));
-        }
-    }
-    Ok((all, links))
-}
-
-fn next(resource: &str, limit: Option<usize>, marker: &str) -> Link {
-    let mut query = url::form_urlencoded::Serializer::new(String::new());
-    if let Some(limit) = limit {
-        query.append_pair("limit", &limit.to_string());
-    }
-    query.append_pair("marker", marker);
-    Link {
-        rel: "next",
-        href: format!("{resource}?{}", query.finish()).into(),
-    }
-}
 
 pub(super) fn refused(state: &Management, refusal: Refusal) -> AdminError {
     let Refusal(status, code, detail) = refusal;
@@ -78,7 +29,7 @@ pub(super) fn refused(state: &Management, refusal: Refusal) -> AdminError {
 #[serde(deny_unknown_fields)]
 pub(super) struct LogQuery {
     /// Most lines to answer, at least 1; all of them when absent.
-    #[param(value_type = Option<u64>)]
+    #[param(value_type = Option<u64>, minimum = 1)]
     limit: Option<String>,
     /// `marker` of a `next` link: answers the lines written since that answer. `after` is
     /// then ignored.
@@ -134,8 +85,9 @@ pub(super) async fn read_logs(
         next: resume,
         reset,
     } = read.map_err(|refusal| refused(&state, refusal))?;
-    let limit = limit.trim().parse().ok();
-    let links = (!resume.is_empty()).then(|| next("logs", limit, &resume));
+    let limit = limit.trim().parse::<usize>().ok().map(|n| n.to_string());
+    let links =
+        (!resume.is_empty()).then(|| config_page::link("next", "logs", &[("limit", limit), ("marker", Some(resume))]));
     Ok(Json(LogLines {
         lines,
         links: links.into_iter().collect(),
@@ -174,7 +126,7 @@ pub(crate) struct ClearedLogs {
     ),
 )]
 pub(super) async fn clear_logs(State(state): State<Arc<Management>>) -> Result<Json<ClearedLogs>, AdminError> {
-    let removed = logs::clear(&state).map_err(|refusal| refused(&state, refusal))?;
+    let removed = blocking(state, |state| logs::clear(state).map_err(|e| refused(state, e))).await?;
     Ok(Json(ClearedLogs {
         success: true,
         message: CLEARED,
@@ -222,8 +174,11 @@ pub(super) async fn list_error_logs(
     State(state): State<Arc<Management>>,
     AdminQuery(query): AdminQuery<PageQuery>,
 ) -> Result<Json<ErrorLogFiles>, AdminError> {
-    let listed = logs::error_files(&state).and_then(|files| page(files, &query, "errors", |file| file.0.clone()));
-    let (files, links) = listed.map_err(|refusal| refused(&state, refusal))?;
+    let files = blocking(state.clone(), |state| {
+        logs::error_files(state).map_err(|e| refused(state, e))
+    })
+    .await?;
+    let (files, links) = linked_page(&state, files, &query, "errors", |file| file.0.clone())?;
     let files = files
         .into_iter()
         .map(|(name, size, modified)| ErrorLogFile { name, size, modified })
@@ -257,7 +212,10 @@ pub(super) async fn download_error_log(
     name: Result<Path<String>, PathRejection>,
 ) -> Result<Response, AdminError> {
     let Path(name) = name.map_err(|_| refused(&state, Refusal::path("invalid log file name")))?;
-    logs::error_file(&state, &name).map_err(|refusal| refused(&state, refusal))
+    blocking(state, move |state| {
+        logs::error_file(state, &name).map_err(|e| refused(state, e))
+    })
+    .await
 }
 
 /// Download a request's log
@@ -287,5 +245,8 @@ pub(super) async fn download_request_log(
     id: Result<Path<String>, PathRejection>,
 ) -> Result<Response, AdminError> {
     let Path(id) = id.map_err(|_| refused(&state, Refusal::path("invalid request ID")))?;
-    logs::request_file(&state, &id).map_err(|refusal| refused(&state, refusal))
+    blocking(state, move |state| {
+        logs::request_file(state, &id).map_err(|e| refused(state, e))
+    })
+    .await
 }

@@ -70,7 +70,7 @@ async fn a_copilot_sign_in_stores_one_active_account() {
     let (status, list) = server.keyed(Method::GET, "/admin/v0/credentials", "").await;
     assert_eq!(status, 200, "{list}");
     let rows = list["credentials"].as_array().unwrap();
-    let row = rows.iter().find(|row| row["type"] == "copilot").unwrap();
+    let row = rows.iter().find(|row| row["provider"] == "copilot").unwrap();
     assert_eq!(row["name"], "copilot-7.json");
     assert_eq!(row["label"], "octo-fake");
     assert_eq!(row["status"], "active");

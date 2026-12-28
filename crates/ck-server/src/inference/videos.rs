@@ -12,7 +12,6 @@ use ck_provider::mime::{MediaType, parse_media_type};
 use super::images::{model_parts, multipart_boundary};
 use crate::http::body_limit::Limit;
 use crate::http::respond;
-use crate::management::api::multipart::{self, Failed};
 
 const OPENAI_VIDEOS_PATH: &str = "/v1/videos";
 const XAI_GENERATIONS_API: &str = "/v1/videos/generations";
@@ -469,16 +468,9 @@ pub(crate) async fn read_openai_create(
         }
         _ => {}
     }
-    let Ok(read) = crate::http::body_limit::Read::from_request(req, &()).await;
-    let body = if kind == "multipart/form-data" {
-        multipart::body(read, &raw_type)
-    } else {
-        read.body.map_err(Failed::Read)
-    }
-    .map_err(|error| match error {
-        Failed::Read(rejection) => crate::inference::claude::read_error(&rejection),
-        Failed::Form(status, reason) => (status, reason),
-    })?;
+    let body = Bytes::from_request(req, &())
+        .await
+        .map_err(|e| crate::inference::claude::read_error(&e))?;
     match kind.as_str() {
         "multipart/form-data" | "application/x-www-form-urlencoded" => {
             create_request_from_form(headers, query.as_deref(), &body, limit.0)

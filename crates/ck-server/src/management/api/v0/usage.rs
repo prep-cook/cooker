@@ -13,12 +13,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use super::credentials::types::{Cooldown, CooldownReset};
-use super::logs::{PageQuery, page, refused};
+use super::config_page::{PageQuery, linked_page};
+use super::credentials::types::{Cooldown, CooldownReset, UsageBucket};
+use super::logs::refused;
 use super::{Errors, Link};
 use crate::management::api::Management;
 use crate::management::api::admin::{AdminError, extract::AdminQuery};
-use crate::management::api::auth_files::{UsageBucket, auth_kind, cooldown_view, recent_requests};
+use crate::management::api::auth_files::{auth_kind, cooldown_view, recent_requests};
 use crate::management::api::logs::Refusal;
 
 /// Where one client key stands.
@@ -79,8 +80,7 @@ pub(super) async fn client_key_usage(
             state: crate::net::key_usage::state(key, standing, now),
         }
     });
-    let (client_keys, links) = page(keys.collect(), &query, "client-keys", |key| key.id.clone())
-        .map_err(|refusal| refused(&state, refusal))?;
+    let (client_keys, links) = linked_page(&state, keys.collect(), &query, "client-keys", |key| key.id.clone())?;
     Ok(Json(ClientKeys { client_keys, links }))
 }
 
@@ -132,8 +132,7 @@ pub(super) async fn upstream_key_usage(
     AdminQuery(query): AdminQuery<PageQuery>,
 ) -> Result<Json<UpstreamKeys>, AdminError> {
     let id = |key: &UpstreamKeyUsage| format!("{}:{}", key.provider, key.auth_index);
-    let (upstream_keys, links) =
-        page(counts(&state), &query, "upstream-keys", id).map_err(|refusal| refused(&state, refusal))?;
+    let (upstream_keys, links) = linked_page(&state, counts(&state), &query, "upstream-keys", id)?;
     Ok(Json(UpstreamKeys { upstream_keys, links }))
 }
 
@@ -268,7 +267,7 @@ pub(super) struct DrainQuery {
     path = "/admin/v0/usage/queue/drain",
     operation_id = "drainUsageQueue",
     tag = "usage",
-    params(("count" = Option<u64>, Query, description = "Most records to take, at least 1; 1 when absent.")),
+    params(("count" = Option<u64>, Query, minimum = 1, description = "Most records to take, at least 1; 1 when absent.")),
     responses(
         (status = 200, description = "The records, which are no longer queued.", body = DrainedUsage,
             headers(("X-Request-Id" = String, description = "Id of this request, also in the access log."))),
@@ -308,14 +307,18 @@ mod tests {
 
     #[test]
     fn same_base_and_key_sum_bucket_by_bucket() {
-        let buckets = |value: Value| serde_json::from_value::<Vec<UsageBucket>>(value).unwrap();
-        let mut dst =
-            buckets(json!([{"time": "a", "success": 1, "failed": 0}, {"time": "b", "success": 0, "failed": 2}]));
-        let src = buckets(json!([{"time": "a", "success": 3, "failed": 1}, {"time": "b", "success": 0, "failed": 5}]));
+        let bucket = |start: &str, success, failed| UsageBucket {
+            start: start.into(),
+            success,
+            failed,
+        };
+        let (a, b) = ("2026-01-01T00:00:00Z", "2026-01-01T00:10:00Z");
+        let mut dst = [bucket(a, 1, 0), bucket(b, 0, 2)];
+        let src = [bucket(a, 3, 1), bucket(b, 0, 5)];
         merge_buckets(&mut dst, &src);
         assert_eq!(
             serde_json::to_value(dst).unwrap(),
-            json!([{"time": "a", "success": 4, "failed": 1}, {"time": "b", "success": 0, "failed": 7}])
+            json!([{"start": a, "success": 4, "failed": 1}, {"start": b, "success": 0, "failed": 7}])
         );
     }
 }

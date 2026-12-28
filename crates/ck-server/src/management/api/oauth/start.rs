@@ -26,12 +26,10 @@ use kimi::start_kimi;
 use meta::start_meta;
 use xai::start_xai;
 
-/// Go `StartOAuthV8`. `domain` is the Kimi site; `webui` also listens on the provider's
-/// callback port of this machine.
+/// With `webui`, also listen on the provider's local callback port.
 pub(in super::super) async fn start(
     state: Arc<Management>,
     provider: &str,
-    domain: Option<String>,
     webui: bool,
 ) -> Result<StartedSignIn, AdminError> {
     if !admit_grant_work(&state).await {
@@ -41,17 +39,7 @@ pub(in super::super) async fn start(
         "claude" => start_claude(state, webui).await,
         "codex" => start_codex(state, webui).await,
         "antigravity" => start_antigravity(state, webui).await,
-        "kimi" => {
-            let domain = match domain.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
-                "" | DOMAIN_COM => DOMAIN_COM,
-                DOMAIN_AI => DOMAIN_AI,
-                _ => {
-                    let detail = "domain must be kimi.com or kimi.ai";
-                    return Err(AdminError::new(&state, 400, "invalid_value", detail));
-                }
-            };
-            start_kimi(state, domain).await
-        }
+        "kimi" => start_kimi(state, DOMAIN_COM).await,
         "kimi-ai" => start_kimi(state, DOMAIN_AI).await,
         "meta" => start_meta(state).await,
         "copilot" => start_copilot(state).await,

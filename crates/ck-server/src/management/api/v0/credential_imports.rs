@@ -16,10 +16,10 @@ use utoipa::openapi::schema::{Object, ObjectBuilder, SchemaType};
 
 use super::Errors;
 use super::sign_ins::NoQuery;
-use crate::http::body_limit::{self, Read};
+use crate::http::body_limit;
 use crate::management::api::admin::extract::AdminQuery;
 use crate::management::api::admin::{AdminError, SENSITIVE, blocking, error_at, send};
-use crate::management::api::multipart::{self, Failed};
+use crate::management::api::multipart;
 use crate::management::api::{Management, auth_files};
 
 /// The form of an import.
@@ -79,7 +79,7 @@ pub(super) async fn import_credential(
     State(state): State<Arc<Management>>,
     AdminQuery(_): AdminQuery<NoQuery>,
     headers: HeaderMap,
-    read: Read,
+    read: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Result<Response, AdminError> {
     let content_type = headers
         .get(header::CONTENT_TYPE)
@@ -87,18 +87,28 @@ pub(super) async fn import_credential(
         .unwrap_or_default();
     let too_large = || AdminError::new(&state, 413, "body_too_large", "request body exceeds the limit");
     let missing = || AdminError::new(&state, 400, "invalid_body", "a form with a file is required");
-    // Go `FormFile("file")`: any form error reads as a missing file.
-    let body = multipart::body(read, content_type).map_err(|failed| match failed {
-        Failed::Read(rejection) if body_limit::is_too_large(&rejection) => too_large(),
-        Failed::Form(413, _) => too_large(),
-        Failed::Read(_) | Failed::Form(..) => missing(),
+    let body = read.map_err(|e| {
+        if body_limit::is_too_large(&e) {
+            too_large()
+        } else {
+            missing()
+        }
     })?;
-    let (mut files, values) = multipart::form(content_type, &body).map_err(|_| missing())?;
-    let file = files.remove("file").and_then(|parts| parts.into_iter().next());
-    let file = file.ok_or_else(missing)?;
+    let mut form = multipart::form(content_type, &body).map_err(|_| missing())?;
+    let file = form
+        .files
+        .iter_mut()
+        .find(|(name, _)| name == "file")
+        .and_then(|(_, files)| files.first_mut())
+        .ok_or_else(missing)?;
     let sent = CredentialImport {
-        file: file.data,
-        location: values.get("location").and_then(|v| v.first()).cloned(),
+        file: std::mem::take(&mut file.body),
+        location: form
+            .values
+            .iter()
+            .find(|(name, _)| name == "location")
+            .and_then(|(_, values)| values.first())
+            .map(|value| String::from_utf8_lossy(value).into_owned()),
     };
     let stored = blocking(state.clone(), move |state| store(state, &sent)).await?;
     let name = stored.path.file_name().unwrap_or_default();
@@ -140,6 +150,6 @@ fn store(state: &Management, sent: &CredentialImport) -> Result<Upload, AdminErr
         })
         .map_err(|_| AdminError::store(state))?;
     state.credential_changes.notify_one();
-    state.publish((*state.rt.config()).clone(), None);
+    state.reconcile_credentials(None);
     Ok(upload)
 }

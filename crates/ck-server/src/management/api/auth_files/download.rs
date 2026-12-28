@@ -73,7 +73,7 @@ mod tests {
         db.save(&external, bytes).unwrap();
         {
             let _disk = state.disk.lock().unwrap();
-            state.publish((*state.rt.config()).clone(), None);
+            state.reconcile_credentials(None);
         }
         std::fs::remove_file(&external).unwrap();
         let (name, sent) = download(&state, external.display().to_string()).await.unwrap();

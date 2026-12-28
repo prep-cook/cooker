@@ -274,7 +274,7 @@ pub(super) async fn settle(state: &Arc<Management>, sid: &str, outcome: Outcome)
                 .clone()
                 .spawn_blocking(move || {
                     let _guard = worker.disk.lock().unwrap_or_else(PoisonError::into_inner);
-                    worker.publish((*worker.rt.config()).clone(), None);
+                    worker.reconcile_credentials(None);
                 })
                 .await;
             if let Err(e) = published {

@@ -42,7 +42,7 @@ fn crates/ck-provider/src/meta_auth.rs::MetaAuth::wait_for_authorization 100
 fn crates/ck-provider/src/meta_wire.rs::Scanner::step 124
 fn crates/ck-provider/src/payload.rs::edit 109
 fn crates/ck-provider/src/payload/targets.rs::resolve_targets 82
-fn crates/ck-provider/src/proxy/exchange.rs::exchange 275
+fn crates/ck-provider/src/proxy/exchange.rs::exchange 273
 fn crates/ck-provider/src/proxy/tests/clients.rs::timed_requests_send_the_same_bytes_and_report_their_stages 100
 fn crates/ck-provider/src/proxy/tests/redirects.rs::redirects_follow_go_http_client 163
 fn crates/ck-provider/src/quota/tests.rs::overage_billing_resets_and_far_deadlines_are_ignored_like_go 137
@@ -88,9 +88,8 @@ fn crates/ck-provider/src/xlate/responses_tools.rs::descriptors_with 124
 fn crates/ck-server/src/management/api/auth_files/fields.rs::sync_patched_attributes 86
 fn crates/ck-server/src/management/api/logs/get.rs::get_logs_sync 84
 fn crates/ck-server/src/management/api/oauth/tests/retained.rs::completed_builtin_login_survives_failures_before_complete_bytes_exist 90
-fn crates/ck-server/src/management/api/quota_probe.rs::map_response 108
-fn crates/ck-server/src/management/api/quota_probe/gojson/node.rs::parse_value 111
-fn crates/ck-server/src/management/api/siwc/commit.rs::tests::a_late_exchange_lands_nothing_after_a_v8_mutation 84
+fn crates/ck-server/src/management/api/quota_probe.rs::map_response 106
+fn crates/ck-server/src/management/api/siwc/commit.rs::tests::a_late_exchange_lands_nothing_after_a_v8_mutation 82
 fn crates/ck-server/src/management/tests/admin_contract/configuration.rs::strong_resource_conditions_include_wildcards_lists_and_absence 107
 fn crates/ck-server/src/management/watching/tests.rs::database_watcher_keeps_owner_state_after_external_snapshot_replacement 121
 fn crates/ck-server/src/observability/logging/cleaner.rs::enforce_size_limit 94

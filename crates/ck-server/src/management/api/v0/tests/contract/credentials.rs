@@ -52,11 +52,12 @@ pub(super) async fn blocked(served: BoxFuture<'static, Served>, file: &str) -> S
     served
 }
 
-/// [`matching`] while a refresh holds the document's lock.
+/// Shutdown ends the wait while a refresh still holds the document.
 async fn locked() -> Served {
     let mut served = matching().await;
     let path = served.state.rt.store().credential_backend().auth_dir().join("a.json");
     served.held = Some(ck_provider::codex_siwc_bind::lock_file(&path).unwrap());
+    served.state.rt.begin_credential_shutdown();
     served
 }
 
@@ -214,6 +215,7 @@ pub(super) const CREDENTIALS: &[Case] = &[
         r#"{"deletions":[{"id":"../a.json","document_hash":"0000000000000000000000000000000000000000000000000000000000000000"}]}"#,
         plain,
     ),
+    case("batchCredentials", 409, BATCH, DELETION, || locked().boxed()),
     case(
         "batchCredentials",
         412,

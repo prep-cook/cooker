@@ -154,7 +154,7 @@ fn costs() -> BoxFuture<'static, Served> {
     async move { served_with("config-version: 8\n", options, count) }.boxed()
 }
 
-fn kept() -> BoxFuture<'static, Served> {
+pub(super) fn kept() -> BoxFuture<'static, Served> {
     async { server(CONFIG, Logs::Kept).0 }.boxed()
 }
 
@@ -478,4 +478,17 @@ async fn a_log_file_is_served_when_the_observation_store_fails() {
     std::fs::write(dir.join("v1-chat-2026-12-01T100000-abcdefgh.log"), "recorded").unwrap();
     let (status, _, body) = server.call(Method::GET, path, Some(KEY)).await;
     assert_eq!((status.as_u16(), body.as_str()), (200, "recorded"));
+}
+
+#[tokio::test]
+async fn log_downloads_keep_file_metadata_without_advertising_ranges() {
+    let server = kept().await;
+    for path in [ERROR_LOG_PATH, "/admin/v0/logs/requests/cccc3333"] {
+        let (status, headers, body) = server.call(Method::GET, path, Some(KEY)).await;
+        assert_eq!(status, 200);
+        assert!(!body.is_empty());
+        assert!(headers.contains_key(header::CONTENT_DISPOSITION));
+        assert!(headers.contains_key(header::LAST_MODIFIED));
+        assert!(!headers.contains_key(header::ACCEPT_RANGES));
+    }
 }

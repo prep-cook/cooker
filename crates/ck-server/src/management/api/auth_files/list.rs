@@ -1,21 +1,19 @@
 //! What the management API shows of a credential.
 use super::record::{UNSUPPORTED_TYPE, file_name, path_of, runtime_only, status_message};
-use super::reply::{go_time, local};
+use super::reply::go_time;
 use super::values::{access_token_expiry, go_parse_bool, int_value, jwt_claims, meta_str, parse_time};
 use crate::management::api::Management;
 use crate::management::api::v0::credentials::types::{
-    Cooldown, Credential as Shown, IdToken, QuotaObservation, RecentRequests,
+    Cooldown, Credential as Shown, IdToken, QuotaObservation, UsageBucket,
 };
 use ck_provider::credential::{AccountId, Credential, Source};
 use ck_provider::credentials;
 use ck_provider::gostr::GoStr;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::PoisonError;
 use std::time::SystemTime;
-use utoipa::ToSchema;
 
 /// Go `quotaObservationPayloadForProvider`: the latest passive quota snapshot
 /// (`observed_at`, `signals`) for providers Go observes; empty signals otherwise.
@@ -46,7 +44,7 @@ fn model_quota_observations(state: &Management, c: &Credential) -> BTreeMap<Stri
 
 fn observation(s: &ck_provider::codex_quota::Snapshot) -> QuotaObservation {
     QuotaObservation {
-        observed_at: Some(local(s.observed_at)),
+        observed_at: Some(go_time(s.observed_at)),
         signals: s.signals.clone(),
     }
 }
@@ -81,7 +79,7 @@ fn runtime_times(state: &Management, c: &Credential) -> (SystemTime, SystemTime)
 
 /// Go `newCooldownView` over the scheduler's cooldown state.
 pub(in crate::management::api) fn cooldown_view(cd: &ck_quota::upstream::CooldownState) -> Cooldown {
-    let from_now = |wait| go_time(chrono::DateTime::<chrono::Utc>::from(SystemTime::now() + wait));
+    let from_now = |wait| go_time(SystemTime::now() + wait);
     let credential_quota = cd.model.is_empty() && cd.quota;
     let reason = if credential_quota {
         "credential_quota"
@@ -112,45 +110,26 @@ pub(in crate::management::api) fn cooldown_view(cd: &ck_quota::upstream::Cooldow
     }
 }
 
-/// The requests of ten minutes.
-#[derive(Deserialize, Serialize, ToSchema)]
-pub(crate) struct UsageBucket {
-    /// The ten minutes in the server's local time, such as `10:20-10:30`.
-    time: String,
-    /// Requests that succeeded.
-    pub(crate) success: u64,
-    /// Requests that failed.
-    pub(crate) failed: u64,
-}
-
-/// [`recent`] for the usage listing.
 pub(in crate::management::api) fn recent_requests(
     activity: &crate::runtime::credential_store::CredentialActivity,
 ) -> Vec<UsageBucket> {
-    let bucket = |RecentRequests { time, success, failed }| UsageBucket { time, success, failed };
-    recent(activity).into_iter().map(bucket).collect()
-}
-
-fn recent(activity: &crate::runtime::credential_store::CredentialActivity) -> Vec<RecentRequests> {
-    use chrono::TimeZone;
     let span = crate::runtime::credential_store::RECENT_BUCKET_SECONDS;
     let now = chrono::Utc::now().timestamp() / span;
     (0..20)
         .rev()
         .map(|back| {
             let bucket = now - back;
-            let start = chrono::Local.timestamp_opt(bucket * span, 0).single();
-            let end = chrono::Local.timestamp_opt((bucket + 1) * span, 0).single();
-            let time = match (start, end) {
-                (Some(s), Some(e)) => format!("{}-{}", s.format("%H:%M"), e.format("%H:%M")),
-                _ => String::new(),
-            };
+            let start = chrono::DateTime::from_timestamp(bucket * span, 0).unwrap();
             let (success, failed) = activity
                 .recent
                 .iter()
                 .find(|(b, _, _)| *b == bucket)
                 .map_or((0, 0), |(_, s, f)| (*s, *f));
-            RecentRequests { time, success, failed }
+            UsageBucket {
+                start: go_time(start),
+                success,
+                failed,
+            }
         })
         .collect()
 }
@@ -266,32 +245,26 @@ impl Edited {
 struct FileFacts {
     created: Option<String>,
     updated: Option<String>,
-    modified: Option<String>,
     size: u64,
     readable: bool,
 }
 
 impl FileFacts {
-    // ponytail: Go stamps created/updated at synthesis; the store keeps no
-    // timestamps, so both report the file's modification time.
     fn of(state: &Management, c: &Credential, path: Option<&Path>) -> Self {
         if runtime_only(c) {
             let (created, updated) = runtime_times(state, c);
             return FileFacts {
-                created: Some(local(created)),
-                updated: Some(local(updated)),
-                modified: Some(local(updated)),
+                created: Some(go_time(created)),
+                updated: Some(go_time(updated)),
                 ..Self::default()
             };
         }
         let Some(Ok(meta)) = path.map(std::fs::metadata) else {
             return Self::default();
         };
-        let modified = meta.modified().ok().map(local);
         FileFacts {
-            created: modified.clone(),
-            updated: modified.clone(),
-            modified,
+            created: None,
+            updated: meta.modified().ok().map(go_time),
             size: meta.len(),
             readable: true,
         }
@@ -303,11 +276,11 @@ impl FileFacts {
 pub(in crate::management::api) fn entry(state: &Management, c: &Credential, document_hash: Option<String>) -> Shown {
     let path = path_of(c);
     let file = FileFacts::of(state, c, path);
-    let cooldowns = state.rt.cooldowns(&c.id);
+    let cooldowns: Vec<_> = state.rt.cooldowns(&c.id).iter().map(cooldown_view).collect();
     // An ended bounded window (next check due) does not block the credential.
     let cooling = cooldowns
         .iter()
-        .find(|cd| cd.model.is_empty() && !cd.remaining.is_zero());
+        .find(|cd| cd.model_key.is_none() && cd.remaining_seconds > 0);
     let (status, status_message, unavailable) = condition(state, c, cooling.is_some());
     let activity = state.rt.store().activity(&c.id);
     let text = |key: &str| {
@@ -329,15 +302,14 @@ pub(in crate::management::api) fn entry(state: &Management, c: &Credential, docu
     super::siwc::summary(c, &mut siwc);
     let siwc_flag = |key: &str| siwc.get(key).and_then(Value::as_bool);
     let edited = Edited::of(c);
-    let provider = c.provider.trim().to_owned();
     Shown {
         account: Some(account).filter(|a| !a.is_empty()),
         account_type: Some(account_type.to_string()).filter(|t| !t.is_empty()),
         auth_index: credentials::auth_index(c),
         next_retry_after: cooling
             .filter(|_| !c.disabled && !refused(state, c))
-            .map(|cd| local(SystemTime::now() + cd.remaining)),
-        cooldowns: cooldowns.iter().map(cooldown_view).collect(),
+            .map(|cd| cd.retry_at.clone()),
+        cooldowns,
         created_at: file.created,
         disabled: switched_off(c),
         document_hash,
@@ -346,18 +318,16 @@ pub(in crate::management::api) fn entry(state: &Management, c: &Credential, docu
         id: c.id.clone(),
         id_token: id_token(c),
         label: c.label.clone(),
-        last_refresh: last_refresh.map(|t| go_time(chrono::DateTime::<chrono::Utc>::from(t))),
+        last_refresh: last_refresh.map(go_time),
         model_quotas: model_quota_observations(state, c),
-        modtime: file.modified,
         name: file_name(c).unwrap_or_else(|| c.id.clone()),
         note: edited.note,
         path: path.map(|p| p.display().to_string()),
         priority: edited.priority,
         project_id: text("project_id"),
-        kind: provider.clone(),
-        provider,
+        provider: c.provider.trim().to_owned(),
         quota: quota_observation(state, c),
-        recent_requests: recent(&activity),
+        recent_requests: recent_requests(&activity),
         request_retry: edited.request_retry,
         runtime_only: runtime_only(c),
         siwc_bind_supported: siwc_flag("siwc_bind_supported"),
@@ -421,9 +391,9 @@ mod tests {
             logged.matches(UNSUPPORTED_TYPE).count()
         };
         tracing::subscriber::with_default(subscriber, || {
-            state.publish((*state.rt.config()).clone(), None);
+            state.reconcile_credentials(None);
             assert_eq!(warnings(), 1, "the new document is logged");
-            state.publish((*state.rt.config()).clone(), None);
+            state.reconcile_credentials(None);
             assert_eq!(warnings(), 1, "an unchanged document is not logged again");
         });
         let other = state.rt.store().get("other.json").expect("the document is kept");

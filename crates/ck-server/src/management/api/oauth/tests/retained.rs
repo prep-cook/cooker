@@ -58,7 +58,7 @@ async fn completed_builtin_login_survives_failures_before_complete_bytes_exist()
         let path = db.auth_dir().join("codex.json");
         db.save(&path, br#"{"type":"codex","access_token":"R0","opaque":"keep"}"#)
             .unwrap();
-        state.publish((*state.rt.config()).clone(), None);
+        state.reconcile_credentials(None);
         state.oauth.register("consumed", "codex");
         let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observed = attempts.clone();
@@ -127,7 +127,7 @@ async fn completed_builtin_login_survives_failures_before_complete_bytes_exist()
             "{phase}: original completed result recovered"
         );
         assert_eq!(raw["opaque"], "keep");
-        state.publish((*state.rt.config()).clone(), None);
+        state.reconcile_credentials(None);
         let adopted = state.rt.store().get("codex.json").unwrap();
         assert_eq!(adopted.str("access_token"), Some("R2"));
         assert!(!state.rt.store().tokens_rejected(&adopted));

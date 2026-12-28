@@ -76,7 +76,7 @@ pub(super) fn unchanged(current: &Credential, next: &Credential) -> bool {
 /// The access token requests send (Go `authAccessToken`): a Sign in with ChatGPT
 /// credential's own, else `access_token`, trimmed.
 pub(super) fn effective_access_token(c: &Credential) -> &str {
-    if ck_provider::registry::dynamic::uses_siwc(c) {
+    if ck_provider::codex_siwc::enabled(c) {
         return ck_provider::codex_siwc::access_token(c);
     }
     c.str("access_token").map_or("", str::trim)

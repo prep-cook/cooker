@@ -49,6 +49,26 @@ const BODY_LIMIT: usize = 1 << 20;
 const STATUS_LIMIT: usize = 4 << 20;
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The stage of a failed authorization-code exchange.
+#[derive(Debug)]
+pub enum ExchangeError {
+    Send(String),
+    Read(String),
+    Http(u16),
+    MissingToken,
+}
+
+impl std::fmt::Display for ExchangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Send(detail) => write!(f, "devin token exchange failed: {detail}"),
+            Self::Read(detail) => write!(f, "read token exchange response: {detail}"),
+            Self::Http(status) => write!(f, "token exchange failed with status {status}"),
+            Self::MissingToken => f.write_str("response did not contain a valid token"),
+        }
+    }
+}
+
 /// `FormatSessionToken`: a bare JWT gets the `devin-session-token$` prefix.
 pub fn format_session_token(raw: &str) -> String {
     let t = raw.trim();
@@ -180,7 +200,7 @@ impl DevinAuth {
     }
 
     /// `ExchangeCodeForToken`: the session token for an authorization code.
-    pub async fn exchange_code(&self, code: &str, code_verifier: &str) -> Result<String, String> {
+    pub async fn exchange_code(&self, code: &str, code_verifier: &str) -> Result<String, ExchangeError> {
         let mut body = br#"{"code":"#.to_vec();
         gj::marshal_str(&mut body, code.trim().as_bytes(), true);
         body.extend_from_slice(br#","code_verifier":"#);
@@ -199,19 +219,19 @@ impl DevinAuth {
             Some(LOGIN_TIMEOUT),
         )
         .await
-        .map_err(|e| format!("devin token exchange failed: {}", lossy(&e.body)))?;
+        .map_err(|e| ExchangeError::Send(lossy(&e.body)))?;
         let status = upstream.status;
         let data = read_all(upstream.body, BODY_LIMIT, false)
             .await
-            .map_err(|e| format!("read token exchange response: {}", lossy(&e.body)))?;
+            .map_err(|e| ExchangeError::Read(lossy(&e.body)))?;
         // Go appends the response body to both errors; it can carry the session token and
         // the message is logged, so it is withheld.
         if !(200..300).contains(&status) {
-            return Err(format!("token exchange failed with status {status}"));
+            return Err(ExchangeError::Http(status));
         }
         let token = gj::get(&data, "token").str().trim().to_owned();
         if token.is_empty() {
-            return Err("response did not contain a valid token".into());
+            return Err(ExchangeError::MissingToken);
         }
         Ok(token)
     }

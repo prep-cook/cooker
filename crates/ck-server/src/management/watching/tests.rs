@@ -268,7 +268,7 @@ async fn database_upload_fallback_uses_committed_bytes_without_a_working_file() 
     db.save(&path, canonical).unwrap();
     state.fallbacks.lock().unwrap().insert(path.clone());
     std::fs::remove_file(&path).unwrap();
-    state.publish((*state.rt.config()).clone(), None);
+    state.reconcile_credentials(None);
     assert_eq!(
         state.rt.store().get("fallback.json").unwrap().metadata["v"],
         "committed"
@@ -404,7 +404,7 @@ async fn a_reload_scan_does_not_undo_a_refresh_committed_after_it() {
     let mut patch = ck_provider::credential::MetadataPatch::default();
     patch.set.insert("access_token".into(), "refreshed".into());
     store.apply_patch("a.json", revision, &patch).unwrap();
-    state.publish(config, Some(scan));
+    state.reconcile_credentials(Some(scan));
     assert_eq!(store.get("a.json").unwrap().metadata["access_token"], "refreshed");
     reload(&state).unwrap();
     assert_eq!(store.get("a.json").unwrap().metadata["access_token"], "refreshed");

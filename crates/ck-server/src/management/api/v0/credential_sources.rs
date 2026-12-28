@@ -274,7 +274,8 @@ fn accepted(state: &Management, batch: SourceBatch) -> Result<CredentialBatchPar
 /// Write and delete credential documents
 ///
 /// The whole batch is committed, or nothing: a stale or a missing condition of one item
-/// refuses all of them.
+/// refuses all of them. A deletion waits for a refresh, then checks every hash again.
+/// It returns 409 if retries are exhausted or shutdown ends the wait.
 #[utoipa::path(
     post,
     path = "/admin/v0/credential-sources/batch",
@@ -285,6 +286,7 @@ fn accepted(state: &Management, batch: SourceBatch) -> Result<CredentialBatchPar
         (status = 200, description = "The receipt.", body = CredentialBatchReceipt, headers(
             ("X-Request-Id" = String, description = "Id of this request, also in the access log."))),
         (status = 400, response = Errors),
+        (status = 409, response = Errors),
         (status = 412, response = Errors),
         (status = 428, response = Errors),
         (status = 500, response = Errors),
@@ -306,46 +308,81 @@ pub(in crate::management::api) async fn commit_credentials(
     parts: CredentialBatchParts,
 ) -> Result<Response, AdminError> {
     let batch = Arc::new(parts);
-    for _ in 0..16 {
-        let attempt = batch.clone();
-        let busy = match blocking(state.clone(), move |state| credential_batch_attempt(state, &attempt)).await? {
-            BatchAttempt::Done(response) => return Ok(response),
-            BatchAttempt::Busy(path) => path,
-        };
-        // Wait off the store for this document alone, then repeat every check: whatever
-        // its holder committed meanwhile is the source the conditions now apply to.
-        let lock = state
-            .rt
-            .lock_codex_file(&busy)
-            .await
-            .map_err(|_| AdminError::store(state))?;
-        ck_provider::codex_siwc_bind::unlock(&lock).map_err(|_| AdminError::store(state))?;
-    }
-    Err(AdminError::new(
-        state,
-        500,
-        "store_failed",
-        "the credential lock kept changing hands",
-    ))
+    retry_busy(state, move |state| credential_batch_attempt(state, &batch)).await
 }
 
-pub(in crate::management::api) enum BatchAttempt {
-    Done(Response),
-    /// A refresh holds this document's lock; nothing was written.
-    Busy(PathBuf),
+/// Wait without the store or `disk` so the refresh can commit before we recheck the hashes.
+pub(in crate::management::api) async fn retry_busy<T: Send + 'static>(
+    state: &Arc<Management>,
+    attempt: impl Fn(&Management) -> Result<BatchAttempt<T>, AdminError> + Send + Clone + 'static,
+) -> Result<T, AdminError> {
+    let mut deleting = false;
+    for _ in 0..16 {
+        let path = match blocking(state.clone(), attempt.clone()).await? {
+            BatchAttempt::Done(result) => return Ok(result),
+            BatchAttempt::Busy { path, deletion } => {
+                deleting = deletion;
+                path
+            }
+        };
+        let lock = match state.rt.lock_codex_file(&path).await {
+            Ok(lock) => lock,
+            Err(_) if deleting && state.rt.codex_refreshes.shutdown.is_cancelled() => break,
+            Err(_) => return Err(AdminError::store(state)),
+        };
+        ck_provider::codex_siwc_bind::unlock(&lock).map_err(|_| AdminError::store(state))?;
+    }
+    let (status, code, message) = if deleting {
+        (409, "credential_busy", "credential refresh in progress; retry deletion")
+    } else {
+        (500, "store_failed", "the credential lock kept changing hands")
+    };
+    Err(AdminError::new(state, status, code, message))
+}
+
+pub(in crate::management::api) enum BatchAttempt<T = Response> {
+    Done(T),
+    /// A refresh holds the document lock; the refusal if waiting fails depends on the operation.
+    Busy {
+        path: PathBuf,
+        deletion: bool,
+    },
 }
 
 /// One all-or-nothing batch attempt under `disk` and the store command.
-fn credential_batch_attempt(state: &Management, parts: &CredentialBatchParts) -> Result<BatchAttempt, AdminError> {
+pub(super) fn credential_batch_attempt(
+    state: &Management,
+    parts: &CredentialBatchParts,
+) -> Result<BatchAttempt, AdminError> {
     let _disk = state.disk.lock().unwrap_or_else(PoisonError::into_inner);
-    credential_batch_locked(state, parts)
+    let (documents, deletions) = parts;
+    let receipt = CredentialBatchReceipt {
+        status: "ok",
+        saved: documents.len(),
+        deleted: (!deletions.is_empty()).then_some(deletions.len()),
+    };
+    match apply_credential_batch(state, documents, deletions, false)? {
+        BatchAttempt::Done(()) => Ok(BatchAttempt::Done(send(state, StatusCode::OK, &receipt, None))),
+        BatchAttempt::Busy { path, deletion } => Ok(BatchAttempt::Busy { path, deletion }),
+    }
 }
 
-/// [`credential_batch_attempt`] for a caller that holds `disk`.
-pub(in crate::management::api) fn credential_batch_locked(
+/// Deletion of one credential uses the same command, with its own missing and stale errors.
+pub(in crate::management::api) fn delete_locked(
     state: &Management,
-    (documents, deletions): &CredentialBatchParts,
-) -> Result<BatchAttempt, AdminError> {
+    id: &str,
+    expected: &str,
+) -> Result<BatchAttempt<()>, AdminError> {
+    let target = auth_files::document_path(state, id).ok_or_else(|| auth_files::Refusal::missing().answer(state))?;
+    apply_credential_batch(state, &[], &[(expected.to_owned(), target)], true)
+}
+
+pub(in crate::management::api) fn apply_credential_batch(
+    state: &Management,
+    documents: &[(CredentialDocument, PathBuf, Vec<u8>)],
+    deletions: &[(String, PathBuf)],
+    single_delete: bool,
+) -> Result<BatchAttempt<()>, AdminError> {
     let db = state.rt.store().credential_backend();
     let mut command = db.command().map_err(|_| AdminError::store(state))?;
     // Every refresh of an existing document takes its lock and only then restores the
@@ -354,14 +391,17 @@ pub(in crate::management::api) fn credential_batch_locked(
     // has started or can start before this commit, so the probe releases each lock at
     // once instead of keeping one descriptor per document. A held lock means a refresh
     // is in flight: give up the attempt and the store so that refresh can commit.
-    for path in documents
+    for (path, deletion) in deletions
         .iter()
-        .map(|(_, path, _)| path)
-        .chain(deletions.iter().map(|(_, path)| path))
+        .map(|(_, path)| (path, true))
+        .chain(documents.iter().map(|(_, path, _)| (path, false)))
     {
         let lock = ck_provider::codex_siwc_bind::open_lock_file(path).map_err(|_| AdminError::store(state))?;
         if !ck_provider::codex_siwc_bind::try_lock(&lock).map_err(|_| AdminError::store(state))? {
-            return Ok(BatchAttempt::Busy(path.clone()));
+            return Ok(BatchAttempt::Busy {
+                path: path.clone(),
+                deletion,
+            });
         }
         ck_provider::codex_siwc_bind::unlock(&lock).map_err(|_| AdminError::store(state))?;
     }
@@ -371,7 +411,7 @@ pub(in crate::management::api) fn credential_batch_locked(
         crate::testing::installation_effects::Stage::CredentialBatchProbed,
     )
     .map_err(|_| AdminError::store(state))?;
-    let prepared = checked(state, &command, documents, deletions)?;
+    let prepared = checked(state, &command, documents, deletions, single_delete)?;
     let mut changes: Vec<_> = documents
         .iter()
         .map(|(_, path, bytes)| (path.clone(), Some(bytes.as_slice())))
@@ -383,12 +423,7 @@ pub(in crate::management::api) fn credential_batch_locked(
         .map_err(|_| AdminError::store(state))?;
     drop(command);
     publish(state, prepared, deletions);
-    let receipt = CredentialBatchReceipt {
-        status: "ok",
-        saved: documents.len(),
-        deleted: (!deletions.is_empty()).then_some(deletions.len()),
-    };
-    Ok(BatchAttempt::Done(send(state, StatusCode::OK, &receipt, None)))
+    Ok(BatchAttempt::Done(()))
 }
 
 /// Whether `current` is the document of the hash `expected`.
@@ -407,6 +442,7 @@ fn checked(
     command: &CredentialCommand<'_>,
     documents: &[(CredentialDocument, PathBuf, Vec<u8>)],
     deletions: &[(String, PathBuf)],
+    single_delete: bool,
 ) -> Result<Vec<(PathBuf, bool)>, AdminError> {
     let mut prepared = Vec::with_capacity(documents.len());
     for (document, path, bytes) in documents {
@@ -440,7 +476,13 @@ fn checked(
     for (expected, path) in deletions {
         let current = command.read(path).map_err(|_| AdminError::store(state))?;
         if !holds(current.as_deref(), expected) {
-            return Err(stale(state));
+            return Err(if !single_delete {
+                stale(state)
+            } else if current.is_none() {
+                auth_files::Refusal::missing().answer(state)
+            } else {
+                auth_files::Refusal::changed().answer(state)
+            });
         }
     }
     Ok(prepared)
@@ -468,117 +510,9 @@ fn publish(state: &Management, prepared: Vec<(PathBuf, bool)>, deletions: &[(Str
             }
         }
     }
-    state.publish((*state.rt.config()).clone(), None);
+    state.reconcile_credentials(None);
     state.credential_changes.notify_one();
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testing::installation_effects::{self, Stage};
-    use serde_json::Value;
-    use std::time::Duration;
-
-    fn batch_fixture(root: &Path, seed: &[u8]) -> Arc<Management> {
-        let config = Arc::new(crate::testing::config_store(&root.join("cooker.db")).unwrap());
-        let db = crate::store::credential_store::CredentialDb::initialize(config.clone()).unwrap();
-        db.save(&db.auth_dir().join("probed.json"), seed).unwrap();
-        let mut cfg = config.load().unwrap().config;
-        cfg.auth_dir = db.auth_dir();
-        let rt = crate::testing::management_runtime_with_db(
-            cfg,
-            Vec::new(),
-            ck_provider::executors::Executors {
-                claude: ck_provider::claude::ClaudeExecutor::new("http://127.0.0.1:9").unwrap(),
-                codex: Default::default(),
-                devices: Default::default(),
-                openai: Default::default(),
-                google: Default::default(),
-            },
-            db,
-        );
-        Management::new(rt, config)
-    }
-
-    /// The probe releases each document lock before the batch commits. A refresh that
-    /// takes the lock in that window must read the batch's bytes, never the source they
-    /// replace: its restore waits for the store command the batch still holds.
-    #[tokio::test]
-    async fn refresh_locking_after_the_batch_probe_reads_the_batch() {
-        let root = std::env::temp_dir().join(format!("cooker-batch-probe-{}", uuid::Uuid::new_v4()));
-        let seed = br#"{"type":"claude","access_token":"probe-seed-fixture"}"#;
-        let batch = br#"{"type":"claude","access_token":"probe-batch-fixture"}"#;
-        let state = batch_fixture(&root, seed);
-        let db = state.rt.store().credential_backend();
-        let path = db.auth_dir().join("probed.json");
-
-        let (parked_tx, parked_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let _parked = installation_effects::once(&db.auth_dir(), Stage::CredentialBatchProbed, move || {
-            if parked_tx.send(()).is_ok() {
-                let _ = release_rx.recv();
-            }
-            Ok(())
-        });
-        let document = CredentialDocument {
-            name: "probed.json".into(),
-            data: base64::engine::general_purpose::STANDARD.encode(batch),
-            if_match: Some(format!("{:x}", Sha256::digest(seed))),
-            if_none_match: false,
-        };
-        let parts: CredentialBatchParts = (vec![(document, path.clone(), batch.to_vec())], Vec::new());
-        let (done_tx, committed) = tokio::sync::oneshot::channel();
-        std::thread::spawn({
-            let state = state.clone();
-            move || {
-                let done = matches!(credential_batch_attempt(&state, &parts), Ok(BatchAttempt::Done(_)));
-                drop(state);
-                let _ = done_tx.send(done);
-            }
-        });
-        let (lock, read) = tokio::time::timeout(Duration::from_secs(60), async {
-            parked_rx.await.expect("the batch reaches the probe");
-            let (locked_tx, locked) = tokio::sync::oneshot::channel();
-            let _locked = installation_effects::once(&path, Stage::CredentialReadLocked, move || {
-                let _ = locked_tx.send(());
-                Ok(())
-            });
-            let (read_tx, mut reading) = tokio::sync::oneshot::channel();
-            // The restore blocks on the owner gate. Keep it off the runtime so even a
-            // deadlock cannot stall the timeout or runtime shutdown.
-            let handle = tokio::runtime::Handle::current();
-            std::thread::spawn({
-                let (path, db) = (path.clone(), db.clone());
-                move || {
-                    let shutdown = tokio_util::sync::CancellationToken::new();
-                    let read = handle.block_on(crate::runtime::credential_store::refresh::read_locked_codex_file(
-                        &path, &shutdown, db,
-                    ));
-                    let _ = read_tx.send(read);
-                }
-            });
-            locked.await.expect("the refresh takes the probed lock");
-            assert!(
-                tokio::time::timeout(Duration::from_millis(100), &mut reading)
-                    .await
-                    .is_err(),
-                "the read waits for the batch's command"
-            );
-            release_tx.send(()).expect("the batch waits at the probe");
-            let result = reading.await.expect("the refresh returns").unwrap();
-            assert!(committed.await.unwrap(), "the batch commits");
-            result
-        })
-        .await
-        .expect("the batch and refresh finish");
-        assert_eq!(
-            Value::Object(read),
-            serde_json::from_slice::<Value>(batch).unwrap(),
-            "a refresh locking after the probe read the replaced source"
-        );
-        assert_eq!(db.read(&path).unwrap().unwrap(), batch);
-        drop(lock);
-        drop((state, db));
-        std::fs::remove_dir_all(root).unwrap();
-    }
-}
+mod tests;

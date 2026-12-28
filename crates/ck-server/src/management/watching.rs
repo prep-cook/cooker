@@ -96,7 +96,7 @@ pub fn reload(state: &Management) -> Result<(), ReloadError> {
     state.lock_auth_dir(&mut config);
     let mut scan = state.scan_credentials(&config);
     keep_incomplete(state, &mut scan.credentials, &scan.incomplete);
-    state.publish(config, Some(scan));
+    state.reconcile_credentials(Some(scan));
     match error {
         Some(error) => Err(error),
         None => Ok(()),

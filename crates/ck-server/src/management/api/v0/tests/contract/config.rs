@@ -203,6 +203,23 @@ fn documented() -> BoxFuture<'static, Served> {
     .boxed()
 }
 
+fn busy_at_shutdown() -> BoxFuture<'static, Served> {
+    async {
+        let mut server = documented().await;
+        let path = server
+            .state
+            .rt
+            .store()
+            .credential_backend()
+            .auth_dir()
+            .join("claude-contract.json");
+        server.held = Some(ck_provider::codex_siwc_bind::lock_file(&path).unwrap());
+        server.state.rt.begin_credential_shutdown();
+        server
+    }
+    .boxed()
+}
+
 const fn case(
     operation: &'static str,
     status: u16,
@@ -295,6 +312,8 @@ pub(super) const CONFIG: &[Case] = &[
     case("deleteConfigResource", 428, ONE, "", keyed),
     case("applyConfig", 200, APPLY, APPLY_KEY, current),
     case("applyConfig", 400, APPLY, "{", current),
+    case("applyConfig", 400, APPLY, r#"{"ops":[],"dry_run":true}"#, current),
+    case("applyConfig", 400, APPLY, r#"{"ops":[],"message":"draft"}"#, current),
     case("applyConfig", 404, APPLY, APPLY_UNKNOWN, current),
     case("applyConfig", 409, APPLY, APPLY_TWICE, current),
     case("applyConfig", 412, APPLY, NO_OPS, stale),
@@ -361,6 +380,7 @@ pub(super) const CONFIG: &[Case] = &[
     ),
     case("batchCredentialSources", 200, BATCH, WRITE, keyed),
     case("batchCredentialSources", 400, BATCH, NO_OPS, keyed),
+    case("batchCredentialSources", 409, BATCH, DELETE_STALE, busy_at_shutdown),
     case("batchCredentialSources", 412, BATCH, DELETE_STALE, documented),
     case("batchCredentialSources", 428, BATCH, DELETE_UNNAMED, keyed),
     case("deleteConfigResource", 422, LONG_NOTE, "", current),
@@ -374,15 +394,48 @@ pub(super) const CONFIG: &[Case] = &[
 ];
 
 #[tokio::test]
+async fn apply_dry_run_and_message_are_query_parameters() {
+    let case = case(
+        "applyConfig",
+        200,
+        "/admin/v0/config/apply?dry_run=true&message=draft",
+        APPLY_KEY,
+        current,
+    );
+    let got = answer(current().await, "post", &case, Some(KEY), 200).await;
+    assert_eq!(got.status, 200, "{}", got.body);
+    let receipt: Value = serde_json::from_str(&got.body).unwrap();
+    assert_eq!(receipt["dry_run"], true);
+    assert_eq!(receipt["written"], false);
+}
+
+#[tokio::test]
 async fn a_limit_of_zero_is_refused_and_documented() {
     let server = seeded();
-    for path in [KINDS, "/admin/v0/config/revisions", "/admin/v0/credential-sources"] {
-        let (status, _, body) = server.call(Method::GET, &format!("{path}?limit=0"), Some(KEY)).await;
+    let logs = super::logs_usage::kept().await;
+    for (path, parameter, method) in [
+        (KINDS, "limit", Method::GET),
+        ("/admin/v0/config/revisions", "limit", Method::GET),
+        ("/admin/v0/credential-sources", "limit", Method::GET),
+        ("/admin/v0/logs", "limit", Method::GET),
+        ("/admin/v0/logs/errors", "limit", Method::GET),
+        ("/admin/v0/usage/client-keys", "limit", Method::GET),
+        ("/admin/v0/usage/upstream-keys", "limit", Method::GET),
+        ("/admin/v0/usage/queue/drain", "count", Method::POST),
+    ] {
+        let server = if path == "/admin/v0/logs" { &logs } else { &server };
+        let (status, _, body) = server
+            .call(method.clone(), &format!("{path}?{parameter}=0"), Some(KEY))
+            .await;
         assert_eq!(status, 400, "{path}: {body}");
         assert!(body.contains(r#""code":"invalid_query""#), "{path}: {body}");
-        let listed = path.replace("client-key", "{kind}");
-        let parameters = committed()["paths"][&listed]["get"]["parameters"].clone();
-        let limit = (parameters.as_array().unwrap().iter()).find(|it| it["name"] == "limit");
+        let listed = if path == KINDS {
+            "/admin/v0/config/resources/{kind}"
+        } else {
+            path
+        };
+        let parameters = committed()["paths"][listed][method.as_str().to_ascii_lowercase()]["parameters"].clone();
+        let limit = (parameters.as_array().unwrap().iter()).find(|it| it["name"] == parameter);
         assert_eq!(limit.unwrap()["schema"]["minimum"], 1, "{path}");
     }
 }

@@ -17,7 +17,7 @@ use crate::codex_siwc;
 use crate::credential::Credential;
 use crate::exec::ExecError;
 use crate::gostr::GoStr;
-use crate::registry::dynamic::{OAuthAlias, Registry, credential_prefix, provider_key, selection_model, uses_siwc};
+use crate::registry::dynamic::{OAuthAlias, Registry, credential_prefix, provider_key, selection_model};
 
 mod oauth_rules;
 use oauth_rules::oauth_error_rules;
@@ -137,14 +137,8 @@ fn token_values(c: &Credential) -> [&str; 10] {
     let access = text(&["access_token", "accessToken"]);
     let siwc_access = codex_siwc::access_token(c);
     let api_key = c.attributes.get("api_key").filter(|k| !k.is_empty());
-    let use_siwc = c.metadata.get("use_siwc").and_then(|value| {
-        value
-            .as_bool()
-            .or_else(|| codex_siwc::parse_bool(value.as_str()?.trim()))
-            .or_else(|| value.as_f64().map(|n| n != 0.0))
-    });
     [
-        if uses_siwc(c) { siwc_access } else { access },
+        if codex_siwc::enabled(c) { siwc_access } else { access },
         access,
         text(&["refresh_token", "refreshToken"]),
         text(&["id_token", "idToken"]),
@@ -153,7 +147,7 @@ fn token_values(c: &Credential) -> [&str; 10] {
         siwc("refresh_token"),
         siwc("id_token"),
         siwc("client_id"),
-        match use_siwc {
+        match codex_siwc::flag(c) {
             None => "unset",
             Some(false) => "false",
             Some(true) => "true",

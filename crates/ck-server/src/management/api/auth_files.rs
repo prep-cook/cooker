@@ -31,13 +31,11 @@ use super::siwc;
 
 pub(super) use codex_lock::{CodexLock, with_codex_lock};
 pub(super) use delete::delete;
-#[cfg(test)]
-pub(super) use delete::delete_locked;
 pub(super) use document::{Committed, document_hash, document_path, hash, hex};
 pub(super) use download::download;
 pub(super) use fields::patch;
 pub(crate) use list::RuntimeSeen;
-pub(super) use list::{UsageBucket, cooldown_view, entry, listed, recent_requests};
+pub(super) use list::{cooldown_view, entry, listed, recent_requests};
 pub(super) use models::{definitions, models_for};
 pub(super) use query::Query;
 pub(crate) use record::UNSUPPORTED_TYPE;
@@ -48,4 +46,4 @@ pub(super) use secrets::{added_unusable_proxy, sensitive_name, sensitive_note};
 pub(super) use source::{read_file, write_file};
 pub(super) use switch::{Switch, switch_all};
 pub(super) use upload::{Condition, Sent, prepare_upload, upload};
-pub(super) use values::{go_parse_bool, siwc_expiry};
+pub(super) use values::siwc_expiry;

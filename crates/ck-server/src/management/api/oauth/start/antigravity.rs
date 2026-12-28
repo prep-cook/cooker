@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ck_provider::antigravity_auth::AuthError;
 use ck_provider::login_store::{LoginSave, save_login};
 use serde_json::Value;
 
+use super::super::errors::{LoginFailure, failed_step};
 use super::super::sessions::Callback;
 use super::super::{
     Management, Outcome, admit_grant_work, login_client, next_callback, random_state, save_if_pending, settle,
@@ -66,19 +68,20 @@ async fn finish_antigravity(worker: &Arc<Management>, flow: &str, cb: Callback, 
         ),
         None => OAuth::new(client),
     };
+    let failed = |message, failure| Outcome::Failed(failed_step("antigravity", message, failure));
     let tokens = match oauth.exchange_code(&cb.code, redirect).await {
         Ok(tokens) if !tokens.access_token.trim().is_empty() => tokens,
-        _ => return Outcome::Failed("Failed to exchange token".into()),
+        Ok(_) => return failed("Failed to exchange token", LoginFailure::InvalidResponse),
+        Err(error) => return failed("Failed to exchange token", cause(&error)),
     };
     let access = tokens.access_token.trim();
     let email = match oauth.user_info(access).await {
-        Ok(email) if !email.trim().is_empty() => email,
-        _ => return Outcome::Failed("Failed to fetch user info".into()),
+        Ok(email) => email,
+        Err(error) => return failed("Failed to fetch user info", cause(&error)),
     };
-    let Ok(project) = required_project(&oauth, access).await else {
-        // Upstream bodies can contain credentials; do not log the cause.
-        tracing::warn!("antigravity: failed to fetch project ID during management login");
-        return Outcome::Failed("Failed to fetch project ID".into());
+    let project = match required_project(&oauth, access).await {
+        Ok(project) => project,
+        Err(error) => return failed("Failed to fetch project ID", cause(&error)),
     };
     let record = build_auth(&tokens, &email, &project, chrono::Utc::now());
     let write = |dir: PathBuf, (name, metadata): (String, serde_json::Map<String, Value>), save: LoginSave| {
@@ -94,4 +97,16 @@ async fn finish_antigravity(worker: &Arc<Management>, flow: &str, cb: Callback, 
         "Failed to save token to file",
     )
     .await
+}
+
+fn cause(error: &AuthError) -> LoginFailure {
+    if let Some(status) = error.status {
+        LoginFailure::Http(status)
+    } else if error.is_timeout() {
+        LoginFailure::Timeout
+    } else if error.is_transport() {
+        LoginFailure::Transport
+    } else {
+        LoginFailure::InvalidResponse
+    }
 }

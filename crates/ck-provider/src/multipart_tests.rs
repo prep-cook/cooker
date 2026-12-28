@@ -43,6 +43,10 @@ fn header_names_with_spaces_are_kept_and_controls_rejected() {
     assert!(part.headers.contains(&("X Note".into(), b"ok".to_vec())));
     let bad = b"--b\r\nContent-Disposition: form-data; name=\"p\"\r\nX-A: a\x01\r\n\r\nx\r\n--b--\r\n";
     assert!(form(bad).is_err());
+}
+
+#[test]
+fn filename_can_split_a_character_between_parts() {
     let split = b"--b\r\nContent-Disposition: form-data; name=\"image\"; filename*0*=utf-8''%C3; filename*1*=%A9.png\r\n\r\nx\r\n--b--\r\n";
     assert_eq!(form(split).unwrap().files("image")[0].filename, "\u{e9}.png");
 }
@@ -197,4 +201,49 @@ fn preamble_lines_do_not_copy_a_long_boundary() {
     let body = "\n".repeat(1 << 20);
     let got = read_form(body.as_bytes(), &"b".repeat(100_000));
     assert_eq!(got.err().as_deref(), Some("multipart: NextPart: EOF"));
+}
+
+/// Deterministic fuzz over boundary-shaped fragments: never panics, and any
+/// file returned has a non-empty base name.
+#[test]
+fn hostile_bodies_never_panic() {
+    const PIECES: &[&[u8]] = &[
+        b"--b",
+        b"--",
+        b"\r\n",
+        b"\n",
+        b"\r",
+        b" ",
+        b"\t",
+        b"-",
+        b"b",
+        b"{}",
+        b"Content-Disposition: form-data; name=\"f\"; filename=\"x.json\"",
+        b"Content-Disposition: form-data; name=f",
+        b"X:",
+        b":",
+        b"\x7f",
+        b"\xff",
+    ];
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for _ in 0..20_000 {
+        let mut body = Vec::new();
+        for _ in 0..(next() % 24) {
+            body.extend_from_slice(PIECES[(next() % PIECES.len() as u64) as usize]);
+        }
+        if let Ok(form) = read_form(&body, "b") {
+            assert!(
+                form.files
+                    .iter()
+                    .flat_map(|(_, files)| files)
+                    .all(|f| !f.filename.is_empty() && !f.filename.contains('/'))
+            );
+        }
+    }
 }

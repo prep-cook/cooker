@@ -203,7 +203,7 @@ pub(super) fn fail(state: &Management, e: &CommitError) -> AdminError {
     )))
 }
 
-/// Runs synchronous store work off the async runtime.
+/// Runs synchronous file and store work off the async runtime.
 pub(super) async fn blocking<T: Send + 'static>(
     state: Arc<Management>,
     f: impl FnOnce(&Management) -> Result<T, AdminError> + Send + 'static,

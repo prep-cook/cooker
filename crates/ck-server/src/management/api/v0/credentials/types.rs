@@ -27,7 +27,7 @@ pub(crate) struct Credential {
     pub(crate) auth_index: String,
     /// Cooldowns in effect.
     pub(crate) cooldowns: Vec<Cooldown>,
-    /// When the document was last written, or the credential was first seen.
+    /// When the server first saw this runtime-only credential. Absent for stored documents.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub(crate) created_at: Option<String>,
@@ -62,13 +62,9 @@ pub(crate) struct Credential {
     /// The latest quota signals by model.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) model_quotas: BTreeMap<String, QuotaObservation>,
-    /// When the document was last written.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub(crate) modtime: Option<String>,
     /// File name of the document, or `id` without one.
     pub(crate) name: String,
-    /// When a credential that cools down is tried again.
+    /// When the server can retry the credential, in UTC (RFC 3339).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub(crate) next_retry_after: Option<String>,
@@ -93,7 +89,7 @@ pub(crate) struct Credential {
     /// The latest quota signals.
     pub(crate) quota: QuotaObservation,
     /// The last twenty ten-minute windows, oldest first.
-    pub(crate) recent_requests: Vec<RecentRequests>,
+    pub(crate) recent_requests: Vec<UsageBucket>,
     /// Further attempts after a failed request.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -126,9 +122,6 @@ pub(crate) struct Credential {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub(crate) supports_quota: Option<bool>,
-    /// Type of the document; the same as `provider`.
-    #[serde(rename = "type")]
-    pub(crate) kind: String,
     /// Whether the credential cannot be chosen now, though it is not switched off.
     pub(crate) unavailable: bool,
     /// When the document was last written, or the credential last changed.
@@ -200,13 +193,14 @@ pub(crate) struct Cooldown {
 
 /// The requests of one ten-minute window.
 #[derive(Serialize, ToSchema)]
-pub(crate) struct RecentRequests {
-    /// Failed requests.
-    pub(crate) failed: u64,
+pub(crate) struct UsageBucket {
+    /// Start of the window in UTC (RFC 3339).
+    #[schema(format = DateTime)]
+    pub(crate) start: String,
     /// Successful requests.
     pub(crate) success: u64,
-    /// The window in the server's time zone, such as `10:20-10:30`.
-    pub(crate) time: String,
+    /// Failed requests.
+    pub(crate) failed: u64,
 }
 
 /// Quota signals seen on real traffic.
@@ -270,6 +264,8 @@ pub(crate) struct Uploaded {
 pub(crate) struct RefusedFile {
     /// Name of the file.
     pub(crate) name: String,
+    /// Error code from the management error catalog.
+    pub(crate) code: &'static str,
     /// Why it was refused.
     pub(crate) detail: String,
 }

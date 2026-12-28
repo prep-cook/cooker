@@ -101,7 +101,7 @@ fn with_codex() -> Served {
     let document = br#"{"type":"codex","account_id":"fake","access_token":"fake-at","refresh_token":"fake-rt",
         "siwc":{"device_id":"01900000-0000-4000-8000-000000000002"}}"#;
     db.save(&db.auth_dir().join("codex-contract.json"), document).unwrap();
-    server.state.publish((*server.state.rt.config()).clone(), None);
+    server.state.reconcile_credentials(None);
     server
 }
 

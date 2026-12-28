@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, OriginalUri, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
@@ -40,7 +39,6 @@ mod quota_probe;
 mod reconcile;
 mod session;
 mod siwc;
-mod streams_stats;
 pub(crate) mod v0;
 pub use access::cors;
 pub use origin::keyless_guard;
@@ -284,45 +282,6 @@ pub(crate) fn json(status: StatusCode, value: &Value) -> Response {
     json_body(status, crate::http::gojson::sorted(value))
 }
 
-/// gin `c.JSON` of a value that holds Go structs: objects keep their insertion order
-/// (struct fields as Go declares them; callers insert map levels sorted), strings escaped like `json.Marshal`.
-pub(crate) fn json_ordered(status: StatusCode, value: &Value) -> Response {
-    let mut out = Vec::new();
-    write_ordered(value, &mut out);
-    json_body(status, String::from_utf8(out).expect("JSON text is UTF-8"))
-}
-
-fn write_ordered(value: &Value, out: &mut Vec<u8>) {
-    match value {
-        Value::Null => out.extend_from_slice(b"null"),
-        Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
-        Value::Number(n) => out.extend_from_slice(n.to_string().as_bytes()),
-        Value::String(s) => out.extend(ck_provider::json::quote(s)),
-        Value::Array(items) => {
-            out.push(b'[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(b',');
-                }
-                write_ordered(item, out);
-            }
-            out.push(b']');
-        }
-        Value::Object(map) => {
-            out.push(b'{');
-            for (i, (key, item)) in map.iter().enumerate() {
-                if i > 0 {
-                    out.push(b',');
-                }
-                out.extend(ck_provider::json::quote(key));
-                out.push(b':');
-                write_ordered(item, out);
-            }
-            out.push(b'}');
-        }
-    }
-}
-
 fn json_body(status: StatusCode, body: String) -> Response {
     (
         status,
@@ -337,17 +296,6 @@ fn json_body(status: StatusCode, body: String) -> Response {
 
 pub(crate) fn json_error(status: StatusCode, message: &str) -> Response {
     json(status, &json!({"error": message}))
-}
-
-/// Go `HTTPStatusFromErrorOr(err, 400)` for a failed body read in the handlers
-/// dd7b4334 changed: 413 at `server.max-request-body-bytes` (and at a route's own
-/// `DefaultBodyLimit`), else 400.
-pub(crate) fn read_status(rejection: &BytesRejection) -> StatusCode {
-    if crate::http::body_limit::is_too_large(rejection) || rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        StatusCode::PAYLOAD_TOO_LARGE
-    } else {
-        StatusCode::BAD_REQUEST
-    }
 }
 
 fn error(code: u16, message: &str) -> Response {

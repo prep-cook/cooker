@@ -1,67 +1,10 @@
-//! What the requests made with a credential share (Go api_tools.go): the credential's
-//! token, the client through its proxy, and gin's struct binding. `POST /admin/v0/probes`
-//! (v0/quota_probes.rs) and the declarative quota probe (quota_probe.rs) send with them.
+//! The token and HTTP client shared by probes that use a credential.
 
-use ck_config::gostr::GoStr;
 use ck_provider::credential::Credential;
 use ck_provider::proxy::Proxy;
 use serde_json::Value;
 
 use super::Management;
-
-/// The members of the JSON object `body` that `select` names, in order with duplicates kept;
-/// empty for null; `None` when `body` is anything else. Other members are skipped unconverted (`IgnoredAny`), as
-/// `encoding/json` skips unknown fields.
-fn members<K>(body: &[u8], select: impl Fn(&str) -> Option<K>) -> Option<Vec<(K, Value)>> {
-    use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
-    struct Seed<F>(F);
-    impl<'de, K, F: Fn(&str) -> Option<K>> DeserializeSeed<'de> for Seed<F> {
-        type Value = Vec<(K, Value)>;
-        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-            d.deserialize_any(self)
-        }
-    }
-    impl<'de, K, F: Fn(&str) -> Option<K>> Visitor<'de> for Seed<F> {
-        type Value = Vec<(K, Value)>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("an object or null")
-        }
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(Vec::new())
-        }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut out = Vec::new();
-            while let Some(key) = map.next_key::<String>()? {
-                match (self.0)(&key) {
-                    Some(k) => out.push((k, map.next_value()?)),
-                    None => {
-                        map.next_value::<IgnoredAny>()?;
-                    }
-                }
-            }
-            Ok(out)
-        }
-    }
-    let mut body = serde_json::Deserializer::from_slice(body);
-    let members = Seed(select).deserialize(&mut body).ok()?;
-    body.end().ok()?;
-    Some(members)
-}
-
-/// gin `ShouldBindJSON` into a struct with these JSON field names: each matching
-/// member as its field's index, in order; see [`members`].
-pub(super) fn bind_struct(body: &[u8], fields: &[&str]) -> Option<Vec<(usize, Value)>> {
-    members(body, |key| go_field(fields, key))
-}
-
-/// The struct field `key` decodes into (`encoding/json`): an exact name first, else
-/// the first name equal under Unicode case folding.
-pub(super) fn go_field(fields: &[&str], key: &str) -> Option<usize> {
-    fields
-        .iter()
-        .position(|f| *f == key)
-        .or_else(|| fields.iter().position(|f| f.go_eq_fold(key)))
-}
 
 /// Go `tokenValueFromMetadata` then the `api_key` / `session_token` attributes.
 pub(super) fn token_for(c: &Credential) -> String {

@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use crate::credential::Credential;
-use crate::exec::{CaptureEvent, ExecError, ExecResponse, ExecStream, FailureScope, ResponseBody, UsageSink};
+use crate::exec::{CaptureEvent, ExecError, ExecStream, FailureScope, UsageSink};
 use crate::xlate::sse::Framer;
 use async_compression::tokio::bufread::{BrotliDecoder, DeflateDecoder, GzipDecoder, ZlibDecoder, ZstdDecoder};
 use bytes::{Bytes, BytesMut};
@@ -19,8 +19,8 @@ use crate::types::Body;
 
 /// Largest upstream error body read; the rest is never pulled off the socket.
 pub(crate) const MAX_ERROR_BODY: usize = 64 * 1024;
-/// Largest answer read whole, after decompression; the rest is never pulled off the socket.
-const MAX_ANSWER: usize = 16 << 20;
+mod acquisition;
+pub(crate) use acquisition::{into_response, token_scope};
 
 pub(crate) fn transport_error(e: wreq::Error) -> ExecError {
     // Source text can include credentials even after removing URLs.
@@ -108,50 +108,6 @@ fn content_encoding(headers: &HeaderMap) -> String {
         .join(",")
 }
 
-/// Non-2xx responses become [`ExecError`]; event streams are framed; anything else is
-/// buffered, cut at [`MAX_ANSWER`]. Decompression runs before framing and applies to
-/// errors too.
-pub(crate) async fn into_response(res: wreq::Response) -> Result<ExecResponse, ExecError> {
-    let status = res.status().as_u16();
-    let mut headers = res.headers().clone();
-    let encoding = content_encoding(&headers);
-    let body = decode_body(res.bytes_stream().map(|r| r.map_err(std::io::Error::other)), &encoding)
-        .await
-        .map_err(|_| decode_error())?;
-    headers.remove(http::header::CONTENT_ENCODING);
-    headers.remove(http::header::CONTENT_LENGTH);
-    if !(200..300).contains(&status) {
-        let body = read_bounded(body, MAX_ERROR_BODY).await?;
-        return Err(ExecError {
-            status,
-            // This exchange prepares credentials, so a refusal applies across models.
-            scope: if status == 429 {
-                FailureScope::Credential
-            } else {
-                scope_for(status)
-            },
-            retry_after: retry_after(&headers),
-            headers: Box::new(headers),
-            body,
-            direct: false,
-            addon: None,
-            upstream: true,
-            stream_failure: None,
-        });
-    }
-    let is_sse = headers
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("text/event-stream"));
-    let body = if is_sse {
-        ResponseBody::Stream(framed(body))
-    } else {
-        let bytes = read_bounded(body, MAX_ANSWER).await?;
-        ResponseBody::Buffered(bytes)
-    };
-    Ok(ExecResponse { status, headers, body })
-}
-
 pub(crate) async fn read_bounded<S>(mut body: S, limit: usize) -> Result<Bytes, ExecError>
 where
     S: Stream<Item = Result<Bytes, ExecError>> + Unpin,
@@ -195,15 +151,15 @@ async fn peek(mut reader: Reader, n: usize) -> (Vec<u8>, Reader, Option<std::io:
 }
 
 /// `gzip.NewReader`'s eager header read: `EOF`, `unexpected EOF` or the bad header.
-async fn gzip_reader(reader: Reader) -> Result<Reader, String> {
+async fn gzip_reader(reader: Reader) -> std::io::Result<Reader> {
     let (head, reader, error) = peek(reader, 10).await;
     if let Some(error) = error {
-        return Err(io_text(&error));
+        return Err(error);
     }
     match head.len() {
-        0 => Err("EOF".into()),
-        1..10 => Err("unexpected EOF".into()),
-        _ if head[..3] != [0x1f, 0x8b, 8] => Err("gzip: invalid header".into()),
+        0 => Err(std::io::Error::other("EOF")),
+        1..10 => Err(std::io::Error::other("unexpected EOF")),
+        _ if head[..3] != [0x1f, 0x8b, 8] => Err(std::io::Error::other("gzip: invalid header")),
         _ => {
             let mut decoder = GzipDecoder::new(reader);
             decoder.multiple_members(true);
@@ -218,10 +174,25 @@ fn zstd_reader(reader: Reader) -> Reader {
     Box::pin(BufReader::new(decoder))
 }
 
+enum DecodeError {
+    Encoding(String),
+    Read(&'static str, std::io::Error),
+}
+
+async fn decode_body<S>(body: S, encoding: &str) -> Result<ExecStream, String>
+where
+    S: Stream<Item = std::io::Result<Bytes>> + Send + Unpin + 'static,
+{
+    decode(body, encoding, read_error).await.map_err(|error| match error {
+        DecodeError::Encoding(detail) => detail,
+        DecodeError::Read(step, source) => format!("{step}: {}", io_text(&source)),
+    })
+}
+
 /// `decodeResponseBody`. Without any Content-Encoding header, gzip and zstd are
 /// recognised by their magic bytes; otherwise each listed coding is undone in reverse
 /// order, `identity` and empty entries are skipped, and anything else is refused.
-pub(crate) async fn decode_body<S>(body: S, encoding: &str) -> Result<ExecStream, String>
+async fn decode<S>(body: S, encoding: &str, read: fn(std::io::Error) -> ExecError) -> Result<ExecStream, DecodeError>
 where
     S: Stream<Item = std::io::Result<Bytes>> + Send + Unpin + 'static,
 {
@@ -235,17 +206,17 @@ where
         if error.is_none() && magic.starts_with(&[0x1f, 0x8b]) {
             reader = gzip_reader(reader)
                 .await
-                .map_err(|e| format!("magic-byte gzip: failed to create reader: {e}"))?;
+                .map_err(|e| DecodeError::Read("magic-byte gzip: failed to create reader", e))?;
         } else if error.is_none() && magic.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
             reader = zstd_reader(reader);
         } else if let Some(error) = error {
-            let failed = futures_util::stream::iter([Err(read_error(error))]);
+            let failed = futures_util::stream::iter([Err(read(error))]);
             return Ok(ReaderStream::new(reader)
-                .map(|r| r.map_err(read_error))
+                .map(move |r| r.map_err(read))
                 .chain(failed)
                 .boxed());
         }
-        return Ok(ReaderStream::new(reader).map(|r| r.map_err(read_error)).boxed());
+        return Ok(ReaderStream::new(reader).map(move |r| r.map_err(read)).boxed());
     }
     let codings = encoding
         .split(',')
@@ -253,16 +224,16 @@ where
         .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("identity"))
         .count();
     if codings > MAX_CONTENT_CODINGS {
-        return Err(format!(
+        return Err(DecodeError::Encoding(format!(
             "unsupported content encoding: more than {MAX_CONTENT_CODINGS} codings"
-        ));
+        )));
     }
     for coding in encoding.split(',').rev() {
         reader = match coding.trim().go_lower().as_str() {
             "" | "identity" => continue,
             "gzip" => gzip_reader(reader)
                 .await
-                .map_err(|e| format!("failed to create gzip reader: {e}"))?,
+                .map_err(|e| DecodeError::Read("failed to create gzip reader", e))?,
             "deflate" => {
                 // newClaudeDeflateReader: zlib when the first two bytes say so, else raw.
                 let (head, rest, _) = peek(reader, 2).await;
@@ -278,10 +249,10 @@ where
             }
             "br" => Box::pin(BufReader::new(BrotliDecoder::new(reader))),
             "zstd" => zstd_reader(reader),
-            other => return Err(format!("unsupported content encoding {other:?}")),
+            other => return Err(DecodeError::Encoding(format!("unsupported content encoding {other:?}"))),
         };
     }
-    Ok(ReaderStream::new(reader).map(|r| r.map_err(read_error)).boxed())
+    Ok(ReaderStream::new(reader).map(move |r| r.map_err(read)).boxed())
 }
 
 /// Go's text for a body read failure: a truncated or reset body is `unexpected EOF`.

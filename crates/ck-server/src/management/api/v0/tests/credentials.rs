@@ -6,6 +6,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::*;
 
+mod multipart;
+
 /// The documents of [`seeded`]: one of a served type, one that no executor serves.
 pub(super) const A: &str = r#"{"type":"claude","access_token":"fake-a","disabled":false}"#;
 pub(super) const B: &str = r#"{"type":"example","access_token":"fake-b","disabled":false}"#;
@@ -28,7 +30,7 @@ fn with(key: &str, documents: &[(&str, &str)]) -> Served {
         db.save(&db.auth_dir().join(name), document.as_bytes()).unwrap();
     }
     let disk = state.disk.lock().unwrap();
-    state.publish((*state.rt.config()).clone(), None);
+    state.reconcile_credentials(None);
     drop(disk);
     served
 }
@@ -120,6 +122,32 @@ async fn a_refused_write_changes_nothing() {
     }
     assert_eq!(stored(&served), [Some(A.into()), Some(B.into())]);
     assert_eq!(revisions(), before);
+}
+
+#[tokio::test]
+async fn credential_writes_refuse_a_non_boolean_siwc_flag() {
+    use base64::Engine as _;
+
+    let served = seeded(KEY);
+    let tag = format!("\"{}\"", hash_of(A));
+    for flag in [json!("true"), json!(1)] {
+        let doc = json!({"type": "codex", "use_siwc": flag}).to_string();
+        let data = base64::engine::general_purpose::STANDARD.encode(&doc);
+        let batch = json!({"documents": [{"name": "a.json", "data": data, "if_match": hash_of(A)}]});
+        for (route, headers, body) in [
+            (
+                "/admin/v0/credentials?name=a.json",
+                &[("if-match", tag.as_str())][..],
+                doc,
+            ),
+            ("/admin/v0/credential-sources/batch", &[][..], batch.to_string()),
+        ] {
+            let (status, _, error) = send(&served, ("POST", route), headers, &body).await;
+            assert_eq!(status, 400, "{route}: {error}");
+            assert_eq!(error["errors"][0]["code"], "invalid_credential");
+        }
+    }
+    assert_eq!(stored(&served), [Some(A.into()), Some(B.into())]);
 }
 
 /// The hash of one answer is the precondition of the next write.
@@ -377,4 +405,193 @@ async fn a_write_answers_with_what_it_stored() {
         assert_eq!(answer["document_hash"], json!(hash), "{method} {body}");
         assert_eq!(headers[header::ETAG], format!("\"{hash}\""), "{method} {body}");
     }
+}
+
+#[tokio::test]
+async fn credential_times_distinguish_a_document_from_a_runtime_credential() {
+    use std::time::{Duration, Instant, SystemTime};
+    let served = seeded(KEY);
+    let rt = &served.state.rt;
+    let now = SystemTime::now();
+    let record = ck_quota::upstream::Record {
+        next_retry_after: Some(now + Duration::from_secs(600)),
+        ..Default::default()
+    };
+    rt.control
+        .selector()
+        .upstream()
+        .restore("a.json", &record, Instant::now(), now);
+    let (_, _, file) = send(&served, ("GET", ONE), &[], "").await;
+    assert_eq!(file["provider"], "claude");
+    for field in ["type", "modtime", "created_at"] {
+        assert!(file.get(field).is_none(), "{field}");
+    }
+    assert!(file["updated_at"].as_str().unwrap().ends_with('Z'));
+    let retry = file["next_retry_after"].as_str().unwrap();
+    assert!(retry.ends_with('Z'));
+    assert_eq!(retry, file["cooldowns"][0]["retry_at"]);
+    chrono::DateTime::parse_from_rfc3339(retry).unwrap();
+    assert!(
+        rt.store()
+            .add_runtime(ck_provider::credential::Credential::relay_session("relay"))
+    );
+    let (_, _, relay) = send(&served, ("GET", "/admin/v0/credentials/relay"), &[], "").await;
+    assert!(relay["created_at"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(relay["created_at"], relay["updated_at"]);
+    assert!(relay.get("modtime").is_none());
+}
+
+#[tokio::test]
+async fn credential_windows_have_consecutive_utc_starts() {
+    let served = seeded(KEY);
+    let (_, _, file) = send(&served, ("GET", ONE), &[], "").await;
+    let recent = file["recent_requests"].as_array().unwrap();
+    assert_eq!(recent.len(), 20);
+    let mut previous = None;
+    for window in recent {
+        assert!(window.get("time").is_none());
+        let start = window["start"].as_str().unwrap();
+        assert!(start.ends_with('Z'));
+        let seconds = chrono::DateTime::parse_from_rfc3339(start).unwrap().timestamp();
+        assert_eq!(seconds % 600, 0);
+        if let Some(before) = previous {
+            assert_eq!(seconds - before, 600);
+        }
+        previous = Some(seconds);
+    }
+}
+
+#[tokio::test]
+async fn an_entirely_refused_form_answers_with_the_first_error() {
+    let served = seeded(KEY);
+    let form = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"bad.txt\"\r\n\r\n{}\r\n\
+        --b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"bad.json\"\r\n\r\n[]\r\n--b--\r\n";
+    let headers = [
+        ("if-none-match", "*"),
+        ("content-type", "multipart/form-data; boundary=b"),
+    ];
+    let (status, _, answer) = send(&served, ("POST", "/admin/v0/credentials"), &headers, form).await;
+    assert_eq!(status, 400);
+    let error = &answer["errors"][0];
+    assert_eq!(error["code"], "invalid_credential");
+    assert_eq!(error["detail"], "file must be .json");
+    assert_eq!(
+        served.state.rt.store().credential_backend().documents().unwrap().len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn all_deletions_wait_for_refresh_and_recheck_every_hash() {
+    enum Refresh {
+        Unchanged,
+        Changed,
+        Shutdown,
+    }
+
+    let hash = hash_of(A);
+    let tag = format!("\"{hash}\"");
+    let batch = json!({"deletions": [
+        {"id":"b.json", "document_hash":hash_of(B)}, {"id":"a.json", "document_hash":hash}
+    ]})
+    .to_string();
+    let sources = json!({"deletions": [
+        {"name":"b.json", "if_match":hash_of(B)}, {"name":"a.json", "if_match":hash}
+    ]})
+    .to_string();
+    for (method, route, headers, data, success) in [
+        ("DELETE", ONE, &[("if-match", tag.as_str())][..], "", 204),
+        ("POST", "/admin/v0/credentials/batch", &[], batch.as_str(), 200),
+        ("POST", "/admin/v0/credential-sources/batch", &[], sources.as_str(), 200),
+    ] {
+        for refresh in [Refresh::Unchanged, Refresh::Changed, Refresh::Shutdown] {
+            let served = seeded(KEY);
+            let db = served.state.rt.store().credential_backend();
+            let path = db.auth_dir().join("a.json");
+            let held = ck_provider::codex_siwc_bind::lock_file(&path).unwrap();
+            let deletion = send(&served, (method, route), headers, data);
+            tokio::pin!(deletion);
+            tokio::select! {
+                answer = &mut deletion => panic!("{route} answered without waiting: {answer:?}"),
+                () = crate::runtime::credential_store::refresh::lock_waited(&path) => {}
+            }
+            assert!(served.state.disk.try_lock().is_ok());
+            assert_eq!(stored(&served), [Some(A.into()), Some(B.into())]);
+            let (expected_status, expected_docs, held_during_shutdown) = match refresh {
+                Refresh::Unchanged => {
+                    drop(held);
+                    (success, [None, (method == "DELETE").then(|| B.into())], None)
+                }
+                Refresh::Changed => {
+                    let refreshed = A.replace("fake-a", "fake-new").into_bytes();
+                    db.save(&path, &refreshed).unwrap();
+                    drop(held);
+                    (412, [Some(refreshed), Some(B.into())], None)
+                }
+                Refresh::Shutdown => {
+                    served.state.rt.begin_credential_shutdown();
+                    (409, [Some(A.into()), Some(B.into())], Some(held))
+                }
+            };
+            let (status, headers, body) = tokio::time::timeout(std::time::Duration::from_secs(5), deletion)
+                .await
+                .expect("the deletion finishes after the refresh releases the lock or shutdown starts");
+            assert_eq!(status, expected_status, "{route}: {body}");
+            if status == 409 {
+                assert_eq!(body["errors"][0]["code"], "credential_busy");
+                assert_eq!(
+                    body["errors"][0]["request_id"],
+                    headers["x-request-id"].to_str().unwrap()
+                );
+            }
+            assert_eq!(stored(&served), expected_docs, "{route}");
+            drop(held_during_shutdown);
+        }
+    }
+}
+
+#[tokio::test]
+async fn multipart_limit_refuses_even_a_complete_form_prefix() {
+    let form = concat!(
+        "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"new.json\"\r\n\r\n",
+        r#"{"type":"claude","access_token":"fake-new"}"#,
+        "\r\n--b--\r\n"
+    );
+    let config = format!("server: {{max-request-body-bytes: {}}}\n", form.len());
+    let served = served_with(
+        &config,
+        Options {
+            management_password: Some(KEY.into()),
+            ..Options::default()
+        },
+        |_| {},
+    );
+    let app = crate::routes::http_service(&served.state.rt, served.state.clone());
+    for path in ["/admin/v0/credentials", "/admin/v0/credentials/imports"] {
+        let request = Request::post(path)
+            .header("host", "localhost")
+            .header("authorization", format!("Bearer {KEY}"))
+            .header("content-type", "multipart/form-data; boundary=b")
+            .header("if-none-match", "*")
+            .extension(ConnectInfo(SocketAddr::from((Ipv4Addr::LOCALHOST, 1))))
+            .body(Body::from_stream(futures_util::stream::iter(
+                [form, "overflow"].map(Ok::<_, std::io::Error>),
+            )))
+            .unwrap();
+        let answer = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), 413, "{path}");
+        let bytes = axum::body::to_bytes(answer.into_body(), 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["errors"][0]["code"], "body_too_large");
+    }
+    assert!(
+        served
+            .state
+            .rt
+            .store()
+            .credential_backend()
+            .documents()
+            .unwrap()
+            .is_empty()
+    );
 }

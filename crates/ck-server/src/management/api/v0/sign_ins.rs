@@ -58,8 +58,6 @@ pub(super) struct NoQuery {}
 pub(super) struct SignInRequest {
     /// `claude`, `codex`, `antigravity`, `kimi`, `kimi-ai`, `meta`, `xai`, `devin` or `copilot`.
     provider: String,
-    /// The Kimi site, for `kimi` alone: `kimi.com`, which is the default, or `kimi.ai`.
-    domain: Option<String>,
     /// Also listen on the provider's callback port of this machine and take the answer there
     /// (`claude`, `codex` and `antigravity`).
     #[serde(default)]
@@ -191,7 +189,7 @@ pub(super) async fn start_sign_in(
     body: LimitedBody,
 ) -> Result<Response, AdminError> {
     let asked: SignInRequest = body.json(&state, None)?;
-    let started = oauth::start(state.clone(), &asked.provider, asked.domain, asked.webui).await?;
+    let started = oauth::start(state.clone(), &asked.provider, asked.webui).await?;
     Ok(send(&state, StatusCode::ACCEPTED, &started, None))
 }
 
