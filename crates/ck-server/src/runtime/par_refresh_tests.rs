@@ -340,3 +340,54 @@ async fn a_codex_refresh_restores_a_damaged_working_copy_after_its_grant() {
         assert!(!f.current("codex.json").disabled);
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn media_jobs_cancelled_management_refresh_saves_rotated_tokens() {
+    for (name, file, old, new) in [
+        (
+            "codex.json",
+            json!({"type":"codex","access_token":"old","refresh_token":"outer-ref-A"}),
+            "outer-ref-A",
+            "outer-ref-refreshed",
+        ),
+        (
+            "kimi.json",
+            json!({"type":"kimi","access_token":"old","refresh_token":"kimi-ref-A"}),
+            "kimi-ref-A",
+            "kimi-ref-refreshed",
+        ),
+        (
+            "claude.json",
+            claude_file("sk-ant-oat-old-fake", "claude-ref-A", TimeDelta::hours(1)),
+            "claude-ref-A",
+            "claude-ref-refreshed",
+        ),
+        (
+            "xai.json",
+            json!({"type":"xai","access_token":"old","refresh_token":"xai-ref-A"}),
+            "xai-ref-A",
+            "outer-ref-refreshed",
+        ),
+    ] {
+        let f = Disk::gated(&[(name, &file)], 0).await;
+        if name == "xai.json" {
+            edit(
+                &f,
+                name,
+                json!({"token_endpoint": format!("{}/oauth/token", f.mock.base)}),
+            );
+        }
+        let refresh = tokio::spawn({
+            let rt = f.rt.clone();
+            async move { rt.refresh_credential(name).await }
+        });
+        f.granted().await;
+        refresh.abort();
+        assert!(refresh.await.unwrap_err().is_cancelled());
+        assert_eq!(f.tokens(name, &["/refresh_token"]), [old]);
+        f.mock.gate.add_permits(1);
+        let lock = f.rt.store.prepare_lock(name);
+        let _held = tokio::time::timeout(WAIT, lock.lock_owned()).await.unwrap();
+        assert_eq!(f.tokens(name, &["/refresh_token"]), [new], "{name}");
+    }
+}

@@ -22,8 +22,16 @@ pub(super) struct Ask<'a> {
 /// The turn's side of an attempt whose finalizer runs.
 struct Flight {
     lease: Held,
-    outcome: oneshot::Receiver<Result<(), ExecError>>,
+    outcome: oneshot::Receiver<super::finalizer::Settled>,
     native: Option<Arc<std::sync::Mutex<NativeObservation>>>,
+}
+
+impl Flight {
+    async fn settled(&mut self) -> Result<Result<(), ExecError>, oneshot::error::RecvError> {
+        let settled = (&mut self.outcome).await?;
+        self.lease.job_submitted = settled.job_submitted;
+        Ok(settled.result)
+    }
 }
 
 /// Whether the attempt has to be repeated without its native reference.
@@ -304,12 +312,12 @@ impl Run<'_> {
 }
 
 /// The grade a private judge's reply gives, once the attempt settled.
-async fn judged(mut handle: Writer, mut reader: Reader, flight: Flight) -> Ran {
+async fn judged(mut handle: Writer, mut reader: Reader, mut flight: Flight) -> Ran {
     let grade = router::private_grade(&mut handle, &mut reader).await;
     if grade.is_err() {
         handle.finish(Terminal::Cancelled);
     }
-    match flight.outcome.await {
+    match flight.settled().await {
         Ok(Ok(())) => {
             flight.lease.take().complete(Selected::Success);
             Ran::Judged(grade.ok().flatten())

@@ -21,10 +21,17 @@ impl XaiExecutor {
         } else {
             IMAGES_GENERATIONS
         };
-        // A deferred create reserves its place in the job table before anything is sent,
-        // as a video create does, so a full table sends nothing.
         let deferred =
             media_exec::images_flag(call.request.validated().view().document, "deferred").map_err(encoding)?;
+        let upload = call.rules("openai", call.with_model(upload))?;
+        if deferred != (gj::get(&upload, "deferred").kind == gj::Kind::True) {
+            return Err(ExecError::local(
+                400,
+                FailureScope::Request,
+                "Image payload rules must not change deferred mode.",
+            ));
+        }
+        // Reserve before sending so every accepted job has a place in the table.
         let slot = if deferred {
             let slot = self
                 .jobs
@@ -38,8 +45,12 @@ impl XaiExecutor {
                 call,
                 wreq::Method::POST,
                 path,
-                Some(call.rules("openai", call.with_model(upload))?),
-                false,
+                Some(upload),
+                if deferred {
+                    SendKind::JobCreate
+                } else {
+                    SendKind::Regular
+                },
             )
             .await?;
         let ingress = match slot {
@@ -89,7 +100,9 @@ impl XaiExecutor {
                 "Image job credential is unavailable",
             ));
         }
-        let upstream = self.media_send(call, wreq::Method::GET, &path, None, false).await?;
+        let upstream = self
+            .media_send(call, wreq::Method::GET, &path, None, SendKind::Regular)
+            .await?;
         let phase = if upstream.status == 202 {
             images::Deferred::Pending
         } else {

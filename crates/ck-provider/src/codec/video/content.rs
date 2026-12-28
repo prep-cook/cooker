@@ -1,8 +1,8 @@
 //! Finished video bytes as one media lifetime: `response.start`, `media.start` with the MIME
-//! the upstream sent (none when it sent none; a MIME is never guessed), the job's usage snapshot
-//! when the poll that found the file reports one ([`Download::charge`]), data records of at most
-//! one record's capacity, `media.end` with the byte count, then `done`. Bytes are published
-//! exactly as received; nothing is re-encoded.
+//! the upstream sent (none when it sent none; a MIME is never guessed), data records of at most
+//! one record's capacity, `media.end` with the byte count, then `done`. The poll that found the
+//! file may publish the job's usage snapshot before the download starts ([`Pending::charge`]).
+//! Bytes are published exactly as received.
 //!
 //! A body that ends short of its declared length, runs past it, or is cut by the transport is
 //! an error event and an error result, never a shorter success.
@@ -25,36 +25,16 @@ const FLUSH_DELAY: Duration = Duration::from_millis(100);
 const MAX_JOB_ID: usize = 256;
 const MAX_MIME: usize = 255;
 
-/// One download. Bytes collect until a record is full or 100 ms have passed since the oldest
-/// buffered byte, so the published records do not depend on how the network sliced the body.
-pub struct Download {
+/// A poll that may report usage before the file has answered.
+pub struct Pending {
     owner: u64,
     job: String,
     emitter: Emitter,
-    publisher: Publisher,
-    expected: Option<u64>,
-    received: u64,
-    buffer: [u8; crate::codec::DATA_CHUNK_BYTES],
-    buffered: usize,
-    deadline: Option<Instant>,
-    closed: bool,
 }
 
-impl Download {
-    /// `expected` is the declared `Content-Length`, if any; `mime` is the upstream's
-    /// `Content-Type` exactly as sent, or `None` when it sent none.
-    pub fn new(
-        owner: &mut Writer,
-        identity: Identity,
-        job_id: &str,
-        mime: Option<&str>,
-        expected: Option<u64>,
-    ) -> Result<Self> {
-        if identity.direction != Direction::Response
-            || job_id.is_empty()
-            || job_id.len() > MAX_JOB_ID
-            || !mime.is_none_or(usable_mime)
-        {
+impl Pending {
+    pub fn new(owner: &mut Writer, identity: Identity, job_id: &str) -> Result<Self> {
+        if identity.direction != Direction::Response || job_id.is_empty() || job_id.len() > MAX_JOB_ID {
             return Err(Error::Schema);
         }
         let mut emitter = Emitter::new(identity);
@@ -69,11 +49,42 @@ impl Download {
             },
             |e| e.bytes(b",\"synthetic\":[\"model\",\"created\"]"),
         )?;
+        Ok(Self {
+            owner: owner.id(),
+            job: job_id.to_owned(),
+            emitter,
+        })
+    }
+
+    /// Publishes the usage reported by the poll when the ledger grants the charge.
+    pub fn charge(
+        &mut self,
+        owner: &mut Writer,
+        decoded: &Decoded,
+        dialect: Dialect,
+        ledger: &mut dyn Ledger,
+    ) -> Result<bool> {
+        boundary::enter(self.owner, owner, false)?;
+        let Some(usage) = decoded.usage else {
+            return Ok(false);
+        };
+        let pending = super::response::pending(&decoded.operation)?;
+        ledger.charge(&self.job, &mut || {
+            super::response::usage(&mut self.emitter, owner, &self.job, dialect, &usage, pending)
+        })
+    }
+
+    /// Uses the type and length actually sent with the file, not the poll's headers.
+    pub fn start(mut self, owner: &mut Writer, mime: Option<&str>, expected: Option<u64>) -> Result<Download> {
+        boundary::enter(self.owner, owner, false)?;
+        if !mime.is_none_or(usable_mime) {
+            return Err(Error::Schema);
+        }
         let scope = Scope {
             media_id: Some(local_id(b'm', 0)?),
             ..Scope::default()
         };
-        let publisher = Publisher::start(&mut emitter, owner, scope, |e| {
+        let publisher = Publisher::start(&mut self.emitter, owner, scope, |e| {
             e.bytes(b",\"kind\":\"video\",\"encoding\":\"base64\"")?;
             if let Some(mime) = mime {
                 e.bytes(b",\"mime\":")?;
@@ -81,10 +92,9 @@ impl Download {
             }
             Ok(())
         })?;
-        Ok(Self {
-            owner: owner.id(),
-            job: job_id.to_owned(),
-            emitter,
+        Ok(Download {
+            owner: self.owner,
+            emitter: self.emitter,
             publisher,
             expected,
             received: 0,
@@ -94,28 +104,23 @@ impl Download {
             closed: false,
         })
     }
+}
 
-    /// Publishes the usage `decoded`, the poll that found the file, reported in `dialect`, when
-    /// `ledger` finds it the job's charge, and answers whether it was.
-    pub fn charge(
-        &mut self,
-        owner: &mut Writer,
-        decoded: &Decoded,
-        dialect: Dialect,
-        ledger: &mut dyn Ledger,
-    ) -> Result<bool> {
-        boundary::enter(self.owner, owner, self.closed)?;
-        let Some(usage) = decoded.usage else {
-            return Ok(false);
-        };
-        let pending = super::response::pending(&decoded.operation)?;
-        let Self { job, emitter, .. } = self;
-        let job = job.as_str();
-        ledger.charge(job, &mut || {
-            super::response::usage(emitter, owner, job, dialect, &usage, pending)
-        })
-    }
+/// One download. Bytes collect until a record is full or 100 ms have passed since the oldest
+/// buffered byte, so the published records do not depend on how the network sliced the body.
+pub struct Download {
+    owner: u64,
+    emitter: Emitter,
+    publisher: Publisher,
+    expected: Option<u64>,
+    received: u64,
+    buffer: [u8; crate::codec::DATA_CHUNK_BYTES],
+    buffered: usize,
+    deadline: Option<Instant>,
+    closed: bool,
+}
 
+impl Download {
     fn append(&mut self, owner: &mut Writer, mut bytes: &[u8]) -> Result<()> {
         self.received = self.received.checked_add(bytes.len() as u64).ok_or(Error::Limit)?;
         if self.expected.is_some_and(|expected| self.received > expected) {

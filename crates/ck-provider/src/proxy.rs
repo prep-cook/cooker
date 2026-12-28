@@ -40,11 +40,11 @@ pub use clients::{GoClients, default_client};
 mod headers;
 pub use headers::{GoHeaders, canonical_header};
 mod send;
-pub(crate) use send::sanitize;
 pub use send::{
     MAX_ERROR_BODY, RawUpstream, Route, SendError, Upstream, request, request_once, send, send_request,
     send_request_raw, send_routed, send_scanned,
 };
+pub(crate) use send::{sanitize, send_submission};
 mod exchange;
 pub(crate) use exchange::watch_connections;
 use exchange::*;

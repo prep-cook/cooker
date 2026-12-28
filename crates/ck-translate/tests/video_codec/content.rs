@@ -1,5 +1,6 @@
 use super::*;
-use ck_provider::codec::video::content::Download;
+use ck_provider::codec::video::content::{Download, Pending};
+use ck_stream::Writer;
 
 fn pattern(len: usize) -> Vec<u8> {
     let mut state = 0x2545_f491_4f6c_dd1d_u64;
@@ -35,9 +36,19 @@ fn records(text: &[u8]) -> Vec<(String, Value, usize)> {
         .collect()
 }
 
+fn start(
+    owner: &mut Writer,
+    identity: Identity,
+    job: &str,
+    mime: Option<&str>,
+    size: Option<u64>,
+) -> Result<Download, Error> {
+    Pending::new(owner, identity, job)?.start(owner, mime, size)
+}
+
 fn download(content: &[u8], mime: Option<&str>, declared: Option<u64>, chunk: usize) -> (Vec<u8>, Result<(), Error>) {
     let mut mapped = Mapped::new();
-    let mut download = Download::new(&mut mapped.writer, response_identity(), "req-1", mime, declared).unwrap();
+    let mut download = start(&mut mapped.writer, response_identity(), "req-1", mime, declared).unwrap();
     for bytes in content.chunks(chunk) {
         download.advance(&mut mapped.writer, bytes).unwrap();
     }
@@ -104,7 +115,7 @@ fn video_content_without_a_declared_length_publishes_on_flush_and_ends_at_finish
     }
     // A flush publishes the buffered bytes before their deadline.
     let mut mapped = Mapped::new();
-    let mut download = Download::new(&mut mapped.writer, response_identity(), "req-1", None, None).unwrap();
+    let mut download = start(&mut mapped.writer, response_identity(), "req-1", None, None).unwrap();
     download.advance(&mut mapped.writer, b"abc").unwrap();
     download.flush(&mut mapped.writer).unwrap();
     assert_eq!(records(&mapped.output(&mapped.writer)).last().unwrap().0, "x_ck.data");
@@ -116,7 +127,7 @@ fn video_content_truncation_is_an_error_not_a_shorter_success() {
     // (bytes fed, declared length)
     for (fed, declared) in [(6, 10), (0, 10), (11, 10)] {
         let mut mapped = Mapped::new();
-        let mut download = Download::new(
+        let mut download = start(
             &mut mapped.writer,
             response_identity(),
             "req-1",
@@ -138,7 +149,7 @@ fn video_content_truncation_is_an_error_not_a_shorter_success() {
     }
     // A transport failure mid-body is the same error.
     let mut mapped = Mapped::new();
-    let mut download = Download::new(
+    let mut download = start(
         &mut mapped.writer,
         response_identity(),
         "req-1",
@@ -158,18 +169,25 @@ fn video_content_truncation_is_an_error_not_a_shorter_success() {
 
 #[test]
 fn video_content_refuses_an_unusable_mime_direction_or_foreign_writer() {
-    let mut mapped = Mapped::new();
     for mime in ["", "video", "video/mp4\r\nx: y", "video/mp4;;;\u{0}"] {
+        let mut mapped = Mapped::new();
         assert!(
-            Download::new(&mut mapped.writer, response_identity(), "r", Some(mime), None).is_err(),
+            matches!(
+                start(&mut mapped.writer, response_identity(), "r", Some(mime), None),
+                Err(Error::Schema)
+            ),
             "{mime:?}"
         );
     }
+    let mut mapped = Mapped::new();
     let mut request = response_identity();
     request.direction = Direction::Request;
-    assert!(Download::new(&mut mapped.writer, request, "r", Some("video/mp4"), None).is_err());
+    assert!(matches!(
+        start(&mut mapped.writer, request, "r", Some("video/mp4"), None),
+        Err(Error::Schema)
+    ));
     // Records go only to the stream whose writer opened the download.
-    let mut download = Download::new(&mut mapped.writer, response_identity(), "r", None, None).unwrap();
+    let mut download = start(&mut mapped.writer, response_identity(), "r", None, None).unwrap();
     let mut other = Mapped::new();
     assert!(matches!(
         download.advance(&mut other.writer, b"x"),

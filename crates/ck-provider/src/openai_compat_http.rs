@@ -20,6 +20,10 @@ impl Clients {
         Self(GoClients::with_default(default))
     }
 
+    pub(crate) fn timed(self) -> Self {
+        Self(self.0.timed())
+    }
+
     pub(crate) fn for_credential(&self, credential: &Credential, cfg: &Config) -> wreq::Client {
         self.0.get(&Proxy::effective(credential, cfg))
     }

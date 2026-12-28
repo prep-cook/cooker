@@ -30,6 +30,7 @@ pub(crate) struct Lease {
     pub(super) reported: bool,
     pub(super) bind_on_dispatch: bool,
     pub(super) started: bool,
+    pub(super) job_submitted: bool,
 }
 
 impl Lease {
@@ -51,6 +52,7 @@ impl Lease {
             reported: false,
             bind_on_dispatch,
             started: false,
+            job_submitted: false,
         }
     }
 
@@ -92,6 +94,7 @@ impl Lease {
 
     pub(super) fn begin_attempt(&mut self) -> Arc<ProviderCandidate> {
         self.started = false;
+        self.job_submitted = false;
         self.candidate.clone()
     }
 

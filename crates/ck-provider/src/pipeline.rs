@@ -19,8 +19,8 @@
 //! [`start`] bounds every attempt by `requests.upstream-timeouts`: the executor must return
 //! the upstream's headers within the header deadline, and the producer's body must deliver a
 //! chunk within the idle deadline of the previous one and end within the attempt's total
-//! deadline. An expired deadline is a transport failure: before commitment the server fails
-//! over; after it the ingress publishes the upstream failure, as for a body error.
+//! deadline. On an expired deadline, the server can fail over before commitment unless a job
+//! may already exist. After commitment the ingress publishes the upstream failure.
 //!
 //! The functions here are generic over one executor; the selector in `executors.rs` calls them
 //! with the provider's implementation.

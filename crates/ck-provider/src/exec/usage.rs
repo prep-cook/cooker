@@ -10,6 +10,7 @@ use crate::usage_snapshot::CanonicalUsage;
 #[derive(Default)]
 struct Shared {
     sent: AtomicBool,
+    job_submitted: AtomicBool,
     reported: Mutex<Option<CanonicalUsage>>,
     model: Mutex<Option<String>>,
 }
@@ -135,6 +136,15 @@ impl UsageSink {
     /// Whether an executor has begun to send the upstream request.
     pub fn sent(&self) -> bool {
         self.2.sent.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_job_submitted(&self, submitted: bool) {
+        self.2.job_submitted.store(submitted, Ordering::Release);
+    }
+
+    /// Whether a job may already exist, so another submission is unsafe.
+    pub fn job_submitted(&self) -> bool {
+        self.2.job_submitted.load(Ordering::Acquire)
     }
 
     /// Notes `usage` as what the upstream itself last reported, in place of what was noted before.

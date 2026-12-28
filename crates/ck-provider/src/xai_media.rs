@@ -44,6 +44,13 @@ pub(crate) use media_call::media_base_url;
 #[path = "xai_deferred_contract.rs"]
 mod deferred_chat;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SendKind {
+    JobCreate,
+    Speech,
+    Regular,
+}
+
 pub const IMAGE_MODEL: &str = "grok-imagine-image";
 pub const IMAGE_QUALITY_MODEL: &str = "grok-imagine-image-quality";
 pub const IMAGE_20_MODEL: &str = "grok-imagine-image-2.0";
@@ -157,7 +164,12 @@ impl XaiExecutor {
             Some(upload) if method == wreq::Method::POST => Some(call.rules("openai", call.with_model(upload))?),
             _ => None,
         };
-        let upstream = self.media_send(call, method, &path, body, false).await?;
+        let kind = if phase == video::Phase::Accepted {
+            SendKind::JobCreate
+        } else {
+            SendKind::Regular
+        };
+        let upstream = self.media_send(call, method, &path, body, kind).await?;
         let polled = (phase == video::Phase::Job).then_some(job.as_deref()).flatten();
         let mut ingress = video::Ingress::new(
             streams.response,
@@ -189,9 +201,10 @@ impl XaiExecutor {
         method: wreq::Method,
         path: &str,
         body: Option<Vec<u8>>,
-        speech: bool,
+        kind: SendKind,
     ) -> Result<wire::Upstream, ExecError> {
         let credential = call.attempt.credential;
+        let speech = kind == SendKind::Speech;
         let url = endpoint(&media_base_url(credential, speech), path);
         crate::endpoint_url::new_request(&url)?;
         if let Some(error) = crate::endpoint_url::transport_refusal(&url) {
@@ -216,7 +229,12 @@ impl XaiExecutor {
             })
         };
         usage.round_trip_started();
-        let upstream = crate::proxy::send_request(&route, method, &url, headers, body.map(Bytes::from), None).await;
+        let upstream = match (kind, body) {
+            (SendKind::JobCreate, Some(body)) => {
+                crate::proxy::send_submission(&route, &url, headers, Bytes::from(body), usage).await
+            }
+            (_, body) => crate::proxy::send_request(&route, method, &url, headers, body.map(Bytes::from), None).await,
+        };
         capture.sent(&upstream);
         let mut upstream = track_first_byte(upstream?, usage);
         if (200..300).contains(&upstream.status) {
