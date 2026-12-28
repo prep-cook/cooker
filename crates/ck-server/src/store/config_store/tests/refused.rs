@@ -230,3 +230,34 @@ fn invalid_payload_rules_are_rejected_at_config_load() {
     assert_eq!(fault.resource.as_deref(), Some("setting/requests"));
     assert_eq!(fault.pointer.as_deref(), Some("/payload/override/0/params/[@reverse]"));
 }
+
+#[test]
+fn tls_requires_both_paths_before_commit() {
+    let store = ConfigStore::memory();
+    store.import_yaml("server: {port: 8700}", "test", "").unwrap();
+    let before = store.snapshot();
+    let patch = Op::Patch {
+        kind: "setting".into(),
+        id: "server".into(),
+        patch: json!({"tls":{"enable":true}}),
+        if_rev: None,
+    };
+    let spec = json!({"tls":{"enable":true,"key":"k.pem"}});
+    let server = Resource::new(Kind::Setting, "server", 0, spec.clone());
+    for result in [
+        store.commit(&[patch], "test", "", false),
+        store.commit(
+            &[put("setting", "routing", json!({})), put("setting", "server", spec)],
+            "test",
+            "",
+            false,
+        ),
+        store.replace(vec![server], "test", "", false),
+        store.import_yaml("server: {tls: {enable: true}}", "test", ""),
+    ] {
+        let error = result.expect_err("refused before publication");
+        assert_eq!(error.fault.resource.as_deref(), Some("setting/server"));
+        assert_eq!(error.fault.pointer.as_deref(), Some("/tls/cert"));
+        assert_eq!(store.snapshot(), before);
+    }
+}

@@ -118,13 +118,6 @@ impl Ceremonies {
         (now < held.expires).then_some(held.ceremony)
     }
 
-    /// Whether a sign-in of the browser whose cookie has this digest waits for its answer.
-    pub(crate) fn waits_for(&self, cookie: &[u8; 32], now: Instant) -> bool {
-        self.pending().values().any(|held| {
-            now < held.expires && matches!(&held.ceremony.purpose, Purpose::SignIn { browser, .. } if browser == cookie)
-        })
-    }
-
     /// Drops every ceremony, when every session is ended: none could be finished any more.
     pub(crate) fn end_all(&self) {
         self.pending().clear();

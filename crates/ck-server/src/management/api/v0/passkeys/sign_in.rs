@@ -33,8 +33,10 @@ use crate::management::api::v0::session::{
     Caller, SignIn, SignedIn, answer, caller, end, not_the_dashboard, signed_in,
 };
 
-/// Holds a random value that ties a sign-in to the browser that began it.
-const BROWSER: &str = "cooker_passkey";
+// Two tabs can request options before either has received its cookie.
+fn browser_cookie(ceremony_id: &str) -> String {
+    format!("cooker_passkey_{ceremony_id}")
+}
 
 /// The browser's answer to the options of a sign-in.
 #[derive(Deserialize, ToSchema)]
@@ -111,25 +113,26 @@ async fn start(state: &Arc<Management>, req: Request) -> Result<Response, AdminE
     // and would hold its place until then.
     let generation = state.access.sessions.generation();
     let (public_key, pending) = verifier.start_sign_in();
-    // Another tab of the browser may wait with this cookie, which a new value would replace.
-    let ceremonies = &state.passkeys.ceremonies;
-    let held = cookie_values(&parts.headers, BROWSER)
-        .into_iter()
-        .find(|value| ceremonies.waits_for(&digest(value.as_bytes()), Instant::now()));
-    let browser = held.map_or_else(random_id, str::to_owned);
-    let cookie = named_cookie(BROWSER, &browser, &path, LIFETIME, https(&parts, from.trusted_proxy));
+    let browser = random_id();
     let ceremony = Ceremony {
         origin: verifier.origin,
         purpose: Purpose::SignIn {
             browser: digest(browser.as_bytes()),
             generation,
             lifetime,
-            path,
+            path: path.clone(),
             state: pending,
         },
     };
-    let begun = ceremonies.begin(&from.ip, ceremony, Instant::now());
+    let begun = state.passkeys.ceremonies.begin(&from.ip, ceremony, Instant::now());
     let ceremony_id = begun.map_err(|left| busy(state, left))?;
+    let cookie = named_cookie(
+        &browser_cookie(&ceremony_id),
+        &browser,
+        &path,
+        LIFETIME,
+        https(&parts, from.trusted_proxy),
+    );
     let body = PasskeyCeremony {
         ceremony_id,
         public_key,
@@ -169,8 +172,8 @@ pub(crate) async fn finish_passkey_sign_in(State(state): State<Arc<Management>>,
     answer(finish(&state, req).await.into_response())
 }
 
-fn begun_here(headers: &HeaderMap, browser: &[u8; 32]) -> bool {
-    let sent = cookie_values(headers, BROWSER);
+fn begun_here(headers: &HeaderMap, name: &str, browser: &[u8; 32]) -> bool {
+    let sent = cookie_values(headers, name);
     sent.iter().any(|value| digest(value.as_bytes()) == *browser)
 }
 
@@ -194,7 +197,8 @@ async fn finish(state: &Arc<Management>, req: Request) -> Result<Response, Admin
     else {
         return Err(not_accepted(state));
     };
-    if origin != verifier.origin || !begun_here(&parts.headers, &browser) {
+    let cookie = browser_cookie(&sent.ceremony_id);
+    if origin != verifier.origin || !begun_here(&parts.headers, &cookie, &browser) {
         return Err(not_accepted(state));
     }
     blocking(state.clone(), move |state| {
@@ -225,10 +229,8 @@ async fn finish(state: &Arc<Management>, req: Request) -> Result<Response, Admin
     let opened = opened.ok_or_else(|| not_accepted(state))?;
     end(state, &parts);
     let mut response = signed_in(state, &parts, &from, opened, lifetime, &path);
-    if !state.passkeys.ceremonies.waits_for(&browser, Instant::now()) {
-        let secure = https(&parts, from.trusted_proxy);
-        let spent = named_cookie(BROWSER, "", &path, Duration::ZERO, secure);
-        response.headers_mut().append(header::SET_COOKIE, spent);
-    }
+    let secure = https(&parts, from.trusted_proxy);
+    let spent = named_cookie(&cookie, "", &path, Duration::ZERO, secure);
+    response.headers_mut().append(header::SET_COOKIE, spent);
     Ok(response)
 }

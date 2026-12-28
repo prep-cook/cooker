@@ -230,12 +230,12 @@ fn secrets_are_hidden_in_history_and_kept_on_write_back() {
 #[test]
 fn the_management_key_is_hashed_and_hidden_on_read() {
     let mut m = Resource::new(Kind::Setting, "management", 0, json!({"secret-key": "hunter2"}));
-    hash_management_key(&mut m).unwrap();
+    hash_management_key(&mut m, None).unwrap();
     let hash = m.spec["secret-key"].as_str().unwrap().to_owned();
     assert!(bcrypt::verify("hunter2", &hash).unwrap());
     assert_eq!(redacted(&m).spec["secret-key"], SECRET);
     // Hashing an existing hash or the placeholder changes nothing.
-    hash_management_key(&mut m).unwrap();
+    hash_management_key(&mut m, None).unwrap();
     assert_eq!(m.spec["secret-key"], hash.as_str());
 }
 
@@ -472,4 +472,30 @@ fn debug_output_holds_no_secret() {
     };
     let text = format!("{resource:?}");
     assert!(!text.contains("SEKRET"), "{text}");
+}
+
+#[test]
+fn tls_requires_both_paths() {
+    for (fields, name) in [("key: k.pem", "cert"), ("cert: c.pem, key: ' '", "key")] {
+        let yaml = format!("server: {{tls: {{enable: true, {fields}}}}}");
+        let error = Config::parse(&yaml).expect_err("TLS needs a pair");
+        let path = error.downcast_ref::<crate::ValidationPath>().unwrap();
+        assert_eq!(path.pointer, format!("/server/tls/{name}"));
+        let error = import_yaml(&yaml, &[]).unwrap_err();
+        let fault = error.downcast_ref::<Fault>().unwrap();
+        assert_eq!(fault.resource.as_deref(), Some("setting/server"));
+        assert_eq!(fault.pointer, Some(format!("/tls/{name}")));
+    }
+    Config::parse("server: {tls: {enable: false}}").unwrap();
+}
+
+#[test]
+fn reimport_keeps_password_hash() {
+    let text = "management: {secret-key: sample-password}";
+    let initial = import_file(text, &[]).unwrap();
+    let same = import_yaml(text, &initial).unwrap();
+    let changed = import_yaml("management: {secret-key: new-password}", &initial).unwrap();
+    let hash = |set: &[Resource]| config(set).unwrap().0.management.secret_key;
+    assert!(hash(&same) == hash(&initial));
+    assert!(bcrypt::verify("new-password", hash(&changed).as_str()).unwrap());
 }

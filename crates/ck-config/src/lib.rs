@@ -260,7 +260,7 @@ impl Config {
         let routing = routing::read(document.value())?;
         let load_balancers = routing::load_balancers(document.value())?;
         let native_continuation_exclude = native_continuation::native_continuation_exclude(document.value())?;
-        Ok(Config {
+        let config = Config {
             host,
             port,
             client_keys,
@@ -275,7 +275,19 @@ impl Config {
             derived: Derived::default(),
             load_balancers,
             native_continuation_exclude,
-        })
+        };
+        let tls = config.tls();
+        if tls.enabled {
+            for (field, path) in [("cert", tls.cert), ("key", tls.key)] {
+                if path.is_empty() {
+                    return Err(ValidationPath::at(
+                        anyhow::anyhow!("server.tls.{field} must not be empty when TLS is enabled"),
+                        format!("/server/tls/{field}"),
+                    ));
+                }
+            }
+        }
+        Ok(config)
     }
 
     /// `server.max-request-body-bytes`, Go

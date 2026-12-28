@@ -72,6 +72,7 @@ fn save_cooldown_and_counts(store: &ConfigStore, db: &CredentialDb) {
     )
     .unwrap();
     let used = ck_quota::Record {
+        generation: 1,
         unit: ck_quota::Unit::Tokens,
         used: 7,
         reset: ck_quota::Reset::Never,

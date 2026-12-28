@@ -449,3 +449,37 @@ fn exclusive_owner_is_process_safe_and_released_after_shutdown() {
     drop(final_store);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn restart_reclaims_only_owned_snapshots() {
+    // Recreate the exact file that a kill before the rename would leave.
+    fn abandoned(destination: &Path) -> PathBuf {
+        let mut name = PathBuf::new();
+        let result = ck_utils::config_db::install(
+            destination,
+            |temporary| {
+                name = temporary.to_owned();
+                anyhow::bail!("interrupted")
+            },
+            || {},
+        );
+        assert!(result.is_err());
+        std::fs::write(&name, b"snapshot").unwrap();
+        name
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cooker.db");
+    let store = crate::testing::config_store(&path).unwrap();
+    let snapshot = abandoned(&path);
+    let checkpoint = abandoned(&live_path(&store));
+    let other = abandoned(&dir.path().join("other.db"));
+    let similar = snapshot.with_extension("tmp.bak");
+    std::fs::write(&similar, b"other").unwrap();
+    assert!(crate::testing::existing_config_store(&path).is_err());
+    assert!(snapshot.exists() && checkpoint.exists());
+    store.disk.as_ref().unwrap().recovery(true);
+    drop(store);
+    let _reopened = crate::testing::existing_config_store(&path).unwrap();
+    assert!(!snapshot.exists() && !checkpoint.exists());
+    assert!(other.exists() && similar.exists());
+}

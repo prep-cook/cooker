@@ -134,6 +134,7 @@ fn offline_roundtrip_keeps_secret_exports_private_and_never_changes_the_counts()
     std::fs::write(root.join("source.yaml"), source).unwrap();
     success(config(root, &["import", "source.yaml"]));
     let record = ck_quota::Record {
+        generation: 1,
         unit: ck_quota::Unit::Tokens,
         used: 7,
         reset: ck_quota::Reset::Never,
@@ -206,6 +207,8 @@ fn validation_and_invalid_import_do_not_create_or_replace_a_database() {
     std::fs::write(root.join("valid.yaml"), "server: {port: 8317}").unwrap();
     refuses(config(root, &["import", "invalid.yaml"]), "port");
     refuses(config(root, &["validate", "invalid.yaml"]), "port");
+    std::fs::write(root.join("tls.yaml"), "server: {tls: {enable: true, cert: c.pem}}").unwrap();
+    refuses(config(root, &["validate", "tls.yaml"]), "server.tls.key");
     refuses(config(root, &["validate"]), "does not exist");
     refuses(config(root, &["backup", "backup.db"]), "does not exist");
     assert!(!root.join("backup.db").exists());

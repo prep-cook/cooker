@@ -361,7 +361,7 @@ pub fn resolve_secrets(r: &mut Resource, stored: Option<&Resource>) -> Result<()
     Ok(())
 }
 /// Hashes a plaintext management key with bcrypt, so the store never holds it.
-pub fn hash_management_key(r: &mut Resource) -> Result<(), Fault> {
+pub fn hash_management_key(r: &mut Resource, stored: Option<&Resource>) -> Result<(), Fault> {
     if r.kind != Kind::Setting || r.id != "management" {
         return Ok(());
     }
@@ -374,6 +374,13 @@ pub fn hash_management_key(r: &mut Resource) -> Result<(), Fault> {
     // bcrypt refuses longer keys rather than truncating them.
     if key.len() > 72 {
         return Err(Fault::new(Some(r.key()), "/secret-key: longer than 72 bytes"));
+    }
+    // Sessions are tied to the hash. A new salt would sign everyone out on a no-op write.
+    if let Some(hash) = stored.and_then(|r| r.spec.get("secret-key")).and_then(Json::as_str)
+        && bcrypt::verify(key.as_bytes(), hash).unwrap_or(false)
+    {
+        *key = hash.to_owned();
+        return Ok(());
     }
     *key =
         bcrypt::hash(key.as_bytes(), 10).map_err(|e| Fault::new(Some("setting/management".into()), e.to_string()))?;

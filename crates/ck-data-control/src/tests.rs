@@ -23,6 +23,7 @@ impl Memory {
     fn with(records: &[(&str, u64)]) -> Arc<Memory> {
         let memory = Memory::default();
         let record = |used| Record {
+            generation: 0,
             unit: ck_quota::Unit::Tokens,
             used,
             reset: Reset::Never,

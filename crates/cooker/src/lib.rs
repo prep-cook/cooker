@@ -109,6 +109,10 @@ struct Gated {
 
 #[cfg(debug_assertions)]
 impl Store for Gated {
+    fn generation(&self) -> u64 {
+        self.store.generation()
+    }
+
     fn load(&self) -> io::Result<ck_quota::Image> {
         Store::load(&*self.store)
     }

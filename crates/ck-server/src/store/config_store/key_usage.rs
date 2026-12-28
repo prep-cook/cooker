@@ -3,6 +3,10 @@
 use super::*;
 
 impl ck_quota::Store for ConfigStore {
+    fn generation(&self) -> u64 {
+        self.current().rev()
+    }
+
     fn load(&self) -> std::io::Result<ck_quota::Image> {
         let mut image = ck_quota::Image::new();
         for (id, record) in &self.current().key_usage {
@@ -20,10 +24,15 @@ impl ck_quota::Store for ConfigStore {
         let save = || -> anyhow::Result<()> {
             let mut pending = self.writer()?;
             let mut candidate = self.current().as_ref().clone();
-            candidate.key_usage = (image.iter())
-                .map(|(id, record)| Ok((id.clone(), serde_json::to_string(record)?)))
-                .collect::<anyhow::Result<_>>()?;
-            retain_counted(&mut candidate);
+            let limits = limits(&candidate.resources);
+            candidate.key_usage.retain(|id, _| image.contains_key(id));
+            for (id, record) in image {
+                if limits.get(id.as_str()) == Some(&(record.unit, record.reset))
+                    && record.generation >= candidate.key_resets.get(id).copied().unwrap_or_default()
+                {
+                    candidate.key_usage.insert(id.clone(), serde_json::to_string(record)?);
+                }
+            }
             self.accept(candidate, &mut pending)
         };
         save().map_err(|error| {
@@ -36,26 +45,34 @@ impl ck_quota::Store for ConfigStore {
     }
 }
 
-/// Drops the count of every key that `state` no longer limits, or limits in another unit or period:
-/// a key deleted, or a limit removed, never finds its old count again.
-pub(super) fn retain_counted(state: &mut State) {
-    let State {
-        resources, key_usage, ..
-    } = state;
-    // Read once: this runs under the writer lock, which credential refreshes wait for.
-    let limits: BTreeMap<_, _> = (resources.iter())
+fn limits(resources: &[Resource]) -> BTreeMap<&str, (ck_quota::Unit, ck_quota::Reset)> {
+    resources
+        .iter()
         .filter(|r| r.kind == Kind::ClientKey)
-        .filter_map(|r| Some((r.id.as_str(), r.spec.get("limit")?)))
-        .collect();
-    key_usage.retain(|id, record| {
-        let Some(limit) = limits.get(id.as_str()) else {
-            return false;
-        };
-        let unit = if limit.get("usd").is_some() {
-            "nano_usd"
-        } else {
-            "tokens"
-        };
-        serde_json::from_str::<Json>(record).is_ok_and(|held| held["unit"] == unit && held["reset"] == limit["reset"])
-    });
+        .filter_map(|r| {
+            let limit = r.spec.get("limit")?;
+            let unit = if limit.get("usd").is_some() {
+                ck_quota::Unit::NanoUsd
+            } else {
+                ck_quota::Unit::Tokens
+            };
+            let reset = serde_json::from_value(limit["reset"].clone()).ok()?;
+            Some((r.id.as_str(), (unit, reset)))
+        })
+        .collect()
+}
+
+/// Record a reset even if the count exists only in a save waiting for the owner gate.
+pub(super) fn retain_counted(state: &mut State, previous: &[Resource]) {
+    let rev = state.rev();
+    let before = limits(previous);
+    let now = limits(&state.resources);
+    state.key_resets.retain(|id, _| now.contains_key(id.as_str()));
+    state.key_usage.retain(|id, _| now.contains_key(id.as_str()));
+    for (id, limit) in now {
+        if before.get(id) != Some(&limit) {
+            state.key_usage.remove(id);
+            state.key_resets.insert(id.to_owned(), rev);
+        }
+    }
 }

@@ -240,7 +240,8 @@ async fn an_added_passkey_signs_in_without_the_key() {
         .await;
     let cookie = begun.headers[header::SET_COOKIE].to_str().unwrap().to_owned();
     let attributes = "; Path=/router/admin/v0; Max-Age=300; HttpOnly; SameSite=Strict; Secure";
-    assert!(cookie.starts_with("cooker_passkey=") && cookie.ends_with(attributes));
+    let attempt = begun.body["ceremony_id"].as_str().unwrap();
+    assert!(cookie.starts_with(&format!("cooker_passkey_{attempt}=")) && cookie.ends_with(attributes));
     let credential = device.get(&begun.body["public_key"], ORIGIN);
     let answer = json!({"ceremony_id": begun.body["ceremony_id"], "credential": credential});
     let opened = browser.post(SIGN_IN_FINISH, answer).await;
@@ -291,18 +292,15 @@ async fn two_tabs_of_a_browser_both_sign_in() {
     assert_eq!(owner.enrol(&mut device).await.status, 201);
 
     let mut browser = Browser::new(&server);
-    // Only a value that the server gave out and still waits for is used again.
-    browser.cookies.insert("cooker_passkey".into(), "planted".into());
+    // Both option requests leave before either response reaches the shared cookie jar.
     let first = browser.asserted(&mut device).await;
-    assert_ne!(browser.cookies["cooker_passkey"], "planted");
-    let second = browser.asserted(&mut device).await;
+    let mut tab = Browser::new(&server);
+    let second = tab.asserted(&mut device).await;
+    browser.cookies.extend(tab.cookies);
     assert_eq!(browser.post(SIGN_IN_FINISH, first.clone()).await.status, 200);
     assert_eq!(browser.post(SIGN_IN_FINISH, first).await.refusal(), REFUSED);
     assert_eq!(browser.post(SIGN_IN_FINISH, second).await.status, 200);
-    assert!(
-        !browser.cookies.contains_key("cooker_passkey"),
-        "nothing waits any more"
-    );
+    assert_eq!(browser.cookies.len(), 1, "only the session remains");
     assert_eq!(browser.session().await, 204);
 }
 

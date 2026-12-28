@@ -7,6 +7,7 @@ use sha2::{Digest as _, Sha256};
 use super::*;
 
 mod multipart;
+mod recovery;
 
 /// The documents of [`seeded`]: one of a served type, one that no executor serves.
 pub(super) const A: &str = r#"{"type":"claude","access_token":"fake-a","disabled":false}"#;

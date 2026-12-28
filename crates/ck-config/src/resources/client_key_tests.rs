@@ -108,3 +108,12 @@ fn a_read_hides_the_key_and_shows_what_limits_it() {
     annotated["@id"] = "a".into();
     assert_eq!(document_for_read(&[r])["access"]["api-keys"], json!([annotated]));
 }
+
+#[test]
+fn reimport_matches_trimmed_key() {
+    let old = [key("held", 0, json!({"key": "demo-client "}))];
+    let next = import_yaml("access: {api-keys: [' demo-client']}", &old).unwrap();
+    assert_eq!(specs(&next)[0].0, "held");
+    let other = import_file("access: {api-keys: [other-client]}", &next).unwrap();
+    assert_ne!(specs(&other)[0].0, "held");
+}

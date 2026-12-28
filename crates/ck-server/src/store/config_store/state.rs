@@ -10,6 +10,7 @@ use std::sync::{Arc, MutexGuard};
 pub(crate) struct Pending {
     pub(crate) state: Arc<State>,
     pub(super) configuration: Option<Arc<ConfigurationView>>,
+    recover_credentials: bool,
 }
 
 /// The owner unlocks before component teardown can join owner-dependent workers.
@@ -77,11 +78,7 @@ impl ConfigStore {
     pub(crate) fn writer(&self) -> anyhow::Result<Writer<'_>> {
         let mut pending = self.grant_writer()?;
         self.finish_logins(&mut pending)?;
-        if let Some(retained) = pending.clone() {
-            self.persist(&retained, &mut pending)?;
-            self.install_accepted(&retained)?;
-            *pending = None;
-        }
+        self.resolve_grants(&mut pending)?;
         Ok(pending)
     }
 
@@ -89,9 +86,15 @@ impl ConfigStore {
     /// Network work and ordinary commands must enter `writer` instead.
     pub(crate) fn grant_writer(&self) -> anyhow::Result<Writer<'_>> {
         self.check_reentry()?;
+        let mut pending = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        // The command that left this checkpoint never reached its credential publication.
+        // A grant can join the checkpoint before the next ordinary command recovers it.
+        if let Some(retained) = pending.as_mut() {
+            retained.recover_credentials |= retained.state.documents != self.current().documents;
+        }
         Ok(Writer {
             store: self,
-            pending: Some(self.writer.lock().unwrap_or_else(PoisonError::into_inner)),
+            pending: Some(pending),
         })
     }
 
@@ -278,6 +281,7 @@ impl ConfigStore {
         let retained = Pending {
             state: Arc::new(candidate),
             configuration,
+            recover_credentials: pending.as_ref().is_some_and(|p| p.recover_credentials),
         };
         *pending = Some(retained.clone());
         if let Some(disk) = &self.disk {
@@ -307,6 +311,7 @@ impl ConfigStore {
     pub(crate) fn accept(&self, candidate: State, pending: &mut Option<Pending>) -> anyhow::Result<()> {
         let retained = Pending {
             configuration: self.changed_configuration(&candidate)?,
+            recover_credentials: false,
             state: Arc::new(candidate),
         };
         self.persist(&retained, pending)?;
@@ -353,6 +358,8 @@ impl ConfigStore {
         *self.state.write().unwrap_or_else(PoisonError::into_inner) = retained.state.clone();
         if let Some(view) = &retained.configuration {
             self.dispatch_configuration(view.clone())?;
+        } else if retained.recover_credentials {
+            self.recover_credentials();
         }
         if let Some(disk) = &self.disk {
             disk.recovery(false);
