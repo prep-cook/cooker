@@ -160,12 +160,13 @@ impl State {
         let prev_deadline = prev.map(|s| s.deadline);
         let prev_live = prev.filter(|s| s.deadline > now).map(|s| s.deadline);
         let prev_trust = prev.map(|s| s.trust).unwrap_or_default();
-        // A live quota block this failure answers, if it is not a quota failure itself.
         let quota_under = prev.and_then(|p| p.quota_block(now));
         let mut level = prev.filter(|s| s.quota).map(|s| s.level).unwrap_or(0);
         let (duration, trust) = self.failure_window(error, policy, prev_trust.window, &mut level, now);
         let Some(next) = duration.and_then(|d| now.checked_add(d)) else {
-            self.cooldowns.remove(&key);
+            if quota_under.is_none() {
+                self.cooldowns.remove(&key);
+            }
             return;
         };
         let deadline = prev_live.map_or(next, |p| p.max(next));
@@ -356,10 +357,9 @@ impl State {
     /// window this one `renews` (the credential's previous deadline) move onto it even
     /// when they ended, so no copy outlives the account's recovery.
     fn extend_siblings(&mut self, cid: &str, deadline: Instant, renews: Option<Instant>, now: Instant) {
-        let (level, trust, status) = self
-            .cooldowns
-            .get(&(cid.to_owned(), String::new()))
-            .map_or((0, Trust::default(), 429), |s| (s.level, s.trust, s.status));
+        let account = &self.cooldowns[&(cid.to_owned(), String::new())];
+        let (level, trust, status) = (account.level, account.trust, account.status);
+        let exhausted = account.quota_kind.is_some_and(|kind| kind.exhausted);
         for ((id, model), state) in &mut self.cooldowns {
             if *id != cid || model.is_empty() {
                 continue;
@@ -380,6 +380,7 @@ impl State {
                 state.level = level;
                 state.quota_kind = Some(QuotaKind {
                     status,
+                    exhausted,
                     reason: "credential_quota",
                 });
             }
@@ -461,16 +462,110 @@ fn failure_entry(
         deadline,
         level,
         status: error.status,
+        forced: error.action.force_cooldown,
         quota,
         error: error.text.clone(),
         since: SystemTime::now(),
         credential: false,
         trust,
         quota_kind: quota.then_some(QuotaKind {
+            // A shorter limit cannot undo the refusal that still sets the deadline.
+            exhausted: error.quota_exhausted
+                || quota_under.is_some_and(|(end, kind)| end == deadline && kind.exhausted),
             status: error.status,
             reason,
         }),
         quota_under: quota_under.filter(|_| !quota),
         recorded: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::upstream::{Action, Upstream};
+
+    fn failure(status: u16, retry_after: Option<Duration>, quota_exhausted: bool) -> Observed {
+        Observed::Failure(Failed {
+            status,
+            go_status: status,
+            quota_exhausted,
+            retry_after,
+            action: Action {
+                cooldown: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn restored_cooldowns_only_allow_credits_for_exhausted_quota() {
+        let rules = CoolingRules::default();
+        let upstream = || Upstream::new(rules, fastrand::Rng::with_seed(1));
+        let live = upstream();
+        let restored = upstream();
+        let (now, wall) = (Instant::now(), SystemTime::now());
+        let wait = Duration::from_secs(10);
+        for (model, exhausted) in [("quota", true), ("limit", false)] {
+            let failure = failure(429, Some(wait), exhausted);
+            live.apply("key", model, &failure, &rules, 0, live.dispatch(), now);
+        }
+        for record in live.records("key", "antigravity", now, wall) {
+            assert!(restored.restore("key", &record, now, wall));
+        }
+        assert!(restored.quota_cooling("key", "limit", now));
+        assert!(!restored.quota_exhausted("key", "limit", now));
+        assert!(restored.quota_exhausted("key", "quota", now));
+        assert!(!restored.quota_exhausted("key", "quota", now + wait));
+    }
+
+    #[test]
+    fn credential_quota_under_401_expires_at_its_own_deadline() {
+        let rules = CoolingRules::default();
+        let upstream = Upstream::new(rules, fastrand::Rng::with_seed(1));
+        let now = Instant::now();
+        let wait = Duration::from_secs(600);
+        for failure in [failure(429, Some(wait), true), failure(401, None, false)] {
+            upstream.apply("key", "", &failure, &rules, 0, upstream.dispatch(), now);
+        }
+        assert!(!upstream.quota_cooling("key", "model", now));
+        assert!(upstream.quota_exhausted("key", "model", now));
+        assert!(upstream.cooling("key", "model", now + wait));
+        assert!(!upstream.quota_exhausted("key", "model", now + wait));
+    }
+
+    #[test]
+    fn short_limit_keeps_exhaustion_until_the_quota_reset() {
+        let rules = CoolingRules::default();
+        let upstream = Upstream::new(rules, fastrand::Rng::with_seed(1));
+        let now = Instant::now();
+        let wait = Duration::from_secs(600);
+        let quota = failure(429, Some(wait), true);
+        let limit = failure(429, Some(Duration::from_secs(10)), false);
+        for failure in [quota, limit] {
+            upstream.apply("key", "model", &failure, &rules, 0, upstream.dispatch(), now);
+        }
+        assert!(upstream.quota_exhausted("key", "model", now + wait - Duration::from_secs(1)));
+        assert!(!upstream.quota_exhausted("key", "model", now + wait));
+    }
+
+    #[test]
+    fn late_503_preserves_quota() {
+        let mut state = State::default();
+        let now = Instant::now();
+        let policy = CoolingRules {
+            transient_error_cooldown_seconds: -1,
+            ..Default::default()
+        };
+        let wait = Duration::from_secs(120);
+        let first = state.dispatch();
+        let second = state.dispatch();
+        for (seq, status, retry_after) in [(first, 429, Some(wait)), (second, 503, None)] {
+            let failure = failure(status, retry_after, false);
+            state.record_dispatched("key", "model", &failure, &policy, 0, seq, now);
+        }
+        assert_eq!(state.wait("key", "model", now), Some(wait));
+        assert!(state.quota_cooling("key", "model", now));
     }
 }

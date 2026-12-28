@@ -165,14 +165,21 @@ fn parse_router(config: &Config, raw: &ModelRouter<'_>, name: &str, judge: &str)
 
 pub(crate) type BindingKey = (String, String, String);
 
+/// A session keeps the chosen route even when it has no benchmark.
+#[derive(Clone)]
+pub(crate) struct Binding {
+    pub(crate) pattern: String,
+    pub(crate) index: Option<f64>,
+}
+
 #[derive(Default)]
-pub(crate) struct Affinity(Mutex<HashMap<BindingKey, (Variant, Instant)>>);
+pub(crate) struct Affinity(Mutex<HashMap<BindingKey, (Binding, Instant)>>);
 
 const STICKY_TTL: Duration = Duration::from_secs(3600);
 const STICKY_MAX: usize = 65536;
 
 impl Affinity {
-    pub(crate) fn bound(&self, key: &BindingKey, now: Instant, refresh: bool) -> Option<Rated> {
+    pub(crate) fn bound(&self, key: &BindingKey, now: Instant, refresh: bool) -> Option<Binding> {
         let mut bindings = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (bound, expiry) = bindings.get_mut(key).filter(|(_, expiry)| *expiry > now)?;
         if refresh {
@@ -181,7 +188,7 @@ impl Affinity {
         Some(bound.clone())
     }
 
-    pub(crate) fn commit(&self, key: BindingKey, bound: Rated, now: Instant) {
+    pub(crate) fn commit(&self, key: BindingKey, bound: Binding, now: Instant) {
         let mut bindings = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if bindings.len() >= STICKY_MAX {
             bindings.retain(|_, (_, expiry)| *expiry > now);
@@ -196,20 +203,20 @@ impl Affinity {
 
 pub(crate) struct Decision {
     pub(crate) model: String,
-    pub(crate) rated: Option<Rated>,
+    pub(crate) binding: Binding,
     left: usize,
     pub(crate) need: Option<f64>,
     tried: Vec<String>,
 }
 
 impl Decision {
-    pub(crate) fn choosing_bound(router: &Router, bound: Rated, need: Option<f64>, suffix: Option<&str>) -> Self {
+    pub(crate) fn choosing_bound(router: &Router, bound: Binding, need: Option<f64>, suffix: Option<&str>) -> Self {
         Self {
             model: preferred_suffix(&bound.pattern, suffix),
             need,
-            tried: vec![bound.model.clone()],
+            tried: vec![split_suffix(&bound.pattern).0.to_owned()],
             left: router.fallback_models,
-            rated: Some(bound),
+            binding: bound,
         }
     }
 
@@ -227,13 +234,11 @@ impl Decision {
         let need = requirement(pool, difficulty, router.tier);
         let rated = need.and_then(|need| cheapest(pool, need));
         let model = rated.map(|pick| pick.pattern.as_str()).or(unrated)?;
-        Some(Self {
-            model: preferred_suffix(model, suffix),
-            rated: rated.cloned(),
-            left: router.fallback_models,
-            need,
-            tried: vec![split_suffix(model).0.to_owned()],
-        })
+        let binding = Binding {
+            pattern: model.to_owned(),
+            index: rated.map(|pick| pick.index),
+        };
+        Some(Self::choosing_bound(router, binding, need, suffix))
     }
 
     pub(crate) fn advance(&mut self, pool: &[Variant], candidates: &[String], suffix: Option<&str>) -> bool {
@@ -257,7 +262,10 @@ impl Decision {
         self.left -= 1;
         self.tried.push(split_suffix(model).0.to_owned());
         self.model = preferred_suffix(model, suffix);
-        self.rated = pick.cloned();
+        self.binding = Binding {
+            pattern: model.to_owned(),
+            index: pick.map(|v| v.index),
+        };
         true
     }
 }

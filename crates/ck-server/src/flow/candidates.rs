@@ -70,39 +70,45 @@ impl Run<'_> {
                 c
             })
             .collect();
-        if self.admitted.cost_limited() && !candidates.is_empty() {
+        if !candidates.is_empty() {
             let now = Instant::now();
-            let upstream = self.rt.control.selector().upstream();
-            candidates.retain_mut(|c| {
-                let target = self.upstream_models(c, route);
-                let pooled = target.models.len() > 1;
-                let mut cooling = None;
-                for (model, _) in target.models {
-                    if !self.alias_admitted(c, &model) || !self.priced(c, &model) {
-                        continue;
-                    }
-                    if !pooled {
-                        return true;
-                    }
-                    let Some(wait) = upstream.wait(&c.credential.id, &model, now) else {
-                        return true;
-                    };
-                    if cooling.as_ref().is_none_or(|(best, _)| wait < *best) {
-                        cooling = Some((wait, model));
-                    }
-                }
-                // The pool itself has no cooldown. Select on its first priced model to reopen.
-                if let Some((_, model)) = cooling {
-                    Arc::make_mut(c).model = model;
-                    return true;
-                }
-                false
-            });
-            if candidates.is_empty() {
+            candidates.retain_mut(|c| self.selectable_model(c, route, now));
+            if candidates.is_empty() && self.admitted.cost_limited() {
                 return Err(());
             }
         }
         Ok(candidates)
+    }
+
+    /// A pool has no cooldown of its own. When every eligible model is cooling,
+    /// selection and retry waits must use the first model to reopen.
+    fn selectable_model(&self, c: &mut Arc<ProviderCandidate>, route: &RouteMatch, now: Instant) -> bool {
+        let target = self.upstream_models(c, route);
+        let pooled = target.models.len() > 1;
+        if !pooled && !self.admitted.cost_limited() {
+            return true;
+        }
+        let upstream = self.rt.control.selector().upstream();
+        let mut cooling = None;
+        for (model, _) in target.models {
+            if !self.alias_admitted(c, &model) || !self.priced(c, &model) {
+                continue;
+            }
+            if !pooled {
+                return true;
+            }
+            let Some(wait) = upstream.wait(&c.credential.id, &model, now) else {
+                return true;
+            };
+            if cooling.as_ref().is_none_or(|(best, _)| wait < *best) {
+                cooling = Some((wait, model));
+            }
+        }
+        if let Some((_, model)) = cooling {
+            Arc::make_mut(c).model = model;
+            return true;
+        }
+        false
     }
 
     /// The upstream models `candidate` serves `route` with.

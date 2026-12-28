@@ -6,6 +6,8 @@ pub(crate) struct Cooldown {
     pub deadline: Instant,
     pub level: u32,
     pub status: u16,
+    /// An error rule overrides the account's cooling switch.
+    pub forced: bool,
     /// Quota-style cooldown (429 or Cloudflare): reported as a model cooldown.
     pub quota: bool,
     /// The failure that set it, for error summaries.
@@ -31,6 +33,7 @@ pub(crate) struct Cooldown {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct QuotaKind {
+    pub exhausted: bool,
     pub status: u16,
     pub reason: &'static str,
 }

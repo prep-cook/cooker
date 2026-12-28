@@ -74,6 +74,7 @@ fn clear_unauthorized_matches_per_key_kind() {
         deadline: now + Duration::from_secs(600),
         level: 0,
         status,
+        forced: false,
         quota: false,
         error: error.into(),
         since: SystemTime::now(),

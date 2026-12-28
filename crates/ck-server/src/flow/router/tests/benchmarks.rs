@@ -195,3 +195,39 @@ async fn model_router_aa_cold_cache_without_a_key_uses_first_model_without_judgi
     assert_eq!(aa.requests(), 0);
     assert_eq!(cache.0.read_dir().unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn unrated_binding_keeps_rated_fallback() {
+    use stream_upstream::{Reply, StreamUpstream};
+    let cache = CacheDir::new();
+    let file = cache.0.join("benchmarks.json");
+    let data = serde_json::json!({"fetchedAt":0,"data":[row("Top One", 70, 1)]});
+    std::fs::write(&file, data.to_string()).unwrap();
+    let busy = Reply::status(503, "application/json", BOOM);
+    let upstream = StreamUpstream::start([busy.clone(), Reply::json(REPLY), busy, Reply::json(REPLY)]).await;
+    let text = format!(
+        "artificial-analysis: {{cache-file: '{}'}}
+routing: {{cooldown: {{transient-error-cooldown-seconds: -1}}}}
+api-keys:
+  openai-compatibility:
+    - name: mock
+      base-url: '{}/v1'
+      keys: [{{api-key: fake-key}}]
+      models: [{{name: a}}, {{name: b}}, {{name: top, display-name: Top One}}]
+model-routers: [{{name: smart, judge: nobody, models: [a, b, top], fallback-models: 1}}]",
+        file.display(),
+        upstream.url()
+    );
+    let (rt, addr, server) = serving(&text).await;
+    let continuation = CHAT.replace("user", "assistant");
+    for body in [CHAT, &continuation] {
+        let mut client = send_chat(addr, body, "x-session-id: fallback\r\n").await;
+        let answer = response_text(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    }
+    assert_eq!(
+        upstream.captured().iter().map(wire_model).collect::<Vec<_>>(),
+        ["top", "a", "a", "top"]
+    );
+    finish(rt, server).await;
+}

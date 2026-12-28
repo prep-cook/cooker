@@ -36,13 +36,21 @@ impl State {
         self.wait(member.id(), member.model(), now).is_none() && !self.tokens_rejected(member)
     }
 
+    fn cooldowns_for(&self, cid: &str, model: &str) -> impl Iterator<Item = &Cooldown> {
+        [canonical_model(model), ""]
+            .into_iter()
+            .filter_map(move |m| self.cooldowns.get(&(cid.to_owned(), m.to_owned())))
+    }
+
     pub fn quota_cooling(&self, cid: &str, model: &str, now: Instant) -> bool {
-        let model = canonical_model(model);
-        [model, ""].into_iter().any(|m| {
-            self.cooldowns
-                .get(&(cid.to_owned(), m.to_owned()))
-                .is_some_and(|s| s.quota && s.until(now).is_some())
-        })
+        self.cooldowns_for(cid, model)
+            .any(|entry| entry.until(now).is_some() && entry.quota_kind.is_some())
+    }
+
+    pub fn quota_exhausted(&self, cid: &str, model: &str, now: Instant) -> bool {
+        self.cooldowns_for(cid, model)
+            .filter_map(|entry| entry.quota_block(now))
+            .any(|(end, kind)| end > now && kind.exhausted)
     }
 
     pub fn wait(&self, cid: &str, model: &str, now: Instant) -> Option<Duration> {
@@ -220,6 +228,8 @@ impl State {
                     provider: provider.trim().to_owned(),
                     auth_id: cid.to_owned(),
                     model: model.clone(),
+                    forced: state.forced,
+                    quota_exhausted: state.quota_kind.is_some_and(|kind| kind.exhausted),
                     next_retry_after: Some(at),
                     quota: if state.quota {
                         Quota {
@@ -265,6 +275,7 @@ impl State {
         entry.recorded = self.cooldowns.get(&key).map_or(0, |prev| prev.recorded);
         let prev = self.cooldowns.get(&key).filter(|prev| prev.deadline > now);
         let prev_wins = prev.is_some_and(|p| p.deadline > entry.deadline);
+        entry.forced |= prev.is_some_and(|p| p.forced && p.deadline >= entry.deadline);
         entry.deadline = prev.map_or(entry.deadline, |prev| prev.deadline.max(entry.deadline));
         // A live quota block under the entry this merges with stays: a record saved while
         // a 401 answered a quota is the 401's alone.
@@ -295,12 +306,14 @@ impl State {
         self.cooldowns.insert(key, entry);
     }
 
-    /// Drops the cooldowns of the credentials whose flag is set. Returns whether anything was
-    /// cleared.
-    pub fn clear_disabled(&mut self, credentials: &[(&str, bool)]) -> bool {
+    pub fn clear_disabled(&mut self, credentials: &[(&str, bool, bool)]) -> bool {
         let before = self.cooldowns.len();
-        self.cooldowns
-            .retain(|(id, _), _| credentials.iter().find(|(c, _)| *c == id).is_none_or(|(_, off)| !off));
+        self.cooldowns.retain(|(id, _), state| {
+            credentials
+                .iter()
+                .find(|(c, _, _)| *c == id)
+                .is_none_or(|(_, disabled, cooling_off)| !disabled && (!cooling_off || state.forced))
+        });
         self.cooldowns.len() != before
     }
 
@@ -361,6 +374,7 @@ fn restored_entry(record: &Record, deadline: Instant, trust: Trust, wall: System
         deadline,
         level: record.quota.backoff_level,
         status,
+        forced: record.forced,
         quota: record.quota.exceeded,
         error: if error.message.is_empty() {
             record.reason.clone()
@@ -370,7 +384,11 @@ fn restored_entry(record: &Record, deadline: Instant, trust: Trust, wall: System
         since: record.updated_at.unwrap_or(wall),
         credential: !record.model.trim().is_empty() && record.quota.reason == "credential_quota",
         trust,
-        quota_kind: record.quota.exceeded.then_some(QuotaKind { status, reason }),
+        quota_kind: record.quota.exceeded.then_some(QuotaKind {
+            status,
+            reason,
+            exhausted: record.quota_exhausted,
+        }),
         quota_under: None,
         recorded: 0,
     }

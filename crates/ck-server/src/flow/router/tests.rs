@@ -238,3 +238,55 @@ async fn finish(rt: Arc<Runtime>, server: tokio::task::JoinHandle<std::io::Resul
     let _ = server.await;
     rt.finish_shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn preview_skips_zero_weight() {
+    let upstream = stream_upstream::StreamUpstream::start([stream_upstream::Reply::json(REPLY)]).await;
+    let text = format!(
+        "routing: {{strategy: weighted-round-robin}}
+api-keys:
+  openai-compatibility:
+    - {{name: first, base-url: '{0}/v1', keys: [{{api-key: fake-a, weight: 0}}], models: [{{name: a}}]}}
+    - {{name: second, base-url: '{0}/v1', keys: [{{api-key: fake-b, weight: 1}}], models: [{{name: b}}]}}
+model-routers: [{{name: smart, judge: nobody, models: [a, b]}}]",
+        upstream.url()
+    );
+    let (rt, addr, server) = serving(&text).await;
+    let answer = response_text(&mut send_chat(addr, CHAT, "").await).await;
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    assert_eq!(wire_model(&upstream.captured()[0]), "b");
+    finish(rt, server).await;
+}
+
+#[tokio::test]
+async fn unrated_fallback_sticks() {
+    use stream_upstream::{Reply, StreamUpstream};
+    let upstream = StreamUpstream::start([
+        Reply::status(503, "application/json", BOOM),
+        Reply::json(REPLY),
+        Reply::json(REPLY),
+    ])
+    .await;
+    let text = format!(
+        "routing: {{cooldown: {{transient-error-cooldown-seconds: -1}}}}
+api-keys:
+  openai-compatibility:
+    - name: mock
+      base-url: '{}/v1'
+      keys: [{{api-key: fake-key}}]
+      models: [{{name: a}}, {{name: b}}]
+model-routers: [{{name: smart, judge: nobody, models: [a, b], fallback-models: 1}}]",
+        upstream.url()
+    );
+    let (rt, addr, server) = serving(&text).await;
+    for _ in 0..2 {
+        let mut client = send_chat(addr, CHAT, "x-session-id: fallback\r\n").await;
+        let answer = response_text(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    }
+    assert_eq!(
+        upstream.captured().iter().map(wire_model).collect::<Vec<_>>(),
+        ["a", "b", "b"]
+    );
+    finish(rt, server).await;
+}

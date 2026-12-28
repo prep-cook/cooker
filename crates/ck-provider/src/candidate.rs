@@ -114,6 +114,8 @@ pub fn classify(error: &ExecError, credential: &Credential, rules: &Rules) -> Fa
         cloudflare: crate::classify::is_cloudflare(go_status, &text),
         invalid_grant: crate::classify::is_invalid_grant(go_status, &text),
         credential_scoped: crate::classify::credential_scoped(error),
+        quota_exhausted: crate::antigravity::handles(&credential.provider)
+            && crate::antigravity_credits::quota_exhausted(error),
         terms_violation: error.upstream
             && crate::antigravity::handles(&credential.provider)
             && crate::antigravity::terms_violation(go_status, &error.body),

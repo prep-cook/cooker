@@ -232,6 +232,7 @@ mod go_classify {
                 force_cooldown: false,
             },
             cooling_disabled: false,
+            quota_exhausted: false,
             text: t,
         }
     }

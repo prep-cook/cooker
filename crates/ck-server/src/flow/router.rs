@@ -3,10 +3,10 @@
 use super::*;
 use crate::inference::model_router::{self, BenchmarkCatalog, Decision, Rated, Router, Settings};
 use crate::observability::usage_record::SessionFacts;
-use ck_data_control::select::balance;
+use ck_data_control::select::{balance, strategy};
 use ck_provider::codec::internal;
 use ck_provider::exec::{ResolvedModel, ResolvedSource};
-use ck_quota::upstream::Member;
+use ck_quota::upstream::{Member, admits};
 
 fn rated_specs<'a>(
     model: &'a str,
@@ -245,9 +245,9 @@ impl Run<'_> {
             }
             if !counting
                 && matches!(outcome, AttemptOutcome::Committed(_))
-                && let (Some(key), Some(binding)) = (key, decision.rated)
+                && let Some(key) = key
             {
-                self.rt.model_router.commit(key, binding, Instant::now());
+                self.rt.model_router.commit(key, decision.binding, Instant::now());
             }
             let mut response = self.render(outcome);
             let model = canonical_model(&decision.model);
@@ -275,13 +275,12 @@ impl Run<'_> {
             .as_ref()
             .and_then(|key| self.rt.model_router.bound(key, Instant::now(), !counting))
             .filter(|bound| {
+                let (bound_model, used) = model_router::split(&bound.pattern);
                 available.iter().any(|candidate| {
                     let (model, effort) = model_router::split(candidate);
-                    model.go_eq_fold(&bound.model)
+                    model.go_eq_fold(bound_model)
                         && effort.is_none_or(|effort| {
-                            model_router::split(&bound.pattern)
-                                .1
-                                .is_some_and(|used| effort.trim().eq_ignore_ascii_case(used.trim()))
+                            used.is_some_and(|used| effort.trim().eq_ignore_ascii_case(used.trim()))
                         })
                 })
             });
@@ -303,10 +302,14 @@ impl Run<'_> {
         };
         let mut decision = Decision::choose(model_router, rated, first, &self.call.body, tokens, suffix, grade)?;
         if let Some(bound) = bound
-            && (retain || decision.rated.as_ref().is_none_or(|pick| pick.index <= bound.index))
+            && (retain || decision.binding.index <= bound.index)
         {
             // A newly graded turn falls back within its own requirement, not the bound model's.
-            let need = if retain { Some(bound.index) } else { decision.need };
+            let need = if retain {
+                bound.index.or(decision.need)
+            } else {
+                decision.need
+            };
             decision = Decision::choosing_bound(model_router, bound, need, suffix);
         }
         Some(decision)
@@ -446,7 +449,8 @@ impl Router {
         tokens: usize,
         mut blocked: impl FnMut(&str, &str) -> bool,
     ) -> Vec<Arc<registry::Spec>> {
-        if c.disabled() || balance::excludes(&self.routing.providers, c) {
+        let strategy = strategy(route.load_balancer.is_some(), self.routing.strategy);
+        if c.disabled() || !admits(c, strategy) || balance::excludes(&self.routing.providers, c) {
             return Vec::new();
         }
         let model = attempt_model(c, route);
