@@ -206,6 +206,8 @@ mod error_events;
 mod image_prices;
 #[path = "flow_tests/key_policy.rs"]
 mod key_policy;
+#[path = "flow_tests/live_evict.rs"]
+mod live_evict;
 #[path = "flow_tests/native_terminal.rs"]
 mod native_terminal;
 #[path = "flow_tests/probe_recheck.rs"]

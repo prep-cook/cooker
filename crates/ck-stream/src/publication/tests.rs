@@ -96,7 +96,7 @@ fn metadata_pressure_without_a_victim_refuses_the_append() {
     kept.append(b"kept").unwrap();
     let _permit = kept.reserve_metadata(kept.stream.metadata_available()).unwrap();
     let mut writer = store.create().unwrap();
-    assert!(matches!(writer.append(b"new"), Err(Error::StorageExhausted)));
+    assert!(matches!(writer.append(b"new"), Err(Error::StoreFull)));
     assert!(!kept.stream.is_invalidated());
     assert_eq!(writer.stream.state.lock().terminal, Some(Terminal::StorageExhausted));
 }
@@ -145,12 +145,16 @@ fn metadata_growth_skips_leased_units_then_reclaims_them() {
     request.append(b"request").unwrap();
     let mut response = store.create_dependent(&request).unwrap();
     response.append(b"response").unwrap();
+    request.finish(Terminal::Done);
+    response.finish(Terminal::Done);
     let mut reader = store.reader(response.id(), 0).unwrap();
     let std::task::Poll::Ready(Some(Read::Record(lease))) = reader.try_next() else {
         panic!("expected a record");
     };
+    drop(reader);
     let mut other = store.create().unwrap();
     other.append(b"other").unwrap();
+    other.finish(Terminal::Done);
     let mut running = store.create().unwrap();
     for n in 1..=5 {
         running.append(&[0; 5][..n]).unwrap();
@@ -168,6 +172,7 @@ fn metadata_growth_skips_leased_units_then_reclaims_them() {
     assert!(response.stream.is_invalidated());
     assert!(!running.stream.is_invalidated());
     drop(permit);
+    let reader = store.reader(running.id(), 0).unwrap();
     running.finish(Terminal::Gone);
     assert_eq!(total(&running), READER_BYTES);
     drop(reader);
@@ -180,6 +185,7 @@ fn metadata_pressure_retries_each_reservation_outside_stream_locks() {
         let (_dir, store) = small_store();
         let mut cached = store.create().unwrap();
         cached.append(b"old").unwrap();
+        cached.finish(Terminal::Done);
         let mut kept = store.create().unwrap();
         kept.keep_cached();
         let limit = store.limits().total_metadata_bytes;

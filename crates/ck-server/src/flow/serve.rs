@@ -30,7 +30,7 @@ pub(super) async fn serve(
     };
     let (mut upload, mut owned) = match client_fence(rt, &call, identity, media) {
         Ok(fenced) => fenced,
-        Err(failure) => return local((failure.status(), call.protocol.failure(&failure))),
+        Err(failure) => return local((failure.status(), call.protocol.admission_failure(&failure))),
     };
     if let Some(obs) = &call.observation {
         obs.request_shape(&owned.document, &call.headers, call.stream);
@@ -49,8 +49,7 @@ pub(super) async fn serve(
             Ok(turn) => turn,
             Err(refusal) => {
                 upload.finish(Terminal::Gone);
-                let response = refusal.response();
-                return local((response.status().as_u16(), response));
+                return local(turn_refusal(call.protocol, refusal));
             }
         }
     } else {
@@ -67,10 +66,7 @@ pub(super) async fn serve(
         let cancel = rt.response_shutdown.child_token();
         let queued = match responses_state::background(rt, call.scope.clone(), turn, &call.model, cancel.clone()) {
             Ok(queued) => queued,
-            Err(refusal) => {
-                let response = refusal.response();
-                return local((response.status().as_u16(), response));
-            }
+            Err(refusal) => return local(turn_refusal(call.protocol, refusal)),
         };
         let rt = rt.clone();
         rt.tasks.clone().spawn(async move {
@@ -85,6 +81,14 @@ pub(super) async fn serve(
         return queued;
     }
     foreground(rt, request, call, snapshot, registry, prepared).await
+}
+
+fn turn_refusal(protocol: Protocol, refusal: responses_state::Refused) -> Local {
+    let response = match refusal {
+        responses_state::Refused::StoreFull => protocol.busy(),
+        _ => refusal.response(),
+    };
+    (response.status().as_u16(), response)
 }
 
 /// Step 5: the client fence. The request stream and the document read into it.
@@ -162,7 +166,7 @@ async fn run(
     let id = call.origin.request_id();
     let refuse = |failure: Failure| {
         log::local(id, call.reference.as_deref(), failure.status(), call.began);
-        call.protocol.failure(&failure)
+        call.protocol.admission_failure(&failure)
     };
     let limited = request.cost_limited();
     let (include_usage, image_model) = match request_options(&call, &owned, limited) {
@@ -376,7 +380,7 @@ impl Run<'_> {
         {
             response.headers_mut().insert("x-ck-routed-provider", value);
         }
-        if let Some(value) = self.trace {
+        if let Some(value) = self.trace.take() {
             response.headers_mut().insert("x-ck-trace-id", value);
         }
         if self.number == 0 {

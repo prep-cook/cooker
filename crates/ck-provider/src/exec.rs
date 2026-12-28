@@ -336,6 +336,7 @@ pub enum FailureScope {
 /// Why cooker itself ended an exchange's stream. Retry decisions read this, never the message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamFailure {
+    StoreFull,
     StorageExhausted,
     Gone,
     /// A gateway defect, which another credential would meet too.
@@ -391,7 +392,9 @@ impl ExecError {
     /// The failure of a stream cooker itself ended.
     pub fn stream(cause: StreamFailure) -> Self {
         let (status, scope, code) = match cause {
-            StreamFailure::StorageExhausted => (503, FailureScope::Request, "stream.storage_exhausted"),
+            StreamFailure::StoreFull | StreamFailure::StorageExhausted => {
+                (503, FailureScope::Request, "stream.storage_exhausted")
+            }
             StreamFailure::Gone => (410, FailureScope::Request, "stream.gone"),
             StreamFailure::Defect => (500, FailureScope::Request, "stream.producer_lost"),
             StreamFailure::ProducerPanic => (502, FailureScope::Transport, "stream.producer_lost"),
@@ -409,6 +412,7 @@ impl ExecError {
     /// The failure of the stream store.
     pub fn stored(error: &ck_stream::Error) -> Self {
         Self::stream(match error {
+            ck_stream::Error::StoreFull => StreamFailure::StoreFull,
             ck_stream::Error::StorageExhausted | ck_stream::Error::Io(_) => StreamFailure::StorageExhausted,
             ck_stream::Error::Gone => StreamFailure::Gone,
             _ => StreamFailure::Defect,
@@ -490,7 +494,10 @@ pub(crate) fn copy(lease: &ScratchLease) -> Result<Vec<u8>, ExecError> {
 pub(crate) fn encoding(error: codec::Error) -> ExecError {
     match error {
         codec::Error::Storage(
-            error @ (ck_stream::Error::StorageExhausted | ck_stream::Error::Io(_) | ck_stream::Error::Gone),
+            error @ (ck_stream::Error::StoreFull
+            | ck_stream::Error::StorageExhausted
+            | ck_stream::Error::Io(_)
+            | ck_stream::Error::Gone),
         ) => ExecError::stored(&error),
         error => ExecError::local(500, FailureScope::Request, format!("request encoding failed: {error}")),
     }
@@ -508,6 +515,12 @@ mod tests {
         assert_eq!((defect.status, defect.scope), (500, FailureScope::Request));
         assert_eq!((panic.status, panic.scope), (502, FailureScope::Transport));
         assert_ne!(defect.stream_failure, panic.stream_failure);
+
+        let full = encoding(codec::Error::Storage(ck_stream::Error::StoreFull));
+        let quota = encoding(codec::Error::Storage(ck_stream::Error::StorageExhausted));
+        assert_eq!(full.body, quota.body);
+        assert_eq!(full.stream_failure, Some(StreamFailure::StoreFull));
+        assert_eq!(quota.stream_failure, Some(StreamFailure::StorageExhausted));
 
         let gone = encoding(codec::Error::Storage(ck_stream::Error::Gone));
         assert_eq!((gone.status, gone.stream_failure), (410, Some(StreamFailure::Gone)));

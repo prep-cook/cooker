@@ -213,7 +213,9 @@ impl From<codec::Error> for Failure {
     fn from(error: codec::Error) -> Self {
         match error {
             codec::Error::Storage(ck_stream::Error::Gone | ck_stream::Error::Closed) => Self::Gone,
-            codec::Error::Storage(ck_stream::Error::StorageExhausted | ck_stream::Error::Io(_)) => Self::Storage,
+            codec::Error::Storage(
+                ck_stream::Error::StoreFull | ck_stream::Error::StorageExhausted | ck_stream::Error::Io(_),
+            ) => Self::Storage,
             _ => Self::Defect,
         }
     }

@@ -44,7 +44,7 @@ impl MetadataPermit {
                 state.external_metadata += extra;
                 Ok(())
             });
-            if matches!(result, Err(Error::StorageExhausted)) {
+            if matches!(result, Err(Error::StoreFull | Error::StorageExhausted)) {
                 self.stream.exhausted();
             }
             result?;
@@ -95,7 +95,7 @@ impl Writer {
     /// `StorageExhausted`; after the terminal they fail only this call.
     pub fn begin_scratch(&mut self, len: usize) -> Result<ScratchReservation, Error> {
         let result = self.stream.with_metadata(|| self.reserve_scratch(len));
-        if matches!(result, Err(Error::StorageExhausted | Error::Io(_))) {
+        if matches!(result, Err(Error::StoreFull | Error::StorageExhausted | Error::Io(_))) {
             self.stream.exhausted();
         }
         result

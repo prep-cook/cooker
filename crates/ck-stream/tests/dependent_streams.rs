@@ -46,7 +46,7 @@ fn a_header_slot_for_a_dependent_never_evicts_its_request() {
     let mut request = store.create().unwrap();
     request.append(b"request").unwrap();
     clock.advance(Duration::from_secs(1));
-    let _other = store.create().unwrap();
+    store.create().unwrap().finish(Terminal::Done);
     clock.advance(Duration::from_secs(1));
 
     // Both slots are taken and the request is the least recently read stream.

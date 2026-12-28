@@ -51,8 +51,17 @@ pub(super) struct Run<'a> {
     pub(super) trace: Option<HeaderValue>,
 }
 
+impl Drop for Run<'_> {
+    fn drop(&mut self) {
+        // No further attempt can start, even on cancellation. The finalizer and client
+        // readers still protect the exchange until settlement and delivery end.
+        self.upload.0.allocator().finish(Terminal::Done);
+    }
+}
+
 /// What one selected candidate came to.
 pub(super) enum Tried {
+    Busy,
     /// Committed: the client's response.
     Done(Response),
     Judged(Option<u32>),
@@ -79,6 +88,7 @@ pub(super) enum Ran {
 }
 
 pub(super) enum AttemptOutcome {
+    Busy,
     Committed(Response),
     Judged(Option<u32>),
     Stop(Paired<Failure>),
@@ -293,6 +303,7 @@ impl Run<'_> {
                 }
             };
             match self.try_candidate(lease, rounds).await {
+                Some(Tried::Busy) => return ControlFlow::Break(AttemptOutcome::Busy),
                 Some(Tried::Done(response)) => return ControlFlow::Break(AttemptOutcome::Committed(response)),
                 Some(Tried::Judged(grade)) => return ControlFlow::Break(AttemptOutcome::Judged(grade)),
                 Some(Tried::Stop(error)) => return ControlFlow::Break(AttemptOutcome::Stop(error.failure())),
@@ -389,6 +400,7 @@ impl Run<'_> {
 
     pub(super) fn render(&self, outcome: AttemptOutcome) -> Response {
         match outcome {
+            AttemptOutcome::Busy => self.call.protocol.busy(),
             AttemptOutcome::Committed(response) => response,
             AttemptOutcome::Stop(failure) | AttemptOutcome::Exhausted(failure) => failure.render(self),
             AttemptOutcome::Judged(_) => unreachable!("private grade cannot be rendered publicly"),
@@ -431,6 +443,10 @@ impl Run<'_> {
                         .unwrap_or(Tried::Reselect);
                 }
                 Ran::Stop(error, stopped) => {
+                    if !stopped.started && error.stream_failure == Some(StreamFailure::StoreFull) {
+                        self.number -= 1;
+                        return Tried::Busy;
+                    }
                     self.release_stopped(stopped, &error);
                     return Tried::Stop(error.into());
                 }

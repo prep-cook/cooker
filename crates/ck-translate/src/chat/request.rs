@@ -200,7 +200,9 @@ impl codec::RequestIngress for Ingress {
         }
         if let Err(error) = self.prepare(owner) {
             self.failed = true;
-            ck_provider::codec::chat::failure(&mut self.emitter, owner, "client")?;
+            if !matches!(error, Error::Storage(_)) {
+                ck_provider::codec::chat::failure(&mut self.emitter, owner, "client")?;
+            }
             return Err(error);
         }
         let doc = &self.document;
@@ -213,7 +215,9 @@ impl codec::RequestIngress for Ingress {
             Ok(ready) => ready,
             Err(error) => {
                 self.failed = true;
-                ck_provider::codec::chat::failure(&mut self.emitter, owner, "client")?;
+                if !matches!(error, Error::Storage(_)) {
+                    ck_provider::codec::chat::failure(&mut self.emitter, owner, "client")?;
+                }
                 return Err(error);
             }
         };

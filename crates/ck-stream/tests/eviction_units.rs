@@ -36,7 +36,7 @@ fn a_leased_member_keeps_its_whole_unit() {
     clock.advance(Duration::from_secs(1));
 
     let mut other = store.create().unwrap();
-    assert!(matches!(other.append(b"x"), Err(Error::StorageExhausted)));
+    assert!(matches!(other.append(b"x"), Err(Error::StoreFull)));
     assert!(lease.chunk(lease.record().start).is_ok());
     assert!(store.reader(unread.id(), 0).is_ok());
     assert!(store.reader(request.id(), 0).is_ok());

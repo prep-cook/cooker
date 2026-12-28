@@ -137,7 +137,12 @@ impl Record<'_> {
             );
             if published.is_ok() {
                 route.usage(scope.as_deref(), &snapshot);
-            } else if matches!(published, Err(Error::Storage(ck_stream::Error::StorageExhausted))) {
+            } else if matches!(
+                published,
+                Err(Error::Storage(
+                    ck_stream::Error::StoreFull | ck_stream::Error::StorageExhausted
+                ))
+            ) {
                 route.unpublished_usage(scope, snapshot);
             }
             published?;

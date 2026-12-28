@@ -606,4 +606,6 @@ At startup, cooker sets aside 64 MiB of the lowest finite cgroup `memory.max` fo
 
 The shared metadata limit is what remains of the cgroup memory limit after the pool and the 64 MiB reserve. Without a cgroup limit, the shared metadata limit is one quarter of the pool or 8 MiB, whichever is larger. Each request and its dependent responses still share an 8 MiB limit.
 
-When metadata runs short, cooker evicts the least recently read streams first. It skips protected streams and groups with outstanding reader leases. If eviction cannot free enough space, the allocation fails with `stream.storage_exhausted`.
+When frames, metadata or stream headers run short, cooker evicts finished exchanges in order of least recent read. It skips protected streams, unsettled attempts and exchanges with attached readers or outstanding reader leases.
+
+If the shared pool cannot admit a new request or Realtime session, cooker returns HTTP 503 `server_busy` with `Retry-After` without sending the request upstream or charging it. A request that exceeds its own storage limit gets no `Retry-After`. If a running request cannot allocate its next frame, its stream ends with `stream.storage_exhausted`.

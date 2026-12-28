@@ -330,7 +330,11 @@ fn totalcap(backend: &Backend) -> Result<Value> {
             }
         };
         ensure!(
-            matches!(error, ck_stream::Error::StorageExhausted),
+            if stream < 16 {
+                matches!(error, ck_stream::Error::StorageExhausted)
+            } else {
+                matches!(error, ck_stream::Error::StoreFull)
+            },
             "unexpected cap error {error}"
         );
         terminal_error(&mut reader)?;

@@ -96,6 +96,7 @@ pub struct Index<H, C> {
 struct Slots<H, C> {
     entries: HashMap<ResponseId, Slot<H, C>>,
     capacity: usize,
+    sweep_at: usize,
 }
 enum Slot<H, C> {
     Reserved,
@@ -146,6 +147,7 @@ impl<H: Retained, C> Index<H, C> {
             slots: Mutex::new(Slots {
                 entries: HashMap::new(),
                 capacity,
+                sweep_at: 64,
             }),
         }
     }
@@ -372,12 +374,14 @@ impl<H: Retained, C> Slots<H, C> {
     }
 
     fn insert(&mut self, id: ResponseId, slot: Slot<H, C>) -> bool {
-        if self.entries.len() >= self.capacity {
+        let full = self.entries.len() >= self.capacity;
+        if full || self.entries.len() >= self.sweep_at {
             self.entries.retain(|_, slot| match slot {
                 Slot::Published(entry) => !entry.retained.gone(),
-                Slot::Background(bg) => bg.info.state == Phase::Running,
+                Slot::Background(bg) => !full || bg.info.state == Phase::Running,
                 Slot::Reserved => true,
             });
+            self.sweep_at = (2 * self.entries.len()).max(64);
         }
         if self.entries.len() >= self.capacity {
             return false;
@@ -406,6 +410,27 @@ mod tests {
         fn gone(&self) -> bool {
             false
         }
+    }
+
+    #[test]
+    fn evicted_turns_leave_the_index_before_capacity() {
+        #[derive(Clone)]
+        struct Evicted;
+        impl Retained for Evicted {
+            fn gone(&self) -> bool {
+                true
+            }
+        }
+        let index: Index<Evicted, ()> = Index::new(131_072);
+        let running = ResponseId::random();
+        assert!(index.reserve(running, false));
+        for _ in 0..256 {
+            let id = ResponseId::random();
+            assert!(index.reserve(id, false));
+            index.fill(id, HistoryScope::Open, Evicted, false, None, None);
+        }
+        assert!(index.slots().entries.len() <= 64);
+        assert!(index.release(running));
     }
 
     #[test]

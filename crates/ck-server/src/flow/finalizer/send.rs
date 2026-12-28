@@ -58,9 +58,9 @@ impl Finalizer {
             .with_reply_limit(self.private.then_some(router::REPLY_LIMIT))
             .with_resend_fence(&live)
             .with_native(self.native.as_ref(), self.previous.map(|_| &lookup as &_), &storage);
-        let logical = &mut seen.logical;
+        let mut observe = None;
         let start = async {
-            *logical = self.observed_dispatch(target);
+            observe = self.observe_dispatch(target);
             if call.socket.is_some() && !self.http_only {
                 rt.executors
                     .start_turn(&provider, &mut request, &mut upload, response, readers)
@@ -87,7 +87,11 @@ impl Finalizer {
         // An HTTP client that left ended its attempt, whatever upstream refused since.
         let departed =
             self.drains && call.socket.is_none() && self.cancel.as_ref().is_some_and(CancellationToken::is_cancelled);
-        answer.map_err(|error| if departed { ended(Terminal::Cancelled) } else { error })
+        let answer = answer.map_err(|error| if departed { ended(Terminal::Cancelled) } else { error });
+        if !answer.as_ref().is_err_and(|error| seen.unsent_full(error)) {
+            seen.logical = observe.and_then(|record| record());
+        }
+        answer
     }
 
     /// An LCP pick's session is the attempt's canonical session.
@@ -136,28 +140,29 @@ impl Finalizer {
         held.is_some()
     }
 
-    /// The ordinal of this dispatch in the request's observation, which is discarded when it
-    /// cannot name the target or the model.
-    fn observed_dispatch(&self, target: &Target) -> Option<std::num::NonZeroU32> {
+    /// Takes the observation's configuration at dispatch, but records only counted attempts.
+    fn observe_dispatch<'a>(
+        &'a self,
+        target: &'a Target,
+    ) -> Option<impl FnOnce() -> Option<std::num::NonZeroU32> + 'a> {
         let obs = self.call.observation.as_ref()?;
-        let (Some((generation, target_slot, public, row)), Some(config_generation)) =
-            (self.selected, self.rt.observed_config_generation(&self.config))
-        else {
+        let config = self.rt.observed_config_generation(&self.config);
+        Some(move || {
+            let model = |row| match row {
+                Some(ordinal) => Some(SelectedModel::Catalogue { ordinal }),
+                None => self
+                    .call
+                    .uncatalogued_model(&self.rt, obs, &target.upstream_model)
+                    .map(|ordinal| SelectedModel::Uncatalogued { ordinal }),
+            };
+            if let (Some(config), Some((generation, target_slot, public, row))) = (config, self.selected)
+                && let Some(model) = model(row)
+            {
+                return obs.attempt(config, generation, target_slot, public, model);
+            }
             obs.discard();
-            return None;
-        };
-        let model = match row {
-            Some(ordinal) => Some(SelectedModel::Catalogue { ordinal }),
-            None => self
-                .call
-                .uncatalogued_model(&self.rt, obs, &target.upstream_model)
-                .map(|ordinal| SelectedModel::Uncatalogued { ordinal }),
-        };
-        let Some(model) = model else {
-            obs.discard();
-            return None;
-        };
-        obs.attempt(config_generation, generation, target_slot, public, model)
+            None
+        })
     }
 
     /// Ends once the attempt's own client left and its usage is not waited for any longer.

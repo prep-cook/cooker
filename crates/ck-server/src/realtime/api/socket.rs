@@ -202,16 +202,13 @@ async fn sideband(inbound: Inbound, style: Sideband, call_id: String) -> Respons
         return socket_limit(&live, Some(&call_id));
     };
     let selection_headers = principal.selection_headers(&headers);
+    let reserved = match session::reserve(&rt, &principal.request, Events::Sideband, None) {
+        Ok(reserved) => reserved,
+        Err(response) => return *response,
+    };
     // Go: a pick pinned to the call's credential that lasts as long as this relay.
-    let lease = match select_oauth(
-        &rt,
-        &principal,
-        Some(&call.auth_id),
-        None,
-        &selection_headers,
-        &[],
-        Some(&call_id),
-    ) {
+    let pinned = Some(call.auth_id.as_str());
+    let lease = match select_oauth(&rt, &principal, pinned, None, &selection_headers, &[], Some(&call_id)) {
         Ok(lease) => lease,
         Err(rejection) => return rejection.render(),
     };
@@ -243,7 +240,6 @@ async fn sideband(inbound: Inbound, style: Sideband, call_id: String) -> Respons
         rt: rt.clone(),
         settings: live.settings,
         events: Events::Sideband,
-        model: None,
         upstream_model: String::new(),
         credential: credential.clone(),
         call_id: Some(call_id.clone()),
@@ -251,7 +247,7 @@ async fn sideband(inbound: Inbound, style: Sideband, call_id: String) -> Respons
         meter: principal.meter(&rt, &credential, ""),
         hangup: call.ended.clone(),
     };
-    upgrade(ws, upstream, opened, move || end_sideband(guard, slot, lease))
+    upgrade(ws, upstream, opened, reserved, move || end_sideband(guard, slot, lease))
 }
 
 fn sideband_scope(principal: &Principal, call: &super::calls::Call) -> Option<Response> {
@@ -353,16 +349,13 @@ async fn direct(inbound: Inbound, model: String) -> Response {
     let Some(slot) = live.sockets.take(&principal.key) else {
         return socket_limit(&live, None);
     };
+    let reserved = match session::reserve(&rt, &principal.request, Events::Realtime, Some(&requested)) {
+        Ok(reserved) => reserved,
+        Err(response) => return *response,
+    };
     let selection_headers = principal.selection_headers(&headers);
-    let lease = match select_oauth(
-        &rt,
-        &principal,
-        None,
-        Some(&selection_model),
-        &selection_headers,
-        &[],
-        None,
-    ) {
+    let upstream_model = Some(selection_model.as_str());
+    let lease = match select_oauth(&rt, &principal, None, upstream_model, &selection_headers, &[], None) {
         Ok(lease) => lease,
         Err(rejection) => return rejection.render(),
     };
@@ -395,7 +388,6 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         rt: rt.clone(),
         settings: live.settings,
         events: Events::Realtime,
-        model: Some(requested.clone()),
         upstream_model: selection_model.clone(),
         credential: credential.clone(),
         call_id: None,
@@ -404,7 +396,7 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         hangup: CancellationToken::new(),
     };
     // Go `selection.Retain()` until the session closes.
-    upgrade(ws, upstream, opened, move || {
+    upgrade(ws, upstream, opened, reserved, move || {
         drop(slot);
         drop(lease);
     })
@@ -502,6 +494,7 @@ fn upgrade(
     ws: WebSocketUpgrade,
     upstream: LiveSocket,
     opened: Opened,
+    reserved: session::Reserved,
     ended: impl FnOnce() + Send + 'static,
 ) -> Response {
     let mut ws = ws
@@ -513,7 +506,7 @@ fn upgrade(
     let tracked = opened.rt.tasks.token();
     ws.on_upgrade(move |downstream| async move {
         let _tracked = tracked;
-        session::run(opened, downstream, upstream).await;
+        session::run(opened, reserved, downstream, upstream).await;
         ended();
     })
 }

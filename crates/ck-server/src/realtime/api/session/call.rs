@@ -18,7 +18,12 @@ use super::{Opened, Stop, Transport, drive, error_event, settle_and_log};
 
 /// Runs a relayed WebRTC call's `oai-events` data channel as a live session, then logs its end
 /// and records its usage. Returns the end's cause, which closes the call and its media.
-pub(in super::super) async fn run_call(opened: Opened, events: Events, media: &dyn MediaSession) -> &'static str {
+pub(in super::super) async fn run_call(
+    opened: Opened,
+    reserved: super::Reserved,
+    events: Events,
+    media: &dyn MediaSession,
+) -> &'static str {
     let started = Instant::now();
     let Events {
         from_client,
@@ -47,7 +52,7 @@ pub(in super::super) async fn run_call(opened: Opened, events: Events, media: &d
         sink: UpstreamTx(to_upstream),
         frames: frames.boxed(),
     };
-    let (session_id, ended, held) = drive(&opened, upstream, read, write).await;
+    let (session_id, ended, held) = drive(&opened, reserved, upstream, read, write).await;
     let stop = *stop.lock().unwrap_or_else(PoisonError::into_inner);
     let transport = Transport::Call(media.rtp());
     settle_and_log(opened, started, &session_id, ended, held, stop, transport).await

@@ -77,6 +77,7 @@ fn tmpfs_enospc_evicts_once_then_reports_the_os_error() {
     let _filler = fill(dir.path());
     let mut new = store.create().unwrap();
     new.append(&[1; 10]).unwrap();
+    new.finish(Terminal::Done);
     assert!(matches!(store.reader(old, 0), Err(Error::Gone)));
     assert_eq!(store.used_frames(), 1);
     let mut last = store.create().unwrap();
@@ -103,6 +104,7 @@ fn tmpfs_cold_prefault_failure_evicts_once_then_reports_the_os_error() {
     for _ in 0..4 {
         old.append(&[3; FRAME_BYTES]).unwrap();
     }
+    old.finish(Terminal::Done);
     let mut expired = store.create().unwrap();
     for _ in 0..30 {
         expired.append(&[4; FRAME_BYTES]).unwrap();

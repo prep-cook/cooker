@@ -29,7 +29,7 @@ impl Run<'_> {
     pub(super) fn warm_up(&mut self) -> Response {
         self.warm_up_answer().unwrap_or_else(|error| {
             let failure = Failure::Exec(codec_stop(error));
-            self.call.protocol.failure(&failure)
+            self.call.protocol.admission_failure(&failure)
         })
     }
 

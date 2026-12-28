@@ -37,6 +37,8 @@ pub enum Terminal {
 #[derive(Debug)]
 pub enum Error {
     Gone,
+    /// No slot, frame or metadata space remains in the shared store after eviction.
+    StoreFull,
     StorageExhausted,
     InvalidPosition,
     InvalidRecord,
@@ -49,7 +51,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Gone => f.write_str("stream.gone"),
-            Self::StorageExhausted => f.write_str("stream.storage_exhausted"),
+            Self::StoreFull | Self::StorageExhausted => f.write_str("stream.storage_exhausted"),
             Self::InvalidPosition => f.write_str("invalid stream position"),
             Self::InvalidRecord => f.write_str("invalid record length or alignment"),
             Self::IncompleteRecord => f.write_str("record reservation is not completely written"),

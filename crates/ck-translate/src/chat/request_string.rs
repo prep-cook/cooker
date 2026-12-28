@@ -179,9 +179,8 @@ impl Ingress {
         Ok(())
     }
 
-    /// Feeds `bytes` to the scanner, or finishes it at the body end. When the step fails, held
-    /// string input the scanner validated before it is published, without ending the string,
-    /// before the error returns; a failed scanner no longer reports positions.
+    /// Feeds `bytes` to the scanner, or finishes it at the body end. On a parse failure, publish
+    /// held string input the scanner already validated; a storage failure may have ended the stream.
     pub(super) fn scan(&mut self, owner: &mut Writer, bytes: Option<&[u8]>) -> Result<()> {
         let scanner = self.scanner.as_ref().ok_or(Error::Closed)?;
         let held = match &self.string {
@@ -201,7 +200,7 @@ impl Ingress {
                 .ok_or(Error::Closed)?
                 .finish(self.document.input()),
         };
-        if result.is_err()
+        if result.as_ref().is_err_and(|error| !matches!(error, Error::Storage(_)))
             && let Some(wire) = held
         {
             self.append_string(owner, wire, true)?;

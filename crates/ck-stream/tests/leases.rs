@@ -47,10 +47,7 @@ fn a_failed_reservation_rolls_back_and_keeps_a_leased_stream() {
     held.append(&[1; 2 * FRAME_BYTES]).unwrap();
     let pinned = lease(&store, held.id());
     let mut writer = store.create().unwrap();
-    assert!(matches!(
-        writer.append(&[2; 3 * FRAME_BYTES]),
-        Err(Error::StorageExhausted)
-    ));
+    assert!(matches!(writer.append(&[2; 3 * FRAME_BYTES]), Err(Error::StoreFull)));
     assert_eq!(store.used_frames(), 2);
     assert!(pinned.chunk(pinned.record().start).is_ok());
 }
@@ -67,7 +64,10 @@ fn leased_frames_stay_used_until_the_last_lease_drops() {
             "release" => writer.release_before(record.end).unwrap(),
             "gone" => writer.finish(Terminal::Gone),
             // The only slot is taken, so admission evicts.
-            "evict" => drop(store.create().unwrap()),
+            "evict" => {
+                writer.finish(Terminal::Done);
+                drop(store.create().unwrap());
+            }
             "expire" => {
                 clock.advance(Duration::from_secs(3601));
                 store.tick().unwrap();

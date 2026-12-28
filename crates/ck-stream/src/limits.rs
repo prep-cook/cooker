@@ -23,7 +23,7 @@ pub struct Config {
     pub max_metadata_bytes: usize,
     pub cache_ttl: Duration,
     /// Streams live at once. Not a cache limit: creating a stream with none free evicts the
-    /// least recently read stream.
+    /// least recently read idle exchange.
     pub header_slots: u32,
     pub workers: usize,
 }
@@ -39,7 +39,9 @@ impl Config {
             // Codex-style requests carry hundreds of tool rounds, and 1 MiB held about 73 Chat rounds.
             max_metadata_bytes: DEFAULT_METADATA_BYTES,
             cache_ttl: Duration::from_secs(3600),
-            header_slots: 4096,
+            // Two headers for each of the 65,536 possible request IDs. Empty streams need
+            // a bound too, but the semaphore reserves no storage for unused headers.
+            header_slots: 131_072,
             workers: std::thread::available_parallelism().map_or(1, usize::from),
         }
     }

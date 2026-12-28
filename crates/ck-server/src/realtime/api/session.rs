@@ -23,7 +23,7 @@ mod accounting;
 mod call;
 mod meter;
 
-use accounting::{Counts, settle};
+use accounting::settle;
 pub(super) use call::run_call;
 pub(super) use meter::Meter;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -58,9 +58,6 @@ pub(super) struct Opened {
     pub rt: Arc<Runtime>,
     pub settings: Realtime,
     pub events: Events,
-    /// The model the client asked for: `session.update` may not name another. `None` for a
-    /// sideband, whose call fixed its model.
-    pub model: Option<String>,
     /// The model the upstream session runs, for the usage record.
     pub upstream_model: String,
     pub credential: Arc<Credential>,
@@ -267,7 +264,7 @@ fn error_event(code: &str, message: &str, param: Option<&str>) -> String {
 
 /// Runs one live session over the upgraded client socket and the open upstream socket, then
 /// logs its end and records its usage.
-pub(super) async fn run(opened: Opened, downstream: WebSocket, upstream: LiveSocket) {
+pub(super) async fn run(opened: Opened, reserved: Reserved, downstream: WebSocket, upstream: LiveSocket) {
     let started = Instant::now();
     let settings = opened.settings;
     let (sink, stream) = downstream.split();
@@ -291,49 +288,57 @@ pub(super) async fn run(opened: Opened, downstream: WebSocket, upstream: LiveSoc
         live: live.clone(),
         limit: settings.write_timeout,
     };
-    let (session_id, ended, held) = drive(&opened, upstream.into_session(), read, write).await;
+    let (session_id, ended, held) = drive(&opened, reserved, upstream.into_session(), read, write).await;
     let liveness = *lock(&live);
     close_client(&sink, &ended.end, liveness.stop).await;
     let transport = Transport::Socket(liveness, settings);
     settle_and_log(opened, started, &session_id, ended, held, liveness.stop, transport).await;
 }
 
-/// Runs the session runtime over a fresh session stream until the session ends.
+/// Holds the first record and room for the final counters across the dial. Dropping
+/// the session on a failed handshake releases both.
+pub(super) struct Reserved {
+    id: String,
+    session: sessions::Session<realtime::Session>,
+}
+
+pub(super) fn reserve(
+    rt: &Runtime,
+    request: &RequestContext,
+    events: Events,
+    model: Option<&str>,
+) -> Result<Reserved, Box<axum::response::Response>> {
+    let id = format!("rt_{}", uuid::Uuid::new_v4().simple());
+    match open(rt, &id, &request.id().to_string(), events, model) {
+        Ok(session) => Ok(Reserved { id, session }),
+        Err(ck_provider::codec::Error::Storage(ck_stream::Error::StoreFull)) => {
+            Err(Box::new(crate::flow::Protocol::Chat.busy()))
+        }
+        Err(error) => {
+            tracing::error!(%error, "live session could not start");
+            Err(Box::new(super::live_error(500, "The session could not start.")))
+        }
+    }
+}
+
 async fn drive<S, R, W>(
     opened: &Opened,
+    reserved: Reserved,
     upstream: LiveUpstream<S>,
     read: R,
     write: W,
-) -> (String, Ended, Option<sessions::Held>)
+) -> (String, Ended, sessions::Held)
 where
     S: FrameSink,
     R: ClientRead + 'static,
     W: ClientWrite + 'static,
 {
-    let request_id = opened.facts.request.id().to_string();
-    let session_id = format!("rt_{}", uuid::Uuid::new_v4().simple());
-    let session = open(
-        &opened.rt,
-        &session_id,
-        &request_id,
-        opened.events,
-        opened.model.as_deref(),
-    );
-    let (ended, held) = match session {
-        Ok(session) => {
-            let held = session.hold();
-            let session = session.metered(opened.meter.clone());
-            match sessions::spawn(&opened.rt, session, upstream, read, write).await {
-                Ok(ended) => (ended, Some(held)),
-                Err(_) => (failed(Terminal::ProducerLost), Some(held)),
-            }
-        }
-        Err(error) => {
-            tracing::error!(%error, "live session could not start");
-            (failed(Terminal::StorageExhausted), None)
-        }
-    };
-    (session_id, ended, held)
+    let held = reserved.session.hold();
+    let session = reserved.session.metered(opened.meter.clone());
+    let ended = sessions::spawn(&opened.rt, session, upstream, read, write)
+        .await
+        .unwrap_or_else(|_| failed(Terminal::ProducerLost));
+    (reserved.id, ended, held)
 }
 
 /// How the client was connected, for the end log.
@@ -348,7 +353,7 @@ async fn settle_and_log(
     started: Instant,
     session_id: &str,
     ended: Ended,
-    held: Option<sessions::Held>,
+    held: sessions::Held,
     stop: Option<Stop>,
     transport: Transport,
 ) -> &'static str {
@@ -364,10 +369,7 @@ async fn settle_and_log(
     } = opened;
     let (cause, initiator) = cause(&ended.end, stop);
     let record = (events != Events::Sideband).then_some((&facts, &*credential, upstream_model.as_str(), started));
-    let counts = match held {
-        Some(held) => settle(&rt, record, &meter, held, ended.unpublished_usage).await,
-        None => Counts::default(),
-    };
+    let counts = settle(&rt, record, &meter, held, ended.unpublished_usage).await;
     let close = match &ended.end {
         End::ClientClose(close) | End::UpstreamClose(close) => close.clone(),
         _ => None,
@@ -432,7 +434,7 @@ fn failed(terminal: Terminal) -> Ended {
     }
 }
 
-/// The session runtime over a fresh session stream, pinned to the credential already dialled.
+/// Publish the start and reserve the final record before contacting the upstream.
 fn open(
     rt: &Runtime,
     session_id: &str,

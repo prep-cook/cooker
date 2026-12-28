@@ -93,7 +93,7 @@ pub(crate) struct State {
     /// when it is invalidated or dropped.
     holding: bool,
     /// Room for the producer's final record (`Writer::reserve_final`). While it is held, a
-    /// failed charge returns `StorageExhausted` without ending the stream; any terminal frees it.
+    /// failed charge does not end the stream; any terminal frees the room.
     final_room: Option<FinalRoom>,
     /// The next record is the final one and goes into `final_room` (`Writer::release_final`).
     final_next: bool,
@@ -118,6 +118,10 @@ impl State {
             final_room: None,
             final_next: false,
         }
+    }
+
+    pub(crate) fn idle(&self) -> bool {
+        self.terminal.is_some() && self.readers == 0 && self.slot.is_some()
     }
 
     /// Header slots that invalidation would return now.
@@ -175,6 +179,8 @@ pub(crate) struct Stream {
     invalidated: AtomicBool,
     /// Neither evicted nor expired; `Writer::finish(Gone)` removes it (`Writer::keep_cached`).
     kept: AtomicBool,
+    /// Published under the state lock so refreshing a unit never waits on its writers.
+    idle: AtomicBool,
     /// Clock milliseconds of the last read.
     last_read: AtomicU64,
     /// Frames the stream gave up while leases still pin them; they still count as live.
@@ -216,6 +222,7 @@ impl Stream {
             demand: tokio::sync::Notify::new(),
             invalidated: AtomicBool::new(false),
             kept: AtomicBool::new(false),
+            idle: AtomicBool::new(false),
             last_read: AtomicU64::new(millis(now)),
             detached: AtomicU64::new(0),
             held: AtomicUsize::new(0),
@@ -233,6 +240,10 @@ impl Stream {
         self.invalidated.load(Ordering::Acquire)
     }
 
+    pub(crate) fn is_idle(&self) -> bool {
+        self.idle.load(Ordering::Acquire)
+    }
+
     pub(crate) fn is_kept(&self) -> bool {
         self.kept.load(Ordering::Acquire)
     }
@@ -240,10 +251,6 @@ impl Stream {
     /// Whether a dependent stream holds this one.
     pub(crate) fn is_held(&self) -> bool {
         self.held.load(Ordering::Acquire) > 0
-    }
-
-    pub(crate) fn holders(&self) -> usize {
-        self.held.load(Ordering::Acquire)
     }
 
     pub(crate) fn request(&self) -> Option<&Arc<Stream>> {
@@ -264,10 +271,9 @@ impl Stream {
         self.release_metadata(DEPENDENCY_BYTES);
     }
 
-    /// Link a new dependent stream: called under the cache lock, which eviction and expiry
-    /// hold from planning to invalidation, and under this stream's state lock, which every
-    /// invalidation takes, so a stream that is gone or leaving the cache takes no dependent.
-    pub(crate) fn depend(&self, _state: &State) -> Result<(), Error> {
+    /// The cache lock excludes expiry and eviction. A concurrent explicit discard
+    /// after this check removes the link under that same lock.
+    pub(crate) fn depend(&self) -> Result<(), Error> {
         if self.is_invalidated() {
             return Err(Error::Gone);
         }
@@ -432,7 +438,12 @@ impl Stream {
         }
         state.terminal = Some(terminal);
         self.free_final(&mut state);
+        let idle = state.idle();
+        self.idle.store(idle, Ordering::Release);
         drop(state);
+        if idle {
+            self.retention.refresh(self);
+        }
         self.notify.wake();
         self.stopped.wake();
     }
@@ -444,6 +455,7 @@ impl Stream {
 
     pub(crate) fn invalidate_locked(&self, state: &mut State) {
         self.invalidated.store(true, Ordering::Release);
+        self.idle.store(false, Ordering::Release);
         state.terminal = Some(Terminal::Gone);
         self.free_final(state);
         for frame in &mut state.frames {

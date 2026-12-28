@@ -347,6 +347,13 @@ fn a_history_over_the_metadata_quota_is_refused() {
         let reply = post(&service, &body);
         if reply.status != 200 {
             assert_eq!(reply.status, 503, "round {round}: {}", reply.body);
+            assert_eq!(
+                reply.json()["error"]["code"],
+                "stream.storage_exhausted",
+                "{}",
+                reply.body
+            );
+            assert!(http::header(&reply.head, "retry-after").is_none(), "{}", reply.head);
             assert!(round > 0, "the first turn fits: {}", reply.body);
             assert_eq!(mock.seen().len(), round, "refused before dispatch");
             return;
