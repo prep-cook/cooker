@@ -166,12 +166,15 @@ impl Execute for CopilotExecutor {
         let endpoint = capability.endpoint(source).map_err(encoding)?;
         let (url, token) = self.target(attempt.credential, endpoint.path())?;
         let stream = streaming(document).map_err(encoding)?;
-        let (lease, ingress) = capability
+        let (lease, mut ingress) = capability
             .codecs(endpoint, attempt, request, streams, stream)
             .map_err(encoding)?;
         let upload = copy(&lease)?;
         drop(lease);
         let (body, turn) = request::body(attempt, &request.client, upload, stream, source, endpoint, &self.turns)?;
+        if let Ingress::Responses(ingress) = &mut ingress {
+            ingress.sent_tools(&body);
+        }
         // Payload rules can raise or lower an explicit limit, so check the final upload.
         if endpoint == Endpoint::Messages
             && !stream

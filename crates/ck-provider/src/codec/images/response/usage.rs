@@ -47,7 +47,7 @@ impl State {
         self.usage = Some(tokens);
         let protocol = self.wire.protocol();
         let Some(job) = self.job.as_mut() else {
-            return snapshot(&mut self.emitter, protocol, owner, doc, node, None, None);
+            return snapshot(&mut self.emitter, protocol, owner, doc, node, Charge::Model);
         };
         // A deferred job's usage is the job's: a poll's report is published only when it
         // reports a count and the job table charges the job with it; any other publishes nothing.
@@ -57,10 +57,26 @@ impl State {
         }
         let emitter = &mut self.emitter;
         job.ledger.charge(&id, &mut || {
-            snapshot(emitter, protocol, owner, doc, node, None, Some(&id))
+            snapshot(emitter, protocol, owner, doc, node, Charge::Job(&id))
         })?;
         Ok(())
     }
+}
+
+/// The image model named by the upload after the executor applied the payload rules.
+pub(crate) fn sent_tool(request: &[u8]) -> Option<String> {
+    let mut model = None;
+    crate::json::get(request, "tools").each(|_, tool| {
+        if tool.get("type").str() == "image_generation" {
+            let name = tool.get("model");
+            if name.kind == crate::json::Kind::String && !name.str().is_empty() {
+                model = Some(name.str().into_owned());
+                return false;
+            }
+        }
+        true
+    });
+    model
 }
 
 /// The image tool's report in `response`, which stands beside the model's `usage`. A member of
@@ -82,20 +98,25 @@ pub(in crate::codec) fn publish_tool(
     doc: &Document,
     response: usize,
     report: usize,
+    sent: Option<&str>,
 ) -> Result<()> {
-    let model = tool_model(doc, response)?;
-    snapshot(emitter, protocol, owner, doc, report, Some(model), None)
+    let tool = Charge::Tool(tool_model(doc, response)?, sent.unwrap_or("image_generation"));
+    snapshot(emitter, protocol, owner, doc, report, tool)
 }
 
-/// One snapshot: the response's own, the image tool's (`tool`) or a deferred job's (`job`).
+enum Charge<'a> {
+    Model,
+    Tool(Option<usize>, &'a str),
+    Job(&'a str),
+}
+
 fn snapshot(
     emitter: &mut Emitter,
     protocol: &'static str,
     owner: &mut Writer,
     doc: &Document,
     node: usize,
-    tool: Option<Option<usize>>,
-    job: Option<&str>,
+    charge: Charge<'_>,
 ) -> Result<()> {
     if !matches!(doc.node(node)?.value, Value::Object) {
         return Err(Error::Schema);
@@ -105,15 +126,15 @@ fn snapshot(
         Kind::Usage,
         Scope::default(),
         |e| {
-            if let Some(model) = tool {
+            if let Charge::Tool(model, fallback) = charge {
                 e.bytes(b",\"scope\":\"tool:")?;
                 match model {
                     Some(model) => doc.write_contents(model, e)?,
-                    None => e.bytes(b"image_generation")?,
+                    None => e.escaped(fallback)?,
                 }
                 e.bytes(b"\"")?;
             }
-            if let Some(job) = job {
+            if let Charge::Job(job) = charge {
                 e.bytes(b",\"scope\":\"job:")?;
                 e.escaped(job)?;
                 e.bytes(b"\"")?;
@@ -223,7 +244,7 @@ fn tool_model(doc: &Document, response: usize) -> Result<Option<usize>> {
     for tool in doc.children(tools)? {
         if matches!(doc.node(tool)?.value, Value::Object)
             && boundary::is(doc, tool, "type", "image_generation")?
-            && let Some(model) = doc.member(tool, "model")?
+            && let Some(model) = super::filled(doc, tool, "model")?
             && matches!(doc.node(model)?.value, Value::String(_))
         {
             return Ok(Some(model));

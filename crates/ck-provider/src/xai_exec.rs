@@ -9,6 +9,7 @@
 
 use crate::codec::document::{Document, Value};
 use crate::codec::event::Identity;
+use crate::codec::images::response::sent_tool;
 use crate::codec::responses::request::{Egress, validate_xai};
 use crate::codec::responses::response::Ingress;
 use crate::codec::{self, BodyMode, Capability, Operation, RequestEgress, RequestView};
@@ -72,13 +73,13 @@ pub(crate) fn object_member(doc: &Document, node: usize, name: &str) -> codec::R
 }
 
 /// The Responses ingress of one generation, which ends on the `[DONE]` sentinel.
-fn generation_ingress(response: &mut ck_stream::Writer, identity: Identity) -> Result<Ingress, ExecError> {
-    let mut ingress = Ingress::new(
+fn generation_ingress(response: &mut ck_stream::Writer, identity: Identity, body: &[u8]) -> Result<Ingress, ExecError> {
+    let mut ingress = Ingress::generation(
         response,
         identity,
-        Operation::Generate,
         BodyMode::Streaming,
         MAX_LINE as u64,
+        sent_tool(body),
     )
     .map_err(encoding)?;
     ingress.done_sentinel();
@@ -143,7 +144,7 @@ impl Execute for XaiExecutor {
             },
         )
         .map_err(encoding)?;
-        let mut ingress = generation_ingress(streams.response, attempt.identity)?;
+        let mut ingress = generation_ingress(streams.response, attempt.identity, &body)?;
         let stream = request
             .client
             .streaming

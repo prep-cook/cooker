@@ -281,6 +281,14 @@ impl Usage {
             root.total_tokens = choice.total_tokens;
             root.input_tokens = choice.input_tokens;
             root.output_tokens = choice.output_tokens;
+            root.input_uncached_tokens = root.input_uncached_tokens.or(choice.input_uncached_tokens);
+            root.cache_read_tokens = root.cache_read_tokens.or(choice.cache_read_tokens);
+            root.cache_write_tokens = root.cache_write_tokens.or(choice.cache_write_tokens);
+            root.cache_write_5m_tokens = root.cache_write_5m_tokens.or(choice.cache_write_5m_tokens);
+            root.cache_write_1h_tokens = root.cache_write_1h_tokens.or(choice.cache_write_1h_tokens);
+            root.cache_write_30m_tokens = root.cache_write_30m_tokens.or(choice.cache_write_30m_tokens);
+            root.cache_write_12h_tokens = root.cache_write_12h_tokens.or(choice.cache_write_12h_tokens);
+            root.reasoning_tokens = root.reasoning_tokens.or(choice.reasoning_tokens);
         }
     }
 
@@ -362,7 +370,8 @@ fn may_have_service_tier(owner: &Writer, lease: &Lease) -> codec::Result<bool> {
 /// usage snapshot of each scope, and the response facts. `stream` is an allocation handle on
 /// the stream and `reader` attaches at its start. The runtime runs this once per attempt
 /// (`Registry::spawn`), so no client delivery or resume accounts usage.
-pub async fn read(mut stream: Writer, mut reader: impl std::borrow::BorrowMut<Reader>) -> (Usage, ResponseFacts) {
+pub async fn read(stream: Writer, mut reader: impl std::borrow::BorrowMut<Reader>) -> (Usage, ResponseFacts) {
+    let mut stream = reader.borrow_mut().isolated_decoder(&stream);
     let mut usage = Usage::default();
     let mut facts = ResponseFacts::default();
     while let Some(Read::Record(lease)) = reader.borrow_mut().next().await {

@@ -1,12 +1,16 @@
-use super::{ChargeError, Error, FRAME_BYTES, Ordering, Stream, Writer};
+use super::{ChargeError, Error, FRAME_BYTES, Ordering, Stream, Writer, charge};
 use std::sync::Arc;
+
+// A Rust allocation is at most isize::MAX bytes. Use the high bit for the budget so
+// the decoder's separate quota costs no extra word in every table and scratch lease.
+const ISOLATED: usize = 1 << (usize::BITS - 1);
 
 /// Owns a reservation for external metadata capacity, not payload storage.
 /// Charge allocated capacity before growing a scanner vector and retain the permit until
 /// that capacity is freed. Drop releases the charge; failed growth leaves it unchanged.
 pub struct MetadataPermit {
     stream: Arc<Stream>,
-    bytes: usize,
+    tagged_bytes: usize,
 }
 
 impl MetadataPermit {
@@ -26,19 +30,32 @@ impl MetadataPermit {
     }
 
     pub fn bytes(&self) -> usize {
-        self.bytes
+        self.tagged_bytes & !ISOLATED
     }
 
     /// Resize the charge. Growth requires a live stream; shrinking is always allowed. A terminal
     /// does not refuse growth. Quota failure terminates a running
     /// stream with `StorageExhausted`; after the terminal it fails only this call.
     pub fn resize(&mut self, bytes: usize) -> Result<(), Error> {
-        if bytes > self.bytes {
-            let extra = bytes - self.bytes;
+        let current = self.bytes();
+        if bytes <= current {
+            self.release(current - bytes);
+        } else if self.tagged_bytes & ISOLATED != 0 {
+            self.check_live()?;
+            charge(
+                &self.stream.decoding,
+                bytes - current,
+                self.stream.limits.max_metadata_bytes.min(!ISOLATED),
+            )?;
+        } else {
+            let extra = bytes - current;
             let result = self.stream.with_metadata(|| {
                 let mut state = self.stream.state.lock();
                 if self.stream.is_invalidated() {
                     return Err(Error::Gone.into());
+                }
+                if bytes >= ISOLATED {
+                    return Err(Error::StorageExhausted.into());
                 }
                 self.stream.try_charge_metadata(extra)?;
                 state.external_metadata += extra;
@@ -48,19 +65,24 @@ impl MetadataPermit {
                 self.stream.exhausted();
             }
             result?;
-        } else {
-            self.stream.state.lock().external_metadata -= self.bytes - bytes;
-            self.stream.release_metadata(self.bytes - bytes);
         }
-        self.bytes = bytes;
+        self.tagged_bytes = (self.tagged_bytes & ISOLATED) | bytes;
         Ok(())
+    }
+
+    fn release(&self, bytes: usize) {
+        if self.tagged_bytes & ISOLATED != 0 {
+            self.stream.decoding.fetch_sub(bytes, Ordering::AcqRel);
+        } else {
+            self.stream.state.lock().external_metadata -= bytes;
+            self.stream.release_metadata(bytes);
+        }
     }
 }
 
 impl Drop for MetadataPermit {
     fn drop(&mut self) {
-        self.stream.state.lock().external_metadata -= self.bytes;
-        self.stream.release_metadata(self.bytes);
+        self.release(self.bytes());
     }
 }
 
@@ -79,7 +101,7 @@ impl Writer {
         }
         let mut permit = MetadataPermit {
             stream: self.stream.clone(),
-            bytes: 0,
+            tagged_bytes: if self.isolated { ISOLATED } else { 0 },
         };
         permit.resize(bytes)?;
         Ok(permit)
@@ -136,7 +158,7 @@ impl Writer {
         let mut lease = ScratchLease {
             metadata: MetadataPermit {
                 stream: self.stream.clone(),
-                bytes,
+                tagged_bytes: bytes,
             },
             frames,
             // The quota check bounded `count` by `max_frames`.

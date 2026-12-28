@@ -2,6 +2,7 @@ use ck_stream::{ScratchLease, Writer};
 
 mod events;
 pub(in crate::codec) mod usage;
+pub(crate) use usage::sent_tool;
 
 use super::request::present;
 
@@ -175,6 +176,7 @@ fn filled(doc: &Document, parent: usize, name: &str) -> Result<Option<usize>> {
 
 struct State {
     wire: Wire,
+    tool_model: Option<String>,
     emitter: Emitter,
     started: bool,
     images: u64,
@@ -226,6 +228,7 @@ impl Ingress {
             },
             state: State {
                 wire,
+                tool_model: None,
                 emitter: Emitter::new(identity),
                 started: false,
                 images: 0,
@@ -239,6 +242,11 @@ impl Ingress {
             limit,
             closed: false,
         })
+    }
+
+    /// The forced tool's model need not be echoed in the response.
+    pub(crate) fn set_tool_model(&mut self, model: Option<String>) {
+        self.state.tool_model = model;
     }
 
     /// A deferred xAI answer (buffered JSON): `job` is the job a poll asked for, and none for the

@@ -1,6 +1,5 @@
 //! Token counts per provider, the usage record and the charge of the client key, through the shipped
-//! listener with a loopback upstream. Every expected number is what the earlier version
-//! recorded for the same upstream body.
+//! listener with a loopback upstream.
 
 use std::time::{Duration, Instant};
 

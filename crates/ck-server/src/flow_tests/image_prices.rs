@@ -1,4 +1,4 @@
-//! What an image costs that a Codex account draws with the image tool of another model.
+//! The main model and its image tool each have their own price.
 
 use std::sync::Arc;
 
@@ -63,7 +63,130 @@ async fn listed_served_codex_sign_in_checks_prices_and_sends_the_image_tool() {
 /// The configured model is never sent: the request names the main model of images.
 #[tokio::test]
 async fn an_image_costs_what_the_model_that_was_sent_costs() {
-    let upstream = StreamUpstream::start([Reply::sse(DRAWN)]).await;
+    image_cost(DRAWN.to_owned(), 5_000 + 1_056_000).await;
+}
+
+#[tokio::test]
+async fn an_unnamed_tool_costs_the_sent_rate() {
+    let drawn = DRAWN.replace(r#""tools":[{"type":"image_generation","model":"gpt-image-2"}],"#, "");
+    image_cost(drawn, 500 + 105_600).await;
+}
+
+#[tokio::test]
+async fn responses_charges_the_image_tool_named_in_the_request() {
+    let reply = concat!(
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\",\"model\":\"main\",\"status\":\"in_progress\",\"output\":[]}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"model\":\"main\",\"status\":\"completed\",\"output\":[],",
+        "\"tool_usage\":{\"image_gen\":{\"output_tokens\":3,\"total_tokens\":3}}}}\n\n",
+    );
+    let upstream = StreamUpstream::start([Reply::sse(reply)]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let entries = format!(
+        "api-keys:\n  codex:\n    - {{name: up-a, base-url: '{}', keys: [{{api-key: key-a}}], models: [{{name: main}}]}}\n",
+        upstream.url()
+    );
+    let (counts, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
+    let rates = "{match: main, input: 1, output: 1}, {match: gpt-image-2, input: 1, output: 4}";
+    super::chat_rejection::usd_limit(&rt, "1", rates);
+    let request = r#"{"model":"main","input":"hi","tools":[{"type":"image_generation","model":"gpt-image-2"}]}"#;
+    let response = ask(&rt, ("/v1/responses", request)).await;
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    let sent: serde_json::Value = serde_json::from_slice(&upstream.captured()[0].body).unwrap();
+    assert_eq!(sent["tools"][0]["model"], "gpt-image-2");
+    writer.shutdown().await.unwrap();
+    assert_eq!(counts.used("key-2"), 12_000);
+}
+
+#[tokio::test]
+async fn meta_charges_the_sent_image_tool() {
+    responses_cost("meta", "muse-spark-1.3", true).await;
+}
+
+#[tokio::test]
+async fn xai_charges_the_sent_image_tool() {
+    responses_cost("xai", "grok-4.6", true).await;
+}
+
+#[tokio::test]
+async fn compat_charges_the_sent_image_tool() {
+    responses_cost("openai-compatibility", "main", true).await;
+}
+
+#[tokio::test]
+async fn kimi_charges_the_sent_image_tool() {
+    responses_cost("kimi", "kimi-k3", true).await;
+}
+
+#[tokio::test]
+async fn copilot_charges_the_sent_image_tool() {
+    responses_cost("copilot", "copilot/gpt-5.3-codex", true).await;
+}
+
+#[tokio::test]
+async fn copilot_admits_and_charges_the_prefixed_model() {
+    responses_cost("copilot", "copilot/gpt-5.3-codex", false).await;
+}
+
+async fn responses_cost(provider: &str, model: &str, image: bool) {
+    use serde_json::json;
+
+    let wire = model.strip_prefix("copilot/").unwrap_or(model);
+    let mut request = json!({"model":model,"input":"hi"});
+    let mut reply = json!({"id":"r","object":"response","model":wire,"status":"completed","output":[],
+        "usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}});
+    if image {
+        request["tools"] = json!([{"type":"image_generation","model":"gpt-image-2"}]);
+        reply["tool_usage"] = json!({"image_gen":{"output_tokens":3,"total_tokens":3}});
+    }
+    let reply = if matches!(provider, "meta" | "xai") {
+        let created =
+            json!({"type":"response.created","response":{"id":"r","model":wire,"status":"in_progress","output":[]}});
+        let completed = json!({"type":"response.completed","response":reply});
+        Reply::sse(format!("data: {created}\n\ndata: {completed}\n\n"))
+    } else {
+        Reply::json(reply.to_string())
+    };
+    let upstream = StreamUpstream::start([reply]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let api_key = matches!(provider, "openai-compatibility" | "xai");
+    let entries = if api_key {
+        format!(
+            "api-keys:\n  {provider}:\n    - {{name: up-a, base-url: '{}', keys: [{{api-key: key-a}}], models: [{{name: {model}}}]}}\n",
+            upstream.url()
+        )
+    } else {
+        String::new()
+    };
+    let order = if api_key { "up-a" } else { provider };
+    let (counts, writer, mut rt) = configured_quota_runtime(&dir, &entries, order).await;
+    if !api_key {
+        let mut base = upstream.url();
+        if provider == "copilot" {
+            Arc::get_mut(&mut rt).unwrap().executors.devices.copilot =
+                ck_provider::copilot::CopilotExecutor::default().with_api_host(&base);
+            base = "https://api.individual.githubcopilot.com".into();
+        }
+        let login =
+            json!({"type":provider,"access_token":"fake-access","expired":"2099-01-01T00:00:00Z","base_url":base});
+        let auth = &rt.config().auth_dir;
+        let credential = ck_provider::credentials::from_file(auth, &auth.join("up.json"), login.to_string().as_bytes());
+        assert!(rt.store().add_runtime(credential.unwrap().unwrap()));
+    }
+    let rates = format!("{{match: {model}, input: 1, output: 2}}, {{match: gpt-image-2, input: 1, output: 4}}");
+    super::chat_rejection::usd_limit(&rt, "1", &rates);
+    let response = ask(&rt, ("/v1/responses", &request.to_string())).await;
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    let sent: serde_json::Value = serde_json::from_slice(&upstream.captured()[0].body).unwrap();
+    assert_eq!(sent["model"], wire);
+    if image {
+        assert_eq!(sent["tools"][0]["model"], "gpt-image-2");
+    }
+    writer.shutdown().await.unwrap();
+    assert_eq!(counts.used("key-2"), if image { 17_000 } else { 5_000 });
+}
+
+async fn image_cost(drawn: String, tool_cost: u64) {
+    let upstream = StreamUpstream::start([Reply::sse(drawn)]).await;
     let dir = tempfile::tempdir().unwrap();
     let entries = format!(
         "api-keys:\n  codex:\n    - {{name: up-a, base-url: '{}', keys: [{{api-key: key-a}}], models: [{{name: configured, alias: grok-imagine-image}}]}}\n",
@@ -73,6 +196,7 @@ async fn an_image_costs_what_the_model_that_was_sent_costs() {
     let costs = &mut Arc::get_mut(&mut rt).unwrap().costs;
     Arc::get_mut(costs).unwrap().price = Some(|_, model, tokens| match model {
         "gpt-5.4-mini" => Some(tokens.input + 10 * tokens.output),
+        "grok-imagine-image" => Some(10 * tokens.input + 100 * tokens.output),
         "gpt-image-2" => Some(100 * tokens.input + 1_000 * tokens.output),
         _ => None,
     });
@@ -87,7 +211,7 @@ async fn an_image_costs_what_the_model_that_was_sent_costs() {
         requests: 1,
         input_tokens: 55,
         output_tokens: 1_062,
-        cost_nano_usd: (5 + 60) + (5_000 + 1_056_000),
+        cost_nano_usd: (5 + 60) + tool_cost,
         ..Counts::default()
     };
     assert_eq!(rows, [("grok-imagine-image".to_owned(), expected)]);

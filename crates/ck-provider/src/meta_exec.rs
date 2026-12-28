@@ -11,6 +11,7 @@
 //! client's ordinary `apply_patch` function wins over a custom tool of that name.
 
 use crate::codec::document::Document;
+use crate::codec::images::response::sent_tool;
 use crate::codec::responses::request::Egress;
 use crate::codec::responses::response::Ingress;
 use crate::codec::{self, BodyMode, Capability, Operation, RequestEgress, RequestView};
@@ -84,12 +85,12 @@ impl Execute for MetaExecutor {
             ));
         }
         let scratch = streams.response.allocator();
-        let mut ingress = Ingress::new(
+        let mut ingress = Ingress::generation(
             streams.response,
             attempt.identity,
-            Operation::Generate,
             BodyMode::Streaming,
             LINE_LIMIT as u64,
+            sent_tool(&body),
         )
         .map_err(encoding)?;
         // The Meta event rules (`codex_events`) classify its failure events.

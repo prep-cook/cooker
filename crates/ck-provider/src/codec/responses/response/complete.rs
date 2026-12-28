@@ -70,7 +70,15 @@ impl State {
         if let Some(report) = image_usage::tool_report(doc, root)?
             && image_usage::counts_tokens(doc, report)?
         {
-            image_usage::publish_tool(&mut self.emitter, "responses", owner, doc, root, report)?;
+            image_usage::publish_tool(
+                &mut self.emitter,
+                "responses",
+                owner,
+                doc,
+                root,
+                report,
+                self.image_tool.as_deref(),
+            )?;
         }
         Ok(())
     }

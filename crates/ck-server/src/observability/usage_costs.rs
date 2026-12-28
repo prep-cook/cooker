@@ -160,6 +160,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A final marker or a service tier alone reports no usage. Explicit zero counts do.
+fn has_usage(report: &CanonicalUsage) -> bool {
+    report.input_tokens.is_some()
+        || report.output_tokens.is_some()
+        || report.total_tokens.is_some()
+        || report.input_uncached_tokens.is_some()
+        || report.cache_read_tokens.is_some()
+        || report.cache_write_tokens.is_some()
+        || report.cache_write_5m_tokens.is_some()
+        || report.cache_write_1h_tokens.is_some()
+        || report.cache_write_30m_tokens.is_some()
+        || report.cache_write_12h_tokens.is_some()
+        || report.reasoning_tokens.is_some()
+        || !report.dimensions.is_empty()
+}
+
 /// The model whose prices apply to a report: a tool's tokens are those of its own model.
 fn priced_model<'m>(scope: Option<&'m str>, upstream_model: &'m str) -> &'m str {
     let tool = scope.and_then(|scope| scope.strip_prefix("tool:"));
@@ -259,7 +275,7 @@ impl Costs {
         model: &str,
         reports: &[Report<'_>],
     ) -> u64 {
-        if reports.is_empty() {
+        if !reports.iter().any(|(_, report)| has_usage(report)) {
             return 0;
         }
         let mut counts = Counts::default();

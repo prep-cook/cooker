@@ -85,6 +85,7 @@ impl Ingress {
                 private_reference: false,
                 xai: false,
                 client_declared_tools: 0,
+                image_tool: None,
                 classified: false,
                 held: false,
                 sentinel: false,
@@ -92,6 +93,25 @@ impl Ingress {
             failed: false,
         })
     }
+
+    /// A tool report can omit the name of the model that ran it.
+    pub(crate) fn generation(
+        owner: &mut Writer,
+        identity: Identity,
+        mode: BodyMode,
+        limit: u64,
+        image_tool: Option<String>,
+    ) -> Result<Self> {
+        let mut ingress = Self::new(owner, identity, Operation::Generate, mode, limit)?;
+        ingress.state.image_tool = image_tool;
+        Ok(ingress)
+    }
+
+    /// Some executors shape the upload after constructing the ingress.
+    pub(crate) fn sent_tools(&mut self, request: &[u8]) {
+        self.state.image_tool = crate::codec::images::response::usage::sent_tool(request);
+    }
+
     /// Observes the validated terminal response document without another parse or body copy.
     pub fn on_completed(&mut self, mut observer: Completed) {
         self.state.completed = Some(match self.state.completed.take() {
@@ -287,6 +307,7 @@ struct State {
     private_reference: bool,
     xai: bool,
     client_declared_tools: u8,
+    image_tool: Option<String>,
     /// See [`Ingress::classified_failures`].
     classified: bool,
     /// A classified `response.failed` ended the response; its `error` record is not out yet.

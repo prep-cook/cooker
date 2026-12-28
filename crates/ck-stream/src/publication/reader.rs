@@ -4,7 +4,7 @@ use std::{
     task::Poll,
 };
 
-use super::{READER_BYTES, Stream};
+use super::{READER_BYTES, Stream, Writer};
 use crate::{Error, FRAME_BYTES, Position, Record, Terminal};
 
 pub enum Read {
@@ -20,6 +20,7 @@ pub struct Reader {
     /// A client egress reader: waiting in `next` at the published end is demand
     /// (`Writer::demand`). Runtime readers, such as usage readers, wait without it.
     egress: bool,
+    isolated: bool,
 }
 
 impl Reader {
@@ -54,7 +55,18 @@ impl Reader {
             next: after,
             terminal_seen: false,
             egress,
+            isolated: false,
         })
+    }
+
+    /// Read one record at a time with a dedicated metadata budget. A full pool must not prevent
+    /// final accounting. The reader's frame lists and the returned handle's decoding tables share
+    /// the stream's separate limit of `max_metadata_bytes`. Payload storage stays in the pool.
+    pub fn isolated_decoder(&mut self, owner: &Writer) -> Writer {
+        self.isolated = true;
+        let mut decoder = owner.allocator();
+        decoder.isolated = true;
+        decoder
     }
 
     pub fn try_next(&mut self) -> Poll<Option<Read>> {
@@ -77,7 +89,7 @@ impl Reader {
                         .get(index)
                         .and_then(|run| run.record(stream.id, self.next))
                     {
-                        return match stream.pin(state, record) {
+                        return match stream.pin(state, record, self.isolated) {
                             Ok(pinned) => (Ok(Step::Record(record, pinned)), true),
                             Err(error) => (Err(error), false),
                         };
@@ -169,14 +181,14 @@ pub(super) enum Pinned {
         first: u32,
         last: u32,
     },
-    Many(Box<[u32]>),
+    Many(Box<[u32]>, bool),
 }
 
 impl Pinned {
     fn len(&self) -> usize {
         match self {
             Self::Run { first, last } => first.abs_diff(*last) as usize + 1,
-            Self::Many(frames) => frames.len(),
+            Self::Many(frames, _) => frames.len(),
         }
     }
 
@@ -185,7 +197,7 @@ impl Pinned {
         match self {
             Self::Run { first, last } if last >= first => first + index as u32,
             Self::Run { first, .. } => first - index as u32,
-            Self::Many(frames) => frames[index],
+            Self::Many(frames, _) => frames[index],
         }
     }
 
@@ -271,11 +283,15 @@ impl Drop for Lease {
             }
         }
         // Runs, the common case, own no list and take no lock.
-        if let Pinned::Many(frames) = &mut self.pinned {
+        if let Pinned::Many(frames, isolated) = &mut self.pinned {
             let bytes = std::mem::size_of_val::<[u32]>(frames);
             drop(std::mem::take(frames));
-            self.stream.state.lock().external_metadata -= bytes;
-            self.stream.release_metadata(bytes);
+            if *isolated {
+                self.stream.decoding.fetch_sub(bytes, Ordering::AcqRel);
+            } else {
+                self.stream.state.lock().external_metadata -= bytes;
+                self.stream.release_metadata(bytes);
+            }
         }
     }
 }

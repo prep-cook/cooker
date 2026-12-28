@@ -282,6 +282,25 @@ fn user(text: &str) -> Value {
     json!({"type":"message","role":"user","content":[{"type":"input_text","text":text}]})
 }
 
+#[tokio::test]
+async fn a_turn_charges_the_sent_image_tool() {
+    let mut frames = answer("resp_1");
+    let last = frames.last_mut().unwrap();
+    let mut end: Value = serde_json::from_str(last).unwrap();
+    end["response"]["tool_usage"] = json!({"image_gen":{"output_tokens":3,"total_tokens":3}});
+    *last = end.to_string();
+    let upstream = XaiSocket::start([Act::send(frames)]).await;
+    let streams = Streams::new();
+    let exchange = Exchange::new(upstream.credential(), "grok-4.6", "/v1/responses");
+    let executor = XaiExecutor::with_client(wreq::Client::new());
+    let body = json!({"model":"grok-4.6","input":"hi","tools":[{"type":"image_generation","model":"gpt-image-2"}]});
+    let (outcome, _, stream) = turn(&streams, &exchange, &executor, &body.to_string()).await;
+    outcome.unwrap();
+    assert_eq!(upstream.frames()[0]["tools"][0]["model"], "gpt-image-2");
+    let (usage, _) = ck_provider::usage_snapshot::read(stream.allocator(), streams.reader(stream.id())).await;
+    assert_eq!(usage.scoped().next().unwrap().0, "tool:gpt-image-2");
+}
+
 /// One turn sends one `response.create` carrying the request as fenced, and the body hands
 /// every upstream frame to the ingress unchanged, one SSE event each. The capture records
 /// the frame sent, the handshake and every frame received.

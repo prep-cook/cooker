@@ -108,15 +108,17 @@ struct Counts {
 }
 
 impl Counts {
-    /// Takes each count `usage` sends; one it does not send keeps its last value.
+    /// Component counts carry over, but a total only describes the counts up to that event.
     fn merge(&mut self, usage: &gj::Res<'_>) {
+        let mut total = None;
+        let mut reported = false;
         for (field, key) in [
             (&mut self.prompt, "promptTokenCount"),
             (&mut self.cached, "cachedContentTokenCount"),
             (&mut self.candidates, "candidatesTokenCount"),
             (&mut self.thoughts, "thoughtsTokenCount"),
             (&mut self.tool_use, "toolUsePromptTokenCount"),
-            (&mut self.total, "totalTokenCount"),
+            (&mut total, "totalTokenCount"),
         ] {
             let value = usage.get(key);
             let digits = match value.kind {
@@ -126,7 +128,11 @@ impl Counts {
             };
             if let Some(count) = std::str::from_utf8(digits).ok().and_then(|d| d.parse().ok()) {
                 *field = Some(count);
+                reported = true;
             }
+        }
+        if reported {
+            self.total = total;
         }
     }
 

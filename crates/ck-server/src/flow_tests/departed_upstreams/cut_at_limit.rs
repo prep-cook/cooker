@@ -143,28 +143,42 @@ fn one_record(gateway: &Gateway) -> Value {
     serde_json::from_slice(&records[0]).unwrap()
 }
 
-/// An answer that ends within the limit is charged what its stream published: here the Chat
-/// translator's, which holds the last event's counts alone.
 #[tokio::test]
-async fn an_antigravity_answer_that_ends_within_the_limit_is_charged_its_final_usage() {
-    let label = "ends within the limit";
-    let trace = uuid::Uuid::new_v4().to_string();
-    let parts = [
-        Part::Head,
-        event(&trace, "hi", false, json!({"promptTokenCount": 3})),
-        event(&trace, " there", true, json!({"candidatesTokenCount": 1})),
-    ];
-    let mut departed = depart(Kind::Antigravity, Client::Chat, METERED, &parts[..2], Some("hi"), label).await;
-    departed.upstream.release(&parts[2..]).await;
-    departed.upstream.end().await;
-    let open = departed.ended(label, 1, 1).await;
-    assert!(open < SECOND, "{label}: {open:?}");
+async fn a_drained_answer_charges_split_reports() {
+    for (first, last, charged) in [
+        (
+            json!({"promptTokenCount": 3}),
+            json!({"candidatesTokenCount": 1}),
+            RUNNING,
+        ),
+        (
+            json!({"promptTokenCount": 3, "totalTokenCount": 3}),
+            json!({"promptTokenCount": 3, "candidatesTokenCount": 1000}),
+            1003,
+        ),
+        (
+            json!({"promptTokenCount": 3, "totalTokenCount": 7}),
+            json!({"serviceTier": "flex"}),
+            7,
+        ),
+    ] {
+        let label = &format!("ends within the limit: {first}, {last}");
+        let trace = uuid::Uuid::new_v4().to_string();
+        let parts = [
+            Part::Head,
+            event(&trace, "hi", false, first),
+            event(&trace, " there", true, last),
+        ];
+        let mut departed = depart(Kind::Antigravity, Client::Chat, METERED, &parts[..2], Some("hi"), label).await;
+        departed.upstream.release(&parts[2..]).await;
+        departed.upstream.end().await;
+        let open = departed.ended(label, charged, charged).await;
+        assert!(open < SECOND, "{label}: {open:?}");
+    }
 }
 
-/// A shutdown that cuts the attempt before the limit charges what its stream published: nothing
-/// for a Chat client, whose translator holds the usage back.
 #[tokio::test]
-async fn a_shutdown_before_the_limit_charges_what_was_published() {
+async fn shutdown_charges_unpublished_usage() {
     let label = "shutdown";
     let trace = uuid::Uuid::new_v4().to_string();
     let mut parts = Kind::Antigravity.answer(&trace)[..3].to_vec();
@@ -172,7 +186,7 @@ async fn a_shutdown_before_the_limit_charges_what_was_published() {
     let departed = depart(Kind::Antigravity, Client::Chat, METERED, &parts, Some(" and"), label).await;
     tokio::time::sleep(5 * SECOND).await;
     departed.gateway.rt.response_cut.cancel();
-    let open = departed.ended(label, 0, 0).await;
+    let open = departed.ended(label, RUNNING, RUNNING).await;
     assert!((5 * SECOND..6 * SECOND).contains(&open), "{label}: {open:?}");
 }
 

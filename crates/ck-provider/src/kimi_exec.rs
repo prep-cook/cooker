@@ -10,6 +10,7 @@ use crate::claude::{self, ClaudeExecutor};
 use crate::codec::chat::request::{ChatCapability, Egress as ChatEgress};
 use crate::codec::chat::response::Ingress as ChatIngress;
 use crate::codec::document::{Document, Value};
+use crate::codec::images::response::sent_tool;
 use crate::codec::responses::request::{Egress as ResponsesEgress, ResponsesCapability};
 use crate::codec::responses::response::Ingress as ResponsesIngress;
 use crate::codec::{self, BodyMode, Capability, Operation, RequestEgress, RequestView};
@@ -109,8 +110,9 @@ impl Execute for Contract<'_> {
             let upload = copy(&egress.encode(&request.validated(), streams.request).map_err(encoding)?)?;
             let body = shape.responses(upload)?;
             let limit = kimi::LINE_LIMIT as u64;
-            let ingress = ResponsesIngress::new(streams.response, attempt.identity, Operation::Generate, mode, limit)
-                .map_err(encoding)?;
+            let ingress =
+                ResponsesIngress::generation(streams.response, attempt.identity, mode, limit, sent_tool(&body))
+                    .map_err(encoding)?;
             let url = kimi::responses_url(attempt.credential);
             (url, body, RelayIngress::Responses(Box::new(ingress)))
         } else {

@@ -228,7 +228,10 @@ async fn an_attempt_counts_once_with_the_tokens_of_its_tools() {
         input_tokens: Some(5),
         ..total.clone()
     };
-    let nothing = CanonicalUsage::default();
+    let nothing = CanonicalUsage {
+        final_snapshot: true,
+        ..Default::default()
+    };
     let (account, scope) = (account(), Some("tool:no-such-image-model"));
     let model = "no-such-model";
     let reports = [(None, &own), (scope, &tool)];
@@ -256,7 +259,7 @@ async fn an_attempt_counts_once_with_the_tokens_of_its_tools() {
     };
     assert_eq!(keys["key-1"], expected, "reasoning is part of the output");
     let expected = Counts {
-        requests: 3,
+        requests: 2,
         input_tokens: 5,
         output_tokens: 7 + 2,
         unpriced_tokens: 7 + 7,
@@ -268,6 +271,18 @@ async fn an_attempt_counts_once_with_the_tokens_of_its_tools() {
     );
     let models: Vec<_> = costs.report(all(), Group::Model).into_keys().collect();
     assert_eq!(models, ["asked"], "the thinking suffix is no model");
+}
+
+#[tokio::test]
+async fn a_zero_count_is_a_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let costs = costs(&dir.path().join("cooker.db"));
+    let zero = CanonicalUsage {
+        total_tokens: Some(0),
+        ..Default::default()
+    };
+    costs.attempt(&Config::default(), &account(), "m", None, "m", &[(None, &zero)]);
+    assert_eq!(costs.report(all(), Group::Model)["m"].requests, 1);
 }
 
 #[tokio::test]
