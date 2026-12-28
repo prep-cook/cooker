@@ -158,7 +158,7 @@ pub fn release() {
 /// Go `ConfigureLogOutput` (when `logging-to-file` or `logs-max-total-size-mb`
 /// changed) and `SetLogLevel` (when `debug` changed), from the first call on.
 /// Without [`init`] (libraries, tests) the process log is not ours to redirect.
-pub fn configure(cfg: &Config) {
+pub fn configure(cfg: &Config, log_dir: &Path) {
     if !INSTALLED.load(Ordering::SeqCst) {
         return;
     }
@@ -174,7 +174,7 @@ pub fn configure(cfg: &Config) {
     drop(state);
     let output_changed =
         previous.is_none_or(|p| p.logging_to_file != next.logging_to_file || p.max_total_mb != next.max_total_mb);
-    if output_changed && let Err(error) = configure_output(&resolve_log_dir(cfg), next) {
+    if output_changed && let Err(error) = configure_output(log_dir, next) {
         tracing::error!("failed to reconfigure log output: {error}");
     }
     if previous.is_none_or(|p| p.debug != next.debug) {
@@ -260,8 +260,7 @@ fn set_level(enabled: bool) {
     );
 }
 
-/// Go `ResolveLogDirectory`: `$CK_WRITABLE_PATH/logs`, else `logs` when it is a writable
-/// directory, else `<auth-dir>/logs`.
+/// Choose `$CK_WRITABLE_PATH/logs`, a writable `logs`, or `<auth-dir>/logs` at startup.
 pub fn resolve_log_dir(cfg: &Config) -> PathBuf {
     if let Ok(v) = std::env::var("CK_WRITABLE_PATH")
         && !v.trim().is_empty()

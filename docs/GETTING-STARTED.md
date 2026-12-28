@@ -4,13 +4,11 @@ This guide connects a coding tool to your own accounts or API keys through cooke
 
 ## 1. Start it
 
-No image or release of this version is published yet. Build the image from a checkout, then start it with a data directory and a dashboard password:
+You need Linux 5.14 or newer and Docker with Buildx. Build the image from a checkout, then start it with a named volume and a dashboard password:
 
 ```sh
 docker buildx build --load -t cooker:local .
-mkdir -m 700 -p data data/observations
-sudo chown -R 10001:10001 data
-docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 -v "$PWD/data:/data" --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' cooker:local
+docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 -v cooker-data:/data --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' cooker:local
 ```
 
 [INSTALL.md](INSTALL.md#docker) covers the build, the volume and an optional initial `config.yaml`. An empty volume starts with the default settings on port 8317 and creates `/data/cooker.db`. If `/data/config.yaml` exists, the first start imports it; later starts use the database. Two settings control access:
@@ -122,7 +120,7 @@ Keep the management key. It always signs in, also when passkeys are off or the d
 
 cooker stores the key only as a hash, so it cannot show it to you. Set a new one with the help of `CK_MANAGEMENT_PASSWORD`. While this variable is set, cooker accepts both its value and the stored `management.secret-key`: neither replaces the other, so the old key works until you change it. If the variable was your only key, step 1 with a new value is all you need; keep the variable.
 
-1. Start cooker with `CK_MANAGEMENT_PASSWORD` set to a new temporary password. For Docker, `docker restart` keeps the old environment, so create the container again. Your data stays in `data`:
+1. Start cooker with `CK_MANAGEMENT_PASSWORD` set to a new temporary password. For Docker, `docker restart` keeps the old environment, so create the container again. Your data stays in the `cooker-data` volume:
 
    ```sh
    docker stop cooker

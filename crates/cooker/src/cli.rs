@@ -104,20 +104,7 @@ fn client_modes(args: &mut Args) -> anyhow::Result<(bool, bool)> {
     if let Some(dir) = &args.working_dir {
         std::env::set_current_dir(dir).with_context(|| format!("change to working directory {}", dir.display()))?;
     }
-    let config_command = matches!(&args.command, Some(Command::Config { .. }));
-    if config_command {
-        dotenv::load_from_working_dir();
-    }
-    // Next, relative to that directory, so every line from here on reaches the file:
-    // sizing the runtime can warn.
-    if let Some(path) = &args.log_file {
-        ck_server::observability::logging::set_log_file(path.clone()).context("open process log")?;
-    }
-    // Before the runtime starts: setting variables is only sound single-threaded. A scan
-    // reads no .env, so nothing is added to its output.
-    if args.command.is_none() {
-        dotenv::load_from_working_dir();
-    }
+    start_logging(args)?;
     if let Some(base) = &mut args.management_base_url {
         *base = base.trim().to_owned();
         anyhow::ensure!(!base.is_empty(), "invalid management URL");
@@ -138,4 +125,34 @@ fn client_modes(args: &mut Args) -> anyhow::Result<(bool, bool)> {
         }
     }
     Ok((login, tui_client))
+}
+
+fn start_logging(args: &Args) -> anyhow::Result<()> {
+    use ck_server::observability::logging;
+
+    // A scan reads no .env. Other commands load it before selecting the log filter.
+    let dotenv = if matches!(&args.command, Some(Command::Discover(_))) {
+        Ok(())
+    } else {
+        dotenv::load_from_working_dir()
+    };
+    logging::init();
+    let open_log = || -> anyhow::Result<()> {
+        if let Some(path) = &args.log_file {
+            logging::set_log_file(path.clone()).context("open process log")?;
+        }
+        Ok(())
+    };
+    // The config command reports load errors to stdout; the server uses its process log.
+    let config_command = matches!(&args.command, Some(Command::Config { .. }));
+    if !config_command {
+        open_log()?;
+    }
+    if let Err(error) = dotenv {
+        tracing::warn!(%error, "failed to load .env file");
+    }
+    if config_command {
+        open_log()?;
+    }
+    Ok(())
 }

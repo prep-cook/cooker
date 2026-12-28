@@ -2,9 +2,11 @@
 
 cooker is a single executable, `cooker`, with the dashboard built in. No image or release of this version is published yet: build it from source, as a Docker image or with Cargo. This version has not passed final acceptance; see the [root README](../README.md). Configuration and OAuth credentials are persisted in SQLite. It requires a private, writable, persistent database directory. A YAML file is an optional import for the first start only; credentials are added through sign-in or the management API.
 
-## Docker
+## Requirements
 
-Run every command here, also to update or remove cooker, in the folder where you install it.
+Run cooker on Linux 5.14 or newer. Its stream pool requires `MADV_POPULATE_WRITE` from the kernel. To build the image, use Docker with Buildx.
+
+## Docker
 
 No image is published yet. Until the first release, build the image in a checkout and use it as `cooker:local`:
 
@@ -25,18 +27,18 @@ docker pull "$image"
 
 The image runs as uid and gid 10001, uses `/data` as its working directory and starts `cooker` with no default arguments. It serves port 8317 by default. Without `--config`, a first start imports `./config.yaml` (`/data/config.yaml`) when it exists, and the database is `cooker.db` beside it (`/data/cooker.db`).
 
-Create the data directory once, then start the container and check it:
+Start the container and check it. With rootful or rootless Docker, the new `cooker-data` volume inherits the image’s `/data` ownership and private `observations` directory.
 
 ```sh
-mkdir -m 700 -p data data/observations
-sudo chown -R 10001:10001 data            # the container runs as uid and gid 10001
-docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 -v "$PWD/data:/data" --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' "$image"
+docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 -v cooker-data:/data --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' "$image"
 curl --retry 10 --retry-all-errors http://127.0.0.1:8317/healthz
 ```
 
 After a stop signal, cooker gives the responses in progress up to 30 seconds, then cuts them and saves the usage reported so far. Docker kills a container after 10 seconds by default, so `--stop-timeout 40` in the command above makes `docker stop` wait up to 40 seconds. In a Compose file, set `stop_grace_period: 40s`.
 
-On a fresh volume, the first start creates `/data/cooker.db` from `/data/config.yaml` when that file exists, and otherwise from the defaults. A configuration without `server.port` listens on 8317. The image sets `CK_LISTEN_ALL=1`, so the server listens on every interface of the container even without a client key, and logs a warning then; `-p 127.0.0.1:8317:8317` keeps other machines out. Later starts use `/data/cooker.db` and ignore changes to the YAML. To set client keys before the first start, add a file like this to `data/`:
+On a fresh volume, the first start creates `/data/cooker.db` from `/data/config.yaml` when that file exists, and otherwise from the defaults. A configuration without `server.port` listens on 8317. The image sets `CK_LISTEN_ALL=1`, so the server listens on every interface of the container even without a client key, and logs a warning then; `-p 127.0.0.1:8317:8317` keeps other machines out. Later starts use `/data/cooker.db` and ignore changes to the YAML. Add client keys in the dashboard before exposing the port to other machines.
+
+To start with settings of your own instead, write them to a file, for example `config.yaml`:
 
 ```yaml
 server:
@@ -47,13 +49,19 @@ access:
     - "PASTE-CLIENT-KEY"       # your tools send this key to the proxy
 ```
 
+Put it into the volume before the first start. This command writes it as the image's user:
+
+```sh
+docker run --rm -i --network none -v cooker-data:/data --entrypoint sh "$image" -c 'umask 077; cat > /data/config.yaml' < config.yaml
+```
+
 Sign in at `http://127.0.0.1:8317/management.html` with the value of `CK_MANAGEMENT_PASSWORD`, or with `management.secret-key` from the imported config. Without either, the server starts, but every management request, including the dashboard sign-in, is refused with 403 ("management key not set: start the server with CK_MANAGEMENT_PASSWORD"). Keep a private copy of the keys: SQLite stores a `management.secret-key` as a bcrypt hash. [CONFIGURATION.md](CONFIGURATION.md) explains the settings.
 
 Requests from the Docker bridge network are not local. Setting `CK_MANAGEMENT_PASSWORD` allows them; with only `management.secret-key`, the import also needs `management.allow-remote: true`. Publishing on `127.0.0.1` as above still keeps other machines out. SQLite stores sign-in and refresh state.
 
 On a machine without a browser, such as a server you reach over SSH, keep the port published on `127.0.0.1` and open an SSH tunnel from your computer, for example `ssh -L 8317:127.0.0.1:8317 you@server`. Then open the dashboard address there. [Tailscale](MULTI-ACCOUNT.md#reach-the-proxy-from-other-machines) is an alternative. Never listen on `0.0.0.0` without client keys.
 
-The image declares no `VOLUME`: mount `/data` as a persistent directory so published database snapshots survive replacement. The private working database is under `/data/.cooker-work`. Every acknowledged change is already in the published `/data/cooker.db`. A YAML-only mount, remote config store or unmounted container filesystem is insufficient. On Railway, attach a Volume at `/data`; its volume ownership must permit writes by the service user (see [Railway permissions](https://docs.railway.com/volumes#permissions)). The image runs as UID/GID 10001.
+The image declares no `VOLUME`: use a persistent volume at `/data` so published database snapshots survive replacement. The private working database is under `/data/.cooker-work`. Every acknowledged change is already in the published `/data/cooker.db`. A YAML-only mount, remote config store or unmounted container filesystem is insufficient. On Railway, attach a Volume at `/data`; its volume ownership must permit writes by the service user (see [Railway permissions](https://docs.railway.com/volumes#permissions)). The image runs as UID/GID 10001.
 
 The service needs write access to the snapshot directory, for atomic replacement and the working database in `.cooker-work`, and to its OS temporary directory. Keep both private; SQLite contains configuration secrets and OAuth tokens. To back up, follow [Back up and restore](BACKUP-RESTORE.md). See [Database safety](CONFIGURATION.md#database-safety-and-backup). Publish on loopback unless other machines need access.
 
@@ -74,25 +82,25 @@ docker kill --signal=TERM cooker &&
 [ "$(docker wait cooker)" = 0 ] &&
 backup="backup-$(date +%Y%m%d-%H%M%S)" &&
 mkdir -m 700 "$backup" &&
-sudo cp -p data/cooker.db "$backup/" &&
+docker cp cooker:/data/cooker.db "$backup/" &&
+chmod 600 "$backup/cooker.db" &&
 docker rm cooker
 ```
 
-Start the new version on the same `data` directory with the `docker run` command of the installation, and check `/healthz` again. Keep the old version number with the backup: a new version can [refuse an older database](BACKUP-RESTORE.md#backup-compatibility).
+Start the new version on the same `cooker-data` volume with the `docker run` command of the installation, and check `/healthz` again. Keep the old version number with the backup: a new version can [refuse an older database](BACKUP-RESTORE.md#backup-compatibility).
 
-Remove: these commands show the folder mounted at `/data`, then remove the container. Your data stays.
+Remove the container. The `cooker-data` volume stays.
 
 ```sh
-docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' cooker
 docker stop cooker
 docker rm cooker
 ```
 
-To delete the data too, run `sudo rm -rf` on the folder that `docker inspect` showed, written as its full path. This deletes your accounts, keys and settings for good. Backups you made stay where you put them.
+To permanently delete the accounts, keys and settings too, run `docker volume rm cooker-data`. This does not delete your backups.
 
 ### Request observations
 
-`observability.logs.request-log` stores its records in `/data/observations`. `/data` must be its own mount and not a tmpfs, and `/data/observations` must start empty, owned by the service user, with mode `0700`. A bind mount hides the directory in the image, so create it on the host before the first start, as above. Give the directory to one cooker instance only: no other writer, copied-in files or concurrent owner. Without a usable directory, cooker serves requests but records none, and logs why once.
+`observability.logs.request-log` stores its records in `/data/observations`. `/data` must be its own mount and not a tmpfs, and `/data/observations` must start empty, owned by the service user, with mode `0700`. Give the directory to one cooker instance only: no other writer, copied-in files or concurrent owner. Without a usable directory, cooker serves requests but records none, and logs why once.
 
 ## From source
 

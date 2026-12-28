@@ -127,7 +127,7 @@ pub struct Options {
     /// Every management login worker panics on its blocking save task.
     #[cfg(test)]
     pub login_panic: bool,
-    /// Overrides the log directory Go resolves at startup (tests only).
+    /// The log directory, if the caller already resolved it at startup.
     pub log_dir: Option<PathBuf>,
     /// Parses log line timestamps in this zone instead of the local one.
     #[cfg(test)]

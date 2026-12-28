@@ -74,7 +74,7 @@ impl Management {
             if self.access.config_published(&cfg) {
                 self.passkeys.ceremonies.end_all();
             }
-            crate::observability::logging::configure(&cfg);
+            crate::observability::logging::configure(&cfg, &self.log_dir);
             self.rt.usage_queue().configure(self.access.available(), &cfg);
         }
         let committed = view.change == crate::store::config_store::ConfigurationChange::Committed;
