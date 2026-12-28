@@ -127,6 +127,7 @@ async fn start_runtime(
 ) -> (String, Arc<Live>, Seen, Arc<Runtime>) {
     let seen = Seen::default();
     let upstream = axum::Router::new()
+        .route("/v1/realtime/calls/call-charges", axum::routing::get(charges::sideband))
         .fallback(move |AxumState(seen): AxumState<Seen>, body: Bytes| async move {
             seen.lock().unwrap().push(body);
             let mut response = (StatusCode::from_u16(status).unwrap(), "v=0\r\no=upstream-answer\r\n").into_response();
@@ -550,3 +551,6 @@ async fn relay_failures_never_reach_the_upstream() {
 
 #[path = "http_fence_tests.rs"]
 mod fence_tests;
+
+#[path = "call_charges.rs"]
+mod charges;

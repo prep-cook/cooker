@@ -8,7 +8,10 @@ use ck_config::Config;
 use ck_data_control::{KeyRecord, denied};
 use sha2::{Digest, Sha256};
 
+use super::vad::Detection;
 use crate::Runtime;
+use ck_provider::exec_session::Frame;
+use futures_util::stream::{self, BoxStream, StreamExt};
 
 /// The hash a key's value is remembered by; empty for no value.
 pub(super) fn fingerprint(value: &str) -> String {
@@ -42,30 +45,50 @@ impl Issuer {
             .map(|key| KeyRecord::Key(&key.id))
     }
 
-    /// Returns once [`Self::record`] finds none, by a configuration change or by the key's expiry.
-    /// A change is read from the installed configuration, which admits requests before it is
-    /// announced: the announced one may still lack the key this session was admitted under.
-    pub async fn ended(self, rt: Arc<Runtime>) {
-        let mut changes = rt.subscribe_config();
-        loop {
-            let config = rt.config();
-            if self.record(&config).is_none() {
-                return;
-            }
-            let key = config.client_keys.iter().find(|key| key.id == self.id);
-            let expires_at = key.and_then(|key| key.expires_at);
-            let expired = async {
-                match expires_at {
-                    Some(at) => tokio::time::sleep((at - Utc::now()).to_std().unwrap_or_default()).await,
-                    None => std::future::pending().await,
+    pub fn limited(&self, config: &Config) -> bool {
+        config
+            .client_keys
+            .iter()
+            .any(|key| key.id == self.id && key.limit.is_some())
+    }
+}
+
+pub(super) type Watch = BoxStream<'static, Frame>;
+
+impl Issuer {
+    /// A call's data channel controls automatic replies, even when a sideband is attached.
+    /// Keep the watch alive between messages so only config changes recheck the key.
+    pub fn watch(self, rt: Arc<Runtime>, manual: bool, detection: Option<Detection>) -> Watch {
+        let changes = rt.subscribe_config();
+        stream::unfold(
+            (self, rt, changes, manual, detection),
+            |(issuer, rt, mut changes, mut manual, detection)| async move {
+                loop {
+                    let config = rt.config();
+                    issuer.record(&config)?;
+                    let key = config.client_keys.iter().find(|key| key.id == issuer.id);
+                    let limited = key.is_some_and(|key| key.limit.is_some());
+                    if limited
+                        && !manual
+                        && let Some(update) = detection.as_ref().and_then(Detection::update)
+                    {
+                        return Some((update, (issuer, rt, changes, true, detection)));
+                    }
+                    manual = limited;
+                    let expires_at = key.and_then(|key| key.expires_at);
+                    let expired = async {
+                        match expires_at {
+                            Some(at) => tokio::time::sleep((at - Utc::now()).to_std().unwrap_or_default()).await,
+                            None => std::future::pending().await,
+                        }
+                    };
+                    tokio::select! {
+                        () = expired => {},
+                        change = changes.next() => { change?; }
+                    }
                 }
-            };
-            tokio::select! {
-                () = expired => {}
-                change = changes.next() => if change.is_none() {
-                    return;
-                },
-            }
-        }
+            },
+        )
+        .boxed()
     }
 }

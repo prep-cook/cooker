@@ -4,11 +4,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::Watch;
 use ck_provider::codec::live::Refusal;
 use ck_provider::exec::{ExecError, FailureScope};
 use ck_provider::exec_session::{Frame, FrameSink, LiveUpstream};
 use futures_util::StreamExt;
-use futures_util::future::BoxFuture;
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio_util::sync::CancellationToken;
 
@@ -36,7 +36,7 @@ pub(in super::super) async fn run_call(
     let read = CallRx {
         rx: from_client,
         hangup: opened.hangup.clone(),
-        key_ended: opened.meter.key_ended(),
+        key: opened.meter.watch(true),
         stop: stop.clone(),
     };
     let write = CallTx {
@@ -68,7 +68,7 @@ fn stopped(slot: &Stopped, stop: Stop) {
 struct CallRx {
     rx: mpsc::Receiver<Frame>,
     hangup: CancellationToken,
-    key_ended: BoxFuture<'static, ()>,
+    key: Watch,
     stop: Stopped,
 }
 
@@ -80,9 +80,11 @@ impl ClientRead for CallRx {
                 stopped(&self.stop, Stop::Hangup);
                 None
             }
-            () = &mut self.key_ended => {
-                stopped(&self.stop, Stop::KeyEnded);
-                None
+            update = self.key.next() => {
+                if update.is_none() {
+                    stopped(&self.stop, Stop::KeyEnded);
+                }
+                update
             }
             frame = self.rx.recv() => frame,
         }

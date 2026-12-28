@@ -210,7 +210,7 @@ impl CallRequest {
 async fn dispatch_call(
     request: CallRequest,
     relay: Arc<dyn super::relay::MediaRelay>,
-    reserved: session::Reserved,
+    mut reserved: session::Reserved,
     lease: crate::flow::Lease,
     body: Vec<u8>,
 ) -> Response {
@@ -236,11 +236,13 @@ async fn dispatch_call(
         Ok(setup) => setup,
         Err(error) => return traced(live_error(error.status, &error.message)),
     };
-    let (upstream_body, upstream_content_type, carrier) =
+    let (mut upstream_body, upstream_content_type, carrier) =
         match live::replace_sdp(&call.body, &call.content_type, &upstream_offer, request.carrier) {
             Ok(replaced) => replaced,
             Err(message) => return traced(live_error(400, &message)),
         };
+    let meter = principal.meter(rt, &credential, &call.model);
+    meter.configure(&mut upstream_body);
     let session_id = super::session_id(&selection_headers, &body);
     let mut upstream_headers = live::protocol_headers(headers);
     upstream_headers.push(("Content-Type".into(), upstream_content_type));
@@ -252,8 +254,8 @@ async fn dispatch_call(
         capture: Default::default(),
     };
     let call_url = rt.executors.codex.live_endpoints().call_url.clone();
-    if !rt.store.can_dispatch(&credential) {
-        return traced(live_error(503, "auth_not_found: no auth available"));
+    if let Err(response) = reserved.register(rt, &credential) {
+        return traced(*response);
     }
     let observation = request.at_dispatch(&credential, carrier);
     let posted = rt
@@ -273,6 +275,7 @@ async fn dispatch_call(
         Err(message) => return traced(live_error(502, message)),
     };
     let picked = Picked {
+        meter,
         credential,
         selection,
         reserved,
@@ -346,6 +349,7 @@ async fn read_call_answer(upstream: ck_provider::proxy::Upstream) -> Result<Call
 
 /// The credential a call dispatched with, and how it was picked.
 struct Picked {
+    meter: Arc<session::Meter>,
     reserved: session::Reserved,
     credential: Arc<ck_provider::credential::Credential>,
     selection: (&'static str, String),
@@ -402,6 +406,7 @@ async fn finish_call(
                 owner_key: principal.key.clone(),
                 owner_provider: principal.provider.clone(),
                 model: request.requested.clone(),
+                meter: Some(picked.meter.clone()),
                 secret_principal: principal
                     .secret
                     .as_ref()
@@ -443,8 +448,7 @@ fn start_call_channel(request: &CallRequest, stored: &Call, media: Arc<dyn Media
     } = request;
     let calls = Arc::downgrade(&live_state.calls);
     let (id, token) = (stored.call_id.clone(), stored.token);
-    if let Some(events) = media.events() {
-        let meter = principal.meter(rt, &picked.credential, &call.model);
+    if let (Some(events), Some(meter)) = (media.events(), stored.meter.clone()) {
         let opened = Opened {
             rt: rt.clone(),
             settings: live_state.settings,

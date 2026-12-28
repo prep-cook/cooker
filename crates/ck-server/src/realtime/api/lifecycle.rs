@@ -169,6 +169,7 @@ pub struct Session<P> {
     stream: Writer,
     held: Held,
     meter: Option<Arc<Meter>>,
+    pub(super) removed: CancellationToken,
     unpublished: Option<UnpublishedUsage>,
 }
 
@@ -184,6 +185,7 @@ impl<P: Projector> Session<P> {
             stream: session,
             held,
             meter: None,
+            removed: CancellationToken::new(),
             unpublished: None,
         })
     }
@@ -246,8 +248,7 @@ impl<P: Projector> Session<P> {
             mut projector,
             mut stream,
             held,
-            meter: _,
-            unpublished: _,
+            ..
         } = self;
         stream.release_final();
         let counters = projector.finish(&mut stream).map_err(lost);
@@ -274,10 +275,24 @@ impl Route for MeteredRoute<'_> {
         Ok(())
     }
     fn rejected(&mut self, _: &str) {}
-    fn started(&mut self, _: &str, _: Option<&str>) {}
-    fn done(&mut self, _: &str) {}
-    fn response(&mut self) -> Result<(), Refusal> {
-        self.meter.map_or(Ok(()), Meter::admit)
+    fn started(&mut self, id: &str, _: Option<&str>) {
+        if let Some(meter) = self.meter {
+            meter.response(id);
+        }
+    }
+    fn done(&mut self, id: &str) {
+        // Even a final event without usage ends a turn.
+        if let Some(meter) = self.meter {
+            meter.response(id);
+        }
+    }
+    fn response(&mut self, event_id: Option<&str>) -> Result<(), Refusal> {
+        self.meter.map_or(Ok(()), |meter| meter.admit(event_id))
+    }
+    fn response_refused(&mut self, event_id: Option<&str>) {
+        if let Some(meter) = self.meter {
+            meter.refused(event_id);
+        }
     }
     fn usage(&mut self, scope: Option<&str>, snapshot: &CanonicalUsage) {
         if let Some(meter) = self.meter {
@@ -327,9 +342,11 @@ where
         client: None,
         upstream: None,
     };
+    let removed = session.removed.clone();
     let end = tokio::select! {
         biased;
         () = shutdown.cancelled() => End::Shutdown,
+        () = removed.cancelled() => End::Shutdown,
         end = forward(&mut session, &mut sink, &mut write, &mut sides) => end,
     };
     // A read-ahead frame is already received even when an interrupted write
@@ -438,11 +455,17 @@ where
                     Ok(Err(())) => Some(End::ClientGone),
                     Err(end) => Some(end),
                 },
-                Ok(Admitted::Forward) => match sides.during(sink.send(frame)).await {
-                    Ok(Ok(())) => None,
-                    Ok(Err(_)) => Some(End::Failed(Terminal::UpstreamError)),
-                    Err(end) => Some(end),
-                },
+                Ok(Admitted::Forward) => {
+                    let frame = match &session.meter {
+                        Some(meter) => meter.guard(frame),
+                        None => frame,
+                    };
+                    match sides.during(sink.send(frame)).await {
+                        Ok(Ok(())) => None,
+                        Ok(Err(_)) => Some(End::Failed(Terminal::UpstreamError)),
+                        Err(end) => Some(end),
+                    }
+                }
             },
             Next::Upstream(frame) => match session.upstream(&frame) {
                 Err(end) => Some(end),

@@ -67,9 +67,12 @@ pub trait Route {
 
     /// An admitted client message asks for one more response. `Err` refuses the message; the
     /// projector returns it from `admit`.
-    fn response(&mut self) -> std::result::Result<(), Refusal> {
+    fn response(&mut self, _event_id: Option<&str>) -> std::result::Result<(), Refusal> {
         Ok(())
     }
+
+    /// An upstream error can name the client event it refused, even when starts never do.
+    fn response_refused(&mut self, _event_id: Option<&str>) {}
 
     /// The usage of a response or transcription, whose record is now in the session stream.
     fn usage(&mut self, _scope: Option<&str>, _snapshot: &CanonicalUsage) {}

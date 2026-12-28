@@ -79,7 +79,7 @@ async fn realtime_control_grant_rotation_and_in_flight_usage() {
     const TRANSCRIPTION: &str = r#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_1","content_index":0,"usage":{"type":"tokens","input_tokens":4,"output_tokens":2}}"#;
     let upstream = axum::Router::new().fallback(get(|ws: WebSocketUpgrade| async move {
         ws.on_upgrade(move |mut socket| async move {
-            assert!(matches!(socket.recv().await, Some(Ok(Message::Text(_))))); // Grant's session.update.
+            manual_turns(&mut socket).await;
             assert!(matches!(socket.recv().await, Some(Ok(Message::Text(text))) if text.as_str() == AUDIO));
             for event in [REPEATED_USAGE, REPEATED_USAGE, TRANSCRIPTION] {
                 socket.send(Message::Text(event.into())).await.unwrap();
@@ -146,13 +146,25 @@ async fn close_code(socket: &mut wreq::ws::WebSocket) -> u16 {
     }
 }
 
-/// Answers each `response.create` with a response of 60 tokens, and any other message with
+async fn manual_turns(socket: &mut axum::extract::ws::WebSocket) {
+    let Some(Ok(Message::Text(update))) = socket.recv().await else {
+        panic!("no session update")
+    };
+    let event: serde_json::Value = serde_json::from_str(update.as_str()).unwrap();
+    assert_eq!(
+        event["session"]["audio"]["input"]["turn_detection"]["create_response"],
+        false
+    );
+}
+
+/// Answers each `response.create` with a response of 60 tokens, and any other client message with
 /// `ANSWER`; counts the first kind.
 fn sixty_tokens_each(asked: Arc<std::sync::atomic::AtomicUsize>) -> axum::Router {
     axum::Router::new().fallback(get(move |ws: WebSocketUpgrade| async move {
         ws.on_upgrade(move |mut socket| async move {
             while let Some(Ok(message)) = socket.recv().await {
                 let Message::Text(text) = message else { continue };
+                if text.contains("session.update") { continue; }
                 let answer = if text.as_str() == CREATE {
                     let n = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     format!(r#"{{"type":"response.done","response":{{"id":"resp_{n}","status":"completed","usage":{{"total_tokens":60}}}}}}"#)
@@ -326,6 +338,7 @@ async fn realtime_close_releases_selection_probe_and_records_cancellation() {
 
     let upstream = axum::Router::new().fallback(get(|ws: WebSocketUpgrade| async move {
         ws.on_upgrade(move |mut socket| async move {
+            manual_turns(&mut socket).await;
             assert!(matches!(socket.recv().await, Some(Ok(Message::Close(_)))));
         })
     }));
@@ -372,6 +385,7 @@ async fn realtime_close_releases_selection_probe_and_records_cancellation() {
 async fn runtime_shutdown_ends_realtime_and_releases_metadata() {
     let upstream = axum::Router::new().fallback(get(|ws: WebSocketUpgrade| async move {
         ws.on_upgrade(move |mut socket| async move {
+            manual_turns(&mut socket).await;
             let start = r#"{"type":"session.created","session":{"id":"upstream-session"}}"#;
             socket.send(Message::Text(start.into())).await.unwrap();
             assert!(matches!(socket.recv().await, Some(Ok(Message::Close(_)))));
@@ -404,6 +418,7 @@ fn scripted_usage(events: &'static [&'static str], dials: Arc<std::sync::atomic:
         dials.fetch_add(1, Ordering::Relaxed);
         async move {
             ws.on_upgrade(move |mut upstream| async move {
+                manual_turns(&mut upstream).await;
                 if matches!(upstream.recv().await, Some(Ok(Message::Text(text))) if text.as_str() == AUDIO) {
                     for event in events {
                         upstream.send(Message::Text((*event).into())).await.unwrap();
@@ -561,3 +576,5 @@ async fn usd_realtime_keeps_the_cost_of_each_finished_response() {
     assert_eq!(rt.costs.report(days, Group::ClientKey)[RECORD].cost_nano_usd, 180_000);
     assert_eq!(used(), 180_000);
 }
+
+mod charges;
