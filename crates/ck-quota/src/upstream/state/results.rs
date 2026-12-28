@@ -108,15 +108,32 @@ impl State {
                 }
             }
         }
-        // A success paid with credits says nothing about the quota the model ran out of.
         let paid = self.outside_selection(picked);
-        if !self
-            .cooldowns
-            .get(&key)
-            .is_some_and(|s| s.newer_than(picked) || paid && s.quota && s.deadline > now)
-        {
-            self.cooldowns.remove(&key);
+        let Some(s) = self.cooldowns.get_mut(&key) else {
+            return;
+        };
+        if s.newer_than(picked) {
+            return;
         }
+        // Credits bypass a quota, not a challenge. A failure on the paid attempt
+        // can hide the quota behind a longer cooldown of its own.
+        if paid
+            && let Some((end, kind)) = s.quota_block(now)
+            && end > now
+            && kind.reason != "cloudflare challenge"
+        {
+            if !s.quota {
+                s.deadline = end;
+                s.quota = true;
+                s.quota_kind = Some(kind);
+                s.quota_under = None;
+                s.status = kind.status;
+                s.credential = kind.reason == "credential_quota";
+                s.error = kind.reason.into();
+            }
+            return;
+        }
+        self.cooldowns.remove(&key);
     }
 
     /// Cools the failing model, or the whole credential, for a failure that calls for it.

@@ -299,6 +299,44 @@ fn the_cause_is_the_cooldown_that_still_blocks() {
     assert_eq!(cause(&s, probing), 429, "the probe blocks");
 }
 
+#[test]
+fn paid_success_restores_the_quota_under_a_503_until_its_own_reset() {
+    let c = cred("a");
+    let p = Policy::default();
+    let start = Instant::now();
+    for wait in [secs(MIN), secs(2 * H)] {
+        let mut s = State::default();
+        s.record(&c, "m", &hinted(FailureScope::Model, secs(H)), &p, start);
+        let credits = s.outside_selection_generation();
+        let mut busy = ExecError::local(503, FailureScope::Model, "overloaded");
+        busy.retry_after = Some(wait);
+        s.record_picked(&c, "m", &Outcome::Failure(busy), &p, credits, start + secs(1));
+        let now = start + secs(2);
+        assert!(!s.quota_cooling(&c, "m", now));
+        s.record_picked(&c, "m", &Outcome::Success, &p, credits, now);
+        assert!(s.quota_cooling(&c, "m", now));
+        assert_eq!(s.wait(&c, "m", now), Some(secs(H - 2)));
+        let restored = entry(&s, &c, "m");
+        assert_eq!((restored.status, restored.error.as_str()), (429, "quota"));
+        assert_eq!(restored.quota_under, None);
+        assert_eq!(s.wait(&c, "other", now), None);
+    }
+}
+
+#[test]
+fn paid_success_clears_a_challenge_even_when_it_answered_429() {
+    let c = cred("a");
+    let p = Policy::default();
+    let now = Instant::now();
+    let mut s = State::default();
+    let challenge = ExecError::local(429, FailureScope::Model, "cloudflare challenge");
+    s.record(&c, "m", &Outcome::Failure(challenge), &p, now);
+    assert!(s.quota_cooling(&c, "m", now));
+    let credits = s.outside_selection_generation();
+    s.record_picked(&c, "m", &Outcome::Success, &p, credits, now);
+    assert_eq!(s.wait(&c, "m", now), None);
+}
+
 /// A Cloudflare challenge from a request already in flight inside a live bounded
 /// window leaves the window as it is but still raises the level.
 #[test]
