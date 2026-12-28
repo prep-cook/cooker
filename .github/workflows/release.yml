@@ -8,7 +8,7 @@
 # that records the candidate's digest and commit. No release tag (<version>, latest)
 # starts with `candidate-`, and the full commit hash ends every candidate tag, so a candidate
 # never shares a tag with a release or with another version's candidate.
-# Publishing needs Vayun's approval (AGENTS.md, Rule priority); after it, a maintainer runs
+# Publishing needs an owner's approval (AGENTS.md, Rule priority); after it, a maintainer runs
 # this workflow by hand with the tag. It reads the digest from the draft, checks that the tag
 # still points at the recorded commit and that the image reports the tag's version, points
 # <version> (and `latest`, unless the version is a pre-release) at that digest and publishes
@@ -163,7 +163,7 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
             --notes "Image candidate: $IMAGE@$DIGEST, built from $GITHUB_SHA"$'\n' --generate-notes "${flags[@]}"
 
-  # Run by hand after Vayun approves the draft release and its candidate.
+  # Run by hand after an owner approves the draft release and its candidate.
   publish:
     name: publish ${{ inputs.tag }}
     if: github.event_name == 'workflow_dispatch'
