@@ -82,9 +82,9 @@ pub(super) fn after(raw: &str) -> Option<Duration> {
     Some(until.duration_since(now).unwrap_or_default())
 }
 
-/// Gives a turn rate limit the `Retry-After` its error event carries, outermost first.
+/// Reads an error event's `Retry-After`, outermost first, unless the wait is already known.
 pub(crate) fn event_retry_after(error: &mut ExecError, event: &str) {
-    if error.retry_after.is_some() || !is_turn_rate_limit(&String::from_utf8_lossy(&error.body)) {
+    if error.status != 429 || error.retry_after.is_some() {
         return;
     }
     error.retry_after = [

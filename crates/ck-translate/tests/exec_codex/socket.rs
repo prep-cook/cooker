@@ -195,15 +195,12 @@ async fn a_turn_without_its_connection_fails_before_dialing() {
     assert!(upstream.upgrades().is_empty());
 }
 
-/// Every `error` frame of `codex_ws_errors.json` fails the turn's attempt, with Go's status,
-/// body and retry hint where Go classifies it, and so do a failed response and the socket's
-/// loss. Each turn dials and sends once, and the next turn dials a new socket.
+/// An error frame, failed response or socket loss fails the turn's attempt. Each turn
+/// dials and sends once, and the next turn dials a new socket.
 #[tokio::test]
 async fn error_frames_and_socket_loss_fail_the_attempt() {
     let fixture: Vec<Value> = serde_json::from_str(include_str!("../fixtures/codex_ws_errors.json")).unwrap();
-    // (upstream act, status, scope, body and retry hint). A frame Go classifies keeps Go's
-    // body, and its scope where Go makes it credential-wide; one Go leaves to the event rules
-    // is an upstream failure without details.
+    // Frames left to the event rules are upstream failures without details.
     let mut rows: Vec<_> = fixture
         .iter()
         .filter(|case| case["model_level_cooling"] != true)
@@ -232,7 +229,7 @@ async fn error_frames_and_socket_loss_fail_the_attempt() {
     let (streams, executor) = (Streams::new(), executor());
     let exchange = Exchange::new(upstream.api_key(), MODEL, "/v1/responses");
     let body = request(json!([user("hi")]));
-    for (i, (_, status, scope, go)) in rows.iter().enumerate() {
+    for (i, (_, status, scope, details)) in rows.iter().enumerate() {
         let (turn, response, _request) = start(&streams, &exchange, &executor, &body).await;
         let (outcome, _) = produce(&streams, turn.expect("the turn starts").0, response).await;
         let error = outcome.expect_err("the attempt fails");
@@ -240,7 +237,7 @@ async fn error_frames_and_socket_loss_fail_the_attempt() {
         if let Some(scope) = scope {
             assert_eq!(error.scope, *scope, "row {i}: {error}");
         }
-        if let Some((message, retry)) = go {
+        if let Some((message, retry)) = details {
             assert_eq!(String::from_utf8_lossy(&error.body), *message, "row {i}");
             assert_eq!(error.retry_after.map(|d| d.as_millis() as i64), *retry, "row {i}");
         }

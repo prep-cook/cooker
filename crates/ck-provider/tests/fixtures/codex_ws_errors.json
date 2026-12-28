@@ -48,7 +48,8 @@
       "Retry-After": "7",
       "X-Codex-Primary-Used-Percent": "91",
       "X-Flag": "true"
-    }
+    },
+    "retry_after_ms": 7000
   },
   {
     "payload": "{\"type\":\"error\",\"status\":429,\"body\":{\"detail\":\"no error node\"},\"error\":{\"message\":\"top\"}}",
