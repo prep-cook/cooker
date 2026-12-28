@@ -1,8 +1,9 @@
 //! A streamed background turn: its client reads and cancels it by the ID of `response.created`.
 use super::*;
+use crate::stream_resume::{CURSOR, STREAM, get};
 
 /// Starts a turn whose upstream stops after the text delta, and reads up to `response.created`.
-fn begin(service: &Service) -> (BufReader<TcpStream>, String) {
+fn begin(service: &Service) -> (BufReader<TcpStream>, String, String) {
     let body = r#"{"model":"fast","input":"held","background":true,"stream":true}"#;
     let mut socket = TcpStream::connect(("127.0.0.1", service.port)).unwrap();
     socket.set_read_timeout(Some(WAIT)).unwrap();
@@ -10,14 +11,22 @@ fn begin(service: &Service) -> (BufReader<TcpStream>, String) {
     write!(socket, "{head}{body}").unwrap();
     let mut stream = BufReader::new(socket);
     let mut line = String::new();
+    let mut resume_id = None;
     loop {
         line.clear();
         assert!(stream.read_line(&mut line).unwrap() != 0, "no response.created");
+        if let Some(id) = line.strip_prefix("x-ck-stream-id: ") {
+            resume_id = Some(id.trim().to_owned());
+        }
         let event = line
             .strip_prefix("data: ")
             .and_then(|data| serde_json::from_str::<Value>(data).ok());
         if let Some(event) = event.filter(|event| event["type"] == "response.created") {
-            return (stream, event["response"]["id"].as_str().unwrap().to_owned());
+            return (
+                stream,
+                event["response"]["id"].as_str().unwrap().to_owned(),
+                resume_id.expect("background opts in to resume"),
+            );
         }
     }
 }
@@ -50,7 +59,7 @@ fn streamed_background_turns_publish_cancel_or_delete_once() {
             truncate: false,
         }]);
         let mut service = start(&mock);
-        let (stream, id) = begin(&service);
+        let (stream, id, resume_id) = begin(&service);
         assert_eq!(status(&service, &id), "in_progress", "{action}");
         assert_foreign_key_sees_nothing(&service, action, &id);
         assert_eq!(status(&service, &id), "in_progress", "{action}: another key ended it");
@@ -85,6 +94,13 @@ fn streamed_background_turns_publish_cancel_or_delete_once() {
             assert_published_status(&service, action, &id, final_status);
         }
         drop(reader);
+        if action == "complete" {
+            let replay = get(&service, "?after=v1.e.0", Some(CLIENT_KEY), &[(STREAM, &resume_id)]);
+            assert_eq!(replay.status, 200, "{}", replay.body);
+            assert_eq!(header(&replay.head, CURSOR).as_deref(), Some("v1.e.0"));
+            assert!(replay.body.contains("id: v1.e.1\n\n"), "{}", replay.body);
+            assert!(replay.body.contains("event: response.completed"), "{}", replay.body);
+        }
         assert!(service.terminate().success(), "{action}: {}", service.log());
         assert_eq!(mock.seen().len(), 1, "{action}: duplicate dispatch");
         assert_eq!(service.remaining(), 100 - charge, "{action}");

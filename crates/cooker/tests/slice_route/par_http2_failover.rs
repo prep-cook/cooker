@@ -180,7 +180,7 @@ async fn par_http2_a_mid_stream_failure_ends_with_an_error_frame() {
 /// The first turn of a `previous_response_id` conversation; returns the issued id.
 async fn first_turn(service: &Service, model: &str) -> String {
     let body = format!(r#"{{"model":"{model}","max_output_tokens":5,"input":"first question"}}"#);
-    let got = post(service, "/v1/responses", &body).await;
+    let got = read(post_request(service, "/v1/responses", &body).header("X-Ck-Stream-Cursor", "v1.b.0")).await;
     assert_eq!(got.status, 200, "{}", got.text);
     assert!(!got.header("x-ck-stream-id").is_empty());
     let reply = got.json();

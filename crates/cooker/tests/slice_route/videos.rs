@@ -121,7 +121,16 @@ fn poll_until_done(s: &Service, upstream: &Mock, url: &str, complete: &serde_jso
 
 /// The download, and its resume from a byte cursor by the same key only.
 fn assert_download_resumes(s: &Service) {
-    let file = get_job(s, FILE_PATH, CLIENT_KEY);
+    let file = super::management_http::request(
+        s.port,
+        "GET",
+        FILE_PATH,
+        "localhost",
+        &[
+            ("Authorization", &format!("Bearer {CLIENT_KEY}")),
+            ("X-Ck-Stream-Cursor", "v1.b.0"),
+        ],
+    );
     assert_eq!(file.status, 200, "{}", file.body);
     assert_eq!(file.body.as_bytes(), VIDEO);
     let id = header(&file.head, STREAM).expect("video download has a byte cursor");

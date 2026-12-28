@@ -46,11 +46,15 @@ fn action(service: &Service, action: &str) -> Response {
 }
 
 fn action_with(service: &Service, action: &str, body: &str) -> Response {
+    action_with_headers(service, action, body, &[("x-goog-api-key", CLIENT_KEY)])
+}
+
+fn action_with_headers(service: &Service, action: &str, body: &str, headers: &[(&str, &str)]) -> Response {
     http::post_to(
         service.port,
         &format!("/v1beta/models/public-model:{action}"),
         None,
-        &[("x-goog-api-key", CLIENT_KEY)],
+        headers,
         body,
     )
 }
@@ -112,7 +116,12 @@ fn gemini_http_uses_the_path_model_and_preserves_client_framing() {
     assert_eq!(frames[1]["candidates"][0]["finishReason"], "STOP");
     assert_eq!(frames[1]["usageMetadata"]["totalTokenCount"], 5);
     assert!(frames.iter().all(|frame| frame["modelVersion"] == "public-model"));
-    let array = action(&service, "streamGenerateContent?$alt=json");
+    let array = action_with_headers(
+        &service,
+        "streamGenerateContent?$alt=json",
+        HI,
+        &[("x-goog-api-key", CLIENT_KEY), ("X-Ck-Stream-Cursor", "v1.b.0")],
+    );
     assert_eq!(array.status, 200, "{}", array.body);
     assert_eq!(array.json(), json!(frames));
     let id = header(&array.head, super::stream_resume::STREAM).unwrap();
@@ -298,7 +307,12 @@ fn gemini_http_imagen_key_keeps_the_native_predictions() {
 
     let payload = sse["payload"].as_str().unwrap();
     let expected = sse["chunks"][0].as_str().unwrap();
-    let streamed = action_with(&service, "streamGenerateContent?alt=sse", payload);
+    let streamed = action_with_headers(
+        &service,
+        "streamGenerateContent?alt=sse",
+        payload,
+        &[("x-goog-api-key", CLIENT_KEY), ("X-Ck-Stream-Cursor", "v1.e.0")],
+    );
     assert_eq!(streamed.status, 200, "{}", streamed.body);
     assert_eq!(
         header(&streamed.head, "content-type").as_deref(),

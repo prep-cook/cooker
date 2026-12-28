@@ -557,6 +557,8 @@ cooker has no plugin interface. To add a provider or route, modify the source an
 
 ## Stream memory
 
+The stream pool holds active requests and answers, plus finished streams for opt-in resume, background responses and Responses history.
+
 At startup, cooker sets aside 64 MiB of the lowest finite cgroup `memory.max` for the rest of the process. The frame pool can use up to four fifths of the remainder. With or without a cgroup limit, the pool cannot exceed 4 GiB or half the backing filesystem's capacity. cooker rounds the pool down to whole 16 KiB frames.
 
 The shared metadata limit is what remains of the cgroup memory limit after the pool and the 64 MiB reserve. Without a cgroup limit, the shared metadata limit is one quarter of the pool or 8 MiB, whichever is larger. Each request and its dependent responses still share an 8 MiB limit.

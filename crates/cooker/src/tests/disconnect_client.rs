@@ -25,7 +25,7 @@ pub(super) async fn open_stream(addr: SocketAddr) -> (TcpStream, Vec<u8>) {
     let body = r#"{"model":"fast","stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
     let mut client = TcpStream::connect(addr).await.unwrap();
     let head = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\nauthorization: Bearer plain-key\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        "POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\nauthorization: Bearer plain-key\r\nx-ck-stream-cursor: v1.e.0\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
     );
     client.write_all(head.as_bytes()).await.unwrap();

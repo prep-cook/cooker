@@ -36,7 +36,12 @@ fn finished_sse_resumes_with_the_exact_suffix_after_every_cursor() {
     let mut service = Service::new(&mock);
     service.limit(CLIENT_KEY, 100);
     service.start();
-    let live = service.post(CLIENT_KEY, &http::chat_with_usage());
+    let live = post_with(
+        service.port,
+        Some(CLIENT_KEY),
+        &[(CURSOR, "v1.e.0")],
+        &http::chat_with_usage(),
+    );
     assert_eq!(live.status, 200, "{}", live.body);
     let id = header(&live.head, STREAM).expect("committed response must expose its stream ID");
     assert_eq!(id.len(), 32);
@@ -92,7 +97,12 @@ fn finished_json_resumes_with_the_exact_byte_suffix() {
     let mut service = Service::new(&mock);
     service.limit(CLIENT_KEY, 7);
     service.start();
-    let live = service.post(CLIENT_KEY, &http::chat(false));
+    let live = post_with(
+        service.port,
+        Some(CLIENT_KEY),
+        &[(CURSOR, "v1.b.0")],
+        &http::chat(false),
+    );
     assert_eq!(live.status, 200, "{}", live.body);
     let id = header(&live.head, STREAM).unwrap();
     assert_eq!(header(&live.head, CURSOR).as_deref(), Some("v1.b.0"));
@@ -134,9 +144,19 @@ fn every_unusable_identity_gets_the_same_410() {
     let mut service = Service::new(&mock);
     service.limit(CLIENT_KEY, 100);
     service.start();
-    let live = service.post(CLIENT_KEY, &http::chat_with_usage());
+    let live = post_with(
+        service.port,
+        Some(CLIENT_KEY),
+        &[(CURSOR, "v1.e.0")],
+        &http::chat_with_usage(),
+    );
     let id = header(&live.head, STREAM).unwrap();
-    let legacy = service.post(LEGACY_KEY, &http::chat_with_usage());
+    let legacy = post_with(
+        service.port,
+        Some(LEGACY_KEY),
+        &[(CURSOR, "v1.e.0")],
+        &http::chat_with_usage(),
+    );
     let legacy_id = header(&legacy.head, STREAM).unwrap();
     let missing = "00".repeat(16);
     let gone = get(&service, "?after=v1.e.0", Some(CLIENT_KEY), &[(STREAM, &missing)]);

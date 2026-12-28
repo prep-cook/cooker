@@ -165,7 +165,13 @@ fn a_continuation_fails_over_with_the_stored_turn() {
     let service = start(&[&first_target, &second_target]);
     let first = id_of(&post(&service, RESPONSES, &json!({"model":"fast","input":"hi"})));
     let next = json!({"model":"fast","input":"more","previous_response_id":first});
-    let reply = post(&service, RESPONSES, &next);
+    let reply = http::post_to(
+        service.port,
+        RESPONSES,
+        Some(CLIENT_KEY),
+        &[("X-Ck-Stream-Cursor", "v1.b.0")],
+        &next.to_string(),
+    );
     let second = id_of(&reply);
     assert_ne!(second, first);
     let failed = first_target.seen();
@@ -205,7 +211,12 @@ fn a_continuation_fails_over_with_the_stored_turn() {
 fn access_log_carries_no_resume_cursor_or_stream_identity() {
     let mock = Mock::start(vec![mock::sse(Some(7))]);
     let service = start(&[&mock]);
-    let live = service.post(CLIENT_KEY, &http::chat(true));
+    let live = http::post_with(
+        service.port,
+        Some(CLIENT_KEY),
+        &[("X-Ck-Stream-Cursor", "v1.e.0")],
+        &http::chat(true),
+    );
     assert_eq!(live.status, 200, "{}", live.body);
     let id = http::header(&live.head, "x-ck-stream-id").unwrap();
     assert!(!live.body.contains(&id), "the body carries cursors only");

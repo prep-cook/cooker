@@ -100,8 +100,7 @@ impl Run<'_> {
             native: if self.call.stream { None } else { flight.native.clone() },
             publication,
             router_precommit: self.router_precommit(),
-            units: self
-                .resumable()
+            units: (self.supports_resume() && self.call.outlives_client(self.turn))
                 .then(|| resume::Units::new(framing, resume::Cursor::start(framing))),
             streams,
         };
