@@ -28,19 +28,19 @@ fn cut() -> Reply {
     Reply::sse(format!("{FIRST}{WHOLE}")).cut_after(FIRST.len())
 }
 
-async fn settled(rt: &Runtime) {
+async fn settled(rt: &Runtime, first: u64) {
     tokio::time::timeout(WAIT, async {
-        while rt.control.quota().standing("key-2").unwrap().used != 7 {
+        while rt.control.quota().standing("key-2").unwrap().used != first {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     })
     .await
-    .expect("the failed attempt settles its 7 tokens");
+    .expect("the failed attempt settles");
 }
 
 /// Sends one request over HTTP. The gateway's handler is not polled from the moment `a` has
 /// the request until its released reply has failed and settled.
-async fn ask(rt: &Arc<Runtime>, a: &Arc<StreamUpstream>, release: Arc<Notify>) -> String {
+async fn ask(rt: &Arc<Runtime>, a: &Arc<StreamUpstream>, release: Arc<Notify>, first: u64) -> String {
     let (runtime, upstream) = (rt.clone(), a.clone());
     let app =
         crate::routes::router(rt.clone()).layer(axum::middleware::from_fn(move |request: Request, next: Next| {
@@ -53,7 +53,7 @@ async fn ask(rt: &Arc<Runtime>, a: &Arc<StreamUpstream>, release: Arc<Notify>) -
                     () = a.received(0) => {}
                 }
                 release.notify_one();
-                settled(&rt).await;
+                settled(&rt, first).await;
                 answer.await
             }
         }));
@@ -93,7 +93,7 @@ async fn a_stream_that_failed_before_commitment_is_not_a_200() {
         }
         let dir = tempfile::tempdir().unwrap();
         let (counts, writer, rt) = configured_quota_runtime(&dir, &entries, order).await;
-        let response = ask(&rt, &a, release).await;
+        let response = ask(&rt, &a, release, 7).await;
         assert!(response.starts_with(&format!("HTTP/1.1 {status} ")), "{response}");
         assert!(!response.contains("partial"), "{response}");
         assert_eq!(response.contains("whole"), failover, "{response}");
@@ -111,7 +111,7 @@ async fn a_request_that_is_tried_again_counts_each_attempt_that_reported_usage()
     let dir = tempfile::tempdir().unwrap();
     let entries = two_entries(&a.url(), &b.url());
     let (_counts, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a, up-b").await;
-    let response = ask(&rt, &a, release).await;
+    let response = ask(&rt, &a, release, 7).await;
     assert!(response.contains("whole"), "{response}");
     let report = |group| {
         let days = chrono::NaiveDate::MIN..=chrono::NaiveDate::MAX;
@@ -123,5 +123,23 @@ async fn a_request_that_is_tried_again_counts_each_attempt_that_reported_usage()
     assert_eq!(attempts, [(1, 3, 4), (1, 5, 6)]);
     assert_eq!(report(Group::Model), [("up-model".to_owned(), (2, 8, 10))]);
     assert_eq!(report(Group::ClientKey), [("key-2".to_owned(), (2, 8, 10))]);
+    writer.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn usd_failover_counts_the_failed_stream_and_the_answer() {
+    let release = Arc::new(Notify::new());
+    let a = Arc::new(StreamUpstream::start([cut().pause_reply(release.clone())]).await);
+    let b = StreamUpstream::start([Reply::sse(COUNTED)]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let entries = two_entries(&a.url(), &b.url());
+    let (_, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a, up-b").await;
+    super::chat_rejection::usd_limit(&rt, "1", "{match: '*', input: 1, output: 2}");
+    let response = ask(&rt, &a, release, 11_000).await;
+    assert!(response.contains("whole"), "{response}");
+    let days = chrono::NaiveDate::MIN..=chrono::NaiveDate::MAX;
+    let row = rt.costs.report(days, Group::ClientKey)["key-2"];
+    assert_eq!((row.requests, row.cost_nano_usd), (2, 28_000));
+    assert_eq!(rt.control.quota().standing("key-2").unwrap().used, row.cost_nano_usd);
     writer.shutdown().await.unwrap();
 }

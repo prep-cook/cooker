@@ -40,7 +40,7 @@ mod usage_costs;
 
 /// N of `Ck-API-Version: 0.N`, which is also the document's `info.version`. Every change to
 /// `api/openapi.json` raises it; tools/changelog.py checks that.
-pub const API_VERSION: &str = "0.16";
+pub const API_VERSION: &str = "0.17";
 /// The header that names [`API_VERSION`], in answers and in requests.
 pub const API_VERSION_HEADER: &str = "ck-api-version";
 
@@ -368,9 +368,9 @@ fn complete_operations(api: &mut OpenApi) {
 
 // Describe the whole property so the description also covers the null case.
 #[cfg(test)]
-fn describe_nullable_price_fields(api: &mut OpenApi) {
+fn describe_nullable_fields(api: &mut OpenApi, schema: &str) {
     let schemas = &mut api.components.get_or_insert_default().schemas;
-    let Some(RefOr::T(Schema::Object(row))) = schemas.get_mut("ModelPriceRow") else {
+    let Some(RefOr::T(Schema::Object(row))) = schemas.get_mut(schema) else {
         return;
     };
     for field in row.properties.values_mut() {
@@ -428,7 +428,8 @@ pub(crate) fn document() -> String {
     let mut api = operations(|it| it, |it| it, |it| it, |it| it, |it| it, |it| it).into_openapi();
     add_shared_errors(&mut api);
     complete_operations(&mut api);
-    describe_nullable_price_fields(&mut api);
+    describe_nullable_fields(&mut api, "ModelPriceRow");
+    describe_nullable_fields(&mut api, "KeyCounts");
     describe_version(&mut api);
     serde_json::to_string_pretty(&api).expect("a document of strings and maps") + "\n"
 }

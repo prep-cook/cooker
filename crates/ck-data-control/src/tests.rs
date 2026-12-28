@@ -23,6 +23,7 @@ impl Memory {
     fn with(records: &[(&str, u64)]) -> Arc<Memory> {
         let memory = Memory::default();
         let record = |used| Record {
+            unit: ck_quota::Unit::Tokens,
             used,
             reset: Reset::Never,
             since: None,
@@ -92,8 +93,7 @@ fn bind(control: &DataControl, request: RequestContext) -> Attempt<()> {
 fn usage(total: u64) -> Usage {
     Usage {
         total: Some(total),
-        input: None,
-        output: None,
+        ..Usage::default()
     }
 }
 
@@ -161,7 +161,10 @@ async fn a_key_expires_at_its_instant() {
 async fn admission_checks_the_limit() {
     let memory = Memory::with(&[("key-2", 9), ("key-3", 5)]);
     let (control, _writer) = control(&memory).await;
-    assert_eq!(refusal(control.admit(KeyRecord::Key("key-3"))), Refusal::Exhausted);
+    assert_eq!(
+        refusal(control.admit(KeyRecord::Key("key-3"))),
+        Refusal::Exhausted(ck_quota::Unit::Tokens)
+    );
     let admitted = control.admit(KeyRecord::Key("key-2")).unwrap();
     assert_eq!((admitted.record(), admitted.limited()), (Some("key-2"), true));
     let admitted = control.admit(KeyRecord::Key("key-1")).unwrap();
@@ -176,7 +179,7 @@ async fn a_storage_fault_pauses_quota_admission() {
     let (control, _writer) = control(&memory).await;
     memory.fail.store(true, Ordering::SeqCst);
     let attempt = bind(&control, control.admit(KeyRecord::Key("key-2")).unwrap());
-    let outcome = control.complete(attempt.completion, Some(usage(3)));
+    let outcome = control.complete(attempt.completion, Some(usage(3)), 0);
     assert_eq!(outcome.charge, Charge::Reported(3));
     for _ in 0..500 {
         if control.quota().fault().is_some() {
@@ -232,7 +235,7 @@ async fn attempts_share_the_request_and_each_settles_its_own_scope() {
     let mut counts = Vec::new();
     for attempt in attempts {
         assert_eq!(control.request_ids().live(), 1, "held until the last attempt is done");
-        let outcome = control.complete(attempt.completion, Some(usage(3)));
+        let outcome = control.complete(attempt.completion, Some(usage(3)), 0);
         counts.push(outcome.settlement.unwrap().used);
     }
     assert_eq!(counts, [3, 6, 9], "each attempt charged once");
@@ -249,7 +252,7 @@ async fn completion_settles_the_reported_usage_once_and_releases_the_id() {
     assert_eq!((attempt.number, attempt.request.id()), (1, id));
     drop(attempt.request);
     assert_eq!(control.request_ids().live(), 1, "the completion still holds the ID");
-    let outcome = control.complete(attempt.completion, Some(usage(7)));
+    let outcome = control.complete(attempt.completion, Some(usage(7)), 0);
     assert_eq!(outcome.charge, Charge::Reported(7));
     assert_eq!(outcome.settlement.unwrap().used, 7);
     assert_eq!(used(&control, "key-2"), Some(7));
@@ -266,7 +269,7 @@ async fn missing_usage_charges_zero_and_is_unreported() {
     let memory = Memory::with(&[]);
     let (control, _writer) = control(&memory).await;
     let attempt = bind(&control, control.admit(KeyRecord::Key("key-2")).unwrap());
-    let outcome = control.complete(attempt.completion, None);
+    let outcome = control.complete(attempt.completion, None, 0);
     assert_eq!(outcome.charge, Charge::Unreported);
     assert_eq!(outcome.settlement.unwrap().charge, Charge::Unreported);
     assert_eq!(used(&control, "key-2"), Some(0));
@@ -282,7 +285,7 @@ async fn keys_without_a_limit_are_never_counted() {
     let memory = Memory::with(&[]);
     let (control, _writer) = control(&memory).await;
     let attempt = bind(&control, control.admit(KeyRecord::Key("key-1")).unwrap());
-    let outcome = control.complete(attempt.completion, Some(usage(4)));
+    let outcome = control.complete(attempt.completion, Some(usage(4)), 0);
     assert_eq!(outcome.charge, Charge::Reported(4));
     assert!(outcome.settlement.is_none());
     assert_eq!(used(&control, "key-1"), None);
@@ -301,7 +304,7 @@ async fn completion_does_not_wait_for_a_blocked_save() {
     let completed = std::thread::scope(|scope| {
         let (sent, received) = std::sync::mpsc::channel();
         let control = &control;
-        scope.spawn(move || sent.send(control.complete(completion, Some(usage(4)))).unwrap());
+        scope.spawn(move || sent.send(control.complete(completion, Some(usage(4)), 0)).unwrap());
         let completed = received.recv_timeout(Duration::from_secs(5));
         // Open the gate before failing, so a waiting completion can end and the scope join.
         if completed.is_err() {
@@ -311,7 +314,7 @@ async fn completion_does_not_wait_for_a_blocked_save() {
     });
     assert_eq!(completed.revisions, Revisions { live: 1, saved: 0 });
     let second = bind(&control, control.admit(KeyRecord::Key("key-2")).unwrap());
-    let outcome = control.complete(second.completion, Some(usage(5)));
+    let outcome = control.complete(second.completion, Some(usage(5)), 0);
     assert_eq!(outcome.settlement.unwrap().used, 9);
     assert!(control.quota().revisions().saved < control.quota().revisions().live);
     memory.open_gate();
@@ -363,7 +366,7 @@ async fn a_request_admitted_before_a_swap_keeps_its_view_and_admission() {
     // A fallback attempt after the swap still mints its scope from the admission; the count of
     // the removed key is gone and stays gone.
     let attempt = control.attempt(&request, 2, ());
-    let outcome = control.complete(attempt.completion, Some(usage(7)));
+    let outcome = control.complete(attempt.completion, Some(usage(7)), 0);
     assert_eq!(outcome.settlement.unwrap().charge, Charge::Reported(0));
     assert_eq!(used(&control, "key-2"), None);
 }
@@ -373,7 +376,7 @@ async fn a_request_admitted_before_a_swap_keeps_its_view_and_admission() {
 async fn a_changed_setting_holds_from_the_next_request_on() {
     let control = with_config("access: {api-keys: [{key: k, limit: {tokens: 5, reset: never}}]}\n").await;
     let attempt = bind(&control, control.admit(KeyRecord::Key("key-1")).unwrap());
-    drop(control.complete(attempt.completion, Some(usage(5))));
+    drop(control.complete(attempt.completion, Some(usage(5)), 0));
     let set = |settings: &str| {
         let text = format!("access: {{api-keys: [{{key: k, {settings}}}]}}\n");
         control.configure(Arc::new(Config::parse(&text).unwrap()));

@@ -23,8 +23,8 @@ fn the_example_config_parses_into_the_runtime_view() {
         (cfg.host.as_str(), cfg.port, cfg.max_request_body_bytes()),
         ("127.0.0.1", 9100, Some(67_108_864))
     );
-    let limit = TokenLimit {
-        tokens: 1_000_000,
+    let limit = KeyLimit {
+        amount: LimitAmount::Tokens(1_000_000),
         reset: Reset::Month,
     };
     let keys: Vec<_> = (cfg.client_keys.iter())
@@ -147,8 +147,8 @@ fn a_key_is_plain_text_or_a_mapping_with_what_limits_it() {
             ..plain("key-4", "until")
         },
         ClientKey {
-            limit: Some(TokenLimit {
-                tokens: 5,
+            limit: Some(KeyLimit {
+                amount: LimitAmount::Tokens(5),
                 reset: Reset::Week,
             }),
             ..plain("key-5", "capped")
@@ -273,6 +273,30 @@ fn assert_refused(entry: &str, message: &str, pointer: &str) {
     assert_eq!(refused.to_string(), message, "{entry}");
     let at = refused.downcast_ref::<ValidationPath>().unwrap();
     assert_eq!(at.pointer, format!("/access/api-keys/1{pointer}"), "{entry}");
+}
+
+#[test]
+fn usd_limits_keep_six_places_and_exclude_tokens() {
+    for (value, nanos) in [
+        ("0.000001", 1000),
+        ("123.456789", 123_456_789_000),
+        ("1000000", 1_000_000_000_000_000),
+    ] {
+        let read = keys(&format!("[{{key: k, limit: {{usd: {value}, reset: month}}}}]")).unwrap();
+        assert_eq!(read[0].limit.unwrap().amount, LimitAmount::NanoUsd(nanos));
+    }
+    for value in ["0", "-1", "0.0000001", "1.2345678", "1000000.000001"] {
+        assert_refused(
+            &format!("{{key: k, limit: {{usd: {value}, reset: day}}}}"),
+            "access.api-keys[1].limit.usd must be above 0 and at most 1000000, with at most 6 decimal places",
+            "/limit/usd",
+        );
+    }
+    assert_refused(
+        "{key: k, limit: {tokens: 1, usd: 1, reset: day}}",
+        "access.api-keys[1].limit.usd cannot be set with tokens",
+        "/limit/usd",
+    );
 }
 
 #[test]

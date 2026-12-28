@@ -3,7 +3,7 @@
   "info": {
     "title": "Cooker management API",
     "description": "The `/admin/v0` operations. EXPERIMENTAL.",
-    "version": "0.16"
+    "version": "0.17"
   },
   "paths": {
     "/admin": {
@@ -4381,7 +4381,7 @@
           "usage"
         ],
         "summary": "Usage per client key",
-        "description": "How many tokens each client key with a limit used, and whether the server serves the key.\nAnswered from memory.",
+        "description": "What each limited client key used in tokens or US dollars, and whether the server serves the key.\nAnswered from memory.",
         "operationId": "getClientKeyUsage",
         "parameters": [
           {
@@ -4810,7 +4810,7 @@
         "type": "string",
         "description": "The version of `/admin/v0`: `0.N`.",
         "enum": [
-          "0.16"
+          "0.17"
         ]
       },
       "BatchResult": {
@@ -4872,47 +4872,29 @@
         }
       },
       "ClientKeyUsage": {
-        "type": "object",
-        "description": "Where one client key stands.",
-        "required": [
-          "id",
-          "state"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "description": "Id of its `client-key` resource. Not the key itself."
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/KeyCounts"
           },
-          "limit": {
-            "type": [
-              "integer",
-              "null"
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "state"
             ],
-            "format": "int64",
-            "description": "Tokens the key may use in a period; null for no limit.",
-            "minimum": 0
-          },
-          "resets_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "When the count starts anew; null for never."
-          },
-          "state": {
-            "type": "string",
-            "description": "`ready`, `limit_reached`, `expired` or `disabled`: whether a new request with the key is\nserved, and if not, why."
-          },
-          "used": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Input and output tokens used in the current period; null without a limit, as such a key\nis not counted.",
-            "minimum": 0
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Id of its `client-key` resource. Not the key itself."
+              },
+              "state": {
+                "type": "string",
+                "description": "`ready`, `limit_reached`, `expired` or `disabled`: whether a new request with the key is\nserved, and if not, why."
+              }
+            }
           }
-        }
+        ],
+        "description": "Where one client key stands."
       },
       "ClientKeys": {
         "type": "object",
@@ -5595,6 +5577,24 @@
               "type": "string"
             },
             "description": "The models whose cooldown ended, or every model of the credential when none was cooling\ndown."
+          }
+        }
+      },
+      "CostCount": {
+        "type": "object",
+        "description": "US dollars with nine decimal places.",
+        "required": [
+          "used",
+          "limit"
+        ],
+        "properties": {
+          "limit": {
+            "type": "string",
+            "description": "Amount allowed."
+          },
+          "used": {
+            "type": "string",
+            "description": "Recorded cost so far."
           }
         }
       },
@@ -6436,6 +6436,41 @@
           "project_id": {
             "type": "string",
             "description": "Project of the service account."
+          }
+        }
+      },
+      "KeyCounts": {
+        "type": "object",
+        "description": "The current period of a limited key. Unlimited keys have no count.",
+        "properties": {
+          "cost_usd": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CostCount"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Estimated cost and limit, or null unless limited by cost."
+          },
+          "resets_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the count starts anew; null for never."
+          },
+          "tokens": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TokenCount"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Token count and limit, or null unless limited by tokens."
           }
         }
       },
@@ -7469,6 +7504,28 @@
           "user_code": {
             "type": "string",
             "description": "The code to enter at the address."
+          }
+        }
+      },
+      "TokenCount": {
+        "type": "object",
+        "description": "Input and output tokens in this period.",
+        "required": [
+          "used",
+          "limit"
+        ],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tokens allowed.",
+            "minimum": 0
+          },
+          "used": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tokens reported so far.",
+            "minimum": 0
           }
         }
       },

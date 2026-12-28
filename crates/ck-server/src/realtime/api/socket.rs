@@ -207,6 +207,7 @@ async fn sideband(inbound: Inbound, style: Sideband, call_id: String) -> Respons
         &rt,
         &principal,
         Some(&call.auth_id),
+        None,
         &selection_headers,
         &[],
         Some(&call_id),
@@ -246,8 +247,8 @@ async fn sideband(inbound: Inbound, style: Sideband, call_id: String) -> Respons
         upstream_model: String::new(),
         credential: credential.clone(),
         call_id: Some(call_id.clone()),
-        facts: socket_facts(&principal, &headers, "", &lease),
-        meter: principal.meter(&rt, false),
+        facts: sideband_facts(&principal, &headers, &call, &lease),
+        meter: principal.meter(&rt, &credential, ""),
         hangup: call.ended.clone(),
     };
     upgrade(ws, upstream, opened, move || end_sideband(guard, slot, lease))
@@ -296,6 +297,20 @@ fn socket_facts(principal: &Principal, headers: &HeaderMap, model: &str, lease: 
     )
 }
 
+fn sideband_facts(
+    principal: &Principal,
+    headers: &HeaderMap,
+    call: &super::calls::Call,
+    lease: &crate::flow::Lease,
+) -> session::Facts {
+    let mut facts = socket_facts(principal, headers, "", lease);
+    if principal.request.cost_limited() {
+        // The call stays charged at the price of its own model.
+        facts.models = Some(vec![call.model.clone()]);
+    }
+    facts
+}
+
 /// Refuses a socket past `realtime.max-sockets-per-key` and logs its end.
 fn socket_limit(live: &Live, call_id: Option<&str>) -> Response {
     tracing::warn!(
@@ -338,9 +353,16 @@ async fn direct(inbound: Inbound, model: String) -> Response {
     let Some(slot) = live.sockets.take(&principal.key) else {
         return socket_limit(&live, None);
     };
-    let cfg = principal.routing.view.config();
     let selection_headers = principal.selection_headers(&headers);
-    let lease = match select_oauth(&rt, &principal, None, &selection_headers, &[], None) {
+    let lease = match select_oauth(
+        &rt,
+        &principal,
+        None,
+        Some(&selection_model),
+        &selection_headers,
+        &[],
+        None,
+    ) {
         Ok(lease) => lease,
         Err(rejection) => return rejection.render(),
     };
@@ -349,7 +371,7 @@ async fn direct(inbound: Inbound, model: String) -> Response {
     let traced = |response| with_trace(response, &trace);
     let target = LiveTarget {
         credential: &credential,
-        cfg,
+        cfg: principal.routing.view.config(),
         client: &selection_headers,
         session: header_session(&selection_headers, &[], None, ""),
         capture: Default::default(),
@@ -378,7 +400,7 @@ async fn direct(inbound: Inbound, model: String) -> Response {
         credential: credential.clone(),
         call_id: None,
         facts: socket_facts(&principal, &headers, &requested, &lease),
-        meter: principal.meter(&rt, true),
+        meter: principal.meter(&rt, &credential, &selection_model),
         hangup: CancellationToken::new(),
     };
     // Go `selection.Retain()` until the session closes.

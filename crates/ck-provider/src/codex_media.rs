@@ -16,7 +16,7 @@ use crate::format::Format;
 use crate::codex::{CodexExecutor, ErrorBody};
 use crate::codex_capture::Wire;
 use crate::codex_exec::{CodexIngress, DESTINATION, observed};
-use crate::codex_images::{SOURCE, direct_route, main_model, resolve_direct, tool_body, tool_model};
+use crate::codex_images::{SOURCE, direct_route, models, tool_body};
 use crate::codex_json::set_str_if_different;
 use crate::codex_replay::Scope;
 use crate::codex_request::{self as request, Settings, View};
@@ -47,27 +47,6 @@ impl Route {
         let requested = media_exec::requested_model(doc)?;
         Ok(!self.siwc && (self.execution || direct_route([requested.as_str()]).is_some()))
     }
-
-    /// Where the attempt for `doc` goes, from the request's model, else the execution model
-    /// (`codexDirectOpenAIImageRouteModel`, `codexOpenAIImageToolModel`): direct by the first that
-    /// names a gpt-image-* model, otherwise the tool on the first that is not blank.
-    fn target(self, doc: &Document, execution: &str) -> crate::codec::Result<Target> {
-        let requested = media_exec::requested_model(doc)?;
-        let models = [requested.as_str(), execution];
-        // `direct` is the fence's decision; `execution` is the attempt model it was made from.
-        Ok(match direct_route(models) {
-            Some(route) if self.direct(doc)? => Target::Direct(route),
-            _ => Target::Tool(tool_model(models[0], models[1])),
-        })
-    }
-}
-
-/// An image attempt's endpoint and the model that names it there.
-enum Target {
-    /// The backend's own Images endpoint, routed by this gpt-image-* model.
-    Direct(String),
-    /// The `image_generation` tool on Responses, with this tool model.
-    Tool(String),
 }
 
 /// One upstream call: where it goes, what it sends, and how its answer reads.
@@ -103,9 +82,11 @@ impl CodexExecutor {
             cache: crate::codex_shape::sessions_uuid(request.client.execution_session, request.client.derived_session),
         };
         let document = request.validated().view().document;
-        let call = match Route::of(attempt).target(document, attempt.model).map_err(encoding)? {
-            Target::Direct(route) => shape.direct(streams.request, media, route)?,
-            Target::Tool(model) => shape.tool(streams.request, &model)?,
+        let requested = media_exec::requested_model(document).map_err(encoding)?;
+        let (model, tool) = models(&settings, view.siwc, &requested, attempt.model);
+        let call = match tool {
+            None => shape.direct(streams.request, media, model)?,
+            Some(tool) => shape.tool(streams.request, &model, &tool)?,
         };
         let usage = request.client.usage;
         let wire = Wire::new(usage.capture(), attempt.credential);
@@ -153,10 +134,8 @@ struct Shape<'r> {
 }
 
 impl Shape<'_> {
-    /// The backend's own Images endpoint: the JSON request with the upstream model `route`
-    /// resolves to (`directOpenAIImageModel`) and the prompt cache key; an event stream when the
-    /// client asked for one.
-    fn direct(&self, owner: &mut ck_stream::Writer, media: Media, route: String) -> Result<ImageCall, ExecError> {
+    /// A direct image request uses the resolved upstream model and the prompt cache key.
+    fn direct(&self, owner: &mut ck_stream::Writer, media: Media, model: String) -> Result<ImageCall, ExecError> {
         let document = self.request.validated().view().document;
         let stream = media_exec::images_stream(document).map_err(encoding)?;
         let upload = utf8(media_exec::images_upload(
@@ -165,7 +144,6 @@ impl Shape<'_> {
             images::Destination::OpenAi,
             owner,
         )?)?;
-        let model = resolve_direct(route, self.attempt.model, self.settings);
         let mut body = set_str_if_different(upload.clone(), "model", &model);
         let usage = self.request.client.usage;
         usage.note_model(&model);
@@ -201,8 +179,7 @@ impl Shape<'_> {
 
     /// The Responses request forcing the `image_generation` tool on the images main model,
     /// always streamed, as the backend requires.
-    fn tool(&self, owner: &mut ck_stream::Writer, tool: &str) -> Result<ImageCall, ExecError> {
-        let main = main_model(&self.settings.image_base_model);
+    fn tool(&self, owner: &mut ck_stream::Writer, main: &str, tool: &str) -> Result<ImageCall, ExecError> {
         let upload = utf8(media_exec::images_upload(
             self.request,
             DESTINATION,

@@ -239,15 +239,18 @@ pub(crate) const BUSY: Refusal = Refusal {
 impl Refusal {
     pub(crate) fn quota(reason: ck_quota::Refusal) -> Self {
         match reason {
-            ck_quota::Refusal::Exhausted => Self {
+            ck_quota::Refusal::Exhausted(unit) => Self {
                 status: 429,
-                message: "The API key has reached its token limit.",
+                message: match unit {
+                    ck_quota::Unit::Tokens => "The API key has reached its token limit.",
+                    ck_quota::Unit::NanoUsd => "The API key has reached its USD limit.",
+                },
                 code: "insufficient_quota",
                 kind: "insufficient_quota",
             },
             ck_quota::Refusal::StorageUnavailable => Self {
                 status: 503,
-                message: "Quota storage is unavailable; requests on keys with a token limit resume once it is saved again.",
+                message: "Quota storage is unavailable; requests on keys with a limit resume once it is saved again.",
                 code: "quota_storage_unavailable",
                 kind: "server_error",
             },

@@ -120,6 +120,7 @@
               "limit": {
                 "fields": {
                   "tokens": "int",
+                  "usd": "decimal",
                   "reset": "string"
                 }
               },

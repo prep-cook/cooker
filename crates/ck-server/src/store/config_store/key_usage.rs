@@ -4,9 +4,16 @@ use super::*;
 
 impl ck_quota::Store for ConfigStore {
     fn load(&self) -> std::io::Result<ck_quota::Image> {
-        (self.current().key_usage.iter())
-            .map(|(id, record)| Ok((id.clone(), serde_json::from_str(record)?)))
-            .collect()
+        let mut image = ck_quota::Image::new();
+        for (id, record) in &self.current().key_usage {
+            match serde_json::from_str(record) {
+                Ok(count) => {
+                    image.insert(id.clone(), count);
+                }
+                Err(_) => tracing::warn!(key_id = %id, "unreadable client key count; starting at zero"),
+            }
+        }
+        Ok(image)
     }
 
     fn save(&self, image: &ck_quota::Image) -> std::io::Result<()> {
@@ -22,27 +29,33 @@ impl ck_quota::Store for ConfigStore {
         save().map_err(|error| {
             tracing::error!(
                 error = format!("{error:#}"),
-                "client key usage was not saved; keys with a token limit are refused until it is"
+                "client key usage was not saved; keys with a limit are refused until it is"
             );
             std::io::Error::other(error)
         })
     }
 }
 
-/// Drops the count of every key that `state` no longer limits, or limits over another period:
+/// Drops the count of every key that `state` no longer limits, or limits in another unit or period:
 /// a key deleted, or a limit removed, never finds its old count again.
 pub(super) fn retain_counted(state: &mut State) {
     let State {
         resources, key_usage, ..
     } = state;
     // Read once: this runs under the writer lock, which credential refreshes wait for.
-    let periods: BTreeMap<&str, &Json> = (resources.iter())
+    let limits: BTreeMap<_, _> = (resources.iter())
         .filter(|r| r.kind == Kind::ClientKey)
-        .filter_map(|r| Some((r.id.as_str(), r.spec.pointer("/limit/reset")?)))
+        .filter_map(|r| Some((r.id.as_str(), r.spec.get("limit")?)))
         .collect();
     key_usage.retain(|id, record| {
-        let reset = periods.get(id.as_str()).copied();
-        let held = serde_json::from_str::<Json>(record).ok();
-        reset.is_some() && reset == held.as_ref().and_then(|held| held.get("reset"))
+        let Some(limit) = limits.get(id.as_str()) else {
+            return false;
+        };
+        let unit = if limit.get("usd").is_some() {
+            "nano_usd"
+        } else {
+            "tokens"
+        };
+        serde_json::from_str::<Json>(record).is_ok_and(|held| held["unit"] == unit && held["reset"] == limit["reset"])
     });
 }

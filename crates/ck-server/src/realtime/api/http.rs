@@ -136,7 +136,15 @@ pub(super) async fn call(
         return no_relay();
     };
     let selection_headers = principal.selection_headers(&headers);
-    let lease = match select_oauth(&rt, &principal, None, &selection_headers, &body, None) {
+    let lease = match select_oauth(
+        &rt,
+        &principal,
+        None,
+        Some(&call.model),
+        &selection_headers,
+        &body,
+        None,
+    ) {
         Ok(lease) => lease,
         Err(rejection) => return rejection.render(),
     };
@@ -392,6 +400,7 @@ async fn finish_call(
                 session_id,
                 owner_key: principal.key.clone(),
                 owner_provider: principal.provider.clone(),
+                model: request.requested.clone(),
                 secret_principal: principal
                     .secret
                     .as_ref()
@@ -449,7 +458,7 @@ fn start_call_channel(
             credential: credential.clone(),
             call_id: Some(id.clone()),
             facts: principal.facts(headers, axum::http::Method::POST, uri.path(), requested, selection),
-            meter: principal.meter(rt, true),
+            meter: principal.meter(rt, &credential, &call.model),
             hangup: stored.ended.clone(),
         };
 

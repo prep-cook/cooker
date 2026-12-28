@@ -18,7 +18,8 @@ pub async fn limited_to_100() -> (ck_quota::Quota, ck_quota::Writer) {
     let store = Arc::new(Saved::default());
     let (quota, writer) = ck_quota::start(store, Arc::new(ck_quota::TokioClock)).await.unwrap();
     let limit = ck_quota::Limit {
-        tokens: 100,
+        unit: ck_quota::Unit::Tokens,
+        amount: 100,
         reset: ck_quota::Reset::Never,
     };
     quota.configure([("demo".to_owned(), limit)]);

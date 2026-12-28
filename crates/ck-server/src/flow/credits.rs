@@ -20,7 +20,7 @@ impl Run<'_> {
         if !self.wants_credits(&routed.route, &outcome) {
             return outcome;
         }
-        let candidates = self.current(&routed.route);
+        let candidates = self.current(&routed.route).unwrap_or_default();
         let ids = candidates
             .iter()
             .filter(|c| c.credential.provider.trim().eq_ignore_ascii_case("antigravity"))
@@ -75,7 +75,7 @@ impl Run<'_> {
     /// when the credential is gone or cannot be prepared; no result is recorded.
     async fn credits_lease(&mut self, routed: &Arc<Routed>, id: &str) -> Option<Lease> {
         let find = |run: &mut Self| {
-            let current = run.current(&routed.route);
+            let current = run.current(&routed.route).ok()?;
             current.into_iter().find(|c| c.credential.id == id)
         };
         let mut candidate = find(self)?;

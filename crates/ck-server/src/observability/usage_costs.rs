@@ -39,6 +39,11 @@ const KEEP_DAYS: Days = Days::new(90);
 const MAX_MODELS: usize = 500;
 const OTHER: &str = "other";
 
+pub(crate) fn dollars(nano: u64) -> String {
+    const NANO: u64 = 1_000_000_000;
+    format!("{}.{:09}", nano / NANO, nano % NANO)
+}
+
 /// One report of an attempt, and its scope when it is not the attempt's own.
 pub(crate) type Report<'u> = (Option<&'u str>, &'u CanonicalUsage);
 
@@ -184,6 +189,21 @@ impl Costs {
         read(&self.list.read().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// Admission needs both rates, even when one token kind is free.
+    pub(crate) fn priced(&self, config: &Config, credential: &Credential, model: &str) -> bool {
+        let (provider, _) = executor_identity(credential);
+        self.with_prices(config, |list| {
+            list.resolve(
+                &provider,
+                priced_model(None, model),
+                0,
+                &config.model_prices.models,
+                credential.group_prices.as_deref(),
+            )
+            .both
+        })
+    }
+
     /// Goes on from the days saved in `store` that are not too old.
     pub(crate) fn load(store: Arc<ConfigStore>) -> anyhow::Result<Arc<Self>> {
         let mut days = (store.usage_days().iter())
@@ -238,29 +258,51 @@ impl Costs {
         client_key: Option<&str>,
         model: &str,
         reports: &[Report<'_>],
-    ) {
+    ) -> u64 {
         if reports.is_empty() {
-            return;
+            return 0;
         }
-        let (provider, _) = executor_identity(credential);
-        let mut counts = Counts {
-            requests: 1,
-            ..Counts::default()
-        };
+        let mut counts = Counts::default();
         self.with_prices(config, |list| {
-            let group = credential.group_prices.as_deref();
-            for (scope, report) in reports {
-                let priced = priced_model(*scope, upstream_model);
-                counts.add(&Counts::of(report, |tokens| {
-                    #[cfg(test)]
-                    if let Some(price) = self.price {
-                        return price(&provider, priced, tokens);
-                    }
-                    let resolved = list.resolve(&provider, priced, tokens.input, &config.model_prices.models, group);
-                    resolved.price.map(|price| model_prices::cost(price, tokens))
-                }));
+            for &report in reports {
+                counts.add(&self.quote(config, list, credential, upstream_model, report));
             }
         });
+        self.record(credential, client_key, model, counts);
+        counts.cost_nano_usd
+    }
+
+    /// Price one report when it settles. A live session can settle several responses before closing.
+    pub(crate) fn quote(
+        &self,
+        config: &Config,
+        list: &PriceList,
+        credential: &Credential,
+        upstream_model: &str,
+        (scope, report): Report<'_>,
+    ) -> Counts {
+        let (provider, _) = executor_identity(credential);
+        let group = credential.group_prices.as_deref();
+        let priced = priced_model(scope, upstream_model);
+        Counts::of(report, |tokens| {
+            #[cfg(test)]
+            if let Some(price) = self.price {
+                return price(&provider, priced, tokens);
+            }
+            let resolved = list.resolve(&provider, priced, tokens.input, &config.model_prices.models, group);
+            resolved.price.map(|price| model_prices::cost(price, tokens))
+        })
+    }
+
+    pub(crate) fn record(
+        self: &Arc<Self>,
+        credential: &Credential,
+        client_key: Option<&str>,
+        model: &str,
+        mut counts: Counts,
+    ) {
+        let (provider, _) = executor_identity(credential);
+        counts.requests = 1;
         let today = chrono::Local::now().date_naive();
         // The thinking suffix is an option of the request, not another model.
         self.count(

@@ -78,24 +78,25 @@ async fn each_state_is_answered_without_a_request_a_charge_or_a_record() {
         });
         quota.settle(scope);
     };
-    let limited = |state: &str, used: u64, remaining: u64| {
+    let limited = |state: &str, used: u64| {
         let resets_at = quota.standing("key-2").unwrap().resets_at.map(time);
-        json!({"state": state, "expires_at": "2999-01-01T00:00:00Z", "limit":
-            {"tokens": 10, "used": used, "remaining": remaining, "reset": "month", "resets_at": resets_at}})
+        json!({"state": state, "expires_at": "2999-01-01T00:00:00Z", "tokens":
+            {"limit": 10, "used": used}, "cost_usd": null, "resets_at": resets_at})
     };
     charge(4);
     let ready = ask(&app, "fake-limited").await;
-    assert_eq!((ready.status, ready.body), (200, limited("ready", 4, 6)));
+    assert_eq!((ready.status, ready.body), (200, limited("ready", 4)));
     charge(8);
     let reached = ask(&app, "fake-limited").await;
-    assert_eq!((reached.status, reached.body), (200, limited("limit_reached", 12, 0)));
+    assert_eq!((reached.status, reached.body), (200, limited("limit_reached", 12)));
     for (key, state, expires_at) in [
         ("fake-plain", "ready", None),
         ("fake-off", "disabled", None),
         ("fake-old", "expired", Some("2020-01-01T00:00:00Z")),
     ] {
         let answer = ask(&app, key).await;
-        let expected = json!({"state": state, "limit": null, "expires_at": expires_at});
+        let expected =
+            json!({"state": state, "tokens": null, "cost_usd": null, "resets_at": null, "expires_at": expires_at});
         assert_eq!((answer.status, answer.body), (200, expected), "{key}");
     }
 
@@ -103,6 +104,25 @@ async fn each_state_is_answered_without_a_request_a_charge_or_a_record() {
     assert!(rt.usage_queue().pop_oldest(10).is_empty());
     let unasked = upstream.accept().unwrap_err().kind();
     assert_eq!(unasked, std::io::ErrorKind::WouldBlock, "the upstream was asked");
+}
+
+#[tokio::test]
+async fn cost_limits_report_exact_dollars_only() {
+    let rt = crate::testing::runtime(&KEYS.replace("tokens: 10, reset: month", "usd: 0.000001, reset: never")).await;
+    let quota = rt.control.quota();
+    let mut scope = quota.admit("key-2").unwrap().unwrap().scope();
+    scope.observe(ck_quota::Usage {
+        total: Some(7),
+        ..Default::default()
+    });
+    scope.cost_nano_usd = 1001;
+    quota.settle(scope);
+    let answer = ask(&served(&rt), "fake-limited").await;
+    assert_eq!(
+        answer.body,
+        json!({"state":"limit_reached", "tokens":null, "resets_at":null,
+        "expires_at":"2999-01-01T00:00:00Z", "cost_usd":{"used":"0.000001001","limit":"0.000001000"}})
+    );
 }
 
 #[tokio::test]
@@ -389,6 +409,7 @@ async fn quota_counts_codex_accounts_ready_for_live_and_realtime() {
     - {{key: fake-realtime, models: [gpt-realtime]}}
     - {{key: fake-pattern, models: ['gpt-realtime*']}}
     - {{key: fake-live, models: [gpt-live-1-codex]}}
+    - {{key: fake-usd, models: [gpt-realtime], limit: {{usd: 1, reset: never}}}}
     - {{key: fake-missing, models: [no-such-model]}}
 {ENTRY}oauth: {{excluded-models: {{codex: ['*']}}}}
 "
@@ -400,6 +421,12 @@ async fn quota_counts_codex_accounts_ready_for_live_and_realtime() {
         assert_providers(&app, key, &["codex"]).await;
     }
     assert_providers(&app, "fake-missing", &[]).await;
+    assert_providers(&app, "fake-usd", &[]).await;
+    publish(
+        &rt,
+        &format!("model-prices: [{{match: gpt-live-1-codex, input: 0, output: 0}}]\n{config}"),
+    );
+    assert_providers(&app, "fake-usd", &["codex"]).await;
 
     publish(&rt, &format!("routing: {{providers: {{exclude: [codex]}}}}\n{config}"));
     for key in live_keys {

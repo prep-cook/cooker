@@ -42,6 +42,10 @@ impl Run<'_> {
     /// deliverable byte, which commits it.
     pub(super) async fn attempt(&mut self, mut lease: Lease, ask: Ask<'_>, sent: &mut bool) -> Ran {
         let candidate = lease.begin_attempt();
+        // A pool or a refreshed credential can contain a mix of priced and unpriced aliases.
+        if !self.priced(&candidate, ask.upstream) {
+            return Ran::Skip(candidates::no_price(), lease);
+        }
         self.number += 1;
         let (prepared, client_reader) = match self.prepare_attempt(&candidate, ask.upstream) {
             Ok(prepared) => prepared,

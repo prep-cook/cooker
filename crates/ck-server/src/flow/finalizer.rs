@@ -196,8 +196,8 @@ impl Finalizer {
         // Every outcome above left the response stream with a terminal, so the reader ends.
         let (mut usage, facts) = usage_snapshot::read(usage_handle, usage_reader).await;
         seen.take_reported(&mut usage);
-        let (debit_scope, debit) = this.account(target, seen.usage.noted_model().as_deref(), &usage);
-        let settled: Outcome = this.rt.control.complete(attempt.completion, debit);
+        let (debit_scope, debit, cost) = this.account(target, seen.usage.noted_model().as_deref(), &usage);
+        let settled: Outcome = this.rt.control.complete(attempt.completion, debit, cost);
         let report = this.usage_report(target, &result, session, &mut seen);
         usage_record::publish(this.rt.usage_queue(), report, &usage, &facts, &settled, debit_scope);
         this.record(target, &result, debit, &settled, &seen);

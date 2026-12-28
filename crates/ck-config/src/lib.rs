@@ -33,7 +33,7 @@ mod upstream_timeouts;
 mod validate;
 pub mod wildcard;
 mod yaml;
-pub use client_keys::{ClientKey, Reset, TokenLimit};
+pub use client_keys::{ClientKey, KeyLimit, LimitAmount, Reset};
 pub use document::ConfigDocument;
 pub use duration::format_duration;
 pub use native_continuation::entry_native_continuation;

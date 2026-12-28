@@ -9,7 +9,15 @@ use super::*;
 
 fn counted(id: &str, used: u64, reset: Reset) -> (String, Record) {
     let since = chrono::NaiveDate::from_ymd_opt(2026, 3, 1).filter(|_| reset != Reset::Never);
-    (id.to_owned(), Record { used, reset, since })
+    (
+        id.to_owned(),
+        Record {
+            unit: ck_quota::Unit::Tokens,
+            used,
+            reset,
+            since,
+        },
+    )
 }
 
 fn limited(key: &str, tokens: u64, reset: &str) -> Json {
@@ -50,6 +58,11 @@ fn another_period_no_limit_or_a_deletion_drops_the_count() {
     };
     for op in [
         put("client-key", "a", limited("ck-a", 10, "week")),
+        put(
+            "client-key",
+            "a",
+            json!({"key":"ck-a","limit":{"usd":10,"reset":"month"}}),
+        ),
         put("client-key", "a", json!({"key": "ck-a"})),
         delete,
     ] {
@@ -77,6 +90,24 @@ fn the_counts_outlive_the_process_and_make_no_revision() {
     drop(store);
     let store = ConfigStore::open_existing(&path).unwrap();
     assert_eq!(ck_quota::Store::load(&store).unwrap(), image);
+}
+
+#[test]
+fn usd_count_survives_a_new_amount_and_restart_but_not_a_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cooker.db");
+    let store = crate::testing::config_store(&path).unwrap();
+    write(&store, json!({"key":"ck-a","limit":{"usd":1,"reset":"day"}}));
+    let mut image = Image::from([counted("a", 1_000_000_001, Reset::Day)]);
+    image.get_mut("a").unwrap().unit = ck_quota::Unit::NanoUsd;
+    store.save(&image).unwrap();
+    write(&store, json!({"key":"ck-b","limit":{"usd":2,"reset":"day"}}));
+    drop(store);
+    let store = ConfigStore::open_existing(&path).unwrap();
+    assert_eq!(ck_quota::Store::load(&store).unwrap(), image);
+    write(&store, limited("ck-b", 2, "day"));
+    store.save(&image).unwrap();
+    assert!(ck_quota::Store::load(&store).unwrap().is_empty());
 }
 
 /// Admits the key `a` and charges it `tokens`.
@@ -123,7 +154,8 @@ async fn a_failed_save_is_made_good_and_a_stop_keeps_every_count() {
     write(&store, limited("ck-a", 10, "never"));
     let (quota, writer) = ck_quota::start(store.clone(), Arc::new(TokioClock)).await.unwrap();
     let limit = Limit {
-        tokens: 10,
+        unit: ck_quota::Unit::Tokens,
+        amount: 10,
         reset: Reset::Never,
     };
     quota.configure([("a".to_owned(), limit)]);
@@ -151,5 +183,50 @@ async fn a_failed_save_is_made_good_and_a_stop_keeps_every_count() {
     assert_eq!(
         ck_quota::Store::load(&store).unwrap(),
         Image::from([counted("a", 7, Reset::Never)])
+    );
+}
+
+#[test]
+fn unreadable_count_warns_once_and_keeps_other_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cooker.db");
+    let store = crate::testing::config_store(&path).unwrap();
+    write(&store, limited("ck-a", 10, "month"));
+    store
+        .commit(
+            &[put("client-key", "broken", limited("ck-b", 10, "month"))],
+            "t",
+            "",
+            false,
+        )
+        .unwrap();
+    let image = Image::from([counted("a", 7, Reset::Month)]);
+    store.save(&image).unwrap();
+    {
+        let mut pending = store.writer().unwrap();
+        let mut state = store.current().as_ref().clone();
+        state.key_usage.insert(
+            "broken".into(),
+            r#"{"used":7,"reset":"month","since":"2026-12-01"}"#.into(),
+        );
+        store.accept(state, &mut pending).unwrap();
+    }
+    drop(store);
+    let store = ConfigStore::open_existing(&path).unwrap();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        assert_eq!(ck_quota::Store::load(&store).unwrap(), image);
+    });
+    let text = std::fs::read_to_string(log).unwrap();
+    assert_eq!(
+        text.lines()
+            .filter(|l| l.contains("WARN") && l.contains("broken"))
+            .count(),
+        1
     );
 }

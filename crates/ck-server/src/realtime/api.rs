@@ -256,8 +256,8 @@ impl Principal {
     }
 
     /// The meter of a session this caller opens; `charges` is false for a call's sideband.
-    fn meter(&self, rt: &Arc<Runtime>, charges: bool) -> Arc<session::Meter> {
-        session::Meter::new(rt, self.issuer.clone(), self.request.clone(), charges)
+    fn meter(&self, rt: &Arc<Runtime>, credential: &Arc<Credential>, model: &str) -> Arc<session::Meter> {
+        session::Meter::new(rt, self.issuer.clone(), self.request.clone(), credential.clone(), model)
     }
 
     /// `liveSelectionHeaders`: a local ephemeral key never reaches session affinity.
@@ -419,6 +419,7 @@ fn select_oauth(
     rt: &Arc<Runtime>,
     principal: &Principal,
     pinned: Option<&str>,
+    model: Option<&str>,
     headers: &HeaderMap,
     body: &[u8],
     execution_session: Option<&str>,
@@ -438,12 +439,25 @@ fn select_oauth(
         },
         lcp: None,
     });
-    let candidates: Vec<_> = snapshot
+    let mut candidates: Vec<_> = snapshot
         .credentials
         .iter()
         .filter(|c| pinned.is_none_or(|id| id == c.id))
         .filter_map(|c| oauth_candidate(rt, snapshot, c).map(Arc::new))
         .collect();
+    if principal.request.cost_limited()
+        && let Some(model) = model
+    {
+        candidates.retain(|c| rt.costs.priced(snapshot.view.config(), &c.credential, model));
+        if candidates.is_empty() {
+            principal.request.withdraw();
+            return Err(Rejection {
+                status: 403,
+                text: crate::observability::model_prices::NO_PRICE.into(),
+                retry_after: None,
+            });
+        }
+    }
     let refs: Vec<&dyn Candidate> = candidates.iter().map(|c| &**c as &dyn Candidate).collect();
     let picked = rt
         .control

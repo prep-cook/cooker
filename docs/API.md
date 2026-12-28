@@ -4,7 +4,7 @@
 
 ## Version
 
-The current version is `0.16`.
+The current version is `0.17`.
 
 `GET /admin` needs no key. It answers `versions`, each with its `id`, `status`, `version` (`0.N`) and `links`, and `passkeys`. It answers 404 while management is disabled.
 
@@ -169,7 +169,16 @@ curl -H "Authorization: Bearer $CK_MANAGEMENT_KEY" 'http://127.0.0.1:8317/admin/
 
 These routes report what client keys and upstream API keys used and their recorded costs, and hand out usage records. They take the key or a dashboard session.
 
-`GET /admin/v0/usage/client-keys` shows where each client key stands, from memory. It takes `limit` and `marker` as below. The answer has `client_keys`, each with the `id` of its `client-key` resource (not the key itself), `used` and `limit` in tokens (both null for a key without a [limit](CONFIGURATION.md#limits-of-a-client-key), which is not counted), `resets_at` (null for never) and `state`: `ready`, `limit_reached`, `expired` or `disabled`; and `links`. It refuses `400 invalid_query`.
+`GET /admin/v0/usage/client-keys` shows where each client key stands, from memory. It takes `limit` and `marker` as below and returns `client_keys` and `links`. It refuses `400 invalid_query`.
+
+Set the [limit](CONFIGURATION.md#limits-of-a-client-key) in the `client-key` resource's `spec`: `limit` requires `reset` and exactly one of `tokens` and `usd`. For example, `{"usd":12.50,"reset":"month"}` sets a monthly dollar limit. Unlike the usage response, `usd` takes a number, not a string.
+
+Each `client_keys` entry has the resource `id` (never the key value), `resets_at` (null for never) and `state` (`ready`, `limit_reached`, `expired` or `disabled`). It also has both of these fields:
+
+- `tokens`: `{"used":7,"limit":1000}` for a token limit, otherwise null.
+- `cost_usd`: `{"used":"0.000011001","limit":"12.500000000"}` for a dollar limit, otherwise null. Both amounts are decimal strings with nine places. Costs are estimates, including for signed-in accounts, not provider bills.
+
+The server keeps no count for a key without a limit, so both fields are null.
 
 `GET /admin/v0/usage/costs?from=YYYY-MM-DD&to=YYYY-MM-DD&group=day|client_key|provider|model` adds up the tokens of the requests and their costs at settlement. The amount is an estimate, not an upstream bill.
 
@@ -177,7 +186,7 @@ These routes report what client keys and upstream API keys used and their record
 - The answer has `from`, `to`, `group`, `prices_as_of` (the date of the price list in use now), the sums of all rows, and `rows`, each with its `value` and the same sums. The rows are not paged.
 - The sums are `requests`, `input_tokens` (cached parts included), `cached_input_tokens`, `cache_write_tokens`, `output_tokens` (reasoning included, and tokens that the upstream counts only in its total), `cost_usd` (a decimal string) and `unpriced_tokens`: the tokens of models without a known price, which `cost_usd` leaves out.
 - Every attempt that reports usage counts as one request when it ends, with or without a limit on its key, so a request that was tried again can count more than once. With `group=client_key`, `value` is empty for requests without a client key. The model is the one the client asked for; past 500 models in a day, further ones are counted as `other`.
-- An attempt is priced when it ends, by the model sent upstream: an image that a Codex account draws with the image tool costs the tokens of the main model and of the tool's, each at its own price. Uncached input, cache reads, cache writes and output have their own prices, and a long input the dearer ones that some models have. The server stores costs once at settlement. See [which prices apply](CONFIGURATION.md#model-prices). It does not price priority or batch service separately.
+- An attempt is priced when it ends, by the model sent upstream: an image that a Codex account draws with the image tool costs the tokens of the main model and of the tool's, each at its own price. Uncached input, cache reads, cache writes and output have their own prices, and a long input the dearer ones that some models have. For a dollar-limited Realtime session, the server prices each finished response immediately and records the sum when the session ends. See [which prices apply](CONFIGURATION.md#model-prices). It does not price priority or batch service separately.
 - `observability.usage.usage-statistics-enabled` does not affect these counts. They are kept for 90 days and saved within about a minute; a crash loses what was counted since the last save.
 
 It refuses `400 invalid_query`.

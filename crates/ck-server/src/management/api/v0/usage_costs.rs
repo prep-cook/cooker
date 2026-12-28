@@ -85,14 +85,13 @@ pub(crate) struct UsageCosts {
 
 impl From<&Counts> for UsageCost {
     fn from(counts: &Counts) -> Self {
-        const NANO: u64 = 1_000_000_000;
         Self {
             requests: counts.requests,
             input_tokens: counts.input_tokens,
             cached_input_tokens: counts.cached_input_tokens,
             cache_write_tokens: counts.cache_write_tokens,
             output_tokens: counts.output_tokens,
-            cost_usd: format!("{}.{:09}", counts.cost_nano_usd / NANO, counts.cost_nano_usd % NANO),
+            cost_usd: crate::observability::usage_costs::dollars(counts.cost_nano_usd),
             unpriced_tokens: counts.unpriced_tokens,
         }
     }

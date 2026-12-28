@@ -15,7 +15,7 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::{Extension, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
-use ck_config::{ClientKey, Reset};
+use ck_config::ClientKey;
 use ck_data_control::select::{Candidate, Selection, SessionKeys};
 use ck_data_control::{Denied, allowed, denied};
 use ck_provider::candidate::{candidates, route_match};
@@ -37,19 +37,59 @@ use crate::runtime::state::Runtime;
 #[derive(Serialize)]
 struct Usage {
     state: &'static str,
-    limit: Option<Limit>,
+    #[serde(flatten)]
+    counts: KeyCounts,
     expires_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     accounts: Option<Vec<Account>>,
 }
 
-#[derive(Serialize)]
-struct Limit {
-    tokens: u64,
-    used: u64,
-    remaining: u64,
-    reset: &'static str,
+/// The current period of a limited key. Unlimited keys have no count.
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct KeyCounts {
+    /// Token count and limit, or null unless limited by tokens.
+    tokens: Option<TokenCount>,
+    /// Estimated cost and limit, or null unless limited by cost.
+    cost_usd: Option<CostCount>,
+    /// When the count starts anew; null for never.
     resets_at: Option<String>,
+}
+
+/// Input and output tokens in this period.
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct TokenCount {
+    /// Tokens reported so far.
+    used: u64,
+    /// Tokens allowed.
+    limit: u64,
+}
+
+/// US dollars with nine decimal places.
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct CostCount {
+    /// Recorded cost so far.
+    used: String,
+    /// Amount allowed.
+    limit: String,
+}
+
+impl KeyCounts {
+    pub(crate) fn of(standing: Option<Standing>) -> Self {
+        use crate::observability::usage_costs::dollars;
+        let tokens = standing.filter(|s| s.unit == ck_quota::Unit::Tokens);
+        let cost = standing.filter(|s| s.unit == ck_quota::Unit::NanoUsd);
+        Self {
+            tokens: tokens.map(|s| TokenCount {
+                used: s.used,
+                limit: s.limit,
+            }),
+            cost_usd: cost.map(|s| CostCount {
+                used: dollars(s.used),
+                limit: dollars(s.limit),
+            }),
+            resets_at: standing.and_then(|s| s.resets_at.map(time)),
+        }
+    }
 }
 
 /// What the accounts of one provider have left. Their number stays out of the answer.
@@ -112,20 +152,9 @@ fn answer(rt: &Runtime, refusals: &Refusals, req: &Request) -> Response {
     let shows_accounts = view.config().show_account_quota();
     let body = Usage {
         state: state(key, standing, Utc::now()),
-        limit: key.limit.zip(standing).map(|(limit, standing)| Limit {
-            tokens: standing.limit,
-            used: standing.used,
-            remaining: standing.limit.saturating_sub(standing.used),
-            reset: match limit.reset {
-                Reset::Never => "never",
-                Reset::Day => "day",
-                Reset::Week => "week",
-                Reset::Month => "month",
-            },
-            resets_at: standing.resets_at.map(time),
-        }),
+        counts: KeyCounts::of(standing),
         expires_at: key.expires_at.map(time),
-        accounts: shows_accounts.then(|| accounts(rt, &snapshot, key.models.as_deref())),
+        accounts: shows_accounts.then(|| accounts(rt, &snapshot, key)),
     };
     let body = serde_json::to_string(&body).expect("strings and numbers are JSON");
     respond::gin_json(200, body)
@@ -146,12 +175,12 @@ fn time(at: DateTime<Utc>) -> String {
 }
 
 /// What the signed-in accounts that can serve a request now have left, by provider.
-fn accounts(rt: &Runtime, snapshot: &RoutingSnapshot, models: Option<&[String]>) -> Vec<Account> {
+fn accounts(rt: &Runtime, snapshot: &RoutingSnapshot, key: &ClientKey) -> Vec<Account> {
     let now = SystemTime::now();
     let config = snapshot.view.config();
     let registry = rt.registry_for(config, snapshot.epoch, &snapshot.credentials);
     let aliases = global_aliases(config);
-    let serving = |c: &&Arc<Credential>| serves(rt, snapshot, &registry, &aliases, c, models);
+    let serving = |c: &&Arc<Credential>| serves(rt, snapshot, &registry, &aliases, c, key);
     // Per provider the oldest report, and what each account has left of a window by its length.
     let mut providers: BTreeMap<String, (SystemTime, BTreeMap<u64, Vec<Left>>)> = BTreeMap::new();
     for credential in snapshot.credentials.iter().filter(serving) {
@@ -198,12 +227,14 @@ fn serves(
     registry: &Registry,
     aliases: &HashMap<String, Vec<OAuthAlias>>,
     credential: &Arc<Credential>,
-    models: Option<&[String]>,
+    key: &ClientKey,
 ) -> bool {
+    let models = key.models.as_deref();
     if is_api_key(credential) || !rt.store().can_dispatch(credential) {
         return false;
     }
     let config = snapshot.view.config();
+    let priced = |model: &str| !key.cost_limited() || rt.costs.priced(config, credential, model);
     let session = SessionKeys::default();
     let can_serve = |model, router: Option<&ModelRouter>| {
         let (route, targets) = route_match(registry, &snapshot.credentials, model, &config.load_balancers);
@@ -221,11 +252,16 @@ fn serves(
         let found: Vec<&dyn Candidate> = found
             .iter()
             .filter(|c| {
+                if router.is_none() && key.cost_limited() {
+                    let (names, _) =
+                        ck_provider::registry::dynamic::execution_models(aliases, credential, &c.route_model);
+                    return names.iter().any(|name| priced(name));
+                }
                 router.is_none_or(|router| {
                     // The lookup has no request body to size against the target's context window.
                     !router
-                        .ready_specs(registry, aliases, c, &route, 0, |state| {
-                            selector.blocked(*c, state, now)
+                        .ready_specs(registry, aliases, c, &route, 0, |state, alias| {
+                            !priced(alias) || selector.blocked(*c, state, now)
                         })
                         .is_empty()
                 })
@@ -244,7 +280,7 @@ fn serves(
     if registry
         .client_models(&credential.id)
         .any(|model| allowed(models, model) && can_serve(model, None))
-        || can_select_live(rt, snapshot, credential, models)
+        || can_select_live(rt, snapshot, credential, key)
     {
         return true;
     }

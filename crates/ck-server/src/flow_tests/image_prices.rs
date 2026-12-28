@@ -25,7 +25,7 @@ async fn an_image_costs_what_the_model_that_was_sent_costs() {
         "api-keys:\n  codex:\n    - {{name: up-a, base-url: '{}', keys: [{{api-key: key-a}}], models: [{{name: configured, alias: grok-imagine-image}}]}}\n",
         upstream.url()
     );
-    let (_counts, writer, mut rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
+    let (counts, writer, mut rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
     let costs = &mut Arc::get_mut(&mut rt).unwrap().costs;
     Arc::get_mut(costs).unwrap().price = Some(|_, model, tokens| match model {
         "gpt-5.4-mini" => Some(tokens.input + 10 * tokens.output),
@@ -33,6 +33,8 @@ async fn an_image_costs_what_the_model_that_was_sent_costs() {
         _ => None,
     });
     let request = r#"{"model":"grok-imagine-image","prompt":"a cat"}"#;
+    let rates = "{match: gpt-5.4-mini, input: 1, output: 1}, {match: grok-imagine-image, input: 1, output: 1}";
+    super::chat_rejection::usd_limit(&rt, "1", rates);
     let response = ask(&rt, ("/v1/images/generations", request)).await;
     assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
     let days = chrono::NaiveDate::MIN..=chrono::NaiveDate::MAX;
@@ -46,6 +48,7 @@ async fn an_image_costs_what_the_model_that_was_sent_costs() {
     };
     assert_eq!(rows, [("grok-imagine-image".to_owned(), expected)]);
     writer.shutdown().await.unwrap();
+    assert_eq!(counts.used("key-2"), expected.cost_nano_usd);
 }
 
 #[tokio::test]
@@ -168,4 +171,67 @@ api-keys:
     assert_eq!((row.input_tokens, row.output_tokens, row.cost_nano_usd), (7, 2, 22_000));
     server.abort();
     rt.finish_shutdown().await.unwrap();
+}
+
+const CHAT: (&str, &str) = (
+    "/v1/chat/completions",
+    r#"{"model":"up-model","messages":[{"role":"user","content":"hi"}]}"#,
+);
+
+#[tokio::test]
+async fn usd_plain_answer_uses_the_recorded_rounding_and_a_raised_limit_applies_immediately() {
+    use super::chat_rejection::{charged_chat_reply, usd_limit};
+    let upstream = StreamUpstream::start([Reply::json(charged_chat_reply()), Reply::json(charged_chat_reply())]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut entries = super::two_entries(&upstream.url(), &upstream.url());
+    entries.truncate(entries.find("    - {name: up-b").unwrap());
+    let (counts, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a").await;
+    usd_limit(&rt, "0.000011", "{match: up-model, input: 1.0002, output: 2.0002}");
+    let response = ask(&rt, CHAT).await;
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    let used = || rt.control.quota().standing("key-2").unwrap().used;
+    assert_eq!(used(), 11_001);
+    let refused = ask(&rt, CHAT).await;
+    assert!(
+        refused.starts_with("HTTP/1.1 429 ") && refused.contains("insufficient_quota") && refused.contains("USD"),
+        "{refused}"
+    );
+    assert_eq!(upstream.requests(), 1);
+    usd_limit(&rt, "1", "{match: up-model, input: 0, output: 1}");
+    assert_eq!(used(), 11_001);
+    let response = ask(&rt, CHAT).await;
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    let days = chrono::NaiveDate::MIN..=chrono::NaiveDate::MAX;
+    assert_eq!(rt.costs.report(days, Group::ClientKey)["key-2"].cost_nano_usd, 15_001);
+    writer.shutdown().await.unwrap();
+    assert_eq!(counts.used("key-2"), 15_001);
+}
+
+#[tokio::test]
+async fn usd_only_sends_to_a_group_with_both_rates_even_on_a_router() {
+    use super::chat_rejection::{charged_chat_reply, usd_limit};
+    let a = StreamUpstream::start([]).await;
+    let b = StreamUpstream::start([Reply::json(charged_chat_reply()), Reply::json(charged_chat_reply())]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let entries = super::two_entries(&a.url(), &b.url()).replace(
+        "name: up-b,",
+        "name: up-b, prices: {models: [{match: up-model, output: 0}]},",
+    );
+    let entries = format!("{entries}model-routers: [{{name: smart, judge: judge, models: [up-model]}}]\n");
+    let (_, writer, rt) = configured_quota_runtime(&dir, &entries, "up-a, up-b").await;
+    let router = CHAT.1.replace("up-model", "smart");
+    for body in [CHAT.1, &router] {
+        usd_limit(&rt, "1", "");
+        let response = ask(&rt, (CHAT.0, body)).await;
+        assert!(
+            response.starts_with("HTTP/1.1 403 ") && response.contains("no price") && response.contains("operator"),
+            "{response}"
+        );
+        usd_limit(&rt, "1", "{match: up-model, input: 0}");
+        let response = ask(&rt, (CHAT.0, body)).await;
+        assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    }
+    assert_eq!((a.requests(), b.requests()), (0, 2));
+    assert_eq!(rt.control.quota().standing("key-2").unwrap().used, 0);
+    writer.shutdown().await.unwrap();
 }

@@ -41,6 +41,7 @@ impl Run<'_> {
         let held = lease.credential();
         let next = self
             .current(&routed.route)
+            .unwrap_or_default()
             .into_iter()
             .find(|c| c.credential.id == held.id && c.credential.revision != held.revision);
         next.is_some_and(|next| {

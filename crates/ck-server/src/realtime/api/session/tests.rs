@@ -83,7 +83,13 @@ struct Full {
 async fn full(usage_fits: bool) -> Full {
     let (rt, credential) = fixture().await;
     let request = Arc::new(rt.control.admit(KeyRecord::Key("key-1")).unwrap());
-    let meter = Meter::new(&rt, Issuer::default(), request.clone(), true);
+    let meter = Meter::new(
+        &rt,
+        Issuer::default(),
+        request.clone(),
+        Arc::new(credential.clone()),
+        "gpt-realtime",
+    );
     let mut session = open(&rt, "rt_pending", &request.id().to_string(), Events::Realtime, None)
         .unwrap()
         .metered(meter.clone());

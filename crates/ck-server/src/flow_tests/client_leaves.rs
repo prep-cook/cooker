@@ -182,6 +182,9 @@ struct Service {
     revision: u64,
 }
 
+#[path = "client_leaves/usd.rs"]
+mod usd;
+
 async fn service(case: &Case, upstream: &Held) -> Service {
     let entries = format!(
         "observability: {{usage: {{usage-statistics-enabled: true}}}}\napi-keys:\n  {}",

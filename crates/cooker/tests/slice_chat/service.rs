@@ -126,6 +126,7 @@ impl Service {
             let import = cooker::FirstImport::Required;
             let (store, _) = cooker::load_config(&self.root.join("cooker.db"), &self.config, import).unwrap();
             let record = ck_quota::Record {
+                unit: ck_quota::Unit::Tokens,
                 used: 1,
                 reset: ck_quota::Reset::Never,
                 since: None,
@@ -291,7 +292,10 @@ impl Service {
     /// The limit of `key` less what it used.
     pub fn remaining_of(&self, key: &str) -> u64 {
         let limit = self.client_key(key).limit.expect("a limit");
-        limit.tokens.saturating_sub(self.used(key))
+        let ck_config::LimitAmount::Tokens(tokens) = limit.amount else {
+            panic!("expected a token limit")
+        };
+        tokens.saturating_sub(self.used(key))
     }
 
     pub fn remaining(&self) -> u64 {

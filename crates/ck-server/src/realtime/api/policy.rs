@@ -47,11 +47,12 @@ pub(crate) fn can_select_live(
     rt: &Runtime,
     snapshot: &RoutingSnapshot,
     credential: &Arc<Credential>,
-    models: Option<&[String]>,
+    key: &ck_config::ClientKey,
 ) -> bool {
     if ![DEFAULT_STANDARD_MODEL, DEFAULT_MODEL]
         .into_iter()
-        .any(|model| allowed(models, model))
+        .any(|model| allowed(key.models.as_deref(), model))
+        || key.cost_limited() && !rt.costs.priced(snapshot.view.config(), credential, DEFAULT_MODEL)
     {
         return false;
     }

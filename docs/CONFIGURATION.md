@@ -228,6 +228,8 @@ access:
       models: ["claude-sonnet-*", "gpt-6-luna"]
       max-concurrent-requests: 2
       requests-per-minute: 30
+    - key: key-with-a-budget
+      limit: {usd: 12.50, reset: month}
 ```
 
 | Field | What it does |
@@ -236,6 +238,7 @@ access:
 | `disabled` | `true` refuses the key, 401 `API key is disabled`. |
 | `expires-at` | From this instant on the key is refused, 401 `API key has expired`. An RFC 3339 time with its offset. |
 | `limit.tokens` | How many input and output tokens the key may use in a period. |
+| `limit.usd` | How many US dollars the key may use in a period. A number above zero and at most 1000000, with at most six decimal places. |
 | `limit.reset` | When the count starts anew: `never`, `day`, `week` (on Monday) or `month` (on the first), at midnight in the server's local time. |
 | `models` | The models the key may ask for, at least one. `*` stands for any text, and case does not matter. In YAML, quote a name that begins with `*`. Without the field the key may ask for every model. |
 | `max-concurrent-requests` | How many requests the key may have under way at once, from 1. |
@@ -243,11 +246,19 @@ access:
 
 A changed entry applies to the next request, and to the next turn of an open Responses WebSocket. An open Realtime session, socket or call, ends when its key is removed, disabled or expired, or gets another value. A key that is enabled again, or gets a later expiry or a higher limit, works at once.
 
-The count is the usage that upstream reports, charged when the request ends, in the period of that moment. In a Realtime session each finished response is charged at once, and each `response.create` counts as a new request: at the limit it gets an `error` event with the code `insufficient_quota`, and the session stays open. The tokens of the image tool that draws a Codex image count beside those of the model, also when the image fails after its usage was reported. At the limit a new request gets 429 `insufficient_quota`. Nothing is estimated or reserved, so requests under way finish and can pass the limit. While a count cannot be saved, keys with a limit get 503 `quota_storage_unavailable`. A key without a limit is not counted.
+To set a limit, give `reset` and exactly one of `tokens` and `usd`. Without a limit the key has no count.
+
+A dollar limit uses the cost recorded at [the effective token prices](#model-prices), added in whole nano-dollars. The estimate uses the same rates for signed-in accounts. It is not what the provider bills. Changing a price does not change earlier charges.
+
+For a dollar limit, both input and output need a price. Zero counts as a price. The server skips accounts and key groups without both rates for the upstream model, including router targets, fallbacks and Realtime sessions. If none qualifies, it returns 403 before sending the request. Set the missing rates under `model-prices` or the group's `prices`. Reading the result of an accepted job does not require a price. The check includes models named by tools. If the upstream chooses or changes a tool model and first names it in the response, the server cannot check that model before sending. Usage without a price adds no cost.
+
+Each attempt counts the usage the upstream reports, even on failure, in the period when the attempt ends. A Codex image counts the image tool alongside the main model. A limited request can keep reading for usage for up to 30 seconds after a disconnect. Each finished Realtime response counts at once. Each `response.create` counts as a new request: at the limit it gets an `error` event with code `insufficient_quota` and the session stays open.
+
+At the limit a new request gets 429 `insufficient_quota`. The server neither estimates nor reserves usage in advance, so requests under way finish and can pass the limit. While a count cannot be saved, keys with a limit get 503 `quota_storage_unavailable`.
 
 Counts are saved a few seconds after they change, and a normal stop saves them. A crash loses what was counted since the last save.
 
-The count belongs to the entry, not to the value of the key: a new `key` or another `limit.tokens` keeps it. Another `limit.reset` starts it anew, and removing the limit or the entry drops it. An imported file keeps the count of every key it still lists with the same `limit.reset`. `GET /admin/v0/usage/client-keys` shows what each key used. The holder of a key sees the same for that key at [`GET /v1/key/usage`](CLIENTS.md#see-what-a-key-has-left).
+The count belongs to the entry, not to the value of the key: a new `key` or a different amount keeps it. Switching between tokens and dollars or changing `limit.reset` starts it anew. Removing the limit or the entry drops the count. An import keeps the count of each key it retains with the same unit and reset period. `GET /admin/v0/usage/client-keys` shows what each key used. The holder of a key sees the same for that key at [`GET /v1/key/usage`](CLIENTS.md#see-what-a-key-has-left).
 
 `models` is compared with the name the client asks for, without a thinking suffix such as `(high)`. For an alias or a model router that is its own name, not the names of the models behind it. An image, video or speech request that names no model asks for the default one of its route. The models named by a request's tools and by the `fallbacks` of a Messages request count as well. Any other model gets 403 `API key may not use model X` and nothing is sent upstream. Model lists leave such models out. A Realtime session is checked when it starts and when it changes its model; reading a job or a stored response is not checked again.
 
@@ -378,7 +389,7 @@ The history behind `previous_response_id` is held in process memory and expires 
 |---|---|
 | `proxy-url` | An outbound proxy for every upstream request, such as `socks5://127.0.0.1:1080` or `http://proxy:3128`. The value is empty, `direct`, `none`, or an `http`, `https`, `socks5` or `socks5h` URL with a host; anything else is refused. A single account can use its own proxy instead; see [per-account proxies](MULTI-ACCOUNT.md#per-account-proxies-and-request-shaping). |
 | `passthrough-headers` | `false` by default. `true` passes upstream response headers to the client. Left out are the headers cooker sets itself, `Set-Cookie`, `Content-Encoding`, hop-by-hop headers and those that `Connection` names, and the headers of other AI gateways (`X-LiteLLM-*`, `Helicone-*`, `X-Portkey-*`, `CF-AIG-*`, `X-Kong-*`, `X-BT-*`). |
-| `payload` | [Rules that change fields of a request](PROVIDERS.md#payload-rules). |
+| `payload` | [Rules that change fields of a request](PROVIDERS.md#payload-rules). Do not let a rule change `model` where a key with a dollar limit may send the request. The server checks the price before applying the rule and can charge for the original model even when it sends a different, unpriced model. |
 | `tls-handshake-timeout-seconds` | The seconds a new connection to `api.anthropic.com` (Claude) or `chatgpt.com` (Codex) may take to become ready. A server that accepts the connection but never answers the TLS handshake then fails the attempt, and request retry can engage. The default `0` waits indefinitely. The setting never limits a request once connected. In cooker it also covers the DNS lookup, the TCP connect and a proxy's CONNECT, which Go leaves unbounded. |
 | `upstream-timeouts.header-seconds` | Seconds one upstream attempt may wait for the response headers, counted from the attempt's start; default 600. A non-streaming answer arrives with its headers, so this also bounds a whole non-streaming generation; Anthropic directs requests expected to run past 10 minutes to streaming. |
 | `upstream-timeouts.idle-seconds` | Seconds an upstream response body may go without sending a chunk; default 300, Codex CLI's own stream idle timeout. A reasoning model that streams nothing while it thinks must answer within it. |
@@ -447,7 +458,7 @@ Every upstream API key group can set `prices`. Its `models` list follows the sam
 
 If neither input nor output has a rate, the tokens are unpriced. Otherwise, an absent input or output rate counts as zero, and an absent cache rate uses the effective input rate. Rates must be between `0` and `1000000`, and multipliers between `0` and `1000`. Values must be finite YAML numbers. The server multiplies and rounds each effective rate to nine decimal places, with ties rounded up. It adds the token charges for each usage report before rounding that sum to the nearest nano-dollar, with ties rounded up.
 
-The server prices an attempt when it ends. It uses the API key group prices the selected credential carried, even if you edit or disable the group during the attempt. It uses the list and `model-prices` in force at settlement. Changes do not alter stored costs or client key token counts.
+The server prices an attempt when it ends. It uses the API key group prices the selected credential carried, even if you edit or disable the group during the attempt. It uses the list and `model-prices` in force at settlement. Changes do not alter stored costs or client key counts.
 
 ## model-catalog
 

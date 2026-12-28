@@ -232,6 +232,30 @@ async fn a_model_named_beside_the_requests_own_counts_as_well() {
 }
 
 #[tokio::test]
+async fn usd_checks_named_tools_and_fallbacks_before_dispatch() {
+    let tool = r#"{"model":"fast","input":"hi","tools":[{"type":"image_generation","model":"unknown-price"}]}"#;
+    let fallback = r#"{"model":"fast","max_tokens":32,"messages":[{"role":"user","content":"hi"}],"fallbacks":[{"model":"unknown-price"}]}"#;
+    for (route, provider, body) in [
+        ("POST /v1/responses", "codex", tool),
+        ("POST /v1/messages", "claude", fallback),
+    ] {
+        let upstream = StreamUpstream::start([]).await;
+        let yaml = config(
+            "{key: held, limit: {usd: 1, reset: never}}",
+            provider,
+            &upstream,
+            "{name: main-model, alias: fast}",
+        );
+        let yaml = format!("{yaml}\nmodel-prices: [{{match: main-model, input: 0, output: 1}}]\n");
+        let (_rt, addr, server) = serving(&yaml).await;
+        let refusal = answer(addr, "held", route, body).await;
+        assert_status(&refusal, 403, "no price");
+        assert_eq!(upstream.requests(), 0, "{route}");
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn a_model_list_leaves_out_what_the_key_may_not_use() {
     let upstream = StreamUpstream::start([]).await;
     let access = "plain, {key: held, models: ['fast*']}";
@@ -422,6 +446,126 @@ async fn a_websocket_cooldown_refusal_carries_its_retry_after() {
         .as_str()
         .and_then(|wait| wait.parse::<u64>().ok());
     assert!(wait.is_some_and(|wait| wait > 0), "{cooling}");
+    assert_eq!(upstream.requests(), 1);
+    server.abort();
+}
+
+const USD: &str = "{key: held, limit: {usd: 1, reset: never}}";
+
+#[tokio::test]
+async fn usd_image_checks_the_main_model_when_the_body_omits_model() {
+    let upstream = StreamUpstream::start([]).await;
+    let yaml = config(USD, "codex", &upstream, "{name: custom-img, alias: gpt-image-2}");
+    let (_rt, addr, server) = serving(&format!(
+        "multimedia: {{gpt-image-2-base-model: gpt-zz-unknown}}\nmodel-prices: [{{match: custom-img, input: 1, output: 1}}]\n{yaml}"
+    )).await;
+    let path = "POST /v1/images/generations";
+    let missing = answer(addr, "held", path, r#"{"prompt":"a cat"}"#).await;
+    assert_status(&missing, 403, "no price");
+    assert_eq!(upstream.requests(), 0);
+    answer(addr, "held", path, r#"{"model":"gpt-image-2","prompt":"a cat"}"#).await;
+    let sent = upstream.captured();
+    assert_eq!(sent[0].path, "/v1/images/generations");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&sent[0].body).unwrap()["model"],
+        "custom-img"
+    );
+    server.abort();
+}
+
+async fn cooling(models: &str, router: &str, model: &str) {
+    let limited = Reply::status(429, "application/json", BOOM).header("retry-after", "120");
+    let upstream = StreamUpstream::start([limited]).await;
+    let yaml = config(USD, "openai-compatibility", &upstream, models);
+    let (_rt, addr, server) = serving(&format!(
+        "model-prices: [{{match: up-priced, input: 1, output: 1}}]\nrouting: {{retry: {{max-retries: 0, max-retry-interval: 0}}}}\n{router}\n{yaml}"
+    )).await;
+    let body = FAST.replace("fast", model);
+    assert_status(&answer(addr, "held", CHAT, &body).await, 429, "");
+    let next = answer(addr, "held", CHAT, &body).await;
+    assert_status(&next, 429, "model_cooldown");
+    assert!(next.to_ascii_lowercase().contains("retry-after:"));
+    assert_eq!(upstream.requests(), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn usd_router_returns_the_priced_targets_cooldown() {
+    cooling(
+        "{name: up-priced, alias: good}, {name: up-unpriced, alias: bad}",
+        "model-routers: [{name: smart, judge: nobody, models: [good, bad]}]",
+        "smart",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn usd_pool_returns_the_priced_aliases_cooldown() {
+    cooling(
+        "{name: up-unpriced, alias: fast}, {name: up-priced, alias: fast}",
+        "",
+        "fast",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn usd_payload_override_can_send_a_different_model_than_the_one_charged() {
+    let upstream = StreamUpstream::start([Reply::json(REPLY)]).await;
+    let yaml = config(USD, "openai-compatibility", &upstream, "{name: cheap}");
+    let (rt, addr, server) = serving(&format!(
+        "model-prices: [{{match: cheap, input: 1, output: 1}}]\nrequests: {{payload: {{override: [{{models: [{{name: cheap}}], params: {{model: unpriced-big}}}}]}}}}\n{yaml}"
+    )).await;
+    let got = answer(addr, "held", CHAT, &FAST.replace("fast", "cheap")).await;
+    assert_status(&got, 200, "hi");
+    let sent: serde_json::Value = serde_json::from_slice(&upstream.captured()[0].body).unwrap();
+    assert_eq!(sent["model"], "unpriced-big");
+    assert_eq!(rt.control.quota().standing("key-1").unwrap().used, 5_000);
+    server.abort();
+}
+
+#[tokio::test]
+async fn usd_poll_can_read_a_job_after_its_price_is_removed() {
+    let upstream = StreamUpstream::start([
+        Reply::json(r#"{"request_id":"img_1"}"#),
+        Reply::json(r#"{"data":[{"b64_json":"AAEC"}],"usage":{"total_tokens":7}}"#),
+    ])
+    .await;
+    let yaml = config(USD, "xai", &upstream, "{name: grok-imagine-image}");
+    let (rt, addr, server) = serving(&format!(
+        "model-prices: [{{match: 'grok-*', input: 1, output: 1}}]\n{yaml}"
+    ))
+    .await;
+    let body = r#"{"model":"grok-imagine-image","prompt":"a cat","deferred":true}"#;
+    assert_status(
+        &answer(addr, "held", "POST /v1/images/generations", body).await,
+        200,
+        "img_1",
+    );
+    publish(&rt, &yaml);
+    assert_status(&answer(addr, "held", "GET /v1/images/img_1", "").await, 200, "AAEC");
+    assert_eq!(upstream.requests(), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn usd_price_refusals_return_the_place_in_the_minute() {
+    let upstream = StreamUpstream::start([Reply::status(403, "application/json", BOOM)]).await;
+    let key = "{key: held, requests-per-minute: 1, limit: {usd: 1, reset: never}}";
+    let yaml = config(key, "openai-compatibility", &upstream, "{name: fast}, {name: other}");
+    let (_rt, addr, server) = serving(&format!(
+        "model-prices: [{{match: fast, input: 1, output: 1}}]\nmodel-routers: [{{name: smart, judge: nobody, models: [other]}}]\n{yaml}"
+    )).await;
+    for model in ["other", "smart"] {
+        assert_status(
+            &answer(addr, "held", CHAT, &FAST.replace("fast", model)).await,
+            403,
+            "no price",
+        );
+    }
+    // A 403 from the upstream, unlike a price refusal, counts.
+    assert_status(&answer(addr, "held", CHAT, FAST).await, 403, "boom");
+    assert_status(&answer(addr, "held", CHAT, FAST).await, 429, PER_MINUTE);
     assert_eq!(upstream.requests(), 1);
     server.abort();
 }

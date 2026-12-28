@@ -30,6 +30,7 @@ impl MemoryStore {
     fn with(records: &[(&str, u64)]) -> Arc<MemoryStore> {
         let store = MemoryStore::default();
         let record = |used| Record {
+            unit: ck_quota::Unit::Tokens,
             used,
             reset: Reset::Never,
             since: None,
@@ -148,14 +149,17 @@ impl Clock for Calendar {
 }
 
 fn limit(tokens: u64, reset: Reset) -> Limit {
-    Limit { tokens, reset }
+    Limit {
+        unit: ck_quota::Unit::Tokens,
+        amount: tokens,
+        reset,
+    }
 }
 
 fn total(n: u64) -> Usage {
     Usage {
         total: Some(n),
-        input: None,
-        output: None,
+        ..Usage::default()
     }
 }
 
@@ -244,7 +248,10 @@ async fn a_key_is_admitted_below_its_limit_and_refused_at_it() {
     let (quota, _writer) = started(&Arc::default(), 10).await;
     assert_eq!(settle(&quota, total(9)), 9);
     assert_eq!(settle(&quota, total(1)), 10);
-    assert_eq!(quota.admit("demo").unwrap_err(), Refusal::Exhausted);
+    assert_eq!(
+        quota.admit("demo").unwrap_err(),
+        Refusal::Exhausted(ck_quota::Unit::Tokens)
+    );
     assert!(quota.standing("demo").unwrap().reached());
 }
 
@@ -257,7 +264,10 @@ async fn admitted_requests_pass_the_limit_then_admission_refuses() {
     second.observe(total(3));
     assert_eq!(quota.settle(first).used, 8);
     assert_eq!(quota.settle(second).used, 11);
-    assert_eq!(quota.admit("demo").unwrap_err(), Refusal::Exhausted);
+    assert_eq!(
+        quota.admit("demo").unwrap_err(),
+        Refusal::Exhausted(ck_quota::Unit::Tokens)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -489,7 +499,10 @@ async fn admitted_request_mints_attempt_scopes_after_the_limit() {
     let mut fallback = admission.scope();
     fallback.observe(total(7));
     assert_eq!(quota.settle(fallback).used, 10);
-    assert_eq!(quota.admit("demo").unwrap_err(), Refusal::Exhausted);
+    assert_eq!(
+        quota.admit("demo").unwrap_err(),
+        Refusal::Exhausted(ck_quota::Unit::Tokens)
+    );
 }
 
 #[tokio::test]

@@ -195,7 +195,7 @@ pub(crate) fn images_flag(doc: &Document, name: &str) -> codec::Result<bool> {
 
 /// The request's `model`, trimmed, which payload rules match as the requested model; empty
 /// without one.
-pub(crate) fn requested_model(doc: &Document) -> codec::Result<String> {
+pub fn requested_model(doc: &Document) -> codec::Result<String> {
     match doc.member(doc.root(), "model")? {
         Some(node) => Ok(text(doc, node)?.trim().to_owned()),
         None => Ok(String::new()),

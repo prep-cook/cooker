@@ -121,7 +121,9 @@ impl Run<'_> {
         credentials: &[Arc<ck_provider::credential::Credential>],
         tokens: usize,
         benchmarks: Option<&BenchmarkCatalog>,
-    ) -> (Vec<String>, Vec<Rated>) {
+    ) -> (Vec<String>, Vec<Rated>, bool) {
+        let mut unpriced = false;
+        let mut priced = None;
         let mut available = Vec::new();
         let mut rated = Vec::new();
         let control = self.rt.control.selector();
@@ -140,13 +142,17 @@ impl Run<'_> {
             );
             let fitting = members
                 .iter()
+                .filter(|member| self.rt.store.can_dispatch(&member.credential))
                 .filter_map(|member| {
-                    if !self.rt.store.can_dispatch(&member.credential) {
-                        return None;
-                    }
-                    let specs = router.ready_specs(&self.registry, self.aliases, member, &route, tokens, |state| {
-                        control.blocked(member.as_ref(), state, now)
-                    });
+                    let specs =
+                        router.ready_specs(&self.registry, self.aliases, member, &route, tokens, |state, alias| {
+                            if !self.priced(member, alias) {
+                                unpriced = true;
+                                return true;
+                            }
+                            priced.get_or_insert(model);
+                            control.blocked(member.as_ref(), state, now)
+                        });
                     (!specs.is_empty()).then_some((member, specs))
                 })
                 .collect::<Vec<_>>();
@@ -180,7 +186,11 @@ impl Run<'_> {
                 rated.extend(eligible.flat_map(|((_, specs), _)| rated_specs(model, entry, specs, benchmarks)));
             }
         }
-        (available, rated)
+        // When no target is ready, let selection report the priced target's cooldown.
+        if unpriced && available.is_empty() && self.router_tokens.is_none() {
+            available.extend(priced.map(str::to_owned));
+        }
+        (available, rated, unpriced && priced.is_none())
     }
 
     pub(super) async fn routed_attempts(
@@ -193,9 +203,9 @@ impl Run<'_> {
         benchmarks: Option<&BenchmarkCatalog>,
     ) -> Option<Response> {
         let tokens = model_router::estimate_tokens(&self.call.body);
-        let (available, rated) = self.measure(settings, model_router, pinned, tokens, benchmarks);
+        let (available, rated, unpriced) = self.measure(settings, model_router, pinned, tokens, benchmarks);
         if available.is_empty() {
-            return None;
+            return unpriced.then(|| self.call.protocol.failure(&Failure::Exec(candidates::no_price())));
         }
         let counting = self.call.protocol.operation() == Operation::CountTokens;
         let key = public
@@ -228,7 +238,7 @@ impl Run<'_> {
             let outcome = self.attempts(&routed, false).await;
             if matches!(outcome, AttemptOutcome::Exhausted(_)) && !self.owner_ended() {
                 let (_, live) = self.rt.store.epoch_snapshot();
-                let (available, rated) = self.measure(settings, model_router, &live, tokens, benchmarks);
+                let (available, rated, _) = self.measure(settings, model_router, &live, tokens, benchmarks);
                 if decision.advance(&rated, &available, suffix) {
                     continue;
                 }
@@ -359,6 +369,8 @@ impl Run<'_> {
             selected: None,
             trace: None,
             private: true,
+            further_models: Vec::new(),
+            image_model: None,
             router_tokens: None,
         };
         judge.bind_route(&routed.route, targets);
@@ -432,7 +444,7 @@ impl Router {
         c: &ProviderCandidate,
         route: &RouteMatch,
         tokens: usize,
-        blocked: impl Fn(&str) -> bool,
+        mut blocked: impl FnMut(&str, &str) -> bool,
     ) -> Vec<Arc<registry::Spec>> {
         if c.disabled() || balance::excludes(&self.routing.providers, c) {
             return Vec::new();
@@ -445,7 +457,7 @@ impl Router {
             .filter_map(|alias| {
                 let state = registry::state_model(&c.model, &model, alias, pooled);
                 let spec = registry.execution_model(&c.credential, &c.route_model, alias)?;
-                (fits(&spec, tokens) && !blocked(&state)).then_some(spec)
+                (fits(&spec, tokens) && !blocked(&state, alias)).then_some(spec)
             })
             .collect()
     }

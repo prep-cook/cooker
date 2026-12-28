@@ -156,6 +156,10 @@ impl Decimal {
         }
     }
 
+    pub(crate) fn positive_limit_nano_usd(self) -> Option<u64> {
+        (self.digits > 0 && self.places <= 6).then(|| self.rate(Self::ONE))
+    }
+
     /// Multiply and round half up to billionths of a dollar per million tokens.
     pub fn rate(self, multiplier: Self) -> u64 {
         let product = u128::from(self.digits) * u128::from(multiplier.digits);

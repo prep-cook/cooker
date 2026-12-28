@@ -43,7 +43,7 @@ fn upstream_chooses(call: &Call) -> bool {
 
 /// The models a request names besides its own: those of its tools, and those that a Messages
 /// request falls back to.
-fn further_models(call: &Call) -> Vec<String> {
+pub(super) fn further_models(call: &Call) -> Vec<String> {
     let mut models = Vec::new();
     match call.protocol {
         Protocol::Chat | Protocol::DeferredCreate => {}
