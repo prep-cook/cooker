@@ -5,15 +5,18 @@ use super::{Cache, Inner};
 pub(super) enum Need {
     Slot,
     Frames(usize),
+    ResidentFrames(usize),
     Metadata(usize),
 }
 
 impl Need {
     fn shortage(&self, inner: &Inner) -> usize {
-        // Another eviction may have freed bytes while we waited for the fence.
+        // Another eviction may have made room while we waited for the fence.
         match *self {
-            Need::Slot => 1,
-            Need::Frames(count) => count,
+            Need::Slot => usize::from(!inner.pool.has_slot()),
+            Need::Frames(count) => count.saturating_sub((inner.pool.capacity() - inner.pool.used()) as usize),
+            // Free frames may still need pages that the backing filesystem cannot provide.
+            Need::ResidentFrames(count) => count,
             Need::Metadata(bytes) => {
                 let used = inner.retention.metadata.load(std::sync::atomic::Ordering::Acquire);
                 bytes.saturating_sub(inner.limits.total_metadata_bytes.saturating_sub(used))
@@ -69,7 +72,7 @@ impl Cache {
             }
             total += match need {
                 Need::Slot => state.slot_count(),
-                Need::Frames(_) => stream.reclaimable(&state),
+                Need::Frames(_) | Need::ResidentFrames(_) => stream.reclaimable(&state),
                 Need::Metadata(_) if leased => 0,
                 Need::Metadata(_) => state.reclaimable_metadata(),
             };
