@@ -15,7 +15,7 @@ English / [繁體中文](README.zh-TW.md) / [简体中文](README.zh-CN.md)
 
 </div>
 
-> **In development.** cooker has not passed final acceptance, and no image or release of it is published. The commands below build an image from source.
+> **Alpha.** cooker is tested against simulated providers, not yet with real accounts. A later alpha may not read the data of an earlier one.
 
 cooker receives requests from coding tools and SDKs, picks an account or API key that can serve the model, and sends the request to that provider. Its dashboard, [gnocchi](https://github.com/prep-cook/gnocchi), shows what cooker does and changes its settings. cooker runs as a Linux Docker image that includes gnocchi, and keeps its configuration in SQLite.
 
@@ -24,9 +24,9 @@ cooker receives requests from coding tools and SDKs, picks an account or API key
 ## Features
 
 - **Clients:** the OpenAI, Anthropic and Gemini protocols, for tools such as Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor and Zed. See [client setup](docs/CLIENTS.md).
-- **Accounts:** sign in to Claude, Codex, Antigravity, Kimi, xAI, Devin or Meta, or add Vertex AI.
+- **Accounts:** sign in to Claude, Codex, Antigravity, GitHub Copilot, Kimi, xAI, Devin or Meta, or add Vertex AI.
 - **API keys:** Claude, Codex, Gemini, Vertex AI, xAI, Meta and OpenAI-compatible services.
-- **Client keys:** an expiry, a token limit and an off switch for each key. See [limits of a client key](docs/CONFIGURATION.md#limits-of-a-client-key).
+- **Client keys:** an expiry, a limit in tokens or US dollars, and an off switch for each key. See [limits of a client key](docs/CONFIGURATION.md#limits-of-a-client-key).
 - **Routing:** five strategies, session affinity, and a cooldown for accounts that reach a limit. See [several accounts](docs/MULTI-ACCOUNT.md).
 - **Models:** aliases, excluded models, and rules that change fields of a request.
 - **Management:** the gnocchi dashboard and a [management API](docs/API.md) under `/admin/v0`.
@@ -34,10 +34,10 @@ cooker receives requests from coding tools and SDKs, picks an account or API key
 
 ## Install
 
-You need Linux 5.14 or newer and Docker with Buildx. Build the image:
+You need Linux 5.14 or newer and Docker. Get the image:
 
 ```sh
-docker buildx build --load -t cooker:local .
+docker pull ghcr.io/prep-cook/cooker:0.1.0-alpha.1
 ```
 
 Start it with a strong dashboard password and a named volume for its data:
@@ -47,7 +47,7 @@ docker run -d --name cooker --stop-timeout 40 -p 127.0.0.1:8317:8317 \
   -v cooker-data:/data \
   --tmpfs /run/cooker-runtime:rw,noexec,nosuid,mode=0700,uid=10001,gid=10001 \
   -e CK_MANAGEMENT_PASSWORD='REPLACE-WITH-A-STRONG-PASSWORD' \
-  cooker:local
+  ghcr.io/prep-cook/cooker:0.1.0-alpha.1
 curl http://127.0.0.1:8317/healthz
 ```
 
