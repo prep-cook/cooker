@@ -231,7 +231,7 @@ async fn route(
         if resp::is_resp_prefix(first[0]) {
             stop.run_until_cancelled(resp::serve(stream, peer, management)).await;
         } else {
-            serve_connection(stream, peer, app, false, false, stop).await;
+            serve_http1(stream, peer, app, false, stop).await;
         }
         return;
     };
@@ -243,7 +243,7 @@ async fn route(
     };
     let h2 = match tls.ssl().selected_alpn_protocol() {
         Some(b"h2") => true,
-        Some(b"http/1.1") => return serve_connection(tls, peer, app, false, true, stop).await,
+        Some(b"http/1.1") => return serve_http1(tls, peer, app, true, stop).await,
         _ => false,
     };
     // Hyper waits for the rest of a preface without a limit, so all of it is read here.
@@ -260,8 +260,12 @@ async fn route(
     };
     if is_resp {
         stop.run_until_cancelled(resp::serve(io, peer, management)).await;
+    } else if h2 {
+        let io = hyper_util::rt::TokioIo::new(io);
+        let result = http2::serve(io, http_service(peer, app, true), HEAD_DEADLINE, stop).await;
+        trace_connection_error(peer, result);
     } else {
-        serve_connection(io, peer, app, h2, true, stop).await;
+        serve_http1(io, peer, app, true, stop).await;
     }
 }
 
@@ -349,39 +353,48 @@ async fn handshake(
     }
 }
 
-/// Serves one connection as HTTP/2 or HTTP/1.1 (with upgrades, for WebSockets).
-async fn serve_connection<I>(io: I, peer: SocketAddr, app: Router, h2: bool, tls: bool, stop: CancellationToken)
-where
-    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    let service = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
+fn http_service(
+    peer: SocketAddr,
+    app: Router,
+    tls: bool,
+) -> impl hyper::service::Service<
+    hyper::Request<hyper::body::Incoming>,
+    Response = axum::response::Response,
+    Error = std::convert::Infallible,
+    Future: Send,
+> {
+    hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
         req.extensions_mut().insert(axum::extract::ConnectInfo(peer));
         if tls {
             req.extensions_mut().insert(Tls);
         }
         let mut app = app.clone();
         tower::Service::call(&mut app, req.map(axum::body::Body::new))
-    });
-    let io = hyper_util::rt::TokioIo::new(io);
-    // Finish already accepted HTTP exchanges, but stop idle/keep-alive HTTP traffic.
-    // Hyper owns the framing and HTTP/2 GOAWAY; do not abort an active body here.
-    let result = if h2 {
-        http2::serve(io, service, HEAD_DEADLINE, stop).await
-    } else {
-        let connection = hyper::server::conn::http1::Builder::new()
-            .timer(hyper_util::rt::TokioTimer::new())
-            .header_read_timeout(HEAD_DEADLINE)
-            .serve_connection(io, service)
-            .with_upgrades();
-        tokio::pin!(connection);
-        tokio::select! {
-            result = &mut connection => result,
-            () = stop.cancelled() => {
-                connection.as_mut().graceful_shutdown();
-                connection.await
-            }
+    })
+}
+
+/// Serves HTTP/1.1 with upgrades, draining accepted exchanges on shutdown.
+async fn serve_http1<I>(io: I, peer: SocketAddr, app: Router, tls: bool, stop: CancellationToken)
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let connection = hyper::server::conn::http1::Builder::new()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(HEAD_DEADLINE)
+        .serve_connection(hyper_util::rt::TokioIo::new(io), http_service(peer, app, tls))
+        .with_upgrades();
+    tokio::pin!(connection);
+    let result = tokio::select! {
+        result = &mut connection => result,
+        () = stop.cancelled() => {
+            connection.as_mut().graceful_shutdown();
+            connection.await
         }
     };
+    trace_connection_error(peer, result);
+}
+
+fn trace_connection_error(peer: SocketAddr, result: hyper::Result<()>) {
     if let Err(e) = result {
         tracing::trace!(%peer, "connection error: {e}");
     }

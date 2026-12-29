@@ -22,9 +22,8 @@ use axum::routing::MethodRouter;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
-use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
-use utoipa_axum::routes;
 
+use super::registry::{Registry, routes};
 use super::{config_documents, config_resources, config_revisions, credential_sources};
 use crate::management::api::Management;
 use crate::management::api::admin::{AdminError, blocking, fail, send};
@@ -34,9 +33,10 @@ const ACTOR: &str = "admin-api";
 
 /// The operations of the configuration and the credential sources, each behind `guard`.
 pub(super) fn operations(
+    registry: Registry,
     guard: &impl Fn(MethodRouter<Arc<Management>>) -> MethodRouter<Arc<Management>>,
-) -> OpenApiRouter<Arc<Management>> {
-    OpenApiRouter::new()
+) -> Registry {
+    registry
         .routes(routes!(config_resources::list_config_resources).map(guard))
         .routes(
             routes!(
