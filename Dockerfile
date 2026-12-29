@@ -12,7 +12,7 @@
 #   scripts       actionlint and the script tests
 #   check         all of the above
 #   test          the workspace tests with no network; SHARD and SHARDS split them
-#   build         the release binary
+#   release-binary  export the same binary as the runtime image
 #   runtime       the image (the default target)
 #
 # The size and idle gates are not part of this build: bench/gate.sh runs against
@@ -110,7 +110,8 @@ RUN . /tmp/pins.env \
 
 FROM source AS notices
 COPY --from=notices-tool /home/builder/tools/bin/cargo-about /usr/local/bin/cargo-about
-RUN --network=none python3 -I tools/third-party-notices.py --check
+RUN --network=none sh .github/scripts/test-gate-tools.sh notices \
+ && python3 -I tools/third-party-notices.py --check
 
 # REQUIREMENTS.md against the rule files and the tree (scripts/check-requirements.py), and the
 # check's own tests. It reads files only, so it needs Python and the tree and nothing else.
@@ -133,6 +134,7 @@ RUN --network=none \
     --mount=type=cache,id=cooker-target-check,target=/src/target,uid=1000,gid=1000 <<'EOF'
 #!/bin/bash
 set -euo pipefail
+sh .github/scripts/test-gate-tools.sh rust
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --features ck-server/media-relay,cooker/pprof ${BUILD_JOBS:+--jobs "$BUILD_JOBS"} -- -D warnings
 cargo check --locked --manifest-path tools/login-harness/Cargo.toml --target-dir target ${BUILD_JOBS:+--jobs "$BUILD_JOBS"}
@@ -169,6 +171,7 @@ RUN --network=none <<'EOF'
 set -euo pipefail
 # Every workflow by name: without .git in the context, actionlint finds no project.
 actionlint .github/workflows/*.yml
+sh .github/scripts/test-gate-tools.sh lint
 python3 -I -m unittest discover -s tools -p 'test_*.py'
 python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
 touch /tmp/scripts-ok
@@ -217,6 +220,7 @@ threads=${TEST_THREADS:+--test-threads $TEST_THREADS}
 cargo nextest run --workspace --locked $features --profile ci $partition $jobs $threads 2>&1 | tee "$out/test.log"
 cargo nextest list --workspace --locked $features --profile ci $partition --message-format json > "$out/nextest-list.json"
 if [ "$SHARD" = "$SHARDS" ]; then
+  sh .github/scripts/test-gate-tools.sh tests
   # The release build omits pprof. Check its closed debug port without rebuilding the workspace suite.
   cargo test --locked -p cooker --lib --features ck-server/media-relay ${BUILD_JOBS:+--jobs "$BUILD_JOBS"} \
     tests::debug_listener::serve_respects_the_pprof_feature -- --exact 2>&1 | tee "$out/no-pprof.log"
@@ -242,6 +246,9 @@ cargo build --release --locked -p cooker --features ck-server/media-relay ${BUIL
 install -D -m 0755 target/release/cooker /home/builder/out/cooker
 EOF
 
+FROM scratch AS release-binary
+COPY --from=build /home/builder/out/cooker /cooker
+
 # The image. The binary links glibc and libstdc++, so a slim Debian base is the smallest image
 # that runs it unchanged.
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS runtime
@@ -253,7 +260,7 @@ RUN apt-get update \
  && mkdir -p /data/observations /run/cooker-runtime \
  && chown cooker:cooker /data /data/observations /run/cooker-runtime \
  && chmod 0700 /data/observations /run/cooker-runtime
-COPY --from=build /home/builder/out/cooker /usr/local/bin/cooker
+COPY --from=release-binary /cooker /usr/local/bin/cooker
 COPY LICENSE LICENSE-MIT NOTICE /usr/share/doc/cooker/
 COPY --from=notices --chmod=0644 /src/THIRD-PARTY-NOTICES /usr/share/doc/cooker/
 USER cooker

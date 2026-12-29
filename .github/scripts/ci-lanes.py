@@ -40,7 +40,7 @@ RULES = (
     # change here can alter any lane.
     (r"\.github/workflows/ci\.yml|\.github/ci/.*|\.github/scripts/(ci-lanes|test_ci_lanes)\.py"
      r"|Dockerfile|\.dockerignore", ALL),
-    (r"\.github/scripts/test-counts\.py", frozenset({"test"})),
+    (r"\.github/scripts/(test-counts|test_test_counts)\.py", frozenset({"check", "test"})),
     # The other workflows run on their own triggers; here only actionlint reads them.
     (r"\.github/workflows/[^/]+", frozenset({"check"})),
     # The pull request title check; changes.yml runs it, the scripts stage its tests.

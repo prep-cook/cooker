@@ -48,9 +48,15 @@ A crash can lose usage not yet saved, including that of requests already answere
    In a disposable rehearsal, `GET /admin/v0/usage/client-keys` shows the usage of a
    limited key before the request and after it.
 
-A rehearsal confirmed that the release CLI refused a corrupt SQLite copy. The restore
-procedure rejected a missing file and a checksum mismatch before launch. It does not prove
-recovery during a save, external credential or key-file recovery, or the final image.
+Before creating a draft release, CI rehearses rollback to the newest published image
+if it can pull and configure it and its schema matches. It drains the previous image
+and takes a cold backup before starting the candidate on the original volume. It then
+restores the backup into a separate empty volume and starts the previous image there. The rehearsal checks that
+the previous usage is present before sending a request to a mock upstream. It does
+not test recovery during a save or restore external credentials or key files. Without an
+eligible previous image, CI rehearses a fresh installation only.
+
+To run the same check on disposable storage, see [Releases](../CONTRIBUTING.md#releases).
 
 ## Backup compatibility
 

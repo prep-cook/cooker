@@ -1,6 +1,9 @@
+from contextlib import redirect_stdout
 import importlib.util
+import io
 import json
 import pathlib
+import sys
 import tempfile
 import types
 import unittest
@@ -87,6 +90,22 @@ class DashboardLicensesTest(unittest.TestCase):
         for packages in ([], [{"name": "react", "version": "2", "license": "MIT", "text": ""}]):
             with self.subTest(packages=packages), self.assertRaises(SystemExit):
                 self.render(packages)
+
+
+class NoticesCheckTest(unittest.TestCase):
+    def test_check_rejects_stale_or_missing_notices(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            path = pathlib.Path(tmp) / "THIRD-PARTY-NOTICES"
+            with unittest.mock.patch.object(notices, "OUTPUT", path), \
+                 unittest.mock.patch.object(notices, "render", return_value="current licenses\n"), \
+                 unittest.mock.patch.object(sys, "argv", ["third-party-notices.py", "--check"]):
+                with self.assertRaisesRegex(SystemExit, "is stale"):
+                    notices.main()
+                path.write_text("outdated licenses\n")
+                with self.assertRaisesRegex(SystemExit, "is stale"):
+                    notices.main()
+                path.write_text("current licenses\n")
+                notices.main()
 
 
 if __name__ == "__main__":

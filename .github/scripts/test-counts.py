@@ -12,6 +12,7 @@ for the whole suite in the same form as before sharding: nextest's tests and car
 result lines (doc tests), with ignored tests counted as ignored.
 """
 import json
+from pathlib import Path
 import re
 import sys
 
@@ -22,14 +23,19 @@ def fail(message):
 
 
 def shard(number, list_path, log_path):
-    listed = json.load(open(list_path))
+    text = Path(list_path).read_text()
+    if not text.strip():
+        fail(f"shard {number}: no nextest list")
+    listed = json.loads(text)
     total = ignored = mine = 0
     for suite in listed["rust-suites"].values():
         for case in suite["testcases"].values():
             total += 1
             ignored += case["ignored"]
             mine += case["filter-match"]["status"] == "matches"
-    log = re.sub(r"\x1b\[[0-9;]*m", "", open(log_path, errors="replace").read())
+    if not total:
+        fail(f"shard {number}: nextest listed no tests")
+    log = re.sub(r"\x1b\[[0-9;]*m", "", Path(log_path).read_text(errors="replace"))
     summaries = re.findall(r"^ *Summary \[.*$", log, re.MULTILINE)
     if len(summaries) != 1:
         fail(f"shard {number}: expected one nextest summary line, found {len(summaries)}")
@@ -47,7 +53,7 @@ def shard(number, list_path, log_path):
 def totals(paths):
     shards = []
     for path in paths:
-        text = open(path).read().strip()
+        text = Path(path).read_text().strip()
         if not text:
             fail(f"{path}: no counts from that shard")
         shards.append(json.loads(text))
@@ -61,17 +67,31 @@ def totals(paths):
     ran = sum(s["ran"] for s in shards)
     print(f"nextest: {total} tests listed, {ignored} ignored; shards ran "
           + " + ".join(str(s["ran"]) for s in shards) + f" = {ran}")
+    if not ran:
+        fail("the shards ran no tests")
     if ran != total - ignored:
         fail(f"the shards ran {ran} tests, the list has {total - ignored} that are not ignored")
     passed = sum(s["passed"] for s in shards)
     failed = sum(s["failed"] for s in shards)
+    if failed:
+        fail(f"the shards reported {failed} failed tests")
     print(f"{passed} passed, {failed} failed, {ignored + sum(s['cargo_ignored'] for s in shards)} ignored")
 
 
+def main():
+    try:
+        if sys.argv[1:2] == ["shard"] and len(sys.argv) == 5:
+            shard(int(sys.argv[2]), sys.argv[3], sys.argv[4])
+        elif sys.argv[1:2] == ["total"] and len(sys.argv) > 2:
+            totals(sys.argv[2:])
+        else:
+            print(__doc__, file=sys.stderr)
+            return 2
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        print(f"::error::could not read test counts: {error}", file=sys.stderr)
+        return 2
+    return 0
+
+
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["shard"] and len(sys.argv) == 5:
-        shard(int(sys.argv[2]), sys.argv[3], sys.argv[4])
-    elif sys.argv[1:2] == ["total"] and len(sys.argv) > 2:
-        totals(sys.argv[2:])
-    else:
-        sys.exit(__doc__)
+    sys.exit(main())
