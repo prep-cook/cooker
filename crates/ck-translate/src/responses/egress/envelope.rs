@@ -193,7 +193,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
     pub(super) fn done(
         &mut self,
         owner: &mut Writer,
-        sentinel: bool,
+        incoming: Document,
         output: &mut impl FnMut(ScratchLease) -> Result<()>,
     ) -> Result<()> {
         if self.images.iter().any(|image| !image.closed) || self.audio.iter().any(|audio| !audio.closed) {
@@ -205,6 +205,19 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         let root = doc.root();
         if is(doc, root, "status", "in_progress")? {
             doc.set(root, "status", Value::Text("completed"))?;
+        }
+        let x = incoming.required(incoming.root(), "x_ck")?;
+        let sentinel = match incoming.member(x, "source")? {
+            Some(source) => {
+                is(&incoming, source, "protocol", "responses")? && is(&incoming, source, "sentinel", "[DONE]")?
+            }
+            None => false,
+        };
+        if let Some(refusal) = incoming.member(x, "refusal")? {
+            let relative = refusal - incoming.root();
+            let refusal = doc.absorb(incoming)? + relative;
+            let error = doc.set(root, "error", Value::Null)?;
+            doc.transplant(error, refusal)?;
         }
         order_array(doc, doc.required(root, "output")?, "output_index", owner)?;
         let response = encode::scratch(owner, |e| write_response(doc, &self.shown, e))?;

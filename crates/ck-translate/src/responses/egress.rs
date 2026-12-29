@@ -158,15 +158,7 @@ impl<F: FnMut(&'static str, u64)> Egress<F> {
         match kind {
             Kind::Error | Kind::Cancelled => return self.failed(owner, kind, incoming, output),
             Kind::ResponseStart => return self.response_start(incoming),
-            Kind::Done => {
-                let sentinel = match incoming.member(x, "source")? {
-                    Some(source) => {
-                        is(&incoming, source, "protocol", "responses")? && is(&incoming, source, "sentinel", "[DONE]")?
-                    }
-                    None => false,
-                };
-                return self.done(owner, sentinel, output);
-            }
+            Kind::Done => return self.done(owner, incoming, output),
             _ => self.created(owner, output)?,
         }
         let node = self.document.absorb(incoming)?;

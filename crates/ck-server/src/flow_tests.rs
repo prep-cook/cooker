@@ -218,6 +218,8 @@ mod long_context;
 mod native_terminal;
 #[path = "flow_tests/probe_recheck.rs"]
 mod probe_recheck;
+#[path = "flow_tests/refusal.rs"]
+mod refusal;
 #[path = "flow_tests/request_ingress.rs"]
 mod request_ingress;
 #[path = "flow_tests/request_snapshot.rs"]

@@ -7,6 +7,8 @@ mod support;
 
 #[path = "exec_codex/alpha.rs"]
 mod alpha;
+#[path = "exec_codex/audio.rs"]
+mod audio;
 #[path = "exec_codex/citations.rs"]
 mod citations;
 #[path = "exec_codex/clients.rs"]
