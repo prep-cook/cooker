@@ -80,7 +80,8 @@ class Paths(unittest.TestCase):
                 self.assertEqual(lanes(path), ALL)
 
     def test_ci_helpers(self):
-        self.assertEqual(lanes(".github/scripts/test-counts.py"), {"test"})
+        for path in (".github/scripts/test-counts.py", ".github/scripts/test_test_counts.py"):
+            self.assertEqual(lanes(path), {"check", "test"})
         for path in (".github/scripts/pr-title.py", ".github/scripts/test_pr_title.py"):
             with self.subTest(path=path):
                 self.assertEqual(lanes(path), {"check"})

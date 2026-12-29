@@ -4,7 +4,7 @@
 # Pushing a tag such as v0.1.0 runs every CI lane, builds the Dockerfile's runtime stage on a
 # native runner per architecture, checks that the binary reports the tag's version, pushes
 # the result as the release candidate candidate-<version>-<commit>, checks that it can be pulled
-# without a login, and creates a draft GitHub release (a pre-release for a pre-release version)
+# without a login, rebuilds the amd64 binary, rehearses deployment, and creates a draft release
 # that records the candidate's digest and commit. No release tag (<version>, latest)
 # starts with `candidate-`, and the full commit hash ends every candidate tag, so a candidate
 # never shares a tag with a release or with another version's candidate.
@@ -32,9 +32,12 @@ concurrency:
   group: release-${{ github.event.inputs.tag || github.ref }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 env:
   IMAGE: ghcr.io/prep-cook/cooker
-  TAG_PATTERN: '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 
 jobs:
   # Every lane of ci.yml: a call from a tag push selects all of them.
@@ -59,17 +62,29 @@ jobs:
           - { arch: arm64, os: ubuntu-24.04-arm }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    # Both builds check out the same commit, so the matrix job outputs agree.
+    outputs:
+      commit: ${{ steps.build-info.outputs.commit }}
+      date: ${{ steps.build-info.outputs.date }}
+      version: ${{ steps.release.outputs.version }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check release tag
+        id: release
+        run: python3 -I .github/scripts/release.py tag "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
       - name: Build information
         id: build-info
         run: |
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "date=$(date -u -d "@$(git show -s --format=%ct HEAD)" +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          buildkitd-config: .github/buildkitd.toml
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -81,19 +96,10 @@ jobs:
             CK_BUILD_DATE=${{ steps.build-info.outputs.date }}
           cache-from: type=gha,scope=runtime-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=runtime-${{ matrix.arch }}
-      # --version prints "cooker <version>".
       - name: Version matches the tag
         run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ $TAG_PATTERN ]]; then
-            echo "::error::$GITHUB_REF_NAME is not a release tag such as v0.1.0"; exit 1
-          fi
-          version="${GITHUB_REF_NAME#v}"
-          reported="$(docker run --rm cooker:release --version | tail -n 1)"
-          echo "$reported"
-          if [[ "$reported" != "cooker $version" ]]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match the binary version ($reported)"
-            exit 1
-          fi
+          docker run --rm cooker:release --version > "$RUNNER_TEMP/release-version" || exit 2
+          python3 -I .github/scripts/release.py version "$GITHUB_REF_NAME" < "$RUNNER_TEMP/release-version"
       # Reported only: there is no image size budget.
       - name: Image size
         env:
@@ -110,21 +116,31 @@ jobs:
       - name: Push the release candidate
         env:
           ARCH: ${{ matrix.arch }}
+          VERSION: ${{ steps.release.outputs.version }}
+          COMMIT: ${{ steps.build-info.outputs.commit }}
         run: |
-          tag="$IMAGE:candidate-${GITHUB_REF_NAME#v}-$GITHUB_SHA-$ARCH"
+          tag="$IMAGE:candidate-$VERSION-$COMMIT-$ARCH"
           docker tag cooker:release "$tag"
           docker push "$tag"
 
   candidate:
-    name: release candidate and draft release
+    name: public release candidate
     needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.candidate.outputs.digest }}
+      commit: ${{ needs.image.outputs.commit }}
+      date: ${{ needs.image.outputs.date }}
+      prerelease: ${{ needs.image.outputs.prerelease }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -132,36 +148,85 @@ jobs:
           password: ${{ github.token }}
       - name: Multi-architecture candidate
         id: candidate
+        env:
+          VERSION: ${{ needs.image.outputs.version }}
+          COMMIT: ${{ needs.image.outputs.commit }}
         run: |
-          candidate="$IMAGE:candidate-${GITHUB_REF_NAME#v}-$GITHUB_SHA"
+          candidate="$IMAGE:candidate-$VERSION-$COMMIT"
           docker buildx imagetools create -t "$candidate" "$candidate-amd64" "$candidate-arm64"
           docker buildx imagetools inspect "$candidate"
-          digest="$(docker buildx imagetools inspect "$candidate" --format '{{json .Manifest}}' | jq -r .digest)"
-          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::no digest for $candidate ($digest)"; exit 1
-          fi
+          manifest=$(docker buildx imagetools inspect "$candidate" --format '{{json .Manifest}}') || exit 2
+          raw_digest=$(jq -r .digest <<< "$manifest") || exit 2
+          digest=$(python3 -I .github/scripts/release.py digest <<< "$raw_digest")
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      # Users pull without a login, and a new GitHub package starts private. Checked before the
-      # draft exists, so that re-running this job after the fix works.
+      # A new package starts private. Re-running this job after a visibility fix is safe.
       - name: Candidate is public
         env:
           DIGEST: ${{ steps.candidate.outputs.digest }}
         run: |
-          if ! DOCKER_CONFIG="$(mktemp -d)" docker pull --quiet "$IMAGE@$DIGEST"; then
+          config=$(mktemp -d)
+          trap 'rm -rf "$config"' EXIT
+          if ! DOCKER_CONFIG="$config" docker pull --quiet "$IMAGE@$DIGEST"; then
             echo "::error::$IMAGE cannot be pulled without a login. An owner must make the package public once (CONTRIBUTING.md, Releases), then re-run this job"
             exit 1
           fi
-      # The publish run takes the candidate from this line, by digest, so a later push to any
-      # tag cannot change what it publishes. gh puts the generated notes after it.
+
+  reproducible:
+    name: reproduce amd64 binary
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.candidate.outputs.commit }}
+      - name: Rebuild and compare
+        env:
+          DIGEST: ${{ needs.candidate.outputs.digest }}
+          COMMIT: ${{ needs.candidate.outputs.commit }}
+          BUILD_DATE: ${{ needs.candidate.outputs.date }}
+        run: sh .github/scripts/release-repro.sh "$IMAGE@$DIGEST" "$COMMIT" "$BUILD_DATE"
+
+  rehearsal:
+    name: deployment rehearsal
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rehearse deployment with the newest published image if compatible
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.candidate.outputs.digest }}
+        run: |
+          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100") || exit 2
+          version=$(python3 -I .github/scripts/release.py previous <<< "$releases")
+          previous=
+          if [[ -n "$version" ]]; then previous="$IMAGE:$version"; fi
+          sh .github/scripts/release-rehearsal.sh "$IMAGE@$DIGEST" "$previous"
+
+  draft:
+    name: draft release
+    needs: [candidate, reproducible, rehearsal]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Publication reads the immutable candidate digest and the commit from this line.
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          DIGEST: ${{ steps.candidate.outputs.digest }}
+          DIGEST: ${{ needs.candidate.outputs.digest }}
+          PRERELEASE: ${{ needs.candidate.outputs.prerelease }}
+          COMMIT: ${{ needs.candidate.outputs.commit }}
         run: |
+          line=$(python3 -I .github/scripts/release.py note "$IMAGE" "$DIGEST" "$COMMIT")
           flags=(--draft)
-          [[ "${GITHUB_REF_NAME#v}" != *-* ]] || flags+=(--prerelease)
+          [[ "$PRERELEASE" != true ]] || flags+=(--prerelease)
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
-            --notes "Image candidate: $IMAGE@$DIGEST, built from $GITHUB_SHA"$'\n' --generate-notes "${flags[@]}"
+            --notes "$line"$'\n' --generate-notes "${flags[@]}"
 
   # Run by hand after an owner approves the draft release and its candidate.
   publish:
@@ -173,19 +238,15 @@ jobs:
       contents: write
       packages: write
     steps:
-      - name: Tag and draft exist
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check release tag
+        id: release
         env:
-          GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-        run: |
-          if [[ ! "$TAG" =~ $TAG_PATTERN ]]; then
-            echo "::error::$TAG is not a release tag such as v0.1.0"; exit 1
-          fi
-          draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"
-          if [[ "$draft" != true ]]; then
-            echo "::error::$TAG has no draft release to publish"; exit 1
-          fi
+        run: python3 -I .github/scripts/release.py tag "$TAG" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -200,36 +261,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          line="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body \
-            | tr -d '\r' | grep -m 1 '^Image candidate: ' || true)"
-          pattern='^Image candidate: ([^ @]+)@(sha256:[0-9a-f]{64}), built from ([0-9a-f]{40})$'
-          if [[ ! "$line" =~ $pattern ]]; then
-            echo "::error::the draft release of $TAG records no image candidate"; exit 1
-          fi
-          image="${BASH_REMATCH[1]}" digest="${BASH_REMATCH[2]}" commit="${BASH_REMATCH[3]}"
-          if [[ "$image" != "$IMAGE" ]]; then
-            echo "::error::the candidate $image is not $IMAGE"; exit 1
-          fi
-          tagged="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
-          if [[ "$tagged" != "$commit" ]]; then
-            echo "::error::$TAG points at $tagged, the candidate was built from $commit"; exit 1
-          fi
-          reported="$(docker run --rm "$IMAGE@$digest" --version | tail -n 1)"
-          echo "$reported"
-          if [[ "$reported" != "cooker ${TAG#v}" ]]; then
-            echo "::error::$TAG does not match the candidate's version ($reported)"; exit 1
-          fi
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha) || exit 2
+          draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,body) || exit 2
+          digest=$(python3 -I .github/scripts/release.py draft "$TAG" "$IMAGE" "$tagged" <<< "$draft")
+          docker run --rm "$IMAGE@$digest" --version > "$RUNNER_TEMP/release-version" || exit 2
+          python3 -I .github/scripts/release.py version "$TAG" < "$RUNNER_TEMP/release-version"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Point the release tags at the candidate
         env:
-          TAG: ${{ inputs.tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+          PRERELEASE: ${{ steps.release.outputs.prerelease }}
           DIGEST: ${{ steps.candidate.outputs.digest }}
         run: |
-          version="${TAG#v}"
-          tags=(-t "$IMAGE:$version")
-          [[ "$version" == *-* ]] || tags+=(-t "$IMAGE:latest")
+          tags=(-t "$IMAGE:$VERSION")
+          [[ "$PRERELEASE" == true ]] || tags+=(-t "$IMAGE:latest")
           docker buildx imagetools create "${tags[@]}" "$IMAGE@$DIGEST"
-          docker buildx imagetools inspect "$IMAGE:$version"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
       - name: Publish the draft release
         env:
           GH_TOKEN: ${{ github.token }}

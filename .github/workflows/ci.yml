@@ -219,8 +219,7 @@ jobs:
           status=0
           timeout --kill-after=5s 10s docker run --rm --name cooker-build-info --network none cooker:ci > "$RUNNER_TEMP/build-info.log" 2>&1 || status=$?
           cat "$RUNNER_TEMP/build-info.log"
-          test "$status" -eq 124
-          grep -F "commit=$EXPECTED_COMMIT " "$RUNNER_TEMP/build-info.log"
+          python3 -I .github/scripts/release.py startup "$EXPECTED_COMMIT" "$status" < "$RUNNER_TEMP/build-info.log"
 
   ci-ok:
     needs: [changes, requirements, check, test, test-counts, image]
@@ -228,30 +227,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
       - name: Selected lanes passed, the others skipped
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: |
-          python3 - <<'PY'
-          import json, os, sys
-          needs = json.loads(os.environ["NEEDS"])
-          jobs = {"check": ["check"], "test": ["test", "test-counts"], "image": ["image"]}
-          ok = needs["changes"]["result"] == "success"
-          selected = set(json.loads(needs["changes"]["outputs"].get("lanes") or "null") or []) if ok else set()
-          ok &= needs["requirements"]["result"] == "success"
-          rows = [f"| changes | lane selection | {needs['changes']['result']} | success |",
-                  f"| requirements | every run | {needs['requirements']['result']} | success |"]
-          for lane, names in jobs.items():
-              want = "success" if lane in selected else "skipped"
-              for name in names:
-                  got = needs[name]["result"]
-                  ok &= got == want
-                  rows.append(f"| {name} | {lane} | {got} | {want} |")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
-              out.write("### CI result\n\n| Job | Lane | Result | Expected |\n| --- | --- | --- | --- |\n")
-              out.write("\n".join(rows) + "\n")
-          print("\n".join(rows))
-          if not ok:
-              print("::error::A selected lane did not pass, or an unselected lane did not skip")
-              sys.exit(1)
-          PY
+        run: python3 -I .github/scripts/ci-result.py

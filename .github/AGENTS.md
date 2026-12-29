@@ -13,7 +13,7 @@ Split checks by cost and timing, without one giant run or one job per trivial ch
 | --- | --- | --- |
 | Pre-commit | Not yet enforced | Read-only changed-file fast checks; adoption is tracked in `REQUIREMENTS.md`. |
 | Merge gate | `ci.yml` builds the `Dockerfile` stages `fmt-clippy`, `crate-deps`, `notices`, `rust-size`, `scripts` and `test` (two shards), then builds and smoke-tests the `runtime` image, and builds `requirements` on every run; path selection in `.github/scripts/ci-lanes.py`, `ci-ok`; `changes.yml` supplies `title` | Pushes to `master`, manual runs and `ci:full` reruns select all lanes. |
-| Release | `release.yml`: a `v*` tag calls `ci.yml`, builds `runtime` on native amd64 and arm64 runners, checks the tag against `--version`, reports the image size (no budget), pushes the `candidate-<version>-<commit>` images and creates a draft release recording the candidate's digest; a manual run with the tag re-checks that digest's version and commit and promotes it after approval | Every CI lane, both image architectures, the version check. Publication follows root Rule priority. |
+| Release | `release.yml` runs all CI lanes and verifies both native images against the tag. Before opening the draft, it checks anonymous access, requires a matching clean amd64 build and rehearses deployment. The approved manual run verifies the draft's digest, commit and version before promotion. | Gate self-tests, both image architectures, binary reproducibility and deployment against a mock. Upgrade and rollback require the newest published image to be pullable, configurable and on the same schema. |
 
 Lanes and their rules: `.github/scripts/ci-lanes.py`.
 

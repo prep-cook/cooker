@@ -47,9 +47,22 @@ A pull request that touches shipped code needs a new fragment. The shipped paths
 
 ## Releases
 
-Pushing a tag such as `v<version>` makes [`release.yml`](.github/workflows/release.yml) run CI, push an image candidate to `ghcr.io/prep-cook/cooker` and create a draft GitHub release. A version with a pre-release part, such as an `-alpha` suffix, is marked as a pre-release and does not move `latest`. Publishing needs an owner's approval; then run `gh workflow run release.yml -f tag=v<version>`.
+Pushing a tag such as `v<version>` makes [`release.yml`](.github/workflows/release.yml) run all CI lanes and push an amd64 and arm64 image candidate to `ghcr.io/prep-cook/cooker`. The draft records its digest and commit only after an anonymous pull, a matching clean amd64 build and a deployment rehearsal. Publishing needs an owner's approval. Then run `gh workflow run release.yml -f tag=v<version>` to recheck and promote that digest without rebuilding. A pre-release does not move `latest`.
 
 A new GitHub package starts private, so the first release run fails when it pulls the candidate without a login. An owner makes the package public once: open [the package](https://github.com/orgs/prep-cook/packages/container/package/cooker), then Package settings, Change visibility, Public. Then re-run the failed job.
+
+Run the two image proofs by hand from the checkout that built the candidate. Set `candidate` to its digest reference, `commit` to its build SHA and `build_date` to its UTC committer time as in the workflow. For the rehearsal, set `previous` to the image of the newest published release, or leave it empty if none exists.
+
+```sh
+sh .github/scripts/release-repro.sh "$candidate" "$commit" "$build_date"
+sh .github/scripts/release-rehearsal.sh "$candidate" "${previous:-}"
+```
+
+Expect `Reproducible binary SHA-256:` and a hash from the first command. The rehearsal prints timestamped steps ending with cleanup. It reports `Upgrade and rollback passed` when it tests a compatible image and `fresh installation only` when it has no compatible image to test. It never contacts an upstream provider.
+
+### Release gate self-tests
+
+The tagged workflow also runs the real image smoke test, anonymous registry pull, clean build and rehearsal. Run `docker buildx build --progress=plain --target check .` and `docker buildx build --progress=plain --target test .` to run the local gate fixtures. Expect each tool fixture to report `rejected planted violation` and both stages to succeed.
 
 ## Pull requests
 
