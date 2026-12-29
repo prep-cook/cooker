@@ -82,10 +82,17 @@ pub struct Children<'a> {
     doc: &'a Document,
     next: Option<usize>,
 }
+#[cfg(any(test, feature = "testing"))]
+thread_local! {
+    pub static CHILD_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Iterator for Children<'_> {
     type Item = usize;
     fn next(&mut self) -> Option<usize> {
         let i = self.next?;
+        #[cfg(any(test, feature = "testing"))]
+        CHILD_STEPS.set(CHILD_STEPS.get() + 1);
         self.next = self.doc.nodes[i].next;
         Some(i)
     }

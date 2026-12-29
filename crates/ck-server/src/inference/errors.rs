@@ -249,8 +249,9 @@ pub fn gemini(failure: &Failure) -> Response {
     write(failure, true, crate::http::errors::gemini)
 }
 
-/// Why early admission refuses a request before it reads one body byte. Each API's own builder
+/// Why a request was refused before dispatch. Each API's own builder
 /// writes it: [`Refusal::openai`], `http::errors::anthropic` or `http::errors::gemini`.
+#[derive(Clone, Copy)]
 pub(crate) struct Refusal {
     pub(crate) status: u16,
     pub(crate) message: &'static str,
@@ -259,7 +260,7 @@ pub(crate) struct Refusal {
     kind: &'static str,
 }
 
-/// No request ID is free (data control's live set is full), distinct from the quota refusals.
+/// No request ID or shared storage is free.
 pub(crate) const BUSY: Refusal = Refusal {
     status: 503,
     message: "Too many requests are in flight; retry later.",
@@ -267,7 +268,24 @@ pub(crate) const BUSY: Refusal = Refusal {
     kind: "server_error",
 };
 
+pub(crate) const TOO_LARGE: Refusal = Refusal {
+    status: 413,
+    message: "The request is too large for this server. Shorten or compact the conversation.",
+    code: "request_too_large",
+    kind: "invalid_request_error",
+};
+
 impl Refusal {
+    /// Only before dispatch: a running stream can also exhaust storage while receiving an answer.
+    pub(crate) fn storage(error: &ck_provider::exec::ExecError) -> Option<Self> {
+        use ck_provider::exec::StreamFailure;
+        match error.stream_failure? {
+            StreamFailure::StoreFull => Some(BUSY),
+            StreamFailure::StorageExhausted => Some(TOO_LARGE),
+            _ => None,
+        }
+    }
+
     pub(crate) fn quota(reason: ck_quota::Refusal) -> Self {
         match reason {
             ck_quota::Refusal::Exhausted(unit) => Self {

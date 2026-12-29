@@ -138,14 +138,15 @@ pub fn truncate(owner: &mut Writer, doc: &mut Document) -> Result<()> {
     let Some(last) = last else {
         return Ok(());
     };
-    let mut next = doc.node(messages)?.first;
-    while let Some(message) = next.filter(|&m| m != last) {
-        next = doc.node(message)?.next;
-        let role = doc.required(message, "role")?;
-        if !doc.string_is(role, "system")? && !doc.string_is(role, "developer")? {
-            doc.detach(messages, message)?;
+    let mut before = true;
+    doc.retain_children(messages, |doc, message| {
+        before &= message != last;
+        if !before {
+            return Ok(true);
         }
-    }
+        let role = doc.required(message, "role")?;
+        Ok(doc.string_is(role, "system")? || doc.string_is(role, "developer")?)
+    })?;
     provenance::prune(owner, doc, |_| false)
 }
 

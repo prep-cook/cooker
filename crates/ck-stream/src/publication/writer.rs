@@ -21,6 +21,7 @@ pub struct Writer {
     /// False for an allocation handle.
     pub(super) producer: bool,
     pub(super) isolated: bool,
+    pub(super) metadata_owner: Option<Arc<Stream>>,
 }
 
 impl Writer {
@@ -30,6 +31,7 @@ impl Writer {
             stream,
             producer: true,
             isolated: false,
+            metadata_owner: None,
         }
     }
 
@@ -44,6 +46,7 @@ impl Writer {
             stream: self.stream.clone(),
             producer: false,
             isolated: false,
+            metadata_owner: None,
         }
     }
 

@@ -7,7 +7,7 @@ use crate::codec::{
 use ck_stream::{ScratchLease, Writer};
 
 #[path = "request_index.rs"]
-mod index;
+pub(crate) mod index;
 
 #[path = "request_records.rs"]
 mod records;

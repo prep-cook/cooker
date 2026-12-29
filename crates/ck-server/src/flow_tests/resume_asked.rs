@@ -11,7 +11,7 @@ use super::*;
 const ID: &str = "x-ck-stream-id";
 const CURSOR: &str = "x-ck-stream-cursor";
 const CHAT_JSON: &str = r#"{"id":"chat_1","object":"chat.completion","created":1,"model":"up-model","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}]}"#;
-const CHAT_SSE: &str = concat!(
+pub(super) const CHAT_SSE: &str = concat!(
     "data: {\"id\":\"chat_1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n",
     "data: [DONE]\n\n",
 );

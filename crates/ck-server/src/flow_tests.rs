@@ -212,6 +212,8 @@ mod image_prices;
 mod key_policy;
 #[path = "flow_tests/live_evict.rs"]
 mod live_evict;
+#[path = "flow_tests/long_context.rs"]
+mod long_context;
 #[path = "flow_tests/native_terminal.rs"]
 mod native_terminal;
 #[path = "flow_tests/probe_recheck.rs"]

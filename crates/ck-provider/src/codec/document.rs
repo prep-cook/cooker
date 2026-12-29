@@ -9,6 +9,8 @@ pub mod pending;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "testing"))]
+pub use iter::CHILD_STEPS;
 pub use iter::{Characters, Children, EncodedCharacters, FragmentCharacters};
 pub use name::Digest;
 pub(crate) use name::NameHash;
@@ -64,6 +66,14 @@ pub enum Value {
 #[derive(Clone, Copy, Debug)]
 pub struct IdIndex(u32);
 
+/// A native member has a scanner key or an array position, never both. The first
+/// child identifies the append-only list for which the position was assigned.
+#[derive(Clone, Copy, Debug)]
+enum Input {
+    Key(Span),
+    Element { first: usize, index: usize },
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Node {
     pub name: Option<Name>,
@@ -82,7 +92,7 @@ pub struct Node {
     /// are all published, or 0. A u32 keeps the node size unchanged; a larger index is not
     /// recorded and publication rescans from the first child.
     published_through: u32,
-    input_key: Option<Span>,
+    input: Option<Input>,
 }
 
 /// Mutable normalized topology; payloads remain under mapped leases.
@@ -173,6 +183,20 @@ impl Document {
         let result = f(&mut table);
         let permit = table.into_permit()?;
         *self.scratch.lock().map_err(|_| Error::Closed)? = Some(permit);
+        result
+    }
+
+    /// Lend the scratch charge to a pass that also edits the document.
+    pub(super) fn with_scratch<R>(&mut self, f: impl FnOnce(&mut Self, &mut MetadataPermit) -> Result<R>) -> Result<R> {
+        let mut permit = self
+            .scratch
+            .get_mut()
+            .map_err(|_| Error::Closed)?
+            .take()
+            .ok_or(Error::Closed)?;
+        let result = f(self, &mut permit);
+        permit.resize(0)?;
+        *self.scratch.get_mut().map_err(|_| Error::Closed)? = Some(permit);
         result
     }
 
@@ -306,12 +330,13 @@ impl Document {
                 last_origin: None,
                 published: false,
                 published_through: 0,
-                input_key: if part == 0 { n.key } else { None },
+                input: if part == 0 { n.key.map(Input::Key) } else { None },
             });
         }
         for parent in base..self.nodes.len() {
             let mut child = self.nodes[parent].first;
             while let Some(index) = child {
+                Node::number_element(&mut self.nodes, parent, index);
                 self.nodes[index].parent = Some(parent);
                 self.nodes[parent].last = Some(index);
                 child = self.nodes[index].next;
@@ -350,6 +375,9 @@ impl Document {
                 Value::String(text) | Value::Number(text) => text.source += source_base,
                 Value::Id(IdIndex(id)) => *id += id_base,
                 _ => {}
+            }
+            if let Some(Input::Element { first, .. }) = &mut node.input {
+                *first += base;
             }
             node.first = node.first.map(|i| i + base);
             node.next = node.next.map(|i| i + base);
@@ -420,32 +448,13 @@ impl Document {
 
     pub fn rebind_keys(&mut self, scanner: &mut json::Scanner) -> Result<()> {
         for index in 0..self.nodes.len() {
-            let node = self.nodes[index];
-            if let (Some(span), Some(name)) = (node.input_key, node.name) {
-                if !scanner.needs_key(span) {
-                    self.nodes[index].input_key = None;
-                    continue;
-                }
-                if matches!(name, Name::Mapped(Text { source: 0, .. }, _)) {
-                    continue;
-                }
-                if name::chars_equal(self.text_chars(Text { source: 0, span })?, self.name_chars(name)?)? {
-                    scanner.bind_key(span, name);
-                    self.nodes[index].input_key = None;
-                }
-            }
+            self.rebind_key(scanner, index)?;
         }
         Ok(())
     }
 
     pub fn raw_floor(&self, index: usize, mut floor: u64) -> Result<u64> {
-        let node = self.node(index)?;
-        if let Some(Name::Mapped(Text { source: 0, span }, _)) = node.name {
-            floor = floor.min(span.start);
-        }
-        if let Value::String(Text { source: 0, span }) | Value::Number(Text { source: 0, span }) = node.value {
-            floor = floor.min(span.start);
-        }
+        floor = floor.min(self.node(index)?.input_floor());
         for child in self.children(index)? {
             floor = self.raw_floor(child, floor)?;
         }

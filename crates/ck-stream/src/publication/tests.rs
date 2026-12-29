@@ -58,7 +58,8 @@ fn small_store() -> (tempfile::TempDir, crate::Store) {
     config.workers = 1;
     // Pressure tests fill the store with one permit, regardless of the host cgroup.
     let mut limits = config.resolve().unwrap();
-    limits.total_metadata_bytes = config.max_metadata_bytes;
+    limits.max_metadata_bytes = 16 << 20;
+    limits.total_metadata_bytes = limits.max_metadata_bytes;
     let clock = Arc::new(crate::ManualClock::default());
     let store = crate::Store::start(&config, limits, clock, std::time::Instant::now(), false).unwrap();
     (dir, store)
@@ -211,25 +212,37 @@ fn metadata_pressure_retries_each_reservation_outside_stream_locks() {
 }
 
 #[test]
-fn concurrent_metadata_charges_cannot_both_take_the_last_bytes() {
+fn concurrent_metadata_charges_stay_within_the_shared_budget() {
     let (_dir, store) = small_store();
-    let mut a = store.create().unwrap();
-    let mut b = store.create().unwrap();
-    let amount = store.limits().total_metadata_bytes / 2 + 1;
-    let start = std::sync::Barrier::new(2);
-    let results = std::thread::scope(|scope| {
-        let first = scope.spawn(|| {
-            start.wait();
-            a.reserve_metadata(amount)
-        });
-        start.wait();
-        let second = b.reserve_metadata(amount);
-        (first.join().unwrap(), second)
+    let observer = store.create().unwrap();
+    let limit = store.limits().total_metadata_bytes;
+    let amount = limit / 4;
+    let start = std::sync::Barrier::new(16);
+    let mut writers: Vec<_> = (0..16).map(|_| store.create().unwrap()).collect();
+    let permits = std::thread::scope(|scope| {
+        let jobs: Vec<_> = writers
+            .iter_mut()
+            .map(|writer| {
+                scope.spawn(|| {
+                    start.wait();
+                    let held = writer.reserve_metadata(amount);
+                    assert!(total(writer) <= limit);
+                    held
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .filter_map(|job| match job.join().unwrap() {
+                Ok(permit) => Some(permit),
+                Err(Error::StoreFull) => None,
+                Err(error) => panic!("{error}"),
+            })
+            .collect::<Vec<_>>()
     });
-    assert_ne!(results.0.is_ok(), results.1.is_ok());
-    assert_eq!(total(&a), amount);
-    drop(results);
-    assert_eq!(total(&a), 0);
+    assert_eq!(permits.len(), 4);
+    assert_eq!(total(&observer), permits.len() * amount);
+    drop(permits);
+    assert_eq!(total(&observer), 0);
 }
 
 #[test]
@@ -307,10 +320,11 @@ fn isolated_decoding_has_its_own_ceiling_and_releases_it() {
     let mut reader = store.reader(writer.id(), 0).unwrap();
     writer.finish(Terminal::Done);
     let mut other = store.create().unwrap();
-    let limit = store.limits().max_metadata_bytes;
-    let _held = other.reserve_metadata(limit - total(&writer)).unwrap();
+    let shared = store.limits().total_metadata_bytes;
+    let _held = other.reserve_metadata(shared - total(&writer)).unwrap();
     assert!(matches!(writer.allocator().reserve_metadata(1), Err(Error::StoreFull)));
     let mut decoder = reader.isolated_decoder(&writer);
+    let limit = 8 << 20;
     let mut all = decoder.reserve_metadata(limit).unwrap();
     assert!(matches!(decoder.reserve_metadata(1), Err(Error::StorageExhausted)));
     all.resize(limit - 1).unwrap();
@@ -319,5 +333,24 @@ fn isolated_decoding_has_its_own_ceiling_and_releases_it() {
     let last = decoder.reserve_metadata(1).unwrap();
     drop((last, all));
     assert!(decoder.reserve_metadata(limit).is_ok());
-    assert_eq!(total(&writer), limit);
+    assert_eq!(total(&writer), shared);
+}
+
+#[test]
+fn continuation_tables_keep_the_stored_generation_but_charge_the_new_exchange() {
+    let (_dir, store) = small_store();
+    let mut stored = store.create().unwrap();
+    let target = store.create().unwrap();
+    let mut decoder = stored.decoder_for(&target).unwrap();
+    let mut table = decoder.reserve_metadata(64).unwrap();
+    assert_eq!(table.stream_id(), stored.id());
+    assert_eq!(stored.stream.metadata_available(), store.limits().max_metadata_bytes);
+    assert_eq!(
+        target.stream.metadata_available(),
+        store.limits().max_metadata_bytes - 64
+    );
+    stored.finish(Terminal::Gone);
+    assert!(matches!(table.resize(128), Err(Error::Gone)));
+    drop(table);
+    assert_eq!(store.used_metadata_bytes(), 0);
 }

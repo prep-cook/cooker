@@ -8,6 +8,7 @@
 //! that wrote it.
 use super::{
     Error, Result,
+    chat::request::index::Index,
     document::{Characters, Document, Name, Value},
     encode::{self, Encoder},
     source::Span,
@@ -15,7 +16,7 @@ use super::{
 use ck_stream::Writer;
 
 pub(crate) mod admit;
-pub use admit::{Admission, Producer, admit, attached, compaction, drop_foreign, prune};
+pub use admit::{Admission, Links, Producer, admit, attached, compaction, drop_foreign, prune};
 
 /// `x_ck` lists whose entries may carry a trusted `binding`.
 pub const BOUND_LISTS: [&str; 5] = ["original", "replay", "tools", "chat_legacy_calls", "anthropic_order"];
@@ -101,7 +102,16 @@ pub fn bound_lists(doc: &Document, x: usize) -> Result<[Option<usize>; BOUND_LIS
 pub const CARRIERS: [&str; 4] = ["image_url", "input_audio", "file", "shape"];
 
 /// Write a node's absolute JSON pointer without copying its path to the heap.
-pub fn pointer(doc: &Document, mut node: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
+pub fn pointer(doc: &Document, node: usize, e: &mut Encoder<'_, '_>) -> Result<()> {
+    write_pointer(doc, node, e, |parent, node| doc.element_index(parent, node))
+}
+
+fn write_pointer(
+    doc: &Document,
+    mut node: usize,
+    e: &mut Encoder<'_, '_>,
+    position: impl Fn(usize, usize) -> Result<usize>,
+) -> Result<()> {
     let mut path = [None; 128];
     let mut depth = 0;
     while let Some(parent) = doc.node(node)?.parent {
@@ -114,14 +124,7 @@ pub fn pointer(doc: &Document, mut node: usize, e: &mut Encoder<'_, '_>) -> Resu
         let (parent, node) = entry.ok_or(Error::Schema)?;
         e.bytes(b"/")?;
         if matches!(doc.node(parent)?.value, Value::Array) {
-            // ponytail: walks the array per pointer, quadratic in elements with preserved
-            // fields. The default metadata quota limits the element count; 0.14 ms is one sampled
-            // shape, not a ceiling. Index positions if that quota grows.
-            let index = doc
-                .children(parent)?
-                .position(|child| child == node)
-                .ok_or(Error::Schema)?;
-            e.unsigned(index as u64)?;
+            e.unsigned(position(parent, node)? as u64)?;
         } else {
             write_pointer_segment(doc, doc.node(node)?.name.ok_or(Error::Schema)?, e)?;
         }
@@ -346,9 +349,7 @@ fn resolve_to(
             }
             parent = found.ok_or(Error::Schema)?;
         } else {
-            // ponytail: an element other than the indexed last one is reached by walking;
-            // binding restore pays this per entry. The default metadata quota limits the
-            // entries; 0.06 ms is one sampled shape, not a ceiling.
+            // During incremental reconstruction an array can still grow or be replaced.
             parent = doc.children(parent)?.nth(name.index()?).ok_or(Error::Schema)?;
         }
         if last {
@@ -362,6 +363,24 @@ fn resolve_to(
 pub fn bindings(doc: &mut Document, owner: &mut Writer) -> Result<()> {
     let x = doc.required(doc.root(), "x_ck")?;
     let lists = bound_lists(doc, x)?;
+    let mut positions = Index::new();
+    let mut permit = owner.reserve_metadata(0)?;
+    // The topology stays fixed across both encoder passes. Index only arrays on bound paths.
+    for list in lists.into_iter().flatten() {
+        for entry in doc.children(list)? {
+            let Some((mut node, _)) = doc.origin(entry)? else {
+                continue;
+            };
+            while let Some(parent) = doc.node(node)?.parent {
+                if matches!(doc.node(parent)?.value, Value::Array) && !positions.contains_key(&node) {
+                    for (i, child) in doc.children(parent)?.enumerate() {
+                        positions.insert(&mut permit, child, i)?;
+                    }
+                }
+                node = parent;
+            }
+        }
+    }
     let lease = encode::scratch(owner, |e| {
         let mut first = true;
         e.bytes(b"[")?;
@@ -372,12 +391,15 @@ pub fn bindings(doc: &mut Document, owner: &mut Writer) -> Result<()> {
                         e.bytes(b",")?;
                     }
                     first = false;
-                    pointer(doc, parent, e)?;
+                    write_pointer(doc, parent, e, |_, child| {
+                        positions.get(&child).copied().ok_or(Error::Schema)
+                    })?;
                 }
             }
         }
         e.bytes(b"]")
     })?;
+    drop((positions, permit));
     if lease.len() == b"[]".len() {
         return Ok(());
     }
@@ -410,23 +432,39 @@ pub fn restore_bindings(doc: &mut Document) -> Result<()> {
 /// [`restore_bindings`] for a canonical request imported as the subtree `base`, whose `x_ck` is
 /// `x`: each binding resolves inside that subtree.
 pub fn restore_bindings_from(doc: &mut Document, base: usize, x: usize) -> Result<()> {
-    let replay = doc.member(x, "replay")?;
-    for list in bound_lists(doc, x)?.into_iter().flatten() {
-        let mut next = doc.node(list)?.first;
-        while let Some(entry) = next {
-            next = doc.node(entry)?.next;
-            let Some(binding) = doc.member(entry, "binding")? else {
-                continue;
-            };
-            let parent = resolve_to(doc, base, doc.chars(binding)?, false, &mut |_, _| Ok(None))?;
-            let carrier = match doc.member(entry, "carrier")? {
-                Some(carrier) => Some(carrier_name(doc, carrier, (Some(list) == replay).then_some(entry))?),
-                None => None,
-            };
-            doc.bind_origin(entry, parent, carrier)?;
+    doc.with_scratch(|doc, permit| {
+        let mut elements = Index::new();
+        let replay = doc.member(x, "replay")?;
+        for list in bound_lists(doc, x)?.into_iter().flatten() {
+            let mut next = doc.node(list)?.first;
+            while let Some(entry) = next {
+                next = doc.node(entry)?.next;
+                let Some(binding) = doc.member(entry, "binding")? else {
+                    continue;
+                };
+                let parent = resolve_to(doc, base, doc.chars(binding)?, false, &mut |array, name| {
+                    if !matches!(doc.node(array)?.value, Value::Array) {
+                        return Ok(None);
+                    }
+                    let key = (array, name.clone().index()?);
+                    if let Some(&child) = elements.get(&key) {
+                        return Ok(Some(child));
+                    }
+                    // Restoring origins never changes array membership or order.
+                    for (i, child) in doc.children(array)?.enumerate() {
+                        elements.insert(permit, (array, i), child)?;
+                    }
+                    elements.get(&key).copied().map(Some).ok_or(Error::Schema)
+                })?;
+                let carrier = match doc.member(entry, "carrier")? {
+                    Some(carrier) => Some(carrier_name(doc, carrier, (Some(list) == replay).then_some(entry))?),
+                    None => None,
+                };
+                doc.bind_origin(entry, parent, carrier)?;
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// The carrier `carrier` names. `replay`: the entry, when it sits in `x_ck.replay`.
@@ -458,4 +496,67 @@ fn produced_gemini_signature(doc: &Document, entry: usize) -> Result<bool> {
     Ok(doc.string_is(kind, "gemini")?
         && doc.member(entry, "signature")?.is_some()
         && doc.member(entry, "producer")?.is_some())
+}
+
+#[test]
+fn binding_passes_index_each_array_once() {
+    use super::{chat::request::scale_tests::with_document, document::CHILD_STEPS};
+    use serde_json::json;
+
+    const N: usize = 256;
+    let body = json!({"messages":vec![json!({"content":[{},{}]}); N], "x_ck":{"original":vec![json!({}); N]}});
+    with_document(&body, |mut doc, owner| {
+        let messages = doc.required(doc.root(), "messages")?;
+        let list = doc.required(doc.required(doc.root(), "x_ck")?, "original")?;
+        let entries: Vec<_> = doc.children(list)?.collect();
+        let targets: Vec<_> = doc.children(messages)?.collect();
+        let mut expected = Vec::new();
+        // Binding order need not follow either the message order or the content order.
+        for (&entry, &message) in entries.iter().zip(targets.iter().rev()) {
+            let parts = doc.required(message, "content")?;
+            let part = doc.children(parts)?.last().unwrap();
+            doc.bind_origin(entry, part, None)?;
+            expected.push((entry, part));
+        }
+        CHILD_STEPS.set(0);
+        bindings(&mut doc, owner)?;
+        assert!(CHILD_STEPS.get() < 16 * N);
+        for &entry in &entries {
+            doc.unbind_origin(entry)?;
+        }
+        CHILD_STEPS.set(0);
+        restore_bindings(&mut doc)?;
+        assert!(CHILD_STEPS.get() < 16 * N);
+        for (entry, part) in expected {
+            assert_eq!(doc.origin(entry)?, Some((part, None)));
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn attachment_and_positions_follow_edits_not_displaced_children() {
+    use super::{chat::request::scale_tests::with_document, table::Table};
+    let input = serde_json::json!({"messages":[0,1,2,3], "incoming":[4,5]});
+    with_document(&input, |mut doc, owner| {
+        let list = doc.required(doc.root(), "messages")?;
+        let children: Vec<_> = doc.children(list)?.collect();
+        assert_eq!(doc.element_index(list, children[3])?, 3);
+        doc.detach(list, children[1])?;
+        assert_eq!(doc.element_index(list, children[3])?, 2);
+        doc.detach(list, children[0])?;
+        assert_eq!(doc.element_index(list, children[3])?, 1);
+        let incoming = doc.required(doc.root(), "incoming")?;
+        let new = doc.children(incoming)?.last().unwrap();
+        doc.transplant(list, incoming)?;
+        let mut links = Table::new(owner)?;
+        assert!(!attached(&doc, children[3], &mut links)?);
+        assert!(attached(&doc, new, &mut links)?);
+        assert_eq!(doc.element_index(list, new)?, 1);
+        doc.replace(list, Value::Array)?;
+        assert!(!attached(&doc, new, &mut Table::new(owner)?)?);
+        Ok(())
+    })
+    .unwrap();
 }

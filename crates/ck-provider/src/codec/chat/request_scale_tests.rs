@@ -284,3 +284,32 @@ fn a_result_that_states_its_own_name_repeats_none() {
     }
     checked(&input, &InteractionsCapability).unwrap();
 }
+
+#[test]
+fn redacted_blocks_check_their_replay_positions_in_one_pass() {
+    use crate::codec::document::CHILD_STEPS;
+    let mut messages = Vec::new();
+    let mut entries = Vec::new();
+    for i in 0..128 {
+        let mut parts = Vec::new();
+        for j in 0..2 {
+            parts.push(json!({"type":"redacted","data":"hidden","replay_index":entries.len()}));
+            entries.push(json!({"kind":"redacted","message_index":i,"block_index":j,"source":"chat"}));
+        }
+        messages.push(json!({"role":"assistant","content":parts}));
+    }
+    let mut input = request("chat", messages);
+    input["x_ck"]["replay"] = Value::Array(entries);
+    with_document(&input, |mut doc, owner| {
+        let media = Registry::new(owner)?;
+        let replay = doc.required(doc.required(doc.root(), "x_ck")?, "replay")?;
+        let entry = doc.children(replay)?.last().unwrap();
+        CHILD_STEPS.set(0);
+        request_schema::validate(&doc, &media)?;
+        assert!(CHILD_STEPS.get() < 256 * 100, "{}", CHILD_STEPS.get());
+        doc.set(entry, "block_index", crate::codec::document::Value::Unsigned(0))?;
+        assert!(matches!(request_schema::validate(&doc, &media), Err(Error::Schema)));
+        Ok(())
+    })
+    .unwrap();
+}

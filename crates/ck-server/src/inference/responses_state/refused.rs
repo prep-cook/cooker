@@ -2,6 +2,7 @@
 
 use axum::response::Response;
 
+#[derive(Debug)]
 pub enum Refused {
     /// `conversation` is not served (owner ruling).
     Conversation,
@@ -13,7 +14,7 @@ pub enum Refused {
     WarmUp,
     /// The stored turn holds what a continuation cannot carry back, such as media.
     Unsupported,
-    /// The expanded request exceeds stream storage.
+    TooLarge,
     Storage,
     StoreFull,
     /// Retrieval was asked for events by this query parameter; it answers one JSON object.
@@ -24,11 +25,8 @@ pub enum Refused {
 impl Refused {
     /// The client's answer, in the Responses error shape.
     pub fn response(&self) -> Response {
-        let (status, body) = self.parts();
-        crate::http::respond::gin_json(status, body)
-    }
-
-    pub(super) fn parts(&self) -> (u16, String) {
+        use crate::{flow::Protocol, inference::errors};
+        let protocol = Protocol::Responses { codex: false };
         let (status, message, kind, param, code) = match self {
             Self::Conversation => (
                 400,
@@ -65,7 +63,9 @@ impl Refused {
                 "previous_response_id",
                 "unsupported_value",
             ),
-            Self::Storage | Self::StoreFull => (
+            Self::TooLarge => return protocol.storage(errors::TOO_LARGE),
+            Self::StoreFull => return protocol.storage(errors::BUSY),
+            Self::Storage => (
                 503,
                 "Stream storage is exhausted.",
                 "server_error",
@@ -96,7 +96,7 @@ impl Refused {
             detail.str("param", param)
         };
         let detail = detail.str("code", code).finish();
-        (status, crate::http::gojson::Obj::new().raw("error", &detail).finish())
+        crate::http::respond::gin_json(status, crate::http::gojson::Obj::new().raw("error", &detail).finish())
     }
 }
 
@@ -104,7 +104,8 @@ pub(super) fn stored_error(error: ck_stream::Error) -> Refused {
     match error {
         ck_stream::Error::StoreFull => Refused::StoreFull,
         ck_stream::Error::Gone => Refused::NotFound,
-        ck_stream::Error::StorageExhausted | ck_stream::Error::Io(_) => Refused::Storage,
+        ck_stream::Error::StorageExhausted => Refused::TooLarge,
+        ck_stream::Error::Io(_) => Refused::Storage,
         _ => Refused::Defect,
     }
 }

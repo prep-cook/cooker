@@ -8,7 +8,11 @@ use crate::{
 pub const MAX_POOL_BYTES: usize = 4 * 1024 * 1024 * 1024;
 /// 256 MiB per exchange (Settled 41).
 pub const MAX_STREAM_FRAMES: u32 = 16_384;
-const DEFAULT_METADATA_BYTES: usize = 8 * 1024 * 1024;
+const MIN_EXCHANGE_METADATA: usize = 8 * 1024 * 1024;
+// Reserve an eighth when the exchange minimum fits. A 15,000-item continuation fits in the
+// remaining 168 MiB of a 1 GiB container.
+const RESERVED_FRACTION: usize = 8;
+const MAX_EXCHANGE_METADATA: usize = 256 * 1024 * 1024;
 const HEAP_HEADROOM: usize = 64 * 1024 * 1024;
 
 /// Deploy-only settings. `None` selects the capped default, not an unlimited pool.
@@ -20,6 +24,8 @@ pub struct Config {
     pub startup_reserve_bytes: Option<usize>,
     pub max_frames: Option<u32>,
     pub max_event_bytes: usize,
+    /// A nonzero value replaces the default exchange ceiling. Without a cgroup limit,
+    /// the shared budget grows to accommodate it.
     pub max_metadata_bytes: usize,
     pub cache_ttl: Duration,
     /// Streams live at once. Not a cache limit: creating a stream with none free evicts the
@@ -36,8 +42,7 @@ impl Config {
             startup_reserve_bytes: None,
             max_frames: None,
             max_event_bytes: 1024 * 1024,
-            // Codex-style requests carry hundreds of tool rounds, and 1 MiB held about 73 Chat rounds.
-            max_metadata_bytes: DEFAULT_METADATA_BYTES,
+            max_metadata_bytes: 0,
             cache_ttl: Duration::from_secs(3600),
             // Two headers for each of the 65,536 possible request IDs. Empty streams need
             // a bound too, but the semaphore reserves no storage for unused headers.
@@ -91,12 +96,19 @@ impl Config {
             .min(available - available.div_ceil(5));
         let pool_frames = u32::try_from(bytes / FRAME_BYTES).map_err(|_| invalid("pool capacity overflow"))?;
         let capacity_bytes = pool_frames as usize * FRAME_BYTES;
+        let ceiling = match self.max_metadata_bytes {
+            0 => MAX_EXCHANGE_METADATA,
+            limit => limit,
+        };
         let total_metadata_bytes = match cgroup {
             Some(_) => available - capacity_bytes,
-            None => (capacity_bytes / 4)
-                .max(DEFAULT_METADATA_BYTES)
-                .max(self.max_metadata_bytes),
+            None => {
+                let minimum = self.max_metadata_bytes.max(MIN_EXCHANGE_METADATA);
+                (capacity_bytes / 4).max(minimum.saturating_add(minimum.div_ceil(RESERVED_FRACTION - 1)))
+            }
         };
+        let share = total_metadata_bytes - total_metadata_bytes.div_ceil(RESERVED_FRACTION);
+        let max_metadata_bytes = share.max(MIN_EXCHANGE_METADATA).min(total_metadata_bytes).min(ceiling);
         let reserve_bytes = self.startup_reserve_bytes.unwrap_or_default();
         if reserve_bytes > capacity_bytes {
             return Err(invalid("startup_reserve_bytes exceeds the resolved pool capacity"));
@@ -119,7 +131,7 @@ impl Config {
             .and_then(|n| n.checked_add(std::mem::size_of::<Index>()))
             .and_then(|n| n.checked_add(crate::publication::READER_BYTES))
             .ok_or_else(|| invalid("metadata capacity overflow"))?;
-        if self.max_metadata_bytes < minimum {
+        if max_metadata_bytes < minimum {
             return Err(invalid("metadata limit cannot hold the frame table, event and reader"));
         }
         Ok(Limits {
@@ -127,7 +139,7 @@ impl Config {
             startup_reserve_frames,
             max_frames,
             max_event_bytes: self.max_event_bytes,
-            max_metadata_bytes: self.max_metadata_bytes,
+            max_metadata_bytes,
             total_metadata_bytes,
             cache_ttl: self.cache_ttl,
             header_slots: self.header_slots,
@@ -197,11 +209,27 @@ mod tests {
         let limits = config.resolve_caps(MAX_POOL_BYTES, None).unwrap();
         assert_eq!(limits.pool_frames, 262_144);
         assert_eq!(limits.total_metadata_bytes, 1 << 30);
-        let tiny = config.resolve_caps(1 << 20, None).unwrap();
-        assert_eq!(tiny.total_metadata_bytes, config.max_metadata_bytes);
+        for mib in [1, 32, 33] {
+            let tiny = config.resolve_caps(mib << 20, None).unwrap();
+            assert_eq!(tiny.max_metadata_bytes, 8 << 20);
+            assert!(tiny.total_metadata_bytes > tiny.max_metadata_bytes);
+        }
         let tight = config.resolve_caps(1 << 20, Some(66 << 20)).unwrap();
         assert_eq!(tight.total_metadata_bytes, 1 << 20);
+        assert_eq!(tight.max_metadata_bytes, tight.total_metadata_bytes);
         assert!(config.resolve_caps(MAX_POOL_BYTES, Some(HEAP_HEADROOM)).is_err());
+    }
+
+    #[test]
+    fn metadata_leaves_room_for_other_exchanges() {
+        let config = Config::new(PathBuf::from("/unused"));
+        let limits = config.resolve_caps(MAX_POOL_BYTES, Some(1 << 30)).unwrap();
+        assert_eq!(limits.total_metadata_bytes, 192 << 20);
+        assert_eq!(limits.max_metadata_bytes, 168 << 20);
+        for mib in [128, 512, 2048] {
+            let limits = config.resolve_caps(MAX_POOL_BYTES, Some(mib << 20)).unwrap();
+            assert!(limits.max_metadata_bytes < limits.total_metadata_bytes);
+        }
     }
 
     #[test]
@@ -217,7 +245,8 @@ mod tests {
         let mut config = Config::new(PathBuf::from("/unused"));
         config.max_metadata_bytes = 64 << 20;
         let limits = config.resolve_caps(64 << 20, None).unwrap();
-        assert_eq!(limits.total_metadata_bytes, config.max_metadata_bytes);
+        assert_eq!(limits.max_metadata_bytes, config.max_metadata_bytes);
+        assert!(limits.max_metadata_bytes < limits.total_metadata_bytes);
     }
 
     #[test]

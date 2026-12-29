@@ -1,6 +1,7 @@
 //! History projection and per-attempt admission.
 mod compaction;
 mod fixture;
+mod steps;
 
 use self::fixture::{
     ANTIGRAVITY_A, ANTIGRAVITY_B, CLAUDE_A, CLAUDE_B, CODEX_A, CODEX_B, GEMINI_A, GEMINI_B, Rig, SHARED_CALL_ID,

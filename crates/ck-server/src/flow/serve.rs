@@ -16,11 +16,6 @@ pub(super) async fn serve(
     registry: Arc<Registry>,
     media: (Option<&str>, client::MediaInput),
 ) -> Response {
-    let id = call.origin.request_id();
-    let local = |(status, response): Local| {
-        log::local(id, call.reference.as_deref(), status, call.began);
-        response
-    };
     let request_id = local_id();
     let identity = Identity {
         request_id,
@@ -28,37 +23,32 @@ pub(super) async fn serve(
         attempt: 0,
         direction: Direction::Request,
     };
-    let (mut upload, mut owned) = match client_fence(rt, &call, identity, media) {
+    let (mut upload, owned) = match client_fence(rt, &call, identity, media) {
         Ok(fenced) => fenced,
-        Err(failure) => {
-            if matches!(&failure, Failure::Exec(error) if error.stream_failure == Some(StreamFailure::StoreFull)) {
-                request.withdraw();
-            }
-            return local((failure.status(), call.protocol.admission_failure(&failure)));
-        }
+        Err(failure) => return local(&call, &request, call.protocol.admission_failure(&failure)),
     };
     if let Some(obs) = &call.observation {
         obs.request_shape(&owned.document, &call.headers, call.stream);
     }
     let config = snapshot.view.config();
-    let turn = if call.protocol.format() == Format::OpenAIResponse {
+    let (owned, turn) = if call.protocol.format() == Format::OpenAIResponse {
         match responses_state::begin(
             rt,
             &call.scope,
             call.socket.as_ref().map(|socket| &*socket.pin),
             &mut upload,
-            &mut owned,
+            owned,
             identity,
             config,
         ) {
             Ok(turn) => turn,
             Err(refusal) => {
                 upload.finish(Terminal::Gone);
-                return local(turn_refusal(&request, call.protocol, refusal));
+                return local(&call, &request, refusal.response());
             }
         }
     } else {
-        None
+        (owned, None)
     };
     let prepared = Prepared {
         upload: Arc::new(Upload(upload)),
@@ -71,7 +61,7 @@ pub(super) async fn serve(
         let cancel = rt.response_shutdown.child_token();
         let queued = match responses_state::background(rt, call.scope.clone(), turn, &call.model, cancel.clone()) {
             Ok(queued) => queued,
-            Err(refusal) => return local(turn_refusal(&request, call.protocol, refusal)),
+            Err(refusal) => return local(&call, &request, refusal.response()),
         };
         let rt = rt.clone();
         rt.tasks.clone().spawn(async move {
@@ -88,15 +78,16 @@ pub(super) async fn serve(
     foreground(rt, request, call, snapshot, registry, prepared).await
 }
 
-fn turn_refusal(request: &RequestContext, protocol: Protocol, refusal: responses_state::Refused) -> Local {
-    let response = match refusal {
-        responses_state::Refused::StoreFull => {
-            request.withdraw();
-            protocol.busy()
-        }
-        _ => refusal.response(),
-    };
-    (response.status().as_u16(), response)
+fn local(call: &Call, request: &RequestContext, response: Response) -> Response {
+    let id = call.origin.request_id();
+    let key = call.reference.as_deref();
+    if let Some(reason) = response.extensions().get::<errors::Refusal>() {
+        request.withdraw();
+        log::refused(id, key, reason.status, reason.code);
+    } else {
+        log::local(id, key, response.status().as_u16(), call.began);
+    }
+    response
 }
 
 /// Step 5: the client fence. The request stream and the document read into it.
@@ -171,11 +162,7 @@ async fn run(
     let config = snapshot.view.config().clone();
     // Locals, so that every exit drops the document before its request stream.
     let (upload, owned) = (prepared.upload, prepared.owned);
-    let id = call.origin.request_id();
-    let refuse = |failure: Failure| {
-        log::local(id, call.reference.as_deref(), failure.status(), call.began);
-        call.protocol.admission_failure(&failure)
-    };
+    let refuse = |failure: Failure| local(&call, &request, call.protocol.admission_failure(&failure));
     let limited = request.cost_limited();
     let (include_usage, image_model) = match request_options(&call, &owned, limited) {
         Ok(options) => options,
@@ -373,9 +360,6 @@ impl Run<'_> {
             }
             None => {
                 let outcome = self.attempts(routed, explicit).await;
-                if self.number == 0 && matches!(outcome, AttemptOutcome::Busy) {
-                    self.request.withdraw();
-                }
                 self.render(outcome)
             }
         };
@@ -399,7 +383,11 @@ impl Run<'_> {
             if self.admitted.cost_limited() && response.status() == 403 {
                 self.request.withdraw();
             }
-            log::local(id, call.reference.as_deref(), response.status().as_u16(), call.began);
+            return local(call, self.request, response);
+        }
+        // A refusal preparing a retry does not undo the attempt already made.
+        if let Some(reason) = response.extensions().get::<errors::Refusal>() {
+            log::refused(id, call.reference.as_deref(), reason.status, reason.code);
         }
         response
     }

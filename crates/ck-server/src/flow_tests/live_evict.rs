@@ -206,7 +206,10 @@ async fn a_full_store_refuses_before_dispatch() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-fn hold_metadata(store: &ck_stream::Store, free: usize) -> Vec<(ck_stream::Writer, ck_stream::MetadataPermit)> {
+pub(super) fn hold_metadata(
+    store: &ck_stream::Store,
+    free: usize,
+) -> Vec<(ck_stream::Writer, ck_stream::MetadataPermit)> {
     let limits = store.limits();
     let mut remaining = limits.total_metadata_bytes - free;
     let mut held = Vec::new();

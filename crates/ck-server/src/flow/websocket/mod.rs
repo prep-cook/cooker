@@ -26,6 +26,7 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use super::{Input, Protocol, SocketTurn, handle_input};
+use crate::observability::error_log::SocketLog;
 use crate::runtime::state::Runtime;
 use interrupt::{Reply, Running};
 use requests::{error_payload, sanitize_error_text};
@@ -46,6 +47,7 @@ pub(crate) async fn upgrade(
     Extension(caller): Extension<Caller>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     matched: MatchedPath,
+    log: Option<Extension<SocketLog>>,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
@@ -78,6 +80,7 @@ pub(crate) async fn upgrade(
         execution,
         running: Running::default(),
         origin: crate::observability::api::current_clock(),
+        log: log.map(|Extension(log)| log),
     };
     let mut response =
         ws.max_message_size(MAX_MESSAGE)
@@ -153,6 +156,7 @@ struct Connection {
     running: Running,
     /// The upgrade request's arrival, for each turn's usage record.
     origin: Arc<crate::observability::api::Clock>,
+    log: Option<SocketLog>,
 }
 
 #[derive(Clone)]
@@ -275,7 +279,16 @@ impl Connection {
             self.headers.clone(),
             Input::Socket { body, turn },
         );
-        let response = self.origin.turn(turn).await;
+        let response = self
+            .origin
+            .turn(async {
+                let response = turn.await;
+                if let Some(log) = &self.log {
+                    log.turn(self.path, &response);
+                }
+                response
+            })
+            .await;
         let status = response.status();
         if !status.is_success() {
             // The event stands for the refusal's status line, so it carries the wait, and no

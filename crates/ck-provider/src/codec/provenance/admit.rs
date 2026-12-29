@@ -71,6 +71,7 @@ pub fn drop_foreign(owner: &mut Writer, doc: &mut Document, producer: Producer<'
         return Ok(());
     };
     let mut foreign = Table::new(owner)?;
+    let mut targets = Table::new(owner)?;
     for (index, entry) in doc.children(replay)?.enumerate() {
         if let Some(tag) = doc.member(entry, "producer")?
             && !own(doc, tag, producer)?
@@ -78,64 +79,67 @@ pub fn drop_foreign(owner: &mut Writer, doc: &mut Document, producer: Producer<'
             if compaction(doc, entry)? {
                 return Err(Error::Unsupported);
             }
-            foreign.push((index, entry))?;
-        }
-    }
-    for &(_, entry) in foreign.iter() {
-        if let Some((node, carrier)) = doc.origin(entry)? {
-            withdraw(doc, node, carrier.is_some())?;
-        }
-    }
-    prune(owner, doc, |index| foreign.iter().any(|&(at, _)| at == index))
-}
-
-/// Removes the content a foreign entry bound. `carried`: the entry is a signature member of
-/// `node`, which stays unless it is reasoning or an empty text.
-fn withdraw(doc: &mut Document, node: usize, carried: bool) -> Result<()> {
-    if !attached(doc, node)? {
-        return Ok(());
-    }
-    let parent = doc.node(node)?.parent.ok_or(Error::Schema)?;
-    if doc.member(node, "role")?.is_none() {
-        let empty = match doc.member(node, "text")? {
-            Some(text) => doc.string_is(text, "")?,
-            None => false,
-        };
-        if !carried || empty || is(doc, node, "reasoning")? {
-            doc.detach(parent, node)?;
-            vacate(doc, doc.node(parent)?.parent)?;
-        }
-        return Ok(());
-    }
-    // A message-bound entry is a Responses reasoning or compaction item: all its reasoning goes.
-    if let Some(content) = doc.member(node, "content")?
-        && matches!(doc.node(content)?.value, Value::Array)
-    {
-        let mut next = doc.node(content)?.first;
-        while let Some(part) = next {
-            next = doc.node(part)?.next;
-            if is(doc, part, "reasoning")? || is(doc, part, "reasoning_summary")? || is(doc, part, "encrypted")? {
-                doc.detach(content, part)?;
+            foreign.push(index)?;
+            if let Some((node, carrier)) = doc.origin(entry)? {
+                targets.push((node, carrier.is_some()))?;
             }
         }
     }
-    vacate(doc, Some(node))
+    // Walk the live messages, not the parent links of possibly displaced nodes.
+    if !targets.is_empty() {
+        targets.sort_unstable();
+        let messages = doc.required(doc.root(), "messages")?;
+        doc.retain_children(messages, |doc, message| withdraw(doc, message, &targets))?;
+    }
+    drop(targets);
+    prune(owner, doc, |index| foreign.binary_search(&index).is_ok())
 }
 
-/// Removes `message` once it holds neither content parts nor calls.
-fn vacate(doc: &mut Document, message: Option<usize>) -> Result<()> {
-    let Some(message) = message.filter(|&m| doc.node(m).is_ok_and(|n| n.parent.is_some())) else {
-        return Ok(());
+/// A message-bound entry signs all its reasoning. A carried signature leaves readable text
+/// and calls in place. Only a message affected by withdrawal can become vacant.
+fn withdraw(doc: &mut Document, message: usize, targets: &[(usize, bool)]) -> Result<bool> {
+    // Direct bindings sort before carried signatures on the same node.
+    let binding = |node| {
+        targets
+            .get(targets.partition_point(|&(id, _)| id < node))
+            .filter(|&&(id, _)| id == node)
+            .map(|&(_, carried)| carried)
     };
+    let whole = binding(message).is_some();
+    let mut affected = whole;
+    let mut occupied = false;
     for key in ["content", "tool_calls"] {
-        if let Some(list) = doc.member(message, key)?
-            && (!matches!(doc.node(list)?.value, Value::Array) || doc.node(list)?.first.is_some())
-        {
-            return Ok(());
+        let Some(list) = doc.member(message, key)? else {
+            continue;
+        };
+        if !matches!(doc.node(list)?.value, Value::Array) {
+            occupied = true;
+            continue;
         }
+        doc.retain_children(list, |doc, part| {
+            let signed = match binding(part) {
+                Some(false) => true,
+                Some(true) => {
+                    is(doc, part, "reasoning")?
+                        || match doc.member(part, "text")? {
+                            Some(text) => doc.string_is(text, "")?,
+                            None => false,
+                        }
+                }
+                None => false,
+            };
+            let remove = signed
+                || (whole
+                    && key == "content"
+                    && (is(doc, part, "reasoning")?
+                        || is(doc, part, "reasoning_summary")?
+                        || is(doc, part, "encrypted")?));
+            affected |= remove;
+            Ok(!remove)
+        })?;
+        occupied |= doc.node(list)?.first.is_some();
     }
-    let messages = doc.node(message)?.parent.ok_or(Error::Schema)?;
-    doc.detach(messages, message)
+    Ok(!affected || occupied)
 }
 
 /// Removes bound-list entries whose node left the document, and the replay entries `removed`
@@ -145,28 +149,26 @@ pub fn prune(owner: &mut Writer, doc: &mut Document, removed: impl Fn(usize) -> 
     let replay = doc.member(x, "replay")?;
     let mut renumbered = Table::new(owner)?;
     let mut changed = false;
+    let mut links = Table::new(owner)?;
     for list in bound_lists(doc, x)?.into_iter().flatten() {
-        let mut next = doc.node(list)?.first;
-        let (mut index, mut kept) = (0, 0);
-        while let Some(entry) = next {
-            next = doc.node(entry)?.next;
+        let mut kept = 0;
+        doc.retain_children(list, |doc, entry| {
             let orphan = match doc.origin(entry)? {
-                Some((node, _)) => !attached(doc, node)?,
+                Some((node, _)) => !attached(doc, node, &mut links)?,
                 None => false,
             };
-            let gone = orphan || (Some(list) == replay && removed(index));
+            let gone = orphan || (Some(list) == replay && removed(renumbered.len()));
             if Some(list) == replay {
                 renumbered.push((!gone).then_some(kept))?;
                 changed |= gone;
             }
             if gone {
                 doc.unbind_origin(entry)?;
-                doc.detach(list, entry)?;
             } else {
                 kept += 1;
             }
-            index += 1;
-        }
+            Ok(!gone)
+        })?;
     }
     if changed {
         renumber(doc, &renumbered)?;
@@ -199,13 +201,32 @@ fn renumber(doc: &mut Document, renumbered: &[Option<usize>]) -> Result<()> {
     Ok(())
 }
 
-/// Whether `node` is still reachable from the root.
-pub fn attached(doc: &Document, mut node: usize) -> Result<bool> {
+/// One pass over the origins of a fixed tree. A replacement can leave the old children's
+/// parent pointers intact, so check membership in each parent's list once.
+#[derive(Default)]
+pub struct Links {
+    indexed: bool,
+    linked: bool,
+}
+
+pub fn attached(doc: &Document, mut node: usize, links: &mut Table<Links>) -> Result<bool> {
     while node != doc.root() {
         let Some(parent) = doc.node(node)?.parent else {
             return Ok(false);
         };
-        if !doc.children(parent)?.any(|child| child == node) {
+        if !links.get(parent).is_some_and(|p| p.indexed) {
+            while links.len() <= parent {
+                links.push(Links::default())?;
+            }
+            links[parent].indexed = true;
+            for child in doc.children(parent)? {
+                while links.len() <= child {
+                    links.push(Links::default())?;
+                }
+                links[child].linked |= doc.node(child)?.parent == Some(parent);
+            }
+        }
+        if !links.get(node).is_some_and(|n| n.linked) {
             return Ok(false);
         }
         node = parent;

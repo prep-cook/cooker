@@ -19,7 +19,7 @@ pub fn validate(doc: &Document, media: &Registry) -> Result<()> {
         optional(doc, root, "tool_choice", tool_choice)?;
     }
     optional(doc, root, "prediction", prediction)?;
-    messages(doc, media, root)?;
+    doc.with_table(|replay| messages(doc, media, root, replay))?;
     x_ck(doc, root)
 }
 
@@ -321,8 +321,8 @@ fn prediction(doc: &Document, prediction: usize) -> Result<()> {
     }
 }
 
-fn messages(doc: &Document, media: &Registry, root: usize) -> Result<()> {
-    for message in doc.children(doc.required(root, "messages")?)? {
+fn messages(doc: &Document, media: &Registry, root: usize, replay: &mut Table<usize>) -> Result<()> {
+    for (i, message) in doc.children(doc.required(root, "messages")?)?.enumerate() {
         if let Some(calls) = doc.member(message, "tool_calls")? {
             for call in doc.children(calls)? {
                 enumeration(doc, doc.required(call, "type")?, &["function", "custom"])?;
@@ -330,8 +330,13 @@ fn messages(doc: &Document, media: &Registry, root: usize) -> Result<()> {
         }
         if let Some(content) = doc.member(message, "content")? {
             if matches!(doc.node(content)?.value, Value::Array) {
-                for part in doc.children(content)? {
-                    content_part(doc, media, part)?;
+                for (j, part) in doc.children(content)?.enumerate() {
+                    let kind = doc.required(part, "type")?;
+                    if doc.string_is(kind, "redacted")? {
+                        redacted(doc, part, i, j, replay)?;
+                    } else {
+                        content_part(doc, media, part, kind)?;
+                    }
                 }
             } else if matches!(doc.node(content)?.value, Value::Object)
                 && media.get(doc, content)?.is_none()
@@ -378,8 +383,7 @@ fn x_ck(doc: &Document, root: usize) -> Result<()> {
     Ok(())
 }
 
-fn content_part(doc: &Document, media: &Registry, part: usize) -> Result<()> {
-    let kind = doc.required(part, "type")?;
+fn content_part(doc: &Document, media: &Registry, part: usize, kind: usize) -> Result<()> {
     for text in ["text", "reasoning", "reasoning_summary", "refusal"] {
         if doc.string_is(kind, text)? {
             return require_string(doc, doc.required(part, "text")?);
@@ -388,9 +392,6 @@ fn content_part(doc: &Document, media: &Registry, part: usize) -> Result<()> {
     // Only the provider that encrypted it can read it: it is left out of the history.
     if doc.string_is(kind, "encrypted")? {
         return Ok(());
-    }
-    if doc.string_is(kind, "redacted")? {
-        return redacted(doc, part);
     }
     if doc.string_is(kind, "tool_result")? {
         return tool_result(doc, media, part);
@@ -440,24 +441,26 @@ fn content_part(doc: &Document, media: &Registry, part: usize) -> Result<()> {
 }
 
 /// Checks that a redacted block points at its replay entry.
-fn redacted(doc: &Document, part: usize) -> Result<()> {
+fn redacted(
+    doc: &Document,
+    part: usize,
+    message_index: usize,
+    block_index: usize,
+    entries: &mut Table<usize>,
+) -> Result<()> {
     require_string(doc, doc.required(part, "data")?)?;
     let index = usize::try_from(doc.unsigned(doc.required(part, "replay_index")?)?).map_err(|_| Error::Schema)?;
-    let x = doc.required(doc.root(), "x_ck")?;
-    let replay = doc.required(x, "replay")?;
-    let entry = doc.children(replay)?.nth(index).ok_or(Error::Schema)?;
+    if entries.is_empty() {
+        let x = doc.required(doc.root(), "x_ck")?;
+        for entry in doc.children(doc.required(x, "replay")?)? {
+            entries.push(entry)?;
+        }
+    }
+    let entry = *entries.get(index).ok_or(Error::Schema)?;
     // Anthropic counts wire blocks, tool_use included; its own fence checks the binding.
     if doc.string_is(doc.required(entry, "kind")?, "anthropic")? {
         return Ok(());
     }
-    let content = doc.node(part)?.parent.ok_or(Error::Schema)?;
-    let message = doc.node(content)?.parent.ok_or(Error::Schema)?;
-    let messages = doc.required(doc.root(), "messages")?;
-    let message_index = doc
-        .children(messages)?
-        .position(|n| n == message)
-        .ok_or(Error::Schema)?;
-    let block_index = doc.children(content)?.position(|n| n == part).ok_or(Error::Schema)?;
     if doc.unsigned(doc.required(entry, "message_index")?)? != message_index as u64
         || doc.unsigned(doc.required(entry, "block_index")?)? != block_index as u64
     {
@@ -477,8 +480,9 @@ fn tool_result(doc: &Document, media: &Registry, part: usize) -> Result<()> {
     optional(doc, part, "content", |doc, content| {
         array(doc, content)?;
         for item in doc.children(content)? {
-            enumeration(doc, doc.required(item, "type")?, &["text", "image"])?;
-            content_part(doc, media, item)?;
+            let kind = doc.required(item, "type")?;
+            enumeration(doc, kind, &["text", "image"])?;
+            content_part(doc, media, item, kind)?;
         }
         Ok(())
     })

@@ -41,6 +41,7 @@ pub struct Ingress {
     messages: Option<PendingMessages>,
     current_message: Option<PendingMessage>,
     string: Option<PendingString>,
+    next_input: usize,
     trees: codec::table::Table<Option<PendingTree>>,
     published_media: usize,
     /// Registry entries before this index belong to finished messages and keep their lineage.
@@ -122,6 +123,7 @@ impl Ingress {
             messages: None,
             current_message: None,
             string: None,
+            next_input: 0,
             trees: codec::table::Table::new(owner)?,
             published_media: 0,
             relocated_media: 0,
@@ -362,5 +364,71 @@ mod tests {
         drop(ingress);
         store.shutdown().unwrap();
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn kept_members_visit_a_linear_number_of_children() {
+        use ck_provider::codec::document::CHILD_STEPS;
+        let steps = |n| {
+            let dir = std::env::temp_dir().join(format!("ck-kept-{}", uuid::Uuid::new_v4()));
+            let mut config = ck_stream::Config::new(dir.clone());
+            config.pool_bytes = Some(16 << 20);
+            config.workers = 1;
+            let mut store = ck_stream::Store::open(config).unwrap();
+            let mut owner = store.create().unwrap();
+            let id = Identity {
+                request_id: LocalId::new("request").unwrap(),
+                stream_id: LocalId::new("stream").unwrap(),
+                attempt: 1,
+                direction: Direction::Request,
+            };
+            let mut input = Ingress::new(&mut owner, &store, id, Operation::Generate, 1 << 20).unwrap();
+            let messages = vec![r#"{"role":"assistant","content":"hi","annotations":[{"id":1}]}"#; n].join(",");
+            let body = format!(r#"{{"model":"m","messages":[{messages}]}}"#);
+            CHILD_STEPS.set(0);
+            input.advance(&mut owner, body.as_bytes()).unwrap();
+            input.finish(&mut owner, &ChatCapability).unwrap();
+            let steps = CHILD_STEPS.get();
+            let x = input.document.required(input.document.root(), "x_ck").unwrap();
+            let original = input.document.required(x, "original").unwrap();
+            assert_eq!(input.document.children(original).unwrap().count(), n);
+            drop(input);
+            store.shutdown().unwrap();
+            std::fs::remove_dir(dir).unwrap();
+            steps
+        };
+        let (n, twice) = (steps(80), steps(160));
+        assert!(twice * 10 < n * 24, "{n} -> {twice}");
+    }
+
+    #[test]
+    fn streamed_strings_visit_a_linear_number_of_children() {
+        use ck_provider::codec::document::CHILD_STEPS;
+        let dir = std::env::temp_dir().join(format!("ck-strings-{}", uuid::Uuid::new_v4()));
+        let mut config = ck_stream::Config::new(dir.clone());
+        config.pool_bytes = Some(8 << 20);
+        config.workers = 1;
+        let mut store = ck_stream::Store::open(config).unwrap();
+        let mut owner = store.create().unwrap();
+        let id = Identity {
+            request_id: LocalId::new("request").unwrap(),
+            stream_id: LocalId::new("stream").unwrap(),
+            attempt: 1,
+            direction: Direction::Request,
+        };
+        let mut input = Ingress::new(&mut owner, &store, id, Operation::Generate, 1 << 20).unwrap();
+        input.advance(&mut owner, br#"{"model":"m","messages":["#).unwrap();
+        CHILD_STEPS.set(0);
+        let message = format!(r#"{{"role":"user","content":"{}"#, "a".repeat(1100));
+        for i in 0..128 {
+            input.advance(&mut owner, message.as_bytes()).unwrap();
+            let end = if i == 127 { br#""}]}"#.as_slice() } else { br#""},"# };
+            input.advance(&mut owner, end).unwrap();
+        }
+        assert!(CHILD_STEPS.get() < 128 * 100, "{}", CHILD_STEPS.get());
+        input.finish(&mut owner, &ChatCapability).unwrap();
+        drop(input);
+        store.shutdown().unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

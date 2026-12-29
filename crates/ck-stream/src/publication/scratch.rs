@@ -10,19 +10,21 @@ const ISOLATED: usize = 1 << (usize::BITS - 1);
 /// that capacity is freed. Drop releases the charge; failed growth leaves it unchanged.
 pub struct MetadataPermit {
     stream: Arc<Stream>,
+    /// A continuation reads the stored generation but pays for its own decoding tables.
+    source: Option<Arc<Stream>>,
     tagged_bytes: usize,
 }
 
 impl MetadataPermit {
     /// Owning stream generation, used to reject cross-stream codec bookkeeping.
     pub fn stream_id(&self) -> u64 {
-        self.stream.id
+        self.source.as_ref().unwrap_or(&self.stream).id
     }
 
     /// Validate retained metadata even when its source span is empty.
     /// Completion preserves reads; expiry and eviction invalidate them.
     pub fn check_live(&self) -> Result<(), Error> {
-        if self.stream.invalidated.load(Ordering::Acquire) {
+        if self.stream.is_invalidated() || self.source.as_ref().is_some_and(|s| s.is_invalidated()) {
             Err(Error::Gone)
         } else {
             Ok(())
@@ -42,18 +44,12 @@ impl MetadataPermit {
             self.release(current - bytes);
         } else if self.tagged_bytes & ISOLATED != 0 {
             self.check_live()?;
-            charge(
-                &self.stream.decoding,
-                bytes - current,
-                self.stream.limits.max_metadata_bytes.min(!ISOLATED),
-            )?;
+            charge(&self.stream.decoding, bytes - current, super::DECODER_METADATA_BYTES)?;
         } else {
             let extra = bytes - current;
             let result = self.stream.with_metadata(|| {
                 let mut state = self.stream.state.lock();
-                if self.stream.is_invalidated() {
-                    return Err(Error::Gone.into());
-                }
+                self.check_live()?;
                 if bytes >= ISOLATED {
                     return Err(Error::StorageExhausted.into());
                 }
@@ -87,6 +83,22 @@ impl Drop for MetadataPermit {
 }
 
 impl Writer {
+    /// Decode this stream for a new request. Leases and positions still belong to the stored
+    /// generation. Only the temporary decoding tables draw on the new exchange's budget.
+    pub fn decoder_for(&self, target: &Writer) -> Result<Writer, Error> {
+        if !Arc::ptr_eq(self.store(), target.store()) {
+            return Err(Error::InvalidRecord);
+        }
+        let mut decoder = self.allocator();
+        decoder.metadata_owner = Some(target.stream.clone());
+        Ok(decoder)
+    }
+
+    /// Whether this writer decodes another exchange's stream (`decoder_for`).
+    pub fn decodes_stored(&self) -> bool {
+        self.metadata_owner.is_some()
+    }
+
     /// Reserve external bookkeeping against the same quota as frame tables, indexes and readers.
     /// The permit owns its charge independently of this writer; zero bytes is valid.
     pub fn reserve_metadata(&mut self, bytes: usize) -> Result<MetadataPermit, Error> {
@@ -100,7 +112,8 @@ impl Writer {
             }
         }
         let mut permit = MetadataPermit {
-            stream: self.stream.clone(),
+            stream: self.metadata_owner.as_ref().unwrap_or(&self.stream).clone(),
+            source: self.metadata_owner.as_ref().map(|_| self.stream.clone()),
             tagged_bytes: if self.isolated { ISOLATED } else { 0 },
         };
         permit.resize(bytes)?;
@@ -158,6 +171,7 @@ impl Writer {
         let mut lease = ScratchLease {
             metadata: MetadataPermit {
                 stream: self.stream.clone(),
+                source: None,
                 tagged_bytes: bytes,
             },
             frames,

@@ -30,12 +30,23 @@ fn reference(reference: Option<&str>) -> &str {
     reference.unwrap_or("-")
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_LINES: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
 fn write(line: std::fmt::Arguments<'_>) {
+    #[cfg(test)]
+    TEST_LINES.with_borrow_mut(|lines| {
+        if let Some(lines) = lines {
+            lines.push(line.to_string());
+        }
+    });
     let mut err = std::io::stderr().lock();
     let _ = writeln!(err, "cooker: request {line}");
 }
 
-/// Refused before the body was read.
+/// Refused before the first attempt or while preparing a retry.
 pub(crate) fn refused(request: &str, record: Option<&str>, status: u16, reason: &str) {
     write(format_args!(
         "request_id={request} ref={} status={status} refused={reason}",

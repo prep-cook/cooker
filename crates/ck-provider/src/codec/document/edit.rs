@@ -1,6 +1,6 @@
 //! Document mutations: node edits, adopted sources and provenance bindings.
 
-use super::{Document, Name, Node, Text, Value};
+use super::{Document, Input, Name, Node, Text, Value};
 use crate::codec::{
     Error, Result,
     event::FieldSpans,
@@ -249,8 +249,8 @@ impl Document {
             last_origin: None,
             published: false,
             published_through: 0,
-            input_key: match name {
-                Some(Name::Mapped(Text { source: 0, span }, _)) => Some(span),
+            input: match name {
+                Some(Name::Mapped(Text { source: 0, span }, _)) => Some(Input::Key(span)),
                 _ => None,
             },
         });
@@ -265,6 +265,7 @@ impl Document {
         {
             return Err(Error::Schema);
         }
+        Node::number_element(&mut self.nodes, parent, child);
         if let Some(last) = self.nodes[parent].last {
             self.nodes[last].next = Some(child);
         } else {
@@ -285,33 +286,78 @@ impl Document {
         }
         Ok(())
     }
+    /// Native arrays and provenance lists grow by appending during Chat ingress. An
+    /// edited array no longer has native positions and must use its current order.
+    pub(crate) fn element_index(&self, parent: usize, child: usize) -> Result<usize> {
+        if let Some(Input::Element { first, index }) = self.node(child)?.input
+            && self.node(parent)?.first == Some(first)
+            && matches!(self.node(first)?.input, Some(Input::Element { index: 0, .. }))
+        {
+            return Ok(index);
+        }
+        self.children(parent)?.position(|n| n == child).ok_or(Error::Schema)
+    }
+
     pub fn detach(&mut self, parent: usize, child: usize) -> Result<()> {
         self.check_live()?;
         let mut at = self.node(parent)?.first;
         let mut previous: Option<usize> = None;
         while let Some(i) = at {
+            #[cfg(any(test, feature = "testing"))]
+            super::CHILD_STEPS.set(super::CHILD_STEPS.get() + 1);
             if i == child {
-                let next = self.nodes[i].next;
-                if let Some(p) = previous {
-                    self.nodes[p].next = next;
-                } else {
-                    self.nodes[parent].first = next;
-                }
-                self.nodes[i].next = None;
-                if self.nodes[parent].last == Some(i) {
-                    self.nodes[parent].last = previous;
-                }
-                self.nodes[i].parent = None;
-                self.nodes[i].revision = self.nodes[i].revision.checked_add(1).ok_or(Error::Limit)?;
-                if self.nodes[parent].published_through as usize == i + 1 {
-                    self.nodes[parent].published_through = previous.map_or(0, |p| u32::try_from(p + 1).unwrap_or(0));
-                }
+                self.unlink(parent, previous, i)?;
                 return Ok(());
             }
             previous = Some(i);
             at = self.nodes[i].next;
         }
         Err(Error::Position)
+    }
+    /// Filter in place. The predicate can edit each subtree, but not the sibling list itself.
+    pub fn retain_children(
+        &mut self,
+        parent: usize,
+        mut keep: impl FnMut(&mut Self, usize) -> Result<bool>,
+    ) -> Result<()> {
+        let mut next = self.node(parent)?.first;
+        let mut previous = None;
+        while let Some(child) = next {
+            next = self.node(child)?.next;
+            if keep(self, child)? {
+                previous = Some(child);
+            } else {
+                self.unlink(parent, previous, child)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn unlink(&mut self, parent: usize, previous: Option<usize>, i: usize) -> Result<()> {
+        let next = self.nodes[i].next;
+        // A gap invalidates the positions for the whole list. Removing its head changes
+        // the first child, so the remaining positions already fail the identity check.
+        if previous.is_some() && next.is_some() && matches!(self.nodes[parent].value, Value::Array) {
+            let first = self.nodes[parent].first.ok_or(Error::Schema)?;
+            if matches!(self.nodes[first].input, Some(Input::Element { .. })) {
+                self.nodes[first].input = None;
+            }
+        }
+        if let Some(p) = previous {
+            self.nodes[p].next = next;
+        } else {
+            self.nodes[parent].first = next;
+        }
+        self.nodes[i].next = None;
+        if self.nodes[parent].last == Some(i) {
+            self.nodes[parent].last = previous;
+        }
+        self.nodes[i].parent = None;
+        self.nodes[i].revision = self.nodes[i].revision.checked_add(1).ok_or(Error::Limit)?;
+        if self.nodes[parent].published_through as usize == i + 1 {
+            self.nodes[parent].published_through = previous.map_or(0, |p| u32::try_from(p + 1).unwrap_or(0));
+        }
+        Ok(())
     }
     pub fn remove(&mut self, parent: usize, name: &str) -> Result<Option<usize>> {
         let child = self.member(parent, name)?;
@@ -385,5 +431,71 @@ impl Document {
             child = self.nodes[i].next;
         }
         Ok(())
+    }
+}
+
+impl Node {
+    pub(super) fn number_element(nodes: &mut [Node], parent: usize, child: usize) {
+        if matches!(nodes[parent].value, Value::Array) && !matches!(nodes[child].input, Some(Input::Key(_))) {
+            nodes[child].input = match nodes[parent].last {
+                None => Some(Input::Element { first: child, index: 0 }),
+                Some(last) => match nodes[last].input {
+                    Some(Input::Element { first, index }) => Some(Input::Element {
+                        first,
+                        index: index + 1,
+                    }),
+                    _ => None,
+                },
+            };
+        }
+    }
+
+    pub(super) fn input_floor(self) -> u64 {
+        let mut floor = u64::MAX;
+        if let Some(Name::Mapped(Text { source: 0, span }, _)) = self.name {
+            floor = span.start;
+        }
+        if let Value::String(Text { source: 0, span }) | Value::Number(Text { source: 0, span }) = self.value {
+            floor = floor.min(span.start);
+        }
+        floor
+    }
+}
+
+impl Document {
+    pub(super) fn rebind_key(&mut self, scanner: &mut super::json::Scanner, index: usize) -> Result<()> {
+        let node = self.nodes[index];
+        if let (Some(Input::Key(span)), Some(name)) = (node.input, node.name) {
+            if !scanner.needs_key(span) {
+                self.nodes[index].input = None;
+            } else if !matches!(name, Name::Mapped(Text { source: 0, .. }, _))
+                && super::name::chars_equal(self.text_chars(Text { source: 0, span })?, self.name_chars(name)?)?
+            {
+                scanner.bind_key(span, name);
+                self.nodes[index].input = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// For ingress that adds nodes in input order and only replaces raw spans with published
+    /// ones. Stop at the first unpublished span. Later keys still have their input, and the
+    /// scanner keeps any earlier unbound key alive independently.
+    pub fn advance_input_floor(&mut self, scanner: &mut super::json::Scanner, next: &mut usize) -> Result<u64> {
+        while *next < self.nodes.len() {
+            self.rebind_key(scanner, *next)?;
+            let floor = self.nodes[*next].input_floor();
+            if floor != u64::MAX {
+                let mut ancestor = *next;
+                while let Some(parent) = self.nodes[ancestor].parent {
+                    ancestor = parent;
+                }
+                if ancestor == self.root {
+                    return Ok(floor);
+                }
+            }
+            *next += 1;
+        }
+        Ok(u64::MAX)
     }
 }
